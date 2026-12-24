@@ -559,7 +559,7 @@ impl Context {
                 match select(&keys, query) {
                     Selection::One(i) => i,
                     Selection::None => return Err(Error::NotFound(query.to_owned())),
-                    Selection::Ambiguous => return Err(Error::Ambiguous(query.to_owned())),
+                    Selection::Ambiguous => return Err(Error::Ambiguous(sim_core::device::ambiguous(&keys, query, "a UDID"))),
                 }
             }
         };

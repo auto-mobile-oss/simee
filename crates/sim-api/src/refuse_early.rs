@@ -325,8 +325,18 @@ pub(crate) struct StatusBarValues {
 }
 
 /// What `status_bar` sets, on both platforms.
-pub(crate) const STATUS_BAR_KEYS: [&str; 9] =
-    ["time", "data_network", "wifi_mode", "wifi_bars", "cellular_mode", "cellular_bars", "operator", "battery_state", "battery_level"];
+pub(crate) const STATUS_BAR_KEYS: [&str; 10] = [
+    "time",
+    "data_network",
+    "wifi_mode",
+    "wifi_bars",
+    "cellular_mode",
+    "cellular_bars",
+    "operator",
+    "battery_state",
+    "battery_level",
+    "hide_notifications",
+];
 
 /// Whether `status_bar` is asked what it shows (`read: true`), which goes with no value to set.
 pub(crate) fn status_bar_read(p: &Value) -> Result<bool, String> {
@@ -376,6 +386,9 @@ pub(crate) fn status_bar_values(p: &Value) -> Result<StatusBarValues, String> {
         (check("wifi_bars", 3, 3)?, check("cellular_bars", 4, 3)?, check("battery_level", 100, 100)?);
     if let Some(time) = str_param(p, "time") {
         sim_core::input_check::status_time(time)?;
+    }
+    if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
+        return Err("`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)".into());
     }
     Ok(StatusBarValues {
         data_network: pick("data_network", debug::DATA_NETWORKS)?,

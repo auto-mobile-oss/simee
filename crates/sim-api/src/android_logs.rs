@@ -77,8 +77,8 @@ pub(crate) struct Options {
 pub(crate) struct Filters {
     /// The app (package) whose lines are kept.
     pub app: Option<String>,
-    /// The one tag whose lines are kept.
-    pub tag: Option<String>,
+    /// The tags whose lines are kept; none keeps every tag's.
+    pub tags: Vec<String>,
     /// The least priority kept: logcat's letter, `V D I W E F` (default `I`, what the unfiltered
     /// answer keeps).
     pub min_level: char,
@@ -87,15 +87,15 @@ pub(crate) struct Filters {
 impl Filters {
     /// Whether these keep less than the unfiltered answer does.
     pub fn any(&self) -> bool {
-        self.app.is_some() || self.tag.is_some() || self.min_level != DEFAULT_LEVEL
+        self.app.is_some() || !self.tags.is_empty() || self.min_level != DEFAULT_LEVEL
     }
 
-    /// The logcat filter spec: the tag at the level and nothing else, or every tag at the level.
+    /// The logcat filter spec: the tags at the level and nothing else, or every tag at the level.
     fn spec(&self) -> Vec<String> {
-        match &self.tag {
-            Some(tag) => vec![format!("{tag}:{}", self.min_level), "*:S".to_owned()],
-            None => vec![format!("*:{}", self.min_level)],
+        if self.tags.is_empty() {
+            return vec![format!("*:{}", self.min_level)];
         }
+        self.tags.iter().map(|tag| format!("{tag}:{}", self.min_level)).chain(["*:S".to_owned()]).collect()
     }
 }
 
@@ -140,19 +140,17 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     };
     let lines = usize::try_from(lines).unwrap_or(usize::MAX);
     let app = str_param(p, "bundle_id").map(|a| sim_android::apps::package_name(a).map(str::to_owned)).transpose()?;
-    let tag = match str_param(p, "tag") {
-        // logcat's filter spec splits rules at whitespace and a tag from its level at `:`.
-        Some(t) if t.is_empty() || t.contains(|c: char| c == ':' || c == ',' || c.is_whitespace()) || t == "*" => {
-            return Err(format!("tag must be one logcat tag, with no `:`, `,` or spaces (not `{t}`)"));
-        }
-        t => t.map(str::to_owned),
-    };
+    let tags: Vec<String> = str_param(p, "tag").map_or_else(Vec::new, |t| t.split(',').map(|t| t.trim().to_owned()).collect());
+    // logcat's filter spec splits rules at whitespace and a tag from its level at `:`.
+    if let Some(t) = tags.iter().find(|t| t.is_empty() || t.contains(|c: char| c == ':' || c.is_whitespace()) || *t == "*") {
+        return Err(format!("tag must be logcat tags, comma-separated, with no `:` or spaces in one (not `{t}`)"));
+    }
     let min_level = match str_param(p, "min_level") {
         None => DEFAULT_LEVEL,
         Some(l) => level(l)
             .ok_or_else(|| format!("min_level must be verbose, debug, info, warn, error or fatal (or V, D, I, W, E, F; not `{l}`)"))?,
     };
-    Ok(Options { last: window, lines, stream: opt_bool(p, "stream")?.unwrap_or(false), filters: Filters { app, tag, min_level } })
+    Ok(Options { last: window, lines, stream: opt_bool(p, "stream")?.unwrap_or(false), filters: Filters { app, tags, min_level } })
 }
 
 /// `logs` for the device `d`: the console's critical lines (at most a quarter of `lines`), then

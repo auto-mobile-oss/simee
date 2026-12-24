@@ -118,16 +118,23 @@ impl PenSample {
     }
 }
 
-/// A stroke from `from` to `to`: the pen comes into range and touches down at `from`, moves in
-/// `steps` steps, lifts at `to` and leaves.
-pub fn stroke(from: (i32, i32), to: (i32, i32), steps: u32, button: bool, eraser: bool) -> Vec<PenSample> {
+/// The points a stroke may go through.
+pub const STROKE_POINTS: std::ops::RangeInclusive<usize> = 2..=100;
+
+/// One stroke through `points` in order: the pen comes into range and touches down at the first,
+/// moves in `steps` steps to each next one, lifts at the last and leaves. No points, no samples.
+pub fn polyline(points: &[(i32, i32)], steps: u32, button: bool, eraser: bool) -> Vec<PenSample> {
     let steps = steps.max(1);
     let lerp = |a: i32, b: i32, i: u32| (f64::from(a) + f64::from(b - a) * f64::from(i) / f64::from(steps)).round() as i32;
     let at = |x, y, phase| PenSample { x, y, phase, pressure: None, button, eraser };
-    let mut out = vec![at(from.0, from.1, PenPhase::Down)];
-    out.extend((1..=steps).map(|i| at(lerp(from.0, to.0, i), lerp(from.1, to.1, i), PenPhase::Move)));
-    out.push(at(to.0, to.1, PenPhase::Up));
-    out.push(at(to.0, to.1, PenPhase::Leave));
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return Vec::new() };
+    let mut out = vec![at(first.0, first.1, PenPhase::Down)];
+    for pair in points.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        out.extend((1..=steps).map(|i| at(lerp(from.0, to.0, i), lerp(from.1, to.1, i), PenPhase::Move)));
+    }
+    out.push(at(last.0, last.1, PenPhase::Up));
+    out.push(at(last.0, last.1, PenPhase::Leave));
     out
 }
 
@@ -221,13 +228,17 @@ mod tests {
 
     #[test]
     fn strokes_touch_down_move_lift_and_leave() {
-        let s = stroke((0, 0), (100, 50), 4, false, true);
+        let s = polyline(&[(0, 0), (100, 50)], 4, false, true);
         let phases: Vec<PenPhase> = s.iter().map(|p| p.phase).collect();
         use PenPhase::*;
         assert_eq!(phases, [Down, Move, Move, Move, Move, Up, Leave]);
         assert_eq!((s[2].x, s[2].y), (50, 25));
         assert_eq!((s[5].x, s[5].y), (100, 50));
         assert!(s.iter().all(|p| p.eraser && !p.button));
+        // Through a corner: one touch, no lift there.
+        let bent: Vec<_> = polyline(&[(0, 0), (10, 0), (10, 10)], 1, false, false).iter().map(|p| (p.x, p.y, p.phase)).collect();
+        assert_eq!(bent, [(0, 0, Down), (10, 0, Move), (10, 10, Move), (10, 10, Up), (10, 10, Leave)]);
+        assert!(polyline(&[], 4, false, false).is_empty());
         assert_eq!(tap(5, 6, true, false).iter().map(|p| p.phase).collect::<Vec<_>>(), [Down, Up, Leave]);
     }
 }

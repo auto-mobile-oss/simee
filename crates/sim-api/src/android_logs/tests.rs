@@ -15,13 +15,14 @@ fn filters(p: Value) -> Result<Filters, String> {
 #[test]
 fn no_filter_is_the_unfiltered_answer_and_each_filter_is_read() {
     let none = filters(json!({})).expect("none");
-    assert_eq!(none, Filters { app: None, tag: None, min_level: 'I' });
+    assert_eq!(none, Filters { app: None, tags: vec![], min_level: 'I' });
     assert!(!none.any());
     // Info, said outright, keeps what the unfiltered answer keeps.
     assert!(!filters(json!({"min_level": "info"})).expect("info").any());
     let all = filters(json!({"bundle_id": "com.example.app", "tag": "MyApp", "min_level": "warn"})).expect("all");
-    assert_eq!(all, Filters { app: Some("com.example.app".into()), tag: Some("MyApp".into()), min_level: 'W' });
+    assert_eq!(all, Filters { app: Some("com.example.app".into()), tags: vec!["MyApp".into()], min_level: 'W' });
     assert_eq!(all.spec(), ["MyApp:W", "*:S"]);
+    assert_eq!(filters(json!({"tag": "MyApp, OkHttp"})).expect("two").spec(), ["MyApp:I", "OkHttp:I", "*:S"]);
     assert_eq!(filters(json!({"min_level": "D"})).expect("letter").spec(), ["*:D"]);
     for (name, letter) in [("verbose", 'V'), ("Debug", 'D'), ("e", 'E'), ("FATAL", 'F'), ("assert", 'F'), ("warning", 'W')] {
         assert_eq!(filters(json!({"min_level": name})).expect(name).min_level, letter, "{name}");
@@ -30,9 +31,9 @@ fn no_filter_is_the_unfiltered_answer_and_each_filter_is_read() {
 
 #[test]
 fn a_filter_logcat_couldnt_read_is_refused() {
-    for tag in ["", "a:b", "a b", "a,b", "*"] {
+    for tag in ["", "a:b", "a b", "a,", "*"] {
         let e = filters(json!({"tag": tag})).expect_err(tag);
-        assert!(e.starts_with("tag must be one logcat tag"), "{tag}: {e}");
+        assert!(e.starts_with("tag must be logcat tags"), "{tag}: {e}");
     }
     assert!(filters(json!({"min_level": "loud"})).expect_err("level").starts_with("min_level must be"));
     assert!(filters(json!({"bundle_id": "not a package; rm"})).is_err());

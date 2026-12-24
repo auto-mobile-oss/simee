@@ -51,7 +51,7 @@ fn target(s: &mut Session, p: &Value) -> Result<Target, String> {
             let d = match select(&infos, &udid) {
                 Selection::One(i) => &infos[i],
                 Selection::None => return Err(format!("no device matches `{udid}`")),
-                Selection::Ambiguous => return Err(format!("`{udid}` matches several devices; use a UDID or `platform`")),
+                Selection::Ambiguous => return Err(sim_core::device::ambiguous(&infos, &udid, "a UDID or `platform`")),
             };
             let path = crate::state_dir().and_then(|dir| thumb::ios_path(&dir, &d.udid));
             Ok(Target { platform, path, live: d.state == DeviceState::Booted, udid: d.udid.clone() })

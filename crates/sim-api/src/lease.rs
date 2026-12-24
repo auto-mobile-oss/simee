@@ -256,7 +256,7 @@ pub(crate) fn table_action<'o>(
 }
 
 /// Whether `method` takes the device it works on as its `device` parameter. Computed once.
-fn takes_device(method: &str) -> bool {
+pub(crate) fn takes_device(method: &str) -> bool {
     static TAKING: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let names_device =
         |params: &str| params.split(',').any(|w| w.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some("device"));

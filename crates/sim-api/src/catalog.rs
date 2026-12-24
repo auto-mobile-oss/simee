@@ -429,6 +429,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // `biometric {action: status}` only reads what is enrolled.
+    if method == "biometric" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
+        return Some(Effect::Read);
+    }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
         return Some(Effect::Read);

@@ -125,7 +125,8 @@ simee frames Pixel --watch                   # fps, long frames and p95 each sec
 simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
-simee rotary Wear 3                          # the rotary input (watches only)
+simee rotary Wear 3                          # a watch's rotary input
+simee rotary Car 2                           # a car's rotary controller; --press up nudges it, --press select clicks
 simee xr XR recenter                         # Android XR head pose, options, pointer
 simee vehicle Car gear drive                 # a vehicle HAL property (Automotive only)
 simee console Pixel sensor get acceleration  # anything the emulator console speaks
