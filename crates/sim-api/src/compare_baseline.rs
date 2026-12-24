@@ -218,7 +218,7 @@ fn changed_picture(
         let _ = std::fs::remove_file(path);
         return Ok(None);
     }
-    visual::write_private(path, &encode_png(&visual::picture(before, now, &diff.regions))?)?;
+    sim_core::private_file::write(path, &encode_png(&visual::picture(before, now, &diff.regions))?)?;
     Ok(Some(path.to_owned()))
 }
 
