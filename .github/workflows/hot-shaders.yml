@@ -1,0 +1,137 @@
+name: hot shaders
+
+# One-off, not for merging: which generated shaders cost most in lavapipe, and trial builds against the pinned one.
+on:
+  push:
+    branches: [bench/hot-shaders]
+    paths: [.github/workflows/hot-shaders.yml]
+
+concurrency:
+  group: hot-shaders
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
+  BUILDS: log=51688718013
+  MODE: --profile
+  ROUNDS: "1"
+
+jobs:
+  driver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for b in $BUILDS; do
+            mkdir -p "out/${b%%=*}"
+            gh run download "${b#*=}" --repo auto-mobile-oss/mesa --name lavapipe-linux-x86_64 --dir "out/${b%%=*}"
+            (cd "out/${b%%=*}" && sha256sum -c ./*.sha256)
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drivers
+          path: out/
+
+  simee:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo build --locked --release -p simee-emu -p simee
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simee-bin
+          path: |
+            target/release/emu
+            target/release/simee
+
+  boot:
+    name: boot ${{ matrix.replica }}
+    needs: [driver, simee]
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [0, 1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: simee-bin
+          path: target/release
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: drivers
+          path: drivers
+      - name: Paths and packages
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+            echo "SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1"
+            echo "BENCH_EMU=$PWD/target/release/emu"
+            echo "BENCH_SIMEE=$PWD/target/release/simee"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/avd"
+          chmod +x target/release/emu target/release/simee
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libx11-6 libxext6 \
+            libxcb1 libxcb-shm0 libwayland-client0 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1 \
+            linux-tools-common "linux-tools-$(uname -r)"
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          echo "PERF_BIN=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1)" >> "$GITHUB_ENV"
+      - name: Provision
+        run: |
+          target/release/emu -provision 36 -tag default -abi x86_64
+          target/release/emu -provision-renderer
+          target/release/emu -accel-check || true
+      - name: Trial
+        env:
+          ARM_OFFSET: ${{ matrix.replica }}
+        run: |
+          lib64=$(dirname "$(dirname "$(find "$ANDROID_HOME/simee/renderer" -name libvulkan_lvp.so | sort | tail -1)")")
+          args=()
+          # The pinned driver is an arm of its own, except when profiling: its functions have no names.
+          [ "$MODE" = --profile ] || args+=(--lib64 "pinned=$lib64")
+          for b in $BUILDS; do
+            n=${b%%=*}
+            mkdir -p "$RUNNER_TEMP/arms/$n" "$RUNNER_TEMP/un/$n"
+            cp -a "$lib64" "$RUNNER_TEMP/arms/$n/lib64"
+            # With its symbols when profiling.
+            for t in "drivers/$n/"*.tar.gz; do
+              case $t in *-symbols*) [ "$MODE" = --profile ] || continue ;; *) [ "$MODE" != --profile ] || continue ;; esac
+              tar -xzf "$t" -C "$RUNNER_TEMP/un/$n"
+            done
+            so=$(find "$RUNNER_TEMP/un/$n" -name libvulkan_lvp.so | head -1)
+            rm -f "$RUNNER_TEMP/arms/$n/lib64/vulkan/libvulkan_lvp.so"
+            cp "$so" "$RUNNER_TEMP/arms/$n/lib64/vulkan/libvulkan_lvp.so"
+            args+=(--lib64 "$n=$RUNNER_TEMP/arms/$n/lib64")
+          done
+          set -o pipefail
+          status=0
+          # shellcheck disable=SC2086
+          scripts/bench/hot-shaders.sh "${args[@]}" $MODE --rounds "$ROUNDS" --no-quiet-gate --out bench/results | tee trial.md || status=$?
+          cat trial.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boot-${{ matrix.replica }}
+          path: bench/results/
+          if-no-files-found: ignore
