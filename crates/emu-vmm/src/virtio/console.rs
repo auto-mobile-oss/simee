@@ -724,6 +724,7 @@ mod tests {
 
     use super::*;
     use crate::irq::TestLine;
+    use crate::virtio::INT_USED_RING;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     /// A modem-like backend: greets on open, answers each write.
