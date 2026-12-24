@@ -488,9 +488,28 @@ As built (#3434): the first cut of `session_open`, `session_close` and `sessions
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
-sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, `apps`
-installation, a device created for a requirement nothing matches, the session and device caps,
-and a lease token (the lease's owner is `session:<id>`).
+sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, the session and
+device caps, and a lease token (the lease's owner is `session:<id>`).
+
+As built (#2465): `session_open` returns a device that is ready, or refuses. One deadline
+(`timeout_s`, default 600) covers creating the device, its boot, its answering an `apps` read (on an
+iPhone or iPad also SpringBoard's screen reading) and the installs; each step is given what is left,
+and a step that ends past it makes the open `not_ready`, never a late success. A step with no
+timeout of its own (`create`, `install`) isn't cut short, so the refusal can come late. The device
+goes back as it was found: apps the open installed uninstalled, a device it booted shut down, one it
+created deleted. The lease is taken for the deadline and set to `ttl_s` when the device is ready.
+
+- **Created**: only when no device matches at all (every match held stays `device_cap`), under the
+  host's verdict. `sim_core::broker::requirement::provision` picks the device type and runtime from
+  what is installed. Without a defaults source an omitted `os` is the newest installed release that
+  fits, not "never the newest" as above. The device is tagged `created_by: broker` and its `reset`
+  baseline is captured before anything is installed. It isn't deleted at close: the next open of the
+  requirement reuses it, and `reclaim {created_by: "broker"}` removes the ones left.
+- **`apps`**: an entry with a path separator is a file to install (absolute, `if_changed`), any other
+  an id that must be there. They stay out of the profile key. What the open added is in the session's
+  record, so a close, a lapse or a restart removes it even where the device has no baseline.
+- **Close**: `clean` is the receipt's `outcome == clean`. A `reset` that ran and answered `clean:
+  false` is `pending`, with what it left in `reset_left`.
 
 As built (#4122): `session_open {provider}` leases a hosted Android device instead of matching a
 local one. Providers are off unless `<state dir>/broker/providers.json` names them, because a hosted

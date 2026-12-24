@@ -1169,7 +1169,7 @@ enum Cmd {
         confirm: bool,
     },
     /// Open a broker session on a device matching a requirement (JSON), as JSON.
-    SessionOpen { requirements: String, ttl_s: Option<u64> },
+    SessionOpen { requirements: String, ttl_s: Option<u64>, timeout_s: Option<u64> },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
     /// The broker's open sessions (or all of them), as JSON.
@@ -4245,12 +4245,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, ttl_s } => {
+        Cmd::SessionOpen { requirements, ttl_s, timeout_s } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
                 "{}",
-                serde_json::to_string_pretty(&call("session_open", json!({"requirements": requirements, "ttl_s": ttl_s}))?)?
+                serde_json::to_string_pretty(&call(
+                    "session_open",
+                    json!({"requirements": requirements, "ttl_s": ttl_s, "timeout_s": timeout_s})
+                )?)?
             )?
         }
         Cmd::SessionClose { session } => {
