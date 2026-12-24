@@ -1,6 +1,6 @@
 //! Resources: what a client can read without calling a tool. Devices, runtimes and form factors
 //! as JSON; for each device its info, its screen (agent-sized) and screenshot (full size), its
-//! apps, and on iOS its logs and processes; an app's preferences and a query of one of its SQLite
+//! apps, logs, processes and UI tree; an app's details, its preferences and a query of one of its SQLite
 //! databases by template; device links, all of
 //! them or one device's; and the device view's page. Each is a read of the same API method a tool calls, so a client can subscribe to
 //! it ([`crate::watch`]) instead of calling the tool again.
@@ -59,6 +59,13 @@ pub enum Target {
     Network(String),
     /// `simee://devices/{device}/apps`
     Apps(String),
+    /// `simee://devices/{device}/apps/{bundle_id}`: one app's versions, entry points and links (`app_info`).
+    App {
+        device: String,
+        bundle_id: String,
+    },
+    /// `simee://devices/{device}/tree`: every window's accessibility tree (`observe`).
+    Tree(String),
     /// `simee://devices/{device}/processes`
     Processes(String),
     /// `simee://devices/{device}/prefs/{bundle_id}` (every store) or `.../{store}` (one).
@@ -129,6 +136,8 @@ impl Target {
             Target::Logs(_) => "logs",
             Target::Network(_) => "network_flows",
             Target::Apps(_) => "apps",
+            Target::App { .. } => "app_info",
+            Target::Tree(_) => "observe",
             Target::Processes(_) => "processes",
             Target::Prefs { .. } => "prefs_read",
             Target::SdkEvents { .. } => "sdk_events",
@@ -158,6 +167,8 @@ impl Target {
             Target::Logs(d) => leaf(d, "logs"),
             Target::Network(d) => leaf(d, "network"),
             Target::Apps(d) => leaf(d, "apps"),
+            Target::App { device, bundle_id } => leaf(device, &format!("apps/{}", encode(bundle_id))),
+            Target::Tree(d) => leaf(d, "tree"),
             Target::Processes(d) => leaf(d, "processes"),
             Target::Prefs { device, bundle_id, store } => {
                 let base = leaf(device, &format!("prefs/{}", encode(bundle_id)));
@@ -276,7 +287,11 @@ pub fn parse(uri: &str) -> Option<Target> {
         "screenshot" => Target::Screenshot(device),
         "logs" => Target::Logs(device),
         "network" => Target::Network(device),
-        "apps" => Target::Apps(device),
+        "apps" => match parts.next() {
+            None => Target::Apps(device),
+            Some(bundle_id) => Target::App { device, bundle_id: segment(Some(bundle_id))? },
+        },
+        "tree" => Target::Tree(device),
         "processes" => Target::Processes(device),
         "links" => Target::DeviceLinks(device),
         "prefs" => {
@@ -329,7 +344,7 @@ pub fn templates(toolsets: &Toolsets) -> Value {
         {"uriTemplate": "simee://devices/{device}/screenshot", "name": "screenshot", "title": "Screenshot", "mimeType": "image/png",
          "description": "The device's screen now at the device's own size, as a PNG (a booted device)."},
         {"uriTemplate": "simee://devices/{device}/logs", "name": "logs", "title": "Device logs", "mimeType": "text/plain",
-         "description": "The newest 200 lines of the last 5 seconds of the device's unified log (the `logs` method; iOS). A \
+         "description": "The newest 200 lines of the last 5 seconds of the device's log (the `logs` method: the unified log on iOS, logcat on Android). A \
                          subscription says when new lines arrived, once a second at most."},
         {"uriTemplate": "simee://devices/{device}/network", "name": "network", "title": "Device requests", "mimeType": "application/json",
          "description": "The requests the device's inspection or shaping proxy has logged, newest last, without bodies and with credential \
@@ -339,9 +354,15 @@ pub fn templates(toolsets: &Toolsets) -> Value {
                          after an update, if the proxy's `proxy_id` is not the one you last saw (a restart, even one that has \
                          logged more requests than you hold), read `network_flows` from 0."},
         {"uriTemplate": "simee://devices/{device}/apps", "name": "apps", "title": "Installed apps", "mimeType": "application/json",
-         "description": "The device's installed bundle ids (the `apps` method; iOS)."},
+         "description": "The device's installed third-party apps, by bundle id or package name (the `apps` method)."},
+        {"uriTemplate": "simee://devices/{device}/apps/{bundle_id}", "name": "app", "title": "App details", "mimeType": "application/json",
+         "description": "One installed app's version and build, signing, entry points and deep links (the `app_info` method). `bundle_id` \
+                         is the app's bundle id or package name."},
+        {"uriTemplate": "simee://devices/{device}/tree", "name": "tree", "title": "UI tree", "mimeType": "application/json",
+         "description": "Every window's accessibility tree now, as the `observe` method answers (a booted device). A subscription says when \
+                         what is on the screen changed (a window, a node, the focus), once a second at most."},
         {"uriTemplate": "simee://devices/{device}/processes", "name": "processes", "title": "Device processes", "mimeType": "application/json",
-         "description": "The device's processes with CPU and memory (the `processes` method; iOS). A subscription says when a \
+         "description": "The device's processes with CPU and memory (the `processes` method). A subscription says when a \
                          process starts or exits, not when its CPU moves."},
         {"uriTemplate": "simee://devices/{device}/links", "name": "device-links", "title": "Device links", "mimeType": "application/json",
          "description": "The links the device is in (a watch and its phone, a headset and its phone), each with its kind, members and \
@@ -384,8 +405,8 @@ pub fn templates(toolsets: &Toolsets) -> Value {
 }
 
 /// `resources/list`: the fixed resources, then each device's. A screen is listed for a booted
-/// device; logs and processes for a booted iOS one, apps for an iOS one (Android's console is
-/// the `console` tool). Preferences are by template only: every app has some. Only what `toolsets`
+/// device, with its tree, logs and processes; its apps too, and those of an iOS one that is off.
+/// Preferences are by template only: every app has some. Only what `toolsets`
 /// serves is listed.
 pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
     let mut out = vec![
@@ -428,11 +449,14 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
             out.push(json!({"uri": device_uri(udid, "network"), "name": label("requests"), "mimeType": "application/json",
                 "description": format!("{name}'s logged requests, without bodies")}));
         }
-        if platform == "ios" {
-            if booted {
-                out.push(json!({"uri": device_uri(udid, "logs"), "name": label("logs"), "mimeType": "text/plain"}));
-                out.push(json!({"uri": device_uri(udid, "processes"), "name": label("processes"), "mimeType": "application/json"}));
-            }
+        if booted {
+            out.push(json!({"uri": device_uri(udid, "tree"), "name": label("UI tree"), "mimeType": "application/json",
+                "description": format!("{name}'s windows and their accessibility trees")}));
+            out.push(json!({"uri": device_uri(udid, "logs"), "name": label("logs"), "mimeType": "text/plain"}));
+            out.push(json!({"uri": device_uri(udid, "processes"), "name": label("processes"), "mimeType": "application/json"}));
+        }
+        // A simulator's apps are on the host's disk; an emulator that is off has nobody to ask.
+        if booted || platform == "ios" {
             out.push(json!({"uri": device_uri(udid, "apps"), "name": label("apps"), "mimeType": "application/json"}));
         }
     }
@@ -536,6 +560,8 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::Device(d) => json_text(uri, &call("info", json!({"device": d}))?),
         Target::Network(d) => json_text(uri, &call("network_flows", json!({"device": d}))?),
         Target::Apps(d) => json_text(uri, &call("apps", json!({"device": d}))?),
+        Target::App { device, bundle_id } => json_text(uri, &call("app_info", json!({"device": device, "bundle_id": bundle_id}))?),
+        Target::Tree(d) => json_text(uri, &call("observe", json!({"device": d}))?),
         Target::Processes(d) => json_text(uri, &call("processes", json!({"device": d}))?),
         Target::Prefs { device, bundle_id, store } => json_text(uri, &prefs_call(backend, uri, &device, &bundle_id, store.as_deref())?),
         Target::SdkEvents { device, bundle_id } => json_text(uri, &call("sdk_events", json!({"device": device, "bundle_id": bundle_id}))?),
@@ -766,6 +792,11 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
             DbPoll::Read { print, .. } => Some(print),
             DbPoll::Unchanged => None,
         },
+        // The tree by what is on the screen, not by when it was read or how long that took.
+        Target::Tree(d) => {
+            let frame = passive_call(backend, "observe", json!({"device": d})).ok()?;
+            Some(hash_of(&json!([frame["displays"], frame["focus"], frame["windows"]]).to_string()))
+        }
         Target::Processes(d) => {
             let list = passive_call(backend, "processes", json!({"device": d})).ok()?;
             let Some(rows) = list.as_array() else { return Some(hash_of(&list.to_string())) };
@@ -812,6 +843,7 @@ mod tests {
             ("My Phone/2", "logs", Target::Logs("My Phone/2".into())),
             ("é", "apps", Target::Apps("é".into())),
             ("phone", "processes", Target::Processes("phone".into())),
+            ("phone", "tree", Target::Tree("phone".into())),
         ] {
             let uri = device_uri(device, leaf);
             assert!(!uri[SCHEME.len()..].contains(' ') && uri.matches('/').count() == 3 + usize::from(!leaf.is_empty()), "{uri}");
@@ -827,6 +859,9 @@ mod tests {
             Some(Target::SdkEvents { device: "p".into(), bundle_id: "com.example.app".into() })
         );
         assert_eq!(parse("simee://devices/p/sdk-events"), None);
+        let app = Target::App { device: "My Phone".into(), bundle_id: "com.example.app".into() };
+        assert_eq!(app.uri(), "simee://devices/My%20Phone/apps/com.example.app");
+        assert_eq!(parse(&app.uri()), Some(app));
         assert_eq!(parse("simee://devices/p/sdk-events/a/b"), None);
         assert_eq!(parse("simee://devices/p/prefs/com.example.app"), Some(prefs(None)));
         assert_eq!(parse("simee://devices/p/prefs/com.example.app/group%2Fa%20b"), Some(prefs(Some("group/a b"))));
@@ -851,6 +886,9 @@ mod tests {
             "simee://device/",
             "simee://devices/x/nope",
             "simee://devices/x/logs/more",
+            "simee://devices/x/tree/more",
+            "simee://devices/x/apps/",
+            "simee://devices/x/apps/b/more",
             "simee://devices/x/processes/1",
             "simee://devices/x/prefs",
             "simee://devices/x/prefs/",
@@ -903,27 +941,29 @@ mod tests {
         for fixed in [DEVICES, RUNTIMES, DEVICE_TYPES, FORM_FACTORS, CAMERA_SOURCES, LINKS, app::URI] {
             assert!(uris.contains(&fixed), "{fixed}");
         }
-        // The booted Android device: info and both screens, no iOS-only logs, apps or processes.
-        for leaf in ["", "/screen", "/screenshot"] {
+        // The booted Android device has them all.
+        for leaf in ["", "/screen", "/screenshot", "/tree", "/logs", "/apps", "/processes"] {
             assert!(uris.contains(&format!("simee://devices/phone{leaf}").as_str()), "{leaf}");
-        }
-        for leaf in ["/logs", "/apps", "/processes"] {
-            assert!(!uris.contains(&format!("simee://devices/phone{leaf}").as_str()), "{leaf}");
         }
         // The shut-down iPhone: info and apps, but nothing that needs it running.
         assert!(
             uris.contains(&format!("simee://devices/{IPHONE}").as_str())
                 && uris.contains(&format!("simee://devices/{IPHONE}/apps").as_str())
         );
-        for leaf in ["screen", "screenshot", "logs", "processes"] {
+        for leaf in ["screen", "screenshot", "tree", "logs", "processes"] {
             assert!(!uris.contains(&format!("simee://devices/{IPHONE}/{leaf}").as_str()), "{leaf}");
         }
         assert!(list.iter().all(|r| r["name"].is_string() && r["uri"].is_string()));
-        // A booted iPhone has them all.
-        fake.answer("devices", Ok(json!([{"udid": IPHONE, "name": "iPhone 17", "state": "Booted", "platform": "ios"}])));
+        // An emulator that is off has nobody to list its apps; a booted iPhone has them all.
+        fake.answer(
+            "devices",
+            Ok(json!([{"udid": IPHONE, "name": "iPhone 17", "state": "Booted", "platform": "ios"},
+            {"udid": "off", "name": "off", "state": "Shutdown", "platform": "android"}])),
+        );
         let booted = super::list(&fake, &Toolsets::all());
         let uris: Vec<&str> = booted.iter().filter_map(|r| r["uri"].as_str()).collect();
-        for leaf in ["", "/screen", "/screenshot", "/logs", "/apps", "/processes"] {
+        assert!(uris.contains(&"simee://devices/off") && !uris.contains(&"simee://devices/off/apps"));
+        for leaf in ["", "/screen", "/screenshot", "/tree", "/logs", "/apps", "/processes"] {
             assert!(uris.contains(&format!("simee://devices/{IPHONE}{leaf}").as_str()), "{leaf}");
         }
         // No devices (or a failing listing) is just the fixed ones: seven, the prototype guide and its starters.
@@ -945,6 +985,8 @@ mod tests {
                 "logs",
                 "network",
                 "apps",
+                "app",
+                "tree",
                 "processes",
                 "device-links",
                 "prefs",
@@ -964,7 +1006,7 @@ mod tests {
                 .replace("{store}", "s")
                 .replace("{path}", "p")
                 .replace("{?sql,limit}", "?sql=SELECT%201&limit=5");
-            assert!(parse(&uri).is_some(), "{uri}");
+            assert!(parse(&uri).is_some() || crate::outputs::is(&uri), "{uri}");
         }
     }
 
@@ -1112,6 +1154,14 @@ mod tests {
         assert_eq!(print("simee://devices/phone/processes"), before);
         fake.answer("processes", Ok(json!([{"pid": 1, "path": "/a"}, {"pid": 3, "path": "/b"}])));
         assert_ne!(print("simee://devices/phone/processes"), before);
+        // The tree: a later read of the same screen is nothing; a text or a window is something.
+        let frame = |seq: u64, label: &str| json!({"seq": seq, "read_ms": seq, "displays": [], "focus": null, "windows": [{"root": {"label": label}}]});
+        fake.answer("observe", Ok(frame(1, "Wi-Fi")));
+        let before = print("simee://devices/phone/tree");
+        fake.answer("observe", Ok(frame(2, "Wi-Fi")));
+        assert!(before.is_some() && print("simee://devices/phone/tree") == before);
+        fake.answer("observe", Ok(frame(3, "Bluetooth")));
+        assert_ne!(print("simee://devices/phone/tree"), before);
         // A screen is the device's frame: the same bytes are the same, without shrinking them.
         fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
         let before = print("simee://devices/phone/screen");
@@ -1170,9 +1220,9 @@ mod tests {
         let names = |sets: &Toolsets| -> Vec<String> {
             templates(sets).as_array().expect("array").iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
         };
-        // `links` is `lifecycle`'s, so a core server serves neither link resource (#427).
+        // `links` is `lifecycle`'s, so a core server serves neither link resource (#427), nor the tree and app details.
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
-        assert_eq!(names(&Toolsets::all()).len(), 13);
+        assert_eq!(names(&Toolsets::all()).len(), 15);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());

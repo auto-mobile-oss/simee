@@ -156,75 +156,77 @@ def FAULT_FETCH : Result Std.U32 := 1#u32 <<< 4#i32
     Visibility: public -/
 @[global_simps, irreducible] def RFLAGS_AC : Result Std.U64 := 1#u64 <<< 18#i32
 
-/-- [simee_emu_x86walk::{impl core::clone::Clone for simee_emu_x86walk::Kind}::clone]:
+/-- [simee_emu_x86walk::{impl core::clone::Clone for simee_emu_x86walk::Operation}::clone]:
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:9-83:14
     Visibility: public -/
-def Kind.Insts.CoreCloneClone.clone (self : Kind) : Result Kind := do
+def Operation.Insts.CoreCloneClone.clone
+  (self : Operation) : Result Operation := do
   ok self
 
-/-- Trait implementation: [simee_emu_x86walk::{impl core::clone::Clone for simee_emu_x86walk::Kind}]
+/-- Trait implementation: [simee_emu_x86walk::{impl core::clone::Clone for simee_emu_x86walk::Operation}]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:9-83:14 -/
 @[reducible]
-def Kind.Insts.CoreCloneClone : core.clone.Clone Kind := {
-  clone := Kind.Insts.CoreCloneClone.clone
+def Operation.Insts.CoreCloneClone : core.clone.Clone Operation := {
+  clone := Operation.Insts.CoreCloneClone.clone
 }
 
-/-- Trait implementation: [simee_emu_x86walk::{impl core::marker::Copy for simee_emu_x86walk::Kind}]
+/-- Trait implementation: [simee_emu_x86walk::{impl core::marker::Copy for simee_emu_x86walk::Operation}]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:16-83:20 -/
 @[reducible]
-def Kind.Insts.CoreMarkerCopy : core.marker.Copy Kind := {
-  cloneInst := Kind.Insts.CoreCloneClone
+def Operation.Insts.CoreMarkerCopy : core.marker.Copy Operation := {
+  cloneInst := Operation.Insts.CoreCloneClone
 }
 
-/-- [simee_emu_x86walk::{impl core::fmt::Debug for simee_emu_x86walk::Kind}::fmt]:
+/-- [simee_emu_x86walk::{impl core::fmt::Debug for simee_emu_x86walk::Operation}::fmt]:
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:22-83:27
     Visibility: public -/
-def Kind.Insts.CoreFmtDebug.fmt
-  (self : Kind) (f : core.fmt.Formatter) :
+def Operation.Insts.CoreFmtDebug.fmt
+  (self : Operation) (f : core.fmt.Formatter) :
   Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
   := do
   match self with
-  | Kind.Read => core.fmt.Formatter.write_str f (toStr "Read")
-  | Kind.Write => core.fmt.Formatter.write_str f (toStr "Write")
-  | Kind.Fetch => core.fmt.Formatter.write_str f (toStr "Fetch")
+  | Operation.Read => core.fmt.Formatter.write_str f (toStr "Read")
+  | Operation.Write => core.fmt.Formatter.write_str f (toStr "Write")
+  | Operation.Fetch => core.fmt.Formatter.write_str f (toStr "Fetch")
 
-/-- Trait implementation: [simee_emu_x86walk::{impl core::fmt::Debug for simee_emu_x86walk::Kind}]
+/-- Trait implementation: [simee_emu_x86walk::{impl core::fmt::Debug for simee_emu_x86walk::Operation}]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:22-83:27 -/
 @[reducible]
-def Kind.Insts.CoreFmtDebug : core.fmt.Debug Kind := {
-  fmt := Kind.Insts.CoreFmtDebug.fmt
+def Operation.Insts.CoreFmtDebug : core.fmt.Debug Operation := {
+  fmt := Operation.Insts.CoreFmtDebug.fmt
 }
 
-/-- [simee_emu_x86walk::{impl core::cmp::PartialEq<simee_emu_x86walk::Kind> for simee_emu_x86walk::Kind}::eq]:
+/-- [simee_emu_x86walk::{impl core::cmp::PartialEq<simee_emu_x86walk::Operation> for simee_emu_x86walk::Operation}::eq]:
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:29-83:38
     Visibility: public -/
-def Kind.Insts.CoreCmpPartialEqKind.eq
-  (self : Kind) (other : Kind) : Result Bool := do
+def Operation.Insts.CoreCmpPartialEqOperation.eq
+  (self : Operation) (other : Operation) : Result Bool := do
   let self1 := read_discriminant self
   let other1 := read_discriminant other
   ok (self1 = other1)
 
-/-- Trait implementation: [simee_emu_x86walk::{impl core::cmp::PartialEq<simee_emu_x86walk::Kind> for simee_emu_x86walk::Kind}]
+/-- Trait implementation: [simee_emu_x86walk::{impl core::cmp::PartialEq<simee_emu_x86walk::Operation> for simee_emu_x86walk::Operation}]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:29-83:38 -/
 @[reducible]
-def Kind.Insts.CoreCmpPartialEqKind : core.cmp.PartialEq Kind Kind := {
-  eq := Kind.Insts.CoreCmpPartialEqKind.eq
+def Operation.Insts.CoreCmpPartialEqOperation : core.cmp.PartialEq Operation
+  Operation := {
+  eq := Operation.Insts.CoreCmpPartialEqOperation.eq
 }
 
-/-- Trait implementation: [simee_emu_x86walk::{impl core::marker::StructuralPartialEq for simee_emu_x86walk::Kind}]
+/-- Trait implementation: [simee_emu_x86walk::{impl core::marker::StructuralPartialEq for simee_emu_x86walk::Operation}]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:29-83:38 -/
 @[reducible]
-def Kind.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
-  Kind := {
+def Operation.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq Operation := {
 }
 
-/-- Trait implementation: [simee_emu_x86walk::{impl core::cmp::Eq for simee_emu_x86walk::Kind}]
+/-- Trait implementation: [simee_emu_x86walk::{impl core::cmp::Eq for simee_emu_x86walk::Operation}]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 83:40-83:42 -/
 @[reducible]
-impl_def Kind.Insts.CoreCmpEq : core.cmp.Eq Kind := {
-  partialEqInst := Kind.Insts.CoreCmpPartialEqKind
+impl_def Operation.Insts.CoreCmpEq : core.cmp.Eq Operation := {
+  partialEqInst := Operation.Insts.CoreCmpPartialEqOperation
   assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    Kind.Insts.CoreCmpEq
+    Operation.Insts.CoreCmpEq
 }
 
 /-- [simee_emu_x86walk::{impl core::clone::Clone for simee_emu_x86walk::By}::clone]:
@@ -324,7 +326,7 @@ def Access.Insts.CoreFmtDebug.fmt
   (self : Access) (f : core.fmt.Formatter) :
   Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
   := do
-  let dyn := Dyn.mk _ Kind.Insts.CoreFmtDebug self.kind
+  let dyn := Dyn.mk _ Operation.Insts.CoreFmtDebug self.kind
   let dyn1 := Dyn.mk _ (core.fmt.DebugShared By.Insts.CoreFmtDebug) self.by
   core.fmt.Formatter.debug_struct_field2_finish f (toStr "Access kind by") dyn
     dyn1
@@ -341,7 +343,7 @@ def Access.Insts.CoreFmtDebug : core.fmt.Debug Access := {
     Visibility: public -/
 def Access.Insts.CoreCmpPartialEqAccess.eq
   (self : Access) (other : Access) : Result Bool := do
-  let b ← Kind.Insts.CoreCmpPartialEqKind.eq self.kind other.kind
+  let b ← Operation.Insts.CoreCmpPartialEqOperation.eq self.kind other.kind
   if b
   then By.Insts.CoreCmpPartialEqBy.eq self.by other.by
   else ok false
@@ -1219,9 +1221,9 @@ def allows
   if supervisor
   then
     match access.kind with
-    | Kind.Read => let b1 ← blocked_by_smap paging page b
-                   ok (¬ b1)
-    | Kind.Write =>
+    | Operation.Read => let b1 ← blocked_by_smap paging page b
+                        ok (¬ b1)
+    | Operation.Write =>
       let b1 ← blocked_by_smap paging page b
       if b1
       then ok false
@@ -1231,7 +1233,7 @@ def allows
         else if supervisor
              then ok (¬ paging.write_protect)
              else ok false
-    | Kind.Fetch =>
+    | Operation.Fetch =>
       if supervisor
       then
         if page.user
@@ -1258,9 +1260,9 @@ def allows
     if page.user
     then
       match access.kind with
-      | Kind.Read => let b1 ← blocked_by_smap paging page b
-                     ok (¬ b1)
-      | Kind.Write =>
+      | Operation.Read => let b1 ← blocked_by_smap paging page b
+                          ok (¬ b1)
+      | Operation.Write =>
         let b1 ← blocked_by_smap paging page b
         if b1
         then ok false
@@ -1270,7 +1272,7 @@ def allows
           else if supervisor
                then ok (¬ paging.write_protect)
                else ok false
-      | Kind.Fetch =>
+      | Operation.Fetch =>
         if supervisor
         then
           if page.user
@@ -1308,9 +1310,9 @@ def fault_code
     | By.Implicit => ok 0#u32
   let kind ←
     match access.kind with
-    | Kind.Read => ok 0#u32
-    | Kind.Write => FAULT_WRITE
-    | Kind.Fetch =>
+    | Operation.Read => ok 0#u32
+    | Operation.Write => FAULT_WRITE
+    | Operation.Fetch =>
       if paging.smep
       then FAULT_FETCH
       else if paging.no_execute
@@ -1463,9 +1465,9 @@ def arrive
   then
     let writes ←
       match access.kind with
-      | Kind.Read => ok false
-      | Kind.Write => ok true
-      | Kind.Fetch => ok false
+      | Operation.Read => ok false
+      | Operation.Write => ok true
+      | Operation.Fetch => ok false
     let bits ←
       if writes
       then do
@@ -1720,13 +1722,13 @@ def tlb.answers
     Visibility: public -/
 def tlb.usable
   (paging : Paging) (page : Page) (access : Access) : Result Bool := do
-  let (page1, k, ready) ←
+  let (page1, o, ready) ←
     match access.kind with
-    | Kind.Read => ok (page, Kind.Read, true)
-    | Kind.Write => ok (page, Kind.Write, page.dirty)
-    | Kind.Fetch => ok (page, Kind.Fetch, true)
+    | Operation.Read => ok (page, Operation.Read, true)
+    | Operation.Write => ok (page, Operation.Write, page.dirty)
+    | Operation.Fetch => ok (page, Operation.Fetch, true)
   if ready
-  then allows paging page1 { access with kind := k }
+  then allows paging page1 { access with kind := o }
   else ok false
 
 /-- [simee_emu_x86walk::tlb::current_pcid]:

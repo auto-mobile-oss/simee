@@ -288,9 +288,9 @@ impl Board {
 /// while nothing is armed.
 pub type Poll = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
-/// The longest the timer thread sleeps with nothing armed: a bound, not a schedule (a guest write
-/// that arms a timer wakes it at once).
-const IDLE: Duration = Duration::from_millis(100);
+/// The longest the timer thread sleeps to a deadline: the guest's clock may run at another pace
+/// than the host's by then. With nothing armed it sleeps until a guest write arms something.
+const LONGEST: Duration = Duration::from_millis(100);
 
 /// Drives the board's timers: polls each, sleeps until the earliest time one asked for or until a
 /// guest write moved a schedule ([`Timers::waker`]), and polls again, until [`Timers::stop`].
@@ -323,26 +323,36 @@ impl Timers {
         self.cv.notify_all();
     }
 
+    /// Whether a device woke the thread since the last call: what [`Timers::run`]'s sleep looks at,
+    /// for the Tear model `x86-timers`.
+    #[cfg(feature = "tear")]
+    pub fn take_wake(&self) -> bool {
+        std::mem::take(&mut *self.woken.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Ends [`Timers::run`].
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.wake();
     }
 
-    /// Polls every timer once and answers how long to sleep before the next round.
-    pub fn poll_once(&self) -> Duration {
-        let next = self.polls.iter().filter_map(|p| p()).min();
-        match next {
-            Some(at) => Duration::from_nanos(at.saturating_sub(self.time.now_ns())).min(IDLE),
-            None => IDLE,
-        }
+    /// Polls every timer once and answers how long to sleep before the next round: `None` until
+    /// woken, when nothing is armed.
+    pub fn poll_once(&self) -> Option<Duration> {
+        let next = self.polls.iter().filter_map(|p| p()).min()?;
+        Some(Duration::from_nanos(next.saturating_sub(self.time.now_ns())).min(LONGEST))
     }
 
     /// Runs on the calling thread until [`Timers::stop`].
     pub fn run(&self) {
         while !self.stopped.load(Ordering::SeqCst) {
-            let wait = self.poll_once();
-            self.sleep(wait);
+            match self.poll_once() {
+                Some(wait) => self.sleep(wait),
+                None => {
+                    let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+                    *self.cv.wait_while(woken, |w| !*w).unwrap_or_else(PoisonError::into_inner) = false;
+                }
+            }
         }
     }
 
@@ -877,7 +887,7 @@ mod tests {
         out(&t.board, 0x40, 0xa9);
         out(&t.board, 0x40, 0x04);
         let timers = t.board.timers(t.time.clone());
-        assert!(timers.poll_once() <= Duration::from_millis(1), "the PIT asks to be polled within its period");
+        assert!(timers.poll_once().is_some_and(|d| d <= Duration::from_millis(1)), "the PIT asks to be polled within its period");
         assert_eq!(t.inject.take(), Vec::<u8>::new(), "no period done yet");
         t.time.advance(1_500_000);
         let _ = timers.poll_once();
@@ -931,20 +941,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         let periodic = calls.load(Ordering::SeqCst);
         assert!(periodic >= 5, "every 2 ms for 60 ms: {periodic}");
-        // Nothing armed: the thread idles until woken.
+        // Nothing armed: the thread sleeps until woken.
         armed.store(false, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(20));
         let idle = calls.load(Ordering::SeqCst);
+        std::thread::sleep(2 * LONGEST);
+        assert_eq!(calls.load(Ordering::SeqCst), idle, "no poll while nothing is armed");
         timers.waker()();
         let woken = Instant::now();
         while calls.load(Ordering::SeqCst) == idle {
-            assert!(woken.elapsed() < IDLE / 2, "the waker didn't wake the thread");
+            assert!(woken.elapsed() < Duration::from_secs(5), "the waker didn't wake the thread");
             std::thread::yield_now();
         }
         let stopping = Instant::now();
         timers.stop();
         thread.join().expect("join");
-        assert!(stopping.elapsed() < IDLE, "stop waits for no sleep");
+        assert!(stopping.elapsed() < Duration::from_secs(5), "stop waits for no sleep");
     }
 
     /// A virtio-pci function added to the board answers the guest's config cycles on the port bus

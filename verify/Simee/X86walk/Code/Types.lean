@@ -28,14 +28,14 @@ structure Memory (Self : Type _) where
   compare_exchange : Self → Std.U64 → Std.U64 → Std.U64 → Result (Bool
     × Self)
 
-/-- [simee_emu_x86walk::Kind]
+/-- [simee_emu_x86walk::Operation]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 84:0-89:1
     Visibility: public -/
 @[discriminant isize]
-inductive Kind where
-| Read : Kind
-| Write : Kind
-| Fetch : Kind
+inductive Operation where
+| Read : Operation
+| Write : Operation
+| Fetch : Operation
 
 /-- [simee_emu_x86walk::By]
     Source: 'crates/emu-x86walk/src/lib.rs', lines 93:0-100:1
@@ -50,7 +50,7 @@ inductive By where
     Source: 'crates/emu-x86walk/src/lib.rs', lines 103:0-106:1
     Visibility: public -/
 structure Access where
-  kind : Kind
+  kind : Operation
   «by» : By
 
 /-- [simee_emu_x86walk::Cpu]

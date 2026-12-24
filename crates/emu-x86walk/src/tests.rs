@@ -95,13 +95,13 @@ fn lax() -> Paging {
     Paging::new(CPU, CR0_PG, PML4, CR4_PAE, 0, 0)
 }
 
-fn access(kind: Kind, by: By) -> Access {
+fn access(kind: Operation, by: By) -> Access {
     Access { kind, by }
 }
 
-const READ: Access = Access { kind: Kind::Read, by: By::User };
-const WRITE: Access = Access { kind: Kind::Write, by: By::User };
-const FETCH: Access = Access { kind: Kind::Fetch, by: By::User };
+const READ: Access = Access { kind: Operation::Read, by: By::User };
+const WRITE: Access = Access { kind: Operation::Write, by: By::User };
+const FETCH: Access = Access { kind: Operation::Fetch, by: By::User };
 
 fn page(outcome: Outcome) -> Page {
     match outcome {
@@ -306,11 +306,11 @@ fn rights_follow_the_manual() {
                 // Supervisor-mode accesses, explicit and implicit.
                 for by in [By::Supervisor, By::Implicit] {
                     let data = !user || !smap || (ac && by == By::Supervisor);
-                    assert_eq!(mapped(&ram, &paging, access(Kind::Read, by)), data);
-                    assert_eq!(mapped(&ram, &paging, access(Kind::Write, by)), data && (writable || !wp));
+                    assert_eq!(mapped(&ram, &paging, access(Operation::Read, by)), data);
+                    assert_eq!(mapped(&ram, &paging, access(Operation::Write, by)), data && (writable || !wp));
                 }
                 let runs = if user { !smep && !xd } else { !xd };
-                assert_eq!(mapped(&ram, &paging, access(Kind::Fetch, By::Supervisor)), runs);
+                assert_eq!(mapped(&ram, &paging, access(Operation::Fetch, By::Supervisor)), runs);
             }
         }
     }
@@ -329,10 +329,10 @@ fn fault_codes_describe_the_access() {
         (READ, 0b00100),
         (WRITE, 0b00110),
         (FETCH, 0b10100),
-        (supervisor(Kind::Read), 0),
-        (supervisor(Kind::Write), 0b00010),
-        (supervisor(Kind::Fetch), 0b10000),
-        (access(Kind::Write, By::Implicit), 0b00010),
+        (supervisor(Operation::Read), 0),
+        (supervisor(Operation::Write), 0b00010),
+        (supervisor(Operation::Fetch), 0b10000),
+        (access(Operation::Write, By::Implicit), 0b00010),
     ] {
         assert_eq!(code(&none, &strict(), access), want, "{access:?}");
     }
@@ -343,8 +343,8 @@ fn fault_codes_describe_the_access() {
     assert_eq!(code(&with(3, 0, U), &strict(), READ), 0b00101);
     assert_eq!(code(&with(4, 0, W), &strict(), WRITE), 0b00111);
     assert_eq!(code(&with(2, XD, 0), &strict(), FETCH), 0b10101);
-    assert_eq!(code(&small(), &strict(), supervisor(Kind::Read)), 0b00001, "SMAP");
-    assert_eq!(code(&small(), &strict(), supervisor(Kind::Fetch)), 0b10001, "SMEP");
+    assert_eq!(code(&small(), &strict(), supervisor(Operation::Read)), 0b00001, "SMAP");
+    assert_eq!(code(&small(), &strict(), supervisor(Operation::Fetch)), 0b10001, "SMEP");
 }
 
 // SDM 5.8: A in every entry used, D only in the one that maps the page and only for a write.
@@ -358,12 +358,12 @@ fn accessed_and_dirty_bits_are_set() {
             }
             let before = ram.words.clone();
             let found = page(walk(&mut ram, &strict(), VA, access));
-            assert_eq!(found.dirty, access.kind == Kind::Write);
+            assert_eq!(found.dirty, access.kind == Operation::Write);
             for l in 1..=5 {
                 let added = ram.words[&slot(l)] ^ before[&slot(l)];
                 let want = if l > 4 || l < level {
                     0
-                } else if l == level && access.kind == Kind::Write {
+                } else if l == level && access.kind == Operation::Write {
                     A | D
                 } else {
                     A
@@ -557,5 +557,5 @@ fn a_cached_page_that_refuses_is_not_the_last_word() {
     assert!(!usable(&strict(), clean, WRITE), "the walk sets D");
     let dirty = page(walk(&mut small(), &strict(), VA, WRITE));
     assert!(usable(&strict(), dirty, WRITE));
-    assert!(!usable(&strict(), dirty, access(Kind::Read, By::Supervisor)), "SMAP is checked on every access");
+    assert!(!usable(&strict(), dirty, access(Operation::Read, By::Supervisor)), "SMAP is checked on every access");
 }

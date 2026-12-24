@@ -9,7 +9,7 @@
 //! what either asks.
 
 use crate::{
-    Access, CR0_PG, CR4_PAE, CR4_PCIDE, CR4_PGE, CR4_PKE, CR4_PSE, CR4_SMEP, Kind, Page, Paging, allows, is_canonical, offset_mask,
+    Access, CR0_PG, CR4_PAE, CR4_PCIDE, CR4_PGE, CR4_PKE, CR4_PSE, CR4_SMEP, Operation, Page, Paging, allows, is_canonical, offset_mask,
 };
 
 /// A cached translation.
@@ -42,9 +42,9 @@ pub fn answers(entry: Entry, va: u64, pcid: u16) -> bool {
 /// When Reporting a Page Fault Exception"), and a first write has to set the dirty bit (SDM 5.8).
 pub fn usable(paging: &Paging, page: Page, access: Access) -> bool {
     let ready = match access.kind {
-        Kind::Read => true,
-        Kind::Write => page.dirty,
-        Kind::Fetch => true,
+        Operation::Read => true,
+        Operation::Write => page.dirty,
+        Operation::Fetch => true,
     };
     ready && allows(paging, page, access)
 }

@@ -81,7 +81,7 @@ pub trait Memory {
 
 /// What an access does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub enum Operation {
     Read,
     /// A write, or the read of a read-modify-write.
     Write,
@@ -101,7 +101,7 @@ pub enum By {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Access {
-    pub kind: Kind,
+    pub kind: Operation,
     pub by: By,
 }
 
@@ -328,10 +328,10 @@ pub fn allows(paging: &Paging, page: Page, access: Access) -> bool {
     }
     match access.kind {
         // SMEP: supervisor mode doesn't execute user pages.
-        Kind::Fetch => !(supervisor && page.user && paging.smep) && !(paging.no_execute && page.no_execute),
-        Kind::Read => !blocked_by_smap(paging, page, access.by),
+        Operation::Fetch => !(supervisor && page.user && paging.smep) && !(paging.no_execute && page.no_execute),
+        Operation::Read => !blocked_by_smap(paging, page, access.by),
         // Supervisor writes ignore R/W while CR0.WP is 0.
-        Kind::Write => !blocked_by_smap(paging, page, access.by) && (page.writable || (supervisor && !paging.write_protect)),
+        Operation::Write => !blocked_by_smap(paging, page, access.by) && (page.writable || (supervisor && !paging.write_protect)),
     }
 }
 
@@ -355,9 +355,9 @@ pub fn fault_code(paging: &Paging, access: Access, cause: u32) -> u32 {
         By::Implicit => 0,
     };
     let kind = match access.kind {
-        Kind::Read => 0,
-        Kind::Write => FAULT_WRITE,
-        Kind::Fetch => {
+        Operation::Read => 0,
+        Operation::Write => FAULT_WRITE,
+        Operation::Fetch => {
             if paging.smep || paging.no_execute {
                 FAULT_FETCH
             } else {
@@ -423,9 +423,9 @@ fn arrive<M: Memory>(memory: &mut M, paging: &Paging, access: Access, address: u
         return Outcome::Fault(fault_code(paging, access, FAULT_PRESENT));
     }
     let writes = match access.kind {
-        Kind::Read => false,
-        Kind::Write => true,
-        Kind::Fetch => false,
+        Operation::Read => false,
+        Operation::Write => true,
+        Operation::Fetch => false,
     };
     let bits = if writes { ACCESSED | DIRTY } else { ACCESSED };
     if !mark(memory, address, entry, bits) {
