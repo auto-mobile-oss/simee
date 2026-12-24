@@ -59,7 +59,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // nothing more.
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
-        "act" | "global_action" | "set_ui_state" => Act,
+        "act" | "global_action" | "set_ui_state" | "share_sheet" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
@@ -725,7 +725,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" | "set_ui_state" => Input,
+        "act" | "global_action" | "set_ui_state" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,

@@ -298,3 +298,51 @@ fn a_sheet_serializes_with_snake_case_kinds() {
     assert_eq!(v["targets"][2]["kind"], "action");
     assert!(v["targets"][0].get("position").is_none());
 }
+
+#[test]
+fn a_target_is_named_by_its_label_or_app_and_a_repeat_is_the_same_one() {
+    let row = |label: &str, suggested, position: Option<(u32, u32)>| ShareTarget {
+        label: label.into(),
+        title: "App".into(),
+        kind: TargetKind::App,
+        app_id: Some("com.example.app".into()),
+        position: position.map(|(row, column)| Position { row, column }),
+        suggested,
+        bounds: Bounds { x: 0, y: 0, width: 10, height: 10 },
+        node: (1, "k".into()),
+        off_screen: false,
+    };
+    let sheet = |targets| Sheet {
+        kind: SheetKind::AndroidIntentresolver,
+        targets,
+        collapsed: false,
+        handle: None,
+        list: None,
+        outside: None,
+    };
+    let s = sheet(vec![row("Send", true, Some((0, 0))), row("Send", false, Some((4, 1))), row("Print", true, Some((0, 1)))]);
+    assert_eq!(s.matching(&By::Label("Send".into())).len(), 1, "the strip repeats the list");
+    assert_eq!(s.matching(&By::Label("App".into())).len(), 2, "the title names it too");
+    assert_eq!(s.matching(&By::App("com.example.app".into())).len(), 2);
+    assert!(s.matching(&By::Label("send".into())).is_empty(), "exactly");
+    assert!(row("Send", false, Some((4, 1))).is(&row("Send", false, Some((4, 1)))));
+    assert!(!row("Send", false, Some((4, 1))).is(&row("Send", false, Some((5, 1)))));
+    assert!(row("Send", false, None).is(&row("Send", false, None)) && !row("Send", false, None).is(&row("Print", false, None)));
+}
+
+#[test]
+fn an_ios_sheet_closes_by_a_tap_the_sheet_does_not_cover() {
+    for file in ["ios26-activityviewcontroller-observe.json", "ios27-activityviewcontroller-observe.json"] {
+        let f = ios(file);
+        let s = detect_sheet(&f).unwrap();
+        let (x, y) = s.outside.unwrap_or_else(|| panic!("{file}: no free part"));
+        let covers = |id_: &str| {
+            let n = f.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk).rfind(|n| id(n) == Some(id_)).unwrap();
+            holds(n.bounds.unwrap(), (x, y))
+        };
+        assert!(covers("PopoverDismissRegion") && !covers("ShareSheet.RemoteContainerView"), "{file}: {x},{y}");
+    }
+    let b = |x, y, width, height| Bounds { x, y, width, height };
+    assert_eq!(outside(b(0, 0, 100, 200), b(0, 80, 100, 120)), Some((50, 40)), "above the sheet");
+    assert_eq!(outside(b(0, 0, 100, 200), b(0, 0, 100, 200)), None, "all of it covered");
+}

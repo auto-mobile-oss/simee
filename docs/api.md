@@ -3353,6 +3353,18 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
   ([observe.md "Actions"](observe.md#actions)). `tap`, `swipe` and `type` keep working on
   coordinates.
 
+## Share sheet (`share_sheet`)
+
+`share_sheet {device, action, label?, bundle_id?, backend?}` works the share sheet an app has open, on Android (API 30 and newer) and iOS (#4100).
+
+- `action: list` answers the targets that show: `{label, title, kind, app_id?, bounds}`. `kind` is `app`, `direct` (Android's people and conversations) or `action` (Copy, Print, More).
+- `action: select` taps one: by `label`, which is a target's label or title exactly, or on Android by `bundle_id`. A collapsed Android sheet is opened and its whole list looked through first, so a name two targets have is refused before anything is tapped. An iOS target out of sight is scrolled to. `closed` says whether the sheet went away: Copy closes it, More doesn't.
+- `action: dismiss` closes the sheet (Back on Android, a tap beside the sheet on iOS) and answers once it is gone.
+
+```bash
+simee share-sheet emulator-5554 select --bundle-id com.google.android.apps.messaging
+```
+
 ## System alerts (`system_alert`)
 
 `system_alert {device, press?, backend?}` reads the alert on top of the screen: on Android an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`; on iOS (#4560) a permission or paste prompt, or an app's own alert. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. iOS reads the accessibility helper's frame and presses as `act click` does (`via` is `ax`, or `hid` for the tap after a refused press); it has no stock path, since `simctl` neither reads nor presses an alert. A permission prompt there is an alert with a refusal button (`Don’t Allow`, `Ask App Not to Track`, and the system's own wording in other languages), AutoMobile's rule; beside one, `OK` or `Continue` is the button `accept` presses when no button says allow. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.

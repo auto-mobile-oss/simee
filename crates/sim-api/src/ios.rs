@@ -7822,6 +7822,7 @@ mod tests {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
                 }
+                "share_sheet" => p["action"] = json!("list"),
                 "set_ui_state" => {
                     p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
                     p["direction"] = json!("down");
