@@ -4306,6 +4306,18 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
     Ok(json!({"orientation": next.as_str()}))
 }
 
+/// How the device in `p` is held, for the journal (#2462): what a bare `rotate` steps from. An
+/// iPhone Duo's isn't readable: backboardd's orientation doesn't follow its turns.
+pub(crate) fn turn_now(s: &mut Session, p: &Value) -> Result<&'static str, String> {
+    let device = s.device(p)?;
+    let info = device.info();
+    if duo::folds(&info.device_type_id) {
+        return Err(format!("how {} is turned can't be read back", info.name));
+    }
+    let held = device.orientation().map_err(err)?.or_else(|| known_orientation(&info.udid));
+    held.map(Orientation::as_str).ok_or_else(|| "the device lies flat: it has no orientation to go back to".into())
+}
+
 /// `rotate` on an iPhone Duo (#3055). Its inner screen ignores the orientation event (#880) and
 /// backboardd's orientation doesn't follow a turn, so a bare rotate steps clockwise from the
 /// orientation the lit screen shows ([`crate::duo::shown`]), as the desktop's Rotate does, or on

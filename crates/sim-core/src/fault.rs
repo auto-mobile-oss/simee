@@ -301,7 +301,9 @@ impl Fault {
             }
             Fault::Inactive { package, on } => {
                 check_package(package)?;
-                vec![argv(&["am", "set-inactive", package, if *on { "true" } else { "false" }])]
+                let set = argv(&["am", "set-inactive", package, if *on { "true" } else { "false" }]);
+                // No app is idle while the device charges, whatever its bucket.
+                if *on { vec![argv(&["dumpsys", "battery", "unplug"]), set] } else { vec![set] }
             }
             Fault::BatterySaver(true) => {
                 vec![argv(&["dumpsys", "battery", "unplug"]), argv(&["settings", "put", "global", "low_power", "1"])]
@@ -355,7 +357,9 @@ impl Fault {
 /// The shell line that starts the memory holder, detached: a subshell reads `mb` MiB (as base64,
 /// three quarters of that in random bytes, so the variable holds about `mb`) into a variable,
 /// writes `READY` to [`MEMORY_LOG`] and sleeps [`MEMORY_HOLD_SECS`]. Its pid and `mb` go to
-/// [`MEMORY_FILE`]. Random bytes don't compress, so zram can't hide them.
+/// [`MEMORY_FILE`]. Random bytes don't compress, so zram can't hide them. The subshell drops adb's
+/// streams with `exec`: redirections written after the `)` leave mksh holding copies of them (fd 10
+/// and up) for as long as it runs, and adb waits for whoever holds its streams.
 pub fn memory_start(mb: u32) -> Result<Argv, String> {
     if !(1..=MEMORY_MAX_MB).contains(&mb) {
         return Err(format!("`mb` must be 1 to {MEMORY_MAX_MB} MiB, not {mb}"));
@@ -363,7 +367,7 @@ pub fn memory_start(mb: u32) -> Result<Argv, String> {
     let bytes = u64::from(mb) * (1 << 20) / 4 * 3;
     let script = format!(
         "rm -f {MEMORY_LOG}; \
-         ( v=$(head -c {bytes} /dev/urandom | base64 | tr -d '\\n'); echo READY > {MEMORY_LOG}; sleep {MEMORY_HOLD_SECS} ) </dev/null >/dev/null 2>&1 & \
+         ( exec </dev/null >/dev/null 2>&1; v=$(head -c {bytes} /dev/urandom | base64 | tr -d '\\n'); echo READY > {MEMORY_LOG}; sleep {MEMORY_HOLD_SECS} ) & \
          p=$!; if ! echo \"$p {mb}\" > {MEMORY_FILE}; then kill $p; echo \"simee: can't write {MEMORY_FILE} (is /data read-only?)\" >&2; exit 1; fi"
     );
     Ok(vec!["sh".to_owned(), "-c".to_owned(), script])
@@ -495,9 +499,11 @@ pub fn get_bucket(package: &str) -> Result<Argv, String> {
     Ok(argv(&["am", "get-standby-bucket", package]))
 }
 
-/// `dumpsys battery reset`, once neither doze nor battery saver needs the device on battery.
-pub fn replug(state: &State) -> Option<Argv> {
-    (state.doze != Some(true) && state.battery_saver != Some(true)).then(|| argv(&["dumpsys", "battery", "reset"]))
+/// `dumpsys battery reset`, once neither doze, battery saver nor an app simee made inactive needs the
+/// device on battery.
+pub fn replug(state: &State, record: &Record) -> Option<Argv> {
+    let idle_app = record.packages.iter().any(|p| p.inactive);
+    (state.doze != Some(true) && state.battery_saver != Some(true) && !idle_app).then(|| argv(&["dumpsys", "battery", "reset"]))
 }
 
 /// A partition's size and free space, from `df`.
@@ -699,6 +705,8 @@ pub struct Step {
     pub optional_service: bool,
     /// The record flag the step puts back, cleared once it succeeds.
     pub system: Option<System>,
+    /// Run as root where the device gives it (`pm unhide`), as the user adb is where not.
+    pub root: bool,
 }
 
 /// A system-wide change the [`Record`] keeps a flag for.
@@ -742,7 +750,7 @@ impl Record {
 /// Every step of a reset, in order: each device-wide fault off whether or not simee turned it on,
 /// each app in the record put back, the ballast removed, and the battery service last.
 pub fn reset_plan(record: &Record) -> Vec<Step> {
-    let device = |argv: Argv| Step { argv, package: None, optional_service: false, system: None };
+    let device = |argv: Argv| Step { argv, package: None, optional_service: false, system: None, root: false };
     let sys = |argv: Argv, system| Step { system: Some(system), ..device(argv) };
     let mut steps = vec![
         device(argv(&["dumpsys", "deviceidle", "unforce"])),
@@ -764,7 +772,7 @@ pub fn reset_plan(record: &Record) -> Vec<Step> {
             steps.push(app(argv(&["cmd", "app_hibernation", "set-state", "--user", "0", &p.package, "false"])));
         }
         if p.hidden {
-            steps.push(app(argv(&["pm", "unhide", "--user", "0", &p.package])));
+            steps.push(Step { root: true, ..app(argv(&["pm", "unhide", "--user", "0", &p.package])) });
         }
         if p.disabled {
             steps.push(app(argv(&["pm", "enable", "--user", "0", &p.package])));
@@ -1004,7 +1012,10 @@ mod tests {
             (Fault::Doze(false), vec!["dumpsys deviceidle unforce"]),
             (Fault::StandbyBucket { package: "com.example.app".into(), bucket: 40 }, vec!["am set-standby-bucket com.example.app rare"]),
             (Fault::StandbyBucket { package: "com.example.app".into(), bucket: 5 }, vec!["am set-standby-bucket com.example.app 5"]),
-            (Fault::Inactive { package: "com.example.app".into(), on: true }, vec!["am set-inactive com.example.app true"]),
+            (
+                Fault::Inactive { package: "com.example.app".into(), on: true },
+                vec!["dumpsys battery unplug", "am set-inactive com.example.app true"],
+            ),
             (Fault::Inactive { package: "com.example.app".into(), on: false }, vec!["am set-inactive com.example.app false"]),
             (Fault::BatterySaver(true), vec!["dumpsys battery unplug", "settings put global low_power 1"]),
             (Fault::BatterySaver(false), vec!["settings put global low_power 0"]),
@@ -1179,7 +1190,7 @@ Idle=true
                 hibernated: None,
             }]
         );
-        assert_eq!(replug(&st), None);
+        assert_eq!(replug(&st, &Record::default()), None);
     }
 
     #[test]
@@ -1193,7 +1204,10 @@ Idle=true
             (Some(false), Some(false), Some(false), Some(false))
         );
         assert_eq!((st.thermal_status.as_deref(), st.ballast_bytes), (Some("none"), None));
-        assert_eq!(replug(&st).map(|a| a.join(" ")).as_deref(), Some("dumpsys battery reset"));
+        assert_eq!(replug(&st, &Record::default()).map(|a| a.join(" ")).as_deref(), Some("dumpsys battery reset"));
+        let mut idle = Record::default();
+        idle.note_inactive("com.example.app", true);
+        assert_eq!(replug(&st, &idle), None, "an app is idle only on battery");
         // API 28: no thermal service, and nothing else printed.
         let old = "@simee:doze\n@simee:thermal\n@simee:low_power\n0\n";
         let st = parse_state(old, &Record::default());
@@ -1201,7 +1215,7 @@ Idle=true
         assert_eq!(st.battery_saver, Some(false));
         // Battery saver alone still needs the device on battery.
         let saver = parse_state("@simee:low_power\n1\n", &Record::default());
-        assert_eq!(replug(&saver), None);
+        assert_eq!(replug(&saver, &Record::default()), None);
     }
 
     #[test]
@@ -1240,6 +1254,8 @@ Idle=true
         assert!(start[2].contains("head -c 402653184 /dev/urandom | base64"), "{}", start[2]);
         assert!(start[2].contains("echo READY > /data/local/tmp/simee-memory-pressure.log"));
         assert!(start[2].contains("sleep 3600") && start[2].contains("echo \"$p 512\" > /data/local/tmp/simee-memory-pressure"));
+        // The holder lets go of adb's streams itself: after the `)` mksh would keep copies of them.
+        assert!(start[2].contains("( exec </dev/null >/dev/null 2>&1; ") && start[2].contains(" ) & p=$!"), "{}", start[2]);
         // A holder whose pid can't be written (a read-only /data) is stopped, not left running.
         assert!(start[2].contains("then kill $p;") && start[2].contains("exit 1"));
         assert!(memory_start(0).is_err() && memory_start(8193).is_err() && memory_start(8192).is_ok());

@@ -3140,6 +3140,11 @@ isn't in `backend::DECLARED` until it is).
   permissive or read-only is left alone, and so is an app already disabled, hidden or hibernated: neither is recorded, so a reset
   doesn't put them back. A reset reads the mode first, so after a reboot (enforcing, writable again) it clears the record instead of failing,
   and it makes `/data` writable before anything else writes to it.
+- `package_hide` runs as root the same way: Android 16 refuses `pm hide` to adb's own user (MANAGE_USERS). Without root it is still
+  tried, and the refusal is the error.
+- `inactive` unplugs the battery first, as Doze and battery saver do: Android calls no app idle while the device charges. Some
+  system apps (Google's Clock on API 36) stay active all the same; the answer's `inactive` is what Android says, with a `note`.
+- `trim_memory` at a level the process already has or is past answers `already: true`; `am` calls that repeat an error.
 - `memory_pressure {mb}` keeps a shell process holding `mb` MiB of random bytes (at most 8192, for an hour at most).
   Stock backend has no helper binary to build, so the holder is a shell variable; peak use while it fills is about twice `mb`.
 - `kill_profile {profile, bundle_id}` applies a bundle of the kinds above, as data in `sim_core::fault::PROFILES`. The

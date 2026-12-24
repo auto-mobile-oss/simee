@@ -201,7 +201,7 @@ impl<'a> Params<'a> {
 
     /// A selector: the `selector` mapping, else the selector keys written beside the tool. The
     /// keys that say how it compares (`exactText`, `caseSensitive`, `match`, `index`,
-    /// `selectionStrategy`) go with it wherever they are written, as AutoMobile's `tapOn` takes them.
+    /// `selectionStrategy`, `container`, `sibling`) go with it wherever they are written, as AutoMobile's `tapOn` takes them.
     fn selector(&mut self) -> Result<Map<String, Value>, PlanError> {
         let mut out = match self.take(&["selector"]) {
             Some(Value::Object(m)) => m,
@@ -216,7 +216,8 @@ impl<'a> Params<'a> {
                 m
             }
         };
-        if !out.is_empty() {
+        // `sibling: {<selector>}` names an element by itself: the clickable one beside its anchor.
+        if !out.is_empty() || self.left.get("sibling").is_some_and(Value::is_object) {
             for k in SELECTOR_MODIFIERS {
                 if let Some(v) = self.take(&[k]) {
                     out.entry((*k).to_string()).or_insert(v);
@@ -260,7 +261,7 @@ impl<'a> Params<'a> {
 const SELECTOR_KEYS: &[&str] = &["text", "textAny", "id", "elementId", "resourceId", "contentDescription", "testTag", "className"];
 
 /// The keys beside a selector that say how it compares and which of its matches it means.
-const SELECTOR_MODIFIERS: &[&str] = &["exactText", "caseSensitive", "match", "index", "selectionStrategy"];
+const SELECTOR_MODIFIERS: &[&str] = &["exactText", "caseSensitive", "match", "index", "selectionStrategy", "container", "sibling"];
 
 const DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
 
@@ -407,7 +408,7 @@ fn set_device_state(p: &mut Params) -> Result<Vec<Call>, PlanError> {
 
 /// AutoMobile's `highlight`: a red hand-drawn circle around the element its selector finds
 /// (`text`, `elementId`, or `selector`), or around an explicit `shape` bounds. The other keys
-/// (`timeoutMs`, `description`, `container`, `selectionStrategy`, ...) stay in `ignored`: simee's
+/// (`timeoutMs`, `description`, ...) stay in `ignored`: simee's
 /// `highlight` has no equivalent.
 fn highlight(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let selector = p.selector()?;

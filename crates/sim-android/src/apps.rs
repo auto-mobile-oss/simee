@@ -83,7 +83,7 @@ pub use sim_core::startup::Kind as StartKind;
 
 /// What a call that needs the adb binary says when the host has none.
 pub const NO_ADB: &str = "adb not found: install the SDK's platform-tools (`emu -provision-package platform-tools`) or put adb on the PATH";
-use sim_core::startup::{AmStart, parse_am_start};
+use sim_core::startup::{AmStart, leaving, parse_am_start};
 
 /// The keys that leave an app: Back finishes its activity, Home sends its task to the background.
 const KEYCODE_HOME: u32 = 3;
@@ -95,14 +95,17 @@ const KEY_SETTLE: Duration = Duration::from_millis(700);
 /// The tests' adb is a script that settles at once.
 #[cfg(test)]
 const KEY_SETTLE: Duration = Duration::from_millis(20);
+/// How long an app gets to stop after the key, on top of `KEY_SETTLE`; one that keeps an activity
+/// paused behind another is started all the same, and `am`'s answer decides.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What `startup_time` measured.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Startup {
     pub activity: String,
-    /// The starts of the kind asked for, in order.
-    pub runs: Vec<AmStart>,
-    /// The `LaunchState` of each start that was another kind.
+    /// The `TotalTime` of each start of the kind asked for, in ms, in order.
+    pub runs: Vec<u64>,
+    /// The `LaunchState` of each start that was another kind, or that `am` gave no time for.
     pub discarded: Vec<String>,
 }
 
@@ -468,9 +471,9 @@ impl Adb {
     /// Times `runs` starts of the app of `kind` (#166) with `am start -W`, whose `TotalTime` is the
     /// logcat `Displayed` time. Cold stops the app first (`-S`). Warm and hot first start it, then
     /// before each timed start press Back (the activity finishes, the process lives) or Home (the
-    /// task goes to the background) and let the system settle for `KEY_SETTLE`. A start whose
-    /// `LaunchState` isn't the kind asked for (a warm start that found no process) is left out
-    /// and named in `discarded`; the app is started again before the next one, and the call
+    /// task goes to the background), let the system settle for `KEY_SETTLE` and wait until the app
+    /// has stopped. A start whose `LaunchState` isn't the kind asked for (a warm start that found no
+    /// process) or that has no `TotalTime` is left out and named in `discarded`; the app is started again before the next one, and the call
     /// gives up after twice as many starts as `runs`.
     pub fn startup_time(&self, package: &str, kind: StartKind, runs: usize) -> Result<Startup, String> {
         let package = package_name(package)?;
@@ -493,20 +496,34 @@ impl Adb {
                 }
                 self.shell(&format!("input keyevent {key}"), self.deadlines.query)?;
                 sleep(KEY_SETTLE);
+                self.await_stopped(package)?;
             }
             let start = self.start_w(&activity, kind == StartKind::Cold)?;
-            match start.state.as_deref() {
-                Some(state) if !kind.matches(state) => {
+            match (start.state.as_deref(), start.total_ms) {
+                (Some(state), Some(_)) if !kind.matches(state) => {
                     discarded.push(state.to_owned());
                     primed = false;
                 }
-                _ => timed.push(start),
+                (_, Some(ms)) => timed.push(ms),
+                (state, None) => {
+                    discarded.push(format!("{} with no TotalTime", state.unwrap_or("a start")));
+                    primed = false;
+                }
             }
         }
         if timed.is_empty() {
             return Err(format!("none of the starts of {package} was a {} start (`LaunchState`: {})", kind.name(), discarded.join(", ")));
         }
         Ok(Startup { activity, runs: timed, discarded })
+    }
+
+    /// Waits until no activity of `package` is in front or on its way out, `STOP_LIMIT` at most.
+    fn await_stopped(&self, package: &str) -> Result<(), String> {
+        let deadline = Instant::now() + STOP_LIMIT;
+        while leaving(&self.shell("dumpsys activity activities", self.deadlines.query)?, package) && Instant::now() < deadline {
+            sleep(PID_POLL);
+        }
+        Ok(())
     }
 
     /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
@@ -1171,7 +1188,7 @@ mod tests {
         let f = fixture("cold");
         f.calls.put("start.times", b"500\n400\n450\n");
         let timed = f.adb.startup_time("com.example.app", StartKind::Cold, 3).expect("timed");
-        assert_eq!(timed.runs.iter().map(|r| r.total_ms).collect::<Vec<_>>(), [500, 400, 450]);
+        assert_eq!(timed.runs, [500, 400, 450]);
         assert_eq!(timed.activity, "com.example.app/.MainActivity");
         assert!(timed.discarded.is_empty());
         let calls = f.calls.calls();
@@ -1187,12 +1204,12 @@ mod tests {
             f.calls.put("start.states", format!("COLD\n{state}\n{state}\n").as_bytes());
             f.calls.put("start.times", b"900\n12\n14\n");
             let timed = f.adb.startup_time("com.example.app", kind, 2).expect("timed");
-            assert_eq!(timed.runs.iter().map(|r| r.total_ms).collect::<Vec<_>>(), [12, 14], "the priming start isn't timed");
+            assert_eq!(timed.runs, [12, 14], "the priming start isn't timed");
             let calls = f.calls.calls();
             let kinds: Vec<&str> = calls[1..].iter().map(|c| c.split(' ').nth(1).unwrap_or("")).collect();
-            assert_eq!(kinds, ["am", "input", "am", "input", "am"], "{calls:?}");
+            assert_eq!(kinds, ["am", "input", "dumpsys", "am", "input", "dumpsys", "am"], "{calls:?}");
             assert_eq!(calls[2], format!("shell input keyevent {key}"));
-            assert!(calls[1].starts_with("shell am start -W -S ") && !calls[3].contains(" -S ") && !calls[5].contains(" -S "), "{calls:?}");
+            assert!(calls[1].starts_with("shell am start -W -S ") && !calls[4].contains(" -S ") && !calls[7].contains(" -S "), "{calls:?}");
             std::fs::remove_dir_all(&f.root).ok();
         }
     }
@@ -1204,8 +1221,19 @@ mod tests {
         f.calls.put("start.states", b"COLD\nCOLD\nCOLD\nWARM\nWARM\n");
         f.calls.put("start.times", b"900\n700\n900\n40\n42\n");
         let timed = f.adb.startup_time("com.example.app", StartKind::Warm, 2).expect("timed");
-        assert_eq!(timed.runs.iter().map(|r| r.total_ms).collect::<Vec<_>>(), [40, 42]);
+        assert_eq!(timed.runs, [40, 42]);
         assert_eq!(timed.discarded, ["COLD"]);
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn a_start_am_gave_no_time_for_is_left_out_and_not_the_end_of_the_call() {
+        let f = fixture("notime");
+        // The untimed first start may have none either: some apps open on a second activity.
+        f.calls.put("start.states", b"UNKNOWN (0)\nUNKNOWN (0)\nCOLD\nHOT\n");
+        f.calls.put("start.times", b"none\nnone\n900\n31\n");
+        let timed = f.adb.startup_time("com.example.app", StartKind::Hot, 1).expect("timed");
+        assert_eq!((timed.runs, timed.discarded), (vec![31], vec!["UNKNOWN (0) with no TotalTime".to_owned()]));
         std::fs::remove_dir_all(&f.root).ok();
     }
 

@@ -337,7 +337,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         "startup_time" => {
             let (package, kind, runs) = startup_request(p)?;
             let t = d.adb(android)?.startup_time(package, kind, runs)?;
-            let samples: Vec<f64> = t.runs.iter().map(|r| r.total_ms as f64).collect();
+            let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
             if !t.discarded.is_empty() {
