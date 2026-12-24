@@ -375,6 +375,8 @@ impl Timers {
 }
 
 #[cfg(hv_x86)]
+pub(crate) use run::start_with;
+#[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
 /// The machine on a hypervisor backend.
@@ -391,7 +393,7 @@ mod run {
     use crate::hv::Hypervisor;
     use crate::vcpu::{Cpus, StopReason};
     use crate::x86::boot::ram_regions;
-    use crate::x86::pio::{ClockNanos, GuestNanos};
+    use crate::x86::pio::{ClockNanos, GuestNanos, PioBus};
 
     /// What to boot.
     pub struct X86Config {
@@ -411,8 +413,8 @@ mod run {
         cpus: Arc<Cpus>,
         timers: Arc<Timers>,
         threads: Vec<JoinHandle<()>>,
-        _hv: Arc<Hypervisor>,
-        _ram: Vec<Arc<GuestRam>>,
+        hv: Arc<Hypervisor>,
+        ram: Arc<GuestRam>,
         /// COM1, for host input to the guest console.
         pub uart: Arc<crate::x86::uart::Uart>,
     }
@@ -429,31 +431,67 @@ mod run {
             self.cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect()
         }
 
+        pub(crate) fn cpus(&self) -> &Arc<Cpus> {
+            &self.cpus
+        }
+
         /// Stops the machine (if it hasn't stopped) and waits for its threads; the first stop
         /// reason wins.
         pub fn stop(self, reason: StopReason) -> StopReason {
-            self.cpus.request_stop(reason);
-            self.timers.stop();
-            for t in self.threads {
+            self.shut_down(reason, &|_| {})
+        }
+
+        /// [`stop`](Self::stop), then releases the machine: the devices (and their worker threads)
+        /// one at a time, then the VM, then guest RAM. `step` is told what comes next.
+        pub(crate) fn shut_down(self, reason: StopReason, step: &dyn Fn(&str)) -> StopReason {
+            let Running { cpus, timers, threads, hv, ram, uart } = self;
+            step("stopping the vCPUs");
+            cpus.request_stop(reason);
+            timers.stop();
+            for t in threads {
+                step(&format!("joining {}", t.thread().name().unwrap_or("a machine thread")));
                 let _ = t.join();
             }
-            self.cpus.wait_stop(Duration::ZERO).unwrap_or(StopReason::Requested)
+            let reason = cpus.wait_stop(Duration::ZERO).unwrap_or(StopReason::Requested);
+            drop((timers, uart));
+            // Not `get_mut`: the power button's `Weak` lives in the devices this releases.
+            if let Some(mut c) = Arc::into_inner(cpus) {
+                // The configuration ports hold the PCI functions too.
+                drop(std::mem::replace(&mut c.pio, PioBus::new()));
+                std::mem::take(&mut c.bus).release_each(|name| step(&format!("releasing {name}")));
+                step("releasing the vCPUs");
+            }
+            step("destroying the VM");
+            drop(hv);
+            step("releasing guest RAM");
+            drop(ram);
+            reason
         }
+    }
+
+    /// `len` bytes of RAM in one block, around the device hole when they don't fit below it.
+    fn guest_ram(len: u64) -> anyhow::Result<GuestRam> {
+        match ram_regions(len)?[..] {
+            [low] => GuestRam::new(low.gpa, low.size),
+            [low, high] => GuestRam::split(low.gpa, low.size, high.gpa, high.size),
+            _ => anyhow::bail!("the board has at most two regions of RAM"),
+        }
+        .with_context(|| format!("allocating {len:#x} bytes of guest RAM"))
     }
 
     /// Builds the machine `cfg` describes and starts its vCPUs.
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
+        start_with(cfg, |_, _| {})
+    }
+
+    /// [`start`], with `attach` adding devices to the board before the vCPUs run.
+    pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Arc<GuestRam>)) -> anyhow::Result<Running> {
         let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
-        let mut ram = Vec::new();
-        for r in ram_regions(cfg.ram)? {
-            let mem = Arc::new(GuestRam::new(r.gpa, r.size).with_context(|| format!("allocating {:#x} bytes of guest RAM", r.size))?);
-            hv.map_ram(&mem).with_context(|| format!("mapping guest RAM at {:#x}", r.gpa))?;
-            ram.push(mem);
-        }
+        let ram = Arc::new(guest_ram(cfg.ram)?);
+        hv.map_ram(&ram).context("mapping guest RAM")?;
         let loaded = load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, cfg.cpus)?;
         for c in &loaded.chunks {
-            let mem = ram.iter().find(|m| c.gpa >= m.base() && c.gpa + c.bytes.len() as u64 <= m.end()).context("a chunk outside RAM")?;
-            mem.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
+            ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
 
         let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::host());
@@ -467,7 +505,8 @@ mod run {
                 }
             })
         };
-        let board = Board::new(hv.injector(), time.clone(), cfg.console, power);
+        let mut board = Board::new(hv.injector(), time.clone(), cfg.console, power);
+        attach(&mut board, &ram);
         let timers = board.timers(time);
         let Board { mmio, pio, ioapic, uart, .. } = board;
         let cpus = Arc::new(Cpus::new(mmio, cfg.cpus as usize, hv.clone()).with_pio(pio));
@@ -485,7 +524,7 @@ mod run {
                 return Err(e);
             }
         }
-        Ok(Running { cpus, timers, threads, _hv: hv, _ram: ram, uart })
+        Ok(Running { cpus, timers, threads, hv, ram, uart })
     }
 }
 

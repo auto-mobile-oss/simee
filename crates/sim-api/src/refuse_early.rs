@@ -33,6 +33,9 @@ type Early = fn(&Value) -> Result<(), String>;
 /// Refuses `method` on a `platform` device when its parameters alone say so: the error its handler
 /// would give, with nothing done. `Ok` for a method no table lists (it decides after the unpark).
 pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), String> {
+    if method == "wait_for" {
+        return crate::wait_for::Request::parse(p).map(drop);
+    }
     // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
     let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
     let p = aimed.as_ref().unwrap_or(p);
@@ -46,6 +49,9 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 /// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
+    if method == "wait_for" {
+        return true;
+    }
     match platform {
         Platform::Android => crate::android::EARLY.iter().any(|(m, _)| *m == method),
         Platform::Ios => IOS.iter().any(|(m, _)| *m == method),

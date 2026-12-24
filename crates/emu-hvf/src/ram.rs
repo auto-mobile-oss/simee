@@ -1,5 +1,6 @@
 //! Guest RAM addressed by guest physical address: an anonymous host mapping, or a shared one of
 //! another process's memory fd (a vhost-user frontend's guest RAM, [`GuestRam::map_shared`]).
+use std::ops::Range;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::{Error, Result};
@@ -69,7 +70,13 @@ pub struct GuestRam {
     /// A shared mapping of another process's memory ([`GuestRam::map_shared`]): pages are
     /// freed in the file, not replaced in this mapping.
     shared: bool,
+    /// Bytes from the base that are not RAM ([`GuestRam::split`]): no host memory is behind them and
+    /// every access that touches one is refused.
+    hole: Range<u64>,
 }
+
+/// No byte of the RAM is in this range, and no access touches it.
+const NO_HOLE: Range<u64> = u64::MAX..u64::MAX;
 
 /// [`GuestRam::discard`] works in host pages; 16 KiB is the host page size on Apple silicon and a
 /// multiple of it elsewhere, and the alignment [`GuestRam::new`] requires.
@@ -95,12 +102,35 @@ impl GuestRam {
         Self::alloc(base, len, sys::alloc_unreserved)
     }
 
+    /// RAM in two pieces around the hole a board leaves for its devices: `low` bytes at `base` and
+    /// `high` bytes at `high_base`. One `GuestRam` for both, so a device reaches a buffer in
+    /// either; the hole has no memory, and an access that touches it is refused like one past the
+    /// end. [`GuestRam::len`] and [`GuestRam::end`] span it, [`GuestRam::regions`] doesn't.
+    pub fn split(base: u64, low: u64, high_base: u64, high: u64) -> Result<GuestRam> {
+        const INVALID: Error = Error::Invalid("split guest RAM needs two non-empty pieces in order, all multiples of 16 KiB");
+        if low == 0 || high == 0 || ![base, low, high_base, high].iter().all(|v| v.is_multiple_of(DISCARD_GRANULE)) {
+            return Err(INVALID);
+        }
+        let hole = low..high_base.checked_sub(base).filter(|&at| at > low).ok_or(INVALID)?;
+        let len = hole.end.checked_add(high).filter(|&len| base.checked_add(len).is_some()).ok_or(INVALID)?;
+        let ptr = sys::reserve(len as usize).ok_or(Error::Mmap(len as usize))?;
+        // Owns the reservation from here, so an error below frees it.
+        let ram = GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole };
+        for (gpa, n) in ram.regions() {
+            // SAFETY: a piece is inside the reservation just made, which nothing else uses yet.
+            if !unsafe { sys::commit(ram.ptr.add((gpa - base) as usize), n as usize) } {
+                return Err(Error::Mmap(n as usize));
+            }
+        }
+        Ok(ram)
+    }
+
     fn alloc(base: u64, len: u64, map: fn(usize) -> Option<*mut u8>) -> Result<GuestRam> {
         if len == 0 || !len.is_multiple_of(0x4000) || !base.is_multiple_of(0x4000) {
             return Err(Error::Invalid("guest RAM base and size must be non-zero multiples of 16 KiB"));
         }
         let ptr = map(len as usize).ok_or(Error::Mmap(len as usize))?;
-        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false })
+        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole: NO_HOLE })
     }
 
     /// Maps `len` bytes of `fd` from `offset` as guest RAM at `base`, shared: the memory another
@@ -123,7 +153,7 @@ impl GuestRam {
         if ptr == libc::MAP_FAILED {
             return Err(Error::Mmap(len as usize));
         }
-        Ok(GuestRam { ptr: ptr.cast(), len, base, hv_flags: AtomicU64::new(0), shared: true })
+        Ok(GuestRam { ptr: ptr.cast(), len, base, hv_flags: AtomicU64::new(0), shared: true, hole: NO_HOLE })
     }
 
     /// Guest RAM at `base` that is `fd` in pieces: each `(gpa, len, offset)` span maps `len` bytes of
@@ -174,7 +204,7 @@ impl GuestRam {
             return Err(Error::Invalid("shared guest RAM base must be page aligned"));
         }
         let ptr = sys::alloc(len as usize).ok_or(Error::Mmap(len as usize))?;
-        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false })
+        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole: NO_HOLE })
     }
 
     /// Applies the host `madvise` hints `advice` selects to the whole mapping (Linux only: other
@@ -187,11 +217,13 @@ impl GuestRam {
         #[cfg(target_os = "linux")]
         if !self.shared {
             for (name, flag) in advice.flags() {
-                // SAFETY: `ptr..ptr + len` is our own live anonymous mapping; these hints only
-                // change how the kernel backs and merges its pages, never their contents.
-                if unsafe { libc::madvise(self.ptr.cast(), self.len as usize, flag) } != 0 {
-                    failed.push((name, std::io::Error::last_os_error()));
-                }
+                let refused = self.regions().find_map(|(gpa, n)| {
+                    // SAFETY: a region is part of our own live anonymous mapping; these hints only
+                    // change how the kernel backs and merges its pages, never their contents.
+                    let rc = unsafe { libc::madvise(self.ptr.add((gpa - self.base) as usize).cast(), n as usize, flag) };
+                    (rc != 0).then(std::io::Error::last_os_error)
+                });
+                failed.extend(refused.map(|e| (name, e)));
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -203,8 +235,16 @@ impl GuestRam {
         self.base
     }
 
+    /// Bytes from the base to the end, a hole between them ([`GuestRam::split`]) included.
     pub fn len(&self) -> u64 {
         self.len
+    }
+
+    /// The pieces that are RAM, as `(guest address, bytes)`: all of it, or the two around the hole.
+    pub fn regions(&self) -> impl Iterator<Item = (u64, u64)> + use<> {
+        let high = self.hole.end.min(self.len);
+        let (base, low, rest) = (self.base, self.hole.start.min(self.len), self.len - high);
+        std::iter::once((base, low)).chain((rest > 0).then_some((base + high, rest)))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -297,7 +337,7 @@ impl GuestRam {
         let err = MemError { addr, len: len as u64 };
         let off = addr.checked_sub(self.base).ok_or(err.clone_err())?;
         let end = off.checked_add(len as u64).ok_or(err.clone_err())?;
-        if end > self.len {
+        if end > self.len || (off < self.hole.end && end > self.hole.start) {
             return Err(err);
         }
         Ok(off as usize)
@@ -567,8 +607,8 @@ impl GuestRam {
     }
 
     /// How many bytes of the host pages behind guest `[addr, addr + len)` are resident
-    /// (`mincore`), counting whole host pages; `None` when the range is outside the RAM or the
-    /// call fails. Tells whether freed memory really went back to the host.
+    /// (`mincore`), counting whole host pages; `None` when the range is outside the RAM (or touches
+    /// its hole) or the call fails. Tells whether freed memory really went back to the host.
     #[cfg(unix)]
     pub fn resident(&self, addr: u64, len: u64) -> Option<u64> {
         let off = self.offset(addr, len as usize).ok()?;
@@ -693,7 +733,8 @@ impl MemError {
 
 impl Drop for GuestRam {
     fn drop(&mut self) {
-        // SAFETY: `ptr`/`len` are exactly what `sys::alloc` or `GuestRam::map_shared` returned.
+        // SAFETY: `ptr`/`len` are exactly what `sys::alloc`, `sys::reserve` or `GuestRam::map_shared`
+        // returned.
         unsafe { sys::free(self.ptr, self.len as usize) };
     }
 }
@@ -717,6 +758,26 @@ mod sys {
         // SAFETY: anonymous private mapping with no address hint; the result is checked.
         let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
         (ptr != libc::MAP_FAILED).then_some(ptr.cast())
+    }
+
+    /// Address space with no memory behind it and no access to it, which doesn't count toward the
+    /// host's commit limit.
+    pub(super) fn reserve(len: usize) -> Option<*mut u8> {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+        // SAFETY: as in `map`.
+        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, -1, 0) };
+        (ptr != libc::MAP_FAILED).then_some(ptr.cast())
+    }
+
+    /// Puts zeroed read-write memory at part of a [`reserve`]d range.
+    ///
+    /// # Safety
+    /// `ptr..ptr + len` is page aligned, inside one reservation, and not in use.
+    pub(super) unsafe fn commit(ptr: *mut u8, len: usize) -> bool {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED;
+        // SAFETY: MAP_FIXED replaces only that part of the caller's own reservation.
+        let at = unsafe { libc::mmap(ptr.cast(), len, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
+        at != libc::MAP_FAILED
     }
 
     /// # Safety
@@ -757,8 +818,19 @@ mod sys {
         alloc(len)
     }
 
+    pub(super) fn reserve(len: usize) -> Option<*mut u8> {
+        crate::win::reserve(len)
+    }
+
     /// # Safety
-    /// `ptr` is exactly what `alloc` returned, and nothing uses it afterwards.
+    /// `ptr..ptr + len` is page aligned, inside one reservation, and not in use.
+    pub(super) unsafe fn commit(ptr: *mut u8, len: usize) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { crate::win::commit(ptr, len) }
+    }
+
+    /// # Safety
+    /// `ptr` is exactly what `alloc` or `reserve` returned, and nothing uses it afterwards.
     pub(super) unsafe fn free(ptr: *mut u8, _len: usize) {
         // SAFETY: the caller's contract.
         unsafe { crate::win::release(ptr) };
@@ -782,6 +854,69 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LOW: u64 = 0x8000;
+    const HIGH_BASE: u64 = 0x1_0000_0000;
+    const HIGH: u64 = 0x1_0000;
+
+    #[test]
+    fn split_ram_is_one_memory_around_a_hole_nothing_reaches() {
+        let ram = GuestRam::split(0, LOW, HIGH_BASE, HIGH).expect("split");
+        assert_eq!(ram.regions().collect::<Vec<_>>(), [(0, LOW), (HIGH_BASE, HIGH)]);
+        assert_eq!((ram.base(), ram.end()), (0, HIGH_BASE + HIGH));
+        // Each edge of both pieces.
+        for at in [0, LOW - 4, HIGH_BASE, HIGH_BASE + HIGH - 4] {
+            ram.write(at, &(at as u32 ^ 0xa5a5_a5a5).to_le_bytes()).expect("write");
+            assert_eq!(ram.read_u32(at).expect("read"), at as u32 ^ 0xa5a5_a5a5);
+            assert!(ram.host_range(at, 4).is_some());
+        }
+        // Into the hole, inside it, out of it, across all of it, and past the end.
+        let span = (HIGH_BASE - LOW + 8) as usize;
+        for (at, len) in [
+            (LOW - 3, 4),
+            (LOW, 1),
+            (LOW, 0x1000),
+            (0x8000_0000, 8),
+            (HIGH_BASE - 1, 1),
+            (HIGH_BASE - 1, 2),
+            (LOW - 4, span),
+            (HIGH_BASE + HIGH - 3, 4),
+        ] {
+            assert!(ram.host_range(at, len).is_none(), "{at:#x}+{len:#x}");
+            assert!(ram.zero(at, len.min(0x1000)).is_err(), "{at:#x}+{len:#x}");
+            assert!(ram.discard(at, len as u64).is_err(), "{at:#x}+{len:#x}");
+        }
+        assert!(ram.read_u16(LOW - 1).is_err() && ram.write_u32(HIGH_BASE - 2, 0).is_err());
+        assert!(ram.advise(RamAdvice::default()).is_empty());
+    }
+
+    #[test]
+    fn split_ram_is_discarded_in_either_piece() {
+        let ram = GuestRam::split(0, LOW, HIGH_BASE, HIGH).expect("split");
+        for at in [0, HIGH_BASE + DISCARD_GRANULE] {
+            ram.write(at, b"gone").expect("write");
+            assert_eq!(ram.discard(at, DISCARD_GRANULE).expect("discard"), DISCARD_GRANULE);
+            assert_eq!(ram.read_u32(at).expect("read"), 0);
+        }
+    }
+
+    #[test]
+    fn split_ram_wants_two_pieces_in_order() {
+        for (base, low, high_base, high) in [
+            (0, 0, HIGH_BASE, HIGH),
+            (0, LOW, HIGH_BASE, 0),
+            (0, LOW, LOW, HIGH),
+            (0, LOW, 0x4000, HIGH),
+            (0x1_0000, LOW, 0, HIGH),
+            (0, LOW + 1, HIGH_BASE, HIGH),
+            (0, LOW, HIGH_BASE + 0x1000, HIGH),
+            (0x4000, LOW, !0x3fff, 0x4000),
+        ] {
+            assert!(GuestRam::split(base, low, high_base, high).is_err(), "{base:#x} {low:#x} {high_base:#x} {high:#x}");
+        }
+        let whole = GuestRam::new(0x4000, LOW).expect("ram");
+        assert_eq!(whole.regions().collect::<Vec<_>>(), [(0x4000, LOW)], "RAM without a hole is one region");
+    }
 
     /// One fd at two offsets, a hole between: what a frontend with RAM above 4 GiB maps.
     #[cfg(target_os = "linux")]
