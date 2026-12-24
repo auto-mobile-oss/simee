@@ -1,0 +1,137 @@
+diff --git a/crates/vrooom-sched/src/lib.rs b/crates/vrooom-sched/src/lib.rs
+index b053614..1d8c515 100644
+--- a/crates/vrooom-sched/src/lib.rs
++++ b/crates/vrooom-sched/src/lib.rs
+@@ -591,6 +591,18 @@ impl<const CAP: usize> MagazineIndexPool<CAP> {
+     }
+ }
+ 
++/// The next non-zero 24-bit generation, from one counter for the whole process, so two devices never
++/// hand out the same non-dispatchable handle (gfxstream keeps one table for every device).
++fn next_generation() -> u32 {
++    static NEXT: AtomicU32 = AtomicU32::new(1);
++    loop {
++        let g = NEXT.fetch_add(1, Ordering::Relaxed) & 0x00ff_ffff;
++        if g != 0 {
++            return g;
++        }
++    }
++}
++
+ /// Maximum slots supported by `SlotPool` (4M entries; fits comfortably within 32-bit `GenHandle` slot).
+ const MAX_SLOT_POOL_CAP: usize = 1 << 22;
+ 
+@@ -647,14 +659,15 @@ impl<T, const CAP: usize> SlotPool<T, CAP> {
+             return Err(value);
+         }
+         let slot = self.entries.len() as u32;
++        let generation = next_generation();
+         self.entries.push(SlotEntry {
+-            generation: 1,
++            generation,
+             occupied: true,
+             initialized: true,
+             value: MaybeUninit::new(value),
+         });
+         self.live += 1;
+-        Ok((slot, 1))
++        Ok((slot, generation))
+     }
+ 
+     /// Allocate a slot, reusing an already-initialized recycled value in-place when available
+@@ -687,14 +700,15 @@ impl<T, const CAP: usize> SlotPool<T, CAP> {
+         let slot = self.entries.len() as u32;
+         let mut val = default_fn();
+         init(&mut val);
++        let generation = next_generation();
+         self.entries.push(SlotEntry {
+-            generation: 1,
++            generation,
+             occupied: true,
+             initialized: true,
+             value: MaybeUninit::new(val),
+         });
+         self.live += 1;
+-        Some((slot, 1))
++        Some((slot, generation))
+     }
+ 
+     pub fn get(&self, slot: u32, generation: u32) -> Option<&T> {
+@@ -757,10 +771,7 @@ impl<T, const CAP: usize> SlotPool<T, CAP> {
+         entry.occupied = false;
+         entry.initialized = false;
+         // Increment 24-bit generation, skipping 0.
+-        entry.generation = (entry.generation.wrapping_add(1)) & 0x00ff_ffff;
+-        if entry.generation == 0 {
+-            entry.generation = 1;
+-        }
++        entry.generation = next_generation();
+         let val = unsafe { entry.value.assume_init_read() };
+         if self.free_queue.try_reserve(1).is_ok() {
+             self.free_queue.push_back(slot);
+@@ -782,10 +793,7 @@ impl<T, const CAP: usize> SlotPool<T, CAP> {
+             return false;
+         }
+         entry.occupied = false;
+-        entry.generation = (entry.generation.wrapping_add(1)) & 0x00ff_ffff;
+-        if entry.generation == 0 {
+-            entry.generation = 1;
+-        }
++        entry.generation = next_generation();
+         reset(unsafe { entry.value.assume_init_mut() });
+         if self.free_queue.try_reserve(1).is_ok() {
+             self.free_queue.push_back(slot);
+@@ -1029,11 +1037,12 @@ impl<T, const CHUNK_SHIFT: usize, const NUM_CHUNKS: usize>
+             *entry.initialized.get() = true;
+             (*entry.value.get()).write(value);
+         }
+-        entry.state.store(SLAB_OCCUPIED_BIT | 1, Ordering::Release);
++        let generation = next_generation();
++        entry.state.store(SLAB_OCCUPIED_BIT | generation, Ordering::Release);
+         self.alloc.next_slot = slot + 1;
+         self.alloc.live += 1;
+         self.slab.live_atomic.store(self.alloc.live, Ordering::Relaxed);
+-        Ok((slot, 1))
++        Ok((slot, generation))
+     }
+ 
+     pub fn alloc_reused<D, I>(&mut self, default_fn: D, init: I) -> Option<(u32, u32)>
+@@ -1083,11 +1092,12 @@ impl<T, const CHUNK_SHIFT: usize, const NUM_CHUNKS: usize>
+             *entry.initialized.get() = true;
+             (*entry.value.get()).write(val);
+         }
+-        entry.state.store(SLAB_OCCUPIED_BIT | 1, Ordering::Release);
++        let generation = next_generation();
++        entry.state.store(SLAB_OCCUPIED_BIT | generation, Ordering::Release);
+         self.alloc.next_slot = slot + 1;
+         self.alloc.live += 1;
+         self.slab.live_atomic.store(self.alloc.live, Ordering::Relaxed);
+-        Some((slot, 1))
++        Some((slot, generation))
+     }
+ 
+     #[inline]
+@@ -1110,10 +1120,7 @@ impl<T, const CHUNK_SHIFT: usize, const NUM_CHUNKS: usize>
+         if entry.state.load(Ordering::Relaxed) != expected {
+             return None;
+         }
+-        let mut next_gen = (generation.wrapping_add(1)) & SLAB_GEN_MASK;
+-        if next_gen == 0 {
+-            next_gen = 1;
+-        }
++        let next_gen = next_generation();
+         entry.state.store(next_gen, Ordering::Release);
+         let val = unsafe {
+             *entry.initialized.get() = false;
+@@ -1140,10 +1147,7 @@ impl<T, const CHUNK_SHIFT: usize, const NUM_CHUNKS: usize>
+         if entry.state.load(Ordering::Relaxed) != expected {
+             return false;
+         }
+-        let mut next_gen = (generation.wrapping_add(1)) & SLAB_GEN_MASK;
+-        if next_gen == 0 {
+-            next_gen = 1;
+-        }
++        let next_gen = next_generation();
+         entry.state.store(next_gen, Ordering::Release);
+         unsafe {
+             reset((*entry.value.get()).assume_init_mut());

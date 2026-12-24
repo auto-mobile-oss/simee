@@ -1,6 +1,6 @@
 name: vrooom trial
 
-# One-off, not for merging: Google's VROOOM, unmodified, against simee's patched lavapipe.
+# One-off, not for merging: Google's VROOOM, with one patch (handles unique across devices), against simee's patched lavapipe.
 on:
   push:
     branches: [bench/vrooom-trial]
@@ -56,6 +56,7 @@ jobs:
         working-directory: vrooom
         run: |
           rustc --version
+          git apply -v ../simee/scripts/bench/vrooom-unique-handles.patch
           cargo build --locked --release -p vrooom-icd || cargo build --locked --release --workspace
           mkdir -p ../out
           cp target/release/libvulkan_vrooom.so ../out/
@@ -134,12 +135,12 @@ jobs:
       fail-fast: false
       matrix:
         accel: ["on"]
-        replica: [0, 1]
+        replica: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      ARMS: lavapipe vrooom vrooomfd
-      ROUNDS: "1"
+      ARMS: lavapipe vrooom
+      ROUNDS: "5"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
