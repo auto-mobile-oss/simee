@@ -10,3 +10,12 @@ pub mod hinge;
 pub mod mark;
 pub mod scene;
 pub mod screen_hold;
+
+#[cfg(all(test, windows))]
+mod broken_on_purpose {
+    #[test]
+    fn fails() {
+        let v = vec![1];
+        assert!(v.len() == 0, "broken on purpose");
+    }
+}
