@@ -21,7 +21,7 @@ pub struct Outcome {
 /// the loop polling the flag. One machine per process (Hypervisor.framework allows one VM).
 static RUNNING: Mutex<Option<Weak<Cpus>>> = Mutex::new(None);
 
-/// Asks the machine [`run`] is running (or the next one it starts) to stop: sets `stop`, the flag
+/// Asks the machine `run` is running (or the next one it starts) to stop: sets `stop`, the flag
 /// passed to `run`, and wakes the running machine's stop loop. Callable from any thread,
 /// including a signal-watching one.
 pub fn request_stop(stop: &AtomicBool) {
