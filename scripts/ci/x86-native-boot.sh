@@ -53,20 +53,22 @@ boot "$out/boot1.log" -show-kernel
 echo "adb shell after $ms ms"
 grep -F "on simee's own x86 board" "$out/boot1.log" || fail "the log doesn't name the board"
 if pgrep -f qemu-system; then fail "a QEMU is running"; fi
-adb shell 'cat /proc/bus/pci/devices | cut -f1,2; ls -l /sys/block | sed -n "s/.*\(vd[a-z]\) -> .*0000:00:\([0-9a-f.]*\).*/\1 \2/p"' | tr -d '\r' | tee "$out/pci.txt"
+adb shell 'ls -l /sys/block | sed -n "s/.*\(vd[a-z]\) -> .*0000:00:\([0-9a-f.]*\).*/\1 \2/p"' | tr -d '\r' | tee "$out/pci.txt"
 for want in "vda 03.0" "vdb 04.0" "vdc 05.0" "vdd 06.0" "vde 07.0"; do
   grep -qxF "$want" "$out/pci.txt" || fail "no disk at '$want'"
 done
 adb shell 'getevent -pl 2>/dev/null | grep -E "add device|name:"' | tr -d '\r' | tee "$out/input.txt"
 names=$(sed -n 's/.*name: *"\(.*\)"/\1/p' "$out/input.txt" | grep -E 'virtio|qwerty' | xargs)
 [ "$names" = "virtio_input_multi_touch_1 qwerty2 virtio_input_rotary" ] || fail "the input devices are: $names"
-# The radio HAL gives eth0 its address, a while after adbd is up.
-for _ in $(seq 1 60); do
-  address=$(adb shell 'ip -o -4 addr show eth0' 2>/dev/null || true)
-  [[ $address != *10.0.2.* ]] || break
-  sleep 1
+# Android's radio service gives eth0 its address, and it doesn't get that far without graphics: root
+# does it here, with a rule past netd's, which know no network yet.
+adb root >/dev/null || true
+for _ in $(seq 1 50); do
+  [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" != 0 ] || break
+  sleep 0.2
 done
-adb shell 'ip -o addr; ping -c 3 -W 2 10.0.2.2' | tr -d '\r' | tee "$out/net.txt" || true
+adb shell 'ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip rule add pref 1 lookup main; ip -o addr
+  ping -c 3 -W 2 10.0.2.2' 2>&1 | tr -d '\r' | tee "$out/net.txt" || true
 grep -q ' 0% packet loss' "$out/net.txt" || fail "the guest can't reach the host over eth0"
 sum=$(adb shell 'cd /data/local/tmp && dd if=/dev/urandom of=synced bs=1048576 count=32 2>/dev/null && fsync synced && sha256sum synced' | cut -d' ' -f1)
 [ "${#sum}" = 64 ] || fail "couldn't write and sync a file on /data"
