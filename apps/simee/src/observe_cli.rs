@@ -300,7 +300,7 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     if a.supplement {
         params["supplement"] = json!(true);
     }
-    for (key, part) in [("focus", a.focus), ("region", a.region), ("overview", a.overview.then(|| json!(true)))] {
+    for (key, part) in [("focus", a.focus), ("region", a.region), ("overview", a.overview.then_some(json!(true)))] {
         if let Some(part) = part {
             params["scope"][key] = part;
         }
