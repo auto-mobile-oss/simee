@@ -67,7 +67,7 @@ pub const COVERAGE: &[(&str, Coverage)] = &[
     ("app_links", Coverage::Journaled("app_links", "app_links get")),
     ("setprop", Coverage::Journaled("property:<key>", "getprop")),
     ("clock", Coverage::Journaled("clock", "clock")),
-    ("screen_lock", Coverage::Journaled("screen_lock", "what screen_lock set in this process")),
+    ("screen_lock", Coverage::Journaled("screen_lock", "screen_lock set in this process")),
 ];
 
 static JOURNAL: Mutex<Journal> = Mutex::new(Journal::new());

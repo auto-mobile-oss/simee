@@ -72,6 +72,7 @@ pub fn assignment(key: &str, value: &Value) -> Result<(String, String), String> 
     let text = match value {
         Value::String(s) => s.clone(),
         Value::Number(_) | Value::Bool(_) => value.to_string(),
+        Value::Null => return Err("missing parameter `value`: a string, a number or a boolean (\"\" clears the property)".to_owned()),
         _ => return Err("`value` is a string, a number or a boolean (\"\" clears the property)".to_owned()),
     };
     if text.len() > VALUE_MAX || text.chars().any(char::is_control) {
