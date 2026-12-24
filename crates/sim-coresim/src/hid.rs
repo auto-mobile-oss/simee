@@ -645,13 +645,17 @@ impl Hid {
         Err(Error::Invalid(format!("the {} button doesn't exist on an Apple {device}", button.as_str())))
     }
 
-    /// Presses or releases a keyboard key by HID usage.
+    /// Presses or releases a keyboard key by HID usage. A modifier's release goes out twice
+    /// ([`sim_core::hid::apple_key_reports`]).
     pub fn key(&self, usage: u32, direction: Direction) -> Result<()> {
         if self.route(sim_core::dtuhidd::Input::Key)? {
             return self.send_dtuhidd(&sim_core::dtuhidd::key(usage, direction), true);
         }
-        // SAFETY: plain integer arguments; returns a malloc'd message or null.
-        self.send(unsafe { (self.keyboard)(usage, raw(direction)) })
+        for _ in 0..sim_core::hid::apple_key_reports(usage, direction) {
+            // SAFETY: plain integer arguments; returns a malloc'd message or null.
+            self.send(unsafe { (self.keyboard)(usage, raw(direction)) })?;
+        }
+        Ok(())
     }
 
     /// Turns the Digital Crown by `delta` crown units (Simulator.app's scroll-wheel delta; positive
