@@ -313,7 +313,7 @@ fn normalize_frame(frame: &str) -> String {
 }
 
 /// A line without its numbers, for reports with no stack to read.
-fn normalize_line(line: &str) -> String {
+pub fn normalize_line(line: &str) -> String {
     let s = HEX.replace_all(line.trim(), "ADDR");
     DIGITS.replace_all(&s, "#").into_owned()
 }

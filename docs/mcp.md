@@ -277,7 +277,7 @@ below, and `core`'s tools, are generated from `sim_api::catalog` (`cargo xtask d
 {"mcpServers": {"simee": {"command": "simee", "args": ["mcp"], "env": {"SIMEE_MCP_TOOLSETS": "core,debug,prefs"}}}}
 ```
 
-`type` pastes text the US keyboard lacks through the device's clipboard (emu's clipboard pipe and
+`type` pastes text the US keyboard lacks (on iOS also what a non-US keyboard would change) through the device's clipboard (emu's clipboard pipe and
 KEYCODE_PASTE over adb on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
 `restore_clipboard` is set (see `docs/api.md`). A `type` call takes at most 5,000 characters (Android
 presses a key every 5 ms, so a call can run for tens of seconds) and is a task for a client with the tasks
@@ -315,7 +315,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (34,600 bytes, about 8,650 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (35,500 bytes, about 8,875 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -328,8 +328,10 @@ fails on either rule:
   "upright", and "device pixels" is said on a point's first coordinate (`x`, `x1`), not on each of `y`, `x2` and `y2`
   as well; #4614: #4605 and #4591 each fit alone and not together (32,918), so a tool's `title` is said once
   (on the tool for 2025-06-18 on, in its annotations for 2025-03-26, which has none on the tool), not in both: the list
-  stands at 32,534, 366 under it; and by 1,700 for the element parameters of `tap`, `type` and `swipe` (`selector`, `direction`,
-  `look_for`, ...), #4767, when the list stood at 34,543: an agent that names an element saves the observe before the tap);
+  stands at 32,534, 366 under it; by 1,700 for the element parameters of `tap`, `type` and `swipe` (`selector`, `direction`,
+  `look_for`, ...), #4767, when the list stood at 34,543: an agent that names an element saves the observe before the tap;
+  and by 700 for `apps`' `type`, `search` and `backend`, #4770, which bring it to 35,215: an agent finds an app by its name in one call;
+  and by 200 for `screenshot`'s `crop` and `observe`'s `scope`, #4778, which bring it to 35,361: a part of the screen costs fewer tokens than all of it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -373,7 +375,7 @@ reverse):
 | `inspect_ca` | Android, iOS (the host's simee inspection CA and the devices given it, read from simee's state directory; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |
-| `screenshot_compare`, `screen_compare` | Android, iOS (two PNG files, two saved observe frames or a fresh capture of a device, compared on the host; need no device unless a source is `device`; not in the core toolset) |
+| `screenshot_compare`, `screen_compare` | Android, iOS (two PNG files, a named baseline and the live screen, two saved observe frames or a fresh capture of a device, compared on the host; need no device unless a source is `device`; not in the core toolset) |
 | `audio_transcribe` | Android, iOS (a WAV file on the host, such as a capture's `path`; needs no device; Whisper on candle, in a simee built with `--features transcribe`, the model fetched on first use; a task for a tasks-capable client) |
 | `audio_capture_start`, `audio_capture_stop` | Android, iOS (Android: emu's playback tap writes the PCM the guest plays to a WAV, one capture per device, simee's emu only; its id names the AVD, so the stop needs no device; the stop adds `peak_hz`, the strongest tone, and `mute` is iOS's) |
 | `audio_wait` | Android, iOS (waits for sound, silence or a tone at `tone_hz` on the capture's tap, a 20 ms RMS detector with hysteresis and a `min_ms` hold; Android needs simee's emu; a task for a tasks-capable client) |
@@ -381,6 +383,7 @@ reverse):
 | `observe`, `watch`, `observe_stop` | Android, iOS (the whole UI, every window with its accessibility tree, in wire format v1 ([observe.md](observe.md)). Android: simee's UiAutomation server, run with `app_process` and no APK, started by the first `observe` or `watch` and left running, holding the device's one UiAutomation connection, until `observe_stop` or a reboot ends it; `watch` is a cursor long poll that runs as a task. `observe` and `watch` are read-only, except `watch` with `stop: true`, a set (it ends the feed every caller shares); `observe_stop` is a set that also ends the device's watch feed. iOS: simee's accessibility helper in the simulator, one per device kept by the server and shared by `observe` and the watch feed; `observe` and `watch` turn the device's automation mode on by default (without it, no windows) and hold it until `observe_stop` or the server's shutdown puts it back; `automation: "off"` opts out, and `automation: "assert"`, which fails `busy` where another simee process asserts it, is a set. A read-only client's `observe` or `watch` turns the mode on too (left out, `automation` is a read), but it can't call `observe_stop`, so the mode stays on until the server shuts down: pass `automation: "off"` from such a client to leave the device as it is) |
 | `act`, `global_action`, `hit_test` | Android, iOS (iOS's `act` runs in its accessibility helper and HID input, #2429 and #2434; its `global_action` is `home` only) (actions through the same reader as `observe` (#2115): `act` runs an accessibility action (`click`, `set_text`, `scroll_forward`, `focus`, `custom:<label>`...) on the node an observe frame names by window `id` and `key`, answers whether the framework accepted it, and refuses a key that is gone with the code `stale`; a recycled list row keeps its key when rebound to other data, so pass `expect` (the node's `label`, `value` or `identifier` from observe), which the device checks before acting and answers `stale` when it differs; an action is never sent twice, and an error with the code `ambiguous` means observe before retrying; `global_action` runs back, home, recents, notifications, quick settings and the rest; `hit_test` reads the node at a screen pixel. `act` and `global_action` act each time (in the `input` toolset); `hit_test` is read-only (in `observe`); all three are tasks, since the first call may start the reader ([observe.md "Actions"](observe.md#actions))) |
 | `wait_for` | Android, iOS (waits for an element to appear, go, be tappable, have the focus or show a text, or for the screen to stop changing (#4768); read-only, and a task: it waits up to 60 s ([api.md](api.md) "Waiting for the screen")) |
+| `set_ui_state` | Android, iOS (sets a form's fields, switches and pickers in one call, leaving what already has its value and reading back what it changes (#4776); a task: up to 120 s ([api.md](api.md) "Filling in a form")) |
 | `foreground` | Android, iOS (what is in front, read-only: the foreground app and its pid, Android's resumed activity, task and user, whether the screen is on and the lock screen in front, the keyguard and the display's rotation through one shell of dumpsys (`backend: native` over simee's own adb client, `stock` over the `adb` binary); iOS's front app and App Switcher through observe's helper and its lock and screen state from SpringBoard's notification states (`backend: stock`: `simctl spawn`'s notifyutil and launchctl list, and the host's ps for the focal app; no App Switcher); null where a platform or read doesn't say) |
 | `app_state`, `wait_for_app_state`, `background_app`, `crash_app` | Android, iOS (an app's lifecycle (#2442): `app_state` reads foreground, background, suspended or terminated with the pid, `wait_for_app_state` waits up to `timeout_ms` for one, both read-only; `background_app` presses Home when the app is in front and with `kill` kills it once it is behind (Android `am kill`, iOS SIGKILL), and `crash_app` signals it (SIGABRT by default) and waits for the crash report naming its pid, both marked destructive. Two paths each: Android's native is simee's own adb client and stock the `adb` binary, over the same commands; iOS's native is libproc, `foreground`'s native read, the HID and kill(2), its stock `simctl spawn launchctl` and the host's `ps` (`background_app` has no stock path: simctl has no Home); all four are tasks, since iOS's first read can start observe's helper) |
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
@@ -458,6 +461,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
 | `simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}` | One read-only query of an app's SQLite database (`db_query`, its answer as JSON with its change `token`): `{path}` as `db_list` lists it, `sql` the query (the database's tables and views when left out), `limit` its rows; a subscription polls the database's change token and re-runs the query only after the app commits (iOS and Android; needs the `files` toolset) |
+| `simee://outputs/{id}{?offset,length}` | A result too big to send inline, or a file a result names on the host (an exported recording, a crash report): see [Large results and host files](#large-results-and-host-files) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
 A resource read never unparks a parked device (#653, #2717): nobody asked for it, and a subscription
@@ -477,9 +481,10 @@ A resource is served only when the server serves the tool it reads through (`pro
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
 toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
-toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
+toolset has it. `simee://outputs/{id}` is served by every
+server, to the client that made the call. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
-eleven templates. Preferences and database queries are templates only, since every app has some. Android has no log or
+thirteen templates. Preferences and database queries are templates only, since every app has some. Android has no log or
 process resource (its console is the `console` tool) and no preferences yet (they answer as
 not found, like the tools' "not yet available"). A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
@@ -487,6 +492,27 @@ ones); one that isn't running is an internal error that says so.
 
 `screen` is the one to subscribe to. A client that wants the device's own pixels reads
 `screenshot`, the `screenshot` tool's answer unchanged. Neither takes a size.
+
+### Large results and host files
+
+A result over 64 KiB of JSON is kept as a file (#4774). The answer then has a line of text saying so,
+a `resource_link` to `simee://outputs/{id}`, and a `structuredContent` that still matches the tool's
+output schema, with its lists emptied and its long texts cut. `SIMEE_MCP_INLINE_MAX_BYTES` sets the
+size; `0` sends every result inline. An answer with a picture is always sent whole.
+
+A result that names a file on simee's host carries a link to that file too: an exported recording, a
+crash report, a HAR, a performance record, a pulled file. A client on another machine reads it over
+the connection it already has.
+
+- A read returns at most 1 MiB, or `length` bytes (8 MiB at most) from `offset`. `_meta`
+  `simee/range` has the file's `size` and the `next_offset` to go on from, null at the end. Text is
+  never cut inside a character; anything that isn't text is base64 in `blob`.
+- An output can be read for an hour, by the client that made the call (its bearer token over HTTP),
+  while the device policy still allows that call. After that, or once the file is gone, the read says
+  it expired. The newest 256 are kept.
+- Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
+- Kept results are files only their owner can read, under `<state dir>/mcp-outputs/`, deleted after
+  they expire or when the server ends. A file a tool wrote stays where it is.
 
 **Subscriptions.** The API has nothing to subscribe to, so a subscription re-reads: while a client
 is subscribed (`subscriptions/listen` with `resourceSubscriptions`, or `resources/subscribe` for an

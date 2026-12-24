@@ -1137,6 +1137,18 @@ pub(crate) fn connect_and_tunnel(
         return;
     }
     std::thread::sleep(Duration::from_millis(u64::from(profile.latency_ms)));
+    let opened: &[u8] = if socks { &[5, 0, 0, 1, 0, 0, 0, 0, 0, 0] } else { b"HTTP/1.1 200 Connection Established\r\n\r\n" };
+    #[cfg(feature = "inspect")]
+    if let Some(ins) = s.inspector()
+        && let Some(rule) = s.mocks.rules().take_tls(&host, !ins.untrusted)
+    {
+        flow.outcome = "failed: TLS failure (mock rule)".into();
+        flow.mocked = Some(rule.id.clone());
+        crate::mitm::fail_handshake(&ins, &mut client, &rest, &host, opened);
+        flow.millis = started.elapsed().as_millis() as u64;
+        s.record(flow);
+        return;
+    }
     let mut upstream = match dial(&host, port) {
         Ok(u) => u,
         Err(e) => {
@@ -1149,12 +1161,7 @@ pub(crate) fn connect_and_tunnel(
             return;
         }
     };
-    let ready = if socks {
-        client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-    } else {
-        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-    };
-    if ready.is_err() {
+    if client.write_all(opened).is_err() {
         return;
     }
     #[cfg(feature = "inspect")]

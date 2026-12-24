@@ -593,7 +593,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -604,6 +604,9 @@
               "stock"
             ],
             "type": "string"
+          },
+          "crop": {
+            "type": "object"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -632,6 +635,10 @@
             "type": "boolean"
           },
           "max_size": {
+            "type": "integer"
+          },
+          "padding": {
+            "default": 0,
             "type": "integer"
           },
           "platform": {
@@ -1065,7 +1072,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1652,11 +1659,20 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Installed bundle ids (third-party apps; all adds the system's). Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; all?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
             "type": "boolean"
+          },
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -1669,7 +1685,19 @@
             ],
             "type": "string"
           },
+          "search": {
+            "type": "string"
+          },
           "set": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "launchable",
+              "user",
+              "system",
+              "all"
+            ],
             "type": "string"
           }
         },
@@ -1680,10 +1708,36 @@
       },
       "name": "apps",
       "outputSchema": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "properties": {
+              "apps": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "backend_used": {
+                "type": "string"
+              },
+              "installed": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "apps",
+              "installed",
+              "backend_used"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "title": "apps"
     },

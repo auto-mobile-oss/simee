@@ -276,10 +276,15 @@ pub(crate) fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&s
 /// What `network_state` says a `network_shape` can put back. Android has no proxy or injection of
 /// its own (its `proxy_port` is an inspection's).
 fn network_value(state: &Value, ios: bool) -> Value {
+    // What fails (#4769), without how far it has got.
+    let mut fail = state["fail"].clone();
+    if let Some(f) = fail.as_object_mut() {
+        f.retain(|k, _| k != "hits" && k != "ended");
+    }
     if ios {
-        json!({"profile": state["profile"], "proxy": !state["proxy_port"].is_null(), "injected": state["injected"] == true})
+        json!({"profile": state["profile"], "proxy": !state["proxy_port"].is_null(), "injected": state["injected"] == true, "fail": fail})
     } else {
-        json!({"profile": state["profile"]})
+        json!({"profile": state["profile"], "fail": fail})
     }
 }
 
@@ -306,6 +311,9 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
     if ios {
         shape.insert("proxy".into(), json!(inspecting || on(back, "proxy")));
         shape.insert("inject".into(), json!(on(back, "injected")));
+    }
+    if now["fail"] != back["fail"] {
+        shape.insert("fail".into(), if back["fail"].is_null() { json!({"kind": "none"}) } else { back["fail"].clone() });
     }
     calls.push(("network_shape", Value::Object(shape)));
     calls

@@ -2120,6 +2120,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 (|_: &mut ()| d.adb_stock(&android), |_: &mut (), adb| crate::app_info::android(&adb, package)),
             )
         }
+        // Names, types and versions (#4770); the ids alone are `app`'s.
+        "apps" if crate::app_list::wanted(p) => crate::backend::run(
+            "apps",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| Ok((crate::app_list::query(p)?, crate::android_users::users_native_check(&d, &android)?)),
+                |_: &mut (), (q, agent)| crate::app_list::android_native(&agent, &q),
+            ),
+            (
+                |_: &mut ()| Ok((crate::app_list::query(p)?, crate::android_users::stock_adb(&d, &android)?)),
+                |_: &mut (), (q, adb)| crate::app_list::android_stock(&adb, &q),
+            ),
+        ),
         "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
         m if crate::app_bundle::METHODS.contains(&m) => crate::app_bundle::android(&android, &d, m, p),
@@ -2810,6 +2826,7 @@ mod tests {
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
             "wait_for" => json!({"for": "stable"}),
+            "set_ui_state" => json!({"fields": [{"selector": {"text": "Name"}, "value": "Ada"}]}),
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
@@ -3054,6 +3071,8 @@ mod tests {
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"
+                        // `app_list.rs` runs its native path on a fake agent, and `sim_core::app_list` reads stock's text.
+                        | "apps"
                         | "observe"
                         | "act"
                         | "add_files"
@@ -3073,7 +3092,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
