@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use super::*;
 
 /// A node of the fake screen: label, box, and what else the test needs.
-fn node(id: &str, role: &str, label: &str, b: [i32; 4], extra: Value) -> Value {
+pub(crate) fn node(id: &str, role: &str, label: &str, b: [i32; 4], extra: Value) -> Value {
     let mut n = json!({"key": id, "id": id, "role": role, "label": label, "enabled": true, "order": 0, "actions": ["click"],
         "bounds": {"x": b[0], "y": b[1], "width": b[2], "height": b[3]}, "native": {"flags": ["visible_to_user", "clickable"]}, "children": []});
     if let (Some(n), Value::Object(extra)) = (n.as_object_mut(), extra) {
@@ -12,7 +12,7 @@ fn node(id: &str, role: &str, label: &str, b: [i32; 4], extra: Value) -> Value {
     n
 }
 
-fn screen(children: Vec<Value>) -> Value {
+pub(crate) fn screen(children: Vec<Value>) -> Value {
     let mut root = node("root", "group", "", [0, 0, 1000, 2000], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
     root["children"] = json!(children);
     json!({"platform": "android", "source": "test", "seq": 1, "wire": 1, "frame": "full", "epoch": "e", "device_uptime_ms": 1, "read_ms": 1, "hash": "", "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 2.0, "rotation": 0}],
@@ -20,22 +20,26 @@ fn screen(children: Vec<Value>) -> Value {
             "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "root": root}]})
 }
 
-fn button(label: &str, y: i32) -> Value {
+pub(crate) fn button(label: &str, y: i32) -> Value {
     node(label, "button", label, [100, y, 200, 100], json!({}))
 }
 
 /// A device that shows its screens one read at a time (the last one stays), and keeps what it was sent.
 #[derive(Default)]
-struct Fake {
-    screens: VecDeque<Value>,
-    sent: Vec<(String, Value)>,
-    now: u64,
-    reads: u32,
-    cancel_at: Option<u32>,
+pub(crate) struct Fake {
+    pub(crate) screens: VecDeque<Value>,
+    pub(crate) sent: Vec<(String, Value)>,
+    pub(crate) now: u64,
+    pub(crate) reads: u32,
+    pub(crate) cancel_at: Option<u32>,
+    /// Reads fail with this.
+    pub(crate) fail: Option<String>,
+    /// How long the first read takes: a reader being started.
+    pub(crate) first_read_ms: u64,
 }
 
 impl Fake {
-    fn showing(screens: impl IntoIterator<Item = Value>) -> Fake {
+    pub(crate) fn showing(screens: impl IntoIterator<Item = Value>) -> Fake {
         Fake { screens: screens.into_iter().collect(), ..Fake::default() }
     }
 
@@ -48,6 +52,12 @@ impl Fake {
 impl Io for Fake {
     fn observe(&mut self) -> Result<Value, String> {
         self.reads += 1;
+        if self.reads == 1 {
+            self.now += self.first_read_ms;
+        }
+        if let Some(e) = &self.fail {
+            return Err(e.clone());
+        }
         if self.screens.len() > 1 { Ok(self.screens.pop_front().unwrap_or_default()) } else { Ok(self.screens[0].clone()) }
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
@@ -126,7 +136,7 @@ fn ensure_checked_taps_only_a_toggle_in_the_other_state() {
     assert!(e.contains("not a toggle") && f.sent.len() == 1, "{e}");
 }
 
-fn field(focused: bool) -> Value {
+pub(crate) fn field(focused: bool) -> Value {
     screen(vec![node("f", "text_field", "Name", [100, 300, 800, 100], json!({"focused": focused, "focusable": true}))])
 }
 
