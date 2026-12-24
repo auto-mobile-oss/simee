@@ -456,6 +456,7 @@ mod run {
             self.cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect()
         }
 
+        #[cfg_attr(hv_whpx, allow(dead_code))]
         pub(crate) fn cpus(&self) -> &Arc<Cpus> {
             &self.cpus
         }
