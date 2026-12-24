@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::device_baseline::{self as baseline, Baseline, Keep};
-use sim_core::device_snapshot::{AppEntry, Kind, MANIFEST_VERSION, Manifest, archive_path, check_name, is_denied, vm_name};
+use sim_core::device_baseline as baseline;
+use sim_core::device_snapshot::{AppEntry, Kind, MANIFEST_VERSION, Manifest, archive_path, check_name, vm_name};
 
 use crate::device_reset::{Target, read_state};
 use crate::params::{opt_bool, str_param};
@@ -461,16 +461,7 @@ fn restore(t: &dyn Source, platform: &str, device: &str, dir: &Path, name: &str,
         }
         archives.push((&app.bundle_id, file));
     }
-    let was = Baseline {
-        platform: platform.to_owned(),
-        device: device.to_owned(),
-        captured_unix: m.time_ms / 1000,
-        apps: m.installed.iter().cloned().collect(),
-        settings: m.settings.clone(),
-    };
-    let mut plan = baseline::plan(&was, &read_state(t)?, &Keep { apps: BTreeSet::new(), driver: true });
-    plan.put.retain(|r| !is_denied(&r.key));
-    plan.delete.retain(|r| !is_denied(&r.key));
+    let plan = m.restore_plan(&read_state(t)?);
     let mut failed = Vec::new();
     let mut step = |what: &str, target: String, r: Result<(), String>| match r {
         Ok(()) => true,

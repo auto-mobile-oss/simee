@@ -3,12 +3,12 @@
 //! and the settings a restore never writes. What to write is `device_baseline::plan`'s, the same
 //! plan `reset` carries out. Pure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::device_baseline::Rows;
+use crate::device_baseline::{self, Baseline, Keep, Plan, Rows, State};
 
 /// The manifest version this build writes and reads.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -87,6 +87,22 @@ impl Manifest {
         serde_json::to_string_pretty(self).expect("a manifest serializes")
     }
 
+    /// What returns a device holding `now` to this snapshot: `reset`'s plan (the AutoMobile driver
+    /// left alone), less the settings a restore never writes ([`is_denied`]).
+    pub fn restore_plan(&self, now: &State) -> Plan {
+        let was = Baseline {
+            platform: self.platform.clone(),
+            device: self.device.clone(),
+            captured_unix: self.time_ms / 1000,
+            apps: self.installed.iter().cloned().collect(),
+            settings: self.settings.clone(),
+        };
+        let mut plan = device_baseline::plan(&was, now, &Keep { apps: BTreeSet::new(), driver: true });
+        plan.put.retain(|r| !is_denied(&r.key));
+        plan.delete.retain(|r| !is_denied(&r.key));
+        plan
+    }
+
     /// Reads a manifest; a newer version is refused with the reason.
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let raw: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("manifest isn't JSON: {e}"))?;
@@ -157,6 +173,24 @@ mod tests {
         let m = manifest();
         assert_eq!(Manifest::parse(&m.to_json()).expect("parses"), m);
         assert!(m.to_json().contains("\"kind\": \"data\""));
+    }
+
+    #[test]
+    fn a_restore_plan_never_writes_a_denied_setting() {
+        let mut m = manifest();
+        m.settings.insert("global".into(), Rows::from([("adb_enabled".to_owned(), Some("0".to_owned()))]));
+        let rows = |rows: &[(&str, &str)]| -> Rows { rows.iter().map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned()))).collect() };
+        let now = State {
+            apps: BTreeSet::from(["com.example".to_owned(), "com.new".to_owned()]),
+            settings: BTreeMap::from([
+                ("secure".to_owned(), rows(&[("a", "2"), ("added", "1"), ("lockscreen.disabled", "1")])),
+                ("global".to_owned(), rows(&[("adb_enabled", "1")])),
+            ]),
+        };
+        let plan = m.restore_plan(&now);
+        assert_eq!(plan.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect::<Vec<_>>(), [("a", "1")]);
+        assert_eq!(plan.delete.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["added"]);
+        assert_eq!((plan.uninstall, plan.missing), (vec!["com.new".to_owned()], vec!["com.other".to_owned()]));
     }
 
     #[test]
