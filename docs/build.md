@@ -312,13 +312,45 @@ version), and after checkout:
   `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
   still read as an object. `desktop/`, `website/` and `tear/` changes don't count.
 
-Limits: rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
+Limits (until 2026-12-23, see the next section): rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
 manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the
 recorded commit is a few hours behind main and a pull request also rebuilds what changed on main
 since. A root `Cargo.toml` change that leaves the key alone (one that week) keeps every run on the
 fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
 HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
 directory comes back on every restore, which costs minutes (next section, #3309).
+
+## A fresh entry on every push to main (2026-12-23)
+
+A pull request that changed no Rust still compiled the whole workspace in `linux`, and 31 to 80 workspace
+crates in `linux-tls-off`, `linux-lint` and `mac-cross-lint` (PR #4765, run 51500778375, whose entries were
+one commit old). Two causes:
+
+- **Main built something else.** Main's `linux` built six packages, and a `-p` selection resolves its own
+  features, so the pull request's `--workspace` build found nearly nothing it could use. Main now builds the pull
+  request's command and runs the same six packages' tests from it (`-E 'package(=…)'`).
+  `linux-tls-off` restored that entry too, although it builds with `tls` off; it now has its own.
+- **An entry was saved only when a manifest or the lockfile changed**, so it fell behind main, and one change to
+  `sim-core` rebuilds about half the workspace. `ci-setup-save` now takes `commit`, and saves on every push to
+  main that runs the job, under a key that ends in that commit. ci-setup asks for the exact key, finds none, and takes
+  the newest entry with the same `Cargo.lock` (`partial`). `cache-prune.sh` keeps the newest of each family.
+
+`linux`'s test build on a hosted runner, after an entry built by main's old command and by the pull request's
+(run 51501057879, one runner each, one comment line appended to the named file):
+
+| change | old entry | new entry |
+|---|---|---|
+| none | 167 s, 53 crates | 1 s, 0 crates |
+| `apps/simee/src/main.rs` | 171 s, 53 | 19 s, 1 |
+| `crates/sim-api/src/lib.rs` | 163 s, 53 | 71 s, 4 |
+| `crates/sim-android/src/lib.rs` | 186 s, 54 | 96 s, 11 |
+| `crates/sim-core/src/lib.rs` | 197 s, 55 | 186 s, 28 |
+
+The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
+save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
+what it replaced, so the total stays under the 10 GB cap: 6.3 GB on 2026-12-24, plus about 2.5 GB while a run saves.
+`mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
+desktop's crates never replaces one that has them.
 
 ## The on-device repository cache (2026-12-23)
 
@@ -421,17 +453,17 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
 - **Saving.** ci-setup only restores. The `ci-setup-save` action is each job's last step, on main,
   and saves the toolchain (`linux` and `mac-cross-lint`, which own an entry) and the dependencies
   under the keys ci-setup reported, unless they were an exact hit. Main only, and only after the job
-  finished, as with rust-cache.
+  finished, as with rust-cache. Since 2026-12-23 every push to main saves the entries that hold workspace
+  crates ("A fresh entry on every push to main").
 - **Key.** `deps-<OS>-<arch>-<name>-<hash of every Cargo.toml, Cargo.lock, .cargo/config.toml and
-  rust-toolchain.toml>`: `<name>` is `linux` for `linux` and `linux-tls-off`, which share an entry
-  (the same `deps-path`, stamp directory included), `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
+  rust-toolchain.toml>`: `<name>` is `linux`, `linux-tls-off` (which shared `linux`'s until 2026-12-23), `lint`, `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
 - **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that the job's scope step
   checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
-  save mode is main with `deps != 'hit'`.
+  save mode is every push to main (until 2026-12-23, only with `deps != 'hit'`).
 - **Trim.** Before the save, `ci-setup prune` deletes what the job's cargo commands, run again as
   JSON (everything is fresh, nothing builds), no longer use: an entry saved after a partial restore
   would keep the crates of the lockfile and features before.

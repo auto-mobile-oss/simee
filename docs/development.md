@@ -481,7 +481,7 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 ## On-device projects
 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
-`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
+`ondevice/android` is built with Bazel and `ondevice/ios` is an xcodegen project, which Bazel builds too. Android holds CtrlProxy, imported from
 AutoMobile with its protocol, prototype renderer, saved prototypes, template app, ProtoViewer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
 commit and what changed, #2454); iOS holds CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants
 with the `sdk-wire` package it builds on (`ondevice/ios/UPSTREAM.md`, #2455), and a placeholder
@@ -490,11 +490,9 @@ too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevic
 
 Prerequisites:
 
-- Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
-  with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
-  Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
-- A local Android build leaves a Gradle daemon running, so the next build is warm (`./gradlew --stop` in
-  `ondevice/android` ends it). With `CI` set the script passes `--no-daemon`.
+- Android: `bazel` (`brew install bazelisk`), on macOS or Linux. Bazel downloads the Android SDK, the JDK and Kotlin it
+  pins, so no JDK, `ANDROID_HOME` or Android Studio is needed. Its server stays up after a build, so the next
+  one is warm (`bazel shutdown` ends it).
 - iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script; `DEVELOPER_DIR`, else the `xcode-select` one
   when it works, else the newest `Xcode*.app`. Another selected Xcode gives way to an installed supported one, else
   the script builds with it and warns; `ONDEVICE_ANY_XCODE=1` keeps the selected one), the
@@ -504,8 +502,7 @@ Prerequisites:
 ```bash
 scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
-scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
-scripts/ondevice-build.sh --bazel --test android   # the same with Bazel, as CI's ondevice-android job (docs/bazel.md "On-device Android")
+scripts/ondevice-build.sh --test android        # the APKs and the Android modules' unit tests, as CI's ondevice-android job (docs/bazel.md "On-device Android")
 scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
 scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2528): only by name, never in the default
 scripts/ondevice-build.sh --bazel --test ios      # the iOS half with Bazel, as CI builds it (docs/bazel.md "On-device iOS")
@@ -520,7 +517,7 @@ Metal Toolchain, `xcodebuild -downloadComponent metalToolchain`, but not xcodege
 simee looks for it in `SIMEE_PROTOTYPE_AGENT`, read from the environment of the process serving the call (a running
 `simee serve`'s, not the CLI's when a server answers), else takes the newest of `prototype-agent/` beside its
 executable, one directory up, and this checkout's `ondevice/out/ios/prototype-agent/`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
-path (`playground-app-debug.apk`). By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
+path (`playground-app-debug.apk`). By hand: `bazel test --config=android //ondevice/android:apks //ondevice/android/protocol:tests`, and
 `cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
 build-for-testing`, and for the runner `cd ondevice/ios/control-proxy && xcodegen generate && xcodebuild -project
 CtrlProxy.xcodeproj -scheme AutoMobileTest -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO

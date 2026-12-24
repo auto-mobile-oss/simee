@@ -3390,7 +3390,8 @@ esac
 /// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
 /// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
 /// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
-/// never binds the service), `drops` (the next write of the services is lost) and `broken` (`install` refuses). `forward` is accepted and logged.
+/// never binds the service), `drops` (the next write of the services is lost), `broken` (`install` refuses) and
+/// `other-key` (the installed one has another signer, so `install` refuses until it is uninstalled). `forward` is accepted and logged.
 pub const FAKE_CTRLPROXY_ADB: &str = r#"d="$(dirname "$0")"
 echo "$*" >> "$d/adb.log"
 [ "$1" = "-s" ] && shift 2
@@ -3399,6 +3400,9 @@ S=$P/$P.CtrlProxy
 case "$1" in
   install)
     if [ -e "$d/broken" ]; then echo "Failure [INSTALL_FAILED_OLDER_SDK]"; exit 1; fi
+    if [ -e "$d/other-key" ] && [ -e "$d/installed" ]; then
+      echo "adb: failed to install $3: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package $P signatures do not match newer version; ignoring!]"; exit 1
+    fi
     echo 0.0.1 > "$d/installed"; echo "Performing Streamed Install"; echo "Success"; exit 0;;
   forward) exit 0;;
   shell) ;;
