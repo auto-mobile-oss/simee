@@ -234,7 +234,7 @@ impl MockH1 {
                     let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(&b, &host, method, &path, &head.headers));
                     let found = match released {
                         Some(Some(edit)) => Some(edit),
-                        _ => rules.find(&req).cloned(),
+                        _ => rules.take(&req),
                     };
                     let Some(rule) = found else {
                         out.origin.extend_from_slice(&raw);

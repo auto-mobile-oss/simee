@@ -1435,6 +1435,18 @@ same proxy. A pinned host passes through undecrypted, so its requests can't be m
   request's delay holds the device's frames to the origin on that connection (a later stream
   can't be opened first). On HTTP/1.1 answers keep request order: a pipelined mock waits for the
   origin's answers before it.
+- **Failing.** `fail` breaks the call instead of answering it (#4769). `"timeout"` never answers
+  (for up to 120 s), so the app's own timeout ends the call. `"tls"` fails the TLS handshake; it is
+  decided as the app connects, before there is a request, so its `match` takes only `host`.
+  Apps report `NSURLErrorTimedOut` and `NSURLErrorSecureConnectionFailed` on iOS,
+  `SocketTimeoutException` and `SSLHandshakeException` on Android. After a failed handshake,
+  Android's `HttpURLConnection` sends its next calls around the proxy, where no rule reaches them;
+  OkHttp doesn't.
+- **Ending.** `limit` ends a rule after that many requests (for `tls`, handshakes: the one retry
+  `URLSession` makes by itself isn't counted) and `duration_s` (up to 86400) that long after the
+  rules were set. What an ended rule matched goes to the next rule that fits, or the origin, so a
+  test can fail a call twice and watch the app recover. `network_mocks` lists each rule's `hits`
+  and whether it has `ended`.
 - **Rewriting.** `rewrite_request` changes the `path` (and query) or the headers
   (`set_headers`, replacing fields of the same name, and `remove_headers`) before the origin gets
   the request. `rewrite_response` changes the origin's `status` or headers, or replaces its body
@@ -1454,7 +1466,7 @@ same proxy. A pinned host passes through undecrypted, so its requests can't be m
   log shows what the app got (the canned or rewritten answer). Setting rules closes the proxy's
   open inspected connections, so the app's next requests, on new connections, meet them.
 - **Limits.** The proxy still connects (and, for HTTPS, does TLS) to the origin before it reads a
-  request, so a mocked host must be reachable. `network_inspect {on: false}` and `network_clear`
+  request, so a mocked host must be reachable (a `tls` rule's needn't be). `network_inspect {on: false}` and `network_clear`
   drop the rules (the file simee wrote stays until the next `network_mock`).
   A mock's answer is paced by the shaping profile's rate; its latency is the rule's `delay_ms`.
   On HTTP/2, simee re-encodes every header block on a connection opened while there are rules

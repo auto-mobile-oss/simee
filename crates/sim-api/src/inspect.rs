@@ -446,7 +446,8 @@ pub(crate) fn mocks(key: &str, missing: &str) -> Result<Value, String> {
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
         let (rules, file, error) = px.mocks();
-        Ok(json!({"rules": rules.rules, "file": file, "error": error, "inspecting": px.inspecting()}))
+        let hits: Vec<Value> = rules.hits().into_iter().map(|(id, hits, ended)| json!({"id": id, "hits": hits, "ended": ended})).collect();
+        Ok(json!({"rules": rules.rules, "hits": hits, "file": file, "error": error, "inspecting": px.inspecting()}))
     })
 }
 
@@ -882,7 +883,7 @@ mod on {
     pub(crate) fn start(key: &str, ca: Arc<Ca>, limit: usize) -> Result<(), String> {
         super::with_proxies(|m| {
             let px = m.get(key).ok_or("no shaping proxy for this device")?;
-            px.set_inspector(Some(Arc::new(Inspector::new(ca, limit))));
+            px.set_inspector(Some(Arc::new(Inspector::new(ca, limit).failing_untrusted(key.starts_with("android:")))));
             Ok(())
         })
     }

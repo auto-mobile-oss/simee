@@ -1211,7 +1211,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
     ),
     ("network_mock", "{rules: number, file: string|null, inspecting: boolean, note?: string}"),
-    ("network_mocks", "{rules: [object], file: string|null, error: string|null, inspecting: boolean}"),
+    ("network_mocks", "{rules: [object], hits: [{id: string, hits: number, ended: boolean}], file: string|null, error: string|null, inspecting: boolean}"),
     ("network_breakpoints", "{rules: number, inspecting: boolean, note?: string}"),
     (
         "network_paused",
