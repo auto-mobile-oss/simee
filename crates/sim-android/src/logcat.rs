@@ -74,19 +74,32 @@ impl Adb {
     /// [`LogcatHandle::stop`] when done.
     pub fn logcat_stream(&self) -> Result<LogcatStream, String> {
         let args = ["logcat", "-v", "threadtime", "-T", &LOGCAT_BACKLOG.to_string(), LOGCAT_FILTER];
-        if let Some(stream) = self.native_logcat(&args)? {
-            let reader = stream.try_clone().map_err(|e| format!("logcat: {e}"))?;
+        self.follow(&args, &[])
+    }
+
+    /// The kernel's input events of every node as they happen, by name and with their times (`getevent -lt`,
+    /// which the shell user may read).
+    pub fn input_stream(&self) -> Result<LogcatStream, String> {
+        self.follow(&["getevent", "-lt"], &["exec-out"])
+    }
+
+    /// `args` run in the guest until stopped; `exec` comes before them for the adb binary.
+    fn follow(&self, args: &[&str], exec: &[&str]) -> Result<LogcatStream, String> {
+        let name = args.first().copied().unwrap_or_default();
+        if let Some(stream) = self.native_logcat(args)? {
+            let reader = stream.try_clone().map_err(|e| format!("{name}: {e}"))?;
             return Ok(LogcatStream { reader: Box::new(reader), handle: LogcatHandle::new(Reaped::Stream(stream)) });
         }
         let mut child = Command::new(self.binary()?)
             .args(["-s", &self.serial])
+            .args(exec)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("couldn't run {}: {e}", self.adb.display()))?;
-        let reader = child.stdout.take().ok_or("adb logcat has no output to read")?;
+        let reader = child.stdout.take().ok_or_else(|| format!("adb {name} has no output to read"))?;
         Ok(LogcatStream { reader: Box::new(reader), handle: LogcatHandle::new(Reaped::Child(child)) })
     }
 

@@ -10,3 +10,4 @@ pub mod history;
 pub mod plan;
 pub mod recorder;
 pub mod suite;
+pub mod touches;
