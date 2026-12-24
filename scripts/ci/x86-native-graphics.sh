@@ -46,7 +46,8 @@ boot() {
   ms=$(($(date +%s%3N) - start))
 }
 
-# shot <png> <least bytes>: a screenshot that isn't one color, tried for 40 s.
+# shot <png> <least bytes>: a screenshot that isn't one color, tried for 40 s. The boot animation is
+# under 30 KB and the launcher's wallpaper over 600.
 shot() {
   for _ in $(seq 1 40); do
     if adb exec-out screencap -p >"$1" 2>/dev/null && python3 -I "$here/png-drawn.py" "$1" "$2"; then return; fi
@@ -61,9 +62,9 @@ boot "$out/first.log"
 echo "boot completed after $ms ms"
 echo "$ms" >"$out/first-ms.txt"
 sleep 20
-shot "$out/launcher.png" 20000
+shot "$out/launcher.png" 200000
 adb shell 'input swipe 360 1100 360 300 300; sleep 2'
-shot "$out/drawer.png" 20000
+shot "$out/drawer.png" 50000
 if cmp -s "$out/launcher.png" "$out/drawer.png"; then fail "a swipe up changed nothing on the screen"; fi
 for _ in 1 2 3 4 5; do adb shell 'input swipe 360 1000 360 400 200; input swipe 360 400 360 1000 200'; done
 adb shell 'input keyevent HOME; dumpsys SurfaceFlinger --latency-clear; dumpsys gfxinfo com.android.launcher3 | sed -n 1,30p' \
@@ -75,7 +76,7 @@ echo "::endgroup::"
 echo "::group::A guest reboot"
 adb reboot
 completed "$out/first.log" 2
-shot "$out/rebooted.png" 20000
+shot "$out/rebooted.png" 200000
 echo "::endgroup::"
 
 echo "::group::Stop, and a second boot"

@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn the_pin_in_the_tree_parses_and_names_both_linux_hosts() {
         let p = pin().expect("qemu-pin.txt parses");
-        assert_eq!((p.release.as_str(), p.qemu.as_str()), ("simee-2026.12.19", "11.1.3"));
+        assert_eq!((p.release.as_str(), p.qemu.as_str()), ("simee-2026.12.24", "11.1.3"));
         for (host, key) in [(LINUX, "linux-x86_64"), (Host { os: "linux", arch: "aarch64" }, "linux-arm64")] {
             let a = p.asset_for(host).unwrap_or_else(|| panic!("no asset for {key}"));
             assert_eq!(a.file, format!("qemu-{}-{}-{key}.tar.gz", p.qemu, p.release));

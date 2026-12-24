@@ -430,7 +430,7 @@ fn put(result: &mut Value, key: &str, value: Value) {
 }
 
 /// Whether the caller's cancel (`plan_run`'s, through the UI server start bound) has been asked for.
-fn canceled() -> bool {
+pub(crate) fn canceled() -> bool {
     sim_android::ui::start_bound().is_some_and(|b| (b.canceled)())
 }
 
