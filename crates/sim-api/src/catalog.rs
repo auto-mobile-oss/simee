@@ -486,8 +486,11 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
-    // `jobs` runs a job only with `run` (#2513).
-    if method == "jobs" && params.get("run").is_none_or(serde_json::Value::is_null) {
+    // `jobs` runs a job only with `run` or `run_worker`; `workers` has the app run a diagnostics worker (#2513).
+    if method == "jobs"
+        && ["run", "run_worker"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null))
+        && params.get("workers").and_then(serde_json::Value::as_bool) != Some(true)
+    {
         return Some(Effect::Read);
     }
     // `keyboard` hides the keyboard only with `hide: true` (#2436).

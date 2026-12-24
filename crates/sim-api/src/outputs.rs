@@ -856,11 +856,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "jobs",
         r#"{package: string|null, backend_used: "native"|"stock", fallback_reason?: string, count?: number,
-            jobs?: [{job_id: number, user_id: number, package: string, service: string, work_manager: boolean,
+            jobs?: [{job_id: number, namespace?: string, user_id: number, package: string, service: string, work_manager: boolean, worker_class?: string,
             periodic: boolean, interval_ms?: number, flex_ms?: number, required_constraints: [string],
             unsatisfied_constraints: [string], network_type?: string, earliest_run_in_ms?: number,
             latest_run_in_ms?: number, pending: boolean, running: boolean}],
-            ran?: boolean, job_id?: number, forced?: boolean, output?: string}"#,
+            workers?: [{work_id: string, worker: string, job_id?: number, state: string, unique_name?: string, tags: [string]}],
+            ran?: boolean, job_id?: number, namespace?: string, forced?: boolean, output?: string,
+            worker?: {work_id: string, worker: string, job_id?: number, state: string, unique_name?: string, tags: [string]}}"#,
     ),
     (
         "alarms",

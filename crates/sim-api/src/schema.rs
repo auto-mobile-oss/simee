@@ -394,6 +394,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
         "reset_data" if method == "install" => Bool,
+        "user" if method == "jobs" => Int,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
@@ -401,6 +402,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
         // jobs (#2513): the id of the job to run now.
         "run" if method == "jobs" => Int,
+        "run_worker" | "namespace" if method == "jobs" => Str,
+        "workers" if method == "jobs" => Bool,
         // push_file and pull_file (#2475): host and device paths, and the APK switch.
         "host_path" | "device_path" => Str,
         "apks" if method == "pull_file" => Bool,

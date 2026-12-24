@@ -1688,7 +1688,7 @@ net_traffic() {
   net_owners
 }
 case "$2" in
-    "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
+    "cmd jobscheduler run -f com.example.app "*|"cmd jobscheduler run -f -n "*" com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
     "cmd jobscheduler run "*) echo "Package not found";;
@@ -1914,6 +1914,10 @@ case "$2" in
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # WorkManager's work (#2513): the broadcast it answers, and `logcat.work`, what it logged.
+    "date +%s.%N") echo 1798143723.945709927;;
+    "am broadcast -a androidx.work.diagnostics.REQUEST_DIAGNOSTICS -p "*) printf 'Broadcasting: Intent { act=x }\nBroadcast completed: result=0\n';;
+    "logcat -d -v brief -v uid"*) if [ -e "$d/logcat.work" ]; then cat "$d/logcat.work"; fi;;
     # Home-screen widgets (#3050): no provider installed, nothing bound.
     "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
