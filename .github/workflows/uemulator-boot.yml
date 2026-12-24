@@ -8,8 +8,6 @@ name: uemulator boot
 # A hosted runner is a shared VM: compare the two only inside one job.
 on:
   workflow_dispatch:
-  push:
-    branches: [work/4828-uemulator]
 
 permissions:
   contents: read
