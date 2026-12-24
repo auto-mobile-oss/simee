@@ -1,7 +1,6 @@
 //! iOS's cover sheet in an observe frame (#3795): the lock screen told from Notification Center,
 //! both drawn by SpringBoard's `SBCoverSheetWindow`. A port of AutoMobile's cover sheet hints
-//! (`notificationHints.ts`); the pure half of #2471's iOS reading, which `notifications` fills for
-//! Android. notifyutil's lock state (`foreground`) can't see the cover sheet.
+//! (`notificationHints.ts`); `notification_tray` reads its rows (#2471). notifyutil's lock state (`foreground`) can't see the cover sheet.
 //!
 //! - The lock screen is marked by a node whose identifier is `proud-lock`. It wins: the indicator
 //!   can sit beside the cover sheet window, and a locked device shows no tray.
@@ -38,7 +37,8 @@ fn identifier(n: &Node) -> &str {
 }
 
 fn is_cover_sheet_window(n: &Node) -> bool {
-    class(n) == "UIWindow" && identifier(n) == COVER_SHEET_WINDOW
+    // AutoMobile's runner gives a window its private class as its identifier; simee's reader, as its class.
+    class(n) == COVER_SHEET_WINDOW || class(n) == "UIWindow" && identifier(n) == COVER_SHEET_WINDOW
 }
 
 fn has_hint(n: &Node) -> bool {
@@ -66,4 +66,4 @@ pub fn detect(frame: &ObserveFrame) -> Option<CoverSheet> {
 
 #[cfg(test)]
 #[path = "ios_cover_sheet_tests.rs"]
-mod tests;
+pub(crate) mod tests;

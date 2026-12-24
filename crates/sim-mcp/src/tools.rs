@@ -138,6 +138,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "wait_for",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
+    "notification",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",

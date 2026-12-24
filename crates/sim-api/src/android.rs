@@ -2811,6 +2811,7 @@ mod tests {
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
             "notifications" => json!({}),
             "notification_post" => json!({"text": "hello", "tag": "probe"}),
+            "notification" => json!({"action": "find", "title": "hello"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
@@ -3092,7 +3093,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "notification")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
