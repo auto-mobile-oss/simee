@@ -920,8 +920,7 @@ impl Adb {
         // On API 30 one exit in two brings neither the answer nor the end of the connection
         // (#4864), so past a moment the process is what says whether it stopped.
         let asked = self.ui_connect().and_then(|mut c| c.release_within(RELEASE_ANSWER));
-        let released = asked.is_ok()
-            || self.shell(&stop_wait_script(pid, RELEASE_POLLS), query).is_ok_and(|out| out.contains("gone"));
+        let released = asked.is_ok() || self.shell(&stop_wait_script(pid, RELEASE_POLLS), query).is_ok_and(|out| out.contains("gone"));
         if !released {
             self.shell(&kill_script(pid), query)?;
         }

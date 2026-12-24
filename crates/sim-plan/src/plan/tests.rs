@@ -163,7 +163,7 @@ fn observe_waits_with_a_default_timeout() {
         "  - tool: observe\n  - tool: observe\n    waitFor:\n      text: Hi\n      timeout: 20000\n  - tool: observe\n    waitFor:\n      id: x\n",
     );
     assert_eq!((m[0].calls[0].method, &m[0].calls[0].resolve), ("observe", &None));
-    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector }) if selector["text"] == "Hi"));
+    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector, gone: false }) if selector["text"] == "Hi"));
     assert!(matches!(&m[2].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 5000, .. })));
 }
 

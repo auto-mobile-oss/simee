@@ -301,6 +301,11 @@ steps:
     when: { contains: Welcome back }
 ```
 
+**`expectations:`** on a step are checked after its calls: `elementVisible` and `elementAbsent` with a
+`selector`, `textEquals` and `textContains` with the expected `text` and an optional `selector` that narrows it,
+each waiting up to `timeoutMs` (default 5000). A type outside these is recorded as not evaluated and the step goes on, as in
+AutoMobile. `waitFor` takes `absent: {<selector>}` to wait for an element to go.
+
 A `${name}` the run has no value for fails the step it is in, naming it, before anything is sent to
 the device.
 

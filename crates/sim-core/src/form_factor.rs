@@ -33,7 +33,11 @@ pub fn refuse_touch(method: &str, form_factor: Option<FormFactor>) -> Result<(),
         Some(FormFactor::Vision) => ("Vision Pro", "`vision`"),
         _ => return Ok(()),
     };
-    if TOUCHES.contains(&method) { Err(format!("`{method}` isn't supported on {device}, which has no touch screen: use {instead}")) } else { Ok(()) }
+    if TOUCHES.contains(&method) {
+        Err(format!("`{method}` isn't supported on {device}, which has no touch screen: use {instead}"))
+    } else {
+        Ok(())
+    }
 }
 
 impl FormFactor {

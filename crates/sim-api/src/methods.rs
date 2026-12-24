@@ -2422,7 +2422,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "clear_container",
-        "device, path?; iOS: bundle_id?, set?; Android: root?, pm_clear?",
+        "device, path | bundle_id; iOS: set?; Android: root?, pm_clear?",
         "Empty a container (an app's data) without deleting it. `path` names it; on an iOS simulator `bundle_id` in its place stops that app \
          and empties its data container, and the app stays installed with its permissions (Android: or a directory in one. pm_clear: true clears an app's \
          whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, \
@@ -6251,7 +6251,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     // `runtime_id` is the name `devices` prints for an AVD's image: easy to give here, and
                     // without it another image would be picked (#4846).
                     if let Some(runtime) = p.get("runtime").filter(|v| !v.is_null()) {
-                        return Err(format!("`create` takes `runtime` for iOS devices only: name an Android image in `system_image` ({runtime})"));
+                        return Err(format!(
+                            "`create` takes `runtime` for iOS devices only: name an Android image in `system_image` ({runtime})"
+                        ));
                     }
                     let device = crate::params::str_param(p, "device");
                     let name = need_str(p, "name")?;
@@ -8027,7 +8029,7 @@ pub(crate) mod tests {
             (json!({"env": {"A": "1"}}), "`boot_many` takes `env` for iOS devices only"),
             // Android parks spares too (#2717): only a count past the list is refused up front.
             (json!({"park_spare": 2}), "park_spare is 2, more than the 1 devices given"),
-            (json!({"park_spare": "one"}), "park_spare must be a whole number of devices"),
+            (json!({"park_spare": "one"}), "`park_spare` must be a whole number"),
             (json!({"concurrency": 0}), "concurrency must be at least 1"),
             (json!({"first_port": 80}), "first_port must be a console port from "),
         ] {

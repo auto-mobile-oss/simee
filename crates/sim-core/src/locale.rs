@@ -341,7 +341,11 @@ pub mod android {
     /// Whether [`resolve_home`]'s answer names a launcher, not Settings' `FallbackHome`, which stands
     /// in while the user is still locked after a start.
     pub fn has_launcher(out: &str) -> bool {
-        out.lines().rev().map(str::trim).find(|l| !l.is_empty()).is_some_and(|l| l.contains('/') && !l.contains(' ') && !l.contains("FallbackHome"))
+        out.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .is_some_and(|l| l.contains('/') && !l.contains(' ') && !l.contains("FallbackHome"))
     }
 
     /// The same as root, when `am restart` is refused.

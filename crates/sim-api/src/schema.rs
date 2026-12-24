@@ -55,6 +55,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
         "state" if method == "wait_for_app_state" => Str,
         "signal" if method == "crash_app" => Str,
+        // A number or a name (`TERM`, `SIGTERM`).
+        "signal" => Doc,
         "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
@@ -364,7 +366,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
-        "user" if method == "settings" || method == "content" => Str,
+        "user" if method == "settings" || method == "content" => Doc,
         // content (#2476): the provider's URI, its query's columns, selection and order, a call's
         // method and argument, and an insert or update's column values.
         "uri" | "where" | "sort" | "method" | "arg" => Str,
@@ -372,7 +374,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "values" if method == "content" => Obj,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
-        "android_keycode" => Str,
+        "android_keycode" => Doc,
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
@@ -384,7 +386,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
-        "user" if method == "install" => Str,
+        "user" if method == "install" => Doc,
         "reset_data" if method == "install" => Bool,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
@@ -469,7 +471,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "first_port"
         | "usage"
         | "pid"
-        | "signal"
         | "ticks"
         | "pressure"
         | "level"
@@ -1113,7 +1114,9 @@ fn property(method: &str, param: &Param) -> Value {
         // An intent's flags and user take a name or a number (flags a list of them too): no example
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
-        Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "user" | "signal" | "android_keycode" | "state") => {
+            json!({"type": ["string", "integer"]})
+        }
         // `wait_settled` (#4465): a switch, or the wait's settings.
         Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).

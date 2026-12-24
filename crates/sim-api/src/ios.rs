@@ -2407,7 +2407,8 @@ fn settle_foreground(
 }
 
 /// What `open_url` adds for a link of an app's own scheme (#4858).
-const ASKS_FIRST: &str = "iOS may ask `Open in <app>?` before a link of an app's own scheme reaches it: read it with system_alert and answer with press accept";
+const ASKS_FIRST: &str =
+    "iOS may ask `Open in <app>?` before a link of an app's own scheme reaches it: read it with system_alert and answer with press accept";
 
 /// `open_url` on iOS (#3052): `route` auto opens the URL as the system routes it; app approves
 /// `bundle_id`'s associated domain for the URL's host in swcd first (`app_links set verified`,
@@ -2577,10 +2578,11 @@ fn wait_app_gone(device: &Device, bundle: &str) -> Result<(), String> {
 fn clear_app_data(d: &Device, app: &str) -> Result<Value, String> {
     let root = d.data_path();
     let base = Path::new(&root).join("Containers/Data/Application");
-    let container = crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
+    let container =
+        crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
     let name = container.file_name().ok_or("the container has no name")?.to_string_lossy();
-    if d.info().state == "Booted" {
-        sim_core::already::settle(ok(d.terminate(app)), terminate_found_nothing)?;
+    if d.state() == DeviceState::Booted {
+        sim_core::already::settle(d.terminate(app).map(|()| Value::Null).map_err(err), terminate_found_nothing)?;
         wait_app_gone(d, app)?;
     }
     sim_debug::storage::clear_container(Path::new(&root), &format!("Containers/Data/Application/{name}"))?;
@@ -7892,6 +7894,12 @@ mod tests {
                 // A link joins two devices; `links`' state is a link state's name.
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
+                "app_links" => p["state"] = json!("verified"),
+                "signposts" => p["category"] = json!("a"),
+                "a11y_audit" => p["level"] = json!("aa"),
+                "act" => p["args"] = json!({}),
+                "audio_route" => p["uid"] = json!("default"),
+                "clear_container" => drop(p.as_object_mut().map(|o| o.remove("bundle_id"))),
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
                 "wait_for" => {
                     p["for"] = json!("stable");

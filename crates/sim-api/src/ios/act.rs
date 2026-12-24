@@ -182,7 +182,8 @@ pub(crate) fn global(s: &mut Session, udid: &str, p: &Value) -> Result<Value, St
 /// How long the App Switcher gets to come up after Home was pressed twice.
 const SWITCHER_LIMIT: Duration = Duration::from_secs(4);
 const SWITCHER_POLL: Duration = Duration::from_millis(150);
-const NO_SWITCHER: &str = "the App Switcher didn't show a card within 4 s: no app is open to list, or the press wasn't taken; read the screen before going on";
+const NO_SWITCHER: &str =
+    "the App Switcher didn't show a card within 4 s: no app is open to list, or the press wasn't taken; read the screen before going on";
 
 /// Whether the App Switcher is on the screen; a failed read counts as not.
 fn switcher_up(s: &Session, udid: &str, form: Option<FormFactor>) -> bool {

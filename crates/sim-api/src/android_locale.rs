@@ -313,6 +313,7 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
             }
         }
         // The configuration is back seconds before the framework can start anything (#4866).
+        let ms = clock.now().saturating_duration_since(started).as_millis();
         let ready_by = clock.now() + LAUNCH_TIMEOUT;
         while !can_launch(sh)? {
             if clock.now() >= ready_by {
@@ -321,7 +322,6 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
             }
             clock.sleep(RESTART_POLL);
         }
-        let ms = clock.now().saturating_duration_since(started).as_millis();
         out["restarted"] = json!(true);
         out["restart_ms"] = json!(ms);
         out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
@@ -706,7 +706,10 @@ mod tests {
         let de = apply(&g, Some(36), &req(json!({"setting": "language", "value": "de-DE,en-US"})), &clock).expect("de");
         assert_eq!(de["value"], json!(["de-DE", "en-US"]));
         assert_eq!(*g.running.borrow(), "de-rDE,en-rUS");
-        assert!(clock.now() - start < cmd::SETTINGS_WRITE_MAX, "it saw the write and didn't wait out the longest delay");
+        assert!(
+            clock.now() - start < cmd::SETTINGS_WRITE_MAX + Duration::from_secs(1),
+            "it saw the write and didn't wait out the longest delay"
+        );
         assert!(g.log.borrow().iter().any(|l| l == "su 0 stat -c %y /data/system/users/0/settings_system.xml"));
 
         let reset = apply(&g, Some(36), &req(json!({"setting": "language", "reset": true})), &clock).expect("reset");

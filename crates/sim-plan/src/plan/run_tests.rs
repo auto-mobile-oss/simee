@@ -60,7 +60,7 @@ impl FakePort {
 impl StepPort for FakePort {
     fn resolve(&mut self, resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
         self.resolved.push(resolve.clone());
-        let Resolve::Wait { selector, timeout_ms } = resolve else { return Ok(()) };
+        let Resolve::Wait { selector, timeout_ms, .. } = resolve else { return Ok(()) };
         if let Some(e) = &self.wait_error {
             return Err(e.clone());
         }
@@ -440,7 +440,7 @@ fn a_parameter_in_an_elements_selector_is_filled_before_the_port_looks_for_it() 
     let ada = || json!({"text": "Ada"}).as_object().unwrap().clone();
     assert!(matches!(&port.resolved[0], Resolve::Element { selector, .. } if *selector == ada()), "{:?}", port.resolved);
     assert!(
-        matches!(&port.resolved[1], Resolve::Wait { selector, timeout_ms: 700 } if selector["text"] == "Hi Ada"),
+        matches!(&port.resolved[1], Resolve::Wait { selector, timeout_ms: 700, .. } if selector["text"] == "Hi Ada"),
         "{:?}",
         port.resolved
     );
@@ -509,17 +509,51 @@ fn an_expectation_takes_its_own_timeout() {
     assert_eq!((rec.outcome, rec.steps[0].end_ms), (Outcome::Failed, 310));
 }
 
+/// AutoMobile warns about a type it doesn't evaluate and goes on.
 #[test]
-fn an_unknown_or_unsupported_expectation_type_fails_by_name() {
-    for (kind, want) in
-        [("bogus", "unknown expectation type `bogus`"), ("hasAccessibilityIssues", "`hasAccessibilityIssues` is unsupported")]
-    {
-        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n      - type: {kind}\n"));
+fn an_unsupported_expectation_type_is_recorded_and_the_step_goes_on() {
+    let s = steps("  - tool: homeScreen\n    expectations:\n      - type: hasAccessibilityIssues\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    let e = &rec.steps[0].expectations[0];
+    assert!(!e.passed && e.error.as_deref().is_some_and(|m| m.contains("was not evaluated")), "{e:?}");
+}
+
+#[test]
+fn expectations_wait_for_absence_and_for_text() {
+    let s = steps(
+        "  - tool: homeScreen\n    expectations:\n      - type: elementAbsent\n        selector: {text: Loading}\n      - type: textEquals\n        selector: {testTag: n}\n        text: '3'\n      - type: textContains\n        text: item\n",
+    );
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
+    let waits: Vec<(Value, bool)> = port
+        .resolved
+        .iter()
+        .filter_map(|r| match r {
+            Resolve::Wait { selector, gone, .. } => Some((Value::Object(selector.clone()), *gone)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        [
+            (json!({"text": "Loading"}), true),
+            (json!({"testTag": "n", "text": "3", "match": "exact"}), false),
+            (json!({"text": "item", "match": "contains"}), false)
+        ]
+    );
+    for bad in [
+        "      - type: textEquals\n",
+        "      - type: elementAbsent\n",
+        "      - type: textEquals\n        selector: {text: a}\n        text: b\n",
+    ] {
+        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n{bad}"));
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
-        let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
-        assert_eq!(rec.outcome, Outcome::Failed);
-        assert!(rec.error.unwrap().contains(want), "{kind}");
+        assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed, "{bad}");
     }
 }
 

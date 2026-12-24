@@ -8,8 +8,9 @@
 //!   more attempts, `retry_delay_ms` apart. A step's `expect` is checked against the text of the
 //!   attempt's results (their compact JSON, one per call, joined by newlines); a miss is a failure.
 //! - A step's `expectations` are checked after its calls and `expect`, in order, through the port:
-//!   `elementVisible` is a [`Resolve::Wait`] (`timeoutMs`, else [`DEFAULT_EXPECTATION_TIMEOUT_MS`]).
-//!   An unsupported or unknown `type` fails the step by name. Each result is recorded beside the
+//!   `elementVisible`, `elementAbsent`, `textEquals` and `textContains` are each a [`Resolve::Wait`]
+//!   (`timeoutMs`, else [`DEFAULT_EXPECTATION_TIMEOUT_MS`]). Any other `type` is recorded as not
+//!   evaluated and the step goes on, as in AutoMobile. Each result is recorded beside the
 //!   step's calls.
 //! - `expectation: fail` inverts the step's outcome after its retries: a failure passes (recorded
 //!   as `expected_failure`) and a pass fails. An interrupted step stays interrupted.
@@ -714,6 +715,7 @@ fn attempt_once(
         results.push(ExpectationRecord { label: redactor.text(&label), passed: outcome.is_ok(), error });
         match outcome {
             Ok(()) => {}
+            Err(ExpectationError::Unsupported(_)) => {}
             Err(ExpectationError::Unmet(_) | ExpectationError::Invalid(_)) => {
                 let n = results.len();
                 let msg = results[n - 1].error.clone().unwrap_or_default();
@@ -728,8 +730,10 @@ fn attempt_once(
 enum ExpectationError {
     /// The device doesn't show what the expectation wants.
     Unmet(String),
-    /// The expectation can't be checked: malformed, unknown or unsupported.
+    /// The expectation is malformed.
     Invalid(String),
+    /// Its type is one nothing evaluates: noted, and the step goes on.
+    Unsupported(String),
     /// The port failed for a reason that ends the run.
     Port(PortError),
 }
@@ -739,6 +743,7 @@ impl ExpectationError {
         match self {
             ExpectationError::Unmet(m) => format!("(`{label}`) failed: {m}"),
             ExpectationError::Invalid(m) => format!("(`{label}`) can't be checked: {m}"),
+            ExpectationError::Unsupported(m) => format!("(`{label}`) was not evaluated: {m}"),
             ExpectationError::Port(e) => format!("(`{label}`) failed: {}", e.message()),
         }
     }
@@ -753,6 +758,9 @@ fn describe(v: &Value) -> String {
             out.push_str(&format!(" {k}={v}"));
         }
     }
+    if let Some(text) = o.get("text") {
+        out.push_str(&format!(" text={text}"));
+    }
     out
 }
 
@@ -763,25 +771,40 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
         return Err(ExpectationError::Invalid("an expectation needs a string `type`".into()));
     };
     match kind {
-        "elementVisible" => {
-            let selector = match o.get("selector") {
-                Some(Value::Object(m)) if !m.is_empty() => m.clone(),
-                _ => return Err(ExpectationError::Invalid("`elementVisible` needs a `selector` mapping".into())),
+        "elementVisible" | "elementAbsent" | "textEquals" | "textContains" => {
+            let by_text = kind.starts_with("text");
+            let mut selector = match o.get("selector") {
+                Some(Value::Object(m)) if by_text || !m.is_empty() => m.clone(),
+                None if by_text => Map::new(),
+                _ => return Err(ExpectationError::Invalid(format!("`{kind}` needs a `selector` mapping"))),
             };
+            if by_text {
+                if selector.contains_key("text") {
+                    return Err(ExpectationError::Invalid(format!("`{kind}` takes the expected value in `text`, not `selector.text`")));
+                }
+                let Some(text) = o.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else {
+                    return Err(ExpectationError::Invalid(format!("`{kind}` needs a non-empty `text`")));
+                };
+                selector.insert("text".into(), text.into());
+                selector.insert("match".into(), if kind == "textEquals" { "exact" } else { "contains" }.into());
+            }
+            let gone = kind == "elementAbsent";
             let timeout_ms = match o.get("timeoutMs") {
                 None => DEFAULT_EXPECTATION_TIMEOUT_MS,
                 Some(t) => t.as_u64().ok_or_else(|| ExpectationError::Invalid("`timeoutMs` is a number of milliseconds".into()))?,
             };
-            match port.resolve(&Resolve::Wait { selector, timeout_ms }, &mut Map::new()) {
+            match port.resolve(&Resolve::Wait { selector, timeout_ms, gone }, &mut Map::new()) {
                 Ok(()) => Ok(()),
-                Err(PortError::Failed(m)) => Err(ExpectationError::Unmet(format!("not visible after {timeout_ms}ms: {m}"))),
+                Err(PortError::Failed(m)) => {
+                    let still = if gone { "still visible" } else { "not visible" };
+                    Err(ExpectationError::Unmet(format!("{still} after {timeout_ms}ms: {m}")))
+                }
                 Err(e @ PortError::Interrupted(_)) => Err(ExpectationError::Port(e)),
             }
         }
-        "hasAccessibilityIssues" => {
-            Err(ExpectationError::Invalid("`hasAccessibilityIssues` is unsupported: simee has no accessibility audit yet".into()))
-        }
-        other => Err(ExpectationError::Invalid(format!("unknown expectation type `{other}`"))),
+        other => Err(ExpectationError::Unsupported(format!(
+            "type `{other}` is not supported (supported: elementVisible, elementAbsent, textEquals, textContains)"
+        ))),
     }
 }
 
@@ -837,7 +860,7 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
     };
     match r {
         Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
-        Resolve::Wait { selector, timeout_ms } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms },
+        Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
         Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
             direction: fill(direction, params),

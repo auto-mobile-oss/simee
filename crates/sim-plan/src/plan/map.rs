@@ -21,8 +21,9 @@ pub enum Resolve {
     /// `doubleTap`'s first call carries it and the runner retries the pair. Where the device isn't
     /// Android the key is left off the call.
     Element { selector: Map<String, Value>, stable: bool, retry: bool },
-    /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
-    Wait { selector: Map<String, Value>, timeout_ms: u64 },
+    /// Poll `observe` until the selector matches (with `gone`, until nothing on screen does), at most
+    /// `timeout_ms`; the call is the poll.
+    Wait { selector: Map<String, Value>, timeout_ms: u64, gone: bool },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
     /// finds; with `look_for`, repeated until that selector shows (#4461). Fills the method's
     /// coordinates. For `swipe`, `direction` is the way the finger moves; for `scroll`, the way the
@@ -602,7 +603,17 @@ fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             if m.is_empty() {
                 return Err(p.bad("`waitFor` names an element (`text`, `textAny`, `id`, ...)"));
             }
-            Some(Resolve::Wait { selector: m, timeout_ms })
+            // AutoMobile's wait for an element to go: `absent` holds its selector.
+            let gone = m.remove("absent");
+            let mut selector = match gone.clone() {
+                None => m,
+                Some(Value::Object(s)) if m.is_empty() && !s.is_empty() => s,
+                Some(_) => return Err(p.bad("`waitFor.absent` is a selector, with no other key beside it but `timeout`")),
+            };
+            if let Some(how) = selector.remove("textMatch") {
+                selector.insert("match".into(), how);
+            }
+            Some(Resolve::Wait { selector, timeout_ms, gone: gone.is_some() })
         }
         Some(_) => return Err(p.bad("`waitFor` is a mapping")),
     };

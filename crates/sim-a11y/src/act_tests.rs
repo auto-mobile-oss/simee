@@ -226,7 +226,9 @@ fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
         over["label"] = json!("Toolbar");
         over["native"]["class"] = json!(class);
         over["children"][0]["children"][0]["role"] = json!("text_field");
-        let list = node("list", full, &v, json!([node("row", [0, 0, 100, 50], &v, json!([]))]));
+        let mut row = node("row", [0, 0, 100, 50], &v, json!([]));
+        row["label"] = json!("Wi-Fi");
+        let list = node("list", full, &v, json!([row]));
         frame_on(platform, vec![window(1, 1, full, node("root", full, &v, json!([list, over])))])
     };
     let hit = |f: &ObserveFrame, y| hit_test(f, 0, 10, y).map(|(_, n)| n.key.clone());

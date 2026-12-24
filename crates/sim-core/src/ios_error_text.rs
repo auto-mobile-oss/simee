@@ -77,9 +77,15 @@ mod tests {
 
     #[test]
     fn a_keyboard_language_takes_either_separator_and_its_home_region() {
-        for (given, name) in
-            [("en-US", "en_US"), ("de", "de_DE"), ("de_AT", "de_AT"), ("zh-Hans", "zh-Hans"), ("zh-Hant-TW", "zh-Hant_TW"), ("ja", "ja"), ("es-419", "es_419")]
-        {
+        for (given, name) in [
+            ("en-US", "en_US"),
+            ("de", "de_DE"),
+            ("de_AT", "de_AT"),
+            ("zh-Hans", "zh-Hans"),
+            ("zh-Hant-TW", "zh-Hant_TW"),
+            ("ja", "ja"),
+            ("es-419", "es_419"),
+        ] {
             assert_eq!(keyboard_locale(given).as_deref(), Ok(name), "{given}");
         }
         assert!(keyboard_locale("not a language").is_err());

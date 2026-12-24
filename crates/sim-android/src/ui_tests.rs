@@ -1675,7 +1675,9 @@ fn installing_the_dex_removes_only_other_versions() {
 fn a_stop_whose_exit_check_times_out_asks_again() {
     let mut d = FakeDevice::new("stop-hang");
     d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
-    d.set("wait.1", "hang");
+    // The first look follows a `release` nothing answered (#4864); the server is then killed.
+    d.set("wait.1", "alive\n");
+    d.set("wait.2", "hang");
     d.set("wait", "gone\n");
     // The first check's deadline passes once the fake adb hangs: not before, however long a loaded
     // host takes to start it.
@@ -1684,8 +1686,21 @@ fn a_stop_whose_exit_check_times_out_asks_again() {
     let _jump = crate::clock::jump_when(crate::clock::Scope::Call, move || hung.exists());
     assert_eq!(d.adb.ui_stop(), Ok(true));
     let waits: Vec<String> = d.calls().into_iter().filter(|c| c.starts_with("shell i=0; while ")).collect();
-    assert_eq!(waits.len(), 2, "one check per call, asked again after the timeout: {:?}", d.calls());
-    assert!(waits.iter().all(|c| c == &format!("shell {}", stop_wait_script(812, STOP_POLLS))), "{waits:?}");
+    assert_eq!(waits.len(), 3, "one check per call, asked again after the timeout: {:?}", d.calls());
+    assert_eq!(waits[0], format!("shell {}", stop_wait_script(812, RELEASE_POLLS)));
+    assert!(waits[1..].iter().all(|c| c == &format!("shell {}", stop_wait_script(812, STOP_POLLS))), "{waits:?}");
+}
+
+/// #4864: a server that exits without answering `release` (API 30, every second time) is seen gone,
+/// and nothing is killed.
+#[cfg(unix)]
+#[test]
+fn a_server_that_exits_without_an_answer_is_not_killed() {
+    let d = FakeDevice::new("stop-silent");
+    d.set("probe", &format!("api 30\npid 812 {}\nalive\npushed\n", version()));
+    d.set("wait", "gone\n");
+    assert_eq!(d.adb.ui_stop(), Ok(true));
+    assert!(!d.calls().iter().any(|c| c.contains("kill 812")), "{:?}", d.calls());
 }
 
 /// A server that outlives the guest's wait is an error naming it; the host never polls.
@@ -1697,7 +1712,12 @@ fn a_server_that_outlives_the_stop_says_so() {
     d.set("wait", "alive\n");
     let err = d.adb.ui_stop().expect_err("still running");
     assert_eq!(err, format!("the UI server (pid 812) didn't exit within {STOP_LIMIT:?}"));
-    assert_eq!(d.calls().iter().filter(|c| c.starts_with("shell i=0; while ")).count(), 1, "{:?}", d.calls());
+    assert_eq!(
+        d.calls().iter().filter(|c| c.starts_with("shell i=0; while ")).count(),
+        2,
+        "after `release`, then after the kill: {:?}",
+        d.calls()
+    );
 }
 
 /// The wait on a real shell, with `/proc` and the pid file in a directory of the test's own:
@@ -2196,6 +2216,7 @@ fn the_exit_file_names_the_servers_that_left_with_the_framework() {
 fn a_server_is_stopped_for_a_restart_though_its_mark_could_not_be_written() {
     let d = FakeDevice::new("restart-markfail");
     d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("wait.1", "alive\n");
     d.set("wait", "gone\n");
     d.set("markfail", "");
     assert_eq!(d.adb.ui_stop_for_restart(), Ok(true));

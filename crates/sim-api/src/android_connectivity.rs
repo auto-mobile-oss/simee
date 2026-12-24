@@ -177,7 +177,11 @@ mod tests {
     impl Shell for Guest {
         fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
             let line = argv.join(" ");
-            if !line.starts_with("settings get") && !line.starts_with("dumpsys") && !line.starts_with("cmd location is") {
+            if !line.starts_with("settings get")
+                && !line.starts_with("dumpsys")
+                && line != "cmd wifi status"
+                && !line.starts_with("cmd location is")
+            {
                 self.log.borrow_mut().push(line.clone());
             }
             if self.refuse.is_some_and(|r| line.starts_with(r)) {
