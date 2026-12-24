@@ -769,8 +769,10 @@ kept because a measurement supports it:
   run 50584953674): 8 threads 92.3 s, 16 threads 58.1 s and 58.0 s, 32 threads 51.6 s and 52.1 s,
   48 threads 52.1 s. Most tests wait rather than compute (the `compute` test group keeps one per
   CPU). 16 is two per CPU, the ratio the file's comment already described for four CPUs; going to 32
-  saves 6 s more and raises the chance a timing-sensitive test flakes. Sixteen applies only on a Fly
-  runner: the hosted and Namespace runs keep eight, which was not measured at more.
+  saves 6 s more and raises the chance a timing-sensitive test flakes. Namespace's
+  8-vCPU runners got sixteen on 2026-12-23: 42.8 s and 60.6 s for 13,592 tests (run 51500272956,
+  both attempts) against 81.7 s and 78.4 s at eight (runs 51476867535 and 51478265294), with no
+  retry. Hosted runs keep eight, which was not measured at more there.
 - **Incremental compilation on the Fly runners.** Nearly every run recompiled 27 to 29 of the 55
   workspace crates (`Compiling simee-*` in the log): each job checks out another pull request's
   merge commit onto the volume, so cargo rebuilds the crates either side touched and everything
