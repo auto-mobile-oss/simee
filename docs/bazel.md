@@ -197,6 +197,13 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
   ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
   their siblings; Gradle resolves each module alone, where they don't meet, at 2.6.2 and 1.0.0.
+- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages.
+  Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
+  and `protoviewer/notices.json` says what each one's POM does: name, owner, license. The pin script writes
+  that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
+  when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
+  read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
+  `SPDX`. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
   A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
@@ -221,8 +228,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
   namespace as `package` so its relative class names resolve despite an `applicationIdSuffix`, and
   ProtoViewer's pseudolocales (`bazel/android/pseudolocalize.py`, en-XA and ar-XB as aapt2 writes
-  them) and AboutLibraries notices (copied from Gradle's build by the pin script) are generated as
-  Gradle's plugins do. The only known difference: the template app has no baseline profile.
+  them) are generated as Gradle's plugins do. The only known difference: the template app has no baseline profile.
 - **Patches.** `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
   Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use

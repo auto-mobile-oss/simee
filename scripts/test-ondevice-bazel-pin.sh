@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for scripts/ondevice-bazel-pin.py and bazel/android/maven_metadata.py (#4732): the versions a
-# bump picks, on artifacts made here, and what --check reports. Last, --check on the tree itself:
+# Tests for scripts/ondevice-bazel-pin.py, bazel/android/maven_metadata.py and notices.py (#4732): the
+# versions a bump picks, on artifacts made here, what --check reports, and an app's notices. Last, --check on the tree itself:
 # maven.MODULE.bazel, maven_install.json, the BUILD files and the version catalog agree. Offline.
 #
 #   scripts/test-ondevice-bazel-pin.sh
@@ -14,10 +14,12 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 root = Path(sys.argv.pop(1))
 spec = importlib.util.spec_from_file_location("pin", root / "scripts" / "ondevice-bazel-pin.py")
 pin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pin)
+notices = sys.modules["notices"]
 
 
 def pom(deps="", extra="", module=False):
@@ -136,6 +138,35 @@ class Check(unittest.TestCase):
     def test_a_missing_override(self):
         module = pin.render(self.pins).replace('coordinates = "g:a"', 'coordinates = "g:z"')
         self.assertIn("overrides", self.problems(module)[0])
+
+
+class Notices(unittest.TestCase):
+    apache = "<licenses><license><name>Apache 2</name><url>https://www.apache.org/licenses/LICENSE-2.0.txt</url></license></licenses>"
+
+    def notice(self, extra):
+        parent = "<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent><name>A</name>"
+        files = {"g:a:1": pom(extra=parent), "g:parent:1": pom(extra=extra)}
+        return notices.notice(pin.Repository(lambda c, ext: files.get(c) if ext == "pom" else None).pom("g:a:1"))
+
+    def test_a_notice_is_the_pom_with_its_parents(self):
+        got = self.notice(self.apache + "<name>Parent</name><url>https://a.example/${project.version}</url>"
+                          "<developers><developer><name>Ann</name></developer></developers>")
+        self.assertEqual(got, {"uniqueId": "g:a", "artifactVersion": "1", "name": "A", "website": "https://a.example/1",
+                               "developers": [{"name": "Ann"}], "licenses": ["Apache-2.0"], "funding": []})
+
+    def test_a_library_is_shown_by_its_own_name_not_its_variants(self):
+        module = pin.render({"g:a": "1", "g:a-android": "1", "g:b": "1"})
+        shown = notices.shown_artifacts(["g:a-android:1@aar", "g:b:1"], notices.read_overrides(module))
+        self.assertEqual(shown, {"g:a": "1", "g:b": "1"})
+
+    def test_a_missing_library_and_an_unreviewed_license_fail(self):
+        ok = self.notice(self.apache)
+        self.assertEqual(notices.problems([ok], {"g:a": "1"}, {"Apache-2.0": {}}), [])
+        self.assertEqual(notices.problems([ok], {"g:a": "2"}, {"Apache-2.0": {}}), ["g:a: the app has 2, the notices 1"])
+        self.assertEqual(notices.problems([ok], {"g:a": "1", "g:b": "1"}, {"Apache-2.0": {}}), ["g:b: the app has 1, the notices none"])
+        self.assertEqual(notices.problems([self.notice("")], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a declares no license"])
+        mit = self.notice("<licenses><license><name>MIT</name></license></licenses>")
+        self.assertEqual(notices.problems([mit], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a's license isn't reviewed: MIT"])
 
 
 class Catalog(unittest.TestCase):

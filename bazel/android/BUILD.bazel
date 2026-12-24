@@ -12,4 +12,7 @@ java_import(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["pseudolocalize.py"])
+exports_files([
+    "notices.py",
+    "pseudolocalize.py",
+])

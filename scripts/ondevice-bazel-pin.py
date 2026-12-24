@@ -4,7 +4,7 @@
     scripts/ondevice-bazel-pin.py GROUP:ARTIFACT:VERSION...   # bump (or add) these, then re-pin
     scripts/ondevice-bazel-pin.py androidx.compose:compose-bom:VERSION   # every artifact a BOM names
     scripts/ondevice-bazel-pin.py            # re-pin after a BUILD.bazel starts or stops using one
-    scripts/ondevice-bazel-pin.py --no-repin ...   # leave maven_install.json alone (no Bazel)
+    scripts/ondevice-bazel-pin.py --no-repin ...   # only the list of versions (no Bazel)
     scripts/ondevice-bazel-pin.py --check    # fail when the files disagree (offline, no Bazel)
 
 ondevice/android/maven.MODULE.bazel is where the versions are. It lists every artifact the build
@@ -13,7 +13,8 @@ resolver picks the nearest version of a transitive dependency, not the highest a
 can't reconcile AndroidX's exact ranges. So this resolves instead: from the artifacts the BUILD files
 name (`@maven//:...`), it follows what each one's module file or POM asks for, raises an artifact to
 the highest version anything asks for, adds the ones a new version needs and drops the ones nothing
-reaches. A bump takes the group's other artifacts at the same version along, and lowers nothing else. maven_install.json is the lock Bazel then writes.
+reaches. A bump takes the group's other artifacts at the same version along, and lowers nothing else. maven_install.json is the lock Bazel then writes, and
+protoviewer/notices.json the third-party notices of what that app packages, from the POMs.
 
 While the Gradle build is here (#4732), its version catalog has to agree: a bump rewrites
 gradle/libs.versions.toml too, and --check compares the two (docs/bazel.md "On-device Android").
@@ -34,10 +35,14 @@ sys.path.insert(0, str(ROOT / "bazel" / "android"))
 sys.dont_write_bytecode = True
 
 from maven_metadata import NotFound, Repository, version_key  # noqa: E402
+from notices import notice, read_overrides, shown_artifacts  # noqa: E402
 
 ANDROID = ROOT / "ondevice" / "android"
 OUT = ANDROID / "maven.MODULE.bazel"
 LOCK = ANDROID / "maven_install.json"
+# The apps with a licenses screen: the package whose :notices_artifacts lists what the app packages, and
+# its notices.json, which Bazel checks against that list as it builds the app (bazel/android/notices.bzl).
+NOTICES = ["ondevice/android/protoviewer"]
 CATALOG = ANDROID / "gradle" / "libs.versions.toml"
 
 # Kotlin's own artifacts follow the compiler Bazel uses (kotlinc_version in
@@ -277,6 +282,20 @@ def problems(module, lock, labels, catalog):
     return out
 
 
+def write_notices(repo):
+    """Each app's notices.json, from its artifacts' POMs."""
+    overrides = read_overrides(OUT.read_text())
+    for package in NOTICES:
+        target = f"//{package}:notices_artifacts"
+        subprocess.run(["bazel", "build", "--config=android", target], cwd=ROOT, check=True)
+        listed = (ROOT / "bazel-bin" / package / "notices_artifacts.txt").read_text().split()
+        shown = shown_artifacts(listed, overrides)
+        with ThreadPoolExecutor(16) as pool:
+            poms = list(pool.map(repo.pom, [f"{ga}:{v}" for ga, v in sorted(shown.items())]))
+        text = json.dumps({"libraries": [notice(p) for p in poms]}, ensure_ascii=False, indent=1)
+        (ROOT / package / "notices.json").write_text(text + "\n")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("bumps", nargs="*", metavar="GROUP:ARTIFACT:VERSION")
@@ -335,6 +354,7 @@ def main():
         print(f"updated {CATALOG.relative_to(ROOT)}", file=sys.stderr)
     if not args.no_repin:
         subprocess.run(["bazel", "run", "@maven//:pin"], cwd=ROOT, env=dict(os.environ, REPIN="1"), check=True)
+        write_notices(repo)
     return 0
 
 
