@@ -25,6 +25,8 @@ use crate::bus::{MmioDevice, le_value, set_le};
 
 pub const VENDOR: u16 = 0x607d;
 pub const DEVICE: u16 = 0xf153;
+/// The register BAR's size.
+pub const REGS_SIZE: u64 = 0x1000;
 
 const REG_COMMAND: u64 = 0;
 const REG_STATUS: u64 = 4;

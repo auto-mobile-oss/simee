@@ -28,7 +28,7 @@ mod x86;
 
 pub use access::{AccessProblem, KVM_PATH, diagnose};
 #[cfg(target_arch = "x86_64")]
-pub use cpuid::CpuidLeaf;
+pub use cpuid::{CpuidLeaf, guest_phys_bits};
 #[cfg(target_arch = "x86_64")]
 pub use irqchip::{IOAPIC_PINS, Msi, MsiLine};
 pub use kick::Kicks;
@@ -37,7 +37,7 @@ pub use vcpu::{CoreReg, KVM_PSCI_0_2};
 pub use vcpu::{Exit, SystemEvent, Vcpu};
 #[cfg(target_arch = "aarch64")]
 pub use vm::Vgic;
-pub use vm::{Notifier, Vm};
+pub use vm::{Notifier, SlotStats, Times, Vm};
 #[cfg(target_arch = "x86_64")]
 pub use x86::{LongMode, Segment, Table};
 

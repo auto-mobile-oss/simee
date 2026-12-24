@@ -18,10 +18,10 @@
 //! - [`machine`]: the board assembled (devices on the port and MMIO buses, ISA lines to the 8259
 //!   and the IOAPIC), the kernel and boot structures laid out in RAM, the timer thread, and the
 //!   run on a hypervisor backend (`hv_x86`: WHPX or KVM).
-//! - `android` (`hv_x86`): an Android guest from a `MachineConfig`, its devices on virtio-pci.
+//! - `android` (`hv_kvm_x86`): an Android guest from a `MachineConfig`, its devices on virtio-pci.
 //! - [`probe`]: the first-boot check's initramfs, whose `/init` prints one line.
 pub mod acpi;
-#[cfg(hv_x86)]
+#[cfg(hv_kvm_x86)]
 pub mod android;
 pub mod boot;
 pub mod hpet;

@@ -43,9 +43,6 @@ const PSTATE_EL1H_DAIF: u64 = 0x3c5;
 /// `KVM_RUN` is lost, the next one isn't.
 const KICK_RETRY: Duration = Duration::from_millis(1);
 
-/// The running VM, for [`map_raw`] / [`unmap_raw`] (callable from any thread, like HVF's).
-static CURRENT: Mutex<Option<Arc<Vm>>> = Mutex::new(None);
-
 pub struct Hypervisor {
     vm: Arc<Vm>,
     lines: Arc<EarlyLines>,
@@ -68,7 +65,7 @@ impl Hypervisor {
         }
         // 40 bits, as on Hypervisor.framework: the board's highest address is well below 1 TiB.
         let vm = Arc::new(kvm.create_vm(40).context("creating the KVM VM")?);
-        *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(vm.clone());
+        super::kvm_raw::set_current(&vm);
         Ok(Hypervisor {
             lines: Arc::new(EarlyLines { vm: vm.clone(), ready: AtomicBool::new(false), levels: Mutex::new(Vec::new()) }),
             vm,
@@ -257,10 +254,7 @@ impl Drop for Hypervisor {
             let _ = rustix::io::write(&stop, &1u64.to_ne_bytes());
             let _ = thread.join();
         }
-        let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
-        if current.as_ref().is_some_and(|vm| Arc::ptr_eq(vm, &self.vm)) {
-            *current = None;
-        }
+        super::kvm_raw::clear_current(&self.vm);
     }
 }
 
@@ -352,18 +346,4 @@ impl IrqLine for KvmSpi {
     fn set(&self, level: bool) {
         self.lines.set(self.irq, self.intid, level);
     }
-}
-
-/// Maps host memory the VMM doesn't own (a GPU renderer's host-visible allocation) at `ipa`.
-/// Callable from any thread while the VM exists.
-pub fn map_raw(host: HostRange, ipa: u64) -> Result<(), Error> {
-    current()?.map_raw(host, ipa)
-}
-
-pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {
-    current()?.unmap_raw(ipa, len)
-}
-
-fn current() -> Result<Arc<Vm>, Error> {
-    CURRENT.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Invalid("no VM is running"))
 }

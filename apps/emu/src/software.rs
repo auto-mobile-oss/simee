@@ -18,10 +18,6 @@ use crate::{args, console, display_server, instance};
 /// Picks the board: `native`, or `qemu` (the default until #4826).
 const BOARD_VAR: &str = "EMU_X86_BOARD";
 
-/// What the native board says when graphics aren't given up by name.
-const NATIVE_NO_GRAPHICS: &str = "EMU_X86_BOARD=native: simee's own x86 board has no graphics yet (#4803), so Android stops short of \
-     sys.boot_completed on it; add -no-renderer to boot it that far, or unset EMU_X86_BOARD to use QEMU";
-
 /// Whether [`BOARD_VAR`]'s value `var` asks for simee's own x86 board.
 fn native_board(var: Option<&str>) -> std::result::Result<bool, String> {
     match var.map(str::trim) {
@@ -36,9 +32,6 @@ fn native_board(var: Option<&str>) -> std::result::Result<bool, String> {
 fn native_refusal(opts: &args::Opts, kvm: impl FnOnce() -> std::result::Result<(), String>) -> Option<String> {
     if opts.accel == Some(false) {
         return Some(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use QEMU's TCG"));
-    }
-    if !opts.no_renderer {
-        return Some(NATIVE_NO_GRAPHICS.into());
     }
     kvm().err().map(|why| format!("{BOARD_VAR}=native: {why}"))
 }
@@ -73,13 +66,20 @@ fn board(opts: &args::Opts) -> Result<Board> {
 /// Runs the guest on the native board until it powers off, faults or is stopped, booting it again
 /// when it resets; the exit code.
 fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time::Instant, stop: &Arc<AtomicBool>) -> Result<i32> {
+    let mut cfg = inst.machine_config(opts, launched)?;
+    // Beside kernel load and VM setup, and once: a guest reboot finds the renderer up. Nothing
+    // fallible runs between here and `run`, which claims it.
+    inst.start_native_renderer(opts)?;
     loop {
-        let out = emu_vmm::x86::android::run(inst.machine_config(opts, launched)?, stop.clone())?;
+        let out = emu_vmm::x86::android::run(cfg, stop.clone())?;
         if opts.verbose {
             crate::print_stopped(&out, inst.logcat.as_ref());
         }
         match out.reason {
-            emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => emu_vmm::teardown_step(None, opts.verbose),
+            emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {
+                emu_vmm::teardown_step(None, opts.verbose);
+                cfg = inst.machine_config(opts, launched)?;
+            }
             emu_vmm::StopReason::Fault(msg) => {
                 eprintln!("emu: guest fault: {msg}");
                 return Ok(1);
@@ -258,12 +258,8 @@ pub fn boot(
         })?;
     }
 
-    let mut inst = instance::Instance::prepare(&avd, opts)?;
+    let inst = instance::Instance::prepare(&avd, opts)?;
     inst.refuse_arm64_image()?;
-    if matches!(board, Board::Native) {
-        inst.without_graphics();
-    }
-    let inst = inst;
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
     }
@@ -404,12 +400,12 @@ mod tests {
         assert_eq!(native_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native or qemu".into()));
         let ok = || Ok(());
         let opts = |words: &str| args::parse(words.split_whitespace().map(String::from)).expect("opts");
-        assert_eq!(native_refusal(&opts("-avd a -no-renderer"), ok), None);
-        assert_eq!(native_refusal(&opts("-avd a -no-renderer -accel on"), ok), None);
-        assert_eq!(native_refusal(&opts("-avd a"), ok).as_deref(), Some(NATIVE_NO_GRAPHICS));
-        let why = native_refusal(&opts("-avd a -no-renderer -accel off"), ok).expect("no KVM asked");
+        for words in ["-avd a", "-avd a -no-renderer", "-avd a -accel on"] {
+            assert_eq!(native_refusal(&opts(words), ok), None, "{words}");
+        }
+        let why = native_refusal(&opts("-avd a -accel off"), ok).expect("no KVM asked");
         assert!(why.contains("drop -accel off"), "{why}");
-        let why = native_refusal(&opts("-avd a -no-renderer"), || Err("/dev/kvm doesn't exist".into()));
+        let why = native_refusal(&opts("-avd a"), || Err("/dev/kvm doesn't exist".into()));
         assert_eq!(why.as_deref(), Some("EMU_X86_BOARD=native: /dev/kvm doesn't exist"));
         assert_eq!(native_line(Err("/dev/kvm doesn't exist".into())), (false, "EMU_X86_BOARD=native: /dev/kvm doesn't exist".into()));
         assert!(native_line(Ok(())).0);

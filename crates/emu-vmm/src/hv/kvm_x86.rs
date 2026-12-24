@@ -50,12 +50,18 @@ impl Hypervisor {
         vm.reserve_real_mode_pages(KVM_RESERVED_BASE)?;
         vm.split_irqchip()?;
         let kicks = Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?);
+        super::kvm_raw::set_current(&vm);
         Ok(Hypervisor { kvm, vm, kicks, kicking: AtomicBool::new(false) })
     }
 
     /// Maps `ram` at its base. The caller keeps it alive as long as the machine.
     pub fn map_ram(&self, ram: &Arc<GuestRam>) -> Result<(), Error> {
         self.vm.map_ram(ram)
+    }
+
+    /// How many bits a guest-physical address has here; 36, the least there is, if KVM won't say.
+    pub fn guest_phys_bits(&self) -> u8 {
+        emu_kvm::guest_phys_bits(&self.kvm.supported_cpuid().unwrap_or_default())
     }
 
     pub fn interrupt_controller(&self) -> ApicInfo {
@@ -136,6 +142,12 @@ impl Hypervisor {
             cpus.request_stop(StopReason::Fault(format!("vcpu{idx}: {fault} ({})", vcpu.describe())));
         }
         Ok(())
+    }
+}
+
+impl Drop for Hypervisor {
+    fn drop(&mut self) {
+        super::kvm_raw::clear_current(&self.vm);
     }
 }
 

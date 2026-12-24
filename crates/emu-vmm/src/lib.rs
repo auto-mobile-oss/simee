@@ -12,13 +12,15 @@ pub mod boot;
 pub mod bt;
 pub mod bus;
 pub mod clock;
-#[cfg(any(hv, hv_x86))]
+#[cfg(boots)]
 mod config;
 pub mod devices;
 pub mod disk;
 pub mod display;
 pub mod gdb;
-#[cfg(any(hv, hv_x86))]
+#[cfg(boots)]
+mod graphics;
+#[cfg(boots)]
 mod guest_devices;
 pub mod guest_ram;
 #[cfg(any(hv, hv_x86))]
@@ -26,7 +28,7 @@ pub mod hv;
 pub mod irq;
 pub mod launch;
 pub mod layout;
-#[cfg(any(hv, hv_x86))]
+#[cfg(boots)]
 mod lifecycle;
 #[cfg(hv)]
 mod machine;
@@ -49,10 +51,14 @@ pub mod vmi;
 pub mod wake;
 pub mod x86;
 
-#[cfg(any(hv, hv_x86))]
+#[cfg(boots)]
 pub use config::{GpuSpec, MachineConfig};
 pub use disk::{DiskMode, DiskPatch, DiskSpec};
-#[cfg(any(hv, hv_x86))]
+#[cfg(all(boots, target_os = "macos"))]
+pub use graphics::runs_without_gl;
+#[cfg(boots)]
+pub use graphics::{start_renderer, warm_renderer};
+#[cfg(boots)]
 pub use lifecycle::*;
 #[cfg(hv)]
 pub use machine::*;

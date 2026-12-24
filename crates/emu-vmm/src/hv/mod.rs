@@ -20,7 +20,7 @@
 //! The x86 backends (`hv_whpx`, the Windows Hypervisor Platform; `hv_kvm_x86`, KVM on x86_64
 //! Linux) export the x86 shape of the same contract (`docs/design/x86-machine-model.md` "The hypervisor seam"): `Hypervisor` with
 //! `new(cpus)`, `map_ram(&Arc<GuestRam>)`, `interrupt_controller() -> ApicInfo`, `injector()`
-//! (what the IOAPIC delivers through, [`crate::x86::inject::Inject`]) and
+//! (what the IOAPIC delivers through, [`crate::x86::inject::Inject`]), `guest_phys_bits()` and
 //! `start_vcpus(&Arc<Self>, &Arc<Cpus>, &LongModeState, eoi)`, also implementing `ForceExit`; the
 //! x86 machine (`crate::x86::machine`) is its consumer.
 //!
@@ -36,6 +36,12 @@ pub use hvf::*;
 mod kvm;
 #[cfg(hv_kvm)]
 pub use kvm::*;
+#[cfg(any(hv_kvm, hv_kvm_x86))]
+mod kvm_raw;
+#[cfg(hv_kvm_x86)]
+pub use kvm_raw::slots_line;
+#[cfg(any(hv_kvm, hv_kvm_x86))]
+pub use kvm_raw::{map_raw, unmap_raw};
 #[cfg(hv_kvm_x86)]
 mod kvm_x86;
 #[cfg(hv_kvm_x86)]

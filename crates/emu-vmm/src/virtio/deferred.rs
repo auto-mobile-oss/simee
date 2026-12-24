@@ -1,5 +1,5 @@
-//! A virtio device the guest can find before it exists: its identity (ID, features, queues) is
-//! known up front, and the device itself is built elsewhere and handed over on a channel. The
+//! A virtio device the guest can find before it exists: its identity (ID, features, queues, shared
+//! memory) is known up front, and the device itself is built elsewhere and handed over on a channel. The
 //! first call that needs it (the driver's probe reading its config, as a rule) waits for it; a
 //! reset before then (the transport's probe resets every device) doesn't.
 //!
@@ -32,6 +32,8 @@ pub struct Deferred {
     features: u64,
     queues: usize,
     queue_max: u16,
+    /// Its shared memory regions: (ID, base, size). A PCI function's BARs need them before the guest runs.
+    shm: Vec<(u8, u64, u64)>,
     state: Mutex<Option<State>>,
 }
 
@@ -40,7 +42,17 @@ impl Deferred {
     /// entries, built when `rx` delivers it. A device that comes with another identity is
     /// refused: the guest has already been told this one.
     pub fn new(id: u32, features: u64, queues: usize, queue_max: u16, rx: Receiver<Built>, hooks: Hooks) -> Deferred {
-        Deferred { id, features, queues, queue_max, state: Mutex::new(Some(State::Waiting(rx, hooks))) }
+        Deferred { id, features, queues, queue_max, shm: Vec::new(), state: Mutex::new(Some(State::Waiting(rx, hooks))) }
+    }
+
+    /// The same device with shared memory region `id` at (base, size), part of its identity.
+    pub fn with_shm(mut self, id: u8, (base, size): (u64, u64)) -> Deferred {
+        self.shm.push((id, base, size));
+        self
+    }
+
+    fn shm(&self, id: u8) -> Option<(u64, u64)> {
+        self.shm.iter().find(|r| r.0 == id).map(|&(_, base, size)| (base, size))
     }
 
     /// Whether the device came (or failed to): a call no longer waits for it.
@@ -59,10 +71,11 @@ impl Deferred {
                 w();
             }
             let built = rx.recv().unwrap_or_else(|_| Err("its builder stopped without building it".into())).and_then(|dev| {
-                if (dev.device_id(), dev.features(), dev.num_queues()) == (self.id, self.features, self.queues) {
+                let same_shm = (0..=u8::MAX).all(|id| dev.shm_region(id) == self.shm(id));
+                if same_shm && (dev.device_id(), dev.features(), dev.num_queues()) == (self.id, self.features, self.queues) {
                     Ok(dev)
                 } else {
-                    Err(format!("built as device {} with other features or queues than the guest was told", dev.device_id()))
+                    Err(format!("built as device {} with other features, queues or shared memory than the guest was told", dev.device_id()))
                 }
             });
             if let Some(r) = hooks.ready {
@@ -114,7 +127,7 @@ impl VirtioDevice for Deferred {
         }
     }
     fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
-        self.with(|d| d.shm_region(id)).ok().flatten()
+        self.shm(id)
     }
 }
 
@@ -125,6 +138,8 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc::sync_channel;
     use std::time::Duration;
+
+    const SHM: (u64, u64) = (0x1000, 0x2000);
 
     /// A device with a 4-byte config holding `value`, counting its resets.
     struct Fake {
@@ -156,7 +171,7 @@ mod tests {
             self.resets.fetch_add(1, Ordering::SeqCst);
         }
         fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
-            (id == 1).then_some((0x1000, 0x2000))
+            (id == 1).then_some(SHM)
         }
     }
 
@@ -168,8 +183,10 @@ mod tests {
     #[test]
     fn the_identity_is_known_before_the_device_comes() {
         let (_tx, rx) = sync_channel::<Built>(1);
-        let d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default());
+        let d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default()).with_shm(1, SHM);
         assert_eq!((d.device_id(), d.features(), d.num_queues(), d.queue_max_size()), (16, 0b101, 2, 1024));
+        // A PCI function asks before the guest runs, and the device may come only after.
+        assert_eq!((d.shm_region(0), d.shm_region(1)), (None, Some(SHM)));
     }
 
     #[test]
@@ -181,7 +198,7 @@ mod tests {
             waiting: Some(Box::new(move || m1.lock().expect("marks").push("waiting"))),
             ready: Some(Box::new(move || m2.lock().expect("marks").push("ready"))),
         };
-        let mut d = Deferred::new(16, 0b101, 2, 1024, rx, hooks);
+        let mut d = Deferred::new(16, 0b101, 2, 1024, rx, hooks).with_shm(1, SHM);
         let (dev, resets) = fake(0xAABB_CCDD);
         let builder = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
@@ -193,7 +210,7 @@ mod tests {
         builder.join().expect("builder");
         d.reset();
         assert_eq!(resets.load(Ordering::SeqCst), 1, "later calls reach the same device");
-        assert_eq!(d.shm_region(1), Some((0x1000, 0x2000)));
+        assert_eq!(d.shm_region(1), Some(SHM));
         assert_eq!(*marks.lock().expect("marks"), ["waiting", "ready"], "one wait, marked once");
     }
 
@@ -202,7 +219,7 @@ mod tests {
     #[test]
     fn a_reset_before_the_device_comes_does_not_wait_for_it() {
         let (tx, rx) = sync_channel::<Built>(1);
-        let mut d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default());
+        let mut d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default()).with_shm(1, SHM);
         d.reset();
         let (dev, resets) = fake(7);
         tx.send(Ok(dev)).expect("send");
@@ -217,11 +234,10 @@ mod tests {
     fn a_device_that_failed_reads_as_zeros_and_refuses_activation() {
         let (tx, rx) = sync_channel::<Built>(1);
         tx.send(Err("renderer: no Vulkan".into())).expect("send");
-        let mut d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default());
+        let mut d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default()).with_shm(1, SHM);
         let mut cfg = [0xFFu8; 4];
         d.read_config(0, &mut cfg);
         assert_eq!(cfg, [0; 4]);
-        assert_eq!(d.shm_region(1), None);
         let mem = Arc::new(emu_hvf::GuestRam::new(0x4000_0000, 0x10_0000).expect("ram"));
         let irq = Arc::new(super::super::Interrupt::new(Arc::new(crate::irq::TestLine::default())));
         let act = Activation { mem, irq, queues: vec![], features: 0 };
@@ -232,12 +248,17 @@ mod tests {
     fn a_builder_that_goes_away_or_builds_another_device_fails_the_device() {
         let (tx, rx) = sync_channel::<Built>(1);
         drop(tx);
-        let d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default());
+        let d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default()).with_shm(1, SHM);
         assert!(d.with(|_| ()).expect_err("no builder").contains("stopped"));
 
         let (tx, rx) = sync_channel::<Built>(1);
         tx.send(Ok(fake(1).0)).expect("send");
-        let d = Deferred::new(16, 0b111, 2, 1024, rx, Hooks::default());
+        let d = Deferred::new(16, 0b111, 2, 1024, rx, Hooks::default()).with_shm(1, SHM);
         assert!(d.with(|_| ()).expect_err("other identity").contains("other features"));
+
+        let (tx, rx) = sync_channel::<Built>(1);
+        tx.send(Ok(fake(1).0)).expect("send");
+        let d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default()).with_shm(1, (0x1000, 0x1000));
+        assert!(d.with(|_| ()).expect_err("other memory").contains("shared memory"));
     }
 }
