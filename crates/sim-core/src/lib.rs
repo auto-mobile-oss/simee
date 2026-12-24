@@ -301,6 +301,8 @@ pub mod support;
 pub mod swc;
 pub mod system_alert;
 pub use sim_trace::swift_symbols;
+#[cfg(not(target_family = "wasm"))]
+pub mod private_file;
 pub mod speech;
 pub mod tasks;
 pub mod tcc_photos;

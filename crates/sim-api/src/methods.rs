@@ -1318,6 +1318,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          reads as `interrupted` and is never resumed. An unknown run is refused. Needs no device",
     ),
     (
+        "plan_runs",
+        "plan?, device?, status?(running|passed|failed|canceled|interrupted|skipped), days?(30), latest?, order?(desc|asc), limit?(100)",
+        "The plan runs this host kept (#4777), as AutoMobile's test-runs, test-timings and failures resources list its tests: of the last `days` days, of the \
+         plan named `plan`, on the device id `device`. `runs` are the newest `limit` (500 at most) with what each ended as, how long it took and the step that \
+         failed it; `latest` keeps each plan's newest run, `status` the runs that ended so, `order: asc` lists the oldest first, and `total` counts them before `limit`. \
+         `plans` has, for each plan and each of its steps, over every run that `days`, `plan` and `device` leave: passed, failed, pass_rate (of those two), average_ms and \
+         deviation_ms (of the runs that passed) and the last run's time and status. `failures` groups the failed runs by plan, step and error, whatever numbers are in \
+         it, most frequent first. Needs no device",
+    ),
+    (
         "plan_cancel",
         "run",
         "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. \
@@ -3983,6 +3993,7 @@ const ALL_PLATFORMS: &[&str] = &[
     // An AutoMobile plan run through the method table, and its record (`plan_run.rs`, #3339).
     "plan_run",
     "plan_status",
+    "plan_runs",
     "plan_cancel",
     // A folder of plans run in order with one report; `plan_list` names what is there (`plan_suite.rs`, #4118).
     "plan_suite",
@@ -6070,6 +6081,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs its steps through this table, each on the device the call names; the record methods need none (#3339).
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // A folder of plans, each run as `plan_run` does; `plan_list` reads files and needs no device (#4118).
+        m if crate::plan_runs::is_method(m) => crate::plan_runs::call(p),
         m if crate::plan_suite::is_method(m) => crate::plan_suite::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),

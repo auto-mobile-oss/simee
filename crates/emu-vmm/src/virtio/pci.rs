@@ -364,6 +364,11 @@ impl VirtioPci {
         self.bars.cfg + NOTIFY + u64::from(queue) * u64::from(NOTIFY_MULTIPLIER)
     }
 
+    /// The doorbell `queue`'s worker sleeps on, if a hypervisor may ring it itself.
+    pub fn doorbell(&self, queue: u16) -> Option<Arc<super::Doorbell>> {
+        self.lock().core.dev.as_ref()?.doorbell(queue)
+    }
+
     /// The driver's notification of `queue`, arriving some other way than a store to its
     /// doorbell (an ioeventfd): the same as the store.
     pub fn queue_notify(&self, queue: u32) {
@@ -1059,6 +1064,27 @@ mod tests {
         rng_request(&b, &mut drv);
         assert_eq!(b.msi.take(), [(APIC_MSG, 0x51)], "unmasked: sent at once");
         assert!(!b.intx.level());
+    }
+
+    /// An ioeventfd delivers a doorbell off the MMIO path, maybe late: it must mean exactly what
+    /// the store does, and nothing before DRIVER_OK or after a reset.
+    #[test]
+    fn a_doorbell_from_the_kernel_is_the_store_and_nothing_outside_driver_ok() {
+        let b = board(None);
+        let f = b.f(RNG_SLOT).clone();
+        f.queue_notify(0);
+        let mut drv = rng_up(&b, NO_VECTOR);
+        drv.push(&b.mem, &[(RAM_BASE + 0x8000, 16, true)]);
+        assert_eq!(drv.used_idx(&b.mem), 0, "nothing served before a doorbell");
+        f.queue_notify(0);
+        assert_eq!(drv.used_idx(&b.mem), 1, "served by the kernel's doorbell");
+        f.queue_notify(9);
+        rng_request(&b, &mut drv);
+        assert_eq!(drv.used_idx(&b.mem), 2, "and by the store after it");
+        drv.push(&b.mem, &[(RAM_BASE + 0x8000, 16, true)]);
+        Common(&f).set_status(0);
+        f.queue_notify(0);
+        assert_eq!(drv.used_idx(&b.mem), 2, "a doorbell still on its way at a reset does nothing");
     }
 
     /// Without MSI-X: the ISR and INTA, held until the ISR read (which clears it), and dropped

@@ -3,9 +3,7 @@
 //! screen size, density, text size or theme is never compared with another's. `sim-api`'s
 //! `screenshot_compare` records and compares them; [`text_changes`] and [`picture`] say what changed.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sim_a11y::Bounds;
@@ -13,7 +11,6 @@ use sim_a11y::wire::ObserveFrame;
 
 use crate::diff::pixels::Region;
 use crate::frame::Frame;
-use crate::hostfs::OpenOptionsExt as _;
 
 /// The most text changes an answer lists (AutoMobile's cap).
 pub const MAX_TEXT_CHANGES: usize = 50;
@@ -148,27 +145,11 @@ impl Store {
     /// JSON goes last: [`Store::read`] finds nothing until both are there.
     pub fn write(&self, name: &str, png: &[u8], meta: &Meta) -> Result<Paths, String> {
         let paths = self.paths(name, &meta.profile)?;
-        write_private(&paths.png, png)?;
+        crate::private_file::write(&paths.png, png)?;
         let json = serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?;
-        write_private(&paths.meta, &json)?;
+        crate::private_file::write(&paths.meta, &json)?;
         Ok(paths)
     }
-}
-
-/// Writes a file only its owner can read, whole or not at all: screenshots can show anything.
-pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-    let write = || {
-        std::fs::create_dir_all(dir)?;
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(bytes)?;
-        std::fs::rename(&tmp, path)
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
 }
 
 fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, String> {

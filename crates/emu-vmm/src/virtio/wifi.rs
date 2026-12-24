@@ -35,20 +35,23 @@ type Parts = (Box<dyn Backend>, Ap);
 
 pub struct Wifi {
     parts: Option<Parts>,
-    worker: Option<(Arc<Doorbell>, JoinHandle<Parts>)>,
+    /// Both queues' and the backend's.
+    bell: Arc<Doorbell>,
+    worker: Option<JoinHandle<Parts>>,
 }
 
 impl Wifi {
     pub fn new(backend: Box<dyn Backend>) -> Wifi {
-        Wifi { parts: Some((backend, Ap::default())), worker: None }
+        Wifi { parts: Some((backend, Ap::default())), bell: Arc::default(), worker: None }
     }
 
     fn stop_worker(&mut self) {
-        if let Some((bell, handle)) = self.worker.take() {
-            bell.stop();
+        if let Some(handle) = self.worker.take() {
+            self.bell.stop();
             if let Ok(p) = handle.join() {
                 self.parts = Some(p);
             }
+            self.bell.restart();
         }
     }
 }
@@ -78,8 +81,7 @@ impl VirtioDevice for Wifi {
         self.stop_worker();
         let (mut backend, mut ap) = self.parts.take().ok_or("wifi backend lost")?;
         ap.reset();
-        let bell = Arc::new(Doorbell::default());
-        backend.attach(RxReady::new(bell.clone()));
+        backend.attach(RxReady::new(self.bell.clone()));
         let event_idx = act.features & super::mmio::F_RING_EVENT_IDX != 0;
         let mut w = Worker {
             mem: act.mem,
@@ -98,7 +100,7 @@ impl VirtioDevice for Wifi {
             start: Instant::now(),
             next_beacon: None,
         };
-        let b = bell.clone();
+        let b = self.bell.clone();
         let handle = std::thread::Builder::new()
             .name("virtio-wifi".into())
             .spawn(move || {
@@ -120,13 +122,16 @@ impl VirtioDevice for Wifi {
                 (w.backend, w.ap)
             })
             .map_err(|e| e.to_string())?;
-        self.worker = Some((bell, handle));
+        self.worker = Some(handle);
         Ok(())
     }
     fn notify(&mut self, _queue: u16) {
-        if let Some((bell, _)) = &self.worker {
-            bell.ring();
+        if self.worker.is_some() {
+            self.bell.ring();
         }
+    }
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        Some(self.bell.clone())
     }
     fn reset(&mut self) {
         self.stop_worker();

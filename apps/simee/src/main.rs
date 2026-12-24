@@ -1223,6 +1223,27 @@ enum Cmd {
     },
     /// A plan run's record as JSON: `running`, `passed`, `failed`, `canceled` or `interrupted`.
     PlanStatus { run: String },
+    /// The plan runs this host kept, with each plan's and step's times and pass rate and what keeps failing, as JSON.
+    PlanRuns {
+        /// Only the plan with this `name:`.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Only runs on this device id.
+        #[arg(long)]
+        device: Option<String>,
+        /// Only runs that are or ended so: running, passed, failed, canceled, interrupted or skipped.
+        #[arg(long)]
+        status: Option<String>,
+        /// How many days back to look (30).
+        #[arg(long)]
+        days: Option<u64>,
+        /// Only each plan's newest run.
+        #[arg(long)]
+        latest: bool,
+        /// At most this many runs (100).
+        #[arg(long)]
+        limit: Option<u64>,
+    },
     /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },
     /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
@@ -4423,6 +4444,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
+        Cmd::PlanRuns { plan, device, status, days, latest, limit } => {
+            let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
+        }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
             let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
