@@ -1,6 +1,6 @@
 //! Host memory the VMM doesn't own, mapped into the running KVM guest: the GPU renderer's
 //! host-visible blobs. Each is a memory slot of its own ([`Vm::map_raw`]). Both KVM backends
-//! ([`super::kvm`] on arm64, [`super::kvm_x86`]) share it.
+//! (`super::kvm` on arm64, `super::kvm_x86`) share it.
 use std::sync::{Arc, Mutex, PoisonError};
 
 use emu_hvf::HostRange;
@@ -29,6 +29,15 @@ pub fn map_raw(host: HostRange, ipa: u64) -> Result<(), Error> {
 
 pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {
     current()?.unmap_raw(ipa, len)
+}
+
+/// The running VM's memory slots in a line: the most in use at once, and how long KVM took to map
+/// and unmap them. RAM's own are among them.
+#[cfg(hv_kvm_x86)]
+pub fn slots_line() -> Option<String> {
+    let s = current().ok()?.slot_stats();
+    let us = |t: emu_kvm::Times| format!("{} at p50 {:.1} us, p99 {:.1} us", t.count, f64::from(t.p50) / 1e3, f64::from(t.p99) / 1e3);
+    Some(format!("KVM memory slots: peak {} of {}; mapped {}; unmapped {}", s.peak, s.limit, us(s.maps), us(s.unmaps)))
 }
 
 fn current() -> Result<Arc<Vm>, Error> {

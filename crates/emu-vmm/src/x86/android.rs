@@ -107,6 +107,10 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     }
     let exits = running.exits();
     let kernel_notifies = running.kernel_notifies();
+    #[cfg(hv_kvm_x86)]
+    if verbose && let Some(line) = crate::hv::slots_line() {
+        eprintln!("emu: {line}");
+    }
     let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
     // The devices are gone, so nothing draws: the renderer lets go of guest memory last.
     for r in renderers.dma.into_iter().chain(late_dma) {

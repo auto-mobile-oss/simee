@@ -32,11 +32,11 @@ const POST_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_milli
 
 type RendererInit = std::sync::mpsc::Receiver<Result<Arc<emu_gfxstream::Renderer>>>;
 
-/// An initialization [`start_renderer`] began, not yet claimed by [`run`].
+/// An initialization [`start_renderer`] began, not yet claimed by a boot.
 static PENDING: Mutex<Option<RendererInit>> = Mutex::new(None);
 
 /// Loads and initializes the renderer on its own thread, so the dlopen chain and EGL/GLES/Vulkan
-/// setup (hundreds of ms) overlap the rest of the launch; [`run`] waits for it before it creates
+/// setup (hundreds of ms) overlap the rest of the launch; the boot waits for it before it creates
 /// the GPU device, and an init failure surfaces there as before. Call after the renderer's
 /// environment is configured (`emu_gfxstream::configure_environment`). The thread stays parked
 /// after init, like the main thread that initialized it before: thread-local EGL state made

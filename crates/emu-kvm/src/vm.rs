@@ -1,6 +1,7 @@
 //! The VM: guest memory slots, interrupt lines, ioeventfds and the in-kernel GIC.
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use emu_hvf::{GuestRam, HostRange};
 use kvm_bindings::kvm_userspace_memory_region;
@@ -13,9 +14,53 @@ use crate::{Error, Result, Vcpu, kvm_err};
 struct Slots {
     used: Vec<(u32, u64, u64)>,
     limit: u32,
+    peak: usize,
+    /// How long each map and unmap took in the kernel, in ns, up to [`TIMED`] of each.
+    maps: Vec<u32>,
+    unmaps: Vec<u32>,
+}
+
+/// Times kept per kind: a boot and an hour of use map a few thousand blobs; the rest go uncounted.
+const TIMED: usize = 1 << 16;
+
+fn timed(into: &mut Vec<u32>, since: Instant) {
+    if into.len() < TIMED {
+        into.push(u32::try_from(since.elapsed().as_nanos()).unwrap_or(u32::MAX));
+    }
+}
+
+/// What a VM's memory slots cost it so far ([`Vm::slot_stats`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotStats {
+    /// Slots in use at once, at most, of the `limit` this kernel allows a VM.
+    pub peak: usize,
+    pub limit: u32,
+    pub maps: Times,
+    pub unmaps: Times,
+}
+
+/// Calls counted, and their median and 99th percentile in ns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Times {
+    pub count: usize,
+    pub p50: u32,
+    pub p99: u32,
+}
+
+impl Times {
+    fn of(ns: &[u32]) -> Times {
+        let mut ns = ns.to_vec();
+        ns.sort_unstable();
+        let at = |percent: usize| ns.get((ns.len() * percent).div_ceil(100).max(1) - 1).copied().unwrap_or(0);
+        Times { count: ns.len(), p50: at(50), p99: at(99) }
+    }
 }
 
 impl Slots {
+    fn new(limit: u32) -> Slots {
+        Slots { used: Vec::new(), limit, peak: 0, maps: Vec::new(), unmaps: Vec::new() }
+    }
+
     /// The lowest free slot number for `[gpa, gpa + len)`, which must not overlap a used slot.
     fn claim(&mut self, gpa: u64, len: u64) -> Result<u32> {
         if len == 0 || gpa.checked_add(len).is_none() {
@@ -26,6 +71,7 @@ impl Slots {
         }
         let slot = (0..self.limit).find(|s| self.used.iter().all(|&(u, _, _)| u != *s)).ok_or(Error::Invalid("out of KVM memory slots"))?;
         self.used.push((slot, gpa, len));
+        self.peak = self.peak.max(self.used.len());
         Ok(slot)
     }
 
@@ -48,7 +94,7 @@ impl Vm {
     pub(crate) fn new(fd: VmFd, memslots: usize) -> Vm {
         Vm {
             fd,
-            slots: Mutex::new(Slots { used: Vec::new(), limit: u32::try_from(memslots).unwrap_or(u32::MAX).max(1) }),
+            slots: Mutex::new(Slots::new(u32::try_from(memslots).unwrap_or(u32::MAX).max(1))),
             #[cfg(target_arch = "x86_64")]
             routes: Mutex::default(),
         }
@@ -97,10 +143,12 @@ impl Vm {
             memory_size: host.len() as u64,
             userspace_addr: host.as_ptr() as u64,
         };
+        let since = Instant::now();
         // SAFETY: the range is a live host mapping of `memory_size` bytes that the caller keeps
         // mapped while the slot exists (the contract above); KVM only accesses it through the
         // host page tables, so a later munmap can't make the kernel touch freed memory.
         let r = unsafe { self.fd.set_user_memory_region(region) };
+        timed(&mut slots.maps, since);
         if let Err(e) = r {
             slots.release(ipa, host.len() as u64);
             return Err(kvm_err("KVM_SET_USER_MEMORY_REGION")(e));
@@ -113,8 +161,17 @@ impl Vm {
         let mut slots = self.slots();
         let slot = slots.release(ipa, len as u64).ok_or(Error::Invalid("no guest memory mapped there"))?;
         let region = kvm_userspace_memory_region { slot, flags: 0, guest_phys_addr: ipa, memory_size: 0, userspace_addr: 0 };
+        let since = Instant::now();
         // SAFETY: a zero-sized region deletes the slot; no host memory is referenced.
-        unsafe { self.fd.set_user_memory_region(region) }.map_err(kvm_err("KVM_SET_USER_MEMORY_REGION"))
+        let r = unsafe { self.fd.set_user_memory_region(region) };
+        timed(&mut slots.unmaps, since);
+        r.map_err(kvm_err("KVM_SET_USER_MEMORY_REGION"))
+    }
+
+    /// What the memory slots cost so far.
+    pub fn slot_stats(&self) -> SlotStats {
+        let s = self.slots();
+        SlotStats { peak: s.peak, limit: s.limit, maps: Times::of(&s.maps), unmaps: Times::of(&s.unmaps) }
     }
 
     /// A notification for 4-byte guest stores to MMIO address `addr` (of `value`, or of any value
@@ -262,7 +319,7 @@ mod tests {
 
     #[test]
     fn slots_take_the_lowest_free_number_and_refuse_overlaps() {
-        let mut s = Slots { used: Vec::new(), limit: 3 };
+        let mut s = Slots::new(3);
         assert_eq!(s.claim(0x4000_0000, 0x1000).ok(), Some(0));
         assert_eq!(s.claim(0x8000_0000, 0x1000).ok(), Some(1));
         assert!(s.claim(0x4000_0800, 0x1000).is_err(), "overlaps slot 0");
@@ -275,5 +332,14 @@ mod tests {
         assert_eq!(s.release(0x8000_0000, 0x1000), None, "already free");
         assert_eq!(s.release(0x4000_0000, 0x800), None, "only exact ranges");
         assert_eq!(s.claim(0x9000_0000, 0x1000).ok(), Some(1), "a freed number is reused");
+        assert_eq!(s.peak, 3, "the most in use at once, not the most ever claimed");
+    }
+
+    #[test]
+    fn times_are_the_median_and_the_99th_percentile() {
+        assert_eq!(Times::of(&[]), Times::default());
+        assert_eq!(Times::of(&[7]), Times { count: 1, p50: 7, p99: 7 });
+        let ns: Vec<u32> = (1..=200).rev().collect();
+        assert_eq!(Times::of(&ns), Times { count: 200, p50: 100, p99: 198 });
     }
 }
