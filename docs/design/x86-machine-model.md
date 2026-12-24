@@ -16,6 +16,7 @@ prompt) boots under WHPX on Windows, with the boot time measured.
 | Host | x86_64 guest | How |
 | --- | --- | --- |
 | Linux x86_64 | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (KVM or TCG) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
+| Linux x86_64, `EMU_X86_BOARD=native` | to an adb shell | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`); no graphics yet (#4803) |
 | Windows x86_64 | no | nothing runs a guest |
 | Intel Mac | no | |
 
