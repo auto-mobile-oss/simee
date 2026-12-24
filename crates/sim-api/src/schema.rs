@@ -593,6 +593,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)

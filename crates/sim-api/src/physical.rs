@@ -258,6 +258,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "wear",
     "settings",
     "content",
+    "seed",
     "system",
     "clock",
     "ime",

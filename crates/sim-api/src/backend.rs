@@ -43,6 +43,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
     ("content", Platform::Android, Support::Since(30), Support::All),
+    // `seed` (#2512). Its provider calls take `content`'s two paths; a message and a contact's photo are
+    // written as root over adb on both, since no provider call may.
+    ("seed", Platform::Android, Support::Since(30), Support::All),
     // `ime` (#2438, #2770). Native: simee's guest agent (the settings agent, an app_process
     // server): IInputMethodManager's lists and the input_method service's shell command for the
     // changes, as shell, from API 30, the agent's floor. Stock: adb's `ime` and `settings get
@@ -561,6 +564,7 @@ mod tests {
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
                         include_str!("add_files.rs"),
+                        include_str!("content_seed.rs"),
                         include_str!("android_widgets.rs"),
                         include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),
