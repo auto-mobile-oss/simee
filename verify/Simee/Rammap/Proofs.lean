@@ -161,7 +161,7 @@ theorem kernel_end_spec (load need ram : U64) :
   unfold kernel_end
   step*
   all_goals simp_all
-  all_goals scalar_tac
+  scalar_tac
 
 /-- `initrd_addr` never panics. The initrd is on a page boundary, from the kernel's end up, and all of
 it is in low RAM and at addresses the kernel can use. -/
