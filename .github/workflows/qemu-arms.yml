@@ -6,7 +6,8 @@ name: QEMU arms
 #
 #   gh workflow run qemu-arms.yml --ref <branch> -f builds='...' -f arms='...'
 #
-# `builds` is one QEMU build a line, `NAME [qemu-build.sh options]`; `arms` is one arm a line,
+# `builds` is one QEMU build a line, `NAME [qemu-build.sh options]`, or `NAME release=TAG` for a
+# published build of auto-mobile-oss/qemu; `arms` is one arm a line,
 # `NAME=BUILD[;cpu=FLAGS][;append=WORDS][;drop=WORDS][;accel=OPTS]`. Each `bench` job boots every arm
 # in turn on one runner, `rounds` times; `replicas` jobs run at once, each starting at another arm.
 # Runner hardware varies: compare arms inside one job, never across jobs. A hosted runner is a
@@ -102,11 +103,22 @@ jobs:
       - run: scripts/ci/apt-install.sh ninja-build libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv
       - name: Build
         env:
+          GH_TOKEN: ${{ github.token }}
           OPTIONS: ${{ matrix.build.options }}
           NAME: ${{ matrix.build.name }}
         run: |
-          read -r -a options <<<"$OPTIONS"
-          bin=$(scripts/qemu-build.sh --dest "$RUNNER_TEMP/qemu" ${options[@]+"${options[@]}"})
+          if [[ $OPTIONS == release=* ]]; then
+            # A published build of auto-mobile-oss/qemu: the binary users get, not one built here.
+            tag=${OPTIONS#release=}
+            mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/qemu/$tag"
+            gh release download "$tag" -R auto-mobile-oss/qemu -D "$RUNNER_TEMP/dl" -p "qemu-*-linux-x86_64.tar.gz" -p SHA256SUMS
+            (cd "$RUNNER_TEMP/dl" && sha256sum --ignore-missing -c SHA256SUMS)
+            tar -xzf "$RUNNER_TEMP"/dl/qemu-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/qemu/$tag" --strip-components=1
+            bin=$RUNNER_TEMP/qemu/$tag/bin/qemu-system-x86_64
+          else
+            read -r -a options <<<"$OPTIONS"
+            bin=$(scripts/qemu-build.sh --dest "$RUNNER_TEMP/qemu" ${options[@]+"${options[@]}"})
+          fi
           "$bin" -version
           prefix=$(dirname "$(dirname "$bin")")
           basename "$prefix" > "$prefix/BUILD"
