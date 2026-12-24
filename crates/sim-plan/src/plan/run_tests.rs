@@ -121,12 +121,15 @@ fn the_whole_corpus_passes_when_every_call_succeeds() {
         if path.extension().is_none_or(|e| e != "yaml") {
             continue;
         }
-        let plan = Plan::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let plan = Plan::parse(&text).unwrap();
         // The plans with a tool simee has no method for stop at mapping, as their own test pins.
         let Ok(mapped) = plan.map(Some(crate::plan::PlanPlatform::Ios)) else { continue };
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
-        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), ..RunOptions::default() };
+        // Every placeholder the plan names has a value.
+        let params = text.split("${").skip(1).filter_map(|t| t.split_once('}')).map(|(n, _)| (n.to_owned(), "Ada".to_owned())).collect();
+        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), params, ..RunOptions::default() };
         // A step that expects to fail needs its call to fail: the fake refuses that one call.
         for (i, step) in mapped.iter().enumerate().filter(|(_, s)| s.expect_fail) {
             let method = step.calls[0].method;
@@ -519,6 +522,16 @@ fn an_unsupported_expectation_type_is_recorded_and_the_step_goes_on() {
     assert_eq!(rec.outcome, Outcome::Passed);
     let e = &rec.steps[0].expectations[0];
     assert!(!e.passed && e.error.as_deref().is_some_and(|m| m.contains("was not evaluated")), "{e:?}");
+}
+
+/// AutoMobile's reader is YAML 1.2, where these words aren't booleans.
+#[test]
+fn a_word_yaml_1_1_took_for_a_boolean_is_text() {
+    for word in ["No", "Yes", "On", "Off", "n", "y"] {
+        let s = steps(&format!("  - tool: tapOn\n    text: {word}\n"));
+        let Some(Resolve::Element { selector, .. }) = &s[0].calls[0].resolve else { panic!("{word}: {:?}", s[0]) };
+        assert_eq!(selector["text"], *word);
+    }
 }
 
 #[test]

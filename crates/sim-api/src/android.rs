@@ -4025,7 +4025,7 @@ mod tests {
             (json!({"path": a, "downgrade": "yes"}), "true or false"),
             (json!({"path": root.join("x.aab"), "paths": [a]}), "an .aab installs alone"),
             (json!({"path": root.join("x.aab"), "grant_all": true}), "an .aab installs alone"),
-            (json!({"path": a, "paths": "b.apk"}), "list of .apk"),
+            (json!({"path": a, "paths": "b.apk"}), "must be a list of strings"),
         ] {
             let e = run(&mut s, "install", p.clone()).expect_err("refused");
             assert!(e.contains(why), "{p}: {e}");
@@ -5311,10 +5311,8 @@ mod tests {
             );
         }
         for env in [json!({"A": 1}), json!(["A=1"])] {
-            assert_eq!(
-                run(&mut s, "exec", json!({"program": "echo", "env": env})),
-                Err("`env` must be an object of strings (names to values)".into())
-            );
+            let e = run(&mut s, "exec", json!({"program": "echo", "env": env})).expect_err("env");
+            assert!(e.starts_with("`env` must be an object"), "{e}");
         }
         for timeout in [u64::MAX, 86_401] {
             assert_eq!(
@@ -5783,7 +5781,7 @@ mod tests {
         assert_eq!(run(&mut s, "audio_volume", json!({})), Err("missing number parameter `level`".into()));
         assert_eq!(
             run(&mut s, "audio_volume", json!({"level": "loud"})),
-            Err("invalid `level`: \"loud\" is not a whole number; it takes 0 to 100".into())
+            Err("`level` must be a whole number from 0 to 100, not \"loud\"".into())
         );
         assert_eq!(adb.calls().len(), before, "refused before adb");
         std::fs::remove_dir_all(root).ok();

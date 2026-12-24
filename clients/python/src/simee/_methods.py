@@ -945,7 +945,7 @@ class Methods:
         return self.call("app_info", {k: v for k, v in params.items() if v is not None})
 
     def appearance(self, *, device: str, follow_host: Optional[bool] = None, mode: Optional[Literal["light", "dark", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used} Platforms: Android, iOS."""
+        """Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used} Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "follow_host": follow_host, "mode": mode, "platform": platform, "set": set}
         params.update(extra)
         return self.call("appearance", {k: v for k, v in params.items() if v is not None})

@@ -557,8 +557,8 @@ mod tests {
         let mut f = fixture("batteryparams");
         for (p, says) in [
             (json!({"level": 101}), "level must be a whole percent, 0 to 100"),
-            (json!({"level": -1}), "`level` must be a whole number"),
-            (json!({"level": "50"}), "level must be a whole percent"),
+            (json!({"level": -1}), "level must be a whole percent, 0 to 100"),
+            (json!({"level": "50"}), "`level` must be a whole number"),
             (json!({"charging": true, "ac": false}), "give `charging` or `ac`, not both"),
             (json!({"charging": true, "status": "full"}), "give `charging` or `status`, not both"),
             (json!({"charging": "yes"}), "`charging` must be true or false"),
@@ -583,7 +583,7 @@ mod tests {
             (json!({"rssi": 32}), "rssi must be a whole number, 0 (no signal) to 31"),
             (json!({"rssi": 2.5}), "`rssi` must be a whole number"),
             (json!({"data": "gone"}), "unknown registration `gone`"),
-            (json!({"voice": true}), "`voice` must be a registration state"),
+            (json!({"voice": true}), "`voice` must be a string"),
         ] {
             let err = run(&mut f, "cellular", p.clone()).expect_err(&p.to_string());
             assert!(err.contains(says), "{p}: {err}");

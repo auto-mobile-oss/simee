@@ -1683,9 +1683,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "appearance",
         "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?",
-        "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end \
-         puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: \
-         {mode, backend_used}",
+        "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end \
+         puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
     ),
     // Keep the screen on, put back when the lease ends (#2463).
     (
@@ -9823,6 +9822,7 @@ pub(crate) mod tests {
         match schema["type"].as_str() {
             Some("number" | "integer") => json!(1),
             Some("boolean") => json!(true),
+            Some("array") if schema["items"]["type"] == "object" => json!([{}]),
             Some("array") => json!(["a"]),
             Some("object") => json!({}),
             _ => json!("a"),
@@ -9997,7 +9997,8 @@ pub(crate) mod tests {
                 Err(_) => {}
             }
         }
-        if last.is_ok() || (!others.is_empty() && confirmed == others.len()) {
+        // A member of a group it asked for by name (`added`) shows it read them too.
+        if last.is_ok() || (!(others.is_empty() && added.is_empty()) && confirmed == others.len()) {
             Probe::Probed
         } else {
             Probe::Unprobed(format!("{:?}", last.err()))

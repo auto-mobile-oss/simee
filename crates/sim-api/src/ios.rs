@@ -2575,7 +2575,7 @@ fn wait_app_gone(device: &Device, bundle: &str) -> Result<(), String> {
 
 /// Stops `app` and empties its data container (#4890): AutoMobile's `clearAppData`. The app stays
 /// installed and keeps its permission grants, which live outside the container.
-fn clear_app_data(d: &Device, app: &str) -> Result<Value, String> {
+fn clear_app_data(d: &Device, app: &str, prefs: &mut crate::prefs::ios::Ios) -> Result<Value, String> {
     let root = d.data_path();
     let base = Path::new(&root).join("Containers/Data/Application");
     let container =
@@ -2584,6 +2584,8 @@ fn clear_app_data(d: &Device, app: &str) -> Result<Value, String> {
     if d.state() == DeviceState::Booted {
         sim_core::already::settle(d.terminate(app).map(|()| Value::Null).map_err(err), terminate_found_nothing)?;
         wait_app_gone(d, app)?;
+        // The files' deletion alone leaves its UserDefaults in cfprefsd's memory.
+        prefs.clear_own(&d.info().udid, app).map_err(|e| format!("`{app}`'s UserDefaults could not be cleared: {e}"))?;
     }
     sim_debug::storage::clear_container(Path::new(&root), &format!("Containers/Data/Application/{name}"))?;
     Ok(Value::Null)
@@ -6795,7 +6797,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let root = s.device(p)?.data_path();
             let rel = match crate::refuse_early::container_to_clear(p)? {
                 crate::refuse_early::ToClear::Path(rel) => rel,
-                crate::refuse_early::ToClear::App(app) => return clear_app_data(&s.device(p)?, app),
+                crate::refuse_early::ToClear::App(app) => {
+                    let mut prefs = match s.set()? {
+                        Some(set) => crate::prefs::ios::Ios::in_set(set, s.opener()),
+                        None => crate::prefs::ios::Ios::default(),
+                    };
+                    return clear_app_data(&s.device(p)?, app, &mut prefs);
+                }
             };
             // Checked on the resolved path: a symlink under Containers/ must not lead elsewhere in the device.
             let containers = std::fs::canonicalize(Path::new(&root).join("Containers")).map_err(|e| format!("Containers/: {e}"))?;
