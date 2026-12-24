@@ -25,6 +25,9 @@ use emu_proto::adb_wire::{
 use super::key::AdbKey;
 use super::{AdbOps, OpError, Ran};
 
+#[path = "tunnel.rs"]
+mod tunnel;
+
 /// How long connecting and the handshake may take before simee gives up on this way to the device.
 const HANDSHAKE: Duration = Duration::from_secs(3);
 /// Idle connections kept per port and kind.

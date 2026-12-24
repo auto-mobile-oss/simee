@@ -1,25 +1,28 @@
-//! A device's logcat as a live stream: `adb logcat` for one serial, its output handed to the
-//! caller to read, and a way to stop it. The stream is the API's `logs {stream}` for Android
+//! A device's logcat as a live stream: over simee's own adb client on a device simee's emu runs,
+//! else `adb logcat` for its serial; the output handed to the caller to read, and a way to stop it. The stream is the API's `logs {stream}` for Android
 //! (`sim-api`'s `android_logs.rs` keeps each device's lines); it works for any device adb can
 //! reach, not only one booted from here.
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::io::Read;
+use std::net::{Shutdown, TcpStream};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::LOGCAT_FILTER;
-use crate::apps::Adb;
+use crate::apps::{Adb, shell_quote};
 
 /// The lines logcat prints at once when a stream starts: the end of the device's own buffers, so
 /// a reader that comes late still finds what just happened.
 pub const LOGCAT_BACKLOG: u32 = 500;
 
-/// A running `adb logcat`: its output, and the handle that stops it.
+/// A running logcat: its output, and the handle that stops it.
 pub struct LogcatStream {
-    pub reader: ChildStdout,
+    pub reader: Box<dyn Read + Send>,
     pub handle: LogcatHandle,
 }
 
-/// The `adb logcat` process of a [`LogcatStream`]. Cloneable so the thread reading the output can
-/// reap the process once the output closes, while another stops it.
+/// What runs a [`LogcatStream`]: the `adb logcat` process, or the connection to the guest's.
+/// Cloneable so the thread reading the output can reap the process once the output closes, while
+/// another stops it.
 #[derive(Clone)]
 pub struct LogcatHandle {
     child: Arc<Mutex<Reaped>>,
@@ -27,39 +30,71 @@ pub struct LogcatHandle {
 
 /// The child, killed and reaped when the last handle drops (a panic unwinding, an owner that
 /// forgot [`LogcatHandle::stop`]), so no `adb logcat` outlives what owned it.
-struct Reaped(Child);
+enum Reaped {
+    Child(Child),
+    /// Closing it ends the guest's logcat.
+    Stream(TcpStream),
+}
+
+impl Reaped {
+    fn end(&mut self) {
+        match self {
+            Reaped::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Reaped::Stream(stream) => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
 
 impl Drop for Reaped {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.end();
     }
 }
 
 impl LogcatHandle {
     /// Stops the process (nothing to signal once it has exited) and reaps it.
     pub fn stop(&self) {
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = child.0.kill();
-        let _ = child.0.wait();
+        self.child.lock().unwrap_or_else(PoisonError::into_inner).end();
+    }
+
+    fn new(run: Reaped) -> LogcatHandle {
+        LogcatHandle { child: Arc::new(Mutex::new(run)) }
     }
 }
 
 impl Adb {
-    /// Starts `adb logcat` on the device: `threadtime` lines of [`LOGCAT_FILTER`] and up, the last
+    /// Starts logcat on the device: `threadtime` lines of [`LOGCAT_FILTER`] and up, the last
     /// [`LOGCAT_BACKLOG`] first, then each new line as it is logged. The caller reads
     /// [`LogcatStream::reader`] (a guest's log may hold invalid UTF-8: read bytes) and calls
     /// [`LogcatHandle::stop`] when done.
     pub fn logcat_stream(&self) -> Result<LogcatStream, String> {
+        let args = ["logcat", "-v", "threadtime", "-T", &LOGCAT_BACKLOG.to_string(), LOGCAT_FILTER];
+        if let Some(stream) = self.native_logcat(&args)? {
+            let reader = stream.try_clone().map_err(|e| format!("logcat: {e}"))?;
+            return Ok(LogcatStream { reader: Box::new(reader), handle: LogcatHandle::new(Reaped::Stream(stream)) });
+        }
         let mut child = Command::new(self.binary()?)
-            .args(["-s", &self.serial, "logcat", "-v", "threadtime", "-T", &LOGCAT_BACKLOG.to_string(), LOGCAT_FILTER])
+            .args(["-s", &self.serial])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("couldn't run {}: {e}", self.adb.display()))?;
         let reader = child.stdout.take().ok_or("adb logcat has no output to read")?;
-        Ok(LogcatStream { reader, handle: LogcatHandle { child: Arc::new(Mutex::new(Reaped(child))) } })
+        Ok(LogcatStream { reader: Box::new(reader), handle: LogcatHandle::new(Reaped::Child(child)) })
+    }
+
+    /// `args` (`logcat` first) run in the guest over simee's own client, its output the stream's;
+    /// shutting that down ends it. `None` where the binary runs it ([`Adb::native_stream`]).
+    pub fn native_logcat(&self, args: &[&str]) -> Result<Option<TcpStream>, String> {
+        let words: Vec<String> = args.iter().map(|a| shell_quote(a)).collect();
+        self.native_stream(&format!("exec:{}", words.join(" ")))
     }
 }
 
@@ -74,7 +109,7 @@ mod tests {
 
     fn stand_in() -> (u32, LogcatHandle) {
         let child = Command::new("sh").args(["-c", "exec sleep 600"]).stdout(Stdio::piped()).spawn().unwrap();
-        (child.id(), LogcatHandle { child: Arc::new(Mutex::new(Reaped(child))) })
+        (child.id(), LogcatHandle::new(Reaped::Child(child)))
     }
 
     #[test]

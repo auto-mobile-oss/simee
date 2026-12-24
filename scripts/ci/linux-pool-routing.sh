@@ -6,7 +6,9 @@
 #
 # It counts the jobs already queued or running on each pool in this workflow's unfinished pull
 # request runs (this run's left out), then fills the free places:
-#   - `linux` on Fly while a Fly runner is free, else on Namespace while a place is free, else hosted;
+#   - `linux` on Fly while a Fly runner is free, else on Namespace while a place is free or every place is
+#     taken but no job waits for one (it is next, and the lint jobs there end sooner than a hosted
+#     runner's extra time: docs/build.md "Namespace places"), else hosted;
 #   - then the lint jobs on Namespace in the order they lose most on a hosted runner (docs/build.md
 #     "Namespace places"), each hosted once Namespace is full.
 # A running Namespace job whose usual run ends within SOON seconds (or ran that long past it) counts
@@ -91,6 +93,7 @@ runs="$(awk 'NF && !seen[$0]++' <<<"$runs")"
 
 # Jobs queued or running on each pool: Namespace by its `nscloud-` labels, Fly by `simee-fly`.
 ns_busy=0
+ns_waiting=0
 fly_busy=0
 for run in $runs; do
   jobs="$(api "/repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=latest&per_page=100")" ||
@@ -102,22 +105,26 @@ for run in $runs; do
       [.jobs[] | if type == "object" and (.status | type == "string") and (.labels | type == "array")
         then select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending")
         else error("invalid job") end]
-      | "\([.[] | select(any(.labels[]; startswith("nscloud-"))) | select(ending | not)] | length) \([.[] | select(.labels | index("simee-fly"))] | length)"
+      | [.[] | select(any(.labels[]; startswith("nscloud-")))] as $ns
+      | "\([$ns[] | select(ending | not)] | length) \([$ns[] | select(.status != "in_progress")] | length) \([.[] | select(.labels | index("simee-fly"))] | length)"
     else error("invalid jobs response") end' <<<"$jobs" 2>/dev/null)" || fallback 'the jobs API answered something unreadable.'
-  read -r n f <<<"$counts"
+  read -r n w f <<<"$counts"
   ns_busy=$((ns_busy + n))
+  ns_waiting=$((ns_waiting + w))
   fly_busy=$((fly_busy + f))
 done
 
 ns_free=$((ns_slots > ns_busy ? ns_slots - ns_busy : 0))
 fly_free=$((fly_slots > fly_busy ? fly_slots - fly_busy : 0))
-source="Namespace $ns_busy busy of $ns_slots, Fly $fly_busy busy of $fly_slots"
+source="Namespace $ns_busy busy of $ns_slots ($ns_waiting waiting), Fly $fly_busy busy of $fly_slots"
 
 if ((fly_free > 0)); then
   linux_pool=fly
 elif ((ns_free > 0)); then
   linux_pool=ns
   ns_free=$((ns_free - 1))
+elif ((ns_slots > 0 && ns_waiting == 0)); then
+  linux_pool=ns
 else
   linux_pool=hosted
 fi

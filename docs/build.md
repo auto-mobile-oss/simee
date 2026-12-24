@@ -320,6 +320,30 @@ fallback until the key next changes. `cargo doc` still documents every crate: ca
 HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
 directory comes back on every restore, which costs minutes (next section, #3309).
 
+## The on-device repository cache (2026-12-23)
+
+`ondevice-android` kept what Bazel downloads (the Android SDK, Maven jars, Kotlin, the JDK) in an
+Actions cache entry, `ondevice-bazel-repo-<hash>`. It was 5.8 GB of the 10 GB the whole repository gets.
+The job no longer saves or restores it, for two reasons.
+
+**It was slower than no cache.** 78 successful jobs of 2026-12-20 to 2026-12-24 (UTC), split by whether
+the restore step found the entry (GitHub-hosted runners; step times from `gh api .../runs/<id>/jobs`):
+
+| | restore | build and test | both, median (range) |
+|---|---|---|---|
+| entry found (59 jobs) | 65 s | 77 s | 142 s (108 to 331) |
+| no entry (19 jobs) | 0 s | 92 s | 92 s (77 to 228) |
+
+A run with grotz's remote cache downloads only the few files its actions need, so most of what the
+restore unpacked was never read. A push that saved the entry also spent a median of 40 s on it.
+
+**It evicted everyone else's entries.** With it, `cache-usage` reported 9.4 to 12.9 GB; without it, 5.7
+to 6.7 GB. Over the cap GitHub deletes other entries, the Windows sysroot of
+`windows-cross-lint` (`xwin-sysroot-0.25.0`, 142 MB) among them. `cargo xwin` then downloads the sysroot
+from Microsoft, which took 7 and 10 minutes in the two logs read (jobs 158841207092 and
+159137187752). In 157 runs of that job the clippy step took a median of 58 s, and 513 to 1,076 s in 8 of
+them; three of those ended the pull request's run, at 10.4, 12.1 and 14.1 minutes.
+
 ## rustdoc's restored output (#3309)
 
 `linux-lint` and `mac-cross-lint` spent 171-225 s of each 4.5-5.5 min job in `cargo doc` (pull
@@ -854,6 +878,12 @@ What the numbers show, for each way of cutting the overflow that was considered:
   within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
   far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
   stay busy.
+- **`linux` waits for a place when it is next (2026-12-23).** With the Fly runners off, `linux` needs a
+  Namespace place too, and it loses the most hosted: a median of 377 s (4 runs) against 202 s (15 runs)
+  between 2026-12-23 18:58 and 2026-12-24 02:45 UTC. It went hosted in the 3 pull requests that started
+  while another held all four places (runs 51446828904, 51476883860 and 51476905647), and in each a
+  place came free 30, 80 and 70 s later. So when every place is taken and no job waits for one, the script now
+  sends `linux` to Namespace, where it gets the next place. If a job already waits, `linux` goes hosted as before.
 - **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
   Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
   each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot

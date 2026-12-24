@@ -215,7 +215,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
   Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do under Gradle.
-- **CI.** The job restores Bazel's repository cache, then builds and tests with `--config=cache`:
+- **CI.** The job builds and tests with `--config=cache`, with no Actions cache for what Bazel
+  downloads ([build.md](build.md#the-on-device-repository-cache-2026-12-23)):
   grotz caches every action, so a pull request recompiles and retests only the modules its change
   reaches. The actions run on the runner; now that the SDK is an input like any other, running them
   on grotz is an experiment to measure (#4431). A warm run is about 5,600 cache lookups, so the

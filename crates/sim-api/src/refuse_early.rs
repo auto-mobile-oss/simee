@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_core::duo::Display;
 use sim_core::gesture::ScreenEdge;
 use sim_core::platform::Platform;
@@ -96,7 +96,7 @@ const IOS: &[(&str, Early)] = &[
     }),
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
-    ("status_bar", |p| status_bar_values(p).map(drop)),
+    ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p)).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),
     ("ca_debug", |p| ca_debug_request(p).map(drop)),
     ("exec", |p| exec_request(p).map(drop)),
@@ -310,6 +310,43 @@ pub(crate) struct StatusBarValues {
     pub battery: Option<(u64, u64)>,
 }
 
+/// What `status_bar` sets, on both platforms.
+pub(crate) const STATUS_BAR_KEYS: [&str; 9] =
+    ["time", "data_network", "wifi_mode", "wifi_bars", "cellular_mode", "cellular_bars", "operator", "battery_state", "battery_level"];
+
+/// Whether `status_bar` is asked what it shows (`read: true`), which goes with no value to set.
+pub(crate) fn status_bar_read(p: &Value) -> Result<bool, String> {
+    if opt_bool(p, "read")? != Some(true) {
+        return Ok(false);
+    }
+    match STATUS_BAR_KEYS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+        Some(key) => Err(format!("`status_bar` with `read` sets nothing: leave out `{key}`, or `read`")),
+        None => Ok(true),
+    }
+}
+
+/// `status_bar {read}`'s answer on iOS: the overrides in place, by the parameters that set them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn status_bar_answer(time: Option<&str>, operator: Option<&str>, v: &StatusBarValues) -> Value {
+    use sim_core::debug;
+    let mut out = serde_json::Map::new();
+    let name = |table: &[&str], i: u64| usize::try_from(i).ok().and_then(|i| table.get(i)).map_or_else(|| json!(i), |n| json!(n));
+    out.extend(time.map(|t| ("time".to_owned(), json!(t))));
+    out.extend(v.data_network.map(|n| ("data_network".to_owned(), name(debug::DATA_NETWORKS, n))));
+    for (what, unit, table, held) in [
+        ("wifi_mode", "wifi_bars", debug::RADIO_MODES, v.wifi),
+        ("cellular_mode", "cellular_bars", debug::RADIO_MODES, v.cellular),
+        ("battery_state", "battery_level", debug::BATTERY_STATES, v.battery),
+    ] {
+        if let Some((mode, level)) = held {
+            out.insert(what.to_owned(), name(table, mode));
+            out.insert(unit.to_owned(), json!(level));
+        }
+    }
+    out.extend(operator.map(|o| ("operator".to_owned(), json!(o))));
+    json!({"overridden": !out.is_empty(), "overrides": out, "backend_used": "native"})
+}
+
 /// `status_bar`'s values: names found in their tables, bars and a level within their bounds, and a
 /// time that reads as one.
 pub(crate) fn status_bar_values(p: &Value) -> Result<StatusBarValues, String> {
@@ -421,9 +458,22 @@ pub(crate) fn open_url_route(p: &Value) -> Result<Route<'_>, String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+
+    #[test]
+    fn a_status_bar_read_names_each_override_as_it_is_set() {
+        let set = json!({"data_network": "lte", "wifi_mode": "active", "wifi_bars": 2, "battery_state": "charged", "battery_level": 80});
+        let answer = status_bar_answer(Some("9:41"), None, &status_bar_values(&set).expect("values"));
+        let mut overrides = set;
+        overrides["time"] = json!("9:41");
+        assert_eq!(answer, json!({"overridden": true, "overrides": overrides, "backend_used": "native"}));
+        let none = status_bar_answer(None, None, &status_bar_values(&json!({})).expect("none"));
+        assert_eq!(none, json!({"overridden": false, "overrides": {}, "backend_used": "native"}));
+        assert!(crate::outputs::conforms(&crate::output_schema("status_bar").expect("schema"), &answer), "{answer}");
+        assert_eq!(status_bar_read(&json!({"read": true})), Ok(true));
+        assert_eq!(status_bar_read(&json!({"read": false, "time": "9:41"})), Ok(false));
+        assert!(status_bar_read(&json!({"read": true, "wifi_bars": 1})).expect_err("both").contains("`wifi_bars`"));
+    }
 
     #[test]
     fn key_takes_a_usage_in_sixteen_bits_or_a_key_name() {

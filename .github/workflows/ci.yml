@@ -783,9 +783,8 @@ jobs:
         run: scripts/ci/coverage-report.sh target/llvm-cov-target
 
   # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, built by
-  # Bazel on its own pinned Android SDK (bazel/android/sdk.bzl). The iOS half is a step of `lint-test`. Bazel's
-  # repository cache is restored on pull requests and saved only on main (docs/development.md
-  # "CI cache"); the actions' outputs come from grotz's remote cache.
+  # Bazel on its own pinned Android SDK (bazel/android/sdk.bzl). The iOS half is a step of `lint-test`. The
+  # actions' outputs come from grotz's remote cache.
   # When MEK_JOBS hands this job to mek, mek runs it as `bazel` with `report: "ondevice-android"` and this job's
   # `scope` step reads `mek / ondevice-android` (scripts/ci/job-scope.sh): green skips the steps below, red is red,
   # and no finished check in 15 minutes runs them here, so a mek that is down costs time and never a red `ci-ok`.
@@ -830,14 +829,9 @@ jobs:
             echo "flags=" >> "$GITHUB_OUTPUT"
           fi
         if: steps.scope.outputs.run == 'true'
-      # Bazel's repository cache (the Maven jars, Kotlin, the JDK): keyed by the lock files.
-      - id: bazel-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/bazel-repo
-          key: ondevice-bazel-repo-${{ hashFiles('MODULE.bazel', 'ondevice/android/*.MODULE.bazel', 'ondevice/android/maven_install.json') }}
-          restore-keys: ondevice-bazel-repo-
-        if: steps.scope.outputs.run == 'true'
+      # No Actions cache for what Bazel downloads (the SDK, the Maven jars, Kotlin, the JDK): the entry
+      # was 5.8 GB of the repository's 10, so GitHub evicted the other jobs' entries, and restoring it
+      # took longer than downloading what a run needs (docs/build.md "The on-device repository cache").
       # Every module's tests: Bazel's cache skips the ones a change can't affect.
       # A progress line a minute and a profile, so a slow or stuck run says where it is; the step's
       # own timeout leaves time to upload the profile and the test logs.
@@ -877,12 +871,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
-      - name: Save the Bazel repository cache
-        if: steps.scope.outputs.run == 'true' && (steps.bazel-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/bazel-repo
-          key: ${{ steps.bazel-cache.outputs.cache-primary-key }}
 
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
@@ -1598,12 +1586,11 @@ jobs:
   # this job deletes the older one first (`cache-prune.sh`, #1977). It waits for every job here
   # that saves an entry, so it prunes this run's saves too: started with the run, it deleted
   # only the previous run's, and each key kept two entries between runs (#1977).
-  # `ondevice-android` saves Bazel's repository cache (a new key whenever its inputs change), so
-  # it is in `needs` too: the old entry goes in the same run. cache-prune.yml does the same after
+  # cache-prune.yml does the same after
   # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
   # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint, ondevice-android]
+    needs: [linux, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
