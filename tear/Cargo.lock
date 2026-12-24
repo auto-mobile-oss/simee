@@ -2030,6 +2030,7 @@ version = "0.5.1"
 dependencies = [
  "libc",
  "rustix",
+ "simee-emu-rammap",
  "thiserror 2.0.21",
 ]
 
@@ -2071,6 +2072,10 @@ dependencies = [
  "simee-emu-adbframe",
  "simee-emu-guestclock",
 ]
+
+[[package]]
+name = "simee-emu-rammap"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-sdk"
@@ -2127,6 +2132,7 @@ dependencies = [
  "simee-emu-peermem",
  "simee-emu-pipeframe",
  "simee-emu-proto",
+ "simee-emu-rammap",
  "simee-emu-sparse",
  "simee-emu-virtq",
  "simee-emu-vsockcredit",

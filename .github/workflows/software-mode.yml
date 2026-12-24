@@ -37,6 +37,7 @@ on:
       - "crates/emu-sparse/**"
       - "crates/emu-virtq/**"
       - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
       - "crates/emu-adbframe/**"
       - "crates/emu-blockmath/**"
       - "crates/emu-diskmath/**"

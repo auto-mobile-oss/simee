@@ -8,9 +8,7 @@
 //! interrupts off, `rsi` pointing at the zero page and `__BOOT_CS` (0x10) and `__BOOT_DS` (0x18)
 //! loaded. Nothing here touches a hypervisor: [`LongModeState`] is plain data each backend writes
 //! into its vCPU (WHPX register values, a VMX guest-state area, KVM's `kvm_sregs`).
-use crate::x86::layout::{
-    ACPI_ADDR, GDT_ADDR, HIGH_RAM_START, KERNEL_MIN_ADDR, LARGE_PAGE, LEGACY_HOLE, LOW_RAM_END, MIN_RAM, PAGE, PAGE_TABLES_ADDR, STACK_ADDR,
-};
+use crate::x86::layout::{GDT_ADDR, HIGH_RAM_START, KERNEL_MIN_ADDR, LARGE_PAGE, MIN_RAM, PAGE, PAGE_TABLES_ADDR, STACK_ADDR};
 
 /// The zero page's size.
 pub const ZERO_PAGE_LEN: usize = 4096;
@@ -38,7 +36,7 @@ pub enum BootError {
     Protocol { major: u8, minor: u8 },
     #[error("the kernel has no 64-bit entry (XLF_KERNEL_64 is clear)")]
     No64BitEntry,
-    #[error("the kernel isn't relocatable and wants {0:#x}, below {KERNEL_MIN_ADDR:#x}")]
+    #[error("the kernel wants to load at {0:#x}: no address from {KERNEL_MIN_ADDR:#x} up fits that and its alignment")]
     LoadAddress(u64),
     #[error("RAM of {0:#x} bytes: at least {MIN_RAM:#x}, a whole number of pages")]
     Ram(u64),
@@ -69,6 +67,8 @@ pub struct KernelHeader {
     pub pref_address: u64,
     /// Memory the kernel needs from its load address: image, BSS, and the decompressor's space.
     pub init_size: u32,
+    /// The bytes copied to the load address: the file from `kernel_offset` on.
+    pub image_size: u64,
     /// The header's bytes `0x1f1..end` as the kernel wrote them, copied into the zero page.
     setup_header: Vec<u8>,
 }
@@ -130,12 +130,9 @@ pub fn parse_bzimage(image: &[u8]) -> Result<KernelHeader, BootError> {
         cmdline_size: le32(image, 0x238),
         pref_address: le64(image, 0x258),
         init_size: le32(image, 0x260),
+        image_size: (image.len() - kernel_offset) as u64,
         setup_header: image[SETUP_HEADER_START..end].to_vec(),
     })
-}
-
-fn align_up(v: u64, to: u64) -> u64 {
-    v.div_ceil(to) * to
 }
 
 /// A range of guest RAM: where the hypervisor maps host memory, and what the e820 map calls RAM.
@@ -161,16 +158,17 @@ pub struct E820Entry {
     pub kind: E820Type,
 }
 
-fn check_ram(ram: u64) -> Result<(), BootError> {
-    if ram < MIN_RAM || !ram.is_multiple_of(PAGE) { Err(BootError::Ram(ram)) } else { Ok(()) }
+/// The proved map (`verify/`), or the error for RAM no machine takes.
+fn check_ram(ram: u64) -> Result<[emu_rammap::Entry; 5], BootError> {
+    emu_rammap::e820(ram).ok_or(BootError::Ram(ram))
 }
 
 /// Where host memory is mapped into the guest for `ram` bytes of RAM: one region from address 0
-/// (the legacy video and BIOS window is backed too, for the ACPI tables) up to [`LOW_RAM_END`],
+/// (the legacy video and BIOS window is backed too, for the ACPI tables) up to [`emu_rammap::LOW_RAM_END`],
 /// and a second from 4 GiB for what doesn't fit below the device hole.
 pub fn ram_regions(ram: u64) -> Result<Vec<RamRegion>, BootError> {
     check_ram(ram)?;
-    let low = ram.min(LOW_RAM_END);
+    let low = emu_rammap::low_ram(ram);
     let mut v = vec![RamRegion { gpa: 0, size: low }];
     if ram > low {
         v.push(RamRegion { gpa: HIGH_RAM_START, size: ram - low });
@@ -182,32 +180,20 @@ pub fn ram_regions(ram: u64) -> Result<Vec<RamRegion>, BootError> {
 /// reserved (its top, from [`ACPI_ADDR`], the ACPI tables), then RAM from 1 MiB, and whatever is
 /// above the hole.
 pub fn e820(ram: u64) -> Result<Vec<E820Entry>, BootError> {
-    check_ram(ram)?;
-    let e = |addr, size, kind| E820Entry { addr, size, kind };
-    let low_top = ram.min(LOW_RAM_END);
-    let mut v = vec![
-        e(0, LEGACY_HOLE, E820Type::Ram),
-        e(LEGACY_HOLE, ACPI_ADDR - LEGACY_HOLE, E820Type::Reserved),
-        e(ACPI_ADDR, KERNEL_MIN_ADDR - ACPI_ADDR, E820Type::Acpi),
-        e(KERNEL_MIN_ADDR, low_top - KERNEL_MIN_ADDR, E820Type::Ram),
-    ];
-    if ram > low_top {
-        v.push(e(HIGH_RAM_START, ram - low_top, E820Type::Ram));
-    }
-    Ok(v)
+    let kind = |k| match k {
+        emu_rammap::Kind::Ram => E820Type::Ram,
+        emu_rammap::Kind::Reserved => E820Type::Reserved,
+        emu_rammap::Kind::Acpi => E820Type::Acpi,
+    };
+    let map = check_ram(ram)?;
+    Ok(map.iter().filter(|e| e.size > 0).map(|e| E820Entry { addr: e.addr, size: e.size, kind: kind(e.kind) }).collect())
 }
 
 /// Where the protected-mode kernel is copied: a relocatable kernel at its preferred address
 /// (aligned up to its alignment, never below 1 MiB), any other at the address it was linked for.
 pub fn kernel_load_addr(h: &KernelHeader) -> Result<u64, BootError> {
-    if h.relocatable {
-        let want = if h.pref_address >= KERNEL_MIN_ADDR { h.pref_address } else { KERNEL_MIN_ADDR };
-        Ok(align_up(want, u64::from(h.kernel_alignment.max(1))))
-    } else if u64::from(h.code32_start) < KERNEL_MIN_ADDR {
-        Err(BootError::LoadAddress(u64::from(h.code32_start)))
-    } else {
-        Ok(u64::from(h.code32_start))
-    }
+    let want = if h.relocatable { h.pref_address } else { u64::from(h.code32_start) };
+    emu_rammap::load_addr(h.relocatable, h.pref_address, h.kernel_alignment, h.code32_start).ok_or(BootError::LoadAddress(want))
 }
 
 /// Where a kernel loaded at `load` is entered.
@@ -216,25 +202,20 @@ pub fn entry_point(load: u64) -> u64 {
 }
 
 /// Checks the kernel fits below the device hole with `ram` bytes of RAM, and returns the address
-/// just past the memory it uses (`load + init_size`).
+/// just past the memory it uses: `init_size`, or the image where that is longer.
 pub fn kernel_end(h: &KernelHeader, load: u64, ram: u64) -> Result<u64, BootError> {
-    let end = load + u64::from(h.init_size);
-    let low_top = ram.min(LOW_RAM_END);
-    if end > low_top {
-        return Err(BootError::KernelDoesNotFit { at: load, need: u64::from(h.init_size), end: low_top });
-    }
-    Ok(end)
+    let need = emu_rammap::kernel_need(h.image_size, h.init_size);
+    emu_rammap::kernel_end(load, need, ram).ok_or(BootError::KernelDoesNotFit { at: load, need, end: emu_rammap::low_ram(ram) })
 }
 
 /// Where an initrd of `size` bytes goes: page-aligned, as high as the kernel allows
 /// (`initrd_addr_max`) and RAM below the hole, and past `kernel_end`.
 pub fn initrd_addr(h: &KernelHeader, size: u64, kernel_end: u64, ram: u64) -> Result<u64, BootError> {
-    let ceil = (ram.min(LOW_RAM_END) - 1).min(u64::from(h.initrd_addr_max)) + 1;
-    let floor = align_up(kernel_end, PAGE);
-    match ceil.checked_sub(size).map(|a| a & !(PAGE - 1)) {
-        Some(addr) if addr >= floor => Ok(addr),
-        _ => Err(BootError::Initrd { size, floor, ceil }),
-    }
+    emu_rammap::initrd_addr(size, kernel_end, h.initrd_addr_max, ram).ok_or(BootError::Initrd {
+        size,
+        floor: kernel_end,
+        ceil: emu_rammap::low_ram(ram).min(u64::from(h.initrd_addr_max) + 1),
+    })
 }
 
 /// The kernel command line as the guest reads it: NUL-terminated, within the kernel's limit.
@@ -398,6 +379,7 @@ pub fn entry_state(load: u64) -> LongModeState {
 mod tests {
     use super::*;
     use crate::x86::layout::BOOT_PARAMS_ADDR;
+    use crate::x86::layout::{ACPI_ADDR, LEGACY_HOLE};
 
     /// A 2.15 bzImage's header: 64-bit capable, relocatable at 16 MiB with 2 MiB alignment.
     fn fake_bzimage() -> Vec<u8> {
@@ -524,6 +506,22 @@ mod tests {
         let mut capped = h.clone();
         capped.initrd_addr_max = 0x3fff_ffff;
         assert_eq!(initrd_addr(&capped, 0x1000, end, ram), Ok(0x3fff_f000));
+    }
+
+    /// A header is a file's bytes: whatever it says, the answer is an address or an error.
+    #[test]
+    fn a_header_that_asks_for_the_impossible_is_refused() {
+        let mut h = header();
+        h.pref_address = u64::MAX - 0xfff;
+        assert_eq!(kernel_load_addr(&h), Err(BootError::LoadAddress(u64::MAX - 0xfff)), "no aligned address that high");
+        h.kernel_alignment = 0;
+        let load = kernel_load_addr(&h).expect("aligned to nothing");
+        assert!(matches!(kernel_end(&h, load, 2 << 30), Err(BootError::KernelDoesNotFit { .. })), "its end is past the last address");
+        // More bytes to copy than the memory the header asks for: the initrd goes past the bytes.
+        let mut h = header();
+        (h.init_size, h.image_size) = (0x1000, 0x30_0000);
+        let load = kernel_load_addr(&h).expect("load");
+        assert_eq!(kernel_end(&h, load, 2 << 30), Ok(load + 0x30_0000));
     }
 
     #[test]
