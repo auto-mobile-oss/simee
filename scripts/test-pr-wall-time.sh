@@ -86,7 +86,8 @@ expect "queue and run time of a job" "$work/synth.json" \
   "[(j['queue'],j['run']) for j in r['runs'][0]['jobs'] if j['name']=='big']==[(30,300)]"
 
 # What the change reached, from the jobs that did work.
-kinds=$(python3 -I - "$script" <<'P'
+kinds=$(
+  python3 -I - "$script" <<'P'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("w", sys.argv[1])
 w = importlib.util.module_from_spec(spec)

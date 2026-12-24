@@ -323,24 +323,25 @@ directory comes back on every restore, which costs minutes (next section, #3309)
 ## Wall time before and after (2026-12-24)
 
 GitHub and Namespace runners, not quiet-host. Wall time runs from a run's first job to `ci-ok`; successful runs only.
-Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z, after starts when the last of the changes below was in the runs measured.
+Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 from 12:53Z for main and from 04:14Z to 13:45Z for
+pull requests; #4789, #4848, #4869 and #4872 landed during the second.
 
 | Pushes to main | runs | median | p90 |
 |---|---|---|---|
 | before | 47 | 17m03s | 20m44s |
-| after (51589186945, 51589717654) | 2 | 9m06s | |
+| after (51589186945, 51589717654, 51592103032, 51595122118) | 4 | 8m56s | 9m41s |
 
 | Pull requests, by the most expensive job the change reaches | before: runs | median | p90 | after: runs | median |
 |---|---|---|---|---|---|
 | Windows | 3 | 14m25s | 16m48s | 1 | 10m04s |
-| macOS | 50 | 5m08s | 9m20s | 0 | not measured |
-| Rust, Linux jobs only | 43 | 4m09s | 7m11s | 7 | 3m42s |
+| macOS | 50 | 5m08s | 9m20s | 1 | 4m19s |
+| Rust, Linux jobs only | 43 | 4m09s | 7m11s | 10 | 3m34s |
 | scripts and docs | 6 | 2m00s | 2m48s | 4 | 2m17s |
 | all | 102 | 4m39s | 9m37s | | |
 
-Main's gain is far outside the runs' spread. The pull requests' is not shown yet: seven Rust runs range from 2m19s to
-7m48s, by how much each changes and whether Namespace had a place, so 3m42s against 4m09s may be chance. Run the commands
-below again after a week. The Rust row holds other sessions' pull requests only; the other rows after are the changes' own.
+Main's gain is far outside the runs' spread. The pull requests' is not shown yet: ten Rust runs range from 2m18s to
+7m48s, by how much each changes and whether Namespace had a place, so 3m34s against 4m09s may be chance. Run the commands
+below again after a week. The Rust and macOS rows after hold ordinary pull requests only (macOS: 51596610972); the other two are these changes' own.
 What one change costs is clearer, with one comment line added to one crate (#4863):
 
 | crate changed | run | wall | `linux` | runners |
@@ -352,8 +353,8 @@ What one change costs is clearer, with one comment line added to one crate (#486
 What changed: the Windows jobs start beside Linux's (#4761) and test in two halves (#4789), main saves fresh entries
 (#4787, #4869), the Mac's lints and browser tests moved (#4764), 16 test threads and one more place on Namespace
 (#4762, #4765), and entries that pushed others out of the cache are gone (#4760, #4848, #4872).
-No check was removed or made optional. The price is main's `linux`, which now builds the whole workspace: 386 and 486 s
-where its median was 216 s. It runs beside the longer Windows jobs.
+No check was removed or made optional. The price is main's `linux`, which now builds the whole workspace: a median of 466 s
+where it was 216 s. It runs beside the longer Windows jobs.
 
 ```sh
 python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z   # main, before
