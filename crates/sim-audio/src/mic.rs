@@ -57,7 +57,7 @@ pub fn dir(data_dir: &Path) -> PathBuf {
 }
 
 /// The source file's text for `source` (never [`Source::Off`], which has no file) played as
-/// `play`; `pcm` is a file source's converted samples ([`pcm`]). A file source's own path comes
+/// `play`; `pcm` is a file source's converted samples (`pcm()`). A file source's own path comes
 /// last, for [`current`]: the shim ignores it.
 pub fn config(source: &Source, play: Play, pcm: Option<&Path>) -> String {
     let mut out = format!("{HEADER}\nsource {}\n", source.kind());
