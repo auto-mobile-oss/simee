@@ -330,8 +330,8 @@ jobs:
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
-      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
-      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # from a canceled job, and every push to main that builds here saves one of its own
+      # (docs/build.md "A fresh entry on every push to main"). The workspace crates are in it,
       # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
       # restoring the `linux` entry names the same paths, since they are part of its version).
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
@@ -339,7 +339,7 @@ jobs:
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
         if: steps.scope.outputs.run == 'true'
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
@@ -387,7 +387,7 @@ jobs:
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -401,7 +401,7 @@ jobs:
       # The entry carries no rustdoc output (#3309): the next run deletes it before `cargo doc`, so
       # saving it only made the entry bigger to restore. After the trim, which runs `cargo doc` again.
       - name: Leave rustdoc's output out of the cache entry
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         run: rm -rf target/doc
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
@@ -410,6 +410,7 @@ jobs:
           deps: ${{ steps.setup.outputs.deps }}
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
+          commit: ${{ github.sha }}
 
   # The tests (#4291: the lints are `linux-lint`, beside it): the crates the off-by-default features
   # change, under those features, and the repository's test-script checks.
@@ -485,8 +486,8 @@ jobs:
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
-      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
-      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # from a canceled job, and every push to main that builds here saves one of its own
+      # (docs/build.md "A fresh entry on every push to main"). The workspace crates are in it,
       # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
       # restoring the `linux` entry names the same paths, since they are part of its version).
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
@@ -494,7 +495,7 @@ jobs:
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
@@ -552,7 +553,9 @@ jobs:
         # cargo also builds and links every example (28 of 96 links), none of which a test runs
         # (docs/build.md "The linux job on Fly: the build"); `linux-lint` still compiles them.
         run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
-      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
+      # The pull request's build (same packages, targets and features), so the entry this job saves
+      # holds what pull requests build (docs/build.md "A fresh entry on every push to main").
+      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'package(=simee-encode) + package(=simee-camera) + package(=simee-netshape) + package(=simee-mcp) + package(=simee-api) + package(=simee)'
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -582,13 +585,13 @@ jobs:
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
           bin=ci-setup
           du -sm target | sed 's/^/target before the trim, MB: /'
-          cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
+          cargo test --no-run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
@@ -600,6 +603,7 @@ jobs:
           deps: ${{ steps.setup.outputs.deps }}
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
+          commit: ${{ github.sha }}
 
   # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
   # the selection so both are off: the tests of a build without them (`--no-default-features`,
@@ -614,7 +618,6 @@ jobs:
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
-      # `linux`'s entry (same prefix and paths), restored and never saved.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
@@ -626,7 +629,8 @@ jobs:
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
-          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          # Not `linux`'s entry: these crates are built here with other features (`tls` off).
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-tls-off-
           deps-path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
@@ -657,7 +661,7 @@ jobs:
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: "false"
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
         if: steps.scope.outputs.run == 'true'
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -668,6 +672,23 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
+      # As in `linux`: only what this job's own command builds is saved (#4251).
+      - name: Trim target before the cache saves it
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          du -sm target | sed 's/^/target before the trim, MB: /'
+          cargo test --no-run --locked -p simee-netshape -p simee-mcp -p simee-api -p simee-api-stream -p simee-camera --profile ci --message-format=json > "$m.1.json"
+          ci-setup prune --profile-dir target/ci "$m.1.json"
+          du -sm target | sed 's/^/target after the trim, MB: /'
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+        uses: ./.github/actions/ci-setup-save
+        with:
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
+          commit: ${{ github.sha }}
 
   # The workspace's tests once, instrumented, beside `linux` (which runs them uninstrumented with
   # the features on). Its own rust-cache entry: the instrumented build is a separate target
@@ -1143,7 +1164,9 @@ jobs:
       # must clean).
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+          # Only a run that builds all three commands saves: an entry without the desktop's crates
+          # would replace one with them.
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.scope.outputs.lint == 'true' && steps.scope.outputs.desktop == 'true' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target aarch64-apple-darwin target desktop/target
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.lint == 'true')
@@ -1179,7 +1202,7 @@ jobs:
       # Needs all three commands: a command left out has its crates deleted, so a run that skipped
       # one (a pull request) doesn't trim.
       - name: Trim target before the cache saves it
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && steps.scope.outputs.lint == 'true' && steps.scope.outputs.desktop == 'true')
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.scope.outputs.lint == 'true' && steps.scope.outputs.desktop == 'true')
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -1194,9 +1217,9 @@ jobs:
           du -sm target desktop/target | sed 's/^/after the trim, MB: /'
       # No rustdoc output in the entry (#3309), as in `linux-lint`; after the trim, which runs `cargo doc` again.
       - name: Leave rustdoc's output out of the cache entry
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.scope.outputs.lint == 'true' && steps.scope.outputs.desktop == 'true')
         run: rm -rf target/doc target/aarch64-apple-darwin/doc
-      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.scope.outputs.lint == 'true' && steps.scope.outputs.desktop == 'true')
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
@@ -1205,6 +1228,7 @@ jobs:
           deps: ${{ steps.setup.outputs.deps }}
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
+          commit: ${{ github.sha }}
 
   # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc
   # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
@@ -1259,7 +1283,7 @@ jobs:
           key: xwin-sysroot-0.25.0
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target x86_64-pc-windows-msvc target
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true'
@@ -1282,6 +1306,7 @@ jobs:
           deps: ${{ steps.setup.outputs.deps }}
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
+          commit: ${{ github.sha }}
 
   # sim-core and sim-body for the website's target (#3918): a module that needs threads, files or OS
   # entropy and isn't gated off wasm broke only the post-merge Website build (#3901). `tests` names
@@ -1604,7 +1629,7 @@ jobs:
   # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
   # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint]
+    needs: [linux, linux-lint, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
