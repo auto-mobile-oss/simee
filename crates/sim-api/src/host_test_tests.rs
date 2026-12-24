@@ -642,14 +642,14 @@ fn bazel_project(h: &mut Host, root: &Path, second: &str, exit: i32) -> PathBuf 
         &bazel,
         &format!(
             r#"#!/bin/sh
-echo "$PWD $@" >> {r}/bazel-args
-[ "$1" = query ] && {{ [ -f {r}/no-target ] && echo "ERROR: no such target" && exit 7; exit 0; }}
+echo "$PWD $@" >> "{r}/bazel-args"
+[ "$1" = query ] && {{ [ -f "{r}/no-target" ] && echo "ERROR: no such target" && exit 7; exit 0; }}
 for a; do case $a in --build_event_json_file=*) E=${{a#*=}};; esac; done
-result() {{ echo "{{\"id\":{{\"testResult\":{{\"label\":\"${{6:-//m:tests}}\",\"run\":1,\"shard\":$1}}}},\"testResult\":{{\"status\":\"$2\",\"testAttemptDurationMillis\":\"$3\",\"testActionOutput\":[{{\"name\":\"test.log\",\"uri\":\"file://{r}/log$1\"}},{{\"name\":\"$4\",\"uri\":\"file://{r}/out$1\"}}],\"executionInfo\":{{\"exitCode\":$5}}}}}}" >> $E; }}
+result() {{ echo "{{\"id\":{{\"testResult\":{{\"label\":\"${{6:-//m:tests}}\",\"run\":1,\"shard\":$1}}}},\"testResult\":{{\"status\":\"$2\",\"testAttemptDurationMillis\":\"$3\",\"testActionOutput\":[{{\"name\":\"test.log\",\"uri\":\"file://{r}/log$1\"}},{{\"name\":\"$4\",\"uri\":\"file://{r}/out$1\"}}],\"executionInfo\":{{\"exitCode\":$5}}}}}}" >> "$E"; }}
 echo '{{"event":"started","class":"fx.ATest","test":"t"}}
 {{"event":"finished","class":"fx.ATest","test":"t","status":"ok","ms":1}}
-{{"event":"done"}}' > {r}/out1
-echo "tests ran" | tee {r}/log1 > {r}/log2
+{{"event":"done"}}' > "{r}/out1"
+echo "tests ran" | tee "{r}/log1" > "{r}/log2"
 result 1 PASSED 40 test.outputs/simee-results.jsonl 0
 {second}
 exit {exit}
@@ -761,4 +761,117 @@ fn a_class_with_no_robolectric_in_it_is_left_to_host_art() {
     assert!(robolectric(&req(json!({"project": project, "module": "m"}))).is_err());
     assert!(robolectric(&req(json!({"project": project, "module": "m", "filter": "fx.ATest#t"}))).is_err());
     assert!(robolectric(&req(json!({"project": project, "module": "m", "filter": "fx.PlainTest"}))).is_ok());
+}
+
+/// A Bazel workspace under a directory with a space, whose module `m` has plain tests, a `gradlew` that
+/// says it ran, and a `bazel` whose `build` is `build` ($E is the events file, $J where the jars are).
+fn dex_project(h: &mut Host, root: &Path, build: &str) -> PathBuf {
+    let ws = root.join("a b");
+    let project = bazel_project(h, &ws, "", 0);
+    std::fs::remove_file(project.join("m/src/test/kotlin/ATest.kt")).expect("the Robolectric test");
+    executable(&project.join("gradlew"), &format!("#!/bin/sh\ntouch '{}/gradle-ran'\nexit 1\n", root.display()));
+    let jars = ws.join("out");
+    std::fs::create_dir_all(&jars).expect("dirs");
+    for (name, refused) in [
+        ("tests", r#"[{"class":"fx.OddTest","reason":"a,b","test":true}]"#),
+        ("project", r#"[{"class":"fx.Odd","reason":"c,d","test":false}]"#),
+        ("libraries", "[]"),
+    ] {
+        let zip = emu_sdk::testing::stored_zip(&[("classes.dex", &empty_dex()), (host_test::REJECTED_ENTRY, refused.as_bytes())]);
+        std::fs::write(jars.join(format!("{name}.jar")), zip).expect("jar");
+    }
+    let (test_bazel, bazel) = (h.bazel.take().expect("a fake"), ws.join("bazel-dex"));
+    executable(
+        &bazel,
+        &format!(
+            r#"#!/bin/sh
+echo "$PWD $@" >> '{0}/args'
+[ "$1" = build ] || exec '{1}' "$@"
+for a; do case $a in --build_event_json_file=*) E=${{a#*=}};; esac; done
+J='{2}'
+{build}
+"#,
+            root.display(),
+            test_bazel.display(),
+            jars.display()
+        ),
+    );
+    h.bazel = Some(bazel);
+    project
+}
+
+/// A `build` that names the three jars, the last first.
+const DEXED: &str = r#"for n in libraries project tests; do
+echo "{\"id\":{\"namedSet\":{\"id\":\"$n\"}},\"namedSetOfFiles\":{\"files\":[{\"name\":\"m/tests_dex/$n.jar\",\"uri\":\"file://$(echo "$J" | sed 's/ /%20/g')/$n.jar\"}]}}" >> "$E"
+done"#;
+
+#[test]
+fn a_bazel_module_is_dexed_by_bazel_and_gradle_never_starts() {
+    let d = dir("dex-bazel");
+    // Host ART's classpath, as the runtime is given it.
+    installed_runtime(&d, FOUR);
+    let bin = d.join("sdk/simee/host-art").join(host_art::RELEASE).join("bin/dalvikvm64");
+    let script = std::fs::read_to_string(&bin).expect("fake").replacen(
+        "while ",
+        &format!("for a; do case $a in *dex/tests.jar:*) echo \"$a\" > '{}/cp';; esac; done\nwhile ", d.display()),
+        1,
+    );
+    executable(&bin, &script);
+    let mut h = host(&d);
+    // Nothing the Gradle way needs is there.
+    h.python = Some(d.join("no-python"));
+    let project = dex_project(&mut h, &d, DEXED);
+    let v = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect("runs");
+    assert_eq!((v["prepared_with"].as_str(), v["tests"].as_u64()), (Some("bazel"), Some(5)), "{v}");
+    assert!(v["prepare_ms"].is_u64(), "{v}");
+    assert_eq!(v["results"][4]["class"], "fx.OddTest", "{v}");
+    assert!(v["notes"].to_string().contains("fx.Odd"), "what D8 refused of the module's own code: {v}");
+    assert!(!d.join("gradle-ran").exists());
+    let args = std::fs::read_to_string(d.join("args")).expect("args");
+    assert!(
+        args.lines().count() == 1 && args.contains("/a b/ws build --config=android") && args.trim_end().ends_with(" //m:tests_dex"),
+        "{args}"
+    );
+    // The call's own copies, the tests first.
+    let cp = std::fs::read_to_string(d.join("cp")).expect("classpath");
+    let at = |name: &str| cp.find(&format!("dex/{name}.jar")).unwrap_or_else(|| panic!("no {name} in {cp}"));
+    assert!(at("tests") < at("project") && at("project") < at("libraries"), "{cp}");
+    assert!(!cp.contains("a b/out"), "{cp}");
+}
+
+#[test]
+fn a_dex_build_that_fails_is_an_error_whatever_an_earlier_one_left_and_never_gradles() {
+    for (name, build, needle) in [
+        ("fails", format!("{DEXED}\necho 'ERROR: it does not compile'; exit 1"), "does not compile"),
+        ("silent", "exit 0".to_owned(), "named no tests.jar"),
+        (
+            "no-dex",
+            "echo \"ERROR: no such target '//m:tests_dex': target 'tests_dex' not declared\"; exit 1".to_owned(),
+            "has //m:tests and no //m:tests_dex",
+        ),
+    ] {
+        let d = dir(&format!("dex-{name}"));
+        installed_runtime(&d, FOUR);
+        let mut h = host(&d);
+        let project = dex_project(&mut h, &d, &build);
+        let e = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect_err(name);
+        assert!(e.contains(needle), "{name}: {e}");
+        // `auto` asks Bazel to run them on the JVM, which says what is wrong if that is the build.
+        let v = call(&h, json!({"project": project, "module": "m"})).expect("bazel test");
+        assert!(v["bazel"].is_object() && v["fallback_reason"].as_str().is_some_and(|r| r.contains(needle)), "{name}: {v}");
+        assert!(!d.join("gradle-ran").exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_package_with_no_tests_target_is_dexed_from_gradles_build_and_says_so() {
+    let d = dir("dex-gradle");
+    installed_runtime(&d, FOUR);
+    let mut h = host(&d);
+    let project = dex_project(&mut h, &d, "echo \"ERROR: no such target '//m:tests_dex'\"; exit 1");
+    std::fs::write(d.join("a b/no-target"), "").expect("file");
+    preparing(&mut h, &d, &tests_jar(&d, &empty_dex(), "[]"));
+    let v = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect("runs");
+    assert_eq!(v["prepared_with"], "gradle", "{v}");
+    assert!(v["notes"].to_string().contains("Gradle built the tests: the project's Bazel build has no //m:tests"), "{v}");
 }

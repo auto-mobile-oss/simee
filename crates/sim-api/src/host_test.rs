@@ -5,7 +5,8 @@
 //!
 //! - **native**: host ART (docs/research/host-art.md). The tests are dex, jar or APK files that
 //!   already exist (`tests` holds the test classes, `classpath` the app, its libraries and JUnit);
-//!   with only `project` and `module`, `emu_hostart::prepare` makes them first. `emu-hostart` starts
+//!   with only `project` and `module`, the module's Bazel build makes them first (its `:tests_dex`), or
+//!   `emu_hostart::prepare` with Gradle for a module that has none. `emu-hostart` starts
 //!   the pinned runtime over them as a child with a recorded PID, a timeout and bounded output. `framework: true` puts an API 35 system image's `android.*` on the boot
 //!   classpath, with layoutlib's natives. The runtime is fetched through `emu-sdk` on the first
 //!   call that says `install: true`, checked against its pin, and kept; Linux x86_64 only.
@@ -295,8 +296,19 @@ struct NativeFound {
     work: WorkDir,
     tests: Vec<PathBuf>,
     classpath: Vec<PathBuf>,
-    /// How long making the dex took, when this call made it.
-    prepared: Option<Duration>,
+    /// The dex this call made, if it did.
+    made: Option<MadeDex>,
+}
+
+/// A module's tests as dex, in the call's scratch directory.
+struct MadeDex {
+    tests: PathBuf,
+    classpath: Vec<PathBuf>,
+    /// `bazel` or `gradle`.
+    with: &'static str,
+    /// Why Gradle did it for a module that is Bazel's too.
+    note: Option<String>,
+    elapsed: Duration,
 }
 
 /// A scratch directory of one call, removed with everything in it when the call ends.
@@ -432,13 +444,14 @@ impl Ctx<'_> {
         }
         // The dex is given, or made from the module below, once everything cheaper has been checked.
         let make = if req.tests.is_empty() {
-            let python = self.host.python.clone().map_or_else(emu_hostart::prepare::find_python, Ok).map_err(|e| e.to_string())?;
-            Some((self.module("native, with no `tests`,")?, python))
+            Some(self.module("native, with no `tests`,")?)
         } else {
-            emu_hostart::inputs::check(&req.tests).and_then(|()| emu_hostart::inputs::check(&req.classpath)).map_err(|e| e.to_string())?;
+            emu_hostart::inputs::check(&req.tests)
+                .and_then(|()| emu_hostart::inputs::check_classpath(&req.classpath))
+                .map_err(|e| e.to_string())?;
             None
         };
-        let framework = req.framework.unwrap_or(make.as_ref().is_some_and(|(m, _)| m.android));
+        let framework = req.framework.unwrap_or(make.as_ref().is_some_and(|m| m.android));
         let sdk = self.host.sdk();
         let runtime = sdk.installed_host_art(host_art::RELEASE);
         if runtime.is_none() && !req.install {
@@ -474,27 +487,14 @@ impl Ctx<'_> {
             None
         };
         let work = WorkDir::new(&self.host.work_root)?;
-        let mut found = NativeFound { runtime, image, work, tests: req.tests.clone(), classpath: req.classpath.clone(), prepared: None };
-        if let Some((module, python)) = make {
+        let mut found = NativeFound { runtime, image, work, tests: req.tests.clone(), classpath: req.classpath.clone(), made: None };
+        if let Some(module) = make {
             crate::progress::call_progress(&format!("building and dexing {}'s unit tests", module.path));
-            let made = emu_hostart::prepare::run(&emu_hostart::prepare::Prep {
-                python: &python,
-                project: &module.project,
-                module: if module.path.is_empty() { ":" } else { &module.path },
-                task: &module.task,
-                api: req.api,
-                sdk_root: &self.host.sdk_root,
-                cache: &self.host.sdk_root.join("simee/host-art/dex"),
-                out: &found.work.0.join("dex"),
-                timeout: req.timeout,
-                on_start: &|_| {},
-                canceled: &crate::progress::call_canceled,
-            })
-            .map_err(|e| e.to_string())?;
-            emu_hostart::inputs::check(&[made.tests.clone(), made.classpath.clone()]).map_err(|e| e.to_string())?;
-            found.tests = vec![made.tests];
-            found.classpath.insert(0, made.classpath);
-            found.prepared = Some(made.elapsed);
+            let made = self.make_dex(&module, &found.work.0)?;
+            emu_hostart::inputs::check(std::slice::from_ref(&made.tests)).map_err(|e| e.to_string())?;
+            found.tests = vec![made.tests.clone()];
+            found.classpath.splice(0..0, made.classpath.iter().cloned());
+            found.made = Some(made);
         }
         self.refuse_robolectric(&found.tests)?;
         if self.stock_can {
@@ -503,7 +503,92 @@ impl Ctx<'_> {
         Ok(found)
     }
 
-    /// Making the dex takes Gradle and minutes, so a module Bazel can test is asked first, by its
+    /// The module's tests as dex: from its Bazel build when it has one with a `tests` target, else from
+    /// Gradle's classes. A Bazel build that fails is an error, never a reason to try Gradle.
+    fn make_dex(&self, module: &Module, work: &Path) -> Result<MadeDex, String> {
+        let note = match self.bazel(module) {
+            Some(Ok((bazel, target))) => match self.dex_with_bazel(&bazel, &target, work)? {
+                Some(made) => return Ok(made),
+                None => Some(no_target(&target)),
+            },
+            Some(Err(no_bazel)) => Some(no_bazel),
+            None => None,
+        };
+        let req = self.req;
+        let python = self.host.python.clone().map_or_else(emu_hostart::prepare::find_python, Ok).map_err(|e| e.to_string())?;
+        let made = emu_hostart::prepare::run(&emu_hostart::prepare::Prep {
+            python: &python,
+            project: &module.project,
+            module: if module.path.is_empty() { ":" } else { &module.path },
+            task: &module.task,
+            api: req.api,
+            sdk_root: &self.host.sdk_root,
+            cache: &self.host.sdk_root.join("simee/host-art/dex"),
+            out: &work.join("dex"),
+            timeout: req.timeout,
+            on_start: &|_| {},
+            canceled: &crate::progress::call_canceled,
+        })
+        .map_err(|e| e.to_string())?;
+        let note = note.map(|n| format!("Gradle built the tests: {n}"));
+        Ok(MadeDex { tests: made.tests, classpath: vec![made.classpath], with: "gradle", note, elapsed: made.elapsed })
+    }
+
+    /// Builds the dex target beside the module's `tests` and copies what it made to `work`, since a
+    /// later build replaces the files. `None` when the package has no `tests`.
+    fn dex_with_bazel(&self, bazel: &Path, target: &BazelTarget, work: &Path) -> Result<Option<MadeDex>, String> {
+        let _lock = self.lock_workspace(target)?;
+        let events = work.join("events.json");
+        let label = bazel_test::dex_label(&target.label);
+        let args = bazel_test::dex_args(&label, target.config, &events);
+        let seen = run_bazel(bazel, target, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.req.timeout, OUTPUT_KEPT)?;
+        let printed = tail_text(&seen.output);
+        match seen.ending {
+            Ending::Completed => {}
+            Ending::TimedOut { secs } => return Err(format!("building {label} with Bazel hit the {secs} s timeout")),
+            _ if printed.contains(&format!("no such target '{label}'")) => {
+                return match self.test_runs(bazel, target)? {
+                    None => Ok(None),
+                    Some(_) => Err(format!("the project's Bazel build has {} and no {label}, which makes its dex", target.label)),
+                };
+            }
+            _ => return Err(format!("Bazel couldn't build {label}: {}", last_lines(&printed, 20))),
+        }
+        let dir = work.join("dex");
+        let copy = |from: PathBuf| {
+            let to = dir.join(from.file_name().unwrap_or_default());
+            std::fs::copy(&from, &to).map(|_| to).map_err(|e| format!("{}: {e}", from.display()))
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let jars = bazel_test::dex_jars(&std::fs::read_to_string(&events).unwrap_or_default(), &label)?;
+        let mut jars = jars.into_iter().map(copy).collect::<Result<Vec<_>, _>>()?;
+        let tests = jars.remove(0);
+        Ok(Some(MadeDex { tests, classpath: jars, with: "bazel", note: None, elapsed: seen.elapsed }))
+    }
+
+    /// Bazel runs one command of a workspace at a time, but another call's run would replace this
+    /// one's files between its end and the reading of them.
+    fn lock_workspace(&self, target: &BazelTarget) -> Result<emu_hostart::lock::Lock, String> {
+        let name = sim_core::desktop_fetch::sha256_hex(target.workspace.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        emu_hostart::lock::take(
+            &self.host.work_root.join(format!("simee-host-test-bazel-{}.lock", &name[..16])),
+            self.req.timeout,
+            &|| crate::progress::call_progress("waiting for another host_test run in this Bazel workspace"),
+            &crate::progress::call_canceled,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// The module's Bazel target and the `bazel` to run it with, or why there is none to run it with.
+    /// `None` for a module that isn't a Bazel package, or when the call names a `task`, which is Gradle's.
+    fn bazel(&self, module: &Module) -> Option<Result<(PathBuf, BazelTarget), String>> {
+        let target = BazelTarget::of(&module.dir).filter(|_| self.req.task.is_none())?;
+        let bazel = self.host.bazel.clone().or_else(|| ["bazel", "bazelisk"].iter().find_map(|b| sim_core::exe::find(b)));
+        let why = || format!("{} is Bazel's too, but neither bazel nor bazelisk is on the PATH", module.path);
+        Some(bazel.ok_or_else(why).map(|b| (b, target)))
+    }
+
+    /// Making the dex takes a build, so a module Bazel can test is asked first, by its
     /// sources, whether the tests this call would run need Robolectric (#4692).
     fn leave_robolectric_to_bazel(&self) -> Result<(), String> {
         let dir = self.module("native")?.dir;
@@ -578,7 +663,8 @@ impl Ctx<'_> {
             }
             None => None,
         };
-        let rejected = emu_hostart::inputs::rejected(&found.tests).map_err(|e| e.to_string())?;
+        let dexed = [found.tests.as_slice(), &found.classpath].concat();
+        let rejected = emu_hostart::inputs::rejected(&dexed).map_err(|e| e.to_string())?;
         let cwd = req.cwd.clone().or_else(|| module_dir(req.project.as_deref(), req.module.as_deref()));
         let jobs = req.jobs();
         let pids = std::sync::Mutex::new(Vec::new());
@@ -601,9 +687,12 @@ impl Ctx<'_> {
         if report.canceled {
             return Err("canceled: host_test was canceled and its processes were killed".into());
         }
-        let mut v = host_test::with_rejected(report.run, &rejected, req.filter.as_deref()).to_json();
-        if let Some(took) = found.prepared {
-            v["prepare_ms"] = json!(took.as_millis() as u64);
+        let mut run = host_test::with_rejected(report.run, &rejected, req.filter.as_deref());
+        run.notes.extend(found.made.as_ref().and_then(|m| m.note.clone()));
+        let mut v = run.to_json();
+        if let Some(made) = found.made {
+            v["prepare_ms"] = json!(made.elapsed.as_millis() as u64);
+            v["prepared_with"] = json!(made.with);
         }
         v["runtime"] = json!({
             "release": host_art::RELEASE,
@@ -623,17 +712,14 @@ impl Ctx<'_> {
 
     fn stock_check(&mut self) -> Result<StockFound, String> {
         let module = self.module("stock")?;
-        let mut note = None;
-        // A `task` is Gradle's.
-        if let Some(target) = BazelTarget::of(&module.dir).filter(|_| self.req.task.is_none()) {
-            match self.host.bazel.clone().or_else(|| ["bazel", "bazelisk"].iter().find_map(|b| sim_core::exe::find(b))) {
-                None => note = Some(format!("{} is Bazel's too, but neither bazel nor bazelisk is on the PATH", module.path)),
-                Some(bazel) => match self.test_runs(&bazel, &target)? {
-                    Some(runs) => return Ok(StockFound::Bazel { bazel, target, runs }),
-                    None => note = Some(format!("the project's Bazel build has no {}", target.label)),
-                },
-            }
-        }
+        let note = match self.bazel(&module) {
+            Some(Ok((bazel, target))) => match self.test_runs(&bazel, &target)? {
+                Some(runs) => return Ok(StockFound::Bazel { bazel, target, runs }),
+                None => Some(no_target(&target)),
+            },
+            Some(Err(no_bazel)) => Some(no_bazel),
+            None => None,
+        };
         let wrapper = module.project.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
         let gradle = if wrapper.is_file() {
             wrapper
@@ -674,16 +760,7 @@ impl Ctx<'_> {
         let req = self.req;
         let work = WorkDir::new(&self.host.work_root)?;
         let events = work.0.join("events.json");
-        // Bazel runs one command of a workspace at a time, but another call's run would replace this
-        // one's files between its end and the reading of them.
-        let name = sim_core::desktop_fetch::sha256_hex(target.workspace.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-        let _lock = emu_hostart::lock::take(
-            &self.host.work_root.join(format!("simee-host-test-bazel-{}.lock", &name[..16])),
-            req.timeout,
-            &|| crate::progress::call_progress("waiting for another host_test run in this Bazel workspace"),
-            &crate::progress::call_canceled,
-        )
-        .map_err(|e| e.to_string())?;
+        let _lock = self.lock_workspace(target)?;
         let timeout_s = req.timeout.as_secs();
         let args = bazel_test::args(&target.label, target.config, req.filter.as_deref(), timeout_s, req.jobs, &events);
         crate::progress::call_progress(&format!("building and running {} with Bazel", target.label));
@@ -816,6 +893,10 @@ impl Ctx<'_> {
         v["timeout_s"] = json!(req.timeout.as_secs());
         Ok(v)
     }
+}
+
+fn no_target(target: &BazelTarget) -> String {
+    format!("the project's Bazel build has no {}", target.label)
 }
 
 /// One Bazel command in the target's workspace. A canceled one is an error.

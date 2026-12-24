@@ -200,6 +200,11 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `android.jar` made as the Android Gradle plugin makes it (`bazel/android/testing/MockableJar.java`:
   methods throw, or return defaults where the module sets `unitTests.isReturnDefaultValues`). An
   app module's tests use the app's manifest, as Gradle's do.
+- **Tests as dex.** `:tests_dex` (`manual`) is the same tests for host ART, which `simee host-test` builds
+  (#4732): `host_art_dex.bzl` splits the runtime classpath of the module's JVM test into the test classes,
+  the workspace's own code and the libraries, and `HostArtDexer.kt` dexes each in an action of its own with the R8 rules_android
+  pins. It leaves out and lists the classes D8 refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
+  runs with the runner's.
 - **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
   namespace as `package` so its relative class names resolve despite an `applicationIdSuffix`, and

@@ -178,6 +178,24 @@ fn a_project_and_a_module_run_on_host_art_with_no_dex_given() {
 }
 
 #[test]
+#[ignore = "needs SIMEE_E2E_HOST_TEST=1, Bazel and the network"]
+fn a_bazel_module_is_dexed_by_its_own_build() {
+    if !enabled() {
+        return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");
+    }
+    let project = repo().join("ondevice/android");
+    let project = project.to_str().expect("utf8");
+    let ask = |filter: &str| {
+        host_test(&["--install", "--backend", "native", "--project", project, "--module", ":test-plan-validation", "--filter", filter]).0
+    };
+    let v = ask("*.TestPlanValidatorClockTest");
+    assert_eq!((v["prepared_with"].as_str(), v["passed"].as_bool()), (Some("bazel"), Some(true)), "{v}");
+    // One of its names has an apostrophe.
+    let v = ask("*.CoordinationParamsParityTest");
+    assert_eq!((counts(&v), v["results"][0]["test"].as_str()), ([1, 0, 0, 1, 0], Some("<class>")), "{v}");
+}
+
+#[test]
 #[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK and the network"]
 fn no_class_is_missing_when_it_is_refused_or_does_not_load_or_the_process_dies_first() {
     if !enabled() {

@@ -326,11 +326,13 @@ pub enum InputKind {
     Dex,
     /// A jar or APK that holds `classes.dex` (and `classesN.dex`).
     Archive,
+    /// A zip with no code of any kind: resources the tests read.
+    Resources,
 }
 
 /// Whether the file called `name`, whose first bytes are `head` and whose archive entries `entries`
 /// lists (called only for a zip), is something ART can load: a dex file, or a zip with dex in
-/// it. A zip of Java class files is refused with the fix, since ART would find nothing in it.
+/// it, or with nothing to load. A zip of Java class files is refused with the fix, since ART would find nothing in it.
 pub fn classify_input(name: &str, head: &[u8], entries: impl FnOnce() -> Vec<String>) -> Result<InputKind, String> {
     if head.starts_with(b"dex\n") {
         return Ok(InputKind::Dex);
@@ -350,7 +352,7 @@ pub fn classify_input(name: &str, head: &[u8], entries: impl FnOnce() -> Vec<Str
                  which also desugars what the runtime lacks"
             ));
         }
-        return Err(format!("{name} is a zip with no classes.dex in it"));
+        return Ok(InputKind::Resources);
     }
     Err(format!("{name} is neither a dex file nor a jar or APK holding classes.dex"))
 }
@@ -573,10 +575,10 @@ mod tests {
         assert_eq!(classify_input("a.apk", zip, || vec!["classes2.dex".into(), "AndroidManifest.xml".into()]), Ok(InputKind::Archive));
         let classes = classify_input("t.jar", zip, || vec!["a/B.class".into(), "META-INF/services/x".into()]).expect_err("classes");
         assert!(classes.contains("Java class files, not dex") && classes.contains("D8") && classes.contains("t.jar"), "{classes}");
-        assert!(classify_input("e.zip", zip, Vec::new).expect_err("empty").contains("no classes.dex"));
+        assert_eq!(classify_input("e.zip", zip, || vec!["hello.txt".into()]), Ok(InputKind::Resources));
         assert!(classify_input("x.txt", b"hello", Vec::new).expect_err("text").contains("neither a dex file"));
         // classes.dex in a subdirectory isn't the one ART loads.
-        assert!(classify_input("n.jar", zip, || vec!["nested/classes.dex".into()]).is_err());
+        assert_eq!(classify_input("n.jar", zip, || vec!["nested/classes.dex".into()]), Ok(InputKind::Resources));
     }
 
     #[test]

@@ -200,7 +200,7 @@ build_android_bazel() {
   local targets=(//ondevice/android:apks) cmd=build m
   if ((run_tests)); then
     cmd='test'
-    targets+=(//bazel/android/testing:runner_test)
+    targets+=(//bazel/android/testing:runner_test //bazel/android/testing:host_art_dexer_test)
     for m in $(changed_since='' test_modules); do targets+=("//ondevice/android/$m:tests"); done
   fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags

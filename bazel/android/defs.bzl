@@ -23,6 +23,7 @@ load("@rules_kotlin//kotlin:core.bzl", "kt_kotlinc_options")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@simee_version//:version.bzl", "SIMEE_VERSION")
+load("//bazel/android/testing:host_art_dex.bzl", "host_art_dex")
 load(":neverlink.bzl", "neverlink")
 
 # automobile.kotlin-common's opt-ins (//bazel/android/kotlin:kotlinc_options); a module's own are
@@ -284,6 +285,15 @@ def _unit_tests(
         data = [":tests_jvm"],
         shard_count = shards if shards > 1 else None,
         tags = tags,
+    )
+
+    # The same tests as dex, which `simee host-test` builds to run them on host ART.
+    host_art_dex(
+        name = "tests_dex",
+        testonly = True,
+        tags = ["manual"],
+        test = ":tests_jvm",
+        test_lib = ":test_lib",
     )
 
 def android_jvm_module(

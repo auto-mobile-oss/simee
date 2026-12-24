@@ -81,6 +81,11 @@ remote_android_extensions = use_extension(
 )
 use_repo(remote_android_extensions, "android_tools")
 
+# rules_android's own Maven artifacts, for the R8 it dexes the APKs with: host_test's dex
+# (//bazel/android/testing:host_art_dexer) is made by the same one.
+rules_android_maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+use_repo(rules_android_maven, "rules_android_maven")
+
 # The platform (compileSdk 37.1) and build tools 37.0.0 from pinned archives, never $ANDROID_HOME, so
 # a machine's own SDK doesn't change the actions and a remote executor has the same SDK
 # (//bazel/android:sdk.bzl, #4430). .bazelrc's android config selects the platform.

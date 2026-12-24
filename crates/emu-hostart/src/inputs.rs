@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sim_core::dex_classes;
-use sim_core::host_art::classify_input;
+use sim_core::host_art::{InputKind, classify_input};
 use sim_core::host_test::{REJECTED_ENTRY, Rejected};
 
 use crate::{Error, Result};
@@ -16,15 +16,22 @@ use crate::{Error, Result};
 const MAX_DEX: u64 = 512 << 20;
 const MAX_REJECTED: u64 = 16 << 20;
 
-/// Checks every path: it exists, is a file, and is a dex file or a jar or APK holding `classes.dex`.
+/// Checks the test files: each exists, is a file, and is a dex file or a jar or APK holding `classes.dex`.
 pub fn check(paths: &[PathBuf]) -> Result<()> {
     for p in paths {
-        check_one(p)?;
+        if kind(p)? == InputKind::Resources {
+            return Err(Error::Setup(format!("{} is a zip with no classes.dex in it", p.display())));
+        }
     }
     Ok(())
 }
 
-fn check_one(path: &Path) -> Result<()> {
+/// Checks what the tests need, as [`check`] does, where a jar may also hold resources alone.
+pub fn check_classpath(paths: &[PathBuf]) -> Result<()> {
+    paths.iter().try_for_each(|p| kind(p).map(drop))
+}
+
+fn kind(path: &Path) -> Result<InputKind> {
     let name = path.display().to_string();
     let meta = std::fs::metadata(path).map_err(|e| Error::Setup(format!("{name}: {e}")))?;
     if !meta.is_file() {
@@ -39,7 +46,6 @@ fn check_one(path: &Path) -> Result<()> {
             .map(|z| z.file_names().flatten().map(|n| n.into_owned()).collect())
             .unwrap_or_default()
     })
-    .map(drop)
     .map_err(Error::Setup)
 }
 
@@ -87,7 +93,7 @@ pub fn robolectric(tests: &[PathBuf]) -> Result<Vec<String>> {
     Ok(dex_classes::robolectric(&all))
 }
 
-/// The classes D8 refused when the test files were made: the lists `test-dex.py` leaves in them.
+/// The classes D8 refused when the test files were made: the lists `test-dex.py` and Bazel's `HostArtDexer.kt` leave in them.
 pub fn rejected(tests: &[PathBuf]) -> Result<Vec<Rejected>> {
     let mut all = Vec::new();
     for path in tests {
@@ -158,7 +164,11 @@ mod tests {
         let dex = put("a.dex", b"dex\n039\0rest");
         let jar = put("b.jar", &zip_of(&["classes.dex", "META-INF/services/x"]));
         assert!(check(&[dex, jar]).is_ok());
+        let resources = put("r.jar", &zip_of(&["hello.txt"]));
+        assert!(check_classpath(std::slice::from_ref(&resources)).is_ok());
+        assert!(check(&[resources]).expect_err("no tests in it").to_string().contains("no classes.dex"));
         let classes = put("c.jar", &zip_of(&["a/B.class"]));
+        assert!(check_classpath(std::slice::from_ref(&classes)).is_err());
         let e = check(&[classes]).expect_err("classes").to_string();
         assert!(e.contains("c.jar") && e.contains("D8"), "{e}");
         let e = check(&[dir.join("missing.jar")]).expect_err("missing").to_string();
