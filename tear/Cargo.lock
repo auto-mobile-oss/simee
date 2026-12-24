@@ -2034,6 +2034,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-ioapic"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-kvm"
 version = "0.5.1"
 dependencies = [
@@ -2117,6 +2121,7 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-gpumath",
  "simee-emu-hvf",
+ "simee-emu-ioapic",
  "simee-emu-kvm",
  "simee-emu-netpkt",
  "simee-emu-peermem",
