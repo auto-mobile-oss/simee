@@ -444,7 +444,7 @@ mod run {
         /// [`stop`](Self::stop), then releases the machine: the devices (and their worker threads)
         /// one at a time, then the VM, then guest RAM. `step` is told what comes next.
         pub(crate) fn shut_down(self, reason: StopReason, step: &dyn Fn(&str)) -> StopReason {
-            let Running { mut cpus, timers, threads, hv, ram, uart } = self;
+            let Running { cpus, timers, threads, hv, ram, uart } = self;
             step("stopping the vCPUs");
             cpus.request_stop(reason);
             timers.stop();
@@ -454,13 +454,13 @@ mod run {
             }
             let reason = cpus.wait_stop(Duration::ZERO).unwrap_or(StopReason::Requested);
             drop((timers, uart));
-            if let Some(c) = Arc::get_mut(&mut cpus) {
+            // Not `get_mut`: the power button's `Weak` lives in the devices this releases.
+            if let Some(mut c) = Arc::into_inner(cpus) {
                 // The configuration ports hold the PCI functions too.
                 drop(std::mem::replace(&mut c.pio, PioBus::new()));
                 std::mem::take(&mut c.bus).release_each(|name| step(&format!("releasing {name}")));
+                step("releasing the vCPUs");
             }
-            step("releasing the vCPUs");
-            drop(cpus);
             step("destroying the VM");
             drop(hv);
             step("releasing guest RAM");
