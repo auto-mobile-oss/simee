@@ -490,6 +490,17 @@ pub(crate) fn dma_refusals() -> u64 {
     DMA_REFUSED.swap(0, Ordering::Relaxed)
 }
 
+/// How often the renderer looked up a place in the address-space area that is in no block, since
+/// `dma_without_block` was last called.
+static DMA_NO_BLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// How often this boot's renderer looked up a place in no block: its buffer was freed and no longer
+/// held back, as a rule.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn dma_without_block() -> u64 {
+    DMA_NO_BLOCK.swap(0, Ordering::Relaxed)
+}
+
 /// [`dma_addr`] for the renderer to use when it likes. It gets none of the RAM whose writes somebody has to hear
 /// of (a CPU translator, which may have code from there), since nobody would tell of these. The renderer uses a null pointer as
 /// it is, so it gets the same place in `elsewhere`: as much memory as the RAM, empty at first and never the guest's.
@@ -499,8 +510,13 @@ fn dma_pointer(
     elsewhere: &OnceLock<Option<GuestRam>>,
     gpa: u64,
 ) -> Option<emu_gfxstream::DmaAddr> {
-    if !ram.reports_writes() || ram.host_range(gpa, 1).is_none() {
-        return dma_addr(Some(ram), area, gpa);
+    let in_ram = ram.host_range(gpa, 1).is_some();
+    if !ram.reports_writes() || !in_ram {
+        let at = dma_addr(Some(ram), area, gpa);
+        if !in_ram && at.as_ref().is_some_and(|a| a.hold.is_none()) {
+            DMA_NO_BLOCK.fetch_add(1, Ordering::Relaxed);
+        }
+        return at;
     }
     if DMA_REFUSED.fetch_add(1, Ordering::Relaxed) == 0 {
         eprintln!(
@@ -763,6 +779,7 @@ mod tests {
         let of = |ram: &GuestRam, gpa| ram.host_range(gpa, 1).map(|r| r.as_ptr());
         assert_eq!(at(0x4000_1000), of(&ram, 0x4000_1000));
         dma_refusals();
+        assert_eq!(dma_without_block(), 0, "guest RAM has no blocks");
         ram.on_write(Box::new(|_, _| ())).expect("the first listener");
         let given = at(0x4000_1000);
         let empty = elsewhere.get_or_init(|| panic!("it isn't there yet"));
@@ -772,6 +789,7 @@ mod tests {
         assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "nobody listens to the address space's area");
         assert_eq!(at(0x9000_0000), None);
         assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
+        assert_eq!(dma_without_block(), 1, "the one in the area");
     }
 
     #[test]
