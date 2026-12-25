@@ -45,6 +45,18 @@ fn is_vector(insn: &Insn) -> bool {
     }
 }
 
+impl Known {
+    fn plain(&self) -> Plain {
+        Plain { insn: self.insn, vector: self.vector }
+    }
+}
+
+/// An instruction with nothing wrong with it, and whether [`is_vector`].
+pub(crate) struct Plain {
+    insn: Insn,
+    vector: bool,
+}
+
 /// How many instructions are kept decoded.
 const KNOWN: usize = 1 << 14;
 
@@ -93,8 +105,9 @@ impl Decoded {
         }
     }
 
-    pub fn is_refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> bool {
-        self.next(s, bus).is_some_and(|known| known.refused)
+    /// The instruction at RIP, if no block begins with it.
+    pub fn refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
+        self.next(s, bus).filter(|known| known.refused).map(|known| known.plain())
     }
 }
 
@@ -294,21 +307,26 @@ impl<'a> Vcpu<'a> {
 
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
     pub fn instruction(&mut self) -> Result<(), Shutdown> {
-        self.bus.counters.interpreted += 1;
-        let bus = &mut self.bus;
         let s = self.regs.get();
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
             && s.dr[7] & DR7_ENABLED == 0
-            && let Some((insn, vector)) = self.decoded.next(s, bus).map(|known| (known.insn, known.vector))
+            && let Some(plain) = self.decoded.next(s, &mut self.bus).map(|known| known.plain())
         {
-            let s = if vector { self.regs.all() } else { self.regs.get_mut() };
-            return match step(s, bus, &insn) {
-                Ok(_) => Ok(()),
-                Err(e) => deliver(s, bus, Event::Exception(e)),
-            };
+            return self.plain(&plain);
         }
-        turn(self.regs.all(), bus, &Model::ANDROID).map(|_| ())
+        self.bus.counters.interpreted += 1;
+        turn(self.regs.all(), &mut self.bus, &Model::ANDROID).map(|_| ())
+    }
+
+    /// The same for one that is decoded, with no trap after it.
+    pub fn plain(&mut self, plain: &Plain) -> Result<(), Shutdown> {
+        self.bus.counters.interpreted += 1;
+        let s = if plain.vector { self.regs.all() } else { self.regs.get_mut() };
+        match step(s, &mut self.bus, &plain.insn) {
+            Ok(_) => Ok(()),
+            Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+        }
     }
 
     /// Why the vCPU stopped, with what somebody needs who wants to know how it came to that.

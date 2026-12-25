@@ -17,7 +17,7 @@ use emu_x86walk::{Access, Operation, physical};
 
 use crate::check::Trace;
 use crate::irq::request;
-use crate::vcpu::{DR7_ENABLED, Vcpu};
+use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};
 
 const PAGE: u64 = 4096;
@@ -123,6 +123,8 @@ impl Blocks for Found<'_> {
 pub(crate) struct Ahead {
     /// The exit it last left through, to be linked to the block that is found for it.
     from: Option<(BlockId, u16)>,
+    /// It left for want of a block, so the area has no way to the next one.
+    missed: bool,
     unit: Unit,
     made: u64,
     /// Whose view the area has.
@@ -161,12 +163,22 @@ impl Vcpu<'_> {
             return self.interpret();
         }
         let Some(place) = self.place() else { return self.interpret() };
-        let Some(block) = self.find(code, &place) else { return self.interpret() };
+        let block = match self.find(code, &place) {
+            Ok(block) => block,
+            Err(Some(plain)) => {
+                self.ahead.missed = false;
+                self.ahead.from = None;
+                return self.plain(&plain);
+            }
+            Err(None) => return self.interpret(),
+        };
         if code.translator.check {
             return self.checked(code, block);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        if let Some(id) = code.translator.cache.page(&place.key) {
+        if std::mem::take(&mut self.ahead.missed)
+            && let Some(id) = code.translator.cache.page(&place.key)
+        {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
@@ -175,7 +187,7 @@ impl Vcpu<'_> {
         match self.until(code, block) {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
-                self.ahead.from = from;
+                (self.ahead.from, self.ahead.missed) = (from, true);
                 Ok(())
             }
             Left::Request => Ok(()),
@@ -251,27 +263,28 @@ impl Vcpu<'_> {
         Some(Place { key, entry: entry(s.rip, current_pcid(s.cr3, s.cr4), page) })
     }
 
-    /// The block for `place`, made now if there is none. `None`: the interpreter goes first.
-    fn find(&mut self, code: Code<'_>, place: &Place) -> Option<Block> {
+    /// The block for `place`, made now if there is none. Without one the interpreter goes first, with the instruction if it is
+    /// known.
+    fn find(&mut self, code: Code<'_>, place: &Place) -> Result<Block, Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
         if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
-            return Some(block);
+            return Ok(block);
         }
         // An instruction that no block begins with. Its bytes are compared each time.
-        if self.decoded.is_refused(self.regs.get(), &mut self.bus) {
-            return None;
+        if let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
+            return Err(Some(plain));
         }
         match self.make(code, &place.key) {
             Made::Block => {}
             Made::Never => {
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
-                return None;
+                return Err(None);
             }
-            Made::NotNow => return None,
+            Made::NotNow => return Err(None),
         }
         // It went out for that, and what others did meanwhile may have taken the block away again.
-        self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key))
+        self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)).ok_or(None)
     }
 
     /// Translates the block at `key`.
@@ -348,7 +361,7 @@ impl Vcpu<'_> {
 
     /// The interpreter's instruction, and then what it changed in the area.
     fn interpret(&mut self) -> Result<(), Shutdown> {
-        self.ahead.from = None;
+        (self.ahead.from, self.ahead.missed) = (None, false);
         self.instruction()
     }
 }
