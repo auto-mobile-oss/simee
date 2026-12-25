@@ -23,13 +23,22 @@ fn delivery(mode: u8) -> Option<Delivery> {
     })
 }
 
+/// Whether an interrupt that reaches the APIC now is requested there.
+fn takes(lapic: &Lapic, vector: u8) -> bool {
+    lapic.is_enabled() && vector >= 16
+}
+
 /// Sends an interrupt to every vCPU that `target` names. `from` is the vCPU that sent an IPI. Whether one takes it.
 pub(crate) fn send(cpus: &[Mail], from: Option<usize>, target: Target, mode: Delivery, vector: u8, level: bool) -> bool {
     let mut taken = false;
     // Which local APIC keeps it: `Lapic::accept`.
+    let fixed = matches!(mode, Delivery::Fixed | Delivery::LowestPriority);
     let mut post = |mail: &Mail, lapic: &Lapic| {
-        mail.post(mode, vector, level);
-        taken |= !matches!(mode, Delivery::Fixed | Delivery::LowestPriority) || lapic.is_enabled() && vector >= 16;
+        // An I/O APIC sends one that isn't taken again: if this one stayed in the mail, there would be two.
+        if !(fixed && level) || lapic.is_enabled() {
+            mail.post(mode, vector, level);
+        }
+        taken |= !fixed || takes(lapic, vector);
     };
     let found = || {
         cpus.iter().enumerate().filter_map(|(i, mail)| {
@@ -69,11 +78,13 @@ pub(crate) struct Irq {
     waiting: bool,
     /// What [`Address`] was last given.
     published: u64,
+    /// Level-triggered ones whose sender was told that they are taken, and which weren't: the APIC was turned off before.
+    refused: Vec<u8>,
 }
 
 impl Irq {
     pub fn new(lapic: Lapic) -> Irq {
-        Irq { lapic, nmi: false, changed: true, waiting: false, published: Address::of(&lapic) }
+        Irq { lapic, nmi: false, changed: true, waiting: false, published: Address::of(&lapic), refused: Vec::new() }
     }
 
     /// The APIC, to change. Whoever does calls [`Irq::publish`] after.
@@ -91,13 +102,28 @@ impl Irq {
         }
     }
 
+    /// Takes the vectors that others left. To be called before the guest turns its APIC off as well: what came before that was
+    /// requested, and stays so (SDM volume 3A, 13.4.7.2).
+    pub fn receive(&mut self, mail: &Mail) {
+        self.changed = true;
+        mail.take_vectors(|vector, level| {
+            // A vector under 16 was refused when it was sent.
+            if level && vector >= 16 && !self.lapic.is_enabled() {
+                self.refused.push(vector);
+            }
+            self.lapic.accept(Delivery::Fixed, vector, level);
+        });
+    }
+
+    /// Level-triggered interrupts that nobody will end. An I/O APIC waits for it, so the caller tells it.
+    pub fn refused(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.refused)
+    }
+
     /// Takes what others left. What it answers, but for an NMI, is the caller's to do: an INIT first, for which the APIC is ready
     /// then.
     pub fn collect(&mut self, mail: &Mail) -> Orders {
-        self.changed = true;
-        mail.take_vectors(|vector, level| {
-            self.lapic.accept(Delivery::Fixed, vector, level);
-        });
+        self.receive(mail);
         // After the vectors: those sent before an INIT are gone with it, and until its startup IPI the APIC takes none.
         let orders = mail.take_orders();
         if orders.has_init() {
@@ -273,6 +299,48 @@ mod tests {
             assert_eq!(irq.take(&s), Some(Event::Interrupt(0x61)));
             assert_eq!(irq.change().eoi().map(|e| (e.vector, e.broadcast)), Some((0x61, level)));
         }
+    }
+
+    /// Its sender was told that it is taken, and an I/O APIC waits for its end.
+    #[test]
+    fn a_level_interrupt_from_before_the_apic_is_turned_off_is_ended() {
+        let level = |mail| send_message(std::slice::from_ref(mail), Message { level: true, ..message(0x61, 0) });
+        // The guest's write finds it in the mail, and it stays requested.
+        let (mut irq, mail) = cpu(0);
+        assert!(level(&mail));
+        irq.receive(&mail);
+        irq.change().mmio_write(0xf0, 0xff, NOW);
+        irq.publish(&mail);
+        irq.collect(&mail);
+        assert!(irq.refused().is_empty() && !level(&mail), "and none after it is taken");
+        irq.change().mmio_write(0xf0, 0x1ff, NOW);
+        assert_eq!(irq.take(&open()), Some(Event::Interrupt(0x61)));
+        assert_eq!(irq.change().eoi().map(|e| (e.vector, e.broadcast)), Some((0x61, true)));
+
+        // It comes between that and the word to the senders.
+        let (mut irq, mail) = cpu(0);
+        irq.receive(&mail);
+        irq.change().mmio_write(0xf0, 0xff, NOW);
+        assert!(level(&mail));
+        irq.publish(&mail);
+        irq.collect(&mail);
+        assert_eq!((irq.refused(), irq.refused()), (vec![0x61], vec![]));
+        irq.change().mmio_write(0xf0, 0x1ff, NOW);
+        assert_eq!(irq.take(&open()), None);
+    }
+
+    /// The APIC has one bit for how a vector was triggered last, set when it is requested (SDM volume 3A, 13.8.4). So no I/O APIC hears of the
+    /// end of a level-triggered one, if an edge with its vector came before it was served. Guests give the two different vectors.
+    #[test]
+    fn an_edge_after_a_level_takes_its_end_away_as_on_a_real_apic() {
+        let (mut irq, mail) = cpu(0);
+        for (level, collected) in [(true, 1), (false, 2)] {
+            send_message(std::slice::from_ref(&mail), Message { level, ..message(0x41, 0) });
+            irq.collect(&mail);
+            assert!(irq.may_have(), "{collected}");
+        }
+        assert_eq!(irq.take(&open()), Some(Event::Interrupt(0x41)));
+        assert_eq!(irq.change().eoi().map(|e| (e.vector, e.broadcast)), Some((0x41, false)));
     }
 
     #[test]

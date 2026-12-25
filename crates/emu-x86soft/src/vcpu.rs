@@ -247,6 +247,7 @@ impl<'a> Vcpu<'a> {
         }
         if bits & request::MAIL != 0 {
             let orders = self.bus.irq.collect(mail);
+            self.bus.end_refused();
             let s = self.regs.get_mut();
             if orders.apply(s, self.cpu == 0) {
                 self.bus.flush(s, Flush::All);

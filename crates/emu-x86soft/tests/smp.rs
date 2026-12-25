@@ -1053,6 +1053,16 @@ fn the_tsc_is_one_clock() {
             a.jae(good)?;
             a.lock().inc(dword_ptr(wrong))?;
             a.set_label(&mut good)?;
+            // RDTSCP waits for the load before it, with no fence.
+            let mut waited = a.create_label();
+            a.mov(rbx, qword_ptr(latest))?;
+            a.rdtscp()?;
+            a.shl(rdx, 32)?;
+            a.or(rax, rdx)?;
+            a.cmp(rax, rbx)?;
+            a.jae(waited)?;
+            a.lock().inc(dword_ptr(wrong))?;
+            a.set_label(&mut waited)?;
             a.rdtscp()?;
             a.shl(rdx, 32)?;
             a.or(rax, rdx)?;

@@ -179,8 +179,8 @@ impl Mail {
 
     /// Takes the vectors, and calls `f` with each and whether it is level-triggered. For the vCPU itself.
     ///
-    /// The level-triggered ones come last: of an edge and a level that wait together the APIC keeps the last one's mode, and an
-    /// I/O APIC waits for the end of the level.
+    /// The level-triggered ones come last: of an edge and a level that wait here together the APIC keeps the last one's mode, and an
+    /// I/O APIC waits for the end of the level. An edge that comes after the level was taken from here does take its mode, as in a real APIC.
     pub fn take_vectors(&self, mut f: impl FnMut(u8, bool)) {
         for (words, level) in [(&self.vectors.edge, false), (&self.vectors.level, true)] {
             for (i, word) in words.iter().enumerate() {

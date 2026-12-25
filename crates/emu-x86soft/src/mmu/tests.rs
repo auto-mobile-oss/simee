@@ -608,3 +608,65 @@ fn a_long_rep_is_checked_in_part_and_says_so() {
     done.gpr[1] = s.gpr[1] + 1;
     assert!(matches!(compare(&done), Verdict::Wrong(_)), "the count only goes down");
 }
+
+/// `rep movsb` asks for several bytes at once. A dirty bit without a store tells the guest of one that never was.
+#[test]
+fn a_move_whose_load_faults_leaves_the_destination_clean() {
+    let r = Rig::new(1);
+    let (from, to) = (0x2_0000, 0x3_0000);
+    let entry = |at: u64| TABLE + (at >> 12) * 8;
+    let mut bus = r.bus(0);
+    bus.enter();
+    let insn = emu_x86dec::decode(r.inner.decodes, emu_x86dec::Mode::Bits64, &[0xf3, 0xa4], 0x8000).expect("rep movsb");
+    let start = |s: &mut CpuState| (s.gpr[1], s.gpr[6], s.gpr[7]) = (64, from, to);
+    for there in [false, true] {
+        r.word(entry(from), from | if there { ALL } else { 0 });
+        let mut s = kernel();
+        start(&mut s);
+        bus.flush(&s, Flush::All);
+        assert_eq!(emu_x86interp::step(&mut s, &mut bus, &insn).is_ok(), there);
+        assert_eq!((s.gpr[1] == 0, r.peek(entry(to)) & DIRTY != 0), (there, there));
+    }
+}
+
+/// See [`Irq::refused`]: by each way that the guest turns its APIC off.
+#[test]
+fn a_level_interrupt_in_the_mail_outlives_the_apic() {
+    let message = Message { vector: 0x61, dest: 0, logical: false, delivery: 0, level: true };
+    let on = |b: &mut Bus<'_>| b.apic_write(APIC_SVR, &0x1ff_u32.to_le_bytes());
+    for by_msr in [false, true] {
+        let r = Rig::new(1);
+        let mut b = r.bus(0);
+        if by_msr {
+            b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_BSP | BASE_X2APIC).expect("x2APIC mode");
+            b.msr_write(X2APIC_SVR, 0x1ff).expect("the APIC on");
+        } else {
+            on(&mut b);
+        }
+        assert!(irq::send_message(&r.inner.mail, message));
+        if by_msr {
+            b.msr_write(X2APIC_SVR, 0xff).expect("and off");
+        } else {
+            b.apic_write(APIC_SVR, &0xff_u32.to_le_bytes());
+        }
+        b.irq.collect(&r.inner.mail[0]);
+        b.end_refused();
+        assert_eq!(b.irq.lapic.pending(), None);
+        assert!(!r.devices.seen().iter().any(|(what, ..)| *what == 'e'), "it is requested, and ends later");
+        if by_msr {
+            b.msr_write(X2APIC_SVR, 0x1ff).expect("and on");
+        } else {
+            on(&mut b);
+        }
+        assert_eq!(b.irq.lapic.pending(), Some(0x61));
+    }
+    // It was sent when the APIC was on, and is found when it is off.
+    let r = Rig::new(1);
+    let mut b = r.bus(0);
+    on(&mut b);
+    r.inner.mail[0].post(emu_lapic::Delivery::Fixed, 0x61, true);
+    b.irq.change().svr = 0xff;
+    b.irq.collect(&r.inner.mail[0]);
+    b.end_refused();
+    assert_eq!(r.devices.seen(), [('e', 0x61, vec![])]);
+}
