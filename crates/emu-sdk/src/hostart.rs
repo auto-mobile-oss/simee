@@ -10,7 +10,7 @@
 //! and fonts are kept, under `<sdk>/simee/host-art/layoutlib-<version>/`.
 use std::path::{Path, PathBuf};
 
-use sim_core::host_art::Build;
+use sim_core::host_art::{ApiProfile, Build};
 
 use crate::archive::Archive;
 use crate::{Download, Error, Result, Revision, Sdk, io, stage};
@@ -54,15 +54,25 @@ pub const LAYOUTLIB: Pinned = Pinned {
     sha256: "74d91878eff2743144f59030a54d523b41a012657e5f78896d72968300339220",
 };
 
+/// layoutlib's `layoutlib-runtime` 16.0.1 for Apple silicon, matched to Android 16's framework, from
+/// Google's Maven. Pinned by size and SHA-256 on 2026-12-25.
+pub const LAYOUTLIB_MACOS: Pinned = Pinned {
+    url: "https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-runtime/16.0.1/layoutlib-runtime-16.0.1-mac-arm.jar",
+    size: 76_293_149,
+    sha256: "770d776178bef370cc63e36b264c6dc8a910d81c3973d2bb84af82db39e7243e",
+};
+
+/// The jar of the layoutlib `profile` takes.
+pub fn layoutlib_pin(profile: &ApiProfile) -> &'static Pinned {
+    if profile.native_lib.contains("/mac-arm/") { &LAYOUTLIB_MACOS } else { &LAYOUTLIB }
+}
+
 /// The package name installs lock and are recorded under.
 pub const PACKAGE: &str = "simee;host-art";
 
-/// The native library inside an installed layoutlib, relative to its directory.
-pub const NATIVE_LIB: &str = "data/linux/lib64/libandroid_runtime.so";
-
 /// What of layoutlib's jar is kept: the library, ICU's data, the keyboard layout and the fonts.
-fn keep_layoutlib(member: &str) -> bool {
-    member == NATIVE_LIB
+fn keep_layoutlib(member: &str, native_lib: &str) -> bool {
+    member == native_lib
         || (member.starts_with("data/icu/") && member.ends_with(".dat"))
         || member == "data/keyboards/Generic.kcm"
         || (member.starts_with("data/fonts/") && !member.ends_with('/'))
@@ -103,10 +113,10 @@ impl Sdk {
         runtime_complete(&dir, build).then_some(dir)
     }
 
-    /// The installed layoutlib `version`, when its native library is there.
-    pub fn installed_layoutlib(&self, version: &str) -> Option<PathBuf> {
-        let dir = layoutlib_dir(self.root(), version);
-        dir.join(NATIVE_LIB).is_file().then_some(dir)
+    /// The installed layoutlib of `profile`, when its native library is there.
+    pub fn installed_layoutlib(&self, profile: &ApiProfile) -> Option<PathBuf> {
+        let dir = layoutlib_dir(self.root(), profile.layoutlib);
+        dir.join(profile.native_lib).is_file().then_some(dir)
     }
 
     /// Installs the runtime `build` from the archive `pin` names: fetched, checked against the pin, unpacked
@@ -158,28 +168,29 @@ impl Sdk {
         Ok(root)
     }
 
-    /// Installs the layoutlib jar `pin` names as `version`: its native library, ICU data,
+    /// Installs the layoutlib of `profile` from the jar `pin` names: its native library, ICU data,
     /// keyboard layout and fonts under `<sdk>/simee/host-art/layoutlib-<version>`.
-    pub fn install_layoutlib(&self, pin: &Pinned, version: &str) -> Result<PathBuf> {
+    pub fn install_layoutlib(&self, pin: &Pinned, profile: &ApiProfile) -> Result<PathBuf> {
         let _lock = self.lock_package(PACKAGE)?;
-        if let Some(dir) = self.installed_layoutlib(version) {
+        if let Some(dir) = self.installed_layoutlib(profile) {
             return Ok(dir);
         }
         let part = self.fetch_to_part(pin)?;
         self.check_canceled()?;
-        let root = layoutlib_dir(self.root(), version);
+        let root = layoutlib_dir(self.root(), profile.layoutlib);
         let parent = root.parent().expect("a directory under simee/host-art");
         std::fs::create_dir_all(parent).map_err(io(parent))?;
         let tmp = parent.join(format!(".unpack-{}", stage::unique()));
         std::fs::create_dir_all(&tmp).map_err(io(&tmp))?;
-        let unpacked = Archive::open(&part).and_then(|mut a| a.extract(&tmp, &keep_layoutlib, &|| self.check_canceled()));
+        let unpacked = Archive::open(&part)
+            .and_then(|mut a| a.extract(&tmp, &|m: &str| keep_layoutlib(m, profile.native_lib), &|| self.check_canceled()));
         let _ = std::fs::remove_file(&part);
         let result = unpacked.and_then(|_| {
-            if tmp.join(NATIVE_LIB).is_file() {
+            if tmp.join(profile.native_lib).is_file() {
                 std::fs::remove_dir_all(&root).ok();
                 std::fs::rename(&tmp, &root).map_err(io(&root))
             } else {
-                Err(Error::Command(format!("the layoutlib jar holds no {NATIVE_LIB}")))
+                Err(Error::Command(format!("the layoutlib jar holds no {}", profile.native_lib)))
             }
         });
         if result.is_err() {
@@ -212,6 +223,8 @@ mod tests {
 
     #[cfg(unix)]
     const RELEASE: &str = LINUX_X86_64.release;
+    /// Its layoutlib's library.
+    const NATIVE_LIB: &str = LINUX_X86_64.profile.native_lib;
 
     /// A runtime tarball with every file of the runtime (and some a run doesn't load), served
     /// from a `file://` URL. Returns its pin, the SDK and the work directory.
@@ -248,13 +261,17 @@ mod tests {
 
     #[test]
     fn the_pins_in_the_tree_are_well_formed() {
-        for p in [RUNTIME, RUNTIME_MACOS, LAYOUTLIB] {
+        for p in [RUNTIME, RUNTIME_MACOS, LAYOUTLIB, LAYOUTLIB_MACOS] {
             assert!(p.url.starts_with("https://") && p.size > 0);
             assert!(p.sha256.len() == 64 && p.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{}", p.sha256);
         }
         assert!(RUNTIME.url.ends_with("b793914b82da4e1b94ec14750788981063b8c57f"), "R8's object name is its tarball's SHA-1");
         assert_eq!(runtime_pin(&LINUX_X86_64), &RUNTIME);
         assert_eq!(runtime_pin(&MACOS_ARM64), &RUNTIME_MACOS);
+        for (build, pin) in [(&LINUX_X86_64, &LAYOUTLIB), (&MACOS_ARM64, &LAYOUTLIB_MACOS)] {
+            assert_eq!(layoutlib_pin(build.profile), pin);
+            assert!(pin.url.contains(&format!("/{}/", build.profile.layoutlib)), "{}", pin.url);
+        }
         let release = MACOS_ARM64.release;
         assert!(
             RUNTIME_MACOS.url.ends_with(&format!("/{release}/{release}-macos-aarch64.tar.gz")),
@@ -264,12 +281,12 @@ mod tests {
 
     #[test]
     fn only_what_a_run_loads_is_kept_from_layoutlibs_jar() {
-        assert!(keep_layoutlib(NATIVE_LIB));
-        assert!(keep_layoutlib("data/icu/icudt75l.dat"));
-        assert!(keep_layoutlib("data/keyboards/Generic.kcm"));
-        assert!(keep_layoutlib("data/fonts/Roboto-Regular.ttf"));
+        assert!(keep_layoutlib(NATIVE_LIB, NATIVE_LIB));
+        assert!(keep_layoutlib("data/icu/icudt75l.dat", NATIVE_LIB));
+        assert!(keep_layoutlib("data/keyboards/Generic.kcm", NATIVE_LIB));
+        assert!(keep_layoutlib("data/fonts/Roboto-Regular.ttf", NATIVE_LIB));
         for no in ["data/keyboards/Vendor_0000.kcm", "licenses/linux/LICENSE", "build.prop", "META-INF/MANIFEST.MF", "data/fonts/"] {
-            assert!(!keep_layoutlib(no), "{no}");
+            assert!(!keep_layoutlib(no, NATIVE_LIB), "{no}");
         }
     }
 
@@ -341,12 +358,12 @@ mod tests {
         let url: &'static str = Box::leak(format!("file://{slash}{path}").into_boxed_str());
         let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
         sdk.quiet = true;
-        let dir = sdk.install_layoutlib(&Pinned { url, size, sha256: sha }, "15.0.1").expect("installs");
+        let dir = sdk.install_layoutlib(&Pinned { url, size, sha256: sha }, LINUX_X86_64.profile).expect("installs");
         assert_eq!(dir, layoutlib_dir(sdk.root(), "15.0.1"));
         assert_eq!(std::fs::read(dir.join(NATIVE_LIB)).expect("lib"), b"elf");
         assert!(dir.join("data/icu/icudt75l.dat").is_file() && dir.join("data/keyboards/Generic.kcm").is_file());
         assert!(dir.join("data/fonts/Roboto-Regular.ttf").is_file());
         assert!(!dir.join("licenses").exists() && !dir.join("data/keyboards/Other.kcm").exists());
-        assert_eq!(sdk.installed_layoutlib("15.0.1"), Some(dir));
+        assert_eq!(sdk.installed_layoutlib(LINUX_X86_64.profile), Some(dir));
     }
 }

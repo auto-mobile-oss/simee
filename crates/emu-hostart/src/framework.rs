@@ -1,4 +1,4 @@
-//! The framework a test sees (#4486): an API 35 system image's boot jars, copied out of the
+//! The framework a test sees (#4486): a system image's boot jars, copied out of the
 //! image, their `@CriticalNative` natives repointed for layoutlib's library, and layoutlib's
 //! native runtime, as a [`sim_core::host_art::Framework`] the launcher puts on the boot
 //! classpath. `scripts/host-art/extract-framework.sh` and `uncritical.py` did this by hand; this is
@@ -115,7 +115,7 @@ fn stamp(profile: &ApiProfile) -> String {
 
 /// The classes [`patch_jars`] rewrites.
 fn rewritten(profile: &ApiProfile) -> Vec<&'static str> {
-    [profile.graphics_native_classes, profile.plain_jni_classes].concat()
+    [profile.graphics_native_classes, profile.plain_jni_classes, profile.own_native_classes].concat()
 }
 
 /// The directory a framework of `image` is kept in under `cache`.
@@ -313,7 +313,7 @@ fn assemble(dir: &Path, layoutlib: &Path, profile: &ApiProfile) -> Result<Framew
     if boot_jars.is_empty() {
         return Err(Error::Setup(format!("{}: no boot jars", dir.display())));
     }
-    let native_lib = layoutlib.join("data/linux/lib64/libandroid_runtime.so");
+    let native_lib = layoutlib.join(profile.native_lib);
     let icu_dir = layoutlib.join("data/icu");
     let icu_data = std::fs::read_dir(&icu_dir)
         .map_err(Error::io(&icu_dir))?

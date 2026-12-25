@@ -363,7 +363,7 @@ fn the_framework_needs_an_image_and_an_api_host_art_can_stand_in_for() {
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "backend": "native"})).expect_err("no image");
     assert!(e.contains("no API 35 x86_64 system image") && e.contains("emu -provision 35"), "{e}");
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "api": 36, "backend": "native"})).expect_err("API 36");
-    assert!(e.contains("Android 16 host ART"), "{e}");
+    assert!(e.contains("needs a newer host ART"), "{e}");
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "system_image": d.join("none.img"), "backend": "native"}))
         .expect_err("no file");
     assert!(e.contains("none.img"), "{e}");
@@ -389,8 +389,8 @@ fn images_are_found_by_api_with_default_first() {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
         std::fs::write(&p, "img").expect("img");
     }
-    assert!(find_image(&d.join("sdk"), 35).is_some_and(|p| p.to_string_lossy().contains("/default/")));
-    assert!(find_image(&d.join("sdk"), 34).is_none());
+    assert!(find_image(&d.join("sdk"), LINUX.profile).is_some_and(|p| p.to_string_lossy().contains("/default/")));
+    assert!(find_image(&d.join("sdk"), host_art::MACOS_ARM64.profile).is_none());
 }
 
 #[test]

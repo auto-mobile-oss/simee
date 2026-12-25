@@ -31,7 +31,7 @@ use emu_hostart::run::{self, Job};
 use emu_hostart::{launch, runtime::Runtime};
 use emu_sdk::hostart::{self as provision, Pinned};
 use serde_json::{Value, json};
-use sim_core::host_art::{self, Build};
+use sim_core::host_art::{self, ApiProfile, Build};
 use sim_core::host_test::{self, Ending, Run, Status, Test};
 use sim_core::platform::Platform;
 use sim_core::{bazel_test, gradle_test, junit_xml};
@@ -43,6 +43,9 @@ pub(crate) const METHODS: &[&str] = &["host_test"];
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
+
+/// The platform Gradle's test classes are dexed against (`platforms;android-35`) unless `api` names one.
+const GRADLE_API: u32 = 35;
 
 /// The most a run may take, whatever `timeout_s` says.
 const MAX_TIMEOUT_S: u64 = 4 * 3600;
@@ -67,7 +70,8 @@ struct Request {
     jobs: Option<usize>,
     /// `None`: on for an Android module whose dex this makes, else off.
     framework: Option<bool>,
-    api: u32,
+    /// The runtime's own when not given.
+    api: Option<u32>,
     system_image: Option<PathBuf>,
     install: bool,
     project: Option<PathBuf>,
@@ -115,8 +119,8 @@ impl Request {
             ),
         };
         let api = match opt_u64(p, "api") {
-            None => host_art::FRAMEWORK_API,
-            Some(n) => u32::try_from(n).map_err(|_| format!("`api` {n} is not an API level"))?,
+            None => None,
+            Some(n) => u32::try_from(n).map(Some).map_err(|_| format!("`api` {n} is not an API level"))?,
         };
         let filter = match str_param(p, "filter") {
             None => None,
@@ -164,7 +168,7 @@ impl Request {
 /// what `schema.rs` checks the advertised defaults against.
 #[cfg(test)]
 pub(crate) fn options(p: &Value) -> Result<(u64, u32), String> {
-    Request::parse(p).map(|r| (r.timeout.as_secs(), r.api))
+    Request::parse(p).map(|r| (r.timeout.as_secs(), r.api.unwrap_or(host_art::LINUX_X86_64.profile.api)))
 }
 
 /// Where things are on this host; a test points them at fakes.
@@ -187,7 +191,7 @@ impl Host {
         Host {
             sdk_root: emu_avd::Env::from_env().sdk_or_default(),
             runtime: *emu_hostart::support().map_or(&provision::RUNTIME, provision::runtime_pin),
-            layoutlib: provision::LAYOUTLIB,
+            layoutlib: *emu_hostart::support().map_or(&provision::LAYOUTLIB, |b| provision::layoutlib_pin(b.profile)),
             work_root: std::env::temp_dir(),
             python: None,
             bazel: None,
@@ -255,7 +259,8 @@ struct Ctx<'a> {
 struct NativeFound {
     build: &'static Build,
     runtime: Option<PathBuf>,
-    image: Option<PathBuf>,
+    /// The system image and the profile it is read for, for the framework.
+    image: Option<(PathBuf, &'static ApiProfile)>,
     work: WorkDir,
     tests: Vec<PathBuf>,
     classpath: Vec<PathBuf>,
@@ -365,12 +370,12 @@ fn test_sources(module: &Path) -> Vec<String> {
     found
 }
 
-/// The first `system.img` of an installed API `api` x86_64 image, `default` before the others.
-fn find_image(sdk_root: &Path, api: u32) -> Option<PathBuf> {
-    let base = sdk_root.join(format!("system-images/android-{api}"));
+/// The first `system.img` of an installed image `profile` takes, `default` before the others.
+fn find_image(sdk_root: &Path, profile: &ApiProfile) -> Option<PathBuf> {
+    let base = sdk_root.join(format!("system-images/android-{}", profile.api));
     let mut tags: Vec<String> = std::fs::read_dir(&base).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
     tags.sort_by_key(|t| (t != "default", t.clone()));
-    tags.into_iter().map(|t| base.join(t).join("x86_64/system.img")).find(|p| p.is_file())
+    tags.into_iter().map(|t| base.join(t).join(profile.image_abi).join("system.img")).find(|p| p.is_file())
 }
 
 impl Ctx<'_> {
@@ -415,7 +420,7 @@ impl Ctx<'_> {
             None
         };
         let framework = req.framework.unwrap_or(make.as_ref().is_some_and(|m| m.android));
-        let profile = if framework { Some(build.api_profile(req.api)?) } else { None };
+        let profile = if framework { Some(req.api.map_or(Ok(build.profile), |api| build.api_profile(api))?) } else { None };
         let sdk = self.host.sdk();
         let runtime = sdk.installed_host_art(build);
         if runtime.is_none() && !req.install {
@@ -427,25 +432,28 @@ impl Ctx<'_> {
             ));
         }
         let image = if let Some(profile) = profile {
-            if sdk.installed_layoutlib(profile.layoutlib).is_none() && !req.install {
+            if sdk.installed_layoutlib(profile).is_none() && !req.install {
                 return Err(format!(
                     "layoutlib's native runtime isn't installed under {}: pass `install: true` to fetch it ({} download, checked against its pin)",
                     self.host.sdk_root.display(),
                     emu_sdk::format_size(self.host.layoutlib.size)
                 ));
             }
-            Some(match &req.system_image {
+            let image = match &req.system_image {
                 Some(img) if img.is_file() => img.clone(),
                 Some(img) => return Err(format!("system_image {} isn't a file", img.display())),
-                None => find_image(&self.host.sdk_root, req.api).ok_or_else(|| {
+                None => find_image(&self.host.sdk_root, profile).ok_or_else(|| {
                     format!(
-                        "no API {} x86_64 system image under {}: install one (`emu -provision {} -tag default`) or name `system_image`",
-                        req.api,
+                        "no API {} {} system image under {}: install one (`emu -provision {} -tag default -abi {}`) or name `system_image`",
+                        profile.api,
+                        profile.image_abi,
                         self.host.sdk_root.display(),
-                        req.api
+                        profile.api,
+                        profile.image_abi
                     )
                 })?,
-            })
+            };
+            Some((image, profile))
         } else {
             None
         };
@@ -484,7 +492,7 @@ impl Ctx<'_> {
             project: &module.project,
             module: if module.path.is_empty() { ":" } else { &module.path },
             task: &module.task,
-            api: req.api,
+            api: req.api.unwrap_or(GRADLE_API),
             sdk_root: &self.host.sdk_root,
             cache: &self.host.sdk_root.join("simee/host-art/dex"),
             out: &work.join("dex"),
@@ -607,13 +615,12 @@ impl Ctx<'_> {
         };
         let runtime = Runtime::at(runtime_dir, found.build).map_err(|e| e.to_string())?;
         let framework = match &found.image {
-            Some(image) => {
-                let profile = found.build.api_profile(req.api)?;
-                let layoutlib = match sdk.installed_layoutlib(profile.layoutlib) {
+            Some((image, profile)) => {
+                let layoutlib = match sdk.installed_layoutlib(profile) {
                     Some(d) => d,
                     None => {
                         crate::progress::call_progress("installing layoutlib's native runtime");
-                        self.host.install_into()?.install_layoutlib(&self.host.layoutlib, profile.layoutlib).map_err(|e| e.to_string())?
+                        self.host.install_into()?.install_layoutlib(&self.host.layoutlib, profile).map_err(|e| e.to_string())?
                     }
                 };
                 crate::progress::call_progress("reading the framework out of the system image");

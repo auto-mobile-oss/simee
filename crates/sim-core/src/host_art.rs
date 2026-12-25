@@ -6,8 +6,8 @@
 //! ([`LINUX_X86_64`]), a glibc `dalvikvm64` with its libcore, ICU and boot image. An Apple silicon Mac
 //! has simee's own build of Android 16's from source ([`MACOS_ARM64`], `scripts/host-art/build`), with
 //! no boot image. Neither has `android.*`: a test that touches the framework needs a [`Framework`], the
-//! boot jars of an API 35 system image plus layoutlib's host `libandroid_runtime`, which is the matched
-//! set the research found runnable (section 9), on Linux only so far. A test that doesn't runs with the
+//! boot jars of a system image plus layoutlib's host `libandroid_runtime`, all of the runtime's own
+//! Android release (section 9): API 35 on Linux, API 36 on a Mac. A test that doesn't runs with the
 //! runtime's own libcore alone, the `jvm` profile.
 //!
 //! Two things the prebuilt insists on, both written once here: the boot image loads only when
@@ -41,8 +41,10 @@ pub struct Build {
     roots: [&'static str; 4],
     /// Where its libraries are, when they don't find each other themselves.
     library_path: Option<&'static str>,
-    /// Whether the framework profile runs on it.
-    framework: bool,
+    /// simee's own framework natives, for the classes of [`ApiProfile::own_native_classes`].
+    natives: Option<&'static str>,
+    /// The framework it runs: a runtime takes the libcore of its own Android release only.
+    pub profile: &'static ApiProfile,
 }
 
 /// R8's prebuilt host ART of Android 15: `tools/linux/host/art-15.0.0-beta2.tar.gz.sha1`. The files are
@@ -101,7 +103,8 @@ pub static LINUX_X86_64: Build = Build {
     boot_image: Some("apex/art_boot_images/javalib/boot.art"),
     roots: ["", "com.android.art", "com.android.i18n", "com.android.tzdata"],
     library_path: Some("lib64"),
-    framework: true,
+    natives: None,
+    profile: &API_35,
 };
 
 /// simee's own host ART of Android 16 (`android-16.0.0_r4`) for Apple silicon Macs, which
@@ -117,12 +120,9 @@ pub static MACOS_ARM64: Build = Build {
     boot_image: None,
     roots: ["root/system", "root/art", "root/i18n", "root/tzdata"],
     library_path: None,
-    framework: false,
+    natives: Some("lib/libsimee_natives.dylib"),
+    profile: &API_36_MACOS,
 };
-
-/// The API level the matched set runs: the framework of an Android 15 image, layoutlib 15.0.1 and
-/// [`LINUX_X86_64`] are all Android 15. API 36's framework calls a libcore method Android 15 lacks.
-pub const FRAMEWORK_API: u32 = 35;
 
 /// The runtime a host runs, or why it has none.
 pub fn build_for(os: &str, arch: &str) -> Result<&'static Build, String> {
@@ -139,14 +139,18 @@ pub fn build_for(os: &str, arch: &str) -> Result<&'static Build, String> {
 impl Build {
     /// The framework profile of an API level on this runtime, or why it can't stand in for it.
     pub fn api_profile(&self, api: u32) -> Result<&'static ApiProfile, String> {
-        if !self.framework {
-            return Err(format!(
-                "`framework: true` runs on Linux x86_64 only: this host's runtime ({}) has no android.* yet (issue 5102). Use `backend: stock`, or \
-                 `framework: false` for tests that use none",
+        let runs = self.profile.api;
+        match api {
+            _ if api == runs => Ok(self.profile),
+            _ if api > runs => Err(format!(
+                "API {api} needs a newer host ART than this host's ({}): its framework calls libcore methods that runtime lacks \
+                 (docs/research/host-art.md section 9). host_test runs API {runs} here",
                 self.release
-            ));
+            )),
+            _ => Err(format!(
+                "API {api} is older than the runtime and framework host_test pairs here (API {runs}); use the stock backend or an API {runs} image"
+            )),
         }
-        api_profile(api)
     }
 }
 
@@ -158,6 +162,11 @@ pub struct ApiProfile {
     pub api: u32,
     /// Layoutlib's `layoutlib-runtime` version, matched to the framework's release.
     pub layoutlib: &'static str,
+    /// Its library for this host, in its jar and once installed.
+    pub native_lib: &'static str,
+    /// The system image to take the framework from: one of the host's own architecture, as an emulator
+    /// here would run. The framework itself is the same dex in any.
+    pub image_abi: &'static str,
     /// `-Dcore_native_classes`: the classes `JNI_OnLoad` registers first, in order.
     pub core_native_classes: &'static [&'static str],
     /// `-Dgraphics_native_classes`: the graphics classes, `android.graphics.Graphics` last.
@@ -168,20 +177,9 @@ pub struct ApiProfile {
     pub plain_jni_classes: &'static [&'static str],
     /// The methods of those classes that are `@CriticalNative` off a device too.
     pub real_critical: &'static [(&'static str, &'static str)],
-}
-
-/// The profile of an API level, or why host ART can't stand in for it.
-fn api_profile(api: u32) -> Result<&'static ApiProfile, String> {
-    match api {
-        FRAMEWORK_API => Ok(&API_35),
-        36.. => Err(format!(
-            "API {api} needs an Android 16 host ART: its framework calls libcore methods Android 15's runtime lacks (docs/research/host-art.md \
-             section 9), and no one publishes one. host_test runs API {FRAMEWORK_API}; build ART from an Android 16 branch to go further"
-        )),
-        _ => Err(format!(
-            "API {api} is older than the runtime and framework host_test pairs (API {FRAMEWORK_API}); use the stock backend or an API {FRAMEWORK_API} image"
-        )),
-    }
+    /// The classes simee's own natives ([`Build::natives`]) register, because layoutlib's library has
+    /// none for them. All plain JNI.
+    pub own_native_classes: &'static [&'static str],
 }
 
 /// Android 15: layoutlib 15.0.1's `libandroid_runtime` registers 72 of the 75 class names its
@@ -190,6 +188,8 @@ fn api_profile(api: u32) -> Result<&'static ApiProfile, String> {
 static API_35: ApiProfile = ApiProfile {
     api: 35,
     layoutlib: "15.0.1",
+    native_lib: "data/linux/lib64/libandroid_runtime.so",
+    image_abi: "x86_64",
     core_native_classes: &[
         "android.animation.PropertyValuesHolder",
         "android.content.res.ApkAssets",
@@ -275,6 +275,113 @@ static API_35: ApiProfile = ApiProfile {
     // Whose functions in `core/jni` of android-15.0.0_r1 take `CRITICAL_JNI_PARAMS`.
     plain_jni_classes: &["android.content.res.XmlBlock", "android.os.SystemProperties", "android.view.MotionEvent"],
     real_critical: &[("android.view.MotionEvent", "nativeGetSurfaceRotation")],
+    own_native_classes: &[],
+};
+
+/// Android 16 on macOS arm64: layoutlib 16.0.1's library there registers 75 class names (found as
+/// Android 15's were, by `scripts/host-art/framework-smoke.sh`), and simee's own natives
+/// (`scripts/host-art/natives`), which the runtime's archive holds, the ones it lacks. Those take
+/// `JNIEnv*` and `jclass` everywhere.
+static API_36_MACOS: ApiProfile = ApiProfile {
+    api: 36,
+    layoutlib: "16.0.1",
+    native_lib: "data/mac-arm/lib64/libandroid_runtime.dylib",
+    image_abi: "arm64-v8a",
+    core_native_classes: &[
+        "android.animation.PropertyValuesHolder",
+        "android.content.res.ApkAssets",
+        "android.content.res.AssetManager",
+        "android.content.res.StringBlock",
+        "android.content.res.XmlBlock",
+        "android.database.CursorWindow",
+        "android.database.sqlite.SQLiteConnection",
+        "android.database.sqlite.SQLiteDebug",
+        "android.database.sqlite.SQLiteGlobal",
+        "android.database.sqlite.SQLiteRawStatement",
+        "android.media.ImageReader",
+        "android.media.PublicFormatUtils",
+        "android.os.SystemClock",
+        "android.os.SystemProperties",
+        "android.text.AndroidCharacter",
+        "android.text.Hyphenator",
+        "android.util.EventLog",
+        "android.util.Log",
+        "android.util.jar.StrictJarFile",
+        "android.view.InputDevice",
+        "android.view.KeyCharacterMap",
+        "android.view.KeyEvent",
+        "android.view.MotionEvent",
+        "android.view.Surface",
+        "android.view.VelocityTracker",
+    ],
+    graphics_native_classes: &[
+        "android.graphics.Bitmap",
+        "android.graphics.BitmapFactory",
+        "android.graphics.BitmapRegionDecoder",
+        "android.graphics.ByteBufferStreamAdaptor",
+        "android.graphics.Camera",
+        "android.graphics.Canvas",
+        "android.graphics.CanvasProperty",
+        "android.graphics.Color",
+        "android.graphics.ColorFilter",
+        "android.graphics.ColorSpace",
+        "android.graphics.CreateJavaOutputStreamAdaptor",
+        "android.graphics.DrawFilter",
+        "android.graphics.FontFamily",
+        "android.graphics.Gainmap",
+        "android.graphics.HardwareRenderer",
+        "android.graphics.HardwareRendererObserver",
+        "android.graphics.ImageDecoder",
+        "android.graphics.Interpolator",
+        "android.graphics.MaskFilter",
+        "android.graphics.Matrix",
+        "android.graphics.Mesh",
+        "android.graphics.MeshSpecification",
+        "android.graphics.NinePatch",
+        "android.graphics.Paint",
+        "android.graphics.Path",
+        "android.graphics.PathEffect",
+        "android.graphics.PathIterator",
+        "android.graphics.PathMeasure",
+        "android.graphics.Picture",
+        "android.graphics.RecordingCanvas",
+        "android.graphics.Region",
+        "android.graphics.RenderEffect",
+        "android.graphics.RenderNode",
+        "android.graphics.RuntimeXfermode",
+        "android.graphics.Shader",
+        "android.graphics.Typeface",
+        "android.graphics.YuvImage",
+        "android.graphics.animation.NativeInterpolatorFactory",
+        "android.graphics.animation.RenderNodeAnimator",
+        "android.graphics.drawable.AnimatedImageDrawable",
+        "android.graphics.drawable.AnimatedVectorDrawable",
+        "android.graphics.drawable.VectorDrawable",
+        "android.graphics.fonts.Font",
+        "android.graphics.fonts.FontFamily",
+        "android.graphics.text.GraphemeBreak",
+        "android.graphics.text.LineBreaker",
+        "android.graphics.text.MeasuredText",
+        "android.graphics.text.TextRunShaper",
+        "android.util.PathParser",
+        "android.graphics.Graphics",
+    ],
+    plain_jni_classes: &[
+        "android.content.res.ApkAssets",
+        "android.content.res.XmlBlock",
+        "android.os.SystemProperties",
+        "android.view.MotionEvent",
+    ],
+    real_critical: &[],
+    own_native_classes: &[
+        "android.os.Binder",
+        "android.os.MessageQueue",
+        "android.os.Parcel",
+        "android.os.PerfettoTrace$Category",
+        "android.os.PerfettoTrackEventExtra",
+        "android.os.Process",
+        "android.os.Trace",
+    ],
 };
 
 /// The system image's framework as a test sees it: the boot jars of the image (device paths and
@@ -375,6 +482,10 @@ pub fn launch(input: &Input<'_>) -> Launch {
         args.push(format!("-Dcore_native_classes={}", f.profile.core_native_classes.join(",")).into());
         args.push(format!("-Dgraphics_native_classes={}", f.profile.graphics_native_classes.join(",")).into());
         runner.extend(["--native-lib".into(), f.native_lib.display().to_string()]);
+        if let Some(natives) = build.natives {
+            args.push(format!("-Dsimee_native_classes={}", f.profile.own_native_classes.join(",")).into());
+            runner.extend(["--native-lib".into(), root.join(natives).display().to_string()]);
+        }
         runner.extend(["--props".into(), f.build_prop.display().to_string()]);
         runner.extend(["--fonts".into(), f.fonts.display().to_string()]);
     }
@@ -530,10 +641,13 @@ mod tests {
             profile: ApiProfile {
                 api: 35,
                 layoutlib: "15.0.1",
+                native_lib: "data/linux/lib64/libandroid_runtime.so",
+                image_abi: "x86_64",
                 core_native_classes: &["android.os.Parcel", "android.util.Log"],
                 graphics_native_classes: &["android.graphics.Graphics"],
                 plain_jni_classes: &[],
                 real_critical: &[],
+                own_native_classes: &[],
             },
         }
     }
@@ -571,8 +685,6 @@ mod tests {
         assert_eq!(get("ANDROID_ROOT").as_deref(), Some("/rt/root/system"));
         assert_eq!(get("ANDROID_TZDATA_ROOT").as_deref(), Some("/rt/root/tzdata"));
         assert_eq!(get("LD_LIBRARY_PATH"), None, "its libraries find each other");
-        let why = MACOS_ARM64.api_profile(FRAMEWORK_API).expect_err("no framework");
-        assert!(why.contains("Linux x86_64 only") && why.contains("framework: false"), "{why}");
     }
 
     // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
@@ -659,12 +771,49 @@ mod tests {
     }
 
     #[test]
-    fn only_the_matched_api_level_has_a_profile_and_the_others_say_what_they_need() {
-        assert_eq!(LINUX_X86_64.api_profile(35).expect("35").api, 35);
-        let new = LINUX_X86_64.api_profile(36).expect_err("36");
-        assert!(new.contains("Android 16 host ART") && new.contains("API 35"), "{new}");
-        let old = LINUX_X86_64.api_profile(34).expect_err("34");
-        assert!(old.contains("older than"), "{old}");
+    fn only_a_runtimes_own_api_level_has_a_profile_and_the_others_say_what_they_need() {
+        for (build, api) in [(&LINUX_X86_64, 35), (&MACOS_ARM64, 36)] {
+            assert_eq!(build.api_profile(api).expect("its own").api, api);
+            let new = build.api_profile(api + 1).expect_err("newer");
+            assert!(new.contains("needs a newer host ART") && new.contains(&format!("API {api} here")), "{new}");
+            let old = build.api_profile(api - 1).expect_err("older");
+            assert!(old.contains("older than"), "{old}");
+        }
+    }
+
+    #[test]
+    fn a_profile_names_each_class_once_and_only_simees_own_natives_need_its_library() {
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let p = build.profile;
+            let mut all = [p.core_native_classes, p.graphics_native_classes, p.own_native_classes].concat();
+            assert_eq!(p.graphics_native_classes.last(), Some(&"android.graphics.Graphics"), "its registration reads the others");
+            let n = all.len();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all.len(), n, "API {}", p.api);
+            assert_eq!(p.own_native_classes.is_empty(), build.natives.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn simees_natives_load_after_layoutlibs_with_the_classes_they_are_for() {
+        let mut f = sample_framework();
+        f.profile = API_36_MACOS;
+        let l = launch(&Input {
+            runtime: Path::new("/rt"),
+            build: &MACOS_ARM64,
+            data_dir: Path::new("/data"),
+            classpath: &[],
+            framework: Some(&f),
+            runner_args: &[],
+        });
+        let own = arg(&l, "-Dsimee_native_classes=").expect("the classes");
+        assert!(own.contains("android.os.Parcel,") && own.ends_with("android.os.Trace"), "{own}");
+        let libs: Vec<&str> =
+            l.args.iter().filter_map(|a| a.to_str()).skip_while(|a| *a != "SimeeRunner").skip(1).step_by(2).take(3).collect();
+        assert_eq!(libs, ["--native-lib", "--native-lib", "--props"]);
+        assert!(l.args.iter().any(|a| a == "/rt/lib/libsimee_natives.dylib"));
     }
 
     #[test]

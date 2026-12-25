@@ -16,8 +16,8 @@ simee host-test --project ondevice/android --module :playground:demos --filter '
 simee host-test --project ondevice/android --module :protoviewer --jobs 2
 ```
 
-`--install` fetches the pinned runtime the first time (below). An Android module runs natively on Linux
-only so far, and also needs an API 35 x86_64 system image in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
+`--install` fetches the pinned runtime the first time (below). An Android module also needs a
+system image: API 36 arm64-v8a on a Mac, and on Linux API 35 x86_64 in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
 non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
 and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
@@ -211,22 +211,24 @@ a size or hash mismatch, never unpacked unverified), keeps only the 92 MB a run 
 archive under `<sdk>/simee/host-art/art-15.0.0-beta2/`, and deletes the archive. It is never fetched
 at build time, and a run with no `install` and no runtime says how to get one.
 
-**The framework.** `framework: true` boots with an API 35 system image's `android.*` on the boot
+**The framework.** `framework: true` boots with a system image's `android.*` on the boot
 classpath: the 40-odd boot jars read out of the image in process (`emu-ext4`; the SDK's
-`system-images/android-35/*/x86_64`, or `system_image`) and cached per image build, with layoutlib
-15.0.1's host `libandroid_runtime` (fetched the same way, 75 MB) for the natives, the image's
+`system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per
+image build, with layoutlib's host `libandroid_runtime` of the same Android release (15.0.1, on a Mac 16.0.1; fetched the same way, 75 MB) for the natives, the image's
 `build.prop` as system properties, layoutlib's fonts, and a main `Looper`. That is the matched set
 the research found runnable ([research/host-art.md](research/host-art.md) section 9): `Uri`,
 `Bundle`, `Parcel` and `Bitmap` run in the end-to-end test; `Binder`, `SurfaceControl` and the
-window system do not exist on host ART yet. `api` other than 35 is refused with why (API 36
-needs an Android 16 host ART nobody publishes).
+window system do not exist on host ART yet. On a Mac layoutlib's library has no natives for `Parcel`,
+`MessageQueue`, `Binder` and a few more: simee's own (`scripts/host-art/natives`), in the runtime's
+archive, are loaded after it. A runtime takes the framework of its own Android release only, so any
+other `api` is refused with why.
 
 **Hosts.** Two have a runtime (`sim_core::host_art::Build`; the gate is `emu_hostart::support()`):
 
 | Host | Runtime | `framework: true` |
 |---|---|---|
 | Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
-| macOS arm64 | simee's own build of Android 16's (`scripts/host-art/build`), a 24 MB archive, 54 MB on disk | not yet ([#5102](https://github.com/auto-mobile-oss/simee/issues/5102)): `native` says so, `auto` goes to stock |
+| macOS arm64 | simee's own build of Android 16's (`scripts/host-art/build`), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
 
 simee's own is built, checked and published by `.github/workflows/host-art-release.yml`, and its archive
 holds the licenses and the list of sources. Any other host answers `unsupported: host ART runs on Linux
