@@ -72,7 +72,7 @@ r(A,'                self.drop_jumps(table, entry & PAGE_MASK);','              
 r(A,'            for frame in orders.frames {\n','            for frame in orders.frames.into_iter().filter(|_| !%s(19)) {\n'%M)
 r(A,'            Flush::Pcid(pcid) => {\n','            Flush::Pcid(pcid) if %s(20) && pcid != self.pcid => {}\n            Flush::Pcid(pcid) => {\n'%M)
 r(A,'            self.drop_code(Some(view), va, space != 0','            if %s(21) && view != self.view {\n                continue;\n            }\n            self.drop_code(Some(view), va, space != 0'%M)
-r(T,'        let Some(code) = self.inner.code() else { return };\n        // The length','        if %s(22) {\n            return;\n        }\n        let Some(code) = self.inner.code() else { return };\n        // The length'%M)
+r(T,'        let Some(code) = self.inner.code() else { return };\n        // Nearly','        if %s(22) {\n            return;\n        }\n        let Some(code) = self.inner.code() else { return };\n        // Nearly'%M)
 r(C,'        pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get_after_store(f)));','        if !%s(23) {\n            pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get_after_store(f)));\n        }'%M)
 r(K,'        sys::serialize();\n','        if !%s(24) {\n            sys::serialize();\n        }\n'%M)
 # 25: 4 and 8 together
