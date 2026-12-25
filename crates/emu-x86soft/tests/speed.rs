@@ -437,3 +437,36 @@ fn speed_of_several_vcpus() {
         }
     }
 }
+
+/// `mov eax, imm32` over the end of a page, and the same in the middle of one: one after another in as many pages, with a jump from each to the
+/// next. It is the first instruction of its block, or behind a `nop`.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_an_instruction_over_two_pages() {
+    const PLACES: u64 = 0x12_0000;
+    for engine in engines() {
+        for pages in [1, 64] {
+            for (offset, first) in [(0xffd, true), (0xffc, false), (0x7fd, true), (0x7fc, false)] {
+                let prepare = |g: &Guest| {
+                    for n in 0..pages {
+                        let mut code = if first { vec![] } else { vec![0x90] };
+                        code.extend([0xb8, 0x44, 0x33, 0x22, 0x11]);
+                        if n + 1 < pages {
+                            code.push(0xe9);
+                            code.extend((0x1000 - code.len() as i32 - 4).to_le_bytes());
+                        } else {
+                            code.push(0xc3);
+                        }
+                        g.ram.write(PLACES + 0x1000 * n + offset, &code).expect("in RAM");
+                    }
+                };
+                let rounds = rounds(engine, 200_000, 2_000_000) / pages as u32;
+                let (ns, _) = time(engine, rounds, prepare, |a| a.mov(r12, PLACES + offset), |a| a.call(r12));
+                let ns = ns / pages as f64;
+                let place = if offset > 0x800 { "over two pages" } else { "in one page" };
+                let behind = if first { "first in its block" } else { "behind a nop" };
+                println!("{engine:?}: {ns:.1} ns for a mov {place}, {behind}, {pages} of them");
+            }
+        }
+    }
+}
