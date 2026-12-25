@@ -2,12 +2,12 @@
 use super::*;
 use base64::Engine;
 
-/// A 40x20 picture whose red channel is the column and green the row.
-fn shot() -> Value {
+/// A screenshot answer and its 40x20 picture, whose red channel is the column and green the row.
+fn shot() -> (Value, Frame) {
     let (width, height) = (40u32, 20u32);
     let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 0, 255])).collect();
-    let png = sim_core::frame::encode_png(&sim_core::frame::Frame { width, height, rgba }).unwrap();
-    json!({"width": width, "height": height, "png": base64::engine::general_purpose::STANDARD.encode(png), "backend_used": "native", "highlights": 1})
+    let answer = json!({"width": width, "height": height, "backend_used": "native", "highlights": 1});
+    (answer, Frame { width, height, rgba })
 }
 
 fn frame() -> Value {

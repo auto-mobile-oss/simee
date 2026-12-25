@@ -32,8 +32,10 @@
 //! written alike, so the trace can't say which), `@self` when it is any other input (one a parent
 //! passes, named when the write is inside the parent's evaluation; a `TimelineView` writes its
 //! child's from outside any body), and **observation** for a `41`. Both are `None` or empty at
-//! level 1, which has no such events. A `43` comes before a dynamic property's write and an
-//! observation's invalidation; it names the attribute again and is not needed. The `_External`
+//! level 1, which has no such events. A `43` comes right before a dynamic property's write and an
+//! observation's invalidation, naming the attribute, and before no other write: in an app that was
+//! running before the trace began it is what tells a dynamic property's input, whose type the trace
+//! may never say (#4733). The `_External`
 //! node's value type is `()`, so no property name can be read for it: naming the property needs
 //! the app's code or Instruments. Each update's own cause, the classes it had joined by `+`, is
 //! counted in [`View::by_cause`].
@@ -59,6 +61,7 @@ const END_SUBGRAPH_UPDATE: u64 = 4;
 const BEGIN_NODE_UPDATE: u64 = 7;
 const END_NODE_UPDATE: u64 = 8;
 const OBSERVATION_INVALIDATED: u64 = 41;
+const VALUE_CHANGED: u64 = 43;
 const INDIRECT_ADDED: u64 = 44;
 const INPUT_WRITTEN: u64 = 49;
 const NODE_ADDED: u64 = 39;
@@ -615,7 +618,9 @@ pub fn summarize_with<R: Read + Seek>(
     // Level 3: links, writes and causes.
     let detailed = level >= LEVEL_DETAIL;
     let mut seq = 0u64;
-    let mut previous: (u64, u64) = (0, 0);
+    let mut previous: (u64, u64, u64) = (0, 0, 0);
+    // Inputs with no type in the trace that a `43` named right before their write.
+    let mut marked: HashSet<u64> = HashSet::new();
     let mut born: HashMap<u64, u64> = HashMap::new();
     let mut parent_of: HashMap<u64, u64> = HashMap::new();
     let mut children_of: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -631,7 +636,7 @@ pub fn summarize_with<R: Read + Seek>(
         let e = event(&records.payload);
         summary.events += 1;
         seq += 1;
-        let before = std::mem::replace(&mut previous, (e.kind, e.a5));
+        let before = std::mem::replace(&mut previous, (e.kind, e.a5, e.a3));
         if let Some(t) = e.t_s {
             summary.first_s.get_or_insert(t);
             summary.last_s = Some(t);
@@ -672,11 +677,11 @@ pub fn summarize_with<R: Read + Seek>(
                 });
                 // The input's type says the class, not where the write happened (#735).
                 let input_type = node_type.get(&e.a4).or_else(|| earlier.get(&e.a4));
-                let cause = if input_type.is_some_and(|t| externals.contains(t)) {
-                    Cause::DynamicProperty(e.a4)
-                } else {
-                    Cause::Parent(parent_body)
-                };
+                if input_type.is_none() && before.0 == VALUE_CHANGED && before.2 == e.a4 {
+                    marked.insert(e.a4);
+                }
+                let dynamic = input_type.map_or_else(|| marked.contains(&e.a4), |t| externals.contains(t));
+                let cause = if dynamic { Cause::DynamicProperty(e.a4) } else { Cause::Parent(parent_body) };
                 if pending.len() >= MAX_PENDING {
                     pending.clear();
                 }
@@ -1050,6 +1055,36 @@ mod tests {
         t
     }
 
+    /// #4733: the app was running before the trace, so nothing describes its inputs. The one a `43`
+    /// names right before its write is a dynamic property, from then on; any other is `@self`.
+    #[test]
+    fn an_input_made_before_the_trace_is_a_dynamic_property_when_a_change_names_it() {
+        let mut t = Vec::new();
+        ev(&mut t, 1, Some(10.0), &[]);
+        let update = |t: &mut Vec<u8>, node: u64, at: f64| {
+            ev(t, BEGIN_NODE_UPDATE, Some(at), &[(3, node)]);
+            ev(t, END_NODE_UPDATE, Some(at + 0.001), &[(3, node), (4, 1)]);
+        };
+        let written = |t: &mut Vec<u8>, node: u64, input: u64| ev(t, INPUT_WRITTEN, None, &[(3, node), (4, input), (5, 1)]);
+        // The `@State` of `Root` (100), written twice; the change of another attribute (9) comes
+        // before a write of `Child`'s (200) input, which is a parent's.
+        ev(&mut t, VALUE_CHANGED, None, &[(3, 9056)]);
+        written(&mut t, 100, 9056);
+        update(&mut t, 100, 10.1);
+        ev(&mut t, VALUE_CHANGED, None, &[(3, 9)]);
+        written(&mut t, 200, 7);
+        update(&mut t, 200, 10.2);
+        written(&mut t, 100, 9056);
+        update(&mut t, 100, 10.3);
+        snap(&mut t, &[(100, 1), (200, 2)]);
+        ty(&mut t, 1, "DynamicBody<ViewBodyAccessor<Root>, MainThreadFlags>");
+        ty(&mut t, 2, "StaticBody<ViewBodyAccessor<Child>, MainThreadFlags>");
+        let s = summarize_at(Cursor::new(t), None, 3).expect("summary");
+        let counts = |name: &str| s.views.iter().find(|v| v.name == name).and_then(|v| v.by_cause.clone()).unwrap_or_default();
+        assert_eq!(counts("Root").into_iter().collect::<Vec<_>>(), [("dynamic_property".to_owned(), 2)]);
+        assert_eq!(counts("Child").into_iter().collect::<Vec<_>>(), [("parent".to_owned(), 1)]);
+    }
+
     #[test]
     fn a_level_3_trace_counts_skips_and_names_causes() {
         let s = summarize_at(Cursor::new(detailed()), None, 3).expect("summary");
@@ -1218,6 +1253,33 @@ mod tests {
         assert_eq!(pulse.keys().map(String::as_str).collect::<Vec<_>>(), ["initial", "parent"]);
         assert_eq!(counts("ObservedLabel").get("dynamic_property"), None);
         assert!(counts("PublishedLabel").get("dynamic_property").is_some_and(|n| *n >= 10));
+    }
+
+    /// Two seconds of the sample app, traced once it had run for 4 s (iPhone simulator, iOS 27.2,
+    /// `AG_TRACE=3 -autodrive 1`), reduced by reduce.py `--causes`, whose snapshots keep the views
+    /// and not their inputs, so nothing says what those are (#4733).
+    const RUNNING_CAUSES: &[u8] = include_bytes!("../testdata/agtrace-causes-running-ios27.2.ag-trace");
+
+    #[test]
+    fn a_running_apps_state_is_a_dynamic_property_though_nothing_describes_it() {
+        let s = summarize_at(Cursor::new(RUNNING_CAUSES), None, 3).expect("summary");
+        let counts = |name: &str| {
+            let v = s.views.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("{name}: {:?}", s.views));
+            (v.by_cause.clone().unwrap_or_default().into_iter().collect::<Vec<_>>(), v.updates)
+        };
+        // As in the whole trace, whose last snapshots do describe the inputs, and `_printChanges`.
+        for (name, cause) in [
+            ("RootView", "dynamic_property"),
+            ("PublishedLabel", "dynamic_property"),
+            ("ObservedLabel", "observation"),
+            ("CounterLabel", "parent"),
+            ("Rows", "parent"),
+            ("PulseDot", "parent"),
+        ] {
+            let (causes, updates) = counts(name);
+            assert_eq!(causes, [(cause.to_owned(), updates)], "{name}");
+        }
+        assert_eq!(counts("RootView").1, 8);
     }
 
     #[test]

@@ -354,7 +354,7 @@ starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_A
 output folder, so it shows no devices. The script then:
 
 1. finds the window by process id (the process's largest visible top-level window with a title,
-   so winit's untitled helper window is never taken);
+   never the window code's own helper window);
 2. screenshots it, both the screen under its bounds and a `PrintWindow` copy;
 3. dumps its UI Automation tree (`System.Windows.Automation`, raw view, the app's AccessKit nodes
    included) and asserts a window title containing `simee`, the caption buttons (`Minimize`,
@@ -1236,7 +1236,7 @@ the merge, so on a pull request such a file is linted by `mac-cross-lint` and te
 WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
 `sim-whep-tests`), for the modules of the other crates in their closure that the tests name
 (`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
-`sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
+and `sim_core::stream` from the synthetic display in `sim-android`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
 Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wider `streaming`,
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its

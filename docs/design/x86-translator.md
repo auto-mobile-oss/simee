@@ -419,6 +419,10 @@ stores, about 4.5 µs each with the block's next translation, so 30 ms.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
+  The board's timers (HPET, PIT, PM timer, RTC) count the same counter. On `CLOCK_MONOTONIC`, which the host's time daemon
+  slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
+  With the host's clock set 1% fast 12 s into a boot, Linux gave up the TSC in 4 of 4 boots on `CLOCK_MONOTONIC` and in
+  0 of 4 on the counter, with 1 and 4 vCPUs (EPYC 9V74, 2026-12-25).
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -907,8 +911,8 @@ impl Machine {
 /// Counted always: each is one add on a slow path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
-    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
-    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
+    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub refused: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64,
+    pub polls_taken: u64, pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
     pub spent: Spent,
 }
 ```
@@ -991,6 +995,7 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
 | `map_memory`, `unmap_memory` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob's is `BlobWindow`'s own mapping of its descriptor, which goes once `unmap_host` has returned |
+| `map_pages` | refused with an error: the renderer's own pages, for a blob it doesn't export, have no owner that keeps them mapped |
 | `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 

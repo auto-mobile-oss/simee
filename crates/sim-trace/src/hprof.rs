@@ -18,7 +18,7 @@
 //! that doesn't is truncated, or still being written.
 
 use std::collections::HashMap;
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 
 mod graph;
 pub use graph::{Dominator, Leak, LeakKind, LeakPath, Options, PATH_STEPS, PathStep, Retained, RetainedClass, analyze};
@@ -113,7 +113,7 @@ struct Reader<R> {
     pos: u64,
 }
 
-impl<R: Read> Reader<R> {
+impl<R: BufRead> Reader<R> {
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], String> {
         let mut buf = [0u8; N];
         self.inner.read_exact(&mut buf).map_err(|e| self.fail(e))?;
@@ -167,10 +167,22 @@ impl<R: Read> Reader<R> {
     }
 
     fn skip(&mut self, n: u64) -> Result<(), String> {
-        let copied = io::copy(&mut self.inner.by_ref().take(n), &mut io::sink()).map_err(|e| self.fail(e))?;
-        self.pos += copied;
-        if copied < n {
-            return Err(format!("the dump ends at byte {}, inside a record (an incomplete dump?)", self.pos));
+        // Past the bytes in the reader's own buffer, with no copy: a dump has millions of objects, and
+        // most of each is skipped.
+        let mut left = n;
+        while left > 0 {
+            let ready = match self.inner.fill_buf() {
+                Ok(buf) => buf.len() as u64,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(self.fail(e)),
+            };
+            if ready == 0 {
+                return Err(self.fail(io::ErrorKind::UnexpectedEof.into()));
+            }
+            let step = ready.min(left);
+            self.inner.consume(step as usize);
+            self.pos += step;
+            left -= step;
         }
         Ok(())
     }
@@ -186,7 +198,7 @@ impl<R: Read> Reader<R> {
 /// The longest string kept: class and heap names are short, and a longer one is skipped.
 const MAX_STRING: u64 = 1 << 16;
 
-fn read_header<R: Read>(r: &mut Reader<R>) -> Result<Header, String> {
+fn read_header<R: BufRead>(r: &mut Reader<R>) -> Result<Header, String> {
     let mut version = Vec::new();
     loop {
         let b = r.u8().map_err(|_| "not an hprof file (it ends before a header does)".to_owned())?;
@@ -211,7 +223,7 @@ fn read_header<R: Read>(r: &mut Reader<R>) -> Result<Header, String> {
 }
 
 /// Just the header of an hprof file.
-pub fn header<R: Read>(r: R) -> Result<Header, String> {
+pub fn header<R: BufRead>(r: R) -> Result<Header, String> {
     read_header(&mut Reader { inner: r, pos: 0 })
 }
 
@@ -247,7 +259,7 @@ struct Tally {
 }
 
 /// The class histogram of the dump in `input`.
-pub fn histogram<R: Read>(input: R) -> Result<Histogram, String> {
+pub fn histogram<R: BufRead>(input: R) -> Result<Histogram, String> {
     let mut r = Reader { inner: input, pos: 0 };
     let header = read_header(&mut r)?;
     let ids = u64::from(header.id_size);
