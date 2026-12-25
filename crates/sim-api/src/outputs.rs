@@ -1062,7 +1062,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "intent",
         r#"{kind: "start"|"broadcast"|"service", command: string, intent?: string, result?: number, status?: string,
-            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, backend_used: "stock"}"#,
+            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, dry_run?: true,
+            handlers?: {package: string, activity?: string, service?: string, receiver?: string}[],
+            resolved?: {package: string, activity: string}|null, preferred?: {package: string, activity: string}|null,
+            chooser?: boolean, backend_used: "stock"}"#,
     ),
     (
         "app_links",

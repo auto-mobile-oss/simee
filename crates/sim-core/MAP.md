@@ -182,6 +182,7 @@
 - `junit_xml.rs` (JUnit XML reports (Gradle's `TEST-*.xml`) read into `host_test`'s records, #4486, so the stock path answers in the native path's shape; an assertion `type` is told from any other throwable)
 - `keyboard_layout.rs` (`keyboard_layout`, #1244, #1830: which layout an iOS device's hardware keyboard uses so sent keys type what a non-US user expects, the host's own layout by default)
 - `kill_profile.rs` (background-kill profiles, #2514: AutoMobile's recipes for what vendors' battery managers do to an app, as steps, and the boot prediction from `dumpsys`);
+- `intent_query.rs` (`intent {dry_run: true}`, #4966: the package manager's queries for who would take an intent and what a start would open, and the reading of what they print)
 - `launch.rs` (`launch` on Android with an intent's parts, #2439: the activity of the package as a component, the launcher intent's parameters for the shared intent builder)
 - `launchctl_helper.rs` (the in-device `launchctl` helper's wire protocol, #2740: which `launchctl` command lines it serves, request and answer frames, and the answer that leaves a call to the device's own `launchctl`)
 - `ios_cover_sheet.rs` (iOS's cover sheet in an observe frame, #3795: the lock screen (`proud-lock`) told from Notification Center (`SBCoverSheetWindow` holding the tray clock or list) and whether it lists notifications, AutoMobile's hints; captures with provenance and license in `testdata/ios-cover-sheet/`, tests in `ios_cover_sheet_tests.rs`)
