@@ -34,7 +34,7 @@ pub enum Cpu {
     Soft(Engine),
 }
 
-/// The CPU that [`CPU_VAR`] asks for, for a caller that then builds the machine on it.
+/// The CPU that `EMU_X86_CPU` asks for, for a caller that then builds the machine on it.
 #[cfg(hv_kvm_x86)]
 pub fn cpu() -> anyhow::Result<Cpu> {
     chosen(std::env::var_os(CPU_VAR).as_deref()).map_err(anyhow::Error::msg)
