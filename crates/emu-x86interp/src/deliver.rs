@@ -96,8 +96,9 @@ impl Entry {
     }
 
     fn exception(s: &CpuState, e: Exception) -> Entry {
-        // A #DB is a trap, or an instruction breakpoint, which leaves RF to its handler.
-        let fault = !matches!(e.vector, vector::DB | vector::DF);
+        // A #DB is a trap, or an instruction breakpoint, which leaves RF to its handler. A #DF has it too: the manual
+        // speaks only of faults, but Intel's CPUs and AMD's agree.
+        let fault = e.vector != vector::DB;
         let flags = s.rflags | if fault { rflags::RF } else { 0 };
         Entry { code: e.code, flags, ..Entry::interrupt(s, e.vector) }
     }

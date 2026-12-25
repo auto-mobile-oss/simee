@@ -45,8 +45,8 @@ const ACCESS: u8 = 3;
 /// to [`deliver`] as it is.
 ///
 /// A trap after `mov ss` or `pop ss` waits for the next instruction (SDM 7.8.3). When the load of SS met a
-/// data breakpoint, this turn runs that instruction too: nothing may come between the two. If it faults,
-/// its fault is delivered and the breakpoint is lost.
+/// data breakpoint, this turn runs that instruction too: nothing may come between the two. If it faults or
+/// is an `int n`, the breakpoint is lost, as on a Xeon 6975P-C and on EPYCs.
 pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step, Shutdown> {
     let mut held = 0;
     loop {
@@ -57,9 +57,11 @@ pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step
             s.dr[6] = s.dr[6] & !0xf | hits;
             (Err(Exception::debug()), 0)
         } else {
-            let mut watch = Watch { dr: s.dr, ports: s.cr4 & cr4::DE != 0, hits: 0, env };
+            let mut watch = Watch { dr: s.dr, ports: s.cr4 & cr4::DE != 0, hits: 0, unstored: 0, env };
             let ran = run(s, &mut watch, model);
-            (ran, watch.hits)
+            // ENTER only asks whether the new stack could be written.
+            let enters = matches!(ran, Ok((_, Op::Enter)));
+            (ran, watch.hits | if enters { 0 } else { watch.unstored })
         };
         let (step, op) = match ran {
             Ok(ran) => ran,
@@ -72,11 +74,11 @@ pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step
             held = hits;
             continue;
         }
-        let hits = held | hits;
+        // The handler's flags have TF off, and nothing is owed for the way there (SDM 20.3.1.4).
+        let entered = matches!(op, Op::Int | Op::Int1 | Op::Int3) || op == Op::Into && before & rflags::OF != 0;
+        let hits = if entered { 0 } else { held | hits };
         let single = match op {
-            // The handler's flags have TF off, and nothing is owed for the way there (SDM 20.3.1.4).
-            Op::Int | Op::Int1 | Op::Int3 => false,
-            Op::Into if before & rflags::OF != 0 => false,
+            _ if entered => false,
             // These two go by the flags they load: a kernel whose FMASK has TF isn't stepped into.
             Op::Syscall | Op::Sysret | Op::Sysretq => s.rflags & rflags::TF != 0,
             _ => before & rflags::TF != 0,
@@ -174,6 +176,8 @@ struct Watch<'a> {
     /// CR4.DE: R/W field 2 is for ports.
     ports: bool,
     hits: u64,
+    /// Those met by a read for a write that then stored nothing.
+    unstored: u64,
     env: &'a mut dyn Env,
 }
 
@@ -214,10 +218,20 @@ impl Env for Watch<'_> {
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception> {
-        self.env.update(s, at, by, size, locked, f)?;
-        // One that stores nothing is a write all the same: a compare that failed writes back what it read (SDM
-        // 2A, CMPXCHG), and a check comes ahead of the write itself.
+        let mut stores = false;
+        self.env.update(s, at, by, size, locked, &mut |old| {
+            let new = f(old);
+            stores = new.is_some();
+            new
+        })?;
+        // A compare that failed writes back what it read (SDM 2A, CMPXCHG), and a check comes ahead of the write
+        // itself: both meet what a write does.
+        let hits = std::mem::take(&mut self.hits);
         self.look(at, by, size, true);
+        if !stores {
+            self.unstored |= std::mem::take(&mut self.hits);
+        }
+        self.hits |= hits;
         Ok(())
     }
     // Every element of a string instruction has to be seen.

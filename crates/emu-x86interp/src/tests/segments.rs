@@ -162,11 +162,13 @@ fn descriptor_tables_load_and_store() {
 }
 
 #[test]
-fn a_store_of_a_table_that_faults_halfway_writes_nothing() {
+fn a_store_of_a_table_that_faults_halfway_has_written_the_limit() {
     let (mut s, mut ram) = kernel();
     s.gpr[3] = DATA;
     ram.no_write.insert(DATA + 9);
-    assert_eq!(fault(&s, &ram, &[0x0f, 0x01, 0x03]).address, Some(DATA + 9));
+    let wrong = run(&mut s, &mut ram, &[0x0f, 0x01, 0x03]).expect_err("a fault");
+    assert_eq!(wrong.address, Some(DATA + 9));
+    assert_eq!((ram.peek(DATA, 2), ram.peek(DATA + 2, 8)), (GDT_LIMIT.into(), 0));
 }
 
 #[test]
@@ -203,6 +205,13 @@ fn ltr_and_lldt() {
     s.gpr[0] = 0;
     ok(&mut s, &mut ram, &[0x0f, 0x00, 0xd0]);
     assert_eq!(move_to(&mut s, &mut ram, seg::DS, 7), Err(gp(4)));
+    // Compatibility mode takes 8 bytes of a descriptor too.
+    let (mut s, mut ram) = kernel();
+    s.seg[seg::CS] = Segment { selector: KCODE32, attrs: 0xc09b, ..s.seg[seg::CS] };
+    ram.poke(GDT + u64::from(LOCAL) + 8, &u64::MAX.to_le_bytes());
+    s.gpr[0] = LOCAL.into();
+    ok(&mut s, &mut ram, &[0x0f, 0x00, 0xd0]);
+    assert_eq!(s.ldt.base, LDT);
     // An 8-byte TSS descriptor outside long mode.
     let (mut s, mut ram) = protected();
     s.gpr[0] = TASK32.into();
@@ -249,6 +258,10 @@ fn questions_about_a_selector_answer_in_zf() {
             s.gpr[0] = selector.into();
             ok(&mut s, &mut ram, &[0x0f, op, 0xc8]);
             assert_eq!(s.rflags & rflags::ZF != 0, seen, "{op} {selector:x}");
+            // Not with something where the next descriptor's type would be.
+            ram.poke(GDT + u64::from(selector) + 13, &[1]);
+            ok(&mut s, &mut ram, &[0x0f, op, 0xc8]);
+            assert_eq!(s.rflags & rflags::ZF, 0, "{op} {selector:x}");
         }
     }
     // Real mode has none of them.
@@ -267,6 +280,12 @@ fn arpl_raises_an_rpl() {
     assert_eq!((s.gpr[0], s.rflags & rflags::ZF), (0xabcd_0013, rflags::ZF));
     ok(&mut s, &mut ram, &[0x63, 0xc8]);
     assert_eq!((s.gpr[0], s.rflags & rflags::ZF), (0xabcd_0013, 0));
+    // arpl [ebx], cx in memory that can't be written, which only matters when there is something to write.
+    s.gpr[3] = DATA;
+    ram.no_write.extend(DATA..DATA + 2);
+    assert_eq!(fault(&s, &ram, &[0x63, 0x0b]), Exception::page_fault(2, DATA));
+    s.gpr[1] = 0;
+    ok(&mut s, &mut ram, &[0x63, 0x0b]);
 }
 
 #[test]
@@ -346,6 +365,13 @@ fn a_far_call_and_its_return() {
     // retfq
     goes(&mut s, &mut ram, &[0x48, 0xcb]);
     assert_eq!(s, CpuState { rip: CODE + 3, ..before });
+
+    // To 32-bit code, from a stack above 4 GiB: the frame is at ESP.
+    let mut s = CpuState { rip: CODE, ..start };
+    s.gpr[4] = 0x7_0000_0000 | STACK;
+    point(&mut s, &mut ram, KCODE32, 0x5000);
+    goes(&mut s, &mut ram, &far(CALL));
+    assert_eq!((s.rip, s.gpr[4], ram.peek(STACK - 8, 8)), (0x5000, STACK - 16, KCODE.into()));
 
     // Neither half of the frame is written if one can't be.
     for at in [STACK - 16, STACK - 8] {
