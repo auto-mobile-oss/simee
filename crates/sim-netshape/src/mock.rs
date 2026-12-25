@@ -754,7 +754,7 @@ impl FileState {
         }
         self.mtime = modified;
         let now = SystemTime::now();
-        let old = modified.is_some_and(|m| now.duration_since(m).is_ok_and(|age| age >= MTIME_TICK));
+        let old = modified.is_some_and(|m| now.duration_since(m).is_ok_and(|age| age >= crate::proxy::MTIME_TICK));
         let base = path.parent().map(Path::to_path_buf);
         let bytes = read_regular(path, MAX_RULES_FILE);
         if !old {
