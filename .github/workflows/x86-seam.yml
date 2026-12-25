@@ -39,6 +39,8 @@ jobs:
         run: |
           cargo test --locked -p simee-emu androids_timeouts_are_stretched | tee one.log
           grep -q '1 passed' one.log
+          cargo test --locked -p simee-emu a_dry_run_says | tee one.log
+          grep -q '1 passed' one.log
       - name: KVM's tests, 400 times
         if: ${{ !cancelled() }}
         run: |
@@ -68,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [kvm, soft]
+        part: [kvm]
     env:
       # Accepts the Android SDK License for what `emu -provision` downloads, as software-mode.yml does.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
@@ -99,6 +101,17 @@ jobs:
           for avd in ci drawn; do
             target/release/emu -create-avd "$avd" -sysdir system-images/android-36/default/x86_64 -no-golden
           done
+      - name: The example on KVM and on simee's own CPU, and what a dry run says
+        run: |
+          kernel=$ANDROID_HOME/system-images/android-36/default/x86_64/kernel-ranchu
+          cargo build --locked --release -p simee-emu-vmm --example x86_boot
+          for cpu in kvm soft; do
+            EMU_X86_CPU=$cpu target/release/examples/x86_boot "$kernel" --timeout 240 > "$cpu.log" 2>&1 || { tail -40 "$cpu.log"; exit 1; }
+            grep '^x86_boot:' "$cpu.log"
+          done
+          target/release/emu -avd ci -dry-run | grep timeouts
+          EMU_TIMEOUT_MULTIPLIER=3 target/release/emu -avd ci -dry-run | grep 'stretched 3 times$'
+          if EMU_TIMEOUT_MULTIPLIER=0 target/release/emu -avd ci -dry-run; then exit 1; fi
       - name: Boot to an adb shell, kill, boot again
         if: matrix.part == 'kvm'
         timeout-minutes: 12
