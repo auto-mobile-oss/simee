@@ -56,6 +56,7 @@ check "the same library in both arms is refused" "$([ "$rc" = 2 ] && has 'same l
 run --fork "$work/fork.tar.gz" --rounds 2 --dry-run
 check "the dry run passes" "$([ "$rc" = 0 ] && echo ok)"
 check "both builds are named" "$(has 'Google prebuilt: r37.10.1' && has 'simee fork: simee-2099.01.01 commit 0123456789ab upstream fedcba987654' && echo ok)"
+check "a fork build emu has no window-ops row for is said" "$(has 'NOTE: simee-2099.01.01 .*FORK_BUILDS' && echo ok)"
 check "Google's is the newer copy, as emu picks" "$(has "--lib64 [^ ]*/simee/renderer/current/lib64" && echo ok)"
 check "a missing image is said, with its command" "$(has 'API 33: emu -provision 33 -tag google_apis' && ! has 'API 36: emu -provision' && echo ok)"
 turns=$(sed -n 's/^API 30 round \([0-9]\) \([a-z]*\): quiet.sh gate$/\1\2/p' <<<"$out" | tr '\n' ' ')

@@ -21,13 +21,11 @@
 # on each result and renderer-default.py's on the question. Each arm's turn in each round passes
 # quiet.sh first and waits for it up to BENCH_QUIET_WAIT s (1800 here).
 #
-# Google's renderer.properties is copied beside the overlay. emu composes with GL, which API 30 to
-# 34 phones need, only for a renderer whose Pkg.Revision it knows (WINDOW_OPS_REVISIONS in
-# crates/emu-gfxstream/src/lib.rs), and an installed fork has none: without the file those guests
-# would run on Vulkan composition in one arm and GL in the other. The file makes emu write its own
-# window-ops table into the fork; that is safe while gfxstream_window_ops stays the five pointers
-# it is in the fork (host/include/render-utils/window_operations.h). Check that header in a new
-# release.
+# The fork's lib64 has no Pkg.Revision beside it, as an installed fork has none. emu composes with GL,
+# which API 30 to 34 phones need, only on a fork build it knows (FORK_BUILDS in
+# crates/emu-gfxstream/src/lib.rs, which always has the pinned release). On another build those
+# guests run on Vulkan composition, and the run says so: "emu composes as the guest's GLES needs"
+# fails on the fork alone. A release without a row there gets a NOTE before anything runs.
 #
 # Needs an Apple silicon Mac, ffmpeg, javac, build-tools and a platform (android-decode-check.sh), and
 # the google_apis arm64-v8a images of every --api: nothing is downloaded, a missing one is refused.
@@ -115,7 +113,6 @@ if [ -f "$fork" ]; then
 fi
 "$BENCH_DIR/renderer-compare.sh" overlay "$google" "$src" "$work/fork" >&2 || exit 2
 fork_lib64=$work/fork/lib64
-printf 'Pkg.Revision=%s\n' "$(revision "$google")" >"$work/fork/renderer.properties"
 
 sha() { shasum -a 256 "$1/$backend" | cut -c1-16; }
 fork_version() {
@@ -135,6 +132,8 @@ args=(--deep --arms "google fork" --ref google --lib64 "$google" --fork-lib64 "$
 [ "$BENCH_QUICK" = 1 ] && args+=(--quick)
 [ "$BENCH_QUIET_GATE" = 0 ] && args+=(--no-quiet-gate)
 echo "$versions"
+grep -qF "release: \"${v%% *}\"" "$BENCH_REPO/crates/emu-gfxstream/src/lib.rs" ||
+  echo "NOTE: ${v:-this fork build} is not in FORK_BUILDS (crates/emu-gfxstream/src/lib.rs): API 30 to 34 will compose with Vulkan on it and fail the run"
 if [ "$dry" = 1 ]; then
   [ -z "$missing" ] || echo "NOT INSTALLED, the run would refuse:$missing"
   echo "caffeinate -i -s -w <this script>"

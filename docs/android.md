@@ -1504,9 +1504,10 @@ What this shows:
   post worker's own thread (newer gfxstream's default), and reads the composed frame through
   GL alone (`FrameBuffer::readColorBuffer`, without first flushing the stale Vulkan image into
   it). Host frames match the guest's on API 30 and 33. The hook is installed only for renderer
-  revisions whose window-ops table is known to match (37.2.13 and 37.3.10, read from
-  `Pkg.Revision` beside the renderer's `lib64`); with any other renderer emu says why and
-  composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
+  builds whose window-ops table is known to match: Google's 37.2.13 and 37.3.10 (read from
+  `Pkg.Revision` beside the renderer's `lib64`), and simee's fork at the pinned release (known by the
+  `LC_UUID` of the loaded library, `emu_gfxstream::FORK_BUILDS`; a test ties it to the pin). With any
+  other renderer emu says why and composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
   GL composition ([benchmarks](benchmarks-pending.md)).
 - **google-xr 34's abort is in the guest's import of a YV12 buffer.** Its RenderEngine is
   `skiaglthreaded` on ANGLE over the guest's Vulkan (not Skia on Vulkan), and it aborts the first
