@@ -6,7 +6,8 @@
 //! (`sim_a11y::screen`'s fingerprint and name). [`Graph::see`] finds the screen it is: the same
 //! fingerprint, or the same title on the same activity, since a screen's bars change while its
 //! title stays. A screen's id is its name, with ` (2)` after it when another screen took that name.
-//! Every name is a guess from what the screen shows, never the app's own route.
+//! A name is a guess from what the screen shows, or the app's own route when its AutoMobile SDK
+//! reports one (#4553): two routes are two screens, however alike they look.
 //!
 //! **Transitions.** [`Graph::record`] keeps the call that led from one screen to another, as it can
 //! be sent again: a point on the screen becomes the element there ([`selector_at`]). Text that was
@@ -71,6 +72,9 @@ pub fn sight(frame: &ObserveFrame) -> Option<Sighting> {
         if let Some((t, source)) = tiers.into_iter().find_map(|(t, s)| Some((t.as_deref().map(str::trim).filter(|t| !t.is_empty())?, s))) {
             (name.name, name.source) = (t.to_owned(), source);
         }
+    }
+    if let Some(route) = screen::sdk_route_of(frame) {
+        (name.name, name.source) = (route.to_owned(), NameSource::SdkRoute);
     }
     // A window nobody titled is called by its component.
     let title = window.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !t.contains('/'));
@@ -155,7 +159,7 @@ pub struct Graph {
 
 /// Whether a title is one the app put on the screen: what a changed bar can't move.
 fn titled(source: NameSource) -> bool {
-    matches!(source, NameSource::User | NameSource::PaneTitle | NameSource::Title)
+    matches!(source, NameSource::User | NameSource::SdkRoute | NameSource::PaneTitle | NameSource::Title)
 }
 
 impl Graph {
@@ -176,7 +180,11 @@ impl Graph {
     pub fn find(&self, s: &Sighting) -> Option<&str> {
         let looks = |k: &&String| {
             let screen = &self.screens[*k];
-            screen.activity == s.activity && screen.window == s.window && screen.prints.iter().any(|p| screen::same_screen(p, &s.print))
+            let routes = (s.source, screen.source) == (NameSource::SdkRoute, NameSource::SdkRoute);
+            !routes
+                && screen.activity == s.activity
+                && screen.window == s.window
+                && screen.prints.iter().any(|p| screen::same_screen(p, &s.print))
         };
         let named = |k: &&String| {
             let screen = &self.screens[*k];

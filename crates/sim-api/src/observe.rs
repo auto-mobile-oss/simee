@@ -1169,6 +1169,10 @@ fn call_with(
             if let Some(scope) = scope {
                 scope.apply(&mut frame)?;
             }
+            // Last: a `view` and a `scope` read the identity off the windows they leave.
+            if let Some(host) = crate::sdk_host::SdkHost::of(device) {
+                sim_a11y::screen::stamp_sdk_route(&mut frame, |app| host.route(app));
+            }
             if let Some(suggested) = suggested {
                 frame["suggestions"] = Value::Array(suggested);
             }

@@ -19,10 +19,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use sim_a11y::screen::SdkRoute;
 use sim_core::net::{UnixListener, UnixStream};
 use sim_core::sdk_channel::conn::{Action, Armed, Conn};
 use sim_core::sdk_channel::ring::{self, Ring};
-use sim_core::sdk_channel::{AckResult, RequestKind, ResError, Split, split_line};
+use sim_core::sdk_channel::{AckResult, Event, RequestKind, ResError, Split, Typed, split_line};
 
 /// The hosts of this process, by device id: `sdk_events` finds a device's channel here.
 static HOSTS: LazyLock<Mutex<HashMap<String, SdkHost>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -70,6 +71,7 @@ struct Request {
 struct ConnEntry {
     bundle: String,
     process: String,
+    pid: u32,
     capabilities: Value,
     requests: Sender<Request>,
 }
@@ -79,6 +81,8 @@ struct State {
     armed: Vec<Armed>,
     logs: HashMap<String, Ring>,
     conns: HashMap<u64, ConnEntry>,
+    /// The last route each app reported, with the process that did.
+    routes: HashMap<String, (u32, SdkRoute)>,
     /// Counts what a waiting reader cares about: a batch stored, a connection coming or going.
     changes: u64,
     /// The stamp the next stored batch gets, across every bundle's log.
@@ -237,6 +241,14 @@ impl SdkHost {
         Some(Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() })
     }
 
+    /// The route `bundle_id` last reported (a `navigation` event), while the process that reported it
+    /// is connected: an app that restarted is on another screen until it says which.
+    pub fn route(&self, bundle_id: &str) -> Option<SdkRoute> {
+        let state = self.state();
+        let (pid, route) = state.routes.get(bundle_id)?;
+        state.conns.values().any(|c| c.bundle == bundle_id && c.pid == *pid).then(|| route.clone())
+    }
+
     /// The live connections.
     pub fn connected(&self) -> Vec<Connected> {
         let state = self.state();
@@ -368,6 +380,17 @@ impl SdkHost {
     }
 }
 
+/// The route a `navigation` event names.
+fn route_of(event: &Event) -> Option<SdkRoute> {
+    let Event::Typed(typed) = event else { return None };
+    let Typed::Navigation { destination, arguments, metadata, .. } = &**typed else { return None };
+    (!destination.trim().is_empty()).then(|| SdkRoute {
+        destination: destination.clone(),
+        arguments: arguments.clone().unwrap_or_default(),
+        metadata: metadata.clone().unwrap_or_default(),
+    })
+}
+
 /// One connection's bookkeeping while it runs; leaving the registry on drop.
 struct Session<'a> {
     host: &'a SdkHost,
@@ -395,6 +418,7 @@ impl Session<'_> {
                         let entry = ConnEntry {
                             bundle: hello.bundle_id.clone(),
                             process: hello.process.clone(),
+                            pid: hello.pid,
                             capabilities: hello.capabilities.clone(),
                             requests,
                         };
@@ -415,6 +439,8 @@ impl Session<'_> {
                             let limits = self.host.inner.limits;
                             let stamp = state.arrivals;
                             state.arrivals += 1;
+                            let route = events.iter().rev().find_map(route_of);
+                            let pid = state.conns.get(&self.id).map(|c| c.pid);
                             match state
                                 .logs
                                 .entry(bundle.clone())
@@ -422,6 +448,9 @@ impl Session<'_> {
                                 .push_batch_at(events, stamp)
                             {
                                 Ok(()) => {
+                                    if let Some(reported) = pid.zip(route) {
+                                        state.routes.insert(bundle.clone(), reported);
+                                    }
                                     self.host.changed(&mut state);
                                     AckResult::Accepted
                                 }
