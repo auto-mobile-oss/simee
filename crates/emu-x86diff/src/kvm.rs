@@ -419,8 +419,9 @@ impl Kvm {
         let mut outcome = match left {
             Left::Done => {
                 // The monitor has changed them since.
-                let (cr0, cr4) = self.slots[0].controls(&self.ram);
-                Outcome { system: Some(Box::new(System { cr0, cr4, ..*self.system()? })), ..self.slots[0].record(&self.ram) }
+                let now = *self.system()?;
+                let (cr0, cr4) = self.slots[0].controls(&self.ram, (now.cr0, now.cr4));
+                Outcome { system: Some(Box::new(System { cr0, cr4, ..now })), ..self.slots[0].record(&self.ram) }
             }
             Left::Halt => self.halted()?,
             Left::Shutdown => Outcome::only(End::Shutdown),

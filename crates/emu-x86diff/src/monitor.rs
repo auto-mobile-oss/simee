@@ -10,6 +10,8 @@
 //!
 //! The bytes were assembled with clang from the text beside them; a test decodes them again.
 
+use emu_x86cpu::{cr0, cr4};
+
 use crate::layout::{MONITOR, STUBS};
 
 /// The port the monitor writes [`DONE`] to when every slot has run.
@@ -123,6 +125,11 @@ const LEAVE: &[(&[u8], &str)] = &[
 ];
 
 /// The length of one vector's stub: `push vector; jmp leave`, and padding.
+/// What the monitor makes of the CR0 and CR4 that a case left, to save the registers with.
+pub fn usable(cr0: u64, cr4: u64) -> (u64, u64) {
+    (cr0 & !(cr0::EM | cr0::TS), cr4 | cr4::OSFXSR | cr4::FSGSBASE)
+}
+
 pub const STUB_LEN: u64 = 16;
 
 /// The monitor's code by linear address.
@@ -145,6 +152,14 @@ mod tests {
     use emu_x86dec::{Mode, Model, Operand, decode};
 
     use super::*;
+
+    #[test]
+    fn the_registers_can_be_saved_with_what_it_makes_of_cr0_and_cr4() {
+        let bits = |text: &str| u64::from_str_radix(text.rsplit("0x").next().expect("a number"), 16).expect("hexadecimal");
+        let has = |start: &str| bits(LEAVE.iter().find(|(_, t)| t.starts_with(start)).expect("a row").1);
+        assert_eq!(usable(u64::MAX, 0), (!has("test al, "), has("or eax, ")));
+        assert_eq!(!has("and al, ") & 0xff, has("test al, "));
+    }
 
     /// The address of a row of `LEAVE`.
     fn row(rows: &[(&[u8], &str)], text: &str) -> u64 {

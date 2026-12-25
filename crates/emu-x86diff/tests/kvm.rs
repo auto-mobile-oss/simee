@@ -114,6 +114,9 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
         // swapgs; mov cr0 without WP; wrmsr LSTAR; in al, dx; out dx, eax
         ("64 kernel code=0f01f8 gsbase=4000", None),
         ("64 kernel code=0f22c0 rax=80000033", None),
+        // mov cr0 without PG: the monitor's code runs as 32-bit code then, and may write anywhere
+        ("32 kernel code=0f22c0 rax=13", None),
+        ("32 kernel code=0f22c0 rax=13 rdi=1000", None),
         // mov cr0 with TS
         ("64 kernel code=0f22c0 rax=8005003b", Some(vector(3, None, None))),
         ("64 kernel code=0f30 rcx=c0000082 rax=5000", None),

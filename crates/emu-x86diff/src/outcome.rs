@@ -4,6 +4,7 @@ use emu_x86cpu::{Fpu, Segment, Table, rflags};
 
 use crate::case::{Case, NAMES, hex};
 use crate::layout::{self, FILL, PAGE, PAGES, Page, Ram, control};
+use crate::monitor;
 
 /// Why a case stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,9 +50,15 @@ pub struct System {
 }
 
 /// A data segment register without what nothing can read: one that isn't there has only its selector. Some CPUs clear
-/// the rest when a null selector is loaded, some keep it. FS and GS keep a base even so, which [`Outcome`] has.
+/// the rest when a null selector is loaded, some keep it. FS and GS keep a base even so, which [`Outcome`] has. Nor is
+/// there the granularity of a limit that needs none: the limit is in bytes, and KVM on an EPYC 9V74 doesn't say how it was written.
 pub fn visible(s: Segment) -> Segment {
-    if s.present() { s } else { Segment { selector: s.selector, ..Segment::default() } }
+    const GRANULARITY: u16 = 1 << 15;
+    match s.present() {
+        true if s.limit < 1 << 20 => Segment { attrs: s.attrs & !GRANULARITY, ..s },
+        true => s,
+        false => Segment { selector: s.selector, ..Segment::default() },
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,9 +279,11 @@ impl Slot {
         }
     }
 
-    /// CR0 and CR4 as the case left them.
-    pub fn controls<R: Ram>(&self, ram: &R) -> (u64, u64) {
-        (ram.word(self.at + control::END_CR0), ram.word(self.at + control::END_CR4))
+    /// CR0 and CR4 as the case left them, from what they are once the monitor is done. Its record is another case's, or nobody's,
+    /// where these can't come of it: with paging off its code runs too, as something else, and writes where it likes.
+    pub fn controls<R: Ram>(&self, ram: &R, now: (u64, u64)) -> (u64, u64) {
+        let (cr0, cr4) = (ram.word(self.at + control::END_CR0), ram.word(self.at + control::END_CR4));
+        if monitor::usable(cr0, cr4) == now { (cr0, cr4) } else { now }
     }
 
     /// The bytes `case` changed, given that it ran in this slot since [`Slot::fill`].
@@ -314,6 +323,24 @@ mod tests {
     use emu_x86dec::Mode;
 
     use super::*;
+
+    #[test]
+    fn a_record_that_the_monitor_did_not_make_is_not_believed() {
+        let mut ram = vec![0; layout::ram_len(1) as usize];
+        let slot = Slot::new(0);
+        let (usual, paging) = ((crate::case::CR0, crate::case::CR4), 1 << 31);
+        ram.set_word(slot.at + control::END_CR0, usual.0 | 8);
+        ram.set_word(slot.at + control::END_CR4, usual.1);
+        assert_eq!(slot.controls(&ram, usual), (usual.0 | 8, usual.1), "TS, which the monitor cleared");
+        assert_eq!(slot.controls(&ram, (usual.0 & !paging, usual.1)), (usual.0 & !paging, usual.1));
+    }
+
+    #[test]
+    fn a_limit_below_a_mebibyte_has_no_granularity_to_see() {
+        let s = |limit, attrs| Segment { selector: 0x10, attrs, limit, base: 0 };
+        assert_eq!(visible(s(0xfff, 0xb097)), s(0xfff, 0x3097));
+        assert_eq!(visible(s(0x10_0fff, 0xb097)), s(0x10_0fff, 0xb097));
+    }
 
     #[test]
     fn a_slot_shows_what_changed_and_is_as_new_for_the_next_case() {
