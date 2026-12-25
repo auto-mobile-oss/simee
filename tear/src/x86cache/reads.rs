@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use emu_x86cache::{Block, BlockId, Cache, Grace, Inside, PageId, Retiring};
+use emu_x86cache::{Block, BlockId, Cache, Grace, Host as _, Inside, PageId, Retiring};
 use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
