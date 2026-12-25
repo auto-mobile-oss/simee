@@ -234,6 +234,10 @@ fn substitute_step(s: &mut Step, params: &BTreeMap<String, String>) {
         return;
     }
     super::typed::fill_step(s, params);
+    // One given another placeholder waits for that one.
+    for v in s.late.values_mut() {
+        *v = fill(v, params);
+    }
     s.label = s.label.take().map(|l| fill(&l, params));
     for v in s.params.values_mut() {
         substitute_value(v, params);

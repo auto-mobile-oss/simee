@@ -103,7 +103,7 @@ pub(super) fn fill_step(s: &mut Step, params: &BTreeMap<String, String>) {
         let value = whole(written, params).map(str::trim);
         let set = match *key {
             "optional" => value.and_then(|v| v.parse().ok()).map(|v| *optional = v),
-            _ => value.and_then(|v| v.parse().ok()).filter(|n| *n <= MAX_RETRIES).map(|n| *retries = n),
+            _ => value.and_then(|v| v.parse::<u32>().ok()).filter(|n| *n <= MAX_RETRIES).map(|n| *retries = n),
         };
         set.is_none()
     });
