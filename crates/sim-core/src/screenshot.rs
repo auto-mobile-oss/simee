@@ -8,6 +8,8 @@
 use crate::colorvision::Simulation;
 use crate::frame::{Frame, encode_rgba};
 
+mod jpeg;
+
 /// The image encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -272,17 +274,13 @@ fn taps(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
 }
 
 /// `frame` as a baseline JPEG at `quality` (1-100); alpha is dropped. Chroma is subsampled 2x2
-/// below quality 90, kept whole at 90 and over.
+/// below quality 90, kept whole at 90 and over. A large frame is encoded on up to four threads.
 pub fn encode_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, String> {
     let side = |n: u32| u16::try_from(n).ok().filter(|n| *n > 0);
     let (Some(w), Some(h)) = (side(frame.width), side(frame.height)) else {
         return Err(format!("a JPEG is 1-65535 pixels a side, not {}x{}", frame.width, frame.height));
     };
-    let mut out = Vec::with_capacity(frame.rgba.len() / 16 + 1024);
-    jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100))
-        .encode(&frame.rgba, w, h, jpeg_encoder::ColorType::Rgba)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
+    jpeg::encode(&frame.rgba, w, h, quality.clamp(1, 100), sim_png::strips::threads())
 }
 
 #[cfg(test)]

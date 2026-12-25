@@ -252,7 +252,16 @@ fn decode_jpeg(bytes: &[u8]) -> std::result::Result<(u32, u32, Vec<u8>), String>
     if rgb.len() != w as usize * h as usize * 3 {
         return Err(format!("JPEG decoded to {} bytes for {w}x{h} RGB", rgb.len()));
     }
-    Ok((w, h, rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 0xff]).collect()))
+    Ok((w, h, rgb_to_bgra(&rgb)))
+}
+
+/// Packed RGB as opaque BGRA. The zip over a sized buffer vectorizes; a `flat_map` doesn't.
+pub(crate) fn rgb_to_bgra(rgb: &[u8]) -> Vec<u8> {
+    let mut bgra = vec![0u8; rgb.len() / 3 * 4];
+    for (out, p) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(rgb.as_chunks::<3>().0) {
+        *out = [p[2], p[1], p[0], 0xff];
+    }
+    bgra
 }
 
 /// The test card's bars, left to right (75% bars, as SMPTE's).

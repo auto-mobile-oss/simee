@@ -10,8 +10,9 @@ name: Renderer compare
 # A hosted runner is a shared VM: the runs pass --no-quiet-gate, record the runner's CPU, cores and
 # load, and their numbers are labeled "GitHub runner, not publishable" (summarize.py check calls a
 # run without the quiet gate not publishable). They are the artifact and the job summary, never a
-# docs/benchmarks.md row. On demand, and on the pull requests that change this workflow or the
-# script; never on a push or a schedule.
+# docs/benchmarks.md row. On demand, and on the pull requests that change this workflow, the
+# script or the pinned fork release; never on a push or a schedule. The macOS job also checks the
+# LC_UUID emu knows the pinned release by (emu_gfxstream::FORK_BUILDS) against the library itself.
 on:
   workflow_dispatch:
     inputs:
@@ -20,13 +21,14 @@ on:
         default: "9"
         type: string
       fork_tag:
-        description: The auto-mobile-oss/gfxstream release to measure
-        default: simee-2026.12.13
+        description: The auto-mobile-oss/gfxstream release to measure (empty for the pinned one)
+        default: ""
         type: string
   pull_request:
     paths:
       - .github/workflows/renderer-compare.yml
       - scripts/bench/renderer-compare.sh
+      - crates/emu-sdk/renderer-pin.txt
 
 concurrency:
   group: renderer-compare-${{ github.ref }}
@@ -43,7 +45,7 @@ env:
   # (#3029, #3622): CI has no terminal to ask at.
   SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
   ROUNDS: ${{ github.event.inputs.rounds || '9' }}
-  FORK_TAG: ${{ github.event.inputs.fork_tag || 'simee-2026.12.13' }}
+  FORK_TAG: ${{ github.event.inputs.fork_tag }}
   FORK_REPO: auto-mobile-oss/gfxstream
 
 jobs:
@@ -75,6 +77,9 @@ jobs:
       - name: Inputs
         run: |
           case "$ROUNDS" in '' | *[!0-9]* | 0) echo "rounds must be a whole number, 1 or more"; exit 2 ;; *) ;; esac
+          pinned=$(sed -n 's/^release=//p' crates/emu-sdk/renderer-pin.txt)
+          FORK_TAG=${FORK_TAG:-$pinned}
+          { echo "FORK_TAG=$FORK_TAG"; echo "PINNED_TAG=$pinned"; } >> "$GITHUB_ENV"
           [[ "$FORK_TAG" =~ ^simee-[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || { echo "fork_tag must look like simee-YYYY.MM.DD"; exit 2; }
       - run: bash scripts/bench/test-renderer-compare.sh
       - run: cargo build --locked --release -p simee-emu
@@ -164,6 +169,9 @@ jobs:
       - name: Inputs
         run: |
           case "$ROUNDS" in '' | *[!0-9]* | 0) echo "rounds must be a whole number, 1 or more"; exit 2 ;; *) ;; esac
+          pinned=$(sed -n 's/^release=//p' crates/emu-sdk/renderer-pin.txt)
+          FORK_TAG=${FORK_TAG:-$pinned}
+          { echo "FORK_TAG=$FORK_TAG"; echo "PINNED_TAG=$pinned"; } >> "$GITHUB_ENV"
           [[ "$FORK_TAG" =~ ^simee-[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || { echo "fork_tag must look like simee-YYYY.MM.DD"; exit 2; }
       - run: bash scripts/bench/test-renderer-compare.sh
       - run: cargo build --locked --release -p simee-emu
@@ -240,6 +248,15 @@ jobs:
           if [ "$GOOGLE" != success ] || [ "$FORK" != success ] || [ "$COMPARE" != success ]; then
             echo "::warning title=macOS renderer comparison::$msg"
           fi
+      # emu -provision-renderer above unpacked the pinned release, whichever one was measured. Unlike
+      # the comparison this needs no Metal, so it fails the job, also when there is nothing to check.
+      - name: The pinned build's LC_UUID is the one emu knows it by
+        if: ${{ !cancelled() }}
+        run: |
+          export SIMEE_FORK_LIB64="$ANDROID_HOME/simee/renderer-fork/$PINNED_TAG/lib64"
+          [ -f "$SIMEE_FORK_LIB64/libgfxstream_backend.dylib" ] || { echo "::error::$PINNED_TAG was not installed, so its LC_UUID was not checked"; exit 1; }
+          cargo test --locked --release -p simee-emu-gfxstream --lib fork_build_id_matches_the_real_library -- --ignored | tee test.log
+          grep -q '^test result: ok. 1 passed' test.log
       - name: summarize.py check
         if: always()
         run: |
