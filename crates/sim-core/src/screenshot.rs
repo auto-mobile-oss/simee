@@ -5,6 +5,8 @@
 //! Scaling only shrinks the picture. Coordinates a caller sends back (`tap`, `swipe`) stay in the
 //! full-size screen's units, whatever size the image was sent at.
 
+use std::borrow::Cow;
+
 use crate::colorvision::Simulation;
 use crate::frame::{Frame, encode_rgba};
 
@@ -147,30 +149,25 @@ impl Shape {
         }
     }
 
+    /// `frame`'s pixels at this shape, before any encoding: resized and simulated as it says.
+    pub fn pixels<'a>(&self, frame: &'a Frame) -> Cow<'a, Frame> {
+        let (w, h) = self.target(frame.width, frame.height);
+        let src = if (w, h) == (frame.width, frame.height) { Cow::Borrowed(frame) } else { Cow::Owned(resize(frame, w, h)) };
+        match self.simulate {
+            Some(sim) => Cow::Owned(sim.frame(&src)),
+            None => src,
+        }
+    }
+
     /// `frame` at this shape: the image's width, height and encoded bytes.
     pub fn render(&self, frame: &Frame) -> Result<(u32, u32, Vec<u8>), String> {
-        let (w, h) = self.target(frame.width, frame.height);
-        let resized;
-        let src = if (w, h) == (frame.width, frame.height) {
-            frame
-        } else {
-            resized = resize(frame, w, h);
-            &resized
-        };
-        let simulated;
-        let src = match self.simulate {
-            Some(sim) => {
-                simulated = sim.frame(src);
-                &simulated
-            }
-            None => src,
-        };
+        let src = self.pixels(frame);
         let bytes = match self.format {
             Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
-            Format::Jpeg => encode_jpeg(src, self.quality)?,
-            Format::Raw => src.rgba.clone(),
+            Format::Jpeg => encode_jpeg(&src, self.quality)?,
+            Format::Raw => return Ok((src.width, src.height, src.into_owned().rgba)),
         };
-        Ok((w, h, bytes))
+        Ok((src.width, src.height, bytes))
     }
 }
 
