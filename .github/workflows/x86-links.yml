@@ -25,11 +25,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - run: lscpu | grep 'Model name'
-      - run: cargo test --locked --release -p simee-emu-x86run --test speed -- --ignored --nocapture --test-threads=1 return
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --release -p simee-emu-x86gen --lib -- --ignored --nocapture speed_flags_behind_calls
-      - if: ${{ !cancelled() }}
-        run: |
-          python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
-          env EMU_X86_COUNT=1 SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture --exact kernel_runs_its_first_program 2>&1 | grep -A60 '^Translate: '
+      - run: lscpu | grep 'Model name'; free -m
+      # Only how the returns compare; with a limit of its own, so that a log is left if it hangs. The counts are in earlier runs.
+      - run: |
+          (while sleep 20; do free -m | grep Mem; done) >&2 &
+          timeout 900 cargo test --locked --release -p simee-emu-x86run --test speed -- --ignored --nocapture --test-threads=1 speed_of_ways_to_return
