@@ -297,4 +297,6 @@ pub struct Counters {
     pub watched_writes: u64,
     pub return_misses: u64,
     pub evictions: u64,
+    /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.
+    pub split_locks: u64,
 }

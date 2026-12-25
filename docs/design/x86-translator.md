@@ -295,6 +295,11 @@ never run has no translation, and code that was run is watched.
 - **Grace and exclusion** (`emu_x86cache::Grace`): each vCPU says when it is in translated code. `wait` returns once
   every other vCPU has been seen outside it or has polled; `exclusive` keeps them out until it is dropped. A vCPU that
   waits counts as outside, so two that wait don't deadlock. Calls to the bus and halts are outside.
+- **A locked access over the end of a cache line** never becomes a locked instruction of the host's: that stops every CPU there, and
+  Linux may end the process for it (`split_lock_detect=fatal`). Generated code leaves it to the interpreter, whose `Env::update`
+  takes an exclusive step and reads and writes plainly, over the end of a page too. All of a guest's own accesses are made between
+  `enter` and leaving, so none comes between. A device that writes the same bytes at that moment can. `Counters::split_locks`
+  counts them.
 - **A poll that finds a request** is the same everywhere, after `enter` too: take the bits, do what they ask, call
   `Inside::point`, and repeat until the word is 0. Who waits pokes once, so bits taken without a `point` could leave it waiting
   for ever. `point` says whether an exclusive step waits, and then the vCPU leaves: a poll isn't enough for that one. And a
@@ -860,7 +865,7 @@ Riskiest first.
 5. **How many blocks run once**, which decides whether interpreting first is worth it.
 6. **Processes that map a library at different addresses** each translate it. If that is over a third of translations,
    blocks need position-independent code.
-7. **A CPU without BMI2, or a host with `split_lock_detect`**: the lab had neither.
+7. **A CPU without BMI2**: the lab had none.
 
 ## Sources
 

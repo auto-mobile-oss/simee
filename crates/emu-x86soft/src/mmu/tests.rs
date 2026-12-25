@@ -267,6 +267,56 @@ fn a_locked_update_is_one_step_among_vcpus() {
     }
 }
 
+/// Over the end of a cache line and of a page, while the other vCPU does the same, and plain locked ones to a part of the bytes.
+#[test]
+fn a_locked_update_over_a_line_or_a_page_is_one_step_among_vcpus() {
+    const ROUNDS: u64 = 3000;
+    const LINE: u64 = 0x9_003c;
+    const PAGES: u64 = 0x9_0ffc;
+    const SWAPPED: u64 = 0x9_00bc;
+    let r = Rig::new(2);
+    let s = kernel();
+    // The next page is somewhere else.
+    r.word(TABLE + 0x91 * 8, 0x9_5000 | ALL);
+    let ready = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for cpu in 0..2 {
+            let (r, s, ready) = (&r, &s, &ready);
+            scope.spawn(move || {
+                let (mut b, bell) = (r.bus(cpu), &r.inner.mail[cpu].bell);
+                let mine = u64::from_ne_bytes([cpu as u8 + 1; 8]);
+                b.enter();
+                ready.wait();
+                for n in 0..ROUNDS {
+                    let mut add =
+                        |at, size, what: u128| b.update(s, at, By::Supervisor, size, true, &mut |old| Some(old + what)).expect("writable");
+                    add(LINE, 8, 1 << 32 | 1);
+                    add(LINE + 4, 4, 1);
+                    add(PAGES, 8, 1 << 32 | 1);
+                    add(PAGES - 4, 8, 1 << 32);
+                    let mut old = 0;
+                    b.update(s, SWAPPED, By::Supervisor, 8, true, &mut |was| {
+                        old = was as u64;
+                        Some(mine.into())
+                    })
+                    .expect("writable");
+                    assert!([0, 0x0101_0101_0101_0101, 0x0202_0202_0202_0202].contains(&old), "{old:x} was never stored");
+                    assert_eq!(b.counters.split_locks, 3 * (n + 1), "only those that cross");
+                    // As the vCPU's loop does it.
+                    while bell.is_rung() {
+                        bell.take();
+                        b.outside(|_| ());
+                    }
+                }
+            });
+        }
+    });
+    let all = 2 * ROUNDS;
+    assert_eq!(r.peek(LINE & !7) >> 32, all, "at the end of the line");
+    assert_eq!(r.peek(LINE + 4) as u32, 2 * all as u32, "at the start of the next");
+    assert_eq!((r.peek(PAGES & !7) >> 32, r.peek(0x9_5000)), (2 * all, all), "in two pages");
+}
+
 #[test]
 fn an_update_over_two_pages_and_one_that_stores_nothing() {
     let r = Rig::new(1);

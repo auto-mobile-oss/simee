@@ -326,6 +326,39 @@ fn code_that_changes_itself() {
     assert_eq!(ran.said, [5050]);
 }
 
+/// `lock add` and `xchg` to a function's own bytes: over the end of a cache line, of a page, and in one line.
+#[test]
+fn a_locked_store_over_a_line_or_a_page_changes_code() {
+    const PLACES: [u64; 3] = [0x12_003d, 0x12_0ffd, 0x12_2003];
+    let code = assemble(64, CODE, |a| {
+        for place in PLACES {
+            a.mov(rdi, place)?;
+            a.call(rdi)?;
+            say(a, eax)?;
+            a.lock().add(dword_ptr(rdi + 1), 0x100)?;
+            a.call(rdi)?;
+            say(a, eax)?;
+            a.mov(ecx, 0x7654_3210)?;
+            a.xchg(dword_ptr(rdi + 1), ecx)?;
+            say(a, ecx)?;
+            a.call(rdi)?;
+            say(a, eax)?;
+        }
+        exit(a)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        for place in PLACES {
+            // mov eax, 11223344h; ret
+            g.ram.write(place, &[0xb8, 0x44, 0x33, 0x22, 0x11, 0xc3]).expect("in RAM");
+        }
+        let ran = g.run();
+        let each = [0x1122_3344, 0x1122_3444, 0x1122_3444, 0x7654_3210];
+        assert_eq!((ran.end, ran.said), (End::Stopped, each.repeat(PLACES.len())), "{engine:?}");
+        assert_eq!(ran.counters.split_locks, 4, "{engine:?}: the last place is in one line");
+    }
+}
+
 /// A page table entry that is run as code: `add eax, 0x1500; add [rax], al`, a prefix, and `ret` in the next one. Its
 /// accessed bit makes the first an `and`.
 #[test]

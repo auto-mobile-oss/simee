@@ -158,7 +158,8 @@ impl Memory {
 
     /// Stores the low `size` bytes of `new` at `at` if they hold `old`, in one step that no CPU or device can
     /// get between, and otherwise answers what they hold. `size` is 1, 2, 4, 8 or 16. `None` where there isn't
-    /// memory, and off x86-64 for 16 bytes or an address that isn't a multiple of `size`.
+    /// memory, and where no instruction of the host's may do it: over the end of a cache line, and off x86-64 for 16 bytes
+    /// or an address that isn't a multiple of `size`. The caller then has to keep everybody else away.
     pub fn compare_exchange(&self, at: u64, size: usize, old: u128, new: u128) -> Option<Result<(), u128>> {
         self.with(at, size, |to| exchange(to, size, old, new))?
     }
@@ -232,10 +233,14 @@ impl emu_x86walk::Memory for &Memory {
     }
 }
 
-/// `lock cmpxchg`, which needs no alignment: that is what the guest's own does.
+/// `lock cmpxchg`, which needs no alignment inside a cache line. Over the end of one it stops every CPU of the host, and a
+/// kernel with `split_lock_detect=fatal` kills the process for it.
 #[cfg(target_arch = "x86_64")]
 fn exchange(to: *mut u8, size: usize, old: u128, new: u128) -> Option<Result<(), u128>> {
     use std::arch::asm;
+    if to.addr() % 64 + size > 64 {
+        return None;
+    }
     let mut found = old as u64;
     // SAFETY: the caller found `size` bytes of guest memory at `to`. `cmpxchg` writes rax and the flags,
     // which asm! assumes changed. The 16 byte form is called only where the CPU has it, on an aligned address.
@@ -449,6 +454,9 @@ mod tests {
         assert!(m.write(0x201, &[1; 8]));
         assert_eq!(m.compare_exchange(0x201, 8, 0x0101_0101_0101_0101, 5), Some(Ok(())));
         assert_eq!(m.compare_exchange(0x201, 8, 0, 6), Some(Err(5)));
+        // The last 4 bytes of a cache line, and one more.
+        assert_eq!(m.compare_exchange(0x23c, 4, 0x0101_0101, 7), Some(Ok(())));
+        assert_eq!(m.compare_exchange(0x23d, 4, 0x0100_0000, 8), None);
         assert!(m.write(0x210, &(3u128 << 64 | 4).to_le_bytes()));
         assert_eq!(m.compare_exchange(0x210, 16, 3 << 64 | 4, 5 << 64 | 6), Some(Ok(())));
         assert_eq!(m.compare_exchange(0x210, 16, 0, 0), Some(Err(5 << 64 | 6)));

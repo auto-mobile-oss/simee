@@ -15,12 +15,14 @@ use emu_x86walk::{
     Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
 };
 
-use crate::irq::{self, Irq, Mail};
+use crate::irq::{self, Irq, Mail, request};
 use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};
 
 const PAGE: usize = 4096;
+/// As the guest's CPUID says, and as every x86-64 host has them.
+const CACHE_LINE: u64 = 64;
 /// How many 4 KiB pieces the interpreter's TLB holds: one way, by the low bits of the page number.
 const SLOTS: usize = 1024;
 
@@ -369,6 +371,25 @@ impl<'a> Bus<'a> {
         }
     }
 
+    /// A locked access that no locked instruction of the host's may make: `first` bytes at `at`, and the others at `rest`. It is one
+    /// step because no other vCPU is inside meanwhile, where all of a guest's own accesses are made. A device that writes the same bytes
+    /// may still come between.
+    #[cold]
+    fn split(&mut self, at: u64, first: usize, rest: u64, size: usize, f: &mut dyn FnMut(u128) -> Option<u128>) {
+        self.counters.split_locks += 1;
+        let (grace, mail) = (self.grace, self.mail);
+        self.outside(|b| {
+            let _stopped = grace.exclusive(Some(b.cpu), &|cpu| mail[cpu].bell.request(request::POKE));
+            let mut bytes = [0; 16];
+            b.load(at, &mut bytes[..first]);
+            b.load(rest, &mut bytes[first..size]);
+            if let Some(new) = f(u128::from_le_bytes(bytes)) {
+                b.store(at, &new.to_le_bytes()[..first]);
+                b.store(rest, &new.to_le_bytes()[first..size]);
+            }
+        });
+    }
+
     /// Registers are 32 bits, each at a multiple of 16, and software reads them whole (SDM 13.4.1). A part of one reads as that
     /// part, and the bytes between them as 0.
     fn apic_read(&mut self, offset: u16, into: &mut [u8]) {
@@ -449,8 +470,12 @@ impl Env for Bus<'_> {
         let (at, first, rest) = self.pieces(s, va, size, Access { kind: Operation::Write, by })?;
         let mut bytes = [0; 16];
         self.load(at, &mut bytes[..first]);
+        if locked && at % CACHE_LINE + size as u64 > CACHE_LINE {
+            // The end of a page is the end of a line too.
+            self.split(at, first, rest, size, f);
+            return Ok(());
+        }
         if first < size {
-            // A lock over two pages would have to stop every other vCPU: with one, it is already a single step.
             self.load(rest, &mut bytes[first..size]);
             if let Some(new) = f(u128::from_le_bytes(bytes)) {
                 self.store(at, &new.to_le_bytes()[..first]);
@@ -481,6 +506,11 @@ impl Env for Bus<'_> {
             match (done, new) {
                 (Some(Ok(())), _) => return Ok(()),
                 (Some(Err(now)), _) => old = now,
+                // The host has no instruction for it.
+                (None, _) if self.memory.page(at).is_some() => {
+                    self.split(at, size, 0, size, f);
+                    return Ok(());
+                }
                 // A device, which takes its reads and writes as they come.
                 (None, Some(new)) => {
                     self.store(at, &new.to_le_bytes()[..size]);
