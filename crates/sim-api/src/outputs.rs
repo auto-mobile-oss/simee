@@ -1271,6 +1271,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"[@flow] | {flows: [@flow], first_seq: number, next_seq: number, dropped: number, seq_status?: "dropped"|"not_yet", note?: string}"#,
     ),
     (
+        "network_stats",
+        "{requests: number, errors: number, error_rate: number, avg_ms: number|null, p50_ms: number|null, p95_ms: number|null,
+            bytes_up: number, bytes_down: number, next_seq: number, dropped: number, hosts: [{scheme: string|null, host: string, port: number,
+            requests: number, errors: number, error_rate: number, avg_ms: number|null, p50_ms: number|null, p95_ms: number|null,
+            bytes_up: number, bytes_down: number, endpoints: [{method: string, path: string|null, requests: number, errors: number,
+            error_rate: number, avg_ms: number|null, p50_ms: number|null, p95_ms: number|null, bytes_up: number, bytes_down: number}]}]}",
+    ),
+    (
         "network_har",
         "{path: string, bytes: number, entries: number, tunnels_skipped: number, flows_dropped: number, bodies_dropped: number,
             headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",

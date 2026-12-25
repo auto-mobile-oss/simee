@@ -2306,6 +2306,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "network_state"
         | "network_clear"
         | "network_flows"
+        | "network_stats"
         | "network_har"
         | "network_replay"
         | "network_mock"

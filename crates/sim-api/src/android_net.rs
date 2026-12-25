@@ -64,6 +64,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             Ok(out)
         }
         "network_flows" => crate::inspect::flows(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
+        "network_stats" => crate::inspect::stats(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_replay" => crate::inspect::replay(&key(d), p, "no inspection proxy for this device; call network_inspect {on: true}"),
         "network_har" => {
             crate::inspect::har(&key(d), &d.info.udid, p, "no inspection proxy for this device; call network_inspect {on: true}")
@@ -745,6 +746,7 @@ mod tests {
         "network_state",
         "network_clear",
         "network_flows",
+        "network_stats",
         "network_mock",
         "network_mocks",
         "network_breakpoints",
@@ -783,6 +785,14 @@ mod tests {
         assert_eq!((state["inspecting"].clone(), state["proxy_port"].clone()), (json!(true), json!(port)));
         assert!(state.get("trust_note").is_none(), "{state}");
         assert_eq!(run(&mut s, "network_flows", json!({})), Ok(json!([])));
+        let sums = run(&mut s, "network_stats", json!({"status": "failed"})).expect("stats");
+        assert_eq!(
+            (&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]),
+            (&json!(0), &json!([]), &json!(1), &Value::Null)
+        );
+        for (p, why) in [(json!({"status": "bad"}), "5xx"), (json!({"limit": 0}), "count from 1"), (json!({"method": ""}), "non-empty")] {
+            assert!(run(&mut s, "network_flows", p).expect_err(why).contains(why));
+        }
         // Mock rules (#708) go to the inspection proxy, and are listed while it runs.
         let set = run(&mut s, "network_mock", json!({"rules": [{"id": "m", "respond": {"status": 503}}]})).expect("mock");
         assert_eq!((set["rules"].clone(), set["inspecting"].clone()), (json!(1), json!(true)));

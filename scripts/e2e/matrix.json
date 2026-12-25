@@ -242,6 +242,7 @@
     {"method": "reset", "variant": "capture", "phase": "state", "params": {"device": "{device}", "action": "capture"}, "timeout": 180},
     {"method": "network_inspect", "phase": "state", "params": {"device": "{device}", "on": true}, "timeout": 300},
     {"method": "network_flows", "phase": "state", "params": {"device": "{device}"}},
+    {"method": "network_stats", "phase": "state", "params": {"device": "{device}"}},
     {"method": "network_mocks", "phase": "state", "params": {"device": "{device}"}},
     {"method": "network_paused", "phase": "state", "params": {"device": "{device}"}},
     {"method": "network_shape", "phase": "state", "params": {"device": "{device}", "preset": "lte"}, "after": [{"method": "network_shape", "params": {"device": "{device}", "preset": "none"}}]},

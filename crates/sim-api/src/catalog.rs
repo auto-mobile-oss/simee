@@ -213,8 +213,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
         | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
         | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
-        | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources"
-        | "camera_links" | "links" | "link_status" => Read,
+        | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle" | "admission_check"
+        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
         // Listens to the device's audio tap until it hears what it waits for (#2951).
@@ -842,6 +842,7 @@ pub fn group(method: &str) -> Option<Group> {
         "network_shape"
         | "network_state"
         | "network_flows"
+        | "network_stats"
         | "network_har"
         | "network_replay"
         | "network_mock"

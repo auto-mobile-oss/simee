@@ -546,7 +546,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bodies" | "reveal" => Bool,
         // network_flows: a listing with its log window, and the host and process to keep.
         "page" if method == "network_flows" => Bool,
-        "host" | "process" if method == "network_flows" => Str,
+        "host" | "process" | "status" if matches!(method, "network_flows" | "network_stats") => Str,
+        "min_ms" if matches!(method, "network_flows" | "network_stats") => Int,
+        "min_requests" if method == "network_stats" => Int,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
         // network_release (#709): what to change when it lets a held request or response go.
