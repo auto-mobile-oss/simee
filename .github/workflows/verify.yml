@@ -85,30 +85,27 @@ jobs:
           tar -xzf "$tgz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
-      # The Aeneas release, Charon's nightly compiler, and verify/'s Lean packages and build (Mathlib
-      # alone is about 5 GB of prebuilt files). Keyed on the pins, so a bump starts a new entry.
-      # 2.9 GB of the repository's 10 GB, so only a push to main saves it, and the nightly run doesn't use it:
-      # that one checks that everything still downloads, and its entry was evicted before the next night,
-      # after pushing out entries that every pull request restores (docs/build.md).
-      - name: Restore the toolchains and Lean packages
+      # The Aeneas release and verify/'s Lean packages and build: about 0.7 GB of the repository's 10 GB
+      # (docs/build.md "The Lean proofs' entry"). Charon's nightly compiler is not in it: that was another
+      # 0.5 GB, and rustup installs it in about 20 s. Keyed on the pins, with no restore key: an entry for
+      # other pins would only leave its old files in the next one. Only a push to main saves it, and the
+      # nightly run doesn't use it: that one checks that everything still downloads.
+      - name: Restore Aeneas and the Lean packages
         id: cache
         if: github.event_name != 'schedule'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/tools
-            ~/.rustup/toolchains/nightly-*
             verify/.lake
-          key: verify-${{ runner.os }}-${{ hashFiles('verify/aeneas-release', 'verify/lakefile.lean', 'verify/lake-manifest.json', 'verify/lean-toolchain') }}
-          restore-keys: verify-${{ runner.os }}-
+          key: verify-lean-${{ runner.os }}-${{ hashFiles('verify/aeneas-release', 'verify/lakefile.lean', 'verify/lake-manifest.json', 'verify/lean-toolchain') }}
       - name: Translate, compare and prove
         run: scripts/verify.sh
-      - name: Save the toolchains and Lean packages
+      - name: Save Aeneas and the Lean packages
         if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/tools
-            ~/.rustup/toolchains/nightly-*
             verify/.lake
           key: ${{ steps.cache.outputs.cache-primary-key }}

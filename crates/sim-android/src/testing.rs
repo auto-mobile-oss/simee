@@ -758,6 +758,7 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     write_script(&shims.join("cmd"), FAKE_CMD);
     // `svc power stayon true|false` writes the row `settings get` reads back.
     write_script(&shims.join("svc"), "case \"$*\" in 'power stayon true') v=15;; *) v=0;; esac\necho $v > \"${0%/*}/../stay_on\"\n");
+    write_script(&shims.join("settings"), FAKE_SETTINGS);
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -769,6 +770,17 @@ case "$*" in
   "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
+/// The guest's `settings` as an exec line runs it: `font_scale`, kept beside it (`null` until one
+/// is put, as a guest whose size was never changed answers); anything else fails loudly.
+const FAKE_SETTINGS: &str = r#"f="${0%/*}/font_scale"
+case "$*" in
+  "get system font_scale") cat "$f" 2>/dev/null || echo null;;
+  "put system font_scale "*) echo "$4" > "$f";;
+  "delete system font_scale") rm -f "$f"; echo "Deleted 1 rows";;
+  *) echo "fake settings: unhandled: $*" >&2; exit 127;;
 esac
 "#;
 

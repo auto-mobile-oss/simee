@@ -53,6 +53,9 @@ Timeouts and TLS failures are [mock rules](api.md#mock-rules-network_mock).
   device's boot environment. It interposes socket and DNS calls and applies offline, latency,
   bandwidth and loss live from a profile file. Covers URLSession (HTTP/1.1, HTTP/2, HTTP/3/QUIC),
   WebSockets, WebKit, raw TCP/UDP and Network.framework, with per-host rules by hostname or CIDR.
+  Going offline (the device, or one host by a rule) also ends the TCP connections already open to
+  what went offline, usually within half a second: a WebSocket reports closed, a kept-alive
+  connection fails its next request. The proxy below does the same for what it relays.
 - **Shaping proxy:** an HTTP/SOCKS proxy set in the device's own `configd_sim`; shapes proxy-aware
   HTTPS without decrypting it and logs every host (`network_flows`). With `network_inspect` on
   (#182) it decrypts HTTPS with the host's simee CA and logs each request with its status, URL,
@@ -73,6 +76,10 @@ simee call audio_capture_stop  '{"capture_id":"cap-1"}'                         
 simee call audio_mute  '{"device":"…","on":true}'                                       # per-device null sink
 simee call audio_route '{"device":"…","scope":"output","uid":"BlackHole2ch_UID"}'       # any host device
 ```
+
+The app that started simee needs the System Audio Recording permission: setting it up on a headless
+Mac, and what a capture says without it, is in
+[ios.md](ios.md#audio-capture-on-a-headless-mac).
 
 Microphone injection still needs a loopback device. Details: [docs/research/audio-camera.md](research/audio-camera.md).
 

@@ -2030,7 +2030,16 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 ),
                 (
                     |_: &mut ()| {
-                        tap_on_screen(&d, &samples)?;
+                        // `input` takes the points of a `wm size` override, which may be the larger.
+                        let overridden = || {
+                            let adb = d.adb(&android)?;
+                            let (_, size) = adb.shell_output("wm size", adb.deadlines.query)?;
+                            Ok::<_, String>(sim_core::android_settings::parse_display("", &size).override_resolution)
+                        };
+                        tap_on_screen(&d, &samples).or_else(|off| match overridden() {
+                            Ok(Some(_)) => Ok(()),
+                            _ => Err(off),
+                        })?;
                         input_stock_check(&d, &android, true, Ok(stock))
                     },
                     |_: &mut (), c| input_stock(&c),
@@ -2959,6 +2968,7 @@ mod tests {
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
             "wait_for" => json!({"for": "stable"}),
+            "share_sheet" => json!({"action": "list"}),
             "set_ui_state" => json!({"fields": [{"selector": {"text": "Name"}, "value": "Ada"}]}),
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
             other => panic!("{other} declares two backends: give it parameters here"),
@@ -3229,10 +3239,12 @@ mod tests {
                         | "record_stop"
                         // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                         | "host_test"
+                        // Names no device: `build_app_tests.rs` drives it on a fake `gradlew`, `xcrun` and `bazel`.
+                        | "build_app"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "share_sheet")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -4247,7 +4259,9 @@ mod tests {
     #[test]
     fn install_if_changed_skips_the_build_simee_installed_until_it_or_the_device_changes() {
         crate::isolate_for_tests();
-        let (mut s, root, adb, _emulator) = session("install-if-changed");
+        // Its own AVD: the record of what was installed is the device's, in the process's state directory.
+        let (mut s, root, adb, _emulator) = session_on("install-if-changed", "install-if-changed", |_, _| {});
+        let run = |s: &mut Session, method: &str, p: Value| run_on("install-if-changed", s, method, p);
         let tools = root.join("sdk/platform-tools");
         let dumpsys_for = |when: &str, user0: bool| {
             std::fs::write(
