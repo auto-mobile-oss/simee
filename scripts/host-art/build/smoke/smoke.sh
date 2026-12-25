@@ -3,22 +3,25 @@
 # the check that the runtime, its boot jar, libcore's natives and ICU work together, and that
 # compiled code gives the interpreter's answers.
 #
-#   scripts/host-art/build/smoke/smoke.sh <work dir>   # the dir given to build.sh
+#   scripts/host-art/build/smoke/smoke.sh <work dir> [runtime]   # the dir given to build.sh
+#
+# The runtime is <work dir>/out, or the one named: a directory package.sh's archive unpacks to.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-dir=$(cd "${1:?usage: smoke.sh <work dir>}" && pwd)
+dir=$(cd "${1:?usage: smoke.sh <work dir> [runtime]}" && pwd)
+art=$(cd "${2:-$dir/out}" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 javac --release 17 -nowarn -d "$tmp" "$here/Hello.java" "$here/Hot.java"
 java -cp "$dir/r8-9.6.3.jar" com.android.tools.r8.D8 --min-api 36 --output "$tmp" "$tmp"/*.class
-got=$("$here/../run.sh" "$dir/out" -cp "$tmp/classes.dex" Hello 2>"$tmp/err") || {
+got=$("$here/../run.sh" "$art" -cp "$tmp/classes.dex" Hello 2>"$tmp/err") || {
   cat "$tmp/err" >&2
   exit 1
 }
 echo "$got"
 # The French line groups with U+202F, so the pattern skips over the separators.
 for want in '^hello from simee-built host ART .* 100 ' '^1.*234.*567,89$' '^deflate round trip ok$' '^wait ok$' \
-  '^time zones ok$' '^large arrays ok$' '^cpu time ok$' '^security ok$' '^files and sockets ok$' '^faults ok$' '^method handles ok$'; do
+  '^time zones ok$' '^large arrays ok$' '^cpu time ok$' '^security ok$' '^files and sockets ok$' '^faults ok$' '^method handles ok$' '^xml ok$'; do
   grep -q "$want" <<<"$got" || {
     echo "smoke.sh: no line matches '$want'" >&2
     exit 1
@@ -26,7 +29,7 @@ for want in '^hello from simee-built host ART .* 100 ' '^1.*234.*567,89$' '^defl
 done
 
 # The interpreter and the JIT print the same number, and the JIT did compile.
-hot() { "$here/../run.sh" "$dir/out" "$@" -cp "$tmp/classes.dex" Hot; }
+hot() { "$here/../run.sh" "$art" "$@" -cp "$tmp/classes.dex" Hot; }
 if ! hot -Xint >"$tmp/int" 2>"$tmp/err" || ! hot -Xjitthreshold:100 -verbose:jit >"$tmp/jit" 2>"$tmp/err"; then
   tail -50 "$tmp/err" >&2
   exit 1
@@ -46,7 +49,7 @@ echo "compiled code ok"
 if [[ $(uname -s) == Darwin ]]; then
   (
     trap '' QUIT
-    exec "$here/../run.sh" "$dir/out" -cp "$tmp/classes.dex" Hello dump
+    exec "$here/../run.sh" "$art" -cp "$tmp/classes.dex" Hello dump
   ) >"$tmp/dump" 2>&1 &
   pid=$!
   for _ in $(seq 60); do
