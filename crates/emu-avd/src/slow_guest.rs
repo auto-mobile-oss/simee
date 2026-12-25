@@ -13,7 +13,7 @@ use sim_core::initramfs::{FILE_0644, TRAILER, entries, entry, file};
 
 use crate::debug_boot::{lz4_legacy, unlz4_legacy};
 
-/// Overrides [`TIMEOUT_MULTIPLIER`]; 1 leaves the image as it is.
+/// The multiplier for a guest on any CPU; 1 leaves the image as it is.
 pub const MULTIPLIER_ENV: &str = "EMU_TIMEOUT_MULTIPLIER";
 
 /// How many times longer an emulated CPU gets: a 5 s input timeout becomes 50 s.
@@ -26,9 +26,10 @@ const RAMDISK_PROPS: &str = "system/etc/ramdisk/build.prop";
 const DIR_0755: u32 = 0o040_755;
 
 /// The multiplier to boot with, `var` being [`MULTIPLIER_ENV`]'s value: what it asks for (1 to
-/// 100), or an error that says so.
-pub fn multiplier(var: Option<&str>) -> Result<u32, String> {
-    let Some(var) = var else { return Ok(TIMEOUT_MULTIPLIER) };
+/// 100), or an error that says so. Unset, it is [`TIMEOUT_MULTIPLIER`] when software runs the guest's
+/// CPU (`emulated`), and 1 when the host's CPU does.
+pub fn multiplier(var: Option<&str>, emulated: bool) -> Result<u32, String> {
+    let Some(var) = var else { return Ok(if emulated { TIMEOUT_MULTIPLIER } else { 1 }) };
     var.parse()
         .ok()
         .filter(|n| (1..=100).contains(n))
@@ -96,10 +97,14 @@ mod tests {
 
     #[test]
     fn the_variable_overrides_the_multiplier_within_bounds() {
-        assert_eq!(multiplier(None), Ok(TIMEOUT_MULTIPLIER));
-        assert_eq!(multiplier(Some("1")), Ok(1));
+        assert_eq!(multiplier(None, true), Ok(TIMEOUT_MULTIPLIER));
+        assert_eq!(multiplier(None, false), Ok(1));
+        for emulated in [true, false] {
+            assert_eq!(multiplier(Some("1"), emulated), Ok(1));
+            assert_eq!(multiplier(Some("3"), emulated), Ok(3), "asked for, it holds on every CPU");
+        }
         for bad in ["0", "101", "", "fast"] {
-            assert!(multiplier(Some(bad)).expect_err(bad).contains("from 1 to 100"));
+            assert!(multiplier(Some(bad), false).expect_err(bad).contains("from 1 to 100"));
         }
     }
 }

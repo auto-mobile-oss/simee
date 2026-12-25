@@ -40,7 +40,7 @@ echo ran $NAMES
     );
     let bin = dir.join("bin/dalvikvm64");
     sim_core::script::write_script(&bin, &body);
-    (Runtime::at(&*dir).expect("runtime"), dir)
+    (Runtime::at(&*dir, &host_art::LINUX_X86_64).expect("runtime"), dir)
 }
 
 fn dex(dir: &Path, name: &str) -> PathBuf {
