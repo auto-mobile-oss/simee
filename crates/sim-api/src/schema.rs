@@ -48,6 +48,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     Some(match name {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
+        "touches" if method == "record_calls" => Bool,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
