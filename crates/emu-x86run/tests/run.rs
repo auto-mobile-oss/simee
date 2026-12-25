@@ -1230,13 +1230,17 @@ fn nothing_leads_from_one_code_memory_into_another() {
     assert!(matches!(rig.run(load), Left::Miss { .. }));
     assert_eq!(rig.area.resume(&other, &rig.memory, &*rig.blocks), None);
 
-    // A new one where a dropped one was, as far as an address can tell.
-    rig.area.state().gpr[1] = 0x5000;
+    // A new one where a dropped one was, as far as an address can tell, with the same code.
+    let all = rig.code_at_len(0, rig.code_len() as usize);
     for n in 0..20 {
         let code = CodeMemory::new(1 << 20).expect("code memory");
-        code.write(jump.entry, &rig.code_at_len(jump.entry, 32));
+        code.write(0, &all);
+        assert_eq!(rig.area.resume(&code, &rig.memory, &*rig.blocks), None, "round {n}");
+        rig.area.state().gpr[1] = 0x5000;
         assert_eq!(rig.area.run(&code, &rig.memory, &*rig.blocks, jump), Left::NoBlock { from: None }, "round {n}");
         fill(&mut rig);
+        rig.area.state().gpr[1] = VA;
+        assert!(matches!(rig.area.run(&code, &rig.memory, &*rig.blocks, load), Left::Miss { .. }));
     }
 }
 
