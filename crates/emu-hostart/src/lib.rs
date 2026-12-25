@@ -5,7 +5,7 @@
 //! results ([`sim_core::host_test`]). Nothing here fetches: `emu-sdk` provisions the runtime and
 //! `sim-api` joins the two.
 //!
-//! - [`support`]: the one place that says which hosts run it (Linux x86_64 today). Everything
+//! - [`support`]: this host's runtime (Linux x86_64 and Apple silicon Macs have one). Everything
 //!   here builds on every host; the others answer [`Error::Unsupported`] with the reason.
 //! - [`runtime`]: an installed runtime directory, checked file by file.
 //! - [`runner`]: the checked-in `SimeeRunner.dex` and where it is written.
@@ -53,12 +53,7 @@ impl Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Whether this host can run host ART: Linux x86_64 only, where the pinned prebuilt runs. The one
-/// platform gate: macOS follows with its own build (docs/research/host-art.md section 10), and
-/// changes this function and [`sim_core::host_art::unsupported_on`] only.
-pub fn support() -> Result<()> {
-    match sim_core::host_art::unsupported_on(std::env::consts::OS, std::env::consts::ARCH) {
-        None => Ok(()),
-        Some(why) => Err(Error::Unsupported(why)),
-    }
+/// This host's runtime, or why it has none. The one platform gate.
+pub fn support() -> Result<&'static sim_core::host_art::Build> {
+    sim_core::host_art::build_for(std::env::consts::OS, std::env::consts::ARCH).map_err(Error::Unsupported)
 }

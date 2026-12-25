@@ -256,6 +256,8 @@ pub struct Gpu {
     pub display: Arc<crate::display::FrameStore>,
     /// Renderer features the image's own list asks for, as `machine::GpuSpec::image_features`.
     pub image_features: Vec<&'static str>,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub verbose: bool,
 }
 
@@ -756,6 +758,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         renderer: r.clone(),
         shm: (0, 8 << 30),
         window,
+        pages: spec.pages,
         display: spec.display.clone(),
         verbose: spec.verbose,
     });

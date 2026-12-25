@@ -236,6 +236,32 @@ fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<(std::sync::A
     }
 }
 
+/// What the environment asks Android's timeouts to be multiplied by, as given: what isn't a number is the boot's to refuse.
+fn timeouts_var() -> Option<String> {
+    std::env::var_os(emu_avd::slow_guest::MULTIPLIER_ENV).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// The timeouts' multiplier of a guest in QEMU.
+#[cfg(soft)]
+fn qemu_multiplier(accel: emu_vmm::soft::Accel, var: Option<&str>) -> Result<u32> {
+    emu_avd::slow_guest::multiplier(var, accel == emu_vmm::soft::Accel::Tcg).map_err(anyhow::Error::msg)
+}
+
+/// `-dry-run`'s line about Android's timeouts, if a boot stretches them; a value the boot refuses is an error.
+pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<Option<String>> {
+    timeouts_line(timeouts_var().as_deref(), cfg!(soft), opts.accel)
+}
+
+/// [`dry_run_timeouts`] for the variable's value `var`, on a host whose guests may run on an emulated CPU (`software`).
+fn timeouts_line(var: Option<&str>, software: bool, accel: Option<bool>) -> anyhow::Result<Option<String>> {
+    // `-accel on` is KVM or an error.
+    let maybe_emulated = software && accel != Some(true);
+    let times = emu_avd::slow_guest::multiplier(var, maybe_emulated).map_err(anyhow::Error::msg)?;
+    // Which CPU it will be, the boot finds out.
+    let when = if var.is_none() && accel.is_none() { " if the guest's CPU is emulated" } else { "" };
+    Ok((times > 1).then(|| format!("timeouts  Android's stretched {times} times{when}")))
+}
+
 #[cfg(boots)]
 impl Instance {
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
@@ -522,13 +548,16 @@ impl Instance {
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
+            pages: guest_pages(&self.avd),
         })
     }
 
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(boots)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
-        let plan = self.plan(opts);
+        let mut plan = self.plan(opts);
+        // The host's CPU runs the guest on each of emu's own boards.
+        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), false).map_err(anyhow::Error::msg)?;
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -771,11 +800,8 @@ impl Instance {
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
-        // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts.
-        if accel == emu_vmm::soft::Accel::Tcg {
-            let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
-            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(var.as_deref()).map_err(anyhow::Error::msg)?;
-        }
+        // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts unless others are asked for.
+        plan.timeout_multiplier = qemu_multiplier(accel, timeouts_var().as_deref())?;
         plan.warn_unpatched();
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
@@ -794,6 +820,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
+            pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -1144,6 +1171,19 @@ pub fn host_gl_missing(avd: &Avd) -> bool {
     cfg!(any(hv_kvm, soft)) && !guest_on_angle(avd)
 }
 
+/// The pages the guest maps the renderer's memory in: x86_64's 16 KiB images emulate theirs, which
+/// the image's own kernel command line asks for (#4968). An arm64 kernel has the pages it says.
+#[cfg(any(boots, test))]
+fn guest_pages(avd: &Avd) -> emu_gfxstream::capset::GuestPages {
+    if !avd.is_x86_64() {
+        return Default::default();
+    }
+    // Google's archives name minor releases here (`36.1`, `37.2`), which `Avd::api_level` doesn't read.
+    let props = emu_avd::parse_ini(&std::fs::read_to_string(avd.sysdir.join("source.properties")).unwrap_or_default());
+    let api = props.get("AndroidVersion.ApiLevel").and_then(|v| v.split('.').next()?.parse().ok());
+    emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), api)
+}
+
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
 /// `-gpu off` renders in software rather than not at all (`emu_avd::gpu`).
 pub fn renderer(avd: &Avd) -> Option<PathBuf> {
@@ -1228,7 +1268,7 @@ pub struct BootPlan {
     /// tried on a Mac) and on a kernel that loads it in time.
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
-    /// unless QEMU emulates the guest's CPU.
+    /// unless software runs the guest's CPU, QEMU's or simee's own, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
     pub timeout_multiplier: u32,
 }
 
@@ -2535,6 +2575,30 @@ mod tests {
     }
 
     #[test]
+    fn an_x86_64_image_that_emulates_16k_pages_is_known_by_its_command_line() {
+        let s = sdk("pages");
+        let cmdline = |dir: &str| s.root.join("sdk/system-images").join(dir).join("kernel_cmdline.txt");
+        let pages = |name: &str| {
+            let p = guest_pages(&s.env.load(name).expect("avd"));
+            (p.size, p.maps_at_start)
+        };
+        for (name, api, abi) in [("x86-15", 35, "x86_64"), ("x86-16", 36, "x86_64"), ("arm", 37, "arm64-v8a")] {
+            add_image_for(&s, name, api, abi, "");
+            assert_eq!(pages(name), (4096, true), "{name} says nothing");
+            std::fs::write(cmdline(&format!("android-{api}/default/{abi}")), "8250.nr_uarts=1 clocksource=pit page_shift=14\n")
+                .expect("cmdline");
+        }
+        assert_eq!(pages("x86-15"), (16384, false));
+        assert_eq!(pages("x86-16"), (16384, true));
+        for (api, maps_at_start) in [("36.1", true), ("37.2", true), ("35.1", false), ("CANARY", false)] {
+            let props = cmdline("android-36/default/x86_64").with_file_name("source.properties");
+            std::fs::write(props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
+            assert_eq!(pages("x86-16"), (16384, maps_at_start), "{api}");
+        }
+        assert_eq!(pages("arm"), (4096, true), "arm64 kernels have real 16 KiB pages");
+    }
+
+    #[test]
     fn the_renderer_offers_the_yuv_features_an_image_lists() {
         let s = sdk("yuv");
         // ai-glasses 36 and the canary phones list YUVCache but not YUV420888toNV21 (#1519).
@@ -3449,6 +3513,32 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(std::fs::read(dir.join("logcat.txt.1")).expect("rotated"), b"cccc\n");
         assert_eq!(std::fs::read(&path).expect("read").len(), 25);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(soft)]
+    #[test]
+    fn androids_timeouts_are_stretched_in_tcg_and_on_kvm_when_asked() {
+        use emu_vmm::soft::Accel;
+        for (accel, var, want) in [(Accel::Tcg, None, 10), (Accel::Kvm, None, 1), (Accel::Tcg, Some("3"), 3), (Accel::Kvm, Some("3"), 3)] {
+            assert_eq!(qemu_multiplier(accel, var).expect("a multiplier"), want, "{accel:?}, {var:?}");
+        }
+        for accel in [Accel::Tcg, Accel::Kvm] {
+            assert!(qemu_multiplier(accel, Some("0")).is_err(), "{accel:?}");
+        }
+    }
+
+    #[test]
+    fn a_dry_run_says_how_far_androids_timeouts_are_stretched() {
+        let said = |var, software, accel| timeouts_line(var, software, accel).expect("a good value").unwrap_or_default();
+        for software in [false, true] {
+            assert!(said(Some("3"), software, None).contains("stretched 3 times"), "{software}");
+            assert_eq!(said(Some("1"), software, None), "");
+            assert!(timeouts_line(Some("0"), software, None).is_err(), "the boot refuses it too");
+        }
+        assert_eq!(said(None, false, None), "");
+        assert!(said(None, true, Some(false)).ends_with("stretched 10 times"));
+        assert!(said(None, true, None).contains("10 times if the guest's CPU is emulated"));
+        assert_eq!(said(None, true, Some(true)), "", "KVM or no boot");
     }
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's

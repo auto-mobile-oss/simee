@@ -1504,6 +1504,12 @@ once, and one that comes and goes between two reads is missed.
 
 ### iOS triggers and settling
 
+**The first read after an app switch (#4747)** waits for the app. Coming back to an app that is still running
+takes about 0.2 s; a new process takes as long as the app needs to start, because an app answers no accessibility read
+before then. Measured on an iPhone 17 simulator, iOS 27.2, on a loaded Mac (2026-12-25), with Settings, Photos, Maps and
+Contacts: 0.19 to 0.24 s for a running app, 3.0 to 6.7 s right after a start, and 0.2 to 0.5 s five seconds after one. `launch` starts a new process unless
+`restart: false`, so pass that to switch apps quickly.
+
 The iOS reader (#2119, `sim_core::a11y::watch`, `sim_coresim::axwatch`) uses the same debounce, fed
 by two trigger sources, and settles the screen before it reads:
 

@@ -8,7 +8,7 @@
 #   hart_main <classpath> <main class> [args...]    # the same, after the lib and properties
 #   hart_probe [probe args...]                      # FrameworkProbe <out> --load ... --props ...
 #   hart_fetch [cache dir]                          # the pinned host ART, layoutlib, android-all
-#   hart_fetch_layoutlib16 [cache dir]              # layoutlib 16 for this host: build/'s ART's pair
+#   hart_fetch_layoutlib16 [cache dir]              # layoutlib 16 for this host: simee's own ART's pair
 #
 # hart_setup builds FrameworkProbe, lays out the boot classpath (host ART's libcore first, the
 # image's other boot jars after, in the image's order) and, with a native lib, finds the class
@@ -35,7 +35,7 @@ hart_setup() {
   out=$(realpath "$4")
   native=${5:+$(realpath "$5")}
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-  # A host ART scripts/host-art/build made: its own boot jar, no boot image, no /host/ rule.
+  # A host ART auto-mobile-oss/host-art's build/build.sh made: its own boot jar, no boot image, no /host/ rule.
   own=0
   [[ -x $art/bin/dalvikvm && -f $art/framework/core-all.jar ]] && own=1
   [[ $own == 1 || $art == */host/* ]] || {
@@ -166,18 +166,27 @@ hart_setup() {
   if [[ -n $native && -f $fonts/font_fallback.xml ]]; then load+=(--fonts "$fonts"); fi
 }
 
-# hart_natives <class lists>: builds simee's own natives (natives/natives.cpp) for the classes of
+# simee's own natives, from its fork of Android's sources, at the release `host_test` pins.
+HART_NATIVES_URL=https://raw.githubusercontent.com/auto-mobile-oss/host-art/art-16.0.0_r4-1/natives/natives.cpp
+HART_NATIVES_SHA1=876aa6eb87348ca8cc40cbac02386368de05362d
+
+# hart_natives <class lists>: builds simee's own natives (natives.cpp above) for the classes of
 # theirs the native lib's accepted lists lack; sets natives to the library, own_natives to the
-# classes, and adds the flag that names them. Needs a C++ compiler; without one those natives stay
-# missing.
+# classes, and adds the flag that names them. Needs a C++ compiler and, the first
+# time, the network; without them those natives stay missing.
 hart_natives() {
-  local c missing="" src=$here/natives/natives.cpp lib=$out/libsimee_natives.so java_home
+  local c missing="" src=${XDG_CACHE_HOME:-$HOME/.cache}/simee/host-art/natives-$HART_NATIVES_SHA1.cpp lib=$out/libsimee_natives.so java_home
   # shellcheck disable=SC2016 # a class's name, not an expansion
   for c in android.os.Binder android.os.MessageQueue android.os.Parcel \
     'android.os.PerfettoTrace$Category' android.os.PerfettoTrackEventExtra android.os.Process android.os.Trace; do
     [[ $1 == *,$c,* ]] || missing+=${missing:+,}$c
   done
   [[ -n $missing ]] || return 0
+  mkdir -p "$(dirname "$src")"
+  hart_fetch_one "$HART_NATIVES_URL" "$HART_NATIVES_SHA1" "$src" || {
+    echo "no natives for $missing: natives.cpp couldn't be fetched" >&2
+    return 0
+  }
   if [[ ! $lib -nt $src ]]; then
     java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
     if ! "${CXX:-c++}" -std=c++17 -O1 -Wall -Wextra -Wno-write-strings -shared -fPIC -I"$java_home/include" \
@@ -298,7 +307,7 @@ hart_fetch_one() { # URL SHA1 FILE
 }
 
 # hart_fetch_layoutlib16 [dir]: sets HART_NATIVE to layoutlib 16.0.1's native runtime for this host,
-# which goes with an API 36 image and a host ART of build/build.sh.
+# which goes with an API 36 image and simee's own host ART.
 hart_fetch_layoutlib16() {
   local dir=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/simee/host-art} f os sha lib
   case $(uname -s)-$(uname -m) in
