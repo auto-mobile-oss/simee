@@ -121,7 +121,7 @@ impl Memory {
         // writes it meanwhile is a guest, a device or another caller here: the accesses are
         // atomic where they are aligned, and torn bytes are what the guest would see.
         unsafe {
-            match (into.len(), from.align_offset(into.len().max(1))) {
+            match (into.len(), from.addr() % into.len().max(1)) {
                 (2, 0) => into.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
                 (4, 0) => into.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
                 (8, 0) => into.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
@@ -140,7 +140,7 @@ impl Memory {
         let Some(to) = self.host(at, from.len()) else { return false };
         // SAFETY: as in `read`.
         unsafe {
-            match (from, to.align_offset(from.len().max(1))) {
+            match (from, to.addr() % from.len().max(1)) {
                 (&[a, b], 0) => AtomicU16::from_ptr(to.cast()).store(u16::from_ne_bytes([a, b]), Ordering::Release),
                 (&[a, b, c, d], 0) => AtomicU32::from_ptr(to.cast()).store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release),
                 (&[a, b, c, d, e, f, g, h], 0) => {
@@ -193,7 +193,7 @@ fn exchange(to: *mut u8, size: usize, old: u128, new: u128) -> Option<Result<(),
             8 => asm!("lock cmpxchg qword ptr [{to}], {new}", to = in(reg) to, new = in(reg) new as u64, inout("rax") found),
             16 => {
                 // #GP for an address that isn't a multiple of 16: the interpreter raises the guest's first.
-                if to.align_offset(16) != 0 {
+                if !to.addr().is_multiple_of(16) {
                     return None;
                 }
                 if !std::arch::is_x86_feature_detected!("cmpxchg16b") {

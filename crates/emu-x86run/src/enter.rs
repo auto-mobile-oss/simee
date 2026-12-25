@@ -68,6 +68,10 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
+    ".irp name,enter,miss,poll,interpret,exit,indirect,underflow,landing",
+    ".globl simee_x86run_\\name",
+    ".hidden simee_x86run_\\name",
+    ".endr",
     // extern "C" fn(): GS base is a view of the area. Loads the guest and jumps to ENTER_AT. Returns when a stub
     // leaves, with the registers the ABI has a callee keep (SysV x86-64 3.2.1) as they were, MXCSR included.
     "simee_x86run_enter:",
@@ -129,6 +133,10 @@ std::arch::global_asm!(
     "mov ecx, r10d",
     "shr ecx, 5",
     "and ecx, 0x1ff80",
+    "test r10, r10",
+    "js 21f",
+    "xor rcx, gs:[{TURN}]",
+    "21:",
     "add rcx, gs:[{SECOND}]",
     "test r11d, {WRITE}",
     "jnz 20f",
@@ -324,6 +332,7 @@ std::arch::global_asm!(
     SITE = const own::SITE,
     SECOND = const own::SECOND,
     SPACE = const own::SPACE,
+    TURN = const own::TURN,
     SAVE = const own::SAVE,
     ENTER_AT = const own::ENTER_AT,
     MISSES = const own::MISSES,
