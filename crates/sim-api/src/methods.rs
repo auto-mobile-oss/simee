@@ -7319,7 +7319,7 @@ pub(crate) mod tests {
         assert!(err.starts_with("folding needs a foldable (Hinge); watch is Wear OS · Watch"), "{err}");
         assert_eq!(
             call(&mut s, "fold", &json!({"device": "fold", "posture": "ajar"})).expect_err("posture"),
-            "unknown posture `ajar` (closed, half-opened, opened, flipped, tent)"
+            "unknown posture `ajar` (closed, half-opened, opened, flipped, tent, rear-display)"
         );
         assert_eq!(call(&mut s, "rotate", &json!({"device": "fold"})).expect_err("stopped"), "fold isn't running; boot it first");
         let err = call(&mut s, "rotate", &json!({"device": "fold", "orientation": "portrait"})).expect_err("iOS-only orientation");
