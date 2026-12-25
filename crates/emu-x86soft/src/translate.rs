@@ -548,6 +548,7 @@ impl Vcpu<'_> {
     fn find(&mut self, code: Code<'_>, place: &Place, ask: bool) -> Result<Block, Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
+        assert!(self.bus.counters.lookups != 20_000 || std::env::var_os("EMU_X86_PANIC").is_none(), "planted");
         self.ahead.removals = cache.removals();
         if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
             return Ok(block);
