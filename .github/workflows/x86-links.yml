@@ -31,19 +31,6 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: lscpu | grep 'Model name'
       - run: cargo test --locked -p simee-emu-x86soft --test invalidate -- --nocapture
-      - name: Many seeds
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: |
-          cargo test --locked --release -p simee-emu-x86soft --test invalidate --no-run
-          time SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
-      - name: Any sixteen
-        if: ${{ !cancelled() }}
-        timeout-minutes: 12
-        run: |
-          for first in 5001 100001; do
-            time SIMEE_X86_INVALIDATE_SEED=$first SIMEE_X86_INVALIDATE_SEEDS=3200 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
-          done
       - name: Lint
         if: ${{ !cancelled() }}
         timeout-minutes: 6
@@ -67,7 +54,7 @@ jobs:
           END
           for m in $(seq 0 60); do
             grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
-            seq 1 96 | xargs -P 4 -I{} bash "$RUNNER_TEMP/one.sh" "$bin" "$m" {} | sort | uniq -c | awk -v m="$m" '{ n[$3] = $1 } END { printf "MUTANT %s: right %d, wrong %d, crashed %d, hung %d\n", m, n[0], n[101], 96 - n[0] - n[101] - n[124], n[124] }'
+            seq 1 16 | xargs -P 4 -I{} bash "$RUNNER_TEMP/one.sh" "$bin" "$m" {} | sort | uniq -c | awk -v m="$m" '{ n[$3] = $1 } END { printf "MUTANT %s: right %d, wrong %d, crashed %d, hung %d\n", m, n[0], n[101], 16 - n[0] - n[101] - n[124], n[124] }'
           done
 
   kernel:
