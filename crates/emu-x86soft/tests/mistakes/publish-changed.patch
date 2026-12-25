@@ -1,0 +1,13 @@
+Found by: smc_rewritten
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -264,7 +264,7 @@ impl Cache {
+         }
+ 
+         let mut books = self.books();
+-        if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
++        if books.frames.get(&key.frame).is_none_or(|f| false && f.changed > source.changes) {
+             return Err(Refused::Changed);
+         }
+         // A slow store that found no mark, because it looked before this translator set them, may have changed the bytes after they were

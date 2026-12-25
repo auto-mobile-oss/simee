@@ -1,0 +1,12 @@
+Found by: smc_over_the_edge_of_a_line
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -305,6 +305,7 @@
+     /// if it is still there: x86 runs the new bytes from the next instruction on. [`Removed::gone`] doesn't answer that. The block may have
+     /// been forgotten before, by [`Cache::retire`] or another vCPU's store, and then this store finds nothing to forget.
+     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed) {
++        let len = len.min(1);
+         let mut removed = Removed { gone: Vec::new() };
+         let mut check = |frame, lines, marks| {
+             if marks & lines != 0 {

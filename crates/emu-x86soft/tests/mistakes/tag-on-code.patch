@@ -1,0 +1,17 @@
+Found by: smc_rewritten
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -152,10 +152,8 @@ impl Blocks for Found<'_, '_> {
+         let watched = writable && bus.memory.is_ram(frame);
+         let mut inserted = false;
+         if watched {
+-            writable = cache.allow_writes(frame, || {
+-                area.insert(va, entry, memory, true);
+-                inserted = true;
+-            });
++            area.insert(va, entry, memory, true);
++            inserted = true;
+         }
+         let write = access.kind == Operation::Write;
+         // A page of code, but maybe not its lines.

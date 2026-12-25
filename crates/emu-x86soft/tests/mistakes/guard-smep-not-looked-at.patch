@@ -1,0 +1,13 @@
+Found by: guard
+
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -416,7 +416,7 @@ impl<'a> Bus<'a> {
+     /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed. `None` for the
+     /// local APIC's.
+     pub fn code_page(&mut self, s: &CpuState, at: u64) -> Option<Page> {
+-        let registers = [s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags & rflags::AC | u64::from(s.cpl())];
++        let registers = [s.cr0, s.cr3, s.cr4 & !cr4::SMEP, s.msr.efer, s.rflags & rflags::AC | u64::from(s.cpl())];
+         if let Some(here) = &self.here
+             && here.linear == at >> 12
+             && here.registers == registers

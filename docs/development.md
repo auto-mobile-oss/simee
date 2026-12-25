@@ -1105,6 +1105,11 @@ SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- -
 
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
+`x86-coherence-nightly.yml` runs all of it every night, and a tenth of the rounds with 8 vCPUs. It also makes sure that the tests can
+fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the test that its first line
+names. When the code under a patch has moved, make the same mistake there anew; for a new kind of store or flush, add one. A red night
+opens an issue, as for the others on main (`main-red.yml`).
+
 ## Test order (#4251)
 
 nextest starts tests in list order unless an override gives one a `priority` (-100 to 100, higher

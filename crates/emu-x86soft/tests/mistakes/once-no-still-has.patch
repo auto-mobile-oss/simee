@@ -1,0 +1,13 @@
+Found by: smc_of_forgotten_blocks
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -166,7 +166,7 @@ impl Blocks for Found<'_, '_> {
+         bus.counters.let_through += u64::from(once);
+         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
+         // watches them any more if another vCPU had it forgotten before.
+-        if writable && watched || once || bus.walk_stored {
++        if writable && watched || bus.walk_stored {
+             // Before the question: it is about that moment or a later one.
+             let now = cache.removals();
+             if now != self.removals.get() {

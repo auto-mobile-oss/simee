@@ -1,0 +1,13 @@
+Found by: huge
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -911,7 +911,7 @@
+             return;
+         }
+         // Neighbors are side by side, so the pieces of a page are too.
+-        let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
++        let pieces = 1;
+         let first = (area::page_offset(va) / 4) & !(pieces - 1);
+         let range = first..first + pieces;
+         for slot in range {

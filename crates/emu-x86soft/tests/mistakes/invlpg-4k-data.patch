@@ -1,0 +1,13 @@
+Found by: huge
+
+--- a/crates/emu-x86run/src/second.rs
++++ b/crates/emu-x86run/src/second.rs
+@@ -83,7 +83,7 @@
+ 
+     /// `emu_x86walk::tlb::answers`, for a page of any size of which this is a piece.
+     pub fn answers(&self, va: u64, space: u16) -> bool {
+-        (self.va() ^ va) & !offset_mask(self.size()) == 0 && (self.has(flag::GLOBAL) || self.space() == space)
++        (self.va() ^ va) & !0xfff == 0 && (self.has(flag::GLOBAL) || self.space() == space)
+     }
+ }
+ 

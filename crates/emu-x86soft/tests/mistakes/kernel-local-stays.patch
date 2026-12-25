@@ -1,0 +1,15 @@
+Found by: switch
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -508,9 +508,7 @@
+         self.clock += 1;
+         // The process's stack page is in the shared part.
+         self.empty_kept(1);
+-        if changed {
+-            self.hide_local_kernel();
+-        }
++        let _ = changed;
+         let view = match self.views.iter().position(|v| v.space == space) {
+             Some(view) => view,
+             None => {

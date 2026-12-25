@@ -1,0 +1,13 @@
+Found by: smc_rewritten
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -387,7 +387,7 @@ impl Cache {
+         pieces(at, len).for_each(|(f, _)| self.lines.begin_store(f));
+         pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get(f)));
+         let value = write();
+-        pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get_after_store(f)));
++
+         pieces(at, len).for_each(|(f, _)| self.lines.end_store(f));
+         (value, removed)
+     }

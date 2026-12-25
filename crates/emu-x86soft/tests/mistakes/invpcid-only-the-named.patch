@@ -1,0 +1,13 @@
+Found by: invpcid
+
+--- a/crates/emu-x86walk/src/tlb.rs
++++ b/crates/emu-x86walk/src/tlb.rs
+@@ -107,7 +107,7 @@ pub fn invpcid(kind: u64, low: u64, va: u64, cr4: u64, la57: bool) -> Option<Flu
+         return Some(Flush::All);
+     }
+     if kind == 3 {
+-        return Some(Flush::NotGlobal);
++        return Some(Flush::Pcid(low as u16));
+     }
+     if cr4 & CR4_PCIDE == 0 && low != 0 {
+         return None;

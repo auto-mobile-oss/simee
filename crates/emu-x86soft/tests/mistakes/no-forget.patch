@@ -1,0 +1,13 @@
+Found by: protect
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -344,7 +344,7 @@ impl Cache {
+     /// Removed blocks stay in no vCPU's reach, through its own tables or a link that its CPU fetched before that was taken away: it
+     /// serializes when it forgets.
+     fn make_forget(&self, host: &dyn Host) {
+-        (0..self.cpus).for_each(|c| host.forget(c));
++        (0..0).for_each(|c| host.forget(c));
+         // Release: who sees it gets to none of them. And before `unmark`: who finds a page without marks sees it.
+         self.removals.fetch_add(1, Release);
+     }

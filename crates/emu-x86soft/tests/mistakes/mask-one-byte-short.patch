@@ -1,0 +1,13 @@
+Found by: smc_over_the_edge_of_a_line
+
+--- a/crates/emu-x86cache/src/books.rs
++++ b/crates/emu-x86cache/src/books.rs
+@@ -200,7 +200,7 @@
+ 
+ impl Record {
+     fn lines(&self) -> u64 {
+-        line_mask(self.key.pc, self.source_len.into())
++        line_mask(self.key.pc, (self.source_len as u64 - 1).max(1))
+     }
+ }
+ 

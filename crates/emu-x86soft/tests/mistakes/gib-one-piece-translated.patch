@@ -1,0 +1,13 @@
+Found by: gib
+
+--- a/crates/emu-x86run/src/second.rs
++++ b/crates/emu-x86run/src/second.rs
+@@ -199,7 +199,7 @@ impl Second {
+     /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
+     /// larger page or entries of other spaces.
+     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
+-        let pieces = self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0;
++        let pieces = self.large[(va >> 21) as usize % 64] != 0;
+         if pieces || lower(va) && self.scattered != 0 {
+             return 0..SLOTS;
+         }
