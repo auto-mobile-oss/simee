@@ -140,7 +140,7 @@ fn next(line: usize) -> usize {
 fn unit(line: usize) -> Unit {
     let mut code = vec![0; LEN as usize];
     code[EXIT as usize] = (STUB - EXIT - 4) as u8;
-    let kind = if line % 2 == 0 { ExitKind::SamePage } else { ExitKind::OtherPage };
+    let kind = if line.is_multiple_of(2) { ExitKind::SamePage } else { ExitKind::OtherPage };
     let exits = vec![Exit { at: EXIT, kind, target: key(next(line)).pc }];
     Unit { code, source_len: 64, exits, points: Vec::new(), outer: Some(4) }
 }
@@ -289,9 +289,10 @@ pub struct Machine {
 type Outcome = Result<(), Failure>;
 
 impl Machine {
-    fn new(bug: Option<String>) -> Machine {
+    /// With `warm`, every line has its block.
+    fn new(bug: Option<String>, warm: bool) -> Result<Machine, Failure> {
         let vcpu = |_| Vcpu { doing: Doing::Outside, jumps: [None; LINES], own: [0; LINES], from: None, landing: None, late: None };
-        Machine {
+        let mut m = Machine {
             cache: Arc::new(Cache::new(CACHE, 1024, CPUS).expect("64 KiB")),
             grace: grace(),
             memory: Arc::default(),
@@ -301,7 +302,13 @@ impl Machine {
             filled: 0,
             storing: None,
             bug,
+        };
+        for line in 0..if warm { LINES } else { 0 } {
+            m.act(Act::Translate { v: 0, line })?;
+            m.step(0)?;
+            m.step(0)?;
         }
+        Ok(m)
     }
 
     fn planted(&self, bug: &str) -> bool {
@@ -568,7 +575,9 @@ impl Machine {
     }
 }
 
-pub struct MachineHost;
+pub struct MachineHost {
+    warm: bool,
+}
 
 impl Host for MachineHost {
     type App = Machine;
@@ -577,7 +586,7 @@ impl Host for MachineHost {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Machine, Failure> {
-        Ok(Machine::new(ctx.bug.clone()))
+        Machine::new(ctx.bug.clone(), self.warm)
     }
 
     fn act(&self, m: &mut Machine, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
@@ -628,12 +637,14 @@ impl Test for BlocksTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("machine", MachineHost)
+        Hosts::new().host("machine", MachineHost { warm: !self.first })
     }
 
     fn state(&self) {}
 
-    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Act>> {
+    /// Only what the vCPUs can do from where they are: most of a random mix would do nothing.
+    fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
+        let m = w.app::<Machine>("machine");
         let mut c = Vec::new();
         let mut add = |weight: u32, a: Act| {
             if weight > 0 {
@@ -644,33 +655,48 @@ impl Test for BlocksTest {
         let blocks = 1 - first;
         // One page is enough for the race, and is hit more often.
         let lines = if self.first { 2 } else { LINES };
-        for v in 0..CPUS {
-            add(8, Act::Enter { v });
-            add(24 * blocks, Act::Follow { v });
-            add(4, Act::Poll { v });
-            add(3, Act::Leave { v });
-            add(24, Act::Step { v });
-            add(12 * first, Act::Land { v });
-            add(blocks, Act::Evict { v });
-            for page in 0..lines / 2 {
-                add(1 + 8 * first, Act::Tag { v, page });
-            }
-            for line in 0..lines {
-                add(2 + 4 * blocks, Act::Find { v, line });
-                add(4, Act::Translate { v, line });
-                add(1, Act::Store { v, line });
-                add(1 + 5 * first, Act::Check { v, line });
-                for w in (0..CPUS).filter(|&w| w != v) {
-                    for before in [true, false] {
-                        add(first, Act::StoreAcross { v, line, w, before });
+        let busy = |v: usize| !matches!(m.cpus[v].doing, Doing::Outside | Doing::Inside(_));
+        for (v, cpu) in m.cpus.iter().enumerate() {
+            match &cpu.doing {
+                Doing::Outside => {
+                    add(10, Act::Enter { v });
+                    add(blocks, Act::Evict { v });
+                    for page in 0..lines / 2 {
+                        add(1 + 8 * first, Act::Tag { v, page });
+                    }
+                    for line in 0..lines {
+                        add(3, Act::Translate { v, line });
+                        add(2, Act::Store { v, line });
+                        for w in (0..CPUS).filter(|&w| w != v && busy(w)) {
+                            add(1, Act::StoreAcross { v, line, w, before: true });
+                            add(1, Act::StoreAcross { v, line, w, before: false });
+                        }
                     }
                 }
+                Doing::Inside(_) if cpu.landing.is_some() => add(10, Act::Land { v }),
+                Doing::Inside(_) => {
+                    add(3, Act::Poll { v });
+                    add(4, Act::Leave { v });
+                    if m.memory.at[v].get().is_some() {
+                        add(20, Act::Follow { v });
+                    }
+                    if let Some((_, line)) = cpu.from {
+                        add(20, Act::Find { v, line });
+                    }
+                    for line in 0..lines {
+                        add(2, Act::Find { v, line });
+                        add(1 + 5 * first, Act::Check { v, line });
+                    }
+                }
+                _ => add(12, Act::Step { v }),
             }
         }
-        add(3 * blocks, Act::Fill { n: 5 });
-        add(3 * blocks, Act::Fill { n: 16 });
-        add(2 * blocks, Act::Retire { n: 1 });
-        add(2 * blocks, Act::Retire { n: 9 });
+        for n in [5, 16] {
+            add(blocks, Act::Fill { n });
+        }
+        for n in [1, 9] {
+            add(blocks, Act::Retire { n });
+        }
         c
     }
 
@@ -724,7 +750,7 @@ enum Thread {
     /// And the vCPUs that were inside when it began, and haven't polled or left since.
     Waiting(Waiting<'static>, Vec<usize>),
     Claiming(Claim<'static>),
-    Alone(Exclusive<'static>),
+    Alone(#[expect(dead_code, reason = "held for its drop, which ends the step")] Exclusive<'static>),
 }
 
 pub struct GraceRig {
