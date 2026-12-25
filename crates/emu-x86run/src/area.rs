@@ -1274,10 +1274,10 @@ mod tests {
             |s| s.cr4 ^= 1 << 7,
         ];
         for (n, change) in changes.iter().enumerate() {
-            let before = area.calls;
+            let before = area.calls.expect("worked out");
             change(area.registers_mut());
             area.learn_calls();
-            let differ = before.expect("worked out").iter().zip(area.calls.expect("again")).map(|(a, b)| *a != b);
+            let differ = before.iter().zip(area.calls.expect("again")).map(|(a, b)| *a != b);
             assert_eq!(differ.collect::<Vec<_>>(), (0..6).map(|i| i == n).collect::<Vec<_>>());
         }
     }
