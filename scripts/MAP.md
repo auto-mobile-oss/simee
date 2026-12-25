@@ -8,7 +8,7 @@
 - `android-bench.sh`
 - `android-decode-check.sh` (video decode check for a booted Android device with no app or network: plays a color-bar H.264 clip through the image's MediaCodec and reads the bars back from the host's capture and the guest's `screencap`, then searches logcat for native crashes)
 - `android-decode-check/` (`DecodeCheck.java`, run by `app_process`: decodes the clip with MediaCodec into a SurfaceControl layer at the display's corner (API 29 calls only))
-- `android-jank.sh` (frame pacing under launcher swipes)
+- `android-jank.sh` (frame pacing under launcher swipes, or over another app with `ANDROID_JANK_ACTIVITY`)
 - `android-reset-bench.sh` (what a guest reset costs on emu: `hard`, `reboot` or `exit` runs timed to the next boot's first host frame, `sys.boot_completed` or process exit, with medians)
 - `arm64-kvm-run.sh` (one run on an arm64 Linux KVM host, once per host kind: host record, `kvm-smoke.sh --native`, headless Android boots per API through `bench/android-boot.sh`) (#2240)
 - `automobile-direct.py` (AutoMobile's harness lists made of simee alone, #4749: each call through simee's native path under the gate's `--simee`, its effect read back by adb, simctl, a page in the device's browser, the picture or ffprobe; `automobile-direct/` holds the rows (`android.py`, `ios.py`), what they share (`core.py`), the screen reader `ocr.swift` and `test_direct.py`, which `test-automobile-direct.sh` runs)

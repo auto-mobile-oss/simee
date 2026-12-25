@@ -6,6 +6,9 @@
 #
 #   scripts/android-jank.sh <serial> [emulator pid]   -> one key=value line
 #
+# ANDROID_JANK_ACTIVITY=package/activity scrolls that app instead of the launcher: it is started
+# (its own first frames aren't counted), swiped the same way, and its frame stats are read.
+#
 # janky_pct is gfxinfo's "Janky frames" (frames that missed their deadline); p50/p90/p99 are its
 # frame-time percentiles in ms; host_cpu_pct is the CPU time of the PID and its children (software
 # mode's QEMU is emu's child) over the run's elapsed time, from /proc/uptime where the host has it
@@ -31,8 +34,13 @@ adb_out() {
   [ "$rc" = 0 ] || fail "adb $serial $*: exit $rc: $(printf '%s' "$o" | tr -d '\r' | tail -1)"
   printf '%s\n' "$o"
 }
-pkg=$(adb_out shell cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1 | tr -d '\r' | cut -d/ -f1) || exit 1
-[ -n "$pkg" ] || fail "no home package on $serial"
+activity=${ANDROID_JANK_ACTIVITY:-}
+if [ -n "$activity" ]; then
+  pkg=${activity%%/*}
+else
+  pkg=$(adb_out shell cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1 | tr -d '\r' | cut -d/ -f1) || exit 1
+  [ -n "$pkg" ] || fail "no home package on $serial"
+fi
 size=$(adb_out shell wm size) || exit 1
 read -r w h < <(printf '%s\n' "$size" | tail -1 | tr -d '\r' | sed 's/.*: //; s/x/ /')
 case "${w:-}x${h:-}" in
@@ -45,7 +53,13 @@ cpu() {
     awk -F: '{ s += (NF == 3) ? $1*3600 + $2*60 + $3 : $1*60 + $2 } END { print s }'
 }
 now() { if [ -r /proc/uptime ]; then cut -d' ' -f1 /proc/uptime; else date +%s; fi; }
-adb_out shell input keyevent KEYCODE_HOME >/dev/null || exit 1
+if [ -n "$activity" ]; then
+  # `am start` answers 0 for an activity that doesn't exist, and says so in its text.
+  started=$(adb_out shell am start -W -n "$activity") || exit 1
+  case $started in *Error*) fail "can't start $activity on $serial: $(printf '%s' "$started" | tr -d '\r' | grep -m1 Error)" ;; *) ;; esac
+else
+  adb_out shell input keyevent KEYCODE_HOME >/dev/null || exit 1
+fi
 sleep "$((pace * 2))"
 adb_out shell dumpsys gfxinfo "$pkg" reset >/dev/null || exit 1
 c0=$(cpu); t0=$(now)

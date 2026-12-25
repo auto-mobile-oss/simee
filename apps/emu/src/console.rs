@@ -1535,9 +1535,14 @@ fn not_dispatched(name: &str) -> String {
 /// directory (`emu_hvf::host::DirWatch`: kqueue on macOS, inotify on Linux) and writes it back when it is gone, so an idle
 /// device costs no wakeups for it (#2722). Where there is no watch (Windows, or a directory that can't be watched), the
 /// thread checks every [`ADVERTISEMENT_REFRESH`] instead.
+///
+/// On Linux other tools look somewhere else (`emu_avd::linux_discovery_dir`), so there the same
+/// file is in both places.
 pub struct Advertisement {
     path: PathBuf,
     keeper: Option<Keeper>,
+    /// The same advertisement where Linux's tools look; it goes when this one does.
+    _for_tools: Option<Box<Advertisement>>,
 }
 
 /// The refresh thread and what stops it: dropping the sender ends a polling wait, dropping the
@@ -1573,7 +1578,16 @@ impl Advertisement {
         extra: &str,
     ) -> Option<Advertisement> {
         let who = Ports { console: console_port, adb: adb_port, id };
-        Self::write_with(&emu_avd::running_dir()?, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH)
+        let write = |dir: &std::path::Path| Self::write_with(dir, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH);
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "one place is enough there"))]
+        let mut ours = write(&emu_avd::running_dir()?)?;
+        #[cfg(target_os = "linux")]
+        {
+            let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+            let dir = emu_avd::linux_discovery_dir(&var, &emu_avd::run_user_dir());
+            ours._for_tools = dir.and_then(|dir| write(&dir)).map(Box::new);
+        }
+        Some(ours)
     }
 
     /// [`Advertisement::write`] into `dir` with adb at the console port + 1 and no `-id`, restored
@@ -1627,7 +1641,7 @@ impl Advertisement {
                 .ok()
                 .map(|handle| Keeper { stop: (tx, watch_stop), handle })
         };
-        Some(Advertisement { path, keeper })
+        Some(Advertisement { path, keeper, _for_tools: None })
     }
 }
 
