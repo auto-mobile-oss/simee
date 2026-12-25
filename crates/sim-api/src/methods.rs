@@ -1048,7 +1048,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
          native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \
          app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, \
-         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Within 500 ms of an \
+         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Frames only the system's bars draw (a \
+         download's icon in the status bar) don't keep native waiting: from 600 ms on it asks the guest which windows draw, and answers \
+         the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an \
          input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the \
          input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false \
          skips that. criterion jank (Android, stock only; #4477, native: #4556) swaps that for AutoMobile's reading of the app's \
