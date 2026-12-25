@@ -1411,12 +1411,6 @@ case "$2" in
       printf 'Starting: Intent { act=android.intent.action.VIEW dat=nowhere://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nowhere://x flg=0x10000000 }\n';;
     "am start"*"android.intent.action.VIEW"*) printf 'Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\n';;
     # `startup_time`'s setup (#166): `noroot` has no `su`; `fully.drawn` is the log its start wrote.
-    "id") echo "uid=2000(shell) gid=2000(shell)";;
-    "su 0 id") if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi; echo "uid=0(root) gid=0(root)";;
-    "su 0 sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'") ;;
-    "date +%s.%N") echo 1798142250.250000000;;
-    "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
-    "cmd package compile -m speed -f com.example.app") echo Success; touch "$d/compiled";;
     # The nth `am start` takes its `LaunchState` and `TotalTime` from line n of `start.states` and
     # `start.times` (beside the script), COLD and 812 where there are none; `none` prints no `TotalTime`.
     "am start"*)
@@ -1709,6 +1703,7 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "cmd package compile -m speed -f com.example.app") echo Success; touch "$d/compiled";;
     "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
@@ -2995,6 +2990,8 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "su 0 sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'") ;;
+    "su 0 id") if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi; echo "uid=0(root) gid=0(root)";;
     "su 0 id -u")
       if [ -e "$d/wear.noroot.$serial" ] || [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
@@ -3148,6 +3145,9 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
+    "date +%s.%N") echo 1798142250.250000000;;
+    "id") echo "uid=2000(shell) gid=2000(shell)";;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
     "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;
