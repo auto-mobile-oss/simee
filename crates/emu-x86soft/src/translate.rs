@@ -282,6 +282,10 @@ impl Vcpu<'_> {
             };
             count.why = why;
             count.leaves(how);
+            if let (Left::NoBlock { from: None }, Registers::Area(area)) = (&left, &self.regs) {
+                let s = area.registers();
+                count.leaves(area.why_no_jump(s.rip, s.code_mode()));
+            }
         }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),

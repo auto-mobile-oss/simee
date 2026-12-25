@@ -882,6 +882,28 @@ impl Area {
         (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
     }
 
+    /// Why the jump cache has no block for `va` in `mode`, for a count.
+    pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
+        let table = self.table_for(mode);
+        let (view, _, jumps) = self.code_tables(table);
+        let at = jumps + area::jump_offset(va);
+        // SAFETY: as in `jump`.
+        let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        let code = table.map_or(&self.kernel, |view| &self.views[view].code);
+        let page = code.page[area::page_offset(va) / 4];
+        if page != 0 && (page ^ va) & PAGE_MASK != 0 {
+            "no jump: another page has its page's place"
+        } else if tag == va {
+            "no jump: it is there for another mode"
+        } else if tag != empty_jump(area::jump_offset(va) / 16) {
+            "no jump: another address has its place"
+        } else if page == 0 {
+            "no jump: an empty place, and its page has no number"
+        } else {
+            "no jump: an empty place"
+        }
+    }
+
     /// Drops the numbers of the pages `va` is in the same guest page as.
     fn drop_code(&mut self, table: Option<usize>, va: u64, mine: bool, global: bool) {
         let code = self.code_pages(table);

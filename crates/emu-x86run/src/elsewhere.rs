@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::time::Instant;
 
 use emu_x86cache::{Block, PageId, Patch};
-use emu_x86cpu::{CpuState, Exception};
+use emu_x86cpu::{CodeMode, CpuState, Exception};
 use emu_x86dec::Insn;
 use emu_x86gen::{Key, Tally};
 use emu_x86walk::tlb::{Entry, Flush};
@@ -97,6 +97,10 @@ impl Area {
     }
 
     pub fn set_page(&mut self, _key: &Key, _entry: Entry, _id: PageId) {
+        match self.never {}
+    }
+
+    pub fn why_no_jump(&self, _va: u64, _mode: CodeMode) -> &'static str {
         match self.never {}
     }
 
