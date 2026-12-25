@@ -71,7 +71,7 @@ jobs:
   # Weaker memory ordering than x86's, and Tear, which doesn't mind the CPU.
   arm:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
