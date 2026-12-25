@@ -862,8 +862,8 @@ mod tests {
         let above = "16 user code=660fb2ba41ffcaffff rbp=50d2 rsi=15 mem=5028:000000802b00";
         let outer = |at: u64| move |o: &mut Outcome| o.end = page(4, at);
         assert!(amd(above, outer(0x14805)) && !amd(above, outer(0x4805)));
-        // retf 0ccf1h through an LDT: the descriptor's accessed bit, another bit of it, and the bit when the stack is there
-        let marks = "32 kernel code=caf1 rsp=4380 mem=4380:ca1000001ffa0000";
+        // retf 0c000h through an LDT: the descriptor's accessed bit, another bit of it, and the bit when the stack is there
+        let marks = "32 kernel code=ca00c0 rsp=4380 mem=4380:ca1000001ffa0000";
         let other = |o: &mut Outcome| o.writes[0].1[0] ^= 2;
         assert!(amd(marks, |o| o.writes.clear()) && !amd(marks, other));
         let there = "32 kernel code=ca0000 rsp=4380 mem=4380:ca1000001ffa0000";
