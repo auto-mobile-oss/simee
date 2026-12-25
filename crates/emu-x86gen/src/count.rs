@@ -53,6 +53,10 @@ tallies! {
     Fixed = "checks of a constant address",
     Stack = "checks of the kept entry",
     Shared = "checks in the table that an earlier one of the block covers",
+    Vector = "blocks with SSE instructions",
+    VectorFlags = "of those, the guest's flags are in use at the first",
+    VectorWrites = "of those blocks, some XMM register is written",
+    VectorInstructions = "SSE instructions in them",
 }
 
 impl Gen<'_> {
@@ -77,8 +81,61 @@ impl Gen<'_> {
             self.tally(Tally::Blocks, 1);
             self.tally(Tally::Instructions, block.len() as i32);
             self.tally(Tally::Shared, shared(block));
+            self.tally_vector(block);
         }
     }
+
+    /// Marks what the block does with XMM registers, one store a register, which leaves the flags alone.
+    fn tally_vector(&mut self, block: &[Decoded]) {
+        let mut first = None;
+        let (mut written, mut count) = (0u16, 0);
+        for (i, d) in block.iter().enumerate() {
+            if let Some(w) = vector(d) {
+                first.get_or_insert(i);
+                written |= w;
+                count += 1;
+            }
+        }
+        let Some(first) = first else { return };
+        self.tally(Tally::Vector, 1);
+        self.tally(Tally::VectorInstructions, count);
+        // As they are before it: wanted after the one before, or by the block's start.
+        self.tally(Tally::VectorFlags, i32::from(first == 0 || block[first - 1].flags_wanted));
+        self.tally(Tally::VectorWrites, i32::from(written != 0));
+        // mov byte ptr gs:[at], 1
+        let mut mark = |at: usize| {
+            let mut bytes = [0x65, 0xc6, 0x04, 0x25, 0, 0, 0, 0, 1];
+            bytes[4..8].copy_from_slice(&(at as u32).to_le_bytes());
+            self.asm.bytes(&bytes);
+        };
+        mark(area::VECTOR_USED);
+        for n in (0..16).filter(|n| written & 1 << n != 0) {
+            mark(area::VECTOR_WRITTEN + n);
+        }
+    }
+}
+
+/// The XMM registers it writes, if it is an instruction that needs the guest's XMM registers or MXCSR in the CPU.
+fn vector(d: &Decoded) -> Option<u16> {
+    use emu_x86dec::{Op, Operand};
+    let number = |r: emu_x86dec::Reg| r as usize - emu_x86dec::Reg::XMM0 as usize;
+    let mut any = matches!(d.insn.op(), Op::Ldmxcsr | Op::Stmxcsr);
+    let mut written = 0;
+    for (n, operand) in d.insn.operands().enumerate() {
+        if let Operand::Reg(r) = operand
+            && r.is_xmm()
+        {
+            any = true;
+            let reads = matches!(d.insn.op(), Op::Comiss | Op::Comisd | Op::Ucomiss | Op::Ucomisd | Op::Ptest | Op::Pcmpistri | Op::Pcmpestri);
+            if n == 0 && !reads {
+                written |= 1 << number(r);
+            }
+        }
+    }
+    if matches!(d.insn.op(), Op::Pcmpistrm | Op::Pcmpestrm) {
+        written |= 1;
+    }
+    any.then_some(written)
 }
 
 /// How many of the block's accesses have the base register and the direction of an earlier one within 512 bytes, with the register as it was.

@@ -115,6 +115,11 @@ pub(crate) fn tracks_x87() -> bool {
     __cpuid(1).ecx & 1 << 27 != 0 && __cpuid(0).eax >= 0xd && __cpuid_count(0xd, 1).eax & 1 << 2 != 0
 }
 
+pub(crate) fn tracks_x87_cached() -> bool {
+    static IT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IT.get_or_init(tracks_x87)
+}
+
 /// Whether this CPU has an extension that not every x86-64 CPU has. Generated code and the vector stubs use the guest's own
 /// SSE, SHA, AES and other instructions, so the host needs whatever the guest is offered of these.
 pub(crate) fn has(feature: Feature) -> bool {

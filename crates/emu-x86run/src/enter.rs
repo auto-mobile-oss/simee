@@ -781,6 +781,7 @@ impl Area {
             self.put32(own::X87, x87.into());
             self.put(area::stub::X87, x87_stub(x87) as u64);
             self.put(own::ENTER_AT, at as u64);
+            self.count_in();
             code.entering(&self.pages);
             fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
@@ -795,13 +796,19 @@ impl Area {
             if x87 {
                 self.x87_out();
             }
+            self.count_out();
             match self.get32(own::REASON) {
                 reason::POLL if !self.obey(memory) => {
+                    self.count_again();
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
-                reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+                reason::INDIRECT_POLL if !self.obey(memory) => {
+                    self.count_again();
+                    at = stubs()[4].1;
+                }
                 reason::MISS if self.filled(code, blocks, &mut last) => {
+                    self.count_again();
                     self.obey(memory);
                     self.push_return(self.get(own::SITE));
                     at = stubs()[0].1;
@@ -1011,5 +1018,115 @@ mod tests {
         rounds.sort_by(f64::total_cmp);
         assert_eq!(area.get32(own::REASON), reason::INDIRECT);
         println!("the entry, a jump to a stub and out, without Rust\t{:.1} cycles", rounds[7]);
+    }
+
+    /// What `run` and `go` add to the stubs, one piece after the other, each with all before it. The block jumps to an address that the
+    /// jump cache doesn't have, so nothing has to be looked up behind the exit.
+    #[test]
+    #[ignore = "a measurement"]
+    fn speed_of_the_pieces_around_the_entry() {
+        use std::hint::black_box;
+        #[derive(Debug)]
+        struct None_;
+        impl Blocks for None_ {
+            fn point(&self, _: u32) -> Option<(emu_x86gen::Key, emu_x86gen::Point)> {
+                None
+            }
+            fn block(&self, _: u32) -> Option<emu_x86cache::BlockId> {
+                None
+            }
+        }
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
+        let code = CodeMemory::new(1 << 16).expect("code memory");
+        let asked = CodeMemory::new_without_membarrier(1 << 16).expect("code memory");
+        let memory = Memory::new(std::sync::Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM")));
+        // mov r11d, 0x1000; jmp qword ptr gs:[INDIRECT]
+        let mut block = [0x41, 0xbb, 0, 0x10, 0, 0, 0x65, 0xff, 0x24, 0x25, 0, 0, 0, 0];
+        block[10..].copy_from_slice(&(area::stub::INDIRECT as u32).to_le_bytes());
+        for c in [&code, &asked] {
+            c.write(0, &block);
+        }
+        area.registers_mut().rflags = 0x202;
+        area.adopt_code(&asked);
+        area.adopt_code(&code);
+        area.obey(&memory);
+        area.ready();
+        area.put32(own::X87, 0);
+        area.put(area::stub::X87, x87_stub(false) as u64);
+        area.put(own::ENTER_AT, code.address(0) as u64);
+        let at = Block { id: emu_x86cache::BlockId(0), entry: 0 };
+        const N: u32 = 100_000;
+        let mut arms: Vec<(&str, Box<dyn FnMut(&mut Area)>)> = vec![
+            ("the entry, a jump to a stub and out", Box::new(|_| unsafe { simee_x86run_enter() })),
+            ("+ the fault handler's word", Box::new(|a| fault::guarded(&a.here, || unsafe { simee_x86run_enter() }))),
+            ("+ the three words `go` stores and the two it reads", Box::new(|a| {
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  the same without membarrier: two words stored SeqCst", Box::new(|a| {
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                asked.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                asked.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("+ `ready`: GS, the thread, MXCSR's bits", Box::new(|a| {
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("+ `run` until `go`: orders, syscall's registers, the flags", Box::new(|a| {
+                a.adopt_code(&code);
+                a.resume = None;
+                let ax = flags::to_ax(a.registers().rflags);
+                a.put(own::FLAGS, ax.into());
+                a.learn_calls();
+                a.obey(&memory);
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("`Area::run`, all of it", Box::new(|a| {
+                black_box(a.run(&code, &memory, &None_, at));
+            })),
+            ("`set_gs` alone", Box::new(|a| set_gs(black_box(a.base())))),
+            ("a SeqCst store alone", Box::new(|a| a.pages.running.store(black_box(0), std::sync::atomic::Ordering::SeqCst))),
+        ];
+        let mut rounds = vec![Vec::new(); arms.len()];
+        for round in 0..33 {
+            for i in 0..arms.len() {
+                let i = if round % 2 == 0 { i } else { arms.len() - 1 - i };
+                let start = Instant::now();
+                // SAFETY: registers only.
+                unsafe { std::arch::asm!("2:", ".rept 100", "add rax, rdx", ".endr", "dec rcx", "jnz 2b", inout("rcx") 10_000u64 => _, out("rax") _, in("rdx") 1u64) };
+                let cycle = start.elapsed().as_nanos() as f64 / 1e6;
+                let start = Instant::now();
+                for _ in 0..N {
+                    (arms[i].1)(&mut area);
+                }
+                rounds[i].push(start.elapsed().as_nanos() as f64 / f64::from(N) / cycle);
+            }
+        }
+        for ((name, _), r) in arms.iter().zip(&mut rounds) {
+            r.sort_by(f64::total_cmp);
+            println!("{name:<60} {:7.1} cycles ({:.1} to {:.1})", r[16], r[0], r[32]);
+        }
     }
 }

@@ -285,6 +285,7 @@ pub struct Area {
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    pub(crate) ways: Option<Box<crate::ways::Ways>>,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -343,6 +344,7 @@ impl Area {
             calls: None,
             here: Box::new(here),
             code: 0,
+            ways: crate::ways::Ways::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -1033,6 +1035,11 @@ impl Area {
         }
         self.put(own::SYSCALL_KEEPS, keeps);
         self.calls = Some(from);
+    }
+
+    /// What the lab counted at the way in and out.
+    pub fn ways(&self) -> String {
+        self.ways.as_ref().map(|w| w.report()).unwrap_or_default()
     }
 
     /// How often a TLB check of translated code failed.

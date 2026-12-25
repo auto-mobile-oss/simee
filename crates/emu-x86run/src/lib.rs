@@ -36,6 +36,8 @@ mod second;
 mod sys;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod vector;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod ways;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use area::{Area, Remote};

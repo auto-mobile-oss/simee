@@ -490,6 +490,10 @@ pub mod area {
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
 
+    /// Bytes that blocks which count set to 1: SSE was used, and which XMM registers were written.
+    pub const VECTOR_USED: usize = 0xfc0;
+    pub const VECTOR_WRITTEN: usize = 0xfd0;
+
     /// 512 TLB entries of 32 bytes.
     pub const KERNEL_TLB: usize = 0x1000;
     /// The 32-bit numbers of the pages that hold code, [`PAGES`] of them: [`page_offset`].
