@@ -284,11 +284,11 @@ impl Flags {
 /// Puts the host's flags in the area: AH as `lahf` has it (SF ZF 0 AF 0 PF 1 CF), and OF in AL. Changes
 /// [`SCRATCH2`]. `pushf` would do it in one, but `popf` costs over 20 cycles.
 pub(crate) fn save(asm: &mut Asm) {
-    asm.mov(SCRATCH2, RAX);
-    // lahf; seto al
-    asm.bytes(&[0x9f, 0x0f, 0x90, 0xc0]);
-    asm.modrm(Opcode::sized(0x89, 2), RAX, Rm::area(area::SAVED_FLAGS), Bytes::None, &[]);
-    asm.mov(RAX, SCRATCH2);
+    // mov r11, rax; lahf; seto al; mov gs:[SAVED_FLAGS], ax; mov rax, r11
+    asm.template(
+        [0x49, 0x89, 0xc3, 0x9f, 0x0f, 0x90, 0xc0, 0x65, 0x66, 0x89, 0x04, 0x25, 0, 0, 0, 0, 0x4c, 0x89, 0xd8],
+        [(12, area::SAVED_FLAGS as u32)],
+    );
 }
 
 /// The way back. Changes `temp`.

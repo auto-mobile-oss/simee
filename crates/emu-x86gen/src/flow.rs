@@ -137,7 +137,7 @@ impl Gen<'_> {
 
     /// `call gs:[stub]`.
     pub fn call(&mut self, stub: usize) {
-        self.asm.modrm(Opcode::sized(0xff, 4), 2, Rm::area(stub), Bytes::None, &[]);
+        self.asm.template([0x65, 0xff, 0x14, 0x25, 0, 0, 0, 0], [(4, stub as u32)]);
     }
 
     /// The instruction at the point is the interpreter's.

@@ -53,10 +53,6 @@ impl Rm {
     pub const fn area(disp: usize) -> Rm {
         Rm::Gs(Address { base: None, index: None, disp: disp as i32 })
     }
-
-    pub const fn area_at(base: u8, disp: usize) -> Rm {
-        Rm::Gs(Address { base: Some(base), index: None, disp: disp as i32 })
-    }
 }
 
 /// What the byte registers 4 to 7 of an instruction are.
@@ -74,9 +70,7 @@ pub(crate) enum Bytes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alu {
     Add = 0,
-    And = 4,
     Sub = 5,
-    Xor = 6,
     Cmp = 7,
 }
 
@@ -91,14 +85,18 @@ struct Insn {
 }
 
 impl Insn {
+    #[inline(always)]
     fn push(&mut self, b: u8) {
         self.bytes[self.len] = b;
         self.len += 1;
     }
 
+    /// At most 8 bytes: one at a time is faster than a call of `memcpy`.
+    #[inline(always)]
     fn extend(&mut self, b: &[u8]) {
-        self.bytes[self.len..self.len + b.len()].copy_from_slice(b);
-        self.len += b.len();
+        for b in b {
+            self.push(*b);
+        }
     }
 }
 
@@ -113,6 +111,7 @@ impl Asm<'_> {
         self.code.len() as u32
     }
 
+    #[inline(always)]
     pub fn bytes(&mut self, b: &[u8]) {
         self.code.extend_from_slice(b);
     }
@@ -160,7 +159,10 @@ impl Asm<'_> {
             Some(a) => memory(&mut i, reg, a),
         }
         i.extend(imm);
-        self.code.extend_from_slice(&i.bytes[..i.len]);
+        // All of them, a fixed number, and the rest off again.
+        let end = self.code.len() + i.len;
+        self.code.extend_from_slice(&i.bytes);
+        self.code.truncate(end);
     }
 
     /// `mov to, from`, both 64-bit registers.
@@ -211,6 +213,15 @@ impl Asm<'_> {
     /// `op reg, rm` with 2, 4 or 8 bytes.
     pub fn alu(&mut self, op: Alu, reg: u8, rm: Rm, size: u8) {
         self.modrm(Opcode::sized((op as u8) << 3 | 3, size), reg, rm, Bytes::None, &[]);
+    }
+
+    /// Bytes with 32-bit fields to fill in, by their offsets: what is emitted often is made once, by hand.
+    #[inline(always)]
+    pub fn template<const N: usize, const F: usize>(&mut self, mut bytes: [u8; N], fields: [(usize, u32); F]) {
+        for (at, value) in fields {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        self.code.extend_from_slice(&bytes);
     }
 
     /// `jcc` to a place not known yet. Returns where its displacement is, for [`Asm::land`].

@@ -23,7 +23,7 @@ use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
 use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
-use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
+use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
 use crate::{Gen, area};
@@ -188,13 +188,21 @@ impl Gen<'_> {
         self.kept = matches!(place, Place::Stack(_));
         self.flags.clobber(self.kept, &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
-        let limit = PAGE as i32 - i32::from(access.size);
+        let limit = PAGE as u32 - u32::from(access.size);
         let (at, operand) = match place {
             Place::Stack(_) => {
                 self.counts.stack += 1;
                 place.address(&mut self.asm);
-                let entry = area::STACK_ENTRY[usize::from(self.key.mode.cpl() == 3)];
-                (self.compare(Rm::area(entry), limit, Rm::area(entry + HOST_PAGE)), Rm::at(SCRATCH, 0))
+                let entry = area::STACK_ENTRY[usize::from(self.key.mode.cpl() == 3)] as u32;
+                // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
+                self.asm.template(
+                    [
+                        0x65, 0x4c, 0x33, 0x14, 0x25, 0, 0, 0, 0, 0x49, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4c, 0x03,
+                        0x14, 0x25, 0, 0, 0, 0,
+                    ],
+                    [(5, entry), (12, limit), (27, entry + HOST_PAGE as u32)],
+                );
+                (self.asm.here() - 13, Rm::at(SCRATCH, 0))
             }
             Place::Fixed(va) => {
                 self.counts.fixed += 1;
@@ -204,12 +212,57 @@ impl Gen<'_> {
                 self.counts.table += 1;
                 place.address(&mut self.asm);
                 let table = self.table();
-                self.asm.mov(SCRATCH2, SCRATCH);
-                // shr r11, INDEX_SHIFT
-                self.asm.modrm(Opcode::sized(0xc1, 8), 5, Rm::Reg(SCRATCH2), Bytes::None, &[INDEX_SHIFT as u8]);
-                self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), MASK as i32, 4);
-                let entry = |field| Rm::area_at(SCRATCH2, table + field);
-                (self.compare(entry(tag), limit, entry(HOST_PAGE)), Rm::at(SCRATCH, 0))
+                // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;
+                // add r10, gs:[r11 + page]
+                self.asm.template(
+                    [
+                        0x4d,
+                        0x89,
+                        0xd3,
+                        0x49,
+                        0xc1,
+                        0xeb,
+                        INDEX_SHIFT as u8,
+                        0x41,
+                        0x81,
+                        0xe3,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x65,
+                        0x4d,
+                        0x33,
+                        0x93,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x49,
+                        0x81,
+                        0xfa,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x0f,
+                        0x87,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x65,
+                        0x4d,
+                        0x03,
+                        0x93,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                    [(10, MASK), (18, (table + tag) as u32), (25, limit), (39, (table + HOST_PAGE) as u32)],
+                );
+                (self.asm.here() - 12, Rm::at(SCRATCH, 0))
             }
         };
         let miss = Miss { at, done: self.asm.here(), place, access };
@@ -232,15 +285,6 @@ impl Gen<'_> {
     fn table(&self) -> usize {
         let mode = self.key.mode;
         if mode.cpl() == 3 || mode.has(CodeMode::USER_PAGES) { area::USER_TLB } else { area::KERNEL_TLB }
-    }
-
-    /// From the address in [`SCRATCH`] to the host's. Returns the jump that is taken when it fails.
-    fn compare(&mut self, tag: Rm, limit: i32, page: Rm) -> u32 {
-        self.asm.alu(Alu::Xor, SCRATCH, tag, 8);
-        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), limit, 8);
-        let slow = self.asm.jcc(A);
-        self.asm.alu(Alu::Add, SCRATCH, page, 8);
-        slow
     }
 
     /// The check of an address known now, whose access stays in its page: the tag is a constant, and so
