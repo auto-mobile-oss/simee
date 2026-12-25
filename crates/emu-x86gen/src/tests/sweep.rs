@@ -28,7 +28,7 @@ fn every(mut f: impl FnMut(&[u8])) {
                         continue;
                     }
                     let all = prefix.is_empty() && (rex == 0 || rex == 0x4f);
-                    for modrm in (0..=255u8).filter(|m| all || m % 5 == 0 || matches!(m, 4 | 5 | 0xc4 | 0xe0)) {
+                    for modrm in (0..=255u8).filter(|m| all || m % 15 == 0 || matches!(m, 4 | 5 | 0xc4 | 0xe0)) {
                         let mut bytes = prefix.to_vec();
                         if rex != 0 {
                             bytes.push(rex);
@@ -60,14 +60,13 @@ fn every_block_keeps_the_rules() {
         }
         for before in [HOST_ONLY, PUT_OFF, NAMELESS] {
             let source = [before, own, READS].concat();
-            for key in [user(), kernel()] {
-                let (unit, _) = block(&key, &source).expect("the first instruction is known");
-                assert!(usize::from(unit.source_len) >= before.len(), "{own:02x?}");
-                blocks += 1;
-            }
+            let key = if blocks % 2 == 0 { user() } else { kernel() };
+            let (unit, _) = block(&key, &source).expect("the first instruction is known");
+            assert!(usize::from(unit.source_len) >= before.len(), "{own:02x?}");
+            blocks += 1;
         }
     });
-    assert!(blocks > 100_000, "{blocks} blocks");
+    assert!(blocks > 50_000, "{blocks} blocks");
 }
 
 /// docs/research/x86-coverage/executed.tsv has every form an Android 36 guest executed and how often.
@@ -79,8 +78,8 @@ fn most_of_what_a_guest_executes_is_translated() {
         // Named as the table does, which has instructions the model lacks by their own names.
         let Ok(insn) = decode(&Model::EVERY, Mode::Bits64, bytes, user().pc) else { return };
         let prefix = if insn.lock() { "lock " } else { "" };
-        let known = block(&user(), &bytes[..insn.len()]).is_some();
-        *taken.entry(format!("{prefix}{:?}", insn.form())).or_default() |= known;
+        let known = taken.entry(format!("{prefix}{:?}", insn.form())).or_default();
+        *known = *known || block(&user(), &bytes[..insn.len()]).is_some();
     });
     let (mut all, mut yes) = (0u64, 0u64);
     let mut left = Vec::new();

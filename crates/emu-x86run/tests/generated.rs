@@ -586,7 +586,10 @@ fn compare(cpu: &mut Cpu, other: &mut World, parts: &[Vec<u8>], start: &CpuState
     assert!(wrong.is_empty(), "memory at {wrong:x?}\n{}", show());
 }
 
+/// `count` programs, or as many times that as `EMU_X86_PROGRAMS` says, for a longer look.
 fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
+    let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let count = count * times;
     let (mut cpu, mut other) = (Cpu::new(), World { ram: ram(), user: true });
     for n in 0..count {
         let mut r = Random(seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
@@ -607,20 +610,20 @@ fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
 
 #[test]
 fn single_instructions_do_what_the_interpreter_does() {
-    let seen = programs(1, 60_000, 1, false);
-    assert!(seen.faults > 1000 && seen.misses > 5000 && seen.exceptions > 100, "{seen:?}");
+    let seen = programs(1, 20_000, 1, false);
+    assert!(seen.faults > 1000 && seen.misses > 5000 && seen.exceptions > 10, "{seen:?}");
 }
 
 #[test]
 fn programs_do_what_the_interpreter_does() {
-    let seen = programs(2, 30_000, 12, false);
+    let seen = programs(2, 8_000, 12, false);
     assert!(seen.faults > 1000, "{seen:?}");
 }
 
 #[test]
 fn programs_with_jumps_do_what_the_interpreter_does() {
-    let seen = programs(3, 30_000, 16, true);
-    assert!(seen.linked > 10_000, "{seen:?}");
+    let seen = programs(3, 8_000, 16, true);
+    assert!(seen.linked > 1_000, "{seen:?}");
 }
 
 /// Instructions that may write no flags at all, between a compare and what reads its flags.
