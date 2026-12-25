@@ -127,6 +127,7 @@ check "guest ms over a 5 s freeze" $(($(up_ms) - before)) 0 1500
 
 adb shell 'nohup sh -c "touch /data/local/tmp/set; sleep 3600; touch /data/local/tmp/hour" >/dev/null 2>&1 &'
 # The hour counts from when the sleep starts, which can be after adb returns.
+# shellcheck disable=SC2016 # The guest's shell expands it.
 adb shell 'for i in $(seq 100); do [ ! -e /data/local/tmp/set ] || break; sleep 0.1; done; sleep 1'
 before=$(up_ms) from=$(host_ms)
 clock step 1h
@@ -145,7 +146,9 @@ check "a timer an hour ahead fired" "$fired" 1 1
 faults='soft lockup|hard lockup|clocksource.*(unstable|skew)|hung_task|backwards'
 complaints() {
   adb shell dmesg >"$out/dmesg-now.txt"
-  grep -iE 'rcu.*stall' "$out/dmesg-now.txt" >>"$out/rcu.txt" || true
+  grep -iE 'rcu.*stall' "$out/dmesg-now.txt" | grep -vxFf "$out/rcu.txt" >"$out/rcu-now.txt" || true
+  cat "$out/rcu-now.txt" >>"$out/rcu.txt"
+  ! grep -qv rcu_tasks "$out/rcu-now.txt" || echo step >>"$out/rcu-steps.txt"
   grep -iE "$faults" "$out/dmesg-now.txt" >"$out/complaints-now.txt" || true
   if [ -s "$out/complaints-now.txt" ]; then
     tee -a "$out/complaints.txt" <"$out/complaints-now.txt" >&2
@@ -154,6 +157,7 @@ complaints() {
   grep -c . "$out/complaints-now.txt" || true
 }
 : >"$out/rcu.txt"
+: >"$out/rcu-steps.txt"
 check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
 # Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
 # Five times: a CPU caught in its timer interrupt, about to arm its next timer, is a matter of luck.
@@ -197,19 +201,26 @@ done <"$out/clocks.txt"
 
 check "complaints from the guest's kernel" "$(complaints)" 0 0
 cp "$out/dmesg-now.txt" "$out/dmesg.txt"
-sort -u "$out/rcu.txt" | tee -a "$out/report.txt"
+tee -a "$out/report.txt" <"$out/rcu.txt"
 # RCU's tasks detector has no way to hear that the host stopped the guest, so its lines aren't counted. The
-# CPU detector has one, and still misses it now and then (one step in 50, 2026-12-25). More than one in
+# CPU detector has one, and still misses it now and then (2 steps in 150, 2026-12-25). More than one of
 # these six steps says the guest isn't told.
-check "RCU stalls on a CPU over all the steps" "$(sort -u "$out/rcu.txt" | grep -vc 'rcu_tasks' || true)" 0 1
+check "steps in which RCU saw a CPU stall" "$(grep -c . "$out/rcu-steps.txt" || true)" 0 1
 
-adb reboot
-for _ in $(seq 1 900); do
+console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
+from=$(host_ms)
+# adb waits for the device to go away, which a guest that is already shutting down may not tell it.
+adb reboot || echo "adb reboot didn't return: $?"
+for _ in $(seq 1 600); do
   [ "$(grep -c '^emu: boot completed in' "$out/emu.log")" -lt 2 ] || break
   kill -0 "$pid" 2>/dev/null || { echo "::error::emu exited in the reboot" && exit 1; }
   sleep 0.2
 done
-check "boots completed" "$(grep -c '^emu: boot completed in' "$out/emu.log")" 2 2
+cp "$console" "$out/console.log"
+boots=$(grep -c '^emu: boot completed in' "$out/emu.log")
+echo "the reboot took $(($(host_ms) - from)) ms"
+[ "$boots" = 2 ] || tail -40 "$out/console.log"
+check "boots completed" "$boots" 2 2
 clock status
 lead=$(tail -n 1 "$out/clock.txt" | sed -n 's/.*lead_ns=\(-\{0,1\}[0-9]*\).*/\1/p')
 check "ns the clock leads after a reboot" "$lead" -1000000 1000000
