@@ -150,10 +150,17 @@ pub(crate) fn linear(s: &CpuState, n: usize, offset: u64, size: usize, write: bo
     if fits { Ok(segment.base.wrapping_add(offset) & 0xffff_ffff) } else { Err(fault()) }
 }
 
-/// Whether the access raises #AC: misaligned data at CPL 3 with CR0.AM and RFLAGS.AC. After any page
-/// fault (SDM table 7-2).
+/// Whether the access raises #AC: misaligned data at CPL 3 with CR0.AM and RFLAGS.AC. After what the
+/// segment has against it, and before any page fault: SDM table 7-2 leaves the order of an instruction's
+/// own faults to the CPU, and every one measured (Intel's and AMD's, crates/emu-x86diff) does it so.
 pub(crate) fn misaligned(s: &CpuState, at: u64, size: usize) -> bool {
     at & (size as u64 - 1) != 0 && s.rflags & rflags::AC != 0 && s.cr0 & cr0::AM != 0 && s.cpl() == 3
+}
+
+/// [`linear`], for an access that has to be aligned when alignment is checked.
+fn aligned(s: &CpuState, n: usize, offset: u64, size: usize, write: bool) -> Result<u64, Exception> {
+    let at = linear(s, n, offset, size, write)?;
+    if misaligned(s, at, size) { Err(Exception::alignment()) } else { Ok(at) }
 }
 
 /// How many of `len` bytes come before linear addresses start again at 0: all, but for an access that
@@ -174,7 +181,7 @@ pub(crate) fn read_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, in
 pub(crate) fn write_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
     let (first, rest) = from.split_at(before_wrap(s, at, from.len()));
     if !rest.is_empty() {
-        env.update(s, 0, rest.len(), false, &mut |_| None)?;
+        probe_linear(s, env, at, from.len())?;
     }
     env.write(s, at, by, first)?;
     if rest.is_empty() { Ok(()) } else { env.write(s, 0, by, rest) }
@@ -182,27 +189,22 @@ pub(crate) fn write_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, f
 
 /// Reads `size` bytes (1 to 8) at `offset` in segment `n`.
 pub(crate) fn read<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, size: usize) -> Result<u64, Exception> {
-    let at = linear(s, n, offset, size, false)?;
+    let at = aligned(s, n, offset, size, false)?;
     let mut bytes = [0; 8];
     read_linear(s, env, at, by(s), &mut bytes[..size])?;
-    if misaligned(s, at, size) { Err(Exception::alignment()) } else { Ok(u64::from_le_bytes(bytes)) }
+    Ok(u64::from_le_bytes(bytes))
 }
 
 /// Writes the low `size` bytes (1 to 8) of `value` at `offset` in segment `n`.
 pub(crate) fn write<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, size: usize, value: u64) -> Result<(), Exception> {
-    let at = linear(s, n, offset, size, true)?;
-    if misaligned(s, at, size) {
-        probe_linear(s, env, at, size)?;
-        return Err(Exception::alignment());
-    }
+    let at = aligned(s, n, offset, size, true)?;
     write_linear(s, env, at, by(s), &value.to_le_bytes()[..size])
 }
 
 /// Raises what a write of `size` bytes (1 to 16) at `offset` in segment `n` would, and writes nothing.
 pub(crate) fn probe<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, size: usize) -> Result<(), Exception> {
-    let at = linear(s, n, offset, size, true)?;
-    probe_linear(s, env, at, size)?;
-    if misaligned(s, at, size) { Err(Exception::alignment()) } else { Ok(()) }
+    let at = aligned(s, n, offset, size, true)?;
+    probe_linear(s, env, at, size)
 }
 
 fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize) -> Result<(), Exception> {
@@ -223,11 +225,7 @@ pub(crate) fn update<E: Env>(
     locked: bool,
     f: &mut dyn FnMut(u128) -> Option<u128>,
 ) -> Result<(), Exception> {
-    let at = linear(s, n, offset, size, true)?;
-    if misaligned(s, at, size) {
-        probe_linear(s, env, at, size)?;
-        return Err(Exception::alignment());
-    }
+    let at = aligned(s, n, offset, size, true)?;
     if before_wrap(s, at, size) == size {
         return env.update(s, at, size, locked, f);
     }
