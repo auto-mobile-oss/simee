@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeMode, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
@@ -361,6 +361,10 @@ impl<'a> Vcpu<'a> {
             count.interprets(Some(&known.insn));
         }
         let s = self.regs.get_mut();
+        // Unlike a POPF or an IRET, one that turns TF on has its trap at once.
+        if matches!(known.insn.op(), Op::Sysret | Op::Sysretq) && s.gpr[11] & rflags::TF != 0 {
+            return turn(s, &mut self.bus, self.inner.decodes).map(|_| ());
+        }
         match step(s, &mut self.bus, &known.insn) {
             Ok(Step::Unsupported) => Err(Stop::Unsupported),
             Ok(_) => Ok(()),

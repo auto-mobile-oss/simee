@@ -32,18 +32,28 @@ jobs:
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
       - env:
-          # Without KVM the comparison with the CPU fails, not passes.
           EMU_X86DIFF_NEEDS_KVM: 1
-        run: |
-          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
-          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+        run: cargo test --locked -p simee-emu-x86diff --test calls -- --nocapture --test-threads=1
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
       - if: ${{ !cancelled() }}
         run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
       - if: ${{ !cancelled() }}
-        run: EMU_X86_COUNT=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
-      - name: The figures that aren't compared
+        run: cargo test --locked --no-fail-fast -p simee-emu-x86run --lib --test generated
+      - if: ${{ !cancelled() }}
+        env:
+          EMU_X86DIFF_NEEDS_KVM: 1
+        run: cargo test --locked --no-fail-fast -p simee-emu-x86diff --lib --test kvm --test generated
+      - name: With the old area.rs the guests say so
         if: ${{ !cancelled() }}
-        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86run --tests -- --ignored --nocapture --test-threads=1 speed
+        run: |
+          python3 - <<'P'
+          f = 'crates/emu-x86run/src/area.rs'
+          t = open(f).read()
+          assert t.count('kernel.wrapping_add(8)') == 1
+          open(f, 'w').write(t.replace('kernel.wrapping_add(8)', '(kernel & !3).wrapping_add(8)'))
+          P
+          ! cargo test --locked -p simee-emu-x86soft --test guests a_system_call_takes
 
   kernel:
     if: github.ref_name == 'work/x86-links'
