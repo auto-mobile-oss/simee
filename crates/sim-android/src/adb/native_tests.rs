@@ -219,7 +219,11 @@ impl Dev {
             }
             self.send(Message::new(wire::A_OKAY, local, remote, Vec::new()))?;
             let mut s = Svc { dev: &mut self, local, remote, inbox: Vec::new(), host_closed: false };
-            if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
+            if s.dev.opts.hang_logcat && service.starts_with("exec:'logcat'") {
+                // A guest that stopped (paused, or hung): it neither answers nor hangs up.
+                std::thread::sleep(Duration::from_secs(60));
+                return Ok(());
+            } else if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
                 s.shell_v2(cmd)?;
             } else if let Some(cmd) = service.strip_prefix("shell:") {
                 let (out, _, _) = s.dev.run(cmd);
@@ -250,10 +254,6 @@ impl Dev {
                     s.inbox.clear();
                     s.write(&sim_a11y::wire::encode_frame(br#"{"t":"pong","up":7}"#)?)?;
                 }
-            } else if service == "exec:'logcat' '-v' 'threadtime' '-T' '500' '*:I'" && s.dev.opts.hang_logcat {
-                // A guest that stopped (paused, or hung): it neither answers nor hangs up.
-                std::thread::sleep(Duration::from_secs(60));
-                return Ok(());
             } else if service.starts_with("localabstract:") {
                 // A one-line agent: it reads a line and answers it upper-cased.
                 while !s.inbox.contains(&b'\n') && s.need(s.inbox.len() + 1)? {}
@@ -892,6 +892,7 @@ fn stopping_a_logcat_ends_its_reader_when_the_guest_hangs() {
     let crate::logcat::LogcatStream { mut reader, handle } = adb.logcat_stream().expect("logcat");
     let reading = std::thread::spawn(move || reader.read_to_end(&mut Vec::new()).map_err(|e| e.to_string()));
     std::thread::sleep(Duration::from_millis(200));
+    assert!(!reading.is_finished(), "the logcat runs until it is stopped");
     handle.stop();
     let stopped = Instant::now();
     while !reading.is_finished() {

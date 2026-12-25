@@ -211,7 +211,7 @@ fn run(target: &Target, format: AudioFormat, packets: &[Vec<u8>], pace: Duration
     };
     let result = send_all(&shared, &writer, format, packets, pace, drain);
     // Closing our side ends the reader whichever way the call went.
-    let _ = writer.lock().unwrap_or_else(|e| e.into_inner()).shutdown(std::net::Shutdown::Both);
+    crate::end_connection(&writer.lock().unwrap_or_else(|e| e.into_inner()));
     let _ = reader.join();
     let (count, bytes) = result?;
     Ok(Injected { packets: count, bytes, duration_ms: started.elapsed().as_millis() as u64 })

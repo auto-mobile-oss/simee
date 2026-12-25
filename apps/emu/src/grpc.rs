@@ -1839,26 +1839,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_an_evicted_connections_thread_ends_while_its_silent_client_stays() {
-        let (_srv, services) = server();
-        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
-        let addr = l.local_addr().expect("addr");
-        let slots = Arc::new(Slots::default());
-        let _silent = TcpStream::connect(addr).expect("connect");
-        let served = l.accept().expect("accept").0;
-        let slot = slots.take(&served, 1, Duration::ZERO, Instant::now()).expect("free");
-        let thread = std::thread::spawn(move || drop(serve(served, &services, "Bearer x", &Limits::default(), slot)));
-        std::thread::sleep(Duration::from_millis(200));
-        let _second = TcpStream::connect(addr).expect("connect");
-        let evicted = Instant::now();
-        let _slot = slots.take(&l.accept().expect("accept").0, 1, Duration::ZERO, evicted).expect("evicts");
-        while !thread.is_finished() && evicted.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("PROBE grpc evicted thread: finished {} after {:?}", thread.is_finished(), evicted.elapsed());
-    }
-
-    #[test]
     fn eviction_waits_for_the_grace() {
         let pair = || {
             let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");

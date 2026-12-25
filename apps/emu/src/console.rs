@@ -5,7 +5,7 @@
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
 #![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1135,7 +1135,7 @@ impl Slots {
             let at =
                 held.iter().position(|h| !h.authed.load(Ordering::Acquire) && now.saturating_duration_since(h.since) >= limits.grace)?;
             // Its thread ends on the closed socket; its own release then finds nothing to remove.
-            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+            emu_vmm::end_connection(&held.remove(at).sock);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let authed = Arc::new(AtomicBool::new(false));
@@ -2050,6 +2050,7 @@ mod tests {
         assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
         // Greeted: let its thread get to the read.
         std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "the session waits for its client");
         let _second = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
         let (newer, _) = listener.accept().expect("accept");
         let evicted = Instant::now();

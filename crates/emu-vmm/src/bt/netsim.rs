@@ -108,7 +108,7 @@ impl Link {
 
     fn hang_up(&self) {
         if let Some(s) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            crate::end_connection(&s);
         }
     }
 
@@ -124,7 +124,7 @@ impl Link {
         };
         if s.write_all(&frame(packet)).is_err() {
             // The reader sees the close too and reconnects.
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            crate::end_connection(s);
             *guard = None;
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
