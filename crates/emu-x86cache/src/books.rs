@@ -8,6 +8,7 @@
 //! exits may still be linked, and those links are taken away like any other when their targets go.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
@@ -114,7 +115,7 @@ pub struct Frame {
     first: At,
     /// The value of [`Books::changes`] when a line of it was last written, or unmarked.
     pub changed: u64,
-    /// The eviction that last looked at it.
+    /// The value of [`Books::sweeps`] when [`Books::clear_out`] last took a block of it.
     swept: u32,
 }
 
@@ -140,6 +141,11 @@ pub struct Books {
     /// 0 when they ran out.
     next_page: u32,
     evictions: u32,
+    sweeps: u32,
+    /// How many blocks of the oldest region [`Books::clear_out`] is through with.
+    cleared: usize,
+    /// The region the last block went in.
+    current: usize,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -204,6 +210,9 @@ impl Books {
             next_block: 0,
             next_page: 1,
             evictions: 0,
+            sweeps: 0,
+            cleared: 0,
+            current: 0,
         }
     }
 
@@ -225,18 +234,23 @@ impl Books {
     }
 
     pub fn page(&mut self, key: Packed) -> Option<PageId> {
-        let evictions = self.evictions;
-        if let Some(p) = self.pages.get_mut(&key.page()) {
-            p.asked = evictions;
-            return Some(p.id);
-        }
-        if self.next_page == 0 {
-            return None;
-        }
-        let id = PageId(self.next_page);
-        self.next_page = self.next_page.wrapping_add(1);
-        self.pages.insert(key.page(), Page { id, blocks: 0, asked: evictions });
-        Some(id)
+        self.numbered(key).map(|p| p.id)
+    }
+
+    /// The key's page, with a new number the first time. `None` when there are none left.
+    fn numbered(&mut self, key: Packed) -> Option<&mut Page> {
+        let (evictions, next) = (self.evictions, &mut self.next_page);
+        let page = match self.pages.entry(key.page()) {
+            Entry::Occupied(p) => p.into_mut(),
+            Entry::Vacant(_) if *next == 0 => return None,
+            Entry::Vacant(v) => {
+                let id = PageId(*next);
+                *next = next.wrapping_add(1);
+                v.insert(Page { id, blocks: 0, asked: evictions })
+            }
+        };
+        page.asked = evictions;
+        Some(page)
     }
 
     /// Marks a page of RAM as one with marked lines.
@@ -256,10 +270,10 @@ impl Books {
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
         let r = self.regions.region_of(entry) as usize;
-        let frame = self.frame(key.frame());
-        let next = frame.first;
+        self.current = r;
+        let at = At::new(r, self.region[r].blocks.len());
+        let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
         let region = &mut self.region[r];
-        let at = At::new(r, region.blocks.len());
         if region.blocks.is_empty() {
             region.first = id.0;
         }
@@ -279,13 +293,10 @@ impl Books {
         });
         region.exits.extend_from_slice(exits);
         region.points.extend_from_slice(points);
-        self.frame(key.frame()).first = at;
         if let Some(n) = next.get() {
             self.block(n).prev = at;
         }
-        if self.page(key).is_some()
-            && let Some(p) = self.pages.get_mut(&key.page())
-        {
+        if let Some(p) = self.numbered(key) {
             p.blocks += 1;
         }
         id
@@ -402,40 +413,61 @@ impl Books {
         lines
     }
 
-    /// Removes the oldest region's blocks. Which region, and the pages of RAM they came from.
-    pub fn remove_oldest(&mut self, table: &Table, host: &dyn Host) -> (u32, Vec<u64>) {
-        let oldest = self.regions.oldest();
-        let r = oldest as usize;
-        self.evictions = self.evictions.wrapping_add(1);
+    /// Whether the oldest region is the next to go: all hold code, and the last half of the newest is left.
+    pub fn is_crowded(&self) -> bool {
+        let used = |r: &Region| r.blocks.last().map_or(0, |b| b.entry + b.len);
+        let size = self.regions.region_size();
+        self.region.iter().all(|r| !r.blocks.is_empty()) && used(&self.region[self.current]) - self.current as u32 * size >= size / 2
+    }
+
+    /// Takes the next `most` blocks of the oldest region out of every list. How many, and the pages of RAM they
+    /// came from. When everyone is `stopped`, the region's own code isn't patched: nobody runs it again.
+    pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host) -> (usize, Vec<u64>) {
+        let r = self.regions.oldest() as usize;
+        let going = stopped.then_some(r);
+        self.sweeps = self.sweeps.wrapping_add(1);
         let mut frames = Vec::new();
-        for i in 0..self.region[r].blocks.len() {
-            let Record { alive, key, .. } = self.region[r].blocks[i];
-            if !alive {
-                continue;
+        let from = self.cleared;
+        self.cleared = self.region[r].blocks.len().min(from.saturating_add(most));
+        for i in from..self.cleared {
+            let Record { alive, key, exits_at, exits, .. } = self.region[r].blocks[i];
+            if alive {
+                self.remove(table, At::new(r, i), going, host);
+                let sweeps = self.sweeps;
+                let frame = self.frame(key.frame());
+                if frame.swept != sweeps {
+                    frame.swept = sweeps;
+                    frames.push(key.frame());
+                }
             }
-            self.remove(table, At::new(r, i), Some(r), host);
-            let evictions = self.evictions;
-            let frame = self.frame(key.frame());
-            if frame.swept != evictions {
-                frame.swept = evictions;
-                frames.push(key.frame());
+            for e in 0..usize::from(exits) {
+                let e = At::new(r, exits_at as usize + e);
+                let Exit { at, stub, to, .. } = *self.exit(e);
+                if to != NONE {
+                    self.unlink(e);
+                    if !stopped {
+                        host.patch(Patch { at, to: stub });
+                    }
+                }
             }
         }
-        // What is still linked goes to blocks in other regions, whose lists it has to leave.
-        for i in 0..self.region[r].exits.len() {
-            if self.region[r].exits[i].to != NONE {
-                self.unlink(At::new(r, i));
-            }
-        }
-        let region = &mut self.region[r];
+        (self.cleared - from, frames)
+    }
+
+    /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
+    pub fn empty_oldest(&mut self) -> u32 {
+        let oldest = self.regions.evict();
+        let region = &mut self.region[oldest as usize];
+        debug_assert_eq!(self.cleared, region.blocks.len());
         region.blocks.clear();
         region.exits.clear();
         region.points.clear();
+        self.cleared = 0;
         // A number asked for since the last eviction may be in a block that is about to be published.
-        let last = self.evictions.wrapping_sub(1);
+        let last = self.evictions;
         self.pages.retain(|_, p| p.blocks > 0 || p.asked == last);
-        self.regions.evict();
-        (oldest, frames)
+        self.evictions = last.wrapping_add(1);
+        oldest
     }
 
     /// The block, dead or alive, whose code has offset `host`, and its points.

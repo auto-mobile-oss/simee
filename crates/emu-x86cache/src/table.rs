@@ -122,11 +122,14 @@ fn unpack(v: u64) -> Block {
 }
 
 impl Bucket {
+    /// Looks at every slot: which one it is can't be predicted, and a wrong guess costs more.
     fn find(&self, key: Packed) -> Option<Block> {
-        self.slots.iter().find_map(|s| {
+        let found = self.slots.iter().fold(0, |found, s| {
             let v = s.block.load(Relaxed);
-            (s.pc.load(Relaxed) == key.pc && v & 1 == 1 && s.place.load(Relaxed) == key.place).then(|| unpack(v))
-        })
+            let hit = (s.pc.load(Relaxed) == key.pc) & (s.place.load(Relaxed) == key.place);
+            found | if hit { v } else { 0 }
+        });
+        (found & 1 == 1).then(|| unpack(found))
     }
 
     fn fill(&self, entries: &[Entry]) {

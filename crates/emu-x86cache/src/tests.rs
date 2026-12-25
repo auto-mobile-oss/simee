@@ -403,7 +403,9 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
     for seed in 0..6 {
         let (r, mut x) = (Rig::new(1 << 16), Mixer(seed));
         let mut known: Vec<Known> = Vec::new();
+        // The regions, oldest first; how many blocks of the oldest were retired; evictions.
         let mut order: Vec<u32> = Vec::new();
+        let (mut retired, mut evictions, mut all_retired) = (0, 0, 0);
         for step in 0..4000 {
             let pick = |x: &mut Mixer| key(1 + x.below(3), x.below(24) * 40);
             match x.below(100) {
@@ -433,6 +435,8 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                         Err(e) => {
                             assert_eq!((e, order.len()), (Refused::Full, 16));
                             let region = order.remove(0);
+                            evictions += 1;
+                            all_retired += std::mem::take(&mut retired);
                             assert_eq!(r.evict().gone(), &[region * 4096..(region + 1) * 4096]);
                             let gone: Vec<BlockId> = known.iter().filter(|b| b.entry / 4096 == region).map(|b| b.id).collect();
                             known.retain(|b| b.entry / 4096 != region);
@@ -440,7 +444,25 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                         }
                     }
                 }
-                45..90 if !known.is_empty() => {
+                45..50 => {
+                    let (most, before) = (x.below(6) as usize, retired);
+                    let mut gone = Vec::new();
+                    // In the order they were published, and dead ones count.
+                    let newest = known.last().map_or(0, |b| b.entry + b.len);
+                    if order.len() == 16 && newest - order[15] * 4096 >= 2048 {
+                        let of_oldest = |b: &&mut Known| b.entry / 4096 == order[0];
+                        for b in known.iter_mut().filter(of_oldest).skip(retired).take(most) {
+                            if b.alive {
+                                gone.push(b.id);
+                            }
+                            (b.alive, retired) = (false, retired + 1);
+                            b.to.fill(None);
+                        }
+                    }
+                    assert_eq!(r.cache.retire(most, &r.m), retired - before);
+                    unlink(&mut known, &gone);
+                }
+                50..90 if !known.is_empty() => {
                     let f = x.below(known.len() as u64) as usize;
                     let i = x.below(4) as usize;
                     let Some(&(_, target)) = known[f].exits.get(i) else { continue };
@@ -467,7 +489,11 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                 check(&r, &known);
             }
         }
-        assert!(order.len() == 16 && known.iter().any(|b| b.to.iter().any(Option::is_some)), "seed {seed} tested little");
+        let links = known.iter().flat_map(|b| &b.to).flatten().count();
+        assert!(
+            evictions > 20 && all_retired > 20 && links > 0,
+            "seed {seed}: {evictions} evictions, {all_retired} retired, {links} links"
+        );
     }
 }
 
@@ -515,6 +541,14 @@ fn no_vcpu_enters_an_old_block() {
     let next = |l: usize| (l + 1) % LINES;
     let (evictions, fast, linked_up) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
 
+    let fill = |cpu: usize, page: usize| {
+        let tag = &m.tags[cpu][page];
+        let allowed = cache.allow_writes(page as u64 * 4096, || tag.store(true, Relaxed));
+        if !allowed {
+            tag.store(false, Relaxed);
+        }
+        allowed
+    };
     let vcpu = |cpu: usize| {
         let mut x = Mixer(cpu as u64 + 1);
         let mut jumps = [None::<u32>; LINES];
@@ -527,10 +561,7 @@ fn no_vcpu_enters_an_old_block() {
             match x.below(20) {
                 // A TLB fill for a write.
                 0..2 => {
-                    let tag = &m.tags[cpu][page];
-                    if !cache.allow_writes(frame, || tag.store(true, Relaxed)) {
-                        tag.store(false, Relaxed);
-                    }
+                    fill(cpu, page);
                     continue;
                 }
                 // An instruction that stores to code, or something that fills the page.
@@ -540,7 +571,10 @@ fn no_vcpu_enters_an_old_block() {
                     let ((), removed) = cache.store(at, len, &m, || all.clone().for_each(|l| own[l] = ram[l].fetch_add(1, Relaxed) + 1));
                     removed.start(&grace, Some(cpu)).wait(&|c| m.poke(c));
                     all.for_each(|l| _ = settled[l].fetch_max(own[l], Release));
-                    continue;
+                    if n == 2 || !fill(cpu, page) {
+                        continue;
+                    }
+                    // Nothing on the page is code, so now it stores there as translated code does.
                 }
                 _ => {}
             }
@@ -562,7 +596,7 @@ fn no_vcpu_enters_an_old_block() {
             let mut now: Option<Block> = None;
             for _ in 0..8 {
                 // Translated code stores through a tag it has checked, and nobody hears of it.
-                if x.below(8) == 0 && m.tags[cpu][1 + l / 6].load(Relaxed) {
+                if x.below(3) == 0 && m.tags[cpu][1 + l / 6].load(Relaxed) {
                     own[l] = ram[l].fetch_add(1, Relaxed) + 1;
                     fast.fetch_add(1, Relaxed);
                 }
@@ -596,6 +630,7 @@ fn no_vcpu_enters_an_old_block() {
             let mut u = unit(if x.below(4) == 0 { 1024 } else { 16 }, l as u32, 64, &[(kind, key(next(l)).pc)]);
             u.code[8..12].copy_from_slice(&48u32.to_le_bytes());
             u.code[12..16].copy_from_slice(&(value as u32).to_le_bytes());
+            cache.retire(2, &m);
             if cache.publish(&source, &key(l), &u, &m) == Err(Refused::Full) {
                 let stopped = grace.exclusive(Some(cpu), &|c| m.poke(c));
                 let _ = cache.evict(&stopped, &m);

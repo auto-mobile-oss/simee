@@ -65,8 +65,13 @@ fn speed_lookup() {
     for blocks in [20_000, 200_000, 1_000_000] {
         let grace = Grace::new(4);
         let (cache, _) = filled(blocks, &grace);
+        const N: u64 = 5_000_000;
+        let (mut x, started) = (Mixer(0), Instant::now());
+        for _ in 0..N {
+            black_box(key(x.below(blocks)));
+        }
+        per("making a key, in each lookup below", N, started);
         for threads in [1, 4] {
-            const N: u64 = 5_000_000;
             let started = Instant::now();
             std::thread::scope(|s| {
                 for t in 0..threads {
@@ -159,9 +164,29 @@ fn speed_link_invalidate_evict() {
     }
     per("enter and leave", 1_000_000, started);
 
-    for _ in 0..3 {
+    let mut most = 0.0f64;
+    let started = Instant::now();
+    let mut retired = 0;
+    // A million blocks leave three regions empty. The last has to be half full.
+    let u = unit(1);
+    for n in 1_000_000..1_270_000 {
+        let source = cache.watch(key(n).frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
+        cache.publish(&source, &key(n), &u, &Nowhere).expect("room");
+    }
+    per("watch and publish, when the table is large", 270_000, started);
+    loop {
+        let started = Instant::now();
+        match cache.retire(500, &Nowhere) {
+            0 => break,
+            n => retired += n,
+        }
+        most = most.max(started.elapsed().as_secs_f64() * 1e6);
+    }
+    println!("retiring {retired} blocks, 500 at a time: {most:.0} us at most");
+    for _ in 0..4 {
         let started = Instant::now();
         let _ = cache.evict(&grace.exclusive(None, &|_| ()), &Nowhere);
-        println!("evicting a region of 16 MiB (80,000 blocks): {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+        // The first was retired.
+        println!("evicting a region of 16 MiB (80,000 blocks): {:.2} ms", started.elapsed().as_secs_f64() * 1e3);
     }
 }
