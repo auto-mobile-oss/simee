@@ -266,16 +266,40 @@ pub fn runs_alone(insn: &Insn) -> bool {
     changes_the_machine(insn.op())
         || is_far(insn)
         || insn.op() == Op::Retf
+        // What the CPU keeps of the descriptor is only read there ([`crate::outcome::System`]).
+        || loads_data_segment(insn)
         || insn.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr() || r.is_dr() || r.is_tr()))
+}
+
+fn loads_data_segment(insn: &Insn) -> bool {
+    match insn.op() {
+        Op::Lds | Op::Les | Op::Lfs | Op::Lgs => true,
+        Op::Mov | Op::Pop => matches!(insn.operand(0), Some(emu_x86dec::Operand::Reg(r)) if r.is_segment_register()),
+        _ => false,
+    }
 }
 
 /// Why two runs of `insn` on one CPU may differ, or it can't be run at all.
 pub fn no_answer(insn: &Insn) -> Option<&'static str> {
     match insn.op() {
         Op::Rdtsc | Op::Rdtscp | Op::Rdpmc => Some("reads a counter that never stops"),
+        Op::Int3 => Some("ends every case: the engines answer it themselves"),
         Op::Rsm => Some("leaves system management mode, which no case is in: #UD, and KVM emulates it"),
         _ => None,
     }
+}
+
+/// Whether KVM is known not to run a case with one of `insns`, by its own words. Anything else that has no answer fails
+/// a run: it would compare nothing.
+pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
+    let has = |ops: &[Op]| insns.iter().any(|i| ops.contains(&i.op()));
+    // AMD's CPUs refuse SYSENTER in long mode, and KVM then emulates it, but not for a guest told it has Intel's.
+    let sysenter = has(&[Op::Sysenter]) && why.contains("couldn't emulate");
+    // Once a case has turned paging off or taken other tables it runs what is at that address in physical memory, or
+    // outside it.
+    let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
+    let outside = ["couldn't emulate", "MmioRead", "MmioWrite"];
+    sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
 
 #[cfg(test)]
@@ -329,5 +353,20 @@ mod tests {
         assert_eq!(of(Mode::Bits64, &[0xd8, 0xc1]), Group::X87);
         assert_eq!(of(Mode::Bits64, &[0x0f, 0x58, 0xc1]), Group::Sse);
         assert_eq!(of(Mode::Bits64, &[0xf2, 0x0f, 0x38, 0xf0, 0xc1]), Group::Integer, "crc32");
+    }
+    #[test]
+    fn only_what_is_listed_may_have_no_answer() {
+        let insns = |bytes: &[u8]| vec![decode_alike(Mode::Bits64, bytes, 0).expect("an instruction")];
+        let why = "KVM internal error 1: it couldn't emulate an instruction (data [])";
+        assert!(cannot_run(&insns(&[0x0f, 0x34]), why) && !cannot_run(&insns(&[0x0f, 0x34]), "a triple fault"));
+        assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), why) && !cannot_run(&insns(&[0x0f, 0x23, 0xc0]), why));
+        assert!(!cannot_run(&insns(&[0x90]), why) && !cannot_run(&insns(&[0x0f, 0x58, 0xc1]), "not implemented: no interpreter"));
+    }
+
+    #[test]
+    fn a_data_segments_load_runs_alone() {
+        let alone = |bytes: &[u8]| runs_alone(&decode_alike(Mode::Bits32, bytes, 0).expect("an instruction"));
+        assert!(alone(&[0x8e, 0xd8]) && alone(&[0x1f]) && alone(&[0x0f, 0xb4, 0x00]), "mov ds, ax; pop ds; lfs");
+        assert!(!alone(&[0x8c, 0xd8]) && !alone(&[0x1e]), "mov ax, ds; push ds");
     }
 }

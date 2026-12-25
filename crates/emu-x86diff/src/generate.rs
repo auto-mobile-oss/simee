@@ -108,6 +108,11 @@ fn sample(mode: Mode, e: &Encoding) -> Option<Insn> {
     decode_alike(mode, &bytes, CODE)
 }
 
+/// Why no case has `form`, if so ([`forms::no_answer`]).
+pub fn never_made(mode: Mode, form: Form) -> Option<&'static str> {
+    forms::forms(mode).get(&form).and_then(|e| sample(mode, &e[0])).and_then(|insn| no_answer(&insn))
+}
+
 /// The group of `form`, from any mode that has it.
 pub fn group_of(form: Form) -> Option<Group> {
     [Mode::Bits64, Mode::Bits32, Mode::Bits16]

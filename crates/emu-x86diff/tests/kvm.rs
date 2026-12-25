@@ -13,7 +13,7 @@ use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::engine::{Engine, Planted};
 use simee_emu_x86diff::forms::Group;
-use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
+use simee_emu_x86diff::kvm::{Kvm, host_cpu};
 use simee_emu_x86diff::outcome::{End, Outcome};
 
 fn kvm() -> Option<Kvm> {
@@ -100,6 +100,8 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
         ("64 kernel code=f4", Some(End::Halt)),
         // lidt [rax] of zeros, then ud2: nothing can deliver it.
         ("64 kernel code=0f01180f0b rax=4000 mem=4000:00000000000000000000", Some(End::Shutdown)),
+        // The same after sti, whose hold on interrupts is still on then: with it and IF clear no Intel CPU enters a guest.
+        ("64 kernel code=0f0118fb0f0b flags=2 rax=4000 mem=4000:00000000000000000000", Some(End::Shutdown)),
         // jmp to itself
         ("64 user code=ebfe", Some(End::Hang)),
         // cli; jmp to itself
@@ -128,6 +130,36 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
     assert_eq!(system("64 kernel code=ef rdx=60 rax=12345678").ports, [(0x60, vec![0x78, 0x56, 0x34, 0x12])]);
     assert_eq!(system("64 kernel code=0f30 rcx=c0000082 rax=5000").system.unwrap().msrs[1], 0x5000);
     assert_eq!(system("64 kernel code=0f01f8 gsbase=4000").gs_base, 0x5100);
+}
+
+/// What only a case of its own shows: CR8, and what a data segment register keeps of its descriptor.
+#[test]
+fn a_case_starts_from_its_own_cr8_and_shows_its_segments_whole() {
+    let Some(mut kvm) = kvm() else { return };
+    let mut run = |text: &str| kvm.alone(&text.parse().unwrap()).0;
+    // mov cr8, rax; then mov rax, cr8 reads 0 again.
+    assert_eq!(run("64 kernel code=440f22c0 rax=5").system.unwrap().cr8, 5);
+    assert_eq!(run("64 kernel code=440f20c0 rax=9").gpr[0], 0);
+    // mov ds, eax with the small segment, then the null one, whose rest nothing can read.
+    let small = run("32 user code=8ed8 rax=6b").system.unwrap().data[0];
+    assert_eq!((small.selector, small.base, small.limit, small.attrs), (0x6b, 0x4000, 0x1fff, 0x40f3));
+    let null = run("32 user code=8ed8 rax=0").system.unwrap().data[0];
+    assert_eq!((null.selector, null.base, null.limit, null.attrs), (0, 0, 0, 0));
+}
+
+/// KVM's own answers are marked, the CPU's aren't.
+#[test]
+fn an_instruction_kvm_emulates_is_marked() {
+    let Some(mut kvm) = kvm() else { return };
+    if !kvm.counts() {
+        eprintln!("skipped: this kernel doesn't count what KVM emulates");
+        return;
+    }
+    // add; ud2; then outsb, which KVM reads the guest's memory for, alone and among others.
+    let cases = ["64 user code=4801c8", "64 user code=0f0b", "64 kernel code=6e rdx=60 rsi=4000"].map(|c| c.parse::<Case>().unwrap());
+    let marks = |outcomes: Vec<Outcome>| outcomes.iter().map(|o| o.emulated).collect::<Vec<_>>();
+    assert_eq!(marks(kvm.run(&cases)), [false, false, true]);
+    assert_eq!(marks(cases.iter().map(|c| kvm.alone(c).0).collect()), [false, false, true]);
 }
 
 /// The real CPU, asked after every batch whether it still runs a plain case as at first.
@@ -174,14 +206,7 @@ fn a_cpu_agrees_with_itself() {
         let plan = Plan { modes: vec![mode], cases: 24, threads: 4, ..Plan::default() };
         let report = campaign::run(&plan, &Checked::engine, &real, &campaign::all).expect("both engines");
         println!("{}-bit code:\n{report}", mode.bits());
-        wrong += report.failures.len();
-        // KVM can't emulate SYSENTER, which AMD's CPUs refuse in long mode, for a guest it told it has Intel's.
-        // Nor what a case runs into once it has turned paging off, on Intel's.
-        let known = |why: &str| {
-            let on = if is_amd() { "Sysenter" } else { "Mov_cr" };
-            why.starts_with(on) && why.contains("couldn't emulate")
-        };
-        wrong += report.skipped.keys().filter(|why| !known(why)).count();
+        wrong += usize::from(!report.passed());
     }
     assert_eq!(wrong, 0);
 }
@@ -231,7 +256,9 @@ fn one_instruction_at_a_time_is_the_same() {
     let plan = Plan { modes, groups: vec![Group::Integer], cases: 12, threads: 4, ..Plan::default() };
     let report = campaign::run(&plan, &real, &steps, &campaign::all).expect("both engines");
     println!("{report}");
-    assert!(report.failures.is_empty());
+    // A case that jumps back may run more instructions than this engine takes one by one.
+    let tired = |why: &String| why.contains("not one instruction after another");
+    assert!(report.failures.is_empty() && report.missed.is_empty() && report.unanswered.keys().all(tired));
 }
 
 #[test]
@@ -246,6 +273,22 @@ fn a_wrong_flag_is_found() {
         }
     });
     assert!(found.iter().all(|f| f.differences.len() == 1 && f.differences[0].what == "flags"));
+}
+
+#[test]
+fn a_wrong_bit_scan_is_found() {
+    if kvm().is_none() {
+        return;
+    }
+    // BSF one bit off, whenever there was one to find.
+    let found = finds(Op::Bsf, "Bsf_r32_rm32", |insn, _, after| {
+        if let (Op::Bsf, Some(Operand::Reg(r)), End::Vector { vector: 3, .. }) = (insn.op(), insn.operand(0), &after.end)
+            && after.rflags & rflags::ZF == 0
+        {
+            after.gpr[r.full_register().number()] ^= 1;
+        }
+    });
+    assert!(found.iter().all(|f| f.differences.len() == 1));
 }
 
 #[test]
