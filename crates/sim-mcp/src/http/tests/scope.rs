@@ -1,13 +1,13 @@
 //! Session-scoped tokens (#4282) over real loopback sockets: two sessions, each token confined to
-//! its own device, and dead after `session_close` or the lease's end.
+//! its own device, and dead after `session_close` or the session's end.
 
 use super::*;
 use crate::backend::Backend;
 
-/// A lease that ends `secs` from now, as `session_open` answers one.
-fn opened(session: &str, device: &str, secs: u64) -> Value {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock").as_millis() as u64;
-    json!({"session": session, "device": device, "lease": {"owner": format!("session:{session}"), "expires_at_ms": now + secs * 1000}})
+/// What `session_open` answers.
+fn opened(session: &str, device: &str) -> Value {
+    let owner = format!("session:{session}");
+    json!({"session": session, "device": device, "owner": owner, "lease": {"owner": owner}})
 }
 
 /// The fake, plus `info`: a device's own name resolves to itself, as the real one resolves it.
@@ -30,7 +30,6 @@ struct Farm {
     running: Running,
     fake: Arc<Fake>,
     scratch: Scratch,
-    clock: Clock,
     admin: Client,
 }
 
@@ -38,7 +37,6 @@ impl Farm {
     fn new(tag: &str) -> Farm {
         let scratch = Scratch::new(tag);
         let (token_file, dir) = (scratch.0.join("state/mcp-token"), scratch.0.join("state/mcp-sessions"));
-        let clock = Clock::default();
         let fake = Arc::new(Fake::with_devices());
         let mut config = Config::new("127.0.0.1:0".parse().expect("addr"));
         config.toolsets = Toolsets::all();
@@ -46,7 +44,6 @@ impl Farm {
         config.timing = timing();
         config.token_file = Some(token_file.clone());
         config.scope_dir = Some(dir);
-        config.clock = clock.clone();
         let running = start(Arc::new(Resolving(fake.clone())), config).expect("the server starts");
         fake.answer(
             "devices",
@@ -58,12 +55,12 @@ impl Farm {
         let mut admin = Client::connect(running.addr());
         admin.token = Some(std::fs::read_to_string(&token_file).expect("token").trim().to_owned());
         admin.initialize("2025-11-25");
-        Farm { running, fake, scratch, clock, admin }
+        Farm { running, fake, scratch, admin }
     }
 
     /// Opens a session on `device` through the admin token; the scoped token's value.
-    fn open(&mut self, session: &str, device: &str, secs: u64, mcp: Value) -> (Value, String) {
-        self.fake.answer("session_open", Ok(opened(session, device, secs)));
+    fn open(&mut self, session: &str, device: &str, mcp: Value) -> (Value, String) {
+        self.fake.answer("session_open", Ok(opened(session, device)));
         let call = json!({"name": "session_open", "arguments": {"requirements": {"platform": "android"}, "mcp": mcp}});
         let reply = self.admin.call("tools/call", call);
         assert_ne!(reply["result"]["isError"], json!(true), "{reply}");
@@ -93,11 +90,10 @@ fn is_error(reply: &Value) -> bool {
 #[test]
 fn each_token_is_refused_on_the_others_device_and_on_fleet_tools() {
     let mut farm = Farm::new("scope-two");
-    let (one, token_one) = farm.open("s-one", "phone-a", 3600, json!({"toolsets": ["core"]}));
-    let (_, token_two) = farm.open("s-two", "phone-b", 3600, json!({"toolsets": ["core"]}));
+    let (one, token_one) = farm.open("s-one", "phone-a", json!({"toolsets": ["core"]}));
+    let (_, token_two) = farm.open("s-two", "phone-b", json!({"toolsets": ["core"]}));
     assert_ne!(token_one, token_two);
     assert_eq!(one["mcp"]["url"], format!("http://{}/mcp", farm.running.addr()));
-    assert!(one["mcp"]["expires_at_ms"].as_u64().is_some(), "{one}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -130,6 +126,9 @@ fn each_token_is_refused_on_the_others_device_and_on_fleet_tools() {
     let shots = farm.fake.called("screenshot");
     let devices: Vec<&str> = shots.iter().filter_map(|p| p["device"].as_str()).collect();
     assert_eq!(devices, ["phone-a", "phone-b"], "{shots:?}");
+    // And carries the session's owner: it is a call in the session, which keeps it (#5119).
+    let owners: Vec<&str> = shots.iter().filter_map(|p| p["owner"].as_str()).collect();
+    assert_eq!(owners, ["session:s-one", "session:s-two"], "{shots:?}");
     // The admin token still reaches every device and the fleet tools.
     assert!(names(&farm.admin.call("tools/list", json!({}))).iter().any(|t| t == "pool_run"));
 }
@@ -137,7 +136,7 @@ fn each_token_is_refused_on_the_others_device_and_on_fleet_tools() {
 #[test]
 fn a_scoped_token_without_a_session_is_confined_too() {
     let mut farm = Farm::new("scope-stateless");
-    let (_, token) = farm.open("s-one", "phone-a", 3600, json!({}));
+    let (_, token) = farm.open("s-one", "phone-a", json!({}));
     let mut client = Client::connect(farm.running.addr());
     client.token = Some(token);
     let (reply, _) = client.request("tools/call", modern(json!({"name": "screenshot", "arguments": {"device": "phone-b"}}), false));
@@ -152,7 +151,7 @@ fn a_scoped_token_without_a_session_is_confined_too() {
 #[test]
 fn a_scoped_token_keeps_the_toolsets_it_was_opened_with() {
     let mut farm = Farm::new("scope-choosing");
-    let (_, token) = farm.open("s-one", "phone-a", 3600, json!({"toolsets": ["core"]}));
+    let (_, token) = farm.open("s-one", "phone-a", json!({"toolsets": ["core"]}));
     let mut client = Client::connect(farm.running.addr());
     client.token = Some(token.clone());
     let found = client.call("server/discover", modern(json!({}), false))["result"].clone();
@@ -171,7 +170,7 @@ fn a_scoped_token_keeps_the_toolsets_it_was_opened_with() {
 #[test]
 fn the_toolsets_asked_for_are_the_only_ones_served() {
     let mut farm = Farm::new("scope-toolsets");
-    let (_, token) = farm.open("s-one", "phone-a", 3600, json!({"toolsets": ["core"], "tools_disabled": ["screenshot"]}));
+    let (_, token) = farm.open("s-one", "phone-a", json!({"toolsets": ["core"], "tools_disabled": ["screenshot"]}));
     let mut client = farm.scoped(&token);
     let listed = names(&client.call("tools/list", json!({})));
     assert!(!listed.iter().any(|t| t == "screenshot"), "`tools_disabled` removes it: {listed:?}");
@@ -183,8 +182,8 @@ fn the_toolsets_asked_for_are_the_only_ones_served() {
 #[test]
 fn session_close_revokes_the_token_before_the_device_is_reset() {
     let mut farm = Farm::new("scope-close");
-    let (one, token) = farm.open("s-one", "phone-a", 3600, json!({}));
-    let (_, other) = farm.open("s-two", "phone-b", 3600, json!({}));
+    let (one, token) = farm.open("s-one", "phone-a", json!({}));
+    let (_, other) = farm.open("s-two", "phone-b", json!({}));
     let file = PathBuf::from(one["mcp"]["token_file"].as_str().expect("file"));
     let mut client = farm.scoped(&token);
     assert!(!names(&client.call("tools/list", json!({}))).is_empty());
@@ -210,23 +209,29 @@ fn session_close_revokes_the_token_before_the_device_is_reset() {
     assert!(!names(&farm.scoped(&other).call("tools/list", json!({}))).is_empty());
 }
 
+/// The server heartbeats a session whose client can't, and learns from that when it ended.
 #[test]
-fn the_token_dies_when_the_lease_ends() {
-    let mut farm = Farm::new("scope-lease");
-    let (_, token) = farm.open("s-one", "phone-a", 60, json!({}));
+fn the_token_dies_when_the_session_ends() {
+    let mut farm = Farm::new("scope-ended");
+    farm.fake.answer("session_heartbeat", Ok(json!({"session": "s-one"})));
+    let (_, token) = farm.open("s-one", "phone-a", json!({}));
     let mut client = farm.scoped(&token);
     assert!(!names(&client.call("tools/list", json!({}))).is_empty());
-    farm.clock.advance(Duration::from_secs(61));
+    farm.fake.answer("session_heartbeat", Err("session_ended: session `s-one` was released (idle_timeout)".into()));
+    let deadline = Instant::now() + WAIT;
+    while farm.scratch.0.join("state/mcp-sessions/s-one.token").exists() {
+        assert!(Instant::now() < deadline, "the ended session's token stays");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let (reply, _) = client.request("tools/list", json!({}));
     assert_eq!(reply.status, 401, "{reply:?}");
-    assert!(!farm.scratch.0.join("state/mcp-sessions/s-one.token").exists());
 }
 
 #[test]
 fn a_scoped_endpoint_needs_an_authenticated_server_and_a_valid_ask() {
     // No authentication: a token would protect nothing, so none is made, and no session stays open.
     let rig = Rig::new();
-    rig.fake.answer("session_open", Ok(opened("s-one", "phone", 60)));
+    rig.fake.answer("session_open", Ok(opened("s-one", "phone")));
     rig.fake.answer("session_close", Ok(json!({})));
     let mut client = rig.client();
     client.initialize("2025-11-25");
@@ -242,7 +247,7 @@ fn a_scoped_endpoint_needs_an_authenticated_server_and_a_valid_ask() {
     assert!(is_error(&reply), "{reply}");
     assert!(farm.fake.called("session_open").is_empty());
     // Without `mcp`, session_open is untouched.
-    farm.fake.answer("session_open", Ok(opened("s-plain", "phone-a", 60)));
+    farm.fake.answer("session_open", Ok(opened("s-plain", "phone-a")));
     let reply = farm.admin.call("tools/call", json!({"name": "session_open", "arguments": {"requirements": {"platform": "android"}}}));
     assert!(!is_error(&reply), "{reply}");
     assert!(reply["result"]["structuredContent"]["mcp"].is_null(), "{reply}");

@@ -70,6 +70,9 @@ env:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
+  # simee's own renderer by name: without it emu refuses to boot, where by default it would run
+  # Google's and these checks would pass on that one (#2102).
+  SIMEE_RENDERER_SOURCE: fork
   # kernel-ranchu of android-36 google_apis x86_64, revision 7 (Android SDK License).
   IMAGE: google_apis/x86_64-36_r07.zip
   KERNEL_SHA256: 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86

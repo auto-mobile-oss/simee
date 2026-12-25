@@ -258,7 +258,7 @@ pub fn boot(
         })?;
     }
 
-    let inst = instance::Instance::prepare(&avd, opts)?;
+    let inst = instance::Instance::prepare(&avd, opts, matches!(board, Board::Native))?;
     inst.refuse_arm64_image()?;
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
