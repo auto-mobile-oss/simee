@@ -1,7 +1,7 @@
 //! `notifications` and `notification_post` on Android (#2471): the active notifications read from
 //! `dumpsys notification --noredact`'s `Notification List:` (`NotificationRecord` lines, each with
 //! its `extras={…}` and `actions={…}`), and the arguments `cmd notification post` takes. One
-//! [`Notification`] type: the iOS reading will fill the same fields.
+//! [`Notification`] type. iOS has no such list: its rows are `notification_tray`'s.
 
 use serde_json::{Value, json};
 
@@ -27,6 +27,12 @@ pub struct Notification {
     pub text: Option<String>,
     pub sub_text: Option<String>,
     pub ongoing: bool,
+    /// Whether a person can clear it (`StatusBarNotification.isClearable`).
+    pub clearable: bool,
+    /// The header the system or the app made for a group: a row of its own only while alone.
+    pub group_summary: bool,
+    /// Whether it carries a big picture.
+    pub picture: bool,
     /// The labels of its action buttons, in order.
     pub actions: Vec<String>,
 }
@@ -35,7 +41,31 @@ impl Notification {
     pub fn to_json(&self) -> Value {
         json!({"key": self.key, "bundle_id": self.package, "id": self.id, "tag": self.tag, "channel": self.channel,
             "importance": self.importance, "title": self.title, "text": self.text, "sub_text": self.sub_text,
-            "ongoing": self.ongoing, "actions": self.actions})
+            "ongoing": self.ongoing, "clearable": self.clearable, "group_summary": self.group_summary, "picture": self.picture,
+            "actions": self.actions})
+    }
+
+    /// Takes in a record's `flags`: `0x62`, or their names on newer Android (`ONGOING_EVENT|NO_CLEAR`).
+    fn flag(&mut self, flags: &str) {
+        let bits = flags.strip_prefix("0x").and_then(|f| i64::from_str_radix(f, 16).ok()).unwrap_or(0);
+        let on = |bit: i64, name: &str| bits & bit != 0 || flags.split('|').any(|f| f == name);
+        self.ongoing |= on(0x2, "ONGOING_EVENT");
+        self.clearable &= !(on(0x2, "ONGOING_EVENT") || on(0x20, "NO_CLEAR"));
+        self.group_summary |= on(0x200, "GROUP_SUMMARY");
+    }
+}
+
+/// The largest picture a post takes, AutoMobile's cap.
+pub const MAX_PICTURE: u64 = 16 << 20;
+
+/// The file extension of a picture Android decodes, by its first bytes.
+pub fn picture_ext(head: &[u8]) -> Result<&'static str, String> {
+    match head {
+        [0x89, b'P', b'N', b'G', ..] => Ok("png"),
+        [0xff, 0xd8, 0xff, ..] => Ok("jpg"),
+        [b'G', b'I', b'F', b'8', ..] => Ok("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Ok("webp"),
+        _ => Err("`picture` is a PNG, JPEG, GIF or WebP file".into()),
     }
 }
 
@@ -105,8 +135,7 @@ pub fn parse(dump: &str) -> Vec<Notification> {
             block = "";
             let Some(pkg) = field(rest, "pkg=") else { continue };
             let key = rest.split_once("key=").map(|(_, k)| k.split(": ").next().unwrap_or(k).to_owned()).unwrap_or_default();
-            let flags = rest.split_once("flags=0x").and_then(|(_, f)| i64::from_str_radix(f.split(' ').next().unwrap_or(""), 16).ok());
-            out.push(Notification {
+            let mut n = Notification {
                 key,
                 package: pkg.to_owned(),
                 id: field(rest, "id=").and_then(|i| i.parse().ok()).unwrap_or(0),
@@ -116,10 +145,15 @@ pub fn parse(dump: &str) -> Vec<Notification> {
                 title: None,
                 text: None,
                 sub_text: None,
-                // FLAG_ONGOING_EVENT
-                ongoing: flags.is_some_and(|f| f & 0x2 != 0),
+                ongoing: false,
+                clearable: true,
+                group_summary: false,
+                picture: false,
                 actions: Vec::new(),
-            });
+            };
+            // `flags=0x62 color=…))`: the notification's own, after the record's key.
+            n.flag(rest.split_once(" flags=").map_or("", |(_, f)| f.split([' ', ')']).next().unwrap_or("")));
+            out.push(n);
             continue;
         }
         let Some(n) = out.last_mut() else { continue };
@@ -129,11 +163,14 @@ pub fn parse(dump: &str) -> Vec<Notification> {
             block = "actions";
         } else if text == "}" {
             block = "";
+        } else if let (true, Some(flags)) = (block.is_empty(), text.strip_prefix("flags=")) {
+            n.flag(flags);
         } else if block == "extras" {
             match text.split_once('=') {
                 Some(("android.title", v)) => n.title = extra(v),
                 Some(("android.text", v)) => n.text = extra(v),
                 Some(("android.subText", v)) => n.sub_text = extra(v),
+                Some(("android.picture" | "android.pictureIcon", v)) => n.picture |= v != "null",
                 _ => {}
             }
         } else if block == "actions" && text.starts_with('[') {
@@ -207,6 +244,36 @@ Current Notification Manager state:
         assert!(m.ongoing);
         assert_eq!(m.actions, ["Reply", "Mark as read"]);
         assert_eq!(m.to_json()["bundle_id"], "com.example.app");
+    }
+
+    /// Which can be cleared, by either way the dump prints flags, on either line.
+    #[test]
+    fn flags_say_what_can_be_cleared() {
+        let read = |record: &str, body: &str| {
+            let dump = format!(
+                "  Notification List:\n    NotificationRecord(0x1: pkg=a.b id=1 tag=null importance=3 key=0|a.b|1|null|1: Notification(channel=c {record} color=0x0))\n      {body}\n"
+            );
+            let n = parse(&dump).remove(0);
+            (n.ongoing, n.clearable, n.group_summary)
+        };
+        assert_eq!(read("flags=0x10", ""), (false, true, false));
+        assert_eq!(read("flags=0x62", ""), (true, false, false));
+        assert_eq!(read("flags=0x0", "flags=0x220"), (false, false, true));
+        assert_eq!(read("flags=AUTO_CANCEL|GROUP_SUMMARY", ""), (false, true, true));
+        assert_eq!(read("flags=ONGOING_EVENT|FOREGROUND_SERVICE", ""), (true, false, false));
+    }
+
+    #[test]
+    fn a_picture_is_told_by_its_bytes() {
+        for (head, ext) in
+            [(&b"\x89PNG\r\n"[..], "png"), (b"\xff\xd8\xff\xe0", "jpg"), (b"GIF89a", "gif"), (b"RIFF\0\0\0\0WEBPVP8", "webp")]
+        {
+            assert_eq!(picture_ext(head), Ok(ext));
+        }
+        assert!(picture_ext(b"%PDF").is_err() && picture_ext(b"").is_err());
+        let dump = DUMP.replace("android.showWhen=Boolean (true)", "android.picture=Bitmap (640x480)");
+        assert!(parse(&dump)[0].picture && !parse(DUMP)[0].picture);
+        assert!(!parse(&dump.replace("Bitmap (640x480)", "null"))[0].picture);
     }
 
     #[test]
