@@ -529,6 +529,8 @@ launch without the two and 0.37 s with them, and init starts zygote at 13.64 and
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  A mismatch ends the vCPU with what tells a stale TLB entry from a wrong block: the block's key, what the tables lead to now, what each TLB
+  has, and the last invalidations.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
   runs agree on, a clock or a random number. At the end it says how
   many runs it compared only in part, and why.
