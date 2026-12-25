@@ -134,6 +134,7 @@ const IOS: &[(&str, Early)] = &[
     ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
     ("clone", |p| clone_name(p).map(drop)),
     ("logs_watch", |p| crate::ios_logs::WatchOptions::parse(p).map(drop)),
+    ("failures_watch", |p| crate::ios_failures::Request::parse(p).map(drop)),
     ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
     ("cert_remove", |p| crate::certs::removal(p).map(drop)),
     ("db_list", |p| crate::db::ios_early("db_list", p)),
@@ -863,6 +864,7 @@ mod tests {
         assert!(refused("cert_install", json!({})).contains("`pem`"));
         assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
         assert!(refused("logs_watch", json!({"cursor": 3})).contains("cursor"));
+        assert!(refused("failures_watch", json!({"cursor": "f2||"})).contains("iOS `failures_watch`"));
         assert!(refused("read", json!({})).contains("`path`"));
         assert!(refused("rm", json!({})).contains("`path`"));
         assert!(refused("clear_container", json!({})).contains("`path`"));
