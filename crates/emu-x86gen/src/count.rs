@@ -56,6 +56,7 @@ tallies! {
     Vector = "blocks with SSE instructions",
     VectorFlags = "of those, the guest's flags are in use at the first",
     VectorWrites = "of those blocks, some XMM register is written",
+    VectorComputes = "of those blocks, some instruction may change MXCSR",
     VectorInstructions = "SSE instructions in them",
 }
 
@@ -88,12 +89,13 @@ impl Gen<'_> {
     /// Marks what the block does with XMM registers, one store a register, which leaves the flags alone.
     fn tally_vector(&mut self, block: &[Decoded]) {
         let mut first = None;
-        let (mut written, mut count) = (0u16, 0);
+        let (mut written, mut count, mut computes) = (0u16, 0, false);
         for (i, d) in block.iter().enumerate() {
             if let Some(w) = vector(d) {
                 first.get_or_insert(i);
                 written |= w;
                 count += 1;
+                computes |= d.insn.op() == emu_x86dec::Op::Ldmxcsr || crate::vector::calculates(&d.raw);
             }
         }
         let Some(first) = first else { return };
@@ -102,6 +104,7 @@ impl Gen<'_> {
         // As they are before it: wanted after the one before, or by the block's start.
         self.tally(Tally::VectorFlags, i32::from(first == 0 || block[first - 1].flags_wanted));
         self.tally(Tally::VectorWrites, i32::from(written != 0));
+        self.tally(Tally::VectorComputes, i32::from(computes));
         // mov byte ptr gs:[at], 1
         let mut mark = |at: usize| {
             let mut bytes = [0x65, 0xc6, 0x04, 0x25, 0, 0, 0, 0, 1];
@@ -109,6 +112,9 @@ impl Gen<'_> {
             self.asm.bytes(&bytes);
         };
         mark(area::VECTOR_USED);
+        if computes {
+            mark(area::VECTOR_USED + 4);
+        }
         for n in (0..16).filter(|n| written & 1 << n != 0) {
             mark(area::VECTOR_WRITTEN + n);
         }

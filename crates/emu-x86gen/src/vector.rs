@@ -136,7 +136,7 @@ impl Shape {
 }
 
 /// The SSE instructions that may raise #XM, by opcode. Some that share one with them can't.
-fn calculates(raw: &Raw) -> bool {
+pub(crate) fn calculates(raw: &Raw) -> bool {
     match (raw.opcode.map, raw.opcode.byte) {
         (1, byte) => matches!(byte, 0x2a | 0x2c..=0x2f | 0x51 | 0x58..=0x5f | 0x7c | 0x7d | 0xc2 | 0xd0 | 0xe6),
         (3, byte) => matches!(byte, 0x08..=0x0b | 0x40 | 0x41),

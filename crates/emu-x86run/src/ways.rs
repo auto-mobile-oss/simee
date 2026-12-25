@@ -23,6 +23,8 @@ struct Way {
     /// Since the entry, a block with SSE instructions ran; one that writes XMM did; MXCSR changed.
     used: u64,
     written: u64,
+    /// One that may change MXCSR did.
+    computed: u64,
     mxcsr: u64,
     /// By how many registers were written: 1 to 2, 3 to 4, 5 to 8, more.
     registers: [u64; 4],
@@ -55,8 +57,8 @@ impl Ways {
         for (way, name) in self.by.iter().zip(NAMES).filter(|(w, _)| w.left != 0) {
             let _ = writeln!(
                 t,
-                "{:>14} way out: {name}; {} went on in place; SSE used {}, XMM written {} (1-2 {}, 3-4 {}, 5-8 {}, 9-16 {}), MXCSR changed {}; at the next entry Rust had kept all XMM {}, the low eight {}",
-                way.left, way.again, way.used, way.written, way.registers[0], way.registers[1], way.registers[2], way.registers[3], way.mxcsr, way.kept, way.kept_low
+                "{:>14} way out: {name}; {} went on in place; SSE used {}, XMM written {} (1-2 {}, 3-4 {}, 5-8 {}, 9-16 {}), may change MXCSR {}, MXCSR changed {}; at the next entry Rust had kept all XMM {}, the low eight {}",
+                way.left, way.again, way.used, way.written, way.registers[0], way.registers[1], way.registers[2], way.registers[3], way.computed, way.mxcsr, way.kept, way.kept_low
             );
         }
         t
@@ -119,7 +121,8 @@ impl Area {
     #[inline(never)]
     fn count_out_now(&mut self) {
         let why = self.get32(own::REASON) as usize;
-        let used = self.get(area::VECTOR_USED) != 0;
+        let used = self.get32(area::VECTOR_USED) != 0;
+        let computed = self.get32(area::VECTOR_USED + 4) != 0;
         let written = [0, 8].iter().map(|i| self.get(area::VECTOR_WRITTEN + i).count_ones()).sum::<u32>();
         let (guest, host) = (self.get32(MXCSR), self.get32(own::HOST_MXCSR));
         let from = self.base().wrapping_add(XMM);
@@ -130,6 +133,7 @@ impl Area {
         let way = &mut w.by[why];
         way.left += 1;
         way.used += u64::from(used);
+        way.computed += u64::from(computed);
         way.written += u64::from(written != 0);
         way.mxcsr += u64::from(changed);
         match written {

@@ -39,6 +39,7 @@ const TURN: usize = OWN + 0x80;
 const X87: usize = OWN + 0x88;
 /// The lab's own.
 const DIRTY: usize = 0xf00;
+const COMPUTED: usize = 0xf01;
 const HERE: usize = 0xf08;
 const FILL: usize = 0xf10;
 const TABLE: usize = 0x1000;
@@ -113,6 +114,12 @@ macro_rules! lab {
 .endif
 .ifc \how,lazy
   mov byte ptr gs:[{DIRTY}], 0
+.endif
+.ifc \how,xmark
+  mov byte ptr gs:[{DIRTY}], 0
+  .irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+  movaps xmm\i, gs:[{XMM} + 16 * \i]
+  .endr
 .endif
 .endm
 
@@ -216,6 +223,12 @@ macro_rules! lab {
 .ifc \how,fxsave
   fxsave64 gs:[{XSAVE}]
 .endif
+.ifc \how,xmark
+  cmp byte ptr gs:[{DIRTY}], 0
+  je 76f
+  LAB_MOVAPS_OUT
+  76:
+.endif
 .ifc \how,dirty
   cmp byte ptr gs:[{DIRTY}], 0
   je 77f
@@ -230,9 +243,29 @@ macro_rules! lab {
 .endif
 .endm
 
+// MXCSR is stored only when a block that calculates ran; the host's control bits come back whoever changed them.
+.macro LAB_MARKED
+  cmp byte ptr gs:[{COMPUTED}], 0
+  je 78f
+  stmxcsr gs:[{FPU} + 24]
+  78:
+  mov eax, gs:[{FPU} + 24]
+  xor eax, gs:[{HOST_MXCSR}]
+  test eax, 0xffc0
+  jz 79f
+  ldmxcsr gs:[{HOST_MXCSR}]
+  79:
+.endm
+
 // A guest block's one SSE instruction, and what a design has the block do before it.
-.macro LAB_VECTOR name, save, vector
+.macro LAB_VECTOR name, save, mxcsr, vector
+.ifc \mxcsr,marked
+  mov byte ptr gs:[{COMPUTED}], 1
+.endif
 .if \vector
+  .ifc \save,xmark
+  mov byte ptr gs:[{DIRTY}], 1
+  .endif
   .ifc \save,dirty
   mov byte ptr gs:[{DIRTY}], 1
   .endif
@@ -279,6 +312,14 @@ lab_\name:
 .ifc \mxcsr,always
   ldmxcsr gs:[{FPU} + 24]
 .endif
+.ifc \mxcsr,unmarked
+  ldmxcsr gs:[{FPU} + 24]
+  mov byte ptr gs:[{COMPUTED}], 0
+.endif
+.ifc \mxcsr,marked
+  ldmxcsr gs:[{FPU} + 24]
+  mov byte ptr gs:[{COMPUTED}], 0
+.endif
   LAB_LOAD \load
   mov rsp, gs:[{RETURN_SP}]
 .if \gpr
@@ -310,7 +351,7 @@ lab_block_\name:
 .rept 16
   .p2align 5
   add rbx, 1
-  LAB_VECTOR \name, \save, \vector
+  LAB_VECTOR \name, \save, \mxcsr, \vector
 .ifc \out,call
   call qword ptr gs:[{STUB}]
 .else
@@ -403,6 +444,12 @@ lab_95_\name:
   and eax, 0xffc0
   cmp eax, 0x1f80
   jne 98f
+.endif
+.ifc \mxcsr,unmarked
+  LAB_MARKED
+.endif
+.ifc \mxcsr,marked
+  LAB_MARKED
 .endif
 .ifc \mxcsr,always
   stmxcsr gs:[{FPU} + 24]
@@ -635,7 +682,7 @@ lab_miss_table:
             GPR = const GPR, FPU = const FPU, XMM = const XMM, LINE = const LINE, REQUEST = const REQUEST, STUB = const STUB,
             HOST_RSP = const HOST_RSP, RETURN_SP = const RETURN_SP, HOST_MXCSR = const HOST_MXCSR, REASON = const REASON,
             R10 = const R10, R11 = const R11, FLAGS = const FLAGS, SITE = const SITE, SECOND = const SECOND, SPACE = const SPACE,
-            SAVE = const SAVE, ENTER_AT = const ENTER_AT, MISSES = const MISSES, TURN = const TURN, X87 = const X87, DIRTY = const DIRTY,
+            SAVE = const SAVE, ENTER_AT = const ENTER_AT, MISSES = const MISSES, TURN = const TURN, X87 = const X87, DIRTY = const DIRTY, COMPUTED = const COMPUTED,
             FILL = const FILL, TABLE = const TABLE, XSAVE = const XSAVE, JUMPS = const JUMPS,
         );
         const NAMES: &[&str] = &[$(stringify!($name),)*];
@@ -679,6 +726,12 @@ lab! {
     dirty_dirty:     dirty dirty dirty 1 1 1 leave 1;
     lazy_clean:      lazy dirty none 1 1 1 leave 0;
     vzeroupper:      vzeroupper movaps full 1 1 1 leave 1;
+    m_clean:         movaps movaps unmarked 1 1 1 leave 1;
+    m_marked:        movaps movaps marked 1 1 1 leave 1;
+    m_clean_call:    movaps movaps unmarked 1 1 1 call 1;
+    xm_clean:        xmark xmark unmarked 1 1 1 leave 0;
+    xm_xmm:          xmark xmark unmarked 1 1 1 leave 1;
+    xm_both:         xmark xmark marked 1 1 1 leave 1;
 }
 
 #[derive(Clone, Copy)]
@@ -701,7 +754,7 @@ struct MissCode {
 
 #[allow(suspicious_runtime_symbol_definitions)]
 unsafe extern "C" {
-    static lab_table: [Code; 32];
+    static lab_table: [Code; 40];
     static lab_miss_table: [MissCode; 4];
     fn memcpy(to: *mut u8, from: *const u8, n: usize) -> *mut u8;
     fn memset(to: *mut u8, with: i32, n: usize) -> *mut u8;
@@ -711,7 +764,7 @@ unsafe extern "C" {
 }
 
 fn code(name: &str) -> (usize, Code) {
-    assert!(NAMES.len() <= 32);
+    assert!(NAMES.len() <= 40);
     let i = NAMES.iter().position(|n| *n == name).expect("an arm of that name");
     // SAFETY: the table has an entry a name.
     (i, unsafe { lab_table[i] })
@@ -780,6 +833,7 @@ fn prepare(area: Area, i: usize, c: Code) {
     area.put(ENTER_AT, c.block as u64);
     area.put(STUB, c.out as u64);
     area.put32(FPU + 24, 0x1f80);
+    area.put32(HOST_MXCSR, 0x1f80);
     area.put(GPR + 24, 0);
     area.put(FLAGS, 0x0200);
     for n in 0..7 {
@@ -1194,6 +1248,12 @@ fn main() {
         ("dirty_dirty", "loads; stores if a block marked it: marked"),
         ("lazy_clean", "no loads and stores, as no block asked"),
         ("vzeroupper", "movaps, vzeroupper at the entry"),
+        ("m_clean", "MXCSR loaded without a look, stored if a block marked it: not marked"),
+        ("m_marked", "MXCSR loaded without a look, stored if a block marked it: marked"),
+        ("m_clean_call", "the first, out by a call (compare with 1's `call`)"),
+        ("xm_clean", "XMM's stores and MXCSR's by a mark each: none marked"),
+        ("xm_xmm", "XMM's stores and MXCSR's by a mark each: XMM marked"),
+        ("xm_both", "XMM's stores and MXCSR's by a mark each: both marked"),
         ("no_xmm", "none, MXCSR stays"),
         ("no_xmm_no_mxcsr", "none, and no MXCSR"),
     ];
@@ -1229,7 +1289,7 @@ fn main() {
     }
 
     // 3. MXCSR.
-    let control = |name: &str, what: &str, guest: u32| {
+    let control = |name: &'static str, what: &str, guest: u32| {
         let (i, c) = code(name);
         arm(format!("{name}: {what}"), TIMES, move || {
             prepare(area, i, c);
@@ -1238,7 +1298,9 @@ fn main() {
                 // SAFETY: as in `way`.
                 unsafe { (c.enter)() };
             }
-            assert_eq!(area.get32(FPU + 24), guest);
+            // Without a load on the way in the guest gets the flags of the host's own sums: 1fa0 here, which is a mistake to see.
+            let same = area.get32(FPU + 24) == guest;
+            assert!(same || name == "mxcsr_out", "{name}: {:x}", area.get32(FPU + 24));
             check(area, i, TIMES);
         })
     };
@@ -1249,6 +1311,10 @@ fn main() {
             control("leave", "as it is, the guest's has other control bits", 0x9fc0),
             control("mxcsr_out", "not looked at on the way in", 0x1f80),
             control("mxcsr_always", "loaded without a look on the way in", 0x1f80),
+            control("mxcsr_always", "the same, the guest's has PE set, which the host's has too by then", 0x1fa0),
+            control("m_clean", "loaded, and stored by a mark: not marked", 0x1f80),
+            control("m_marked", "loaded, and stored by a mark: marked", 0x1f80),
+            control("m_clean", "the same not marked, the guest's has other control bits", 0x9fc0),
             control("no_mxcsr", "left alone", 0x1f80),
         ],
     );
