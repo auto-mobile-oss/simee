@@ -18,7 +18,7 @@ use crate::rpc::{Ctx, Era, RpcError};
 /// The tool that opens the device view (not an API method: the view's data comes from `screen`).
 pub const VIEW_TOOL: &str = "device_view";
 
-/// The tool that turns others on and off for the client that calls it ([`crate::selection`]): no
+/// The tool that turns others on and off for the client that calls it (`selection.rs`): no
 /// API method, and served whatever the toolsets, unless [`DISABLED_TOOLS_ENV`] removes it.
 pub const SET_TOOL: &str = "set_tool_enabled";
 
