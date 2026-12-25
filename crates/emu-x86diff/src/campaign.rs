@@ -17,6 +17,7 @@ use crate::generate::{Generator, group_of, never_made};
 use crate::outcome::{End, Outcome};
 use crate::rng::Rng;
 use crate::shrink::shrink;
+use crate::undefined;
 
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -427,7 +428,8 @@ fn failure(
     let first = ends.map(|end| Case { code: original.code[..end].to_vec(), ..original.clone() });
     let found = first.into_iter().find_map(|case| ask(&case).map(|what| (case, what)));
     let (start, what) = found.unwrap_or_else(|| (original.clone(), differences[0].what.clone()));
-    let small = shrink(&start, |case| ask(case).is_some_and(|now| now == what));
+    // Without a prefix an instruction may leave more undefined (BSWAP of 16 bits), which the rest of the case would use.
+    let small = shrink(&start, |case| !undefined::is_used(&case.instructions()) && ask(case).is_some_and(|now| now == what));
     let (first, second) = both(&small);
     let differences = compare(&small, &first, &second);
     Failure { form, mode, seed, original: original.clone(), case: small, differences, first, second }

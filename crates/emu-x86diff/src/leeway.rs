@@ -11,6 +11,7 @@ use crate::case::{Case, NAMES};
 use crate::compare::{Difference, changed, compare};
 use crate::forms::{Group, group};
 use crate::outcome::{End, Outcome};
+use crate::undefined::leaves_alone;
 
 /// Why these differences between two correct CPUs are possible, if they are.
 pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
@@ -61,7 +62,9 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
 /// Whether all that differs in memory is the upper half of the frame pointer that an ENTER with a nesting level pushes,
 /// 1 apart like EBP's. It is as far below what it says as the level's pointers take.
 fn is_borrowed_pointer(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) -> bool {
-    let &[low, high] = &changed(case, first, second)[..] else { return false };
+    // One byte or both: 1 more or less always changes the low one.
+    let all = changed(case, first, second);
+    let Some(&low) = all.first() else { return false };
     let half = |o: &Outcome, at: u64| Some(u16::from_le_bytes([o.byte(case, at)?, o.byte(case, at.wrapping_add(1))?]));
     let stack = Access { seg: Reg::SS, offset: 0, size: 1, write: true };
     let at = low.wrapping_sub(2);
@@ -71,7 +74,7 @@ fn is_borrowed_pointer(case: &Case, insns: &[Insn], first: &Outcome, second: &Ou
         Some(Operand::Imm(n)) if i.form() == Form::Enterd_imm16_imm8 => n as u16 & 31,
         _ => 0,
     };
-    high == low + 1
+    all.iter().all(|at| at - low < 2)
         && matches!(a.wrapping_sub(b), 1 | 0xffff)
         && insns.iter().map(level).any(|n| n != 0 && says.wrapping_sub(4 * n) == offset)
 }
@@ -151,13 +154,18 @@ fn amd_reads_32_bits(case: &Case, insn: &Insn, first: &Outcome) -> Option<&'stat
 fn zen5_copies_old_bytes(case: &Case, insns: &[Insn], first: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let copies = |i: &Insn| matches!(i.op(), Op::Movsb | Op::Movsw | Op::Movsd) && (i.rep() || i.repne());
     let short = |i: &Insn| i.mem().is_some_and(|m| m.addr_size == 2);
-    let ahead = (first.gpr[7] as u16).wrapping_sub(first.gpr[6] as u16);
-    let overlaps = (1..0x1000).contains(&ahead) && first.gpr[7] as u32 >> 16 != 0;
+    // How far one is ahead of the other stays the same while it copies: the registers the case ended with tell, or those it
+    // began with where nothing before the copy changed them.
+    let overlaps = |gpr: &[u64; 16]| {
+        let ahead = (gpr[7] as u16).wrapping_sub(gpr[6] as u16);
+        (1..0x1000).contains(&ahead) && gpr[7] as u32 >> 16 != 0
+    };
+    let both = std::array::from_fn(|n| u64::from(n == 6 || n == 7));
+    let is_first = |n: usize| insns[..n].iter().all(|i| leaves_alone(i, &both));
     let found = case.mode != Mode::Bits64
-        && overlaps
         && first.rflags & emu_x86cpu::rflags::DF == 0
         && differences.iter().all(|d| d.what == "memory")
-        && insns.iter().any(|i| copies(i) && short(i));
+        && insns.iter().enumerate().any(|(n, i)| copies(i) && short(i) && (overlaps(&first.gpr) || is_first(n) && overlaps(&case.gpr)));
     found.then_some("a 16-bit rep movs onto its own source with EDI's upper half set")
 }
 
@@ -355,6 +363,8 @@ mod tests {
             leeway(&case, &first, &second, &compare(&case, &first, &second))
         };
         assert!(frame(0xff80, [0, 0]).is_some());
+        // 1 more in the low byte alone.
+        assert!(frame(0xff80, [0xfe, 0xff]).is_some());
         assert!(frame(0xff84, [0, 0]).is_none() && frame(0xff80, [1, 1]).is_none());
         // popa
         assert!(why("32 user code=61", page(4, 0), page(4, 0), |o| o.gpr[7] = 1).is_some());
@@ -404,6 +414,13 @@ mod tests {
         let wrote: fn(&mut Outcome) = |o| o.writes = vec![(0x4e98, vec![1])];
         assert!(why("16 user code=f366a5 rsi=4e08 rdi=14e40", RAN, RAN, wrote));
         assert!(!why("16 user code=f366a5 rsi=4e08 rdi=4e40", RAN, RAN, wrote));
+        // The same with mov si, 0 after it, and before it, where nothing says how far apart they were.
+        let clears = |case: &str| {
+            let (case, mut first, mut second) = ends(case, RAN, RAN, wrote);
+            (first.gpr[6], second.gpr[6]) = (0, 0);
+            on_amd(&case, &first, &second, &compare(&case, &first, &second)).is_some()
+        };
+        assert!(clears("16 user code=f366a5be0000 rsi=4e08 rdi=14e40") && !clears("16 user code=be0000f366a5 rsi=4e08 rdi=14e40"));
         assert!(!why("16 user code=f366a5 rsi=14e40 rdi=14e08", RAN, RAN, wrote));
         assert!(!why("16 user code=f366a5 rsi=4e08 rdi=14e40", RAN, RAN, rsp));
         assert!(!why("32 user code=f3a5 rsi=4e08 rdi=14e40", RAN, RAN, wrote));
