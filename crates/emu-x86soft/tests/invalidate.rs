@@ -949,11 +949,11 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         smep,
         // With SMEP the kernel runs none of those.
         user: random.of(if smep { &[50, 50, 80] } else { &[60, 80, 95, 95] }),
-        smap: random.percent(65),
+        smap: random.percent(80),
         global: random.percent(50),
         // 64 KiB is the smallest there is: 16 regions of 4 KiB.
         code_cache: random.of(&[64 << 10, 64 << 10, 128 << 10, 256 << 10, 8 << 20, 8 << 20]),
-        regions: random.of(&[&WITH_CODE[..], &WITH_CODE[..], &[0, 1], &[0, 1, LARGE], &[0, 2, SHARED]]),
+        regions: random.of(&[&WITH_CODE[..], &[0, 1], &[0, 1], &[0, 1, LARGE], &[0, 2, SHARED]]),
         pages: random.of(&[PAGES, PAGES, 4]),
         often: OFTEN.map(|(_, often)| often * random.of(&[0, 1, 1, 1, 4])),
         walks_of_user: random.of(&[20, 50, 85]),
@@ -964,7 +964,7 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
     let mut kinds = KINDS;
     // Those that write code have a lot forgotten, and those that lose return addresses hide what a return does: not every seed has them.
     for kind in &mut kinds {
-        if matches!(kind, Kind::Patch | Kind::PatchAhead | Kind::Drop | Kind::ReturnTo | Kind::Access) && random.percent(40) {
+        if matches!(kind, Kind::Patch | Kind::PatchAhead | Kind::Drop | Kind::ReturnTo) && random.percent(40) {
             *kind = random.of(&[Kind::Call, Kind::CallIndirect, Kind::JumpIndirect, Kind::Return, Kind::Load]);
         }
     }
@@ -975,6 +975,8 @@ fn make(seed: u64, walks: usize, traced: bool) -> Made {
         let mut slot = Slot { kind: Kind::Fall, entry: 0, loads: random.percent(60), goes_on: random.percent(60), stops: [0; 2] };
         if let Some(kind) = kinds.get(i) {
             (slot.kind, slot.entry) = (*kind, i * 0xb8 + i % 5 * 3);
+            // A call comes back from most of those at once, in another mode.
+            slot.goes_on &= *kind != Kind::Access || random.percent(50);
         } else {
             slot.entry = 4096 - encode(&slot, &Function::default()).0.len();
         }
@@ -1222,7 +1224,12 @@ impl Maker {
         let place = place.filter(|(_, page)| *page < PAGES);
         let any = (self.random.below(REGIONS.len()), self.random.below(PAGES));
         let (region, page) = place.unwrap_or(any);
-        let space = if self.random.percent(85) { self.world.space } else { self.random.below(SPACES) };
+        let space = match self.random.below(100) {
+            // One that was here just now and may come back.
+            0..25 if !self.pcids.is_empty() => self.random.of(&self.pcids.clone()) % SPACES,
+            25..35 => self.random.below(SPACES),
+            _ => self.world.space,
+        };
         let directory = self.world.directory(space, region);
         let table = if directory & LARGE_PAGE != 0 || self.random.percent(5) {
             page_table(space, region, self.random.percent(50))
@@ -1282,23 +1289,29 @@ impl Maker {
         if self.random.percent(15) && frame + 1 < CODE_FRAMES {
             return self.rewrite_over_the_end(frame);
         }
-        let slot = self.random.below(SLOTS);
         let old = self.image(frame);
-        let mut new = self.function(slot);
-        if self.random.percent(50) {
-            new = Function { number: new.number, constant: new.constant, ..self.world.functions[frame][slot] };
+        // One function, or all.
+        let one = self.random.below(SLOTS);
+        for slot in if self.random.percent(30) { 0..SLOTS } else { one..one + 1 } {
+            let mut new = self.function(slot);
+            if self.random.percent(50) {
+                new = Function { number: new.number, constant: new.constant, ..self.world.functions[frame][slot] };
+            }
+            trace!(self, "frame {frame}, function {slot}: {new:x?}");
+            self.world.functions[frame][slot] = new;
         }
-        self.world.functions[frame][slot] = new;
         let image = self.image(frame);
         let differs = |i: &usize| old[*i] != image[*i];
         let (Some(first), Some(last)) = ((0..4096).find(differs), (0..4096).rev().find(differs)) else { return };
-        trace!(self, "frame {frame}, function {slot}: {new:x?}");
         if self.random.percent(35) {
             return self.device(frame as u64 * PAGE + first as u64, image[first..=last].to_vec());
         }
         let base = self.alias(frame);
         for at in (first..=last).step_by(4) {
             let at = at.min(4092);
+            if old[at..at + 4] == image[at..at + 4] {
+                continue;
+            }
             trace!(self, "stores 4 bytes to {:x}", base + at as u64);
             let bytes = image[at..at + 4].try_into().expect("four bytes");
             self.emit(Op::Store4, [base + at as u64, u32::from_le_bytes(bytes).into(), 0]);
@@ -1401,8 +1414,8 @@ impl Maker {
             let mut start = starts[n];
             if self.random.percent(self.setup.wraps) {
                 // Every number that a PCID's entries can go under is used up (there are 2,047), and they start over: a few less than all,
-                // to come back to one that had entries.
-                let times = 2047 - self.random.below(100) as u64;
+                // to come back to one that had entries. A flush of everything starts them over too, so there were not many.
+                let times = 2047 - self.random.of(&[0, 1, 2, 4, 8, 16, 32]);
                 self.load_cr3(self.world.pcid, self.world.space, false, times);
             }
             if self.random.below(200) == 0 {
@@ -1422,10 +1435,19 @@ impl Maker {
         let user = self.random.percent(self.setup.walks_of_user);
         let op = self.random.of(if user { &[Op::UserByIret, Op::UserBySysret] } else { &[Op::Kernel, Op::KernelAc] });
         let mut places = [0; 2];
+        // Where the page is that was written last, if it is anywhere.
+        let written = self.wrote.filter(|_| self.random.percent(50)).and_then(|frame| {
+            let pages = self.setup.regions.iter().flat_map(|r| (0..PAGES as u64).map(|p| REGIONS[*r] + p * PAGE));
+            let to = |va: &u64| self.world.translate(&self.setup, *va, Access::Fetch, user, false) == Ok(Found::Frame(frame));
+            pages.into_iter().find(to)
+        });
         for place in &mut places {
             // One that can be fetched, if that is soon found.
             for _ in 0..20 {
                 *place = self.address();
+                if let Some(page) = written {
+                    *place = page | *place % PAGE;
+                }
                 if matches!(self.world.translate(&self.setup, *place, Access::Fetch, user, false), Ok(Found::Frame(_))) {
                     break;
                 }
@@ -1750,6 +1772,7 @@ fn guest(engine: Engine, driver: &[u8], made: &Made) -> Guest {
         write(FRAMES + frame as u64 * PAGE, &made.before.image(&made.slots, frame));
     }
     write(USER_DONE, &[0x0f, 0x05]);
+    assert!(made.program.script.len() as u64 * 32 <= SCRIPT_END - SCRIPT, "the script is too long");
     write(SCRIPT, &made.program.script.iter().flatten().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     assert!(g.ports.writes.set((g.ram.clone(), made.program.writes.clone())).is_ok());
     g
