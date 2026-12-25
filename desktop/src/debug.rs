@@ -2108,7 +2108,10 @@ fn net_summary(v: &Value) -> String {
     if rules > 0 {
         parts.push(format!("{rules} host rules"));
     }
-    let profile = if parts.is_empty() { "unshaped".to_owned() } else { parts.join(", ") };
+    let mut profile = if parts.is_empty() { "unshaped".to_owned() } else { parts.join(", ") };
+    if let Some(app) = p["bundle_id"].as_str() {
+        profile.push_str(&format!(" for {app}"));
+    }
     let mut how = Vec::new();
     if v["boot_injected"] == true {
         how.push("all processes".to_owned());

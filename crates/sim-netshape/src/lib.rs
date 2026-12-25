@@ -497,6 +497,19 @@ pub fn dylib(sdk: Sdk) -> Result<PathBuf, String> {
     )
 }
 
+/// Whether `scproxy get`'s output is a proxy simee set (`scproxy set`): this host, with one port for
+/// HTTP, HTTPS and SOCKS alike, which another tool's proxy doesn't have.
+pub fn is_simee_proxy(get: &str) -> bool {
+    let value = |key: &str| {
+        let line = get.lines().map(str::trim).find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('='))?;
+        Some(line.trim().trim_end_matches(';').trim_matches('"'))
+    };
+    let port = value("HTTPPort");
+    port.is_some()
+        && ["HTTPSPort", "SOCKSPort"].iter().all(|k| value(k) == port)
+        && ["HTTPProxy", "HTTPSProxy", "SOCKSProxy"].iter().all(|k| value(k) == Some("127.0.0.1"))
+}
+
 /// Builds (or reuses) the in-device proxy tool for `sdk`'s simulator. Run it inside a device with
 /// `set <host> <port>`, `clear` or `get`.
 pub fn scproxy_tool(sdk: Sdk) -> Result<PathBuf, String> {
@@ -679,5 +692,17 @@ mod tests {
     #[test]
     fn source_version_changes_the_cache_name() {
         assert_ne!(fnv1a("a"), fnv1a("b"));
+    }
+
+    #[test]
+    fn simees_own_device_proxy_is_told_from_another_tools() {
+        // As iOS 27.2 prints them.
+        let ours = "{\n    ExceptionsList =     (\n        localhost,\n        \"127.0.0.1\"\n    );\n    HTTPEnable = 1;\n    HTTPPort = 53666;\n    \
+                    HTTPProxy = \"127.0.0.1\";\n    HTTPSEnable = 1;\n    HTTPSPort = 53666;\n    HTTPSProxy = \"127.0.0.1\";\n    SOCKSEnable = 1;\n    \
+                    SOCKSPort = 53666;\n    SOCKSProxy = \"127.0.0.1\";\n}\nCFNetwork HTTPSEnable=1 HTTPSProxy=127.0.0.1\n";
+        assert!(is_simee_proxy(ours));
+        assert!(!is_simee_proxy("(none)\nCFNetwork HTTPSEnable=(null) HTTPSProxy=(null)\n"));
+        assert!(!is_simee_proxy(&ours.replace("SOCKSPort = 53666", "SOCKSPort = 8889")), "a debugging proxy's own ports");
+        assert!(!is_simee_proxy(&ours.replace("127.0.0.1", "proxy.example.com")));
     }
 }

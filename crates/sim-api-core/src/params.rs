@@ -293,7 +293,8 @@ pub fn shape_profile(p: &Value, base: sim_netshape::Profile) -> Result<sim_netsh
 
 /// iOS `network_shape`'s profile (#4969): [`shape_profile`] for the app `bundle_id` names, or for
 /// the whole device without one. What the device has now is kept only when it is for the same; and
-/// a profile that shapes nothing is nobody's.
+/// a profile that shapes nothing is nobody's. Asking for no shaping of an app that has none leaves
+/// what another app, or the device, has.
 pub fn app_shape_profile(p: &Value, now: sim_netshape::Profile) -> Result<sim_netshape::Profile, String> {
     let app = str_param(p, "bundle_id").map(str::to_owned);
     if let Some(app) = &app
@@ -301,7 +302,8 @@ pub fn app_shape_profile(p: &Value, now: sim_netshape::Profile) -> Result<sim_ne
     {
         return Err(format!("`bundle_id` {app:?} isn't a bundle id"));
     }
-    let base = if now.bundle_id == app { now } else { sim_netshape::Profile::default() };
+    let ours = now.bundle_id == app;
+    let base = if ours { now.clone() } else { sim_netshape::Profile::default() };
     let mut profile = shape_profile(p, base)?;
     profile.bundle_id = None;
     let fail = network_fail(p)?;
@@ -310,6 +312,9 @@ pub fn app_shape_profile(p: &Value, now: sim_netshape::Profile) -> Result<sim_ne
     }
     if profile != sim_netshape::Profile::default() || matches!(fail, Some(Some(_))) {
         profile.bundle_id = app;
+    } else if app.is_some() && !ours {
+        // Nothing for an app that isn't the one shaped: what is in force stays.
+        return Ok(now);
     }
     Ok(profile)
 }
@@ -1065,7 +1070,11 @@ mod tests {
         }
         let fail = app_shape_profile(&json!({"bundle_id": "com.a", "fail": {"kind": "dns"}}), Profile::default()).expect("fail");
         assert_eq!(fail.bundle_id, app("com.a"), "failing calls alone are the app's too");
-        assert_eq!(app_shape_profile(&json!({}), slow.clone()), Ok(slow));
+        assert_eq!(app_shape_profile(&json!({}), slow.clone()), Ok(slow.clone()));
+        for now in [&off, &slow] {
+            let other = app_shape_profile(&json!({"bundle_id": "com.b", "preset": "none"}), now.clone());
+            assert_eq!(other.as_ref(), Ok(now), "com.b had no shaping to end");
+        }
         for bad in ["", "com.a b", "com.a\nrule * offline=1"] {
             assert!(app_shape_profile(&json!({"bundle_id": bad, "offline": true}), Profile::default()).is_err(), "{bad:?}");
         }
