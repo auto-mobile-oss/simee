@@ -45,6 +45,7 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
           cargo clippy --locked -p simee-emu-x86cache --all-targets --features tear -- -D warnings
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps -p simee-emu-x86math -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft
           python3 scripts/check-map.py
           scripts/repo-rules.sh
       - name: Many vCPUs that translate at once
