@@ -258,7 +258,7 @@ fn tests_that_touch_the_framework_run_with_the_system_image() {
     }
     let (v, out) = native(&["--filter", "fixture.FrameworkCase", "--framework"]);
     assert_eq!(v["runtime"]["profile"], "framework", "{v}");
-    assert_eq!((counts(&v), v["passed"].as_bool()), ([6, 6, 0, 0, 0], Some(true)), "{v}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!((counts(&v), v["passed"].as_bool()), ([5, 5, 0, 0, 0], Some(true)), "{v}\n{}", String::from_utf8_lossy(&out.stderr));
     // Without it the same tests can't find android.*: they error, and the run says so.
     let (bare, _) = native(&["--filter", "fixture.FrameworkCase"]);
     assert_eq!(bare["passed"], false, "{bare}");

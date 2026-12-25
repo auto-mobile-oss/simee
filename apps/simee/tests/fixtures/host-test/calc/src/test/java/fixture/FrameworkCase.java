@@ -53,12 +53,4 @@ public class FrameworkCase {
     assertEquals(20, e.getEventTime());
     e.recycle();
   }
-
-  /** A property read through a handle, whose natives are other ones than a read by name. */
-  @Test
-  public void readsAPropertyThroughItsHandle() throws Exception {
-    Class<?> props = Class.forName("android.os.SystemProperties");
-    Object handle = props.getMethod("find", String.class).invoke(null, "ro.build.version.sdk");
-    assertEquals(35, handle.getClass().getMethod("getInt", int.class).invoke(handle, 0));
-  }
 }

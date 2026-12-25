@@ -234,6 +234,8 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
+- `SystemProperties.find`: layoutlib's library has no property handles off a device and ends the runtime. Reads by
+  name (`get`, `getInt`) work.
 - Native dexes a module with no Bazel `tests` target from Gradle's build.
 - macOS and Windows hosts answer `unsupported` for `native`. In stock with Gradle on Windows, a timeout or a cancel ends
   `gradlew.bat` and not the Java processes it started: Gradle's daemon, and the tests it runs, go on until they end.
