@@ -509,12 +509,15 @@ impl Registry {
         let mut state = self.lock();
         loop {
             let live = state.find(&task.id).ok_or(DISCARDED)?;
+            // Before it says "recording": a call that canceled the start is waiting for that.
+            if live.ask == Ask::Discard {
+                return Err(DISCARDED.into());
+            }
             live.started_ms = Some(t0);
             live.state = "recording";
             let left = deadline.saturating_duration_since(Instant::now());
             let ended = match live.ask {
-                Ask::Discard => return Err(DISCARDED.into()),
-                Ask::Stop => Some("stopped"),
+                Ask::Discard | Ask::Stop => Some("stopped"),
                 Ask::Run => left.is_zero().then_some("time_limit"),
             };
             if let Some(ended) = ended {

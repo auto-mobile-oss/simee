@@ -122,11 +122,12 @@ const DEFS: &[(&str, &str)] = &[
             peers: [{platform: string, name: string, role: string, form_factor?: string, runtime?: string}]}"#,
     ),
     (
-        "perf_record",
-        r#"{id: string, kind: string, device: string, platform: "ios"|"android", app?: string|null, t0: number, t1: number,
+        "perf_record_fields",
+        r#"id: string, kind: string, device: string, platform: "ios"|"android", app?: string|null, t0: number, t1: number,
             tool: string, tool_version?: string|null, format: string, bytes: number, path: string, open_with?: string|null,
-            summary?: any, dir?: string, artifact?: string}"#,
+            summary?: any, dir?: string, artifact?: string"#,
     ),
+    ("perf_record", "{...@perf_record_fields}"),
     (
         "mem_artifact_fields",
         r#"id: string, device: string, platform: "ios"|"android", app: string|null, kind: "hprof"|"memgraph"|"mem_report",
@@ -602,8 +603,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{trace_id: string, device: string, platform: "ios"|"android", app: string|null, state: string, started_ms: number|null,
             max_s: number, buffer_mb?: number, template?: string, categories?: [string], backend_used: string, fallback_reason?: string}"#,
     ),
-    ("trace_stop", "{...@perf_record}"),
-    ("trace", "{...@perf_record, backend_used?: string, fallback_reason?: string}"),
+    ("trace_stop", "@perf_record"),
+    ("trace", "{...@perf_record_fields, backend_used?: string, fallback_reason?: string}"),
     (
         "traces",
         r#"{traces: [{trace_id: string, device: string, platform: "ios"|"android", app: string|null, state: string,
