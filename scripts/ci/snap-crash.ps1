@@ -33,7 +33,7 @@ while ($running.Count -gt 0 -or (Get-Date) -lt $until) {
       Copy-Item "$tmp\$($r.n).log" "$crash\$($r.n).log"
       $all = Get-Content "$tmp\$($r.n).log"
       $from = [array]::IndexOf($all, 'CRASHSTACK')
-      $all[$from..([Math]::Min($from + 260, $all.Count - 1))] | ForEach-Object { Write-Host $_ }
+      $all[$from..([Math]::Min($from + $(if ($crashes -le 2) { 60 } else { 24 }), $all.Count - 1))] | ForEach-Object { Write-Host $_ }
     } elseif ($n -le 2) { Get-Content "$tmp\$($r.n).log" -Tail 12 | ForEach-Object { Write-Host "  $_" } }
     Remove-Item "$tmp\$($r.n).png" -ErrorAction SilentlyContinue
   }
