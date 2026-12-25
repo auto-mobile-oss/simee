@@ -247,13 +247,13 @@ const STEP_KEYS: &[&str] = &[
 impl Plan {
     /// Parse and validate a plan file.
     pub fn parse(yaml: &str) -> Result<Plan, PlanError> {
-        let raw: Raw = serde_saphyr::from_str(yaml).map_err(|e| {
+        let raw: Raw = read_yaml(yaml).map_err(|e| {
             let (line, column) = e.location().map_or((0, 0), |l| (l.line() as u32, l.column() as u32));
             invalid(Pos { line, column }, strip_position(&e.to_string()))
         })?;
         // A step's own parameters are values without positions; the nested steps of a
         // `criticalSection` are read a second time, with theirs.
-        let nested = serde_saphyr::from_str::<Probe>(yaml).map(|p| p.steps).unwrap_or_default();
+        let nested = read_yaml::<Probe>(yaml).map(|p| p.steps).unwrap_or_default();
         raw.finish(nested)
     }
 
@@ -268,6 +268,12 @@ impl Plan {
     pub fn map_for(&self, target: Target) -> Result<Vec<MappedStep>, PlanError> {
         self.steps.iter().enumerate().map(|(i, s)| map::map_step(self, target, i, s)).collect()
     }
+}
+
+/// YAML 1.2, as AutoMobile reads it: only `true` and `false` are booleans, so `text: No` and `text: On`
+/// are the words on the screen.
+fn read_yaml<T: serde::de::DeserializeOwned>(yaml: &str) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_str_with_options(yaml, serde_saphyr::options! { strict_booleans: true })
 }
 
 /// An error's text without the parser's own "at line N column M" tail (the position is a field).

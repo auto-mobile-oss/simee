@@ -23,6 +23,7 @@ pub(crate) const METHODS: [&str; 1] = ["connectivity"];
 
 /// How long a radio asked for gets to read back as asked: `svc` returns before the radio does.
 const SETTLE: Duration = Duration::from_secs(5);
+const NO_WIFI: &str = "Wi-Fi was turned on, but the device says it is off: it has no Wi-Fi radio (simee's emulator has one only with EMU_VIRTIO_WIFI=1); its network goes over another interface";
 const POLL: Duration = Duration::from_millis(200);
 
 /// The radios a call sets, its parameters checked.
@@ -93,12 +94,17 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, want: &[(Radio, bool)], s
         let api = api_level(sh, api)?;
         for (radio, on) in connectivity::order(want) {
             for argv in radio.set(on, api) {
-                run(sh, &argv, &mut ran)?;
+                let before = ran.len();
+                run(sh, &argv, &mut ran).map_err(|e| match before {
+                    0 => e,
+                    n => format!("{e}. Already changed: `{}`", ran[..n].join("`, `")),
+                })?;
             }
         }
     }
     let deadline = Instant::now() + settle;
     let mut out = serde_json::Map::new();
+    let mut warning = None;
     for radio in connectivity::ALL {
         let wanted = want.iter().find(|(r, _)| *r == radio).map(|(_, on)| *on);
         let mut now = read(sh, radio)?;
@@ -106,7 +112,10 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, want: &[(Radio, bool)], s
             std::thread::sleep(POLL);
             now = read(sh, radio)?;
         }
-        if let Some(w) = wanted
+        if wanted == Some(true) && radio == Radio::Wifi && now == Some(false) {
+            // An emulator reaches the network over another interface, so a test that turns Wi-Fi on goes on.
+            warning = Some(NO_WIFI);
+        } else if let Some(w) = wanted
             && now != Some(w)
         {
             let (name, set) = (radio.name(), if w { "on" } else { "off" });
@@ -121,6 +130,9 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, want: &[(Radio, bool)], s
         out.insert(radio.name().to_owned(), json!(now));
     }
     out.insert("commands".to_owned(), json!(ran));
+    if let Some(w) = warning {
+        out.insert("warning".to_owned(), json!(w));
+    }
     Ok(Value::Object(out))
 }
 
@@ -165,7 +177,11 @@ mod tests {
     impl Shell for Guest {
         fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
             let line = argv.join(" ");
-            if !line.starts_with("settings get") && !line.starts_with("dumpsys") && !line.starts_with("cmd location is") {
+            if !line.starts_with("settings get")
+                && !line.starts_with("dumpsys")
+                && line != "cmd wifi status"
+                && !line.starts_with("cmd location is")
+            {
                 self.log.borrow_mut().push(line.clone());
             }
             if self.refuse.is_some_and(|r| line.starts_with(r)) {
@@ -268,6 +284,26 @@ mod tests {
         assert_eq!(go(&g, json!({})).expect("read")["nfc"], Value::Null);
         let g = Guest { refuse: Some("svc nfc"), ..Guest::default() };
         assert_eq!(go(&g, json!({"nfc": false})), Err("`svc nfc disable` failed: cmd: Can't find service: nfc".into()));
+    }
+
+    /// #4867: simee's emulator has no Wi-Fi radio by default, and the setting says on all the same.
+    #[test]
+    fn wifi_reads_what_its_service_says_and_no_radio_is_a_warning() {
+        struct NoRadio;
+        impl Shell for NoRadio {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let out = match argv.join(" ").as_str() {
+                    "cmd wifi status" => "Wifi is disabled\nWifi scanning is only available when wifi is enabled\n",
+                    "settings get global wifi_on" => "1\n",
+                    _ => "",
+                };
+                Ok((out.into(), Some(0)))
+            }
+        }
+        let read = apply(&NoRadio, Some(36), &[], Duration::ZERO).expect("read");
+        assert_eq!((&read["wifi"], read.get("warning")), (&json!(false), None));
+        let on = apply(&NoRadio, Some(36), &[(Radio::Wifi, true)], Duration::ZERO).expect("asked");
+        assert!(on["wifi"] == false && on["warning"].as_str().is_some_and(|w| w.contains("no Wi-Fi radio")), "{on}");
     }
 
     #[test]
