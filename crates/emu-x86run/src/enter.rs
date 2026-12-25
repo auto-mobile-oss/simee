@@ -34,6 +34,7 @@ pub(crate) mod reason {
 unsafe extern "C" {
     fn simee_x86run_enter();
     fn simee_x86run_reenter();
+    fn simee_x86run_x87_store();
     static simee_x86run_miss: u8;
     static simee_x86run_poll: u8;
     static simee_x86run_interpret: u8;
@@ -68,7 +69,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing",
+    ".irp name,enter,reenter,x87_store,miss,poll,interpret,exit,indirect,underflow,landing",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     ".endr",
@@ -86,6 +87,9 @@ std::arch::global_asm!(
     // The x87 registers, which are MMX's too. Outside they are the host's: the control word as it was, and nothing in
     // use, as a function finds them (SysV x86-64 3.2.1). Loading and storing them is slow, so it is done only for a guest whose
     // aren't in their initial state. The CPU knows that of its own: XGETBV with ECX = 1 (SDM volume 1, 13.6).
+    // After a miss that was filled they are the guest's still, and HOST_CW is known.
+    "cmp dword ptr gs:[{X87}], {X87_STAYED}",
+    "je 17f",
     "fnstcw gs:[{HOST_CW}]",
     "cmp dword ptr gs:[{X87}], 0",
     "jne 15f",
@@ -319,6 +323,23 @@ std::arch::global_asm!(
     "jz 96f",
     "ldmxcsr gs:[{HOST_MXCSR}]",
     "96:",
+    "mov gs:[{RETURN_SP}], rsp",
+    "mov rsp, gs:[{HOST_RSP}]",
+    // Most misses are filled, and the vCPU goes straight back: the x87 registers stay where they are until it is known.
+    "cmp dword ptr gs:[{REASON}], {MISS}",
+    "je 24f",
+    "call simee_x86run_x87_store",
+    "24:",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+    // extern "C" fn(), once after the guest was left, before anything that uses the x87 registers.
+    ".p2align 4",
+    "simee_x86run_x87_store:",
     // The x87 registers: stored, unless they are in their initial state, and put in it. None of this raises an exception that
     // is pending in them.
     "cmp dword ptr gs:[{X87_TRACKED}], 0",
@@ -341,14 +362,6 @@ std::arch::global_asm!(
     "je 22f",
     "fldcw gs:[{HOST_CW}]",
     "22:",
-    "mov gs:[{RETURN_SP}], rsp",
-    "mov rsp, gs:[{HOST_RSP}]",
-    "pop r15",
-    "pop r14",
-    "pop r13",
-    "pop r12",
-    "pop rbx",
-    "pop rbp",
     "ret",
     // A `ret` with no call left, r10 and r11 as for the next. Puts rsp back, so that the next one gets here too.
     ".p2align 4",
@@ -410,6 +423,7 @@ std::arch::global_asm!(
     SAVE = const own::SAVE,
     ENTER_AT = const own::ENTER_AT,
     X87 = const own::X87,
+    X87_STAYED = const X87_STAYED,
     X87_TRACKED = const own::X87_TRACKED,
     X87_IMAGE = const own::X87_IMAGE,
     X87_INITIAL = const own::X87_INITIAL,
@@ -475,6 +489,9 @@ pub(crate) fn set_gs(view: *mut u8) {
     }
 }
 
+/// `own::X87` on the way in when the guest's x87 registers are in the CPU still.
+const X87_STAYED: u32 = 2;
+
 /// The FXSAVE image's x87 part: the bytes before MXCSR, and the registers (SDM volume 1, table 10-2).
 const X87_HEAD: std::ops::Range<usize> = 0..24;
 const X87_REGISTERS: std::ops::Range<usize> = 32..160;
@@ -530,8 +547,8 @@ impl Area {
     fn go(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, mut at: usize, mut enter: unsafe extern "C" fn()) -> Left {
         self.ready();
         let mut last = None;
+        let mut loaded = self.x87_in();
         loop {
-            let loaded = self.x87_in();
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
             fault::guarded(&self.here, || {
@@ -543,21 +560,30 @@ impl Area {
             });
             enter = simee_x86run_enter;
             code.left(&self.pages);
+            if self.get32(own::REASON) == reason::MISS {
+                // The guest's x87 registers are in the CPU meanwhile. Compiled Rust for x86-64 has no use for them, and the
+                // kernel keeps them with the thread. `Blocks::fill` says that it may not either.
+                if self.filled(blocks, &mut last) {
+                    self.obey(memory);
+                    self.push_return(self.get(own::SITE));
+                    self.put32(own::X87, X87_STAYED);
+                    at = stubs()[0].1;
+                    enter = simee_x86run_reenter;
+                    continue;
+                }
+                // SAFETY: GS base is the area's view still, and the way out of a miss has left this to do.
+                unsafe { simee_x86run_x87_store() };
+            }
             self.x87_out(loaded);
             match self.get32(own::REASON) {
                 reason::POLL if !self.obey(memory) => {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
-                reason::MISS if self.filled(blocks, &mut last) => {
-                    self.obey(memory);
-                    self.push_return(self.get(own::SITE));
-                    at = stubs()[0].1;
-                    enter = simee_x86run_reenter;
-                }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
                 why => return self.left(code, blocks, why),
             }
+            loaded = self.x87_in();
         }
     }
 
