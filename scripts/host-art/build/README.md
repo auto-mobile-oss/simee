@@ -52,6 +52,22 @@ macOS arm64 differs from what ART assumes in three more places a wrong answer hi
 
 `smoke/Hello.java` checks all three.
 
+What ART reads from Linux's /proc and libunwindstack has a macOS form in
+`patches/art.darwin-diagnostics.patch` (#4579): thread and process CPU time, the registers and
+native frames of a crash and of a `SIGQUIT` stack dump (the chain of frame pointers, named by
+`dladdr`), a crashed thread's name. It also ends a hang: macOS drops an ignored signal that a thread
+waits for, so a run started with `SIGQUIT` ignored, as a script's background job is, never got the
+signal its signal catcher ends on.
+
+These stay without a macOS form:
+
+- `membarrier`: macOS has none. `ClassLinker` runs a checkpoint instead, as on an old Linux kernel;
+  the other users are the JIT and unloaded oat files, which this build doesn't have.
+- Niceness per thread: `setpriority` takes a process there, and the kernel's own scale (QoS classes)
+  can't be raised again once lowered. Java's priorities are kept and change nothing.
+- Netlink and packet sockets, `prctl`, capabilities, `splice` and `memfd_create`: macOS has no such
+  calls. They fail with `EAFNOSUPPORT` or `ENOSYS`, as a kernel without them answers.
+
 layoutlib-runtime 16.0.1 registers Parcel's natives as plain JNI, 15.0.1 as real @CriticalNative.
 `lib.sh` tries both and keeps the one that reads back what it wrote. The macOS library has none
 for Parcel, Binder and MessageQueue, and 16.0.1 has none for Trace and Process on either host:
