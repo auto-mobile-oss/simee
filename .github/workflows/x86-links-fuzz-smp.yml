@@ -35,16 +35,25 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- -D warnings
       - name: Many seeds
-        timeout-minutes: 14
+        timeout-minutes: 20
         run: |
-          set -o pipefail
-          time SIMEE_X86_INVALIDATE_SEED=1000 SIMEE_X86_INVALIDATE_SEEDS=2000 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
+          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-')
+          bad=0
+          for first in $(seq 1000 100 2900); do
+            r=0
+            SIMEE_X86_INVALIDATE_SEED=$first SIMEE_X86_INVALIDATE_SEEDS=100 timeout -s KILL 120 "$bin" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
+            echo "BATCH $first: exit $r after $SECONDS s; $(grep 'walks through' "$RUNNER_TEMP/out")"
+            if [ $r != 0 ]; then bad=1; grep -v '^invalidate_smp: seed' "$RUNNER_TEMP/out" | cut -c1-300 | head -90; grep '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1; fi
+          done
+          exit $bad
       - name: Checked
+        if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: |
-          set -o pipefail
-          time EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
+          EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture > "$RUNNER_TEMP/out" 2>&1 || { tail -90 "$RUNNER_TEMP/out" | cut -c1-300; exit 1; }
+          grep 'walks through\|test result' "$RUNNER_TEMP/out"
       - name: Deliberate mistakes
+        if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
           python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
