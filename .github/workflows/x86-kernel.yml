@@ -30,28 +30,32 @@ jobs:
         run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
 
   kernel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: translated
+            env: ""
+          - name: interpreter
+            env: SIMEE_X86_ENGINE=interpret
+          - name: both ways
+            env: EMU_X86_CHECK=1
+    name: kernel, ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
-      - run: cargo test --locked --release -p simee-emu-x86soft --test kernel --no-run
       - run: lscpu | grep 'Model name'
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - run: cargo test --locked --release -p simee-emu-x86soft --test kernel --test speed --no-run
       - name: Speed
+        if: matrix.name == 'translated'
         timeout-minutes: 5
         run: cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --nocapture --test-threads 1
-      - name: Translated code to the first program
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
-      - name: Every block both ways
-        if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: EMU_X86_CHECK=1 SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
-      - name: Interpreter to the first program
+      - name: To the first program
         if: ${{ !cancelled() }}
         timeout-minutes: 12
-        run: SIMEE_X86_ENGINE=interpret SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
+        run: env ${{ matrix.env }} SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
