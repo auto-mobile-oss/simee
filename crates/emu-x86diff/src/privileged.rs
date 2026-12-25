@@ -189,8 +189,10 @@ impl Seen<'_> {
         // The trap that did come is after the next instruction, a branch: where its operand says, if that is an address.
         let jumped = vector(real) == Some(DB)
             && self.at(ours).is_some_and(|i| if let Some(Operand::Near(to)) = i.operand(0) { to == real.rip } else { i.ends_block() });
+        // A repeated one traps after each iteration, before itself still.
+        let once = self.at(ours).is_some_and(repeats) && real.gpr[1] as u16 == (ours.gpr[1] as u16).wrapping_sub(1);
         let later = if on == 0 {
-            vector(real) != Some(DB) || int1
+            vector(real) != Some(DB) || int1 || once
         } else {
             jumped || on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3)))
         };
@@ -639,6 +641,10 @@ mod tests {
                 && !any("32 kernel code=0f3272cc rcx=176 flags=303", back(0x13c0))
         );
         assert!(!any("32 kernel code=909072cc flags=303", back(0x13d0)));
+        // wbinvd and a rep scasb: the trap comes after one iteration, not after two
+        let turns = |n: u64| move |o: &mut Outcome| (o.gpr[1], o.gpr[7], o.rflags) = (0x1c - n, 0x4203 + n, o.rflags | rflags::RF);
+        let scan = "16 kernel code=0f09f3ae rax=ff rcx=1c rdi=4203 flags=302";
+        assert!(any(scan, turns(1)) && !any(scan, turns(2)));
         // mov cr0, eax and a loopne, which counts too
         let loops = |o: &mut Outcome| (o.rip, o.gpr[1]) = (0x13d1, 0xffff);
         assert!(any("16 kernel code=0f22c0e0cc rax=80040033 flags=302", loops));

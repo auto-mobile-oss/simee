@@ -141,8 +141,16 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
 /// than the manual's ([`leeway`] knows that), which the next instruction could use.
 pub fn intel_cut(case: &Case) -> Option<(usize, &'static str)> {
     let insns = case.instructions();
-    let n = insns.iter().position(|i| case.mode == Mode::Bits16 && i.form() == Form::Enterd_imm16_imm8)? + 1;
-    (n < insns.len()).then_some((n, "what follows a 32-bit enter on a 16-bit stack"))
+    let enter = insns.iter().position(|i| case.mode == Mode::Bits16 && i.form() == Form::Enterd_imm16_imm8);
+    let enter = enter.map(|n| n + 1).filter(|n| *n < insns.len()).map(|n| (n, "what follows a 32-bit enter on a 16-bit stack"));
+    enter.into_iter().chain(kvms_clock(case, &insns)).min_by_key(|(n, _)| *n)
+}
+
+/// KVM's guests turn its clocks on through MSRs 11H and 12H, which no CPU has, and KVM offers them unasked. It writes the
+/// time to the physical address it is given, over the monitor's code or another case's page: such a WRMSR never runs.
+fn kvms_clock(case: &Case, insns: &[Insn]) -> Option<(usize, &'static str)> {
+    let n = insns.iter().position(|i| i.op() == Op::Wrmsr).filter(|_| matches!(case.gpr[1] as u32, 0x11 | 0x12))?;
+    Some((n, "a WRMSR that has KVM write its clock to memory"))
 }
 
 /// Where a case is cut short on an AMD CPU: how many instructions are left, and why. The next one does something else
@@ -162,7 +170,7 @@ pub fn amd_cut(case: &Case) -> Option<(usize, &'static str)> {
     let saved = saved.map(|n| (n, "AMD: what could read the pointers that fnstenv, fnsave or fxsave stored"));
     let copied = insns.iter().position(|i| case.mode != Mode::Bits64 && copies_short(i)).map(|n| n + 1).filter(|n| *n < insns.len());
     let copied = copied.map(|n| (n, "AMD: what could read the bytes that a REP MOVS with 16-bit addresses copied wrong"));
-    branch.into_iter().chain(saved).chain(copied).min_by_key(|(n, _)| *n)
+    branch.into_iter().chain(saved).chain(copied).chain(kvms_clock(case, &insns)).min_by_key(|(n, _)| *n)
 }
 
 /// MOVSXD with a 16-bit operand size still reads 32 bits: only where the two bytes more are what made the CPU stop.
@@ -486,6 +494,12 @@ mod tests {
         assert_eq!((cut("16 user code=f3a490"), cut("16 user code=67f3a490"), cut("16 user code=f3a4")), (Some(1), None, None));
         // On Intel's, enter 0, 0 with 66 in 16-bit code, then nop: after the enter, if anything is there.
         let cut = |case: &str| intel_cut(&case.parse().expect("a case")).map(|(n, _)| n);
+        // nop; wrmsr of KVM's wall clock and system time, and of the time-stamp counter and SYSENTER's CS; and a rdmsr
+        for (case, at) in [("900f30 rcx=11", Some(1)), ("900f30 rcx=12", Some(1)), ("900f30 rcx=10", None), ("900f30 rcx=174", None)] {
+            let case = format!("64 kernel code={case}");
+            assert_eq!((cut(&case), amd_cut(&case.parse().expect("a case")).map(|(n, _)| n)), (at, at), "{case}");
+        }
+        assert_eq!(cut("64 kernel code=900f32 rcx=11"), None);
         assert_eq!((cut("16 user code=9066c800000090"), cut("16 user code=9066c8000000")), (Some(2), None));
         assert_eq!((cut("16 user code=90c800000090"), cut("32 user code=90c800000090")), (None, None));
     }
