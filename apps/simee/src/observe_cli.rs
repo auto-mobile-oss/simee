@@ -46,6 +46,10 @@ pub struct ObserveArgs {
     /// into it, coordinate-only (reads a dump, 1 to 2 s more, only when the frame is short).
     #[arg(long)]
     pub supplement: bool,
+    /// Android: how long a stock read's `uiautomator dump` may take, all its tries together (at most
+    /// 90000). uiautomator waits for a still screen: without this, a moving one fails after about 34 s.
+    #[arg(long, value_name = "MS")]
+    pub stock_timeout_ms: Option<u64>,
     /// Only one element and what is below it: its text, or a selector as JSON; `app` is the app in
     /// front, without the status bar, the keyboard and system windows.
     #[arg(long, value_parser = focus_arg)]
@@ -303,6 +307,9 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     }
     if a.supplement {
         params["supplement"] = json!(true);
+    }
+    if let Some(ms) = a.stock_timeout_ms {
+        params["stock_timeout_ms"] = json!(ms);
     }
     for (key, part) in [("focus", a.focus), ("region", a.region), ("overview", a.overview.then_some(json!(true)))] {
         if let Some(part) = part {

@@ -75,6 +75,7 @@ emu-pipeframe = { package = "simee-emu-pipeframe", path = "crates/emu-pipeframe"
 emu-peermem = { package = "simee-emu-peermem", path = "crates/emu-peermem", version = "=0.5.1" }
 emu-adbframe = { package = "simee-emu-adbframe", path = "crates/emu-adbframe", version = "=0.5.1" }
 emu-blockmath = { package = "simee-emu-blockmath", path = "crates/emu-blockmath", version = "=0.5.1" }
+emu-erofsmath = { package = "simee-emu-erofsmath", path = "crates/emu-erofsmath", version = "=0.5.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.5.1" }
 emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", version = "=0.5.1" }
 emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.5.1" }
