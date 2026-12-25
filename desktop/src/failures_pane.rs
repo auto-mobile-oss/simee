@@ -36,7 +36,8 @@ use crate::sidebar::{PaneId, header};
 pub struct Row {
     /// The group's id (12 hex digits of its signature's hash); the selection's key.
     pub id: String,
-    /// What the group says: the newest failure's summary, else its process, else the signature.
+    /// What the group says: the newest failure's process and summary (either alone if that is all
+    /// there is), else the signature.
     pub title: String,
     /// `crash`, `anr`, `native crash` or `ios`.
     pub kind: &'static str,
@@ -300,7 +301,11 @@ fn kind_of(report: &Report) -> &'static str {
 
 fn title_of(g: &Group) -> String {
     match &g.representative.report {
-        Report::Android(e) => e.summary.clone().or_else(|| e.process.clone()),
+        // Two apps can fail with the same exception: the process tells them apart.
+        Report::Android(e) => match (&e.process, &e.summary) {
+            (Some(p), Some(s)) if !s.contains(p.as_str()) => Some(format!("{p}: {s}")),
+            (p, s) => s.clone().or_else(|| p.clone()),
+        },
         Report::Ios(c) => c.process.clone(),
     }
     .unwrap_or_else(|| g.signature.clone())
@@ -723,6 +728,25 @@ mod tests {
         assert_eq!(rows[0].kind, "crash");
         assert_eq!(rows[1].devices, ["emulator-5554"]);
         assert_eq!(rows[1].kind, "anr");
+    }
+
+    /// #5026: the same exception in two apps is two rows that name the apps.
+    #[test]
+    fn each_row_names_its_process() {
+        let mut p = FailuresPane::new();
+        p.push("d", mock(1));
+        let mine = p.failures[0].clone();
+        let Report::Android(e) = &mine.report else { panic!("an Android entry") };
+        let (process, summary) = (e.process.clone().expect("a process"), e.summary.clone().expect("a summary"));
+        assert_eq!(p.rows()[0].title, format!("{process}: {summary}"));
+        // Neither is said twice, and either alone is enough.
+        let title = |process: Option<&str>, summary: Option<&str>| {
+            let report = Report::Android(Entry { process: process.map(str::to_owned), summary: summary.map(str::to_owned), ..e.clone() });
+            title_of(&failure_group::group(&[Failure { device: "d".into(), report }])[0])
+        };
+        assert_eq!(title(Some("com.b"), Some("boom")), "com.b: boom");
+        assert_eq!(title(Some("com.b"), Some("ANR in com.b")), "ANR in com.b");
+        assert_eq!((title(Some("com.b"), None), title(None, Some("boom"))), ("com.b".into(), "boom".into()));
     }
 
     #[test]

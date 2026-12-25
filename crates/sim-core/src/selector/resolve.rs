@@ -601,7 +601,7 @@ fn by_test_tag(flat: &[Flat<'_>], pool: &[usize], tag: &str, ios: bool) -> Vec<u
 
 /// An input field: the only kind of node whose hint (its placeholder) names it. Android marks one
 /// `editable`; both platforms give a text field's role.
-fn editable(node: &Node) -> bool {
+pub(super) fn editable(node: &Node) -> bool {
     node.role == Role::TextField || node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == "editable"))
 }
 

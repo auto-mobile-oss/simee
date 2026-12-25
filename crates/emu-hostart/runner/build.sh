@@ -47,10 +47,13 @@ for p in "${pins[@]}"; do
   read -r name _ _ <<<"$p"
   [[ $name == r8-* ]] || cp_jars+="${cp_jars:+:}$cache/$name"
 done
-mkdir -p "$work/classes" "$work/dex"
-javac --release 17 -nowarn -Xlint:none -cp "$cp_jars" -d "$work/classes" "$here/SimeeRunner.java"
-# --min-api 26: the runner uses nothing newer, and D8 desugars its lambdas for it. No --lib: the
-# runner names no android.* class (the framework is reached by reflection).
+mkdir -p "$work/classes" "$work/stubs" "$work/dex"
+# The few hidden libcore classes the runner names: compiled against, left out of the dex.
+javac --release 17 -nowarn -Xlint:none -d "$work/stubs" \
+  "$here"/stubs/android/system/*.java "$here"/stubs/libcore/io/*.java
+javac --release 17 -nowarn -Xlint:none -cp "$cp_jars:$work/stubs" -d "$work/classes" "$here/SimeeRunner.java"
+# --min-api 26: the runner uses nothing newer than ART's own classes, and D8 desugars its lambdas
+# for it. No --lib: the framework is reached by reflection.
 java -cp "$cache/r8-9.6.3.jar" com.android.tools.r8.D8 --release --min-api 26 --output "$work/dex" "$work"/classes/*.class
 src_sha=$(sha256sum "$here/SimeeRunner.java" | cut -d' ' -f1)
 if ((check)); then

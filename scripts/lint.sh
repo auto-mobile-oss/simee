@@ -75,11 +75,11 @@ run_shellcheck() {
   printf '%s\n' "$files" | xargs -P "$jobs" -n 4 shellcheck
 }
 
-# The shfmt version CI pins (.github/workflows/ci.yml's `checks` job). A different local one
+# The shfmt version CI pins (.github/actions/lint-tools/action.yml). A different local one
 # formats some constructs differently (3.15 wants `;` before a one-line function's `}`), so on a
 # mismatch shfmt only judges the scripts this change touches, and says so (#2322).
 pinned_shfmt() {
-  sed -n 's/.*shfmt@\([0-9][0-9.]*\).*/\1/p' .github/workflows/ci.yml | head -n 1
+  sed -n 's/.*shfmt@\([0-9][0-9.]*\).*/\1/p' .github/actions/lint-tools/action.yml | head -n 1
 }
 # Files changed since the merge base with origin/main, plus uncommitted and new ones; empty when
 # git can't say. No renames: a moved file is its old path and its new one.

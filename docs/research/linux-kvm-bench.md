@@ -41,8 +41,10 @@ TCG number. Each round:
 | peak RSS, MB | the highest RSS of emu and its children seen while booting, for the cold and the warm boot |
 | memory, MB | after `--settle` (60 s) on the warm boot: RSS (`ps`) and PSS (`/proc/<pid>/smaps_rollup`) of emu and everything below it. PSS splits shared pages between the processes sharing them, so it is the one to compare across tools; RSS counts the guest RAM mapping and the renderer's libraries in full |
 | idle host CPU, % of one core | user + system CPU of the same tree over the next `--window` (60 s), divided by the wall time from `/proc/uptime` |
+| KVM exits, per second | over the idle window and over the Compose scroll: how often the guest's CPUs left the guest, all exits and by kind (port I/O, MMIO, halt, a host interrupt). They are the kernel's own counters, `/sys/kernel/debug/kvm`, so they mean the same for every arm; they cover every VM on the host, and need `sudo` without a password (the rows are left out without it). Kinds not listed, such as MSR writes, are only in the total |
 | screenshot, ms | `--shots` (30) calls of `simee screenshot` (one process per call, through the display socket), p50 and p95, after one uncounted call; and the same for `adb exec-out screencap -p` |
 | frame pacing | `scripts/android-jank.sh`: 10 launcher app-drawer swipes up and down, then the launcher's `dumpsys gfxinfo`: janky frames %, frame time p50/p90/p99, frames rendered |
+| Compose scroll | with `--scroll-apk`, in the same rounds: the same swipes over a Compose `LazyColumn` of 500 rows and the same frame stats. The app is `docs/research/compose-trace/sample`, built with `gradle assemblePlainRelease`; the nightly run doesn't build it |
 
 `--quick` is a smoke run (one round, 10 s settle and window, 5 shots). `--dry-run` prints the plan
 and exits before building or booting anything.

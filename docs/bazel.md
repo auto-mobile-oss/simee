@@ -181,6 +181,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   with Kotlin 2.5.0 (language and API 2.3, JVM target 21). rules_kotlin's
   release has the Build Tools API but not incremental compilation in its worker, so the module
   pins rules_kotlin's 2.5.0 line at a commit that adds it (`archive_override`).
+  Lambdas compile to `invokedynamic`, kotlinc's own default, where rules_kotlin's is a class each;
+  D8 turns them into classes again, so an APK's size barely changes (at most 0.07% over the ten here).
 - **Workers.** `.bazelrc` runs Kotlin and Java compiles in multiplexed persistent workers, as many
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
@@ -226,7 +228,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
 - **Tests as dex.** `:tests_dex` (`manual`) is the same tests for host ART, which `simee host-test` builds
   (#4732): `host_art_dex.bzl` splits the runtime classpath of the module's JVM test into the test classes,
   the workspace's own code and the libraries, and `HostArtDexer.kt` dexes each in an action of its own with the R8 rules_android
-  pins. It leaves out and lists the classes D8 refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
+  pins, the names a dex can't hold changed first (`DexNames.kt`, with ASM). It leaves out and lists the classes D8 still refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
   runs with the runner's.
 - **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its

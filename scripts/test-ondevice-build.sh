@@ -20,11 +20,12 @@ check() {
 # A copy of the script in a fake checkout. The fake bazel records its command lines, and whether a
 # signing run was given the passwords in its environment.
 mkdir -p "$work/scripts" "$work/ondevice/android" "$work/bin" "$work/home" "$work/apks"
-cp "$here/ondevice-build.sh" "$work/scripts/"
+cp "$here/ondevice-build.sh" "$here/ondevice-test-failures.py" "$work/scripts/"
 cat >"$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_BAZEL_LOG"
 case " $* " in
+  " test "*) [ -z "${FAKE_BAZEL_FAILS:-}" ] || { bash "$FAKE_BAZEL_FAILS"; exit 3; } ;;
   *" cquery "*//ondevice/ios:fixtures*)
     for a in Playground/Playground CameraPosterInjection/CameraFixture; do
       mkdir -p "bazel-out/ios/bin/ondevice/ios/$a.app"
@@ -72,6 +73,33 @@ check "no release key: nothing is signed" "$(grep -q ' sign ' "$work/log" || ech
 run BAZEL_FLAGS=--config=cache -- --bazel --test android
 check "--test runs the modules' tests, with BAZEL_FLAGS" \
   "$(grep -q '^test --config=android --config=cache //ondevice/android:apks .*//ondevice/android/protocol:tests .*//ondevice/android/control-proxy:tests$' "$work/log" && echo ok)"
+
+# A failed run names its failed tests from their reports, whatever Bazel showed (#5027).
+logs="$work/bazel-testlogs/ondevice/android"
+mkdir -p "$logs/old/tests" "$logs/red/tests/shard_1_of_2" "$logs/green/tests" "$logs/killed/tests"
+echo '<testsuites><testsuite><testcase classname="a.Old" name="stale"><failure message="m">m</failure></testcase></testsuite></testsuites>' >"$logs/old/tests/test.xml"
+: >"$logs/old/tests/test.log"
+touch -t 202001010000 "$logs/old/tests/test.log"
+cat >"$work/fails.sh" <<FAILS
+cat >"$logs/red/tests/shard_1_of_2/test.xml" <<'XML'
+<testsuites><testsuite name="a.Red"><testcase classname="a.Red" name="works"/><testcase classname="a.Red" name="later"><skipped message=""/></testcase>
+<testcase classname="a.Red" name="breaks"><failure message="expected 1 &lt; 0">java.lang.AssertionError: expected 1 &lt; 0
+	at a.Red.breaks(Red.kt:7)</failure></testcase></testsuite></testsuites>
+XML
+echo '<testsuites><testsuite><testcase classname="a.Green" name="fine"/></testsuite></testsuites>' >"$logs/green/tests/test.xml"
+echo "the last thing it said" >"$logs/killed/tests/test.log"
+touch "$logs/red/tests/shard_1_of_2/test.log" "$logs/green/tests/test.log"
+FAILS
+run FAKE_BAZEL_FAILS="$work/fails.sh" -- --test android
+status=$?
+check "a failed test run fails, and prints no APK" "$([ "$status" != 0 ] && [ ! -s "$work/stdout" ] && echo ok)"
+check "it names the failed test, its stack and its target's counts" \
+  "$(grep -qx '== //ondevice/android/red/tests/shard_1_of_2: 3 tests: 1 failed, 1 skipped' "$work/stderr" &&
+    grep -qx 'failure a.Red#breaks' "$work/stderr" && grep -q 'at a.Red.breaks(Red.kt:7)' "$work/stderr" &&
+    grep -qx 'java.lang.AssertionError: expected 1 < 0' "$work/stderr" && echo ok)"
+check "a target killed before its report shows its log's end" "$(grep -qx 'the last thing it said' "$work/stderr" && echo ok)"
+check "a passing target and an earlier run's failures are left out" "$(grep -q 'Green\|green\|stale' "$work/stderr" || echo ok)"
+rm -rf "$work/bazel-testlogs"
 
 : >"$work/ondevice/android/release.jks"
 key=("RELEASE_KEYSTORE_PATH=release.jks" "RELEASE_KEYSTORE_PASSWORD=store secret" "RELEASE_KEY_ALIAS=upload" "RELEASE_KEY_PASSWORD=key=secret")

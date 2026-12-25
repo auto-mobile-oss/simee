@@ -182,12 +182,12 @@ for a in "${arm_list[@]}"; do
   if [ "$a" = shipped ]; then
     # As a user runs it: -create-avd builds (or clones) the golden user data of this screen size.
     shipped_avd="bench-profile-shipped-$$"
-    env ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
+    if ! env ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
       EMU_QEMU="$qemu" "$BENCH_EMU" -create-avd "$shipped_avd" -sysdir "$IMAGE_DIR" -cores 4 -memory "$memory" \
-      -profile software-lite >"$BENCH_WORK/create-shipped.log" 2>&1 || {
+      -profile software-lite >"$BENCH_WORK/create-shipped.log" 2>&1; then
       cat "$BENCH_WORK/create-shipped.log" >&2
       bench_die "emu -create-avd -profile software-lite failed"
-    }
+    fi
     bench_on_exit avd_delete "$shipped_avd"
     bench_log "created $shipped_avd: $(grep '^golden:' "$BENCH_WORK/create-shipped.log" | tail -1)"
     warm_up "$shipped_avd" "$BENCH_WORK/first-boot-shipped.log"

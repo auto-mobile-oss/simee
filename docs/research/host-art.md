@@ -456,7 +456,8 @@ A process past the physical cores gained nothing there, so `host_test`'s `jobs` 
 
 - **What didn't run, and why.** 166 of `protocol`'s tests (20 classes) never ran: D8 refuses a
   class holding a method named for a backtick test with a comma in it. No test failed on the
-  runtime itself.
+  runtime itself. (Since #4694 such names are changed before D8 sees them, and those tests run:
+  [host-test.md](../host-test.md).)
 - **Faster where it is for.** A small test of the Android runtime starts and finishes in a
   process of 1.6 s with no daemon and no emulator; the same class through Gradle's warm task is
   6 s, and cold costs minutes more. For the CPU-bound `protocol` it depends on the machine: on the
