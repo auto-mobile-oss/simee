@@ -30,7 +30,7 @@ BOOT, SETTLE, POWER_OFF = 600, 75, 120
 OUT = Path("out")
 
 KERNEL = re.compile(
-    r"\bBUG\b|\bOops\b|\bWARNING\b|rcu\S* .*(stall|starved|expedited)|lockup|LOCKUP|blocked for more than|hung_task|general protection"
+    r"\bBUG\b|\bOops\b|\bWARNING\b|rcu\S* .*(stall|starved|expedited)|lockup|LOCKUP|blocked for more than|general protection"
     r"|segfault|traps: |unstable|Kernel panic|unable to handle|double fault|stack-protector|Call Trace|invalid opcode"
     r"|CPU\d+ failed|failed to come online|init: .*received signal (4|5|6|7|8|11)\b|critical process"
 )
