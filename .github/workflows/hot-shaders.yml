@@ -18,8 +18,10 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: solid blocks, then prefetched fills and rounded edges, each on top of it
-  BUILDS: blocks=51810626677 fill=51813339996 edges=51815537514
+  # The first is what the others are compared with: the fork head with the pinned gfxstream, then its ring polling held to 48 us and to 12 us
+  BUILDS: base=51821194816 bound=51821194816 park=51821194816
+  # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
+  RENDERERS: bound=51821454874 park=51821458939
   MODE: ""
   ROUNDS: "3"
 
@@ -35,6 +37,10 @@ jobs:
             mkdir -p "out/${b%%=*}"
             gh run download "${b#*=}" --repo auto-mobile-oss/mesa --name lavapipe-linux-x86_64 --dir "out/${b%%=*}"
             (cd "out/${b%%=*}" && sha256sum -c ./*.sha256)
+          done
+          for b in $RENDERERS; do
+            mkdir -p "out/${b%%=*}/gfxstream"
+            gh run download "${b#*=}" --repo auto-mobile-oss/gfxstream --name gfxstream-backend-linux-x86_64 --dir "out/${b%%=*}/gfxstream"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -59,8 +65,8 @@ jobs:
         with:
           name: simee-bin
           path: target/release
-          # emu and simee as the first run of this workflow built them (08345e190); only scripts changed since.
-          run-id: 51689168550
+          # emu and simee of main with gfxstream simee-2026.12.26, from bench/hot-shaders-main.
+          run-id: 51812903365
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -112,6 +118,14 @@ jobs:
             so=$(find "$RUNNER_TEMP/un/$n" -name libvulkan_lvp.so | head -1)
             rm -f "$RUNNER_TEMP/arms/$n/lib64/vulkan/libvulkan_lvp.so"
             cp "$so" "$RUNNER_TEMP/arms/$n/lib64/vulkan/libvulkan_lvp.so"
+            if [ -d "drivers/$n/gfxstream" ]; then
+              mkdir -p "$RUNNER_TEMP/un/$n-gfxstream"
+              tar -xzf "$(find "drivers/$n/gfxstream" -name '*linux-x86_64.tar.gz' | head -1)" -C "$RUNNER_TEMP/un/$n-gfxstream"
+              so=$(find "$RUNNER_TEMP/un/$n-gfxstream" -name libgfxstream_backend.so | head -1)
+              rm -f "$RUNNER_TEMP/arms/$n/lib64/libgfxstream_backend.so"
+              cp "$so" "$RUNNER_TEMP/arms/$n/lib64/libgfxstream_backend.so"
+            fi
+            sha256sum "$RUNNER_TEMP/arms/$n/lib64/libgfxstream_backend.so"
             args+=(--lib64 "$n=$RUNNER_TEMP/arms/$n/lib64")
           done
           set -o pipefail
