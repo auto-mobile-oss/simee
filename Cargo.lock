@@ -3749,6 +3749,7 @@ dependencies = [
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
+ "simee-emu-x86walk",
  "simee-hostclock",
  "simee-trace",
  "smoltcp",

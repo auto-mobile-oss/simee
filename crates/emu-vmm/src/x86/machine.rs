@@ -529,7 +529,7 @@ mod run {
     /// What a device needs of the machine it joins. On Windows nothing joins one yet.
     #[cfg_attr(hv_whpx, allow(dead_code))]
     pub(crate) struct Host<'a> {
-        pub(crate) hv: &'a Hypervisor,
+        pub(crate) hv: &'a Arc<Hypervisor>,
         pub(crate) ram: &'a Arc<GuestRam>,
         /// The PCI window above RAM ([`X86Config::high_window`]).
         pub(crate) high: Option<HighWindow>,
