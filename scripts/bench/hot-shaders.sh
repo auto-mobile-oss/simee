@@ -28,6 +28,7 @@ emu_ready
 simee_ready
 serial=emulator-$port
 evidence="$BENCH_OUT/evidence"
+[ "$profile" = 0 ] || : "${PERF_BIN:?--profile needs perf}"
 mkdir -p "$evidence"
 lscpu >"$evidence/lscpu.txt"
 bad=0
@@ -75,13 +76,14 @@ settings() {
   bench_sample "$ARM" "Settings scroll: frames" "${frames:-failed}"
   [ "${frames:-0}" -gt 0 ] || problem "Settings scroll drew no frames"
   for p in 50 90 99; do
-    bench_sample "$ARM" "Settings scroll: frame time p$p, ms" "$(printf '%s\n' "$stats" | sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" | grep -m1 . || echo failed)"
+    bench_sample "$ARM" "Settings scroll: frame time p$p, ms" "$(printf '%s\n' "$stats" | sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" | awk 'NR == 1 { v = $0 } END { print (v == "" ? "failed" : v) }')"
   done
 }
 # record NAME COMMAND...: that scene under perf, as raw samples with one level of callers and more.
 record() {
-  local name=$1 t="$evidence/$BENCH_ROUND-$ARM-$1" d="$BENCH_WORK/perf.data" rec f0 f1
+  local name=$1 t="$evidence/$BENCH_ROUND-$ARM-$1" d="$BENCH_WORK/perf.data" rec
   shift
+  # shellcheck disable=SC2024 # the redirect is this user's file on purpose
   sudo "$PERF_BIN" record -F 1499 -g -k mono -p "$BOOT_PID" -o "$d" >"$t-record.txt" 2>&1 &
   rec=$!
   sleep 1

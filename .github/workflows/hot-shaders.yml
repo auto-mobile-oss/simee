@@ -40,25 +40,9 @@ jobs:
           name: drivers
           path: out/
 
-  simee:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - run: cargo build --locked --release -p simee-emu -p simee
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: simee-bin
-          path: |
-            target/release/emu
-            target/release/simee
-
   boot:
     name: boot ${{ matrix.replica }}
-    needs: [driver, simee]
+    needs: driver
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +58,9 @@ jobs:
         with:
           name: simee-bin
           path: target/release
+          # emu and simee as the first run of this workflow built them (08345e190); only scripts changed since.
+          run-id: 51689168550
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: drivers
@@ -95,7 +82,7 @@ jobs:
             libxcb1 libxcb-shm0 libwayland-client0 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1 \
             linux-tools-common "linux-tools-$(uname -r)"
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          echo "PERF_BIN=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1)" >> "$GITHUB_ENV"
+          echo "PERF_BIN=$(find /usr/lib/linux-tools* -name perf | head -1)" >> "$GITHUB_ENV"
       - name: Provision
         run: |
           target/release/emu -provision 36 -tag default -abi x86_64
@@ -105,14 +92,17 @@ jobs:
         env:
           ARM_OFFSET: ${{ matrix.replica }}
         run: |
-          lib64=$(dirname "$(dirname "$(find "$ANDROID_HOME/simee/renderer" -name libvulkan_lvp.so | sort | tail -1)")")
+          # The fork's overlay, with its marker: emu sets lavapipe up only for that one.
+          overlay=$(dirname "$(find "$ANDROID_HOME/simee/renderer-fork" -name fork.properties | sort | tail -1)")
+          lib64=$overlay/lib64
+          test -f "$lib64/vulkan/libvulkan_lvp.so"
           args=()
           # The pinned driver is an arm of its own, except when profiling: its functions have no names.
           [ "$MODE" = --profile ] || args+=(--lib64 "pinned=$lib64")
           for b in $BUILDS; do
             n=${b%%=*}
             mkdir -p "$RUNNER_TEMP/arms/$n" "$RUNNER_TEMP/un/$n"
-            cp -a "$lib64" "$RUNNER_TEMP/arms/$n/lib64"
+            cp -rL "$lib64" "$overlay/fork.properties" "$RUNNER_TEMP/arms/$n/"
             # With its symbols when profiling.
             for t in "drivers/$n/"*.tar.gz; do
               case $t in *-symbols*) [ "$MODE" = --profile ] || continue ;; *) [ "$MODE" != --profile ] || continue ;; esac
