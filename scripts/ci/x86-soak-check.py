@@ -115,7 +115,7 @@ WARNING = re.compile(
     r"WARNING: |(rcu: )?INFO: \S+ .*(detected stall|detected expedited stall)|INFO: task .* blocked for more than"
     r"|(watchdog: )?BUG: soft lockup|watchdog: Watchdog detected hard LOCKUP|BUG: workqueue lockup"
 )
-UNSTABLE = re.compile(r"clocksource: .*[Mm]arking clocksource 'tsc.* unstable|tsc: Marking TSC unstable")
+UNSTABLE = re.compile(r"clocksource: .*[Mm]arking clocksource 'tsc.* unstable|tsc: Marking TSC unstable|Measured \d+ cycles TSC warp")
 # A program that a signal ended, and that had no handler to say so itself.
 TRAP = re.compile(r"(?:traps: )?(\S+)\[(\d+)\]:? (segfault at|trap \D+|general protection)")
 EMU = re.compile(r"emu: guest fault: .*|thread '.*' (\(\d+\) )?panicked at .*")
@@ -325,7 +325,7 @@ def console(text, boot="-"):
         at = re.search(r"([\w.]+)\+0x[0-9a-f]+/0x", message)
         near = " ".join(m for _, m in lines[i : i + 40])
         at = at or re.search(r"RIP: \w+:([\w.]+)\+0x", near) if rule == "kernel-fault" or message.startswith("WARNING") else None
-        why = plain(re.sub(r" (at|PID:|CPU:).*", "", message)) + (f" in {at[1]}" if at else "") if rule != "tsc-unstable" else "unstable"
+        why = plain(re.sub(r" (at|PID:|CPU:).*", "", message)) + (f" in {at[1]}" if at else "") if rule != "tsc-unstable" else "went back between CPUs" if "warp" in message else "unstable"
         out.append(Event(rule, "kernel", why, message, f"up {up:.0f} s", boot))
     for line in text.splitlines():
         if m := EMU.search(line):

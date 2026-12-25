@@ -18,6 +18,8 @@ import android.media.ImageReader;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 import android.view.WindowManager;
@@ -28,7 +30,7 @@ import java.nio.ByteBuffer;
 import java.util.Collections;
 
 /**
- * The test app of scripts/ci/x86-soak.py. Extras: `do` is webview, sound, camera or idle, `id` a number that comes back,
+ * The test app of scripts/ci/x86-soak.py. Extras: `do` is webview, sound, camera, idle, or throw, signal or hang, `id` a number that comes back,
  * `limit` the seconds it may take. It logs one line, `simee-soak: <do> ok|fail|none #<id> <detail>`; none is for a device
  * that has no such thing.
  */
@@ -60,6 +62,11 @@ public class Main extends Activity {
             case "webview": webview(); break;
             case "sound": aside(this::sound); break;
             case "camera": aside(this::camera); break;
+            // Failures on purpose, to see that a device's logs tell of them. None of the three answers.
+            case "throw": throw new IllegalStateException("thrown on purpose");
+            case "signal": Process.sendSignal(Process.myPid(), 11); break;
+            // Input that finds the main thread asleep is what makes it an ANR.
+            case "hang": text.postDelayed(() -> SystemClock.sleep(600_000), 2000); break;
             default: say("ok", "");
         }
     }

@@ -211,6 +211,9 @@ class Soak(Case):
     def test_the_tsc_is_called_unstable(self):
         self.fails("tsc-unstable", "Marking clocksource 'tsc' as unstable", log=real("soft-tsc.log"))
 
+    def test_the_tsc_went_back_between_two_vcpus(self):
+        self.fails("tsc-unstable", "Measured 4 cycles TSC warp between CPUs", log=real("soft-tsc-warp.log"))
+
     def test_timeouts_that_werent_stretched_are_told(self):
         self.shard("kvm")
         self.shard("soft", timeouts=1)
