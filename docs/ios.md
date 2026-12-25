@@ -259,6 +259,55 @@ took the shim and both variables out of the device's launchd.
 - While the shim is active every `AVCaptureSession` in the app is simulated: an audio input added to
   a session records nothing.
 
+## Audio capture on a headless Mac
+
+`audio_capture_start`, `audio_mute`, `audio_wait` and `record_start {audio: true}` need no virtual
+audio driver (no BlackHole, no loopback device) and no Simulator window: simee taps the device's own
+processes in the host's Core Audio ([debugging.md](debugging.md#ios-audio-no-driver)). They need
+macOS 14.2 or later and one permission, **System Audio Recording**, for the app that started simee.
+
+macOS gives the permission to the app it holds responsible for the process, not to the `simee`
+binary: the terminal or IDE `simee serve` was started from, or the launchd job's program. Allow it
+once, from a login session on that Mac (Screen Sharing works):
+
+1. Start a capture of a device that is playing something. If macOS asks, allow it.
+2. If it doesn't (an app whose Info.plist has no `NSAudioCaptureUsageDescription` isn't asked), open System Settings > Privacy & Security > Screen & System Audio Recording and
+   add the app under System Audio Recording Only. The wider Screen & System Audio Recording works too.
+3. Restart that app and the simee server.
+
+macOS keeps the grant, so a Mac image for CI needs it once, for the program that will start simee
+there.
+
+### Telling a missing permission from a quiet app
+
+Without the permission a tap starts, reports no error and delivers digital silence, and macOS has no
+public call that says so. simee infers it, and says that it does:
+
+- `audio_capture_start` and `audio_capture_stop` answer `permission: {name, state, note}`. `granted`
+  means a sound was heard, or the app holds the wider permission, which can be read without a prompt.
+  `likely_missing` means the device played for 1 s and every sample was zero; a `warning` then says
+  which app to allow and where. `unknown` means nothing has played yet.
+- An app that plays digital silence for 1 s reads as `likely_missing` too, and so does an unmuted
+  capture of a device whose `audio_volume` is 0 (a capture with `mute` hears that one).
+- A recording lists the same warning, and `audio_wait` answers it as `warning`.
+- `simee doctor` has a row for it (`audio_permission`): ok with the wider permission, otherwise info,
+  because an app allowed System Audio Recording Only can't be told from one that isn't.
+
+### Times in a captured file
+
+A tap's list of processes can't change while it runs, so simee makes a new one when the device's audio
+apps change (an app starts, quits or restarts). The old tap runs until the new one takes over. The WAV
+runs from the start of the capture to its stop: time no audio came for is silence in the file, counted
+in `silence_ms`, and `gaps` lists the times the tap didn't cover the device, from when simee noticed the
+change (it looks every 0.5 s). A WAV's size fields end at 4 GiB, about 6.2 hours of 48 kHz stereo: stop
+a capture before that.
+
+A tap that doesn't start is tried again after 0.5, 1, 2, 4 and 8 s, then not until the audio apps
+change again. The capture goes on with the old tap, and the stop answers `degraded` with `since_ms`,
+where the uncovered time starts. In a recording, a reader that falls more than 4 MiB behind (about
+20 s of 48 kHz stereo) loses buffers rather than growing the helper; the frames lost are in the
+recording's warnings.
+
 ## Launchd job profiles
 
 `boot {profile: "slim"}` and `profile {name: "slim"}` turn off a set of the device's launchd jobs

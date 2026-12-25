@@ -148,6 +148,9 @@ fn a_new_epoch_forgets_the_sequence_but_keeps_the_dropped_count() {
         buffer.push(event(sequence, "emit", None));
     }
     buffer.advance_to(500);
+    // A report older than the events already seen does not rewind them.
+    buffer.advance_to(3);
+    assert_eq!(buffer.status().last_sequence, Some(500));
     buffer.start_epoch();
     let status = buffer.status();
     assert_eq!((status.pending, status.last_sequence, status.dropped), (0, None, 1));
