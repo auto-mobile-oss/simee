@@ -463,6 +463,9 @@ pub struct Machine {
     ram: [u64; LINES],
     /// The last store to each line whose removal has waited for grace.
     settled: [u64; LINES],
+    /// By line, the removed blocks that vCPUs were in when a store to the line began, and that they had been told to forget before. They may
+    /// go on to their next poll, and nobody waits for them again.
+    excused: [[Option<u32>; CPUS]; LINES],
     filled: u64,
     evictions: u32,
     bug: Option<String>,
@@ -495,6 +498,7 @@ impl Machine {
             cpus: (0..CPUS).map(vcpu).collect(),
             ram: [1; LINES],
             settled: [0; LINES],
+            excused: [[None; CPUS]; LINES],
             filled: 0,
             evictions: 0,
             bug,
@@ -855,7 +859,7 @@ impl Machine {
             }
             Doing::Removing(mut w, line, value) => {
                 if w.done() {
-                    self.settled[line] = self.settled[line].max(value);
+                    self.settle(line, value)?;
                     Doing::Outside
                 } else {
                     Doing::Removing(w, line, value)
@@ -908,9 +912,35 @@ impl Machine {
         self.run(w, Act::Copy { v: w, place: line + LINES })
     }
 
+    /// A store to `line` begins.
+    fn excuse(&mut self, line: usize) {
+        for v in 0..CPUS {
+            let at = self.memory.at[v].get().filter(|&at| self.memory.forget[v].get() && !self.memory.truth.lives(at));
+            self.excused[line][v] = at;
+        }
+    }
+
+    /// The store that wrote `value` is over. Whoever made it counts on that nobody runs the old bytes from now on.
+    fn settle(&mut self, line: usize, value: u64) -> Outcome {
+        self.settled[line] = self.settled[line].max(value);
+        let images = self.memory.images.borrow();
+        for v in 0..CPUS {
+            let Some(at) = self.memory.at[v].get().filter(|&at| self.excused[line][v] != Some(at)) else { continue };
+            if let Some(says) = images.get(&at).and_then(Image::says)
+                && says.line == line
+                && says.value < value
+            {
+                let from = says.value;
+                return Err(fail("running", format!("vCPU {v} is in a block of line {line} from store {from}, and store {value} is over")));
+            }
+        }
+        Ok(())
+    }
+
     fn slow_store(&mut self, v: usize, line: usize, across: Option<(usize, bool)>) -> Outcome {
         let (cache, memory, grace) = (self.cache.clone(), self.memory.clone(), self.grace);
         let at = key(line).frame + line as u64 % 2 * 64;
+        self.excuse(line);
         let (stepped, removed) = cache.store(at, 8, &*memory, || {
             let before = across.filter(|a| a.1).map_or(Ok(()), |(w, _)| self.between(w, line));
             self.ram[line] += 1;
@@ -1129,7 +1159,7 @@ impl BlocksTest {
         let retire = if copies == 0 { blocks } else { 6 * u32::from(m.memory.is_crowded()) };
         for n in [1, 9] {
             // Where `Slice` is to do it, this leaves it nothing.
-            add(if focus == Some(reads::Focus::Retire) { 0 } else { retire }, Act::Retire { n });
+            add(if focus.is_some_and(reads::Focus::retires) { 0 } else { retire }, Act::Retire { n });
         }
         // The bugs of the two tests without a focus are about other steps, and more kinds of them only make the bugs rarer.
         if focus.is_some() || m.bug.is_none() {

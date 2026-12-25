@@ -30,6 +30,14 @@ jobs:
           components: clippy rustfmt
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
+      - name: A device that goes by what is gone is found
+        run: |
+          sed -i 's/if removed.has_told() {/if !removed.gone().is_empty() {/' crates/emu-x86soft/src/lib.rs
+          git diff --stat --exit-code && exit 1
+          if cargo test --locked -p simee-emu-x86soft --lib a_device_that_writes > out.txt 2>&1; then cat out.txt; exit 1; fi
+          cat out.txt
+          grep 'it went on, and the block still runs' out.txt
+          git checkout crates/emu-x86soft/src/lib.rs
       - name: The cache, checked and optimized
         run: |
           cargo test --locked --no-fail-fast -p simee-emu-x86cache --features tear
@@ -73,10 +81,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           scripts/tear.sh install
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
+          for t in x86-blocks x86-first-translation x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
+          for t in x86-blocks x86-first-translation x86-retire x86-retired-marks x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
