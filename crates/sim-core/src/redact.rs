@@ -127,6 +127,8 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("content", "where", "a selection clause naming columns"),
     ("connectivity", "data", "a boolean"),
     ("prototype", "data", "a simulated platform event's payload, not typed text"),
+    ("prototype", "label", "a name the caller gives a saved prototype, shown under its icon"),
+    ("prototype", "pin", "a boolean: whether to ask for a home-screen shortcut"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
     ("prototype_export", "spec", "a prototype's design document, not typed text"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
