@@ -286,11 +286,7 @@ impl Machine {
     pub fn ram_written(&self, at: u64, len: u64) {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
         let Some(code) = self.inner.code() else { return };
-        // The length may be the guest's.
-        for (at, len) in self.inner.memory.overlap(at, len) {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        code.ram_written(at, len);
     }
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
