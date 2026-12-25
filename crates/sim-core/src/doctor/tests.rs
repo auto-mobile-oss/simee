@@ -30,6 +30,7 @@ fn mac() -> Facts {
         arch: "aarch64".into(),
         android: healthy_android(),
         apple: Some(Apple { license_accepted: Some(true), first_launch_done: Some(true), ..Apple::default() }),
+        audio: Some(AudioPermission { screen_access: true, app: None }),
         disk: vec![Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(200 * GIB) }],
         ports: vec![Port { port: 5554, busy: false }, Port { port: 5555, busy: false }],
     }
@@ -38,7 +39,7 @@ fn mac() -> Facts {
 fn linux(kvm: Option<Kvm>, arch: &str, abi: &str) -> Facts {
     let mut android = healthy_android();
     android.images = vec![Image { id: format!("system-images;android-36;google_apis;{abi}"), abi: abi.into() }];
-    Facts { host: Host { os: Some(HostOs::Linux), kvm, ..Host::default() }, arch: arch.into(), android, apple: None, ..mac() }
+    Facts { host: Host { os: Some(HostOs::Linux), kvm, ..Host::default() }, arch: arch.into(), android, apple: None, audio: None, ..mac() }
 }
 
 fn find<'a>(all: &'a [Finding], id: &str) -> &'a Finding {
@@ -219,6 +220,23 @@ fn linux_facts_for_windows() -> Facts {
     w.android.images.clear();
     w.android.images.push(Image { id: "system-images;android-36;google_apis;x86_64".into(), abi: "x86_64".into() });
     w
+}
+
+/// #4103: the permission iOS audio capture needs is named where a Mac can tell or not, never claimed
+/// missing (System Audio Recording Only reads the same as nothing), and no row off a Mac.
+#[test]
+fn the_audio_permission_is_ok_or_unknown_never_a_failure() {
+    let mut f = mac();
+    assert_eq!(find(&findings(&f), "audio_permission").status, Level::Ok);
+    f.audio = Some(AudioPermission { screen_access: false, app: Some("Terminal (com.apple.Terminal)".into()) });
+    let all = findings(&f);
+    let row = find(&all, "audio_permission");
+    assert_eq!(row.status, Level::Info);
+    for want in ["System Audio Recording", "Terminal (com.apple.Terminal)", "can't be told"] {
+        assert!(row.finding.contains(want), "{want}: {}", row.finding);
+    }
+    assert_eq!(row.fix, doc("docs/ios.md#audio-capture-on-a-headless-mac"));
+    assert!(findings(&linux(kvm(true, true), "x86_64", "x86_64")).iter().all(|f| f.id != "audio_permission"));
 }
 
 /// The SDK's renderer winning over an installed simee one is flagged, with the fix; the other
