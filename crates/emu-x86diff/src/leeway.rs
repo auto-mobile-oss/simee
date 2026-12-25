@@ -3,7 +3,7 @@
 //! hides behind it, and the report counts how often each was used.
 
 use emu_x86cpu::vector::{AC, BR, DB, GP, NP, PF, SS, TS};
-use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
+use emu_x86dec::{Form, Insn, Mode, Op, Operand, Reg};
 
 use crate::case::{Case, NAMES};
 use crate::compare::Difference;
@@ -19,14 +19,21 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         return None;
     }
     let insns = case.instructions();
-    let op = insns.iter().find(|i| i.pc() == first.rip)?.op();
     let only = |names: &[&str]| differences.iter().all(|d| names.contains(&d.what.as_str()));
+    // The manual's ENTER copies ESP after a push that moved only SP. A Xeon 8573C borrows from the upper half when SP
+    // wraps; EPYCs don't.
+    let enters = insns.iter().any(|i| i.form() == Form::Enterd_imm16_imm8);
+    if case.mode == Mode::Bits16 && enters && only(&["rbp"]) && (first.gpr[5] ^ second.gpr[5]) & 0xffff == 0 {
+        return Some("EBP's upper half after an enter on a 16-bit stack that wrapped".into());
+    }
+    let op = insns.iter().find(|i| i.pc() == first.rip)?.op();
     if !only(&["end"]) {
         // Neither manual says what is left behind by a fault halfway: the instruction starts over from the
         // registers it doesn't change until the end, RSP and RBP for ENTER and RSP for POPA.
         return match op {
-            Op::Enter | Op::Pusha | Op::Pushad if a == b && *a != 3 && only(&["memory"]) => {
-                Some("what a push of many left below the stack before it faulted".into())
+            // A call to a bad target has pushed its return address on Intel's CPUs.
+            Op::Enter | Op::Pusha | Op::Pushad | Op::Call if a == b && *a != 3 && only(&["memory"]) => {
+                Some("what a push left below the stack before a fault".into())
             }
             Op::Popa | Op::Popad
                 if a == b && *a != 3 && differences.iter().all(|d| d.what != "rsp" && NAMES.contains(&d.what.as_str())) =>
@@ -62,6 +69,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     leeway(case, first, second, differences).or_else(|| {
         let insns = case.instructions();
         let why = insns.iter().find_map(|insn| amd_differs(case, insn));
+        let why = why.or_else(|| amd_keeps_upper_halves(case, &insns, first, second, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
             amd_faults_differently(case, last, first, second, differences)
@@ -94,6 +102,27 @@ fn amd_differs(case: &Case, insn: &Insn) -> Option<&'static str> {
         Op::Ud0 | Op::Ud1 => Some("UD0 and UD1 before their operand's faults"),
         _ => None,
     }
+}
+
+/// A repeated string instruction with 32-bit addresses writes RCX, RSI and RDI as 32-bit registers on Intel's CPUs,
+/// even when it repeats 0 times. AMD's leave a register it had nothing to do to as it was.
+fn amd_keeps_upper_halves(
+    case: &Case,
+    insns: &[Insn],
+    first: &Outcome,
+    second: &Outcome,
+    differences: &[Difference],
+) -> Option<&'static str> {
+    use Op::*;
+    let string = |op| {
+        matches!(op, Movsb | Movsw | Movsd | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq)
+            || matches!(op, Cmpsb | Cmpsw | Cmpsd | Cmpsq | Scasb | Scasw | Scasd | Scasq)
+    };
+    let short = |i: &Insn| string(i.op()) && (i.rep() || i.repne()) && i.mem().is_some_and(|m| m.addr_size == 4);
+    let registers = differences.iter().all(|d| matches!(d.what.as_str(), "rcx" | "rsi" | "rdi"));
+    let low = [1, 6, 7].iter().all(|&n| first.gpr[n] as u32 == second.gpr[n] as u32);
+    let found = case.mode == Mode::Bits64 && registers && low && insns.iter().any(short);
+    found.then_some("the upper halves of a repeated string instruction's 32-bit registers")
 }
 
 /// Faults of the instruction that both engines stopped at.
@@ -172,6 +201,9 @@ mod tests {
         let wrote = |o: &mut Outcome| o.writes = vec![(0x47f0, vec![1])];
         assert!(why("64 user code=c8000001", fault(PF, 0), fault(PF, 0), wrote).is_some());
         assert!(why("64 user code=8900", fault(PF, 0), fault(PF, 0), wrote).is_none());
+        assert!(why("64 user code=ff10", fault(GP, 0), fault(GP, 0), wrote).is_some());
+        assert!(why("16 user code=66c8000100", ran.clone(), ran.clone(), |o| o.gpr[5] = 0xffff_0000).is_some());
+        assert!(why("16 user code=66c8000100", ran.clone(), ran.clone(), |o| o.gpr[5] = 1).is_none());
         assert!(why("32 user code=61", fault(PF, 0), fault(PF, 0), |o| o.gpr[7] = 1).is_some());
         assert!(why("32 user code=61", fault(PF, 0), fault(PF, 0), |o| o.gpr[4] = 1).is_none());
         assert!(why("32 user code=61", ran.clone(), ran, |o| o.gpr[7] = 1).is_none());
@@ -207,6 +239,10 @@ mod tests {
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=8a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=648a00 rax=7fff", (13, 14), same));
+        // repne stosq [edi], and [rdi]
+        let upper: fn(&mut Outcome) = |o| o.gpr[7] ^= 1 << 32;
+        assert!(why("64 user code=67f24fab", (3, 3), upper) && !why("64 user code=f24fab", (3, 3), upper));
+        assert!(!why("64 user code=67f24fab", (3, 3), |o| o.gpr[7] ^= 1));
         // btc fs:[rdi+0x1c], rdi, whose bit offset reaches below the upper half
         assert!(why("64 kernel code=64480fbb7f1c rdi=ffff800000000000", (13, 14), same));
         assert!(!why("64 kernel code=64480fbb7f1c rdi=4000", (13, 14), same));

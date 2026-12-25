@@ -210,7 +210,9 @@ impl Kvm {
 
     /// Puts the vCPU back at the start of the monitor.
     fn recover(&mut self) -> Result<()> {
-        self.vcpu.complete()?;
+        // What it was in the middle of may end in one more exit, a shutdown's say, before there is nothing left. None of it
+        // matters: every register is set next.
+        let _ = (0..4).any(|_| self.vcpu.complete().is_ok());
         self.vcpu.set_registers(&self.ready)
     }
 
