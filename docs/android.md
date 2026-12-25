@@ -332,7 +332,9 @@ an avdmanager AVD; emu has no snapshots and ignores those keys. (Earlier builds 
 AVDs the stock emulator runs list as `Booted`. simee's `emu` advertises itself in a
 `pid_<pid>.ini` in `~/Library/Caches/TemporaryItems/avd/running` (the stock discovery directory,
 which macOS or a cache cleaner may empty: `emu` watches the directory (kqueue on macOS, inotify on
-Linux; no timer, #2722) and writes its file back, #832; on Windows it checks every 200 ms).
+Linux; no timer, #2722) and writes its file back, #832; on Windows it checks every 200 ms). On Linux it also writes it where
+stock does and other tools look: `$XDG_RUNTIME_DIR/avd/running`, or `/run/user/<uid>/avd/running`
+without that variable (#5050).
 A stock emulator run with `-grpc` empties that directory at its start and exit and keeps only
 entries whose process's executable path has `emulator` in it or is stock's qemu binary, so simee
 starts `<dir>/emu` as `<dir>/emulator/emu`, a hard link to it (#984): `sim-android` links it before
@@ -1711,7 +1713,7 @@ run state (`grpc::tests`). Every other method answers `UNIMPLEMENTED`.
   attaches to advertises no service.
 - Plaintext HTTP/2 on 127.0.0.1 only. Every call needs `authorization: Bearer <token>`. The
   port and a fresh 128-bit token are in the running-instance file
-  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`: `grpc.port=`, `grpc.token=`),
+  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`, on Linux also `$XDG_RUNTIME_DIR/avd/running/`: `grpc.port=`, `grpc.token=`),
   which emu writes 0600 (owner only; on Windows the per-user directory's access list). The
   token is compared in constant time.
 - Limits, since anything on the host can connect before it authenticates: 8 connections at
