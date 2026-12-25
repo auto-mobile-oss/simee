@@ -89,7 +89,8 @@ impl Seen<'_> {
     fn selector(&self, insn: &Insn, o: &Outcome) -> Option<u16> {
         let from = match (insn.op(), insn.operand(1)) {
             (Op::Pop, _) => accesses::value(self.case, o, accesses(self.case, insn, o).first()?),
-            (Op::Lss, Some(Operand::Mem(m))) => self.operand(insn, o, u64::from(m.size) - 2, 2),
+            // On AMD's CPUs, for which this is, no offset is longer than 4 bytes.
+            (Op::Lss, Some(Operand::Mem(m))) => self.operand(insn, o, u64::from(m.size - 2).min(4), 2),
             (_, Some(Operand::Reg(r))) => Some(o.gpr[r.full_register().number()]),
             (_, Some(Operand::Mem(_))) => self.operand(insn, o, 0, 2),
             _ => None,
@@ -101,7 +102,7 @@ impl Seen<'_> {
         let (real, ours) = (self.real, self.ours);
         self.of_the_monitor()
             .or_else(|| self.without_a_step())
-            .or_else(|| self.at(ours).filter(|_| refused(ours) && real.end != ours.end).and_then(|i| self.taken_by_the_cpu(i)))
+            .or_else(|| self.at(ours).filter(|_| refused(ours)).and_then(|i| self.taken_by_the_cpu(i)))
             .or_else(|| self.of_breakpoints())
             .or_else(|| {
                 let insn = self.at(real)?;
@@ -149,7 +150,8 @@ impl Seen<'_> {
         // It ended one instruction later: by that one's own fault or trap, or at the fill.
         let on = real.rip.wrapping_sub(ours.rip);
         let later = if on == 0 { vector(real) != Some(DB) } else { on <= 15 && matches!(vector(real), Some(DB | 3)) };
-        let port = matches!(insn.op(), Op::In | Op::Out);
+        let string = matches!(insn.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd);
+        let port = matches!(insn.op(), Op::In | Op::Out) || string;
         if later && port && self.met_a_breakpoint(ours) {
             return Some("KVM does ports in software, without their breakpoints");
         }
@@ -177,6 +179,13 @@ impl Seen<'_> {
             // LSTAR, CSTAR, the bases of FS, GS and SWAPGS, and SYSENTER's two.
             Op::Wrmsr if matches!(msr, 0xc000_0082 | 0xc000_0083 | 0xc000_0100..=0xc000_0102 | 0x175 | 0x176) && is_wide(value) => {
                 Some("an address in an MSR that is canonical with 57 bits")
+            }
+            Op::Wrmsr if matches!(msr, 0x175 | 0x176) && !emu_x86walk::is_canonical(value, false) => {
+                Some("KVM asks nothing of SYSENTER's addresses")
+            }
+            // The variable ranges, the fixed ones and the default type, with which the engine's machine has nothing to do.
+            Op::Rdmsr | Op::Wrmsr if matches!(msr, 0xfe | 0x200..=0x20f | 0x250 | 0x258 | 0x259 | 0x268..=0x26f | 0x2ff) => {
+                Some("KVM has MTRRs")
             }
             Op::Wrmsr if msr == 0xc000_0084 && value >> 32 != 0 => Some("KVM takes any FMASK"),
             Op::Wrmsr if msr == 0xc000_0081 && value as u32 != 0 => {
@@ -248,6 +257,18 @@ impl Seen<'_> {
     fn on_amd(&self) -> Option<&'static str> {
         let (case, real, ours) = (self.case, self.real, self.ours);
         let (a, b) = (vector(real), vector(ours));
+        let adds = |i: &Insn| i.op() == Op::Retf && matches!(i.operand(0), Some(Operand::Imm(n)) if n & 0xffff != 0);
+        let carried = (real.gpr[4] ^ ours.gpr[4]) as u32 == 0x1_0000;
+        if case.mode == Mode::Bits16 && self.insns.iter().any(adds) && self.only("rsp") && carried {
+            return Some("what a far return adds to SP carries into the upper half of ESP");
+        }
+        if self.met_a_breakpoint(real) && !self.met_a_breakpoint(ours) && self.watches_a_whole_slot() {
+            return Some("a segment register's whole slot on the stack meets a breakpoint");
+        }
+        let held = |i: &[Insn]| register(&i[0], 0) == Some(Reg::SS) && repeats(&i[1]) && i[1].pc() == real.rip;
+        if self.met_a_breakpoint(ours) && real.rip == ours.rip && a == Some(PF) && self.insns.windows(2).any(held) {
+            return Some("a repeat goes on with a breakpoint that mov ss holds");
+        }
         if (a, b) == (Some(DB), Some(DB)) {
             let string = self.at(real).is_some_and(repeats) && real.rip == ours.rip;
             if string && self.only("flags") && real.rflags ^ ours.rflags == rflags::RF {
@@ -279,15 +300,15 @@ impl Seen<'_> {
             Op::Sysretq if refused && !emu_x86walk::is_canonical(ours.gpr[1], false) => {
                 Some("SYSRET leaves an address that isn't canonical to the next fetch")
             }
-            Op::Wrmsr if refused && matches!(ours.gpr[1] as u32, 0x175 | 0x176) && !emu_x86walk::is_canonical(written(ours), false) => {
-                Some("KVM asks nothing of SYSENTER's addresses")
-            }
             Op::Lar | Op::Lsl => self.reads_a_whole_descriptor(insn).then_some("LAR and LSL read 16 bytes of every system descriptor"),
             Op::Iret | Op::Iretd | Op::Iretq | Op::Retf => self.returns_otherwise(insn, before),
-            Op::Mov | Op::Pop | Op::Lss if register(insn, 0) == Some(Reg::SS) && refused && self.differs_at(insn) => {
+            Op::Lmsw if real.rip == insn.pc() && a == Some(PF) => self.kvm_reads_lmsw(insn),
+            Op::Mov | Op::Pop | Op::Lss
+                if (insn.op() == Op::Lss || register(insn, 0) == Some(Reg::SS)) && refused && self.differs_at(insn) =>
+            {
                 (case.kernel && self.selector(insn, ours).is_some_and(is_null_with_rpl)).then_some("a null SS may have any RPL")
             }
-            Op::Lds | Op::Les | Op::Lfs | Op::Lgs | Op::Lss | Op::Mov if here && real.rip == ours.rip => {
+            Op::Lds | Op::Les | Op::Lfs | Op::Lgs | Op::Lss | Op::Mov | Op::Pop | Op::Call | Op::Jmp if here && real.rip == ours.rip => {
                 let of = |o: &Outcome| {
                     if let End::Vector { vector: PF, code, address: Some(at) } = o.end { Some((code, at & !7, at)) } else { None }
                 };
@@ -297,6 +318,32 @@ impl Seen<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether every breakpoint the CPU met after a push or pop of a segment register is on the bytes of its slot past the
+    /// two that Intel's CPUs move.
+    fn watches_a_whole_slot(&self) -> bool {
+        let Some(insn) = self.after(self.real).filter(|i| register(i, 0).is_some_and(Reg::is_segment_register)) else { return false };
+        let slot = accesses::stack_slot(self.case, insn);
+        let from = match insn.op() {
+            Op::Push => self.real.gpr[4],
+            Op::Pop => self.real.gpr[4].wrapping_sub(slot),
+            _ => return false,
+        };
+        let past = |at: u64| (2..slot).contains(&at.wrapping_sub(from));
+        self.real.system.as_ref().is_some_and(|s| (0..4).all(|n| s.dr[4] & 1 << n == 0 || past(s.dr[n])))
+    }
+
+    /// KVM runs LMSW itself on AMD's CPUs: it fetches 15 bytes, and names a page fault in the second page of the operand
+    /// with the first one's offset.
+    fn kvm_reads_lmsw(&self, insn: &Insn) -> Option<&'static str> {
+        const LOW: u64 = 0xfff;
+        let End::Vector { code: Some(code), address: Some(at), .. } = self.real.end else { return None };
+        if code & 0x10 != 0 {
+            return (at & LOW == 0 && (1..15).contains(&at.wrapping_sub(insn.pc()))).then_some("KVM fetches 15 bytes for an LMSW");
+        }
+        let from = accesses::linear(self.case, self.ours, accesses(self.case, insn, self.ours).first()?);
+        (from & LOW == LOW && at == from.wrapping_add(1) | LOW).then_some("where KVM says the second page of LMSW's operand is")
     }
 
     /// Whether the CPU went on from `insn`, or found something else wrong with it.
@@ -309,7 +356,7 @@ impl Seen<'_> {
     fn reads_a_whole_descriptor(&self, insn: &Insn) -> bool {
         let End::Vector { vector: PF, address: Some(at), .. } = self.real.end else { return false };
         let selector = self.selector(insn, self.real).filter(|s| s & 4 != 0);
-        self.real.rip == insn.pc() && selector.is_some_and(|s| (8..16).contains(&at.wrapping_sub(u64::from(s & !7))))
+        self.real.rip == insn.pc() && selector.is_some_and(|s| (8..16).contains(&(at as u16).wrapping_sub(s & !7)) && at >> 17 == 0)
     }
 
     /// The slots of the frame that a far return takes, how many of them every one needs, and where SS is.
@@ -343,7 +390,7 @@ impl Seen<'_> {
         let raised = |of: &[Access], end: &End| of.iter().any(|a| a.faults(case, before).contains(end));
         let there = real.rip == insn.pc();
         let value = |n: usize| accesses::value(case, before, &frame[n]);
-        if there && real.end != ours.end && matches!(vector(real), Some(PF | SS)) {
+        if there && real.end != ours.end && matches!(vector(real), Some(PF | SS | AC)) {
             // The other engine met another fault of the frame first, or a selector's before the outer stack was read.
             if ours.rip == insn.pc() && raised(&frame, &real.end) && raised(&frame, &ours.end) {
                 return Some("which slot of a far return's frame is read first");
@@ -351,6 +398,19 @@ impl Seen<'_> {
             if raised(&frame[needed..], &real.end) && !raised(&frame[..needed], &real.end) {
                 return Some("a far return reads the outer stack's slots whatever the selector says");
             }
+        }
+        let selector = value(1).map(|cs| cs as u16);
+        let ldt =
+            |cs: u16| cs & 4 != 0 && matches!(ours.end, End::Vector { vector: PF, address: Some(at), .. } if at == u64::from(cs & !7));
+        let protection = |cs: u16| End::Vector { vector: GP, code: Some(u32::from(cs & !3)), address: None };
+        if there && !case.kernel && selector.is_some_and(|cs| cs & 3 != 3 && real.end == protection(cs) && ldt(cs)) {
+            return Some("a far return looks at the RPL of CS before its descriptor");
+        }
+        let beyond = selector.zip(value(0)).is_some_and(|(cs, to)| to > crate::layout::segment(cs).limit.into());
+        let stack_end = value(frame.len() - 1).map(|ss| (ss & 0xfffc) as u32);
+        let later = matches!(ours.end, End::Vector { vector: GP | SS, code, .. } if code.is_some() && code == stack_end);
+        if there && ours.rip == insn.pc() && refused(real) && beyond && later {
+            return Some("a far return looks at the offset before the outer stack's segment");
         }
         let short = value(1).is_some_and(|cs| crate::layout::segment(cs as u16).attrs & 1 << 13 == 0);
         if there && refused(real) && frame[0].size == 8 && short && value(0).is_some_and(|to| to >> 32 != 0) {
@@ -445,6 +505,10 @@ mod tests {
         // wrmsr to FMASK, STAR and CSTAR; rdmsr of 1 and 3
         assert!(any("64 kernel code=0f30 rcx=c0000084 rdx=1", ran(0x1402)));
         assert!(any("64 kernel code=0f30 rcx=c0000081 rax=1", ran(0x1402)));
+        // An MTRR; SYSENTER_EIP and what isn't an address, whatever fault comes after it
+        assert!(any("64 kernel code=0f32 rcx=200", ran(0x1402)) && !any("64 kernel code=0f32 rcx=210", ran(0x1402)));
+        assert!(any("64 kernel code=0f30 rcx=176 rdx=1f000000", ran(0x1402)));
+        assert!(any("64 kernel code=0f300f0b rcx=176 rdx=1f000000", |o| o.rip = 0x1402));
         assert!(any("64 kernel code=0f32 rcx=1", ran(0x1402)) && !any("64 kernel code=0f32 rcx=3", ran(0x1402)));
         // mov cr8, rax; mov cr4, rax with UMIP, and with a bit nothing has
         assert!(any("64 kernel code=440f22c0 rax=10", ran(0x1404)));
@@ -522,6 +586,40 @@ mod tests {
             )
         };
         assert!(amd(&stack("0003"), ran(0x1180)) && !amd(&stack("0013"), ran(0x1180)));
+        // retf to CPL 0 through an LDT that isn't there; the same with RPL 3
+        let to = |cs: &str| format!("32 user code=cb rsp=5000 mem=5000:80110000{cs}000000");
+        let selector = |o: &mut Outcome| o.end = End::Vector { vector: GP, code: Some(0xc), address: None };
+        assert!(amd(&to("0c"), selector) && !amd(&to("0f"), selector) && !amd(&to("0c"), ends(fault(GP))));
+        // retfd in 16-bit code to an offset past 64 KiB and a stack that isn't there, and to one below
+        let far = |offset: &str| format!("16 kernel code=66cb rsp=5f20 mem=5f20:{offset}0053000000f98f000083000000");
+        assert!(amd(&far("030001"), ends(fault(GP))) && !amd(&far("030000"), ends(fault(GP))));
+        // retf 0ffffh in 16-bit code: a carry, and any other difference
+        let carry = "16 kernel code=66caffff rsp=54c8 mem=54c8:4f10000008000000";
+        assert!(amd(carry, |o| o.gpr[4] ^= 0x1_0000) && !amd(carry, |o| o.gpr[4] ^= 0x2_0000));
+    }
+
+    #[test]
+    fn amds_breakpoints_differ_in_named_places_only() {
+        // pop fs with a breakpoint on byte `at` of its slot at 4800h
+        let pop = |at: &str| format!("64 kernel code=0f23c00f23f90fa19090 rax={at} rcx=30401 mem=4800:0000000000000000");
+        let meets = |o: &mut Outcome| {
+            (o.end, o.rip) = (End::Vector { vector: DB, code: None, address: None }, 0x1408);
+            o.system.as_mut().expect("system registers").dr[4] |= 1;
+        };
+        assert!(amd(&pop("4802"), meets) && amd(&pop("4807"), meets) && !amd(&pop("4808"), meets));
+        // mov ss, [rax] on a breakpoint, then rep stosb up to a page that can't be written
+        let held = "64 kernel code=0f23c00f23f98e10f3aa90 rax=4000 rcx=70402 rdi=5000 mem=4000:1000";
+        assert!(amd(held, ends(page(3, 0x6000))) && !amd(held, ends(fault(GP))));
+    }
+
+    #[test]
+    fn kvm_runs_lmsw_itself_on_amds_cpus() {
+        let operand = "32 kernel code=0f0133 rbx=6fff";
+        let at = |code: u32, address: u64| move |o: &mut Outcome| (o.end, o.rip) = (page(code, address), 0x1400);
+        assert!(amd(operand, at(0, 0x7fff)) && !amd(operand, at(0, 0x7ffe)));
+        let last = "32 kernel at=2ffb code=0f01f0";
+        let fetch = |address: u64| move |o: &mut Outcome| (o.end, o.rip) = (page(0x10, address), 0x2ffb);
+        assert!(amd(last, fetch(0x3000)) && !amd(last, fetch(0x4000)));
     }
 
     #[test]
