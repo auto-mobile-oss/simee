@@ -19,9 +19,9 @@ env:
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
   # The first is what the others are compared with: v4 is the released lavapipe-26.2.8-4.
-  BUILDS: v4=51712732909 masks=51723601162
-  MODE: ""
-  ROUNDS: "3"
+  BUILDS: clears=51758943236
+  MODE: --profile
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5]
+        replica: [0, 1]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
