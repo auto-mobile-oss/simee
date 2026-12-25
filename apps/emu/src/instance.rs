@@ -2554,7 +2554,7 @@ mod tests {
         let s = sdk("pages");
         let cmdline = |dir: &str| s.root.join("sdk/system-images").join(dir).join("kernel_cmdline.txt");
         let pages = |name: &str| {
-            let p = guest_pages(&s.env.find(name).expect("avd"));
+            let p = guest_pages(&s.env.load(name).expect("avd"));
             (p.size, p.maps_at_start)
         };
         for (name, api, abi) in [("x86-15", 35, "x86_64"), ("x86-16", 36, "x86_64"), ("arm", 37, "arm64-v8a")] {
