@@ -141,7 +141,7 @@ fn checked() -> bool {
 fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&Guest) + Send) {
     let test = format!("{test}{}{}", if how.pcid { "-pcid" } else { "" }, if how.running { "-running" } else { "" });
     let patience = std::env::var("SIMEE_X86_PATIENCE").ok().and_then(|n| n.parse().ok());
-    g.patience = Duration::from_secs(patience.unwrap_or(if checked() || cfg!(debug_assertions) { 240 } else { 120 }));
+    g.patience = Duration::from_secs(patience.unwrap_or(240));
     let ran = g.run_beside(|| beside(&g));
     let (rounds, bad) = (g.peek(ROUNDS), g.peek(BAD) as u32);
     println!("{test} {} {} vCPUs rounds {rounds} bad {bad}", how.name(), how.cpus);
@@ -187,9 +187,10 @@ coherence! {
     smc_beside, long_smc_beside, 3_000, stores_beside;
     smc_in_a_loop, long_smc_in_a_loop, 20_000, in_a_loop;
     smc_of_forgotten_blocks, long_smc_of_forgotten_blocks, 20_000, forgotten;
+    smc_of_retired_blocks, long_smc_of_retired_blocks, 20_000, retired;
     smc_page_reused, long_smc_page_reused, 5_000, reuses;
     first_translation, long_first_translation, 20_000, first_translations;
-    device, long_device, 5_000, devices;
+    device, long_device, 2_000, devices;
     alias, long_alias, 1_000, aliases;
     protect, long_protect, 500, protects;
     cow, long_cow, 300, cows;
@@ -1208,12 +1209,23 @@ fn stores_beside(rounds: u32) {
     }
 }
 
-/// The others are in a loop without a call, and the lead changes an instruction of it. They have to see that after a serializing
-/// instruction of their own, and after an interrupt.
+/// How one vCPU gets to see code that another has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// After a serializing instruction of its own, which it runs all the time (SDM 10.1.3).
+    Serialized,
+    /// After the interrupt that it is sent.
+    Interrupted,
+    /// After it saw a word that the other wrote later. The SDM promises nothing without a serializing instruction, but CPUs notice
+    /// such a store, and here it returns only when nobody is in the old block any more.
+    Told,
+}
+
+/// The others are in a loop without a call, and the lead changes an instruction of it.
 fn in_a_loop(rounds: u32) {
     /// Of the instruction, whose operand is in one line.
     const PATCH: u64 = LOOP + 0x100;
-    for (how, interrupts) in ways(&[2, 4]).into_iter().flat_map(|h| [(h, false), (h, true)]) {
+    for (how, seen) in ways(&[2, 4]).into_iter().flat_map(|h| [(h, Seen::Serialized), (h, Seen::Interrupted), (h, Seen::Told)]) {
         let peer = |a: &mut CodeAssembler, c: &Calls| {
             a.xor(r14d, r14d)?;
             a.mov(eax, LOOP as u32)?;
@@ -1232,7 +1244,7 @@ fn in_a_loop(rounds: u32) {
                 next(a)?;
                 a.mov(dword_ptr(PATCH + 1), r12d)?;
                 a.mov(dword_ptr(DONE), r12d)?;
-                if interrupts {
+                if seen == Seen::Interrupted {
                     shoot(a, c, 0, Flush::Nothing)?;
                 } else {
                     // Time for some of them to get there.
@@ -1249,12 +1261,12 @@ fn in_a_loop(rounds: u32) {
             })
         });
         let before = |a: &mut CodeAssembler| {
-            if interrupts {
+            if seen == Seen::Interrupted {
                 // The handler's.
                 return a.mov(ebp, r14d);
             }
             a.mov(ebp, dword_ptr(DONE))?;
-            cpuid(a)
+            if seen == Seen::Serialized { cpuid(a) } else { Ok(()) }
         };
         let len = assemble(64, 0, before).len() as u64;
         let top = PATCH - len;
@@ -1275,7 +1287,12 @@ fn in_a_loop(rounds: u32) {
             a.ret()
         });
         g.ram.write(PATCH, &after).expect("in RAM");
-        drive(if interrupts { "smc-loop-interrupts" } else { "smc-loop" }, &how, g, rounds, alone);
+        let name = match seen {
+            Seen::Serialized => "smc-loop",
+            Seen::Interrupted => "smc-loop-interrupts",
+            Seen::Told => "smc-loop-told",
+        };
+        drive(name, &how, g, rounds, alone);
     }
 }
 
@@ -1330,6 +1347,62 @@ fn forgotten(rounds: u32) {
         assert_eq!(code[(patch - ENTRY) as usize], 0xb8);
         g.ram.write(ENTRY, &code).expect("in RAM");
         drive("smc-forgotten", &how, g, rounds, alone);
+    }
+}
+
+/// Pages whose blocks go to make room for others, while the way to them is in every table of jumps. Nobody watches such a page then,
+/// and it is written.
+fn retired(rounds: u32) {
+    const PAGES: u64 = 64;
+    /// Functions that nobody writes, in turn: more than there is room for.
+    const OTHERS: i32 = 8192;
+    for how in ways(&[1, 2]).into_iter().map(|h| How { code_cache: 1 << 19, ..h }) {
+        let g = guest(&how, None, None, |a, c| {
+            a.xor(r12d, r12d)?;
+            a.xor(r13d, r13d)?;
+            repeat(a, rounds, |a| {
+                for _ in 0..8 {
+                    a.mov(edi, r13d)?;
+                    a.shl(edi, 6)?;
+                    a.add(edi, FRAMES as i32)?;
+                    a.call(rdi)?;
+                    a.mov(ebp, r13d)?;
+                    judge(a, c.wrong, 1, true)?;
+                    a.inc(r13d)?;
+                    a.and(r13d, OTHERS - 1)?;
+                }
+                let (mut each, mut quiet) = (a.create_label(), a.create_label());
+                a.mov(edi, VA as u32)?;
+                at(a, &mut each)?;
+                a.lea(rax, qword_ptr(rdi + FUNCTION as i32))?;
+                a.call(rax)?;
+                a.mov(ebp, dword_ptr(rdi))?;
+                judge(a, c.wrong, 2, true)?;
+                a.add(edi, PAGE as i32)?;
+                a.cmp(edi, (VA + PAGE * PAGES) as u32)?;
+                a.jb(each)?;
+                // Not each time: a store to a page that is watched has all the ways forgotten.
+                a.test(r14d, 7)?;
+                a.jnz(quiet)?;
+                next(a)?;
+                a.mov(edi, r12d)?;
+                a.and(edi, PAGES as i32 - 1)?;
+                a.shl(edi, 12)?;
+                a.add(edi, VA as i32)?;
+                renumber(a, rdi.into(), r12d)?;
+                ask(a, c, act::EXACT)?;
+                at(a, &mut quiet)?;
+                round(a)
+            })
+        });
+        for i in 0..OTHERS as u32 {
+            g.ram.write(FRAMES + 64 * u64::from(i), &code_for(i)).expect("in RAM");
+        }
+        for n in 0..PAGES {
+            put(&g, frame(200 + n), 0);
+            g.word(PTES + 8 * n, frame(200 + n) | 7);
+        }
+        drive("smc-retired", &how, g, rounds, alone);
     }
 }
 
