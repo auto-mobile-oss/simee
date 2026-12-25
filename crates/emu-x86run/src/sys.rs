@@ -25,6 +25,25 @@ unsafe impl Send for Mapping {}
 // SAFETY: as above.
 unsafe impl Sync for Mapping {}
 
+/// Maps the words that blocks count their runs in, once. For a benchmark alone.
+pub fn runs_begin() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let at = emu_x86gen::RUNS_AT as usize as *mut libc::c_void;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE;
+        // SAFETY: a new mapping where there is none; the result is checked.
+        let got = unsafe { libc::mmap(at, emu_x86gen::RUNS as usize * 4, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
+        assert!(got == at, "no memory for blocks' own counts");
+    });
+}
+
+/// How often the block with the word `n` ran.
+pub fn runs(n: u32) -> u32 {
+    assert!(n < emu_x86gen::RUNS);
+    // SAFETY: in the mapping that `runs_begin` made; blocks write it while they run, and a count may be a little old.
+    unsafe { ((emu_x86gen::RUNS_AT as usize + 4 * n as usize) as *const u32).read_volatile() }
+}
+
 impl Mapping {
     /// Addresses with nothing behind them: an access faults.
     pub fn reserve(len: usize) -> Result<Mapping, Error> {

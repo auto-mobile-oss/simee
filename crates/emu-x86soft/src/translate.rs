@@ -517,10 +517,13 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         if self.count.is_some() {
-            crate::count::new_block(place.key.pc, place.key.frame, place.key.pc >> 63 == 0);
+            let n = crate::count::new_block(place.key.pc, place.key.frame, place.key.pc >> 63 == 0);
+            emu_x86gen::RUNS_OF.with(|of| of.set(n));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
+        // A copy would count in the word of the block it was made from.
+        let of = if self.count.is_some() { None } else { self.bus.inside.as_ref() };
+        let copied = of.map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
         if let Copied::Block(block) = copied {
             let counters = &mut self.bus.counters;
             (counters.copied, counters.blocks) = (counters.copied + 1, counters.blocks + 1);

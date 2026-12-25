@@ -192,3 +192,9 @@ mod tests {
         assert!(matches!(Vector::new(&Model::ANDROID), Err(Error::Unavailable(_))));
     }
 }
+
+pub fn runs(_: u32) -> u32 {
+    0
+}
+
+pub fn runs_begin() {}

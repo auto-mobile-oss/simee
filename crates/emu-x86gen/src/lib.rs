@@ -228,7 +228,7 @@ mod moved;
 mod regs;
 mod vector;
 
-pub use count::Tally;
+pub use count::{RUNS, RUNS_AT, RUNS_OF, Tally};
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
 pub use moved::{Moves, Spot, What, move_to, moved};

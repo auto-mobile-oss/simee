@@ -55,6 +55,14 @@ tallies! {
     Shared = "checks in the table that an earlier one of the block covers",
 }
 
+/// Where the words are that blocks count their own runs in, [`RUNS`] of 4 bytes.
+pub const RUNS_AT: u32 = 0x2000_0000;
+pub const RUNS: u32 = 1 << 27;
+std::thread_local! {
+    /// The word of the block that this thread makes next, or 0 for none.
+    pub static RUNS_OF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 impl Gen<'_> {
     /// Adds `by`, with the flags as they were. Changes [`SCRATCH2`].
     pub fn tally(&mut self, what: Tally, by: i32) {
@@ -75,6 +83,14 @@ impl Gen<'_> {
     pub fn tally_block(&mut self, block: &[Decoded]) {
         if self.host.count {
             self.tally(Tally::Blocks, 1);
+            let n = RUNS_OF.with(std::cell::Cell::get);
+            if n != 0 {
+                // An address of its own in the low 2 GiB, without GS.
+                let word = Rm::Mem(Address { base: None, index: None, disp: (RUNS_AT + 4 * n) as i32 });
+                self.asm.load(SCRATCH2, word, 4);
+                self.asm.lea(SCRATCH2, Address { base: Some(SCRATCH2), index: None, disp: 1 }, 4);
+                self.asm.modrm(crate::emit::Opcode::sized(0x89, 4), SCRATCH2, word, crate::emit::Bytes::None, &[]);
+            }
             self.tally(Tally::Instructions, block.len() as i32);
             self.tally(Tally::Shared, shared(block));
         }
