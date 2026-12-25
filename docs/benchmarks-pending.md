@@ -295,10 +295,11 @@ conflict. Don't put tables, headings or text that depends on order here.
   the socket API and the CLI on the same device.
 - A 10 ms `button` hold for the iPhone's side, Siri, Apple Pay, Action and volume buttons and on
   Apple TV (the Siri Remote's keys) and Apple Watch, which all keep 80 ms.
-- The iOS 10 ms tap and 3 ms key gap on what the test app doesn't have (measured only on a UIKit
+- iOS `tap` per call at its 40 ms default hold (`python3 -I scripts/bench/ios-api.py --suite input`):
+  the published 12.6 ms is from the 10 ms hold, which a `UISwitch` missed.
+- The iOS 40 ms tap and 3 ms key gap on what the test app doesn't have (measured only on a UIKit
   button, a SwiftUI button, a WKWebView link, a table row and a UITextField): Safari's toolbar and
-  address bar, SpringBoard alerts, Control Center, the software keyboard's keys, UISwitch and
-  UISlider, launching an app from its home-screen icon, and typing into a WKWebView field or a
+  address bar, SpringBoard alerts, Control Center, the software keyboard's keys, UISlider, launching an app from its home-screen icon, and typing into a WKWebView field or a
   secure text field.
 - iPad `pointer … --to` drag latency on a quiet host, and `pointer` timing and placement on
   iOS 26.5 since #122 (clicks on 27.2 are under "iPad `pointer` click").

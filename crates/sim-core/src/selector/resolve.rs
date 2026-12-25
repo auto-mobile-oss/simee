@@ -679,7 +679,7 @@ pub(super) fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Op
     let mut up = Some(at);
     while let Some(i) = up {
         if flat[i].on_screen && clickable(flat[i].node, ios) {
-            return Some(i);
+            return Some(if ios { toggle_around(flat, i, scope) } else { i });
         }
         if Some(i) == scope {
             break;
@@ -688,6 +688,19 @@ pub(super) fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Op
     }
     let control = flat[at].labels.filter(|&c| flat[c].on_screen && scope.is_none_or(|s| c > s && c < flat[s].end))?;
     Some(control)
+}
+
+/// The switch, checkbox or radio around `at`, under `scope`, that `at` is only the text of
+/// ([`ios_owner::is_text_of_toggle`], #4855); else `at`.
+fn toggle_around(flat: &[Flat<'_>], at: usize, scope: Option<usize>) -> usize {
+    let mut up = flat[at].parent;
+    while let Some(i) = up.filter(|i| Some(*i) != scope) {
+        if flat[i].on_screen && ios_owner::is_text_of_toggle(flat[i].node, flat[at].node) {
+            return i;
+        }
+        up = flat[i].parent;
+    }
+    at
 }
 
 /// What a tap on `at` acts on: its clickable owner, else the node.
