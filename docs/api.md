@@ -424,6 +424,7 @@ that can name its failure better starts its text with the code. The table:
 | `device_owned_by_other` | ownership | yes | yes | another owner holds the device's lease |
 | `device_observer_read_only` | ownership | no | yes | an observer's lease allows reads only |
 | `device_busy` | ownership | yes | yes | another call holds the device's turn |
+| `session_ended` | ownership | no | no | the broker session was released: open another |
 | `session_cap` | capacity | yes | yes | the session ceiling is reached |
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |

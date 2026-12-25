@@ -9,23 +9,26 @@
 //!   device and hides it from lists;
 //! - its toolsets are those asked for, within what the server and its default policy allow;
 //! - its tools exclude the lifecycle and fleet tools ([`is_fleet`]) and whatever `tools_disabled`
-//!   names, and a call that names no `device` goes to the session's.
+//!   names, and a call that names no `device` goes to the session's, with its `owner`.
 //!
 //! The token is 256 random bits in a 0600 file under a private directory; the result names the
 //! file, never the token, so it stays out of tool results and logs. It is compared in constant time
 //! against every live scope. It dies when `session_close` runs (revoked before the device is reset),
-//! when the lease ends, or when the server stops.
+//! when the session ends any other way, or when the server stops.
+//!
+//! The token's client can't heartbeat the session (it is served no session tools), so the server
+//! does for as long as it runs ([`Keeper`]): the session ends 2 minutes after the client's last call.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
-use crate::http::{Clock, bearer, same};
+use crate::http::{bearer, same};
+use crate::keeper::Keeper;
 use crate::safety::Safety;
 use crate::server::Server;
 use crate::tools::{self, Toolsets};
@@ -98,23 +101,23 @@ impl Ask {
     }
 }
 
-/// The session a token is for, and its device.
+/// The session a token is for, its device, and the owner of the device's lease.
 #[derive(Clone, Copy, Debug)]
 pub struct Target<'a> {
     pub session: &'a str,
     pub device: &'a str,
+    pub owner: &'a str,
 }
 
-/// One scoped token's rules and lifetime.
+/// One scoped token's rules.
 pub struct Scope {
     pub session: String,
     pub device: String,
     token: String,
     safety: Arc<Safety>,
-    deadline: Instant,
     file: Option<PathBuf>,
     stateless: OnceLock<Server>,
-    /// Set when the token is revoked or its lease ends, for the MCP sessions it opened.
+    /// Set when the token is revoked, for the MCP sessions it opened.
     ended: AtomicBool,
 }
 
@@ -142,9 +145,9 @@ impl Scope {
         &self.token
     }
 
-    /// Whether the token is revoked or past its lease at `now`: the sessions it opened end too.
-    pub fn ended(&self, now: Instant) -> bool {
-        self.ended.load(Ordering::SeqCst) || now >= self.deadline
+    /// Whether the token is revoked: the sessions it opened end too.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     fn remove_file(&self) {
@@ -171,20 +174,11 @@ fn safe_name(session: &str) -> bool {
 }
 
 impl Scopes {
-    /// A token for `session`'s `device`, valid for `ttl` from `now`, with the rules of `base`
-    /// narrowed as `ask` says. Its file, `<dir>/<session>.token`, is written 0600 (`dir` is
-    /// made private first); `None` keeps the token in memory only, for tests. Returns the scope
-    /// and the file's path.
-    pub fn mint(
-        &self,
-        target: Target<'_>,
-        ask: &Ask,
-        base: &Safety,
-        ttl: Duration,
-        now: Instant,
-        dir: Option<&Path>,
-    ) -> Result<(Arc<Scope>, Option<PathBuf>), String> {
-        let Target { session, device } = target;
+    /// A token for `target`, valid until [`Scopes::revoke`], with the rules of `base` narrowed as
+    /// `ask` says. Its file, `<dir>/<session>.token`, is written 0600 (`dir` is made private first);
+    /// `None` keeps the token in memory only, for tests. Returns the scope and the file's path.
+    pub fn mint(&self, target: Target<'_>, ask: &Ask, base: &Safety, dir: Option<&Path>) -> Result<(Arc<Scope>, Option<PathBuf>), String> {
+        let Target { session, device, owner } = target;
         if !safe_name(session) {
             return Err(format!("session id `{session}` can't name a token file"));
         }
@@ -202,6 +196,7 @@ impl Scopes {
         let safety = Arc::new(base.scoped(|p| {
             p.devices = Some(vec![device.to_owned()]);
             p.default_device = Some(device.to_owned());
+            p.owner = Some(owner.to_owned());
             p.tools_disabled = disabled;
             if let Some(requested) = requested {
                 p.toolsets = Some(match p.toolsets.take() {
@@ -220,13 +215,11 @@ impl Scopes {
             device: device.to_owned(),
             token,
             safety,
-            deadline: now + ttl,
             file: file.clone(),
             stateless: OnceLock::new(),
             ended: AtomicBool::new(false),
         });
         let mut entries = lock(&self.entries);
-        sweep(&mut entries, now);
         if entries.len() >= MAX_SCOPES {
             scope.remove_file();
             return Err(format!("{MAX_SCOPES} scoped tokens are live: close a session first"));
@@ -246,10 +239,9 @@ impl Scopes {
     /// The live scope an `Authorization` header's bearer token belongs to. Every live token is
     /// compared, each in time that depends only on its length, so how long this takes says
     /// nothing about which token was close.
-    pub fn check(&self, authorization: Option<&str>, now: Instant) -> Option<Arc<Scope>> {
+    pub fn check(&self, authorization: Option<&str>) -> Option<Arc<Scope>> {
         let presented = authorization.and_then(bearer)?;
-        let mut entries = lock(&self.entries);
-        sweep(&mut entries, now);
+        let entries = lock(&self.entries);
         let mut found = None;
         for scope in entries.iter() {
             if same(scope.token.as_bytes(), presented.as_bytes()) {
@@ -271,10 +263,8 @@ impl Scopes {
     }
 
     /// How many tokens are live.
-    pub fn live(&self, now: Instant) -> usize {
-        let mut entries = lock(&self.entries);
-        sweep(&mut entries, now);
-        entries.len()
+    pub fn live(&self) -> usize {
+        lock(&self.entries).len()
     }
 }
 
@@ -285,17 +275,6 @@ impl Drop for Scopes {
             scope.remove_file();
         }
     }
-}
-
-/// Drops the tokens whose lease has ended.
-fn sweep(entries: &mut Vec<Arc<Scope>>, now: Instant) {
-    entries.retain(|s| {
-        let live = now < s.deadline;
-        if !live {
-            s.remove_file();
-        }
-        live
-    });
 }
 
 /// Writes `token` to `<dir>/<session>.token`, readable by the owner only. The directory must be
@@ -332,12 +311,8 @@ pub(crate) struct Scoping {
     pub dir: Option<PathBuf>,
     /// Whether the server authenticates: without it a token would protect nothing.
     pub authenticated: bool,
-    pub(crate) clock: Clock,
-}
-
-/// Milliseconds since the Unix epoch.
-fn unix_now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    /// Heartbeats the sessions that have a token.
+    pub keeper: Keeper,
 }
 
 impl Scoping {
@@ -357,15 +332,16 @@ impl Scoping {
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
-            let expires = opened["lease"]["expires_at_ms"].as_u64().ok_or("session_open answered no lease end")?;
-            let ttl = Duration::from_millis(expires.saturating_sub(unix_now_ms()));
-            let (scope, file) = self.scopes.mint(Target { session, device }, &ask, &self.base, ttl, self.clock.now(), Some(dir))?;
-            Ok::<_, String>((scope.session.clone(), file, expires))
+            let owner = opened["owner"].as_str().ok_or("session_open answered no owner")?;
+            let (scope, file) = self.scopes.mint(Target { session, device, owner }, &ask, &self.base, Some(dir))?;
+            Ok::<_, String>((scope.session.clone(), file))
         })();
         match minted {
-            Ok((_, file, expires)) => {
+            Ok((session, file)) => {
+                let scopes = self.scopes.clone();
+                self.keeper.hold(&session.clone(), move || drop(scopes.revoke(&session)));
                 let file = file.map(|f| f.display().to_string());
-                opened["mcp"] = json!({"url": self.url, "token_file": file, "expires_at_ms": expires});
+                opened["mcp"] = json!({"url": self.url, "token_file": file});
                 Ok(opened)
             }
             Err(e) => {
@@ -387,6 +363,7 @@ impl Backend for Scoping {
                 // Revoked first: the token is dead before the device is reset, even if the reset fails.
                 if let Some(session) = params["session"].as_str() {
                     self.scopes.revoke(session);
+                    self.keeper.release(session);
                 }
                 self.inner.call(method, params)
             }

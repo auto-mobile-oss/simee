@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::audit::{self, Entry};
 use crate::backend::{Backend, Executor};
 use crate::drain::{Drain, Held, SHUTTING_DOWN};
+use crate::keeper::{self, Keeper};
 use crate::outputs::{self, Outputs};
 use crate::policy::ClientPolicy;
 use crate::rpc::{self, Ctx, EXT_TASKS, Era, INTERNAL_ERROR, Incoming, LEGACY, MODERN, RpcError};
@@ -64,11 +65,13 @@ pub struct Timing {
     /// How often each kind of subscribed resource is re-read.
     pub watch: Pace,
     pub heartbeat: Duration,
+    /// How often the broker sessions opened through the server are heartbeated.
+    pub session: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Timing {
-        Timing { watch: Pace::default(), heartbeat: HEARTBEAT }
+        Timing { watch: Pace::default(), heartbeat: HEARTBEAT, session: keeper::HEARTBEAT }
     }
 }
 
@@ -168,7 +171,8 @@ impl Server {
     }
 
     /// A server that stops taking calls, and counts the ones it runs, with `drain` (the default,
-    /// [`Drain::shared`], is the process's, which `simee mcp`'s signal handler finishes).
+    /// [`Drain::shared`], is the process's, which `simee mcp`'s signal handler finishes). It
+    /// heartbeats the broker sessions opened through it ([`Keeper`]).
     pub fn with_drain(
         backend: Arc<dyn Backend>,
         sink: Sink,
@@ -179,7 +183,7 @@ impl Server {
     ) -> Server {
         Server {
             inner: Arc::new(Inner {
-                backend,
+                backend: Arc::new(Keeper::new(backend, timing.session)),
                 sink,
                 executor: Executor::new(),
                 tasks: Tasks::default(),
@@ -783,6 +787,12 @@ impl Inner {
                     && fields.get("device").is_none_or(Value::is_null)
                 {
                     fields.insert("device".into(), json!(device));
+                }
+                // And carry its owner, which holds the device's lease and keeps the session (#5119).
+                if let Some(owner) = &policy.owner
+                    && let Some(fields) = args.as_object_mut()
+                {
+                    fields.entry("owner").or_insert_with(|| json!(owner));
                 }
             }
             Ok((name, args))

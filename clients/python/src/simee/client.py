@@ -5,14 +5,18 @@ import os
 import socket
 import sys
 import threading
+import weakref
 from contextlib import contextmanager
 from types import TracebackType
 from typing import Any, Dict, Iterator, Optional, Tuple, Type
 
 from ._methods import Methods
-from .errors import ApiError, ConnectError, ProtocolError, from_message
+from .errors import ApiError, ConnectError, ProtocolError, SimeeError, from_message
 
 _WINDOWS = sys.platform == "win32"
+
+# How often an open session's heartbeat is sent: the server gives a silent client 8 s.
+HEARTBEAT_S = 2.0
 
 
 def default_endpoint() -> str:
@@ -57,21 +61,53 @@ class _Pipe:
         self._file.close()
 
 
+def _heartbeat(endpoint: str, session: str, every: float, stop: threading.Event) -> None:
+    """Send `session`'s heartbeat every `every` seconds until `stop` is set or the session ends.
+
+    It has a connection of its own: the client's is busy for as long as a call runs.
+    """
+    client = Client(endpoint, timeout=max(every, 5.0))
+    try:
+        while not stop.wait(every):
+            try:
+                client.call("session_heartbeat", {"session": session})
+            except ApiError as e:
+                if e.code == "session_ended":
+                    return
+            except SimeeError:
+                pass  # A server starting again: the next one reconnects.
+    finally:
+        client.close()
+
+
+def _stop_all(beats: Dict[str, threading.Event]) -> None:
+    for session in list(beats):
+        beats.pop(session).set()
+
+
 class Client(Methods):
     """A connection to a simee server.
 
     Every API method is a keyword-only method of this class (`client.tap(device="booted", x=1,
     y=2)`); `call` takes the method name for one the generated wrappers don't know yet. A client
     keeps one connection and serializes calls over it; make one per thread for parallel calls.
+
+    A broker session opened through a client is heartbeated from a thread of its own until
+    `session_close` or the client's `close()`: the server releases a session about 10 seconds after
+    its last heartbeat, and 2 minutes after the last call that carries its `owner`.
     """
 
-    def __init__(self, endpoint: Optional[str] = None, timeout: Optional[float] = None) -> None:
+    def __init__(self, endpoint: Optional[str] = None, timeout: Optional[float] = None, heartbeat: float = HEARTBEAT_S) -> None:
         self.endpoint = endpoint or default_endpoint()
         self.timeout = timeout
         self._conn: Any = None
         self._buf = b""
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
+        self._heartbeat = heartbeat
+        # The open sessions' heartbeats, by session id. A client nobody closed stops them when it goes.
+        self._beats: Dict[str, threading.Event] = {}
+        weakref.finalize(self, _stop_all, self._beats)
 
     def __enter__(self) -> "Client":
         self.connect()
@@ -101,7 +137,11 @@ class Client(Methods):
         self._buf = b""
 
     def close(self) -> None:
-        """Close the connection; a later call opens a new one."""
+        """Close the connection and stop the heartbeats of the sessions still open; a later call opens a new one."""
+        _stop_all(self._beats)
+        self._disconnect()
+
+    def _disconnect(self) -> None:
         conn, self._conn = self._conn, None
         if conn is not None:
             conn.close()
@@ -131,6 +171,11 @@ class Client(Methods):
         result's field then holds `{"binary": <len>}`), else `None` and the result is as `call`
         returns it. A server from before binary replies answers in base64, which is fine here.
         """
+        if method == "session_open" and any((params or {}).get(key) is not None for key in ("one_shot", "idle_s")):
+            raise ValueError(
+                "one_shot and idle_s are only for the one-shot CLI (`simee session-open`): this client heartbeats its "
+                "sessions, which are released 120 s after their last call ends"
+            )
         with self._lock:
             self.connect()
             request_id = next(self._ids)
@@ -143,13 +188,28 @@ class Client(Methods):
                 reply = self._parse(line, request_id)
                 data = self._read_exact(reply["binary"]) if isinstance(reply.get("binary"), int) else None
             except (OSError, ConnectError) as e:
-                self.close()
+                self._disconnect()
                 if isinstance(e, ConnectError):
                     raise
                 raise ConnectError(f"the connection to {self.endpoint} failed: {e}") from e
         if reply.get("ok") is not True:
             raise from_message(str(reply.get("error", "error")))
-        return reply.get("result"), data
+        result = reply.get("result")
+        if method == "session_open" and isinstance(result, dict) and isinstance(result.get("session"), str):
+            self._start_heartbeat(result["session"])
+        elif method == "session_close":
+            self._stop_heartbeat(str((params or {}).get("session")))
+        return result, data
+
+    def _start_heartbeat(self, session: str) -> None:
+        stop = self._beats[session] = threading.Event()
+        args = (self.endpoint, session, self._heartbeat, stop)
+        threading.Thread(target=_heartbeat, args=args, name=f"simee-{session}", daemon=True).start()
+
+    def _stop_heartbeat(self, session: str) -> None:
+        stop = self._beats.pop(session, None)
+        if stop is not None:
+            stop.set()
 
     @staticmethod
     def _parse(line: bytes, request_id: int) -> Dict[str, Any]:
@@ -168,14 +228,15 @@ class Client(Methods):
         return self.call_binary(method, params, binary=False)[0]
 
     @contextmanager
-    def session(self, requirements: Dict[str, Any], ttl_s: Optional[int] = None) -> Iterator["Session"]:
+    def session(self, requirements: Dict[str, Any]) -> Iterator["Session"]:
         """Open a broker session (`session_open`) and close it (`session_close`) on exit.
 
         `requirements` is `session_open`'s (`{"platform": "android"}`). The session holds the
         device's lease for its owner name, so calls that name `session.device` and
-        `owner=session.owner` are the holder's.
+        `owner=session.owner` are the holder's. They also keep the session: it is released 2 minutes
+        after the last of them ends, however long one runs.
         """
-        opened = self.session_open(requirements=requirements, ttl_s=ttl_s)
+        opened = self.session_open(requirements=requirements)
         session = Session(self, opened)
         try:
             yield session
@@ -184,6 +245,8 @@ class Client(Methods):
                 self.session_close(session=session.id)
             except ApiError:
                 pass
+            finally:
+                self._stop_heartbeat(session.id)
 
 
 class Session:
