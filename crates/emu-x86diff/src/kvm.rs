@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
-use emu_kvm::{CounterFile, Counters, CpuidLeaf, Error, Exit, Kicks, Registers, Result, Vcpu, Vm};
+use emu_kvm::{AllRegisters, CounterFile, Counters, CpuidLeaf, Error, Exit, Kicks, Result, Vcpu, Vm};
 use emu_x86cpu::{CpuModel, Fpu, rflags};
 use emu_x86dec::Mode;
 
@@ -90,7 +90,7 @@ pub struct Kvm {
     ram: Memory,
     slots: Vec<Slot>,
     /// The vCPU about to run the monitor.
-    ready: Registers,
+    ready: AllRegisters,
     counters: Option<CounterFile>,
     watch: Arc<Watch>,
     watcher: Option<JoinHandle<()>>,
@@ -140,11 +140,11 @@ fn from_kvm(s: emu_kvm::Segment) -> emu_x86cpu::Segment {
 }
 
 /// The monitor's own state: 64-bit ring 0 at its first instruction, in slot 0's address space.
-fn ready() -> Registers {
+fn ready() -> AllRegisters {
     let s = Case::new(Mode::Bits64, true).state(layout::slot(0));
     let table = |t: emu_x86cpu::Table| emu_kvm::Table { base: t.base, limit: t.limit };
     let m = msrs();
-    Registers {
+    AllRegisters {
         gpr: [0; 16],
         rip: MONITOR,
         rflags: rflags::ONE,
