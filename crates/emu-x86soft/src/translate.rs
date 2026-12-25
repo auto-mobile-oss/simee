@@ -66,7 +66,7 @@ impl Translator {
                 count: wanted(),
                 single: std::env::var("EMU_X86_GROUPS").is_ok_and(|v| v == "0"),
                 intact: std::env::var("EMU_X86_GROUPS").map_or(true, |v| v == "2"),
-                far: std::env::var("EMU_X86_FAR").is_ok_and(|v| v != "0"),
+                far: std::env::var("EMU_X86_FAR").map_or(true, |v| v != "0"),
                 ..HostCpu::default()
             },
             check,
