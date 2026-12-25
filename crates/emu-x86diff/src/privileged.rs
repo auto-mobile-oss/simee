@@ -639,6 +639,9 @@ mod tests {
                 && !any("32 kernel code=0f3272cc rcx=176 flags=303", back(0x13c0))
         );
         assert!(!any("32 kernel code=909072cc flags=303", back(0x13d0)));
+        // mov cr0, eax and a loopne, which counts too
+        let loops = |o: &mut Outcome| (o.rip, o.gpr[1]) = (0x13d1, 0xffff);
+        assert!(any("16 kernel code=0f22c0e0cc rax=80040033 flags=302", loops));
         // rdmsr and an instruction that faults
         assert!(any("64 kernel code=0f320f0b rcx=c0000080 flags=302", ends(End::Vector { vector: UD, code: None, address: None })));
         // wbinvd and an int 57h; mov cr0, rax with AM off; mov cr3, rax
