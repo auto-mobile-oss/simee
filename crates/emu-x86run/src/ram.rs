@@ -94,7 +94,7 @@ impl Memory {
     }
 
     /// Whether all of the `len` bytes at `at` are in the RAM it was made with. It takes no lock.
-    pub fn is_ram(&self, at: u64, len: u64) -> bool {
+    pub fn all_ram(&self, at: u64, len: u64) -> bool {
         usize::try_from(len).is_ok_and(|len| self.ram.host_range(at, len).is_some())
     }
 
@@ -461,10 +461,10 @@ mod tests {
         assert_eq!(m.overlap(0x10000, 0xf_0000), []);
         assert_eq!(m.overlap(0x8000, u64::MAX), [(0x8000, 0x8000), (0x10_0000, 0x10000), (0x8000_0000, 0x4000)]);
         assert_eq!(m.overlap(u64::MAX, u64::MAX), []);
-        assert!(m.is_ram(0x100, 1) && m.is_ram(0xf000, 0x1000) && m.is_ram(0x10_0000, 0x10000));
-        assert!(!m.is_ram(0xf000, 0x1001), "into the hole");
-        assert!(!m.is_ram(0x8000_0000, 1), "mapped later");
-        assert!(!m.is_ram(0x100, u64::MAX) && !m.is_ram(u64::MAX, 1));
+        assert!(m.all_ram(0x100, 1) && m.all_ram(0xf000, 0x1000) && m.all_ram(0x10_0000, 0x10000));
+        assert!(!m.all_ram(0xf000, 0x1001), "into the hole");
+        assert!(!m.all_ram(0x8000_0000, 1), "mapped later");
+        assert!(!m.all_ram(0x100, u64::MAX) && !m.all_ram(u64::MAX, 1));
     }
 
     #[test]
