@@ -32,7 +32,7 @@ impl File {
 pub struct Cursor {
     /// The newest report's time; 0 before there was one.
     pub at_ms: u64,
-    /// The names of the reports seen in the [`OVERLAP_MS`] up to `at_ms`, sorted.
+    /// The names of the reports seen in the 10 s up to `at_ms`, sorted.
     pub seen: Vec<String>,
 }
 
