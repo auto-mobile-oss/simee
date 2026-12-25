@@ -296,7 +296,6 @@ website/tokens.rs
 website/ui.rs
 scripts/am-checkout.sh
 scripts/android-bench-summary.sh
-scripts/android-decode-check.sh
 scripts/android-reset-bench.sh
 scripts/cargo-recover.sh
 scripts/check-imports.sh
@@ -329,7 +328,6 @@ scripts/test-qemu-build.sh
 scripts/test-release-changelog.sh
 scripts/test-xcode-env.sh
 scripts/xcode-env.sh
-scripts/android-decode-check/
 scripts/bench/
 scripts/media/
 scripts/qemu/

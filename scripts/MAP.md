@@ -4,6 +4,8 @@
 
 - `adb-build.sh` (adb and fastboot for arm64 Linux from AOSP's platform-tools sources, static, packed as the `platform-tools` package; `crates/emu-sdk/adb-pin.txt` is its one pin; `.github/workflows/adb-arm64.yml` runs it, #2238)
 - `android-bench.sh`
+- `android-decode-check.sh` (video decode on a booted Android device with no app install: an ffmpeg-made H.264 clip of SMPTE bars played by the image's own MediaCodec into a layer of its own, the bars read back from the host frame and the guest `screencap` (`picture`, `green`, `black`, `wrong`), and aborts listed from logcat) (#1542)
+- `android-decode-check/` (`DecodeCheck.java`, the player `android-decode-check.sh` compiles with javac and d8 and runs under `app_process`) (#1542)
 - `android-jank.sh` (frame pacing under launcher swipes)
 - `arm64-kvm-run.sh` (one run on an arm64 Linux KVM host, once per host kind: host record, `kvm-smoke.sh --native`, headless Android boots per API through `bench/android-boot.sh`) (#2240)
 - `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
