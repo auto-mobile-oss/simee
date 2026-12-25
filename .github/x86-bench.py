@@ -28,6 +28,7 @@ DEFAULTS = {
     "references": "qemu qemu4",
     "counts": "yes",
     "cores": "1",
+    "first": "no",
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A reference, and its vCPUs: one without a number.
@@ -39,7 +40,7 @@ BOTH = r"Parsing file /system/etc/init/logcatd\.rc"
 COMPLETED = b"emu: boot completed in"
 NAMES = {"init": "init starts zygote", "zygote": "zygote", "completed": "completed"}
 HERTZ = 499
-TIMEOUT = 420
+TIMEOUT = 900
 
 
 def settings(message):
@@ -65,6 +66,8 @@ def settings(message):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
     if found["counts"] not in ("yes", "no", "profile", "waits"):
         sys.exit("counts: yes, no, profile or waits")
+    if found["first"] not in ("yes", "no"):
+        sys.exit("first: yes or no")
     return found
 
 
@@ -246,7 +249,7 @@ class Bench:
         # By name: `a`, or `a1` and `a4` when each build runs with one and with four vCPUs.
         self.arms = {b["name"] + (c if len(cores) > 1 else ""): (b, c) for b in self.builds for c in cores}
         self.avd = Path(os.environ["ANDROID_AVD_HOME"]) / "bench.avd"
-        self.kept = self.avd.with_name("bench.kept")
+        self.kept, self.fresh = self.avd.with_name("bench.kept"), self.avd.with_name("bench.fresh")
         self.out = Path("out")
         self.out.mkdir(exist_ok=True)
         self.failed = []
@@ -262,9 +265,9 @@ class Bench:
         more = {"EMU_X86_COUNT": "1"} if kind == "counted" else {}
         return f"bins/{build['name']}/{kind}", {**env, **more}, ["-cores", cores]
 
-    def restore(self):
+    def restore(self, disk=None):
         shutil.rmtree(self.avd, ignore_errors=True)
-        subprocess.run(["cp", "-a", "--sparse=always", self.kept, self.avd], check=True)
+        subprocess.run(["cp", "-a", "--sparse=always", disk or self.kept, self.avd], check=True)
 
     def boot(self, name, arm, until, kind="timed", profile=False, settle=None):
         """Milliseconds from the start of `emu` to zygote and to a completed boot, as the host sees them, and what `emu` said."""
@@ -337,7 +340,7 @@ class Bench:
         return took, text
 
     def first(self):
-        """KVM makes the disk every boot starts from, so no arm has another's leftovers."""
+        """KVM makes the disk every boot starts from, but for the first boots, so no arm has another's leftovers."""
 
         def settle():
             time.sleep(20)
@@ -409,10 +412,34 @@ class Bench:
             found[SLEEPS.get(op, f"futex {op}")] = (seconds + ns / 1e9, times + maps.get("@n", {}).get(key, 0))
         return found, took
 
+    def order(self):
+        return [r for r in self.set["references"].split() if r != "none"] + list(self.arms)
+
+    def new_disks(self):
+        """The first boots, before all others and with a table of their own: it can be read while the others run."""
+        until, rounds, order = self.set["until"], int(self.set["rounds"]), self.order()
+        times = {a: [] for a in order}
+        self.avd.rename(self.fresh)
+        for n in range(rounds):
+            for arm in order if n % 2 == 0 else reversed(order):
+                self.restore(self.fresh)
+                times[arm].append(self.boot(f"{arm}-first-{n + 1}", arm, until)[0].get(until))
+        self.restore(self.fresh)
+        rows = []
+        for a in order:
+            got = [ms / 1000 for ms in times[a] if ms is not None]
+            anrs = " ".join(str(len(self.anrs[f"{a}-first-{n + 1}"])) for n in range(rounds))
+            rows.append([a, f"{statistics.median(got):.1f}" if got else "never", " ".join(f"{s:.1f}" for s in got), anrs])
+        text = ["", f"### First boots of a new disk to {until}", "", "| | median s | each s | ANRs, each |", "|---|---|---|---|"]
+        text += ["| " + " | ".join(r) + " |" for r in rows]
+        text += [f"Did not get there: {', '.join(self.failed)}"] if self.failed else []
+        (self.out / "first.md").write_text("\n".join(text) + "\n")
+        print(*text, sep="\n", flush=True)
+
     def run(self):
         until, rounds = self.set["until"], int(self.set["rounds"])
         names = list(self.arms)
-        order = [r for r in self.set["references"].split() if r != "none"] + names
+        order = self.order()
         self.first()
         times, logs = {a: [] for a in order}, {}
         for n in range(rounds):
@@ -521,6 +548,8 @@ class Bench:
             lines = re.findall(r"(?m)^bench: (\d+)\| (.*)", counted.get(a, ""))
             for cpu in dict.fromkeys(cpu for cpu, _ in lines):
                 text += ["", f"Counts of {a}, vCPU {cpu}:", "", "```", *(line for of, line in lines if of == cpu), "```"]
+        if (firsts := self.out / "first.md").exists():
+            text += firsts.read_text().splitlines()
         (self.out / "table.md").write_text("\n".join(text) + "\n")
         print("\n=== TABLE", *text, "=== END", sep="\n", flush=True)
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -533,6 +562,8 @@ if __name__ == "__main__":
             plan()
         case ["count", tree]:
             count(tree)
+        case ["first"]:
+            Bench().new_disks()
         case ["boot"]:
             Bench().run()
         case _:
