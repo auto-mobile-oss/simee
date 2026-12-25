@@ -13,7 +13,7 @@ Settings, a line each:
                            interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
                            KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
   cores: 1                 the guest's CPUs
-  memory: 4096             its RAM in MiB
+  memory: 4096             its RAM in MiB; with `qemu`, 2048: API 36 had no display there in the one run with 4096
   jobs: 3                  how many run at once: these runners are shared with every pull request
 
 For a soak:
