@@ -236,7 +236,11 @@ impl Gen<'_> {
             },
             1,
         );
-        // A bit's address is worked out with the flags gone, on the way out too.
+        // A bit's address is worked out with the flags gone, on the way out too: a point there needs a record, which a source without one
+        // whose host copy an earlier check has lost doesn't give.
+        if matches!(place, Place::Bit(..)) {
+            self.flags.recorded(&mut self.asm, self.counts);
+        }
         self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);

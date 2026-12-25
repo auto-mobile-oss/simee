@@ -119,3 +119,14 @@ fn a_counter_is_read_only_where_it_is_the_hosts() {
     assert!(!made(HostCpu::default(), super::USER));
     assert!(!made(own, CodeMode(super::USER.0 | CodeMode::NO_TSC)));
 }
+
+/// A bit's address changes the host's flags on the way out too, so flags that a point has no name for are saved before it.
+#[test]
+fn flags_without_a_name_are_saved_before_a_bits_address() {
+    // sub eax, 2bh; mov rdx, [rdi]; btr [r15], rax; and with mov [r15], rax in its place, whose way out can work them out.
+    let made = |last: &[u8]| {
+        let source = [&[0x83, 0xe8, 0x2b, 0x48, 0x8b, 0x17], last, READS].concat();
+        block(&user(), &source).expect("the generator knows all of it").1.saved
+    };
+    assert_eq!((made(&[0x49, 0x0f, 0xb3, 0x07]), made(&[0x49, 0x89, 0x07])), (1, 0));
+}
