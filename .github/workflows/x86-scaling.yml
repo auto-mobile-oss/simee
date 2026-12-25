@@ -36,9 +36,19 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/enable-kvm
       - name: Build
+        # This tree as `soft`, and each line `<name> <ref>` of `arms` as `soft-<name>`, with this tree's test.
         run: |
-          cargo test --locked --profile dist -p simee-emu-x86soft --test kernel --no-run --message-format json \
-            | jq -r 'select(.executable != null) | .executable' | grep /kernel- | tail -1 | xargs -I{} cp {} lab/soft
+          build() {
+            cargo test --manifest-path "$1/Cargo.toml" --target-dir target --locked --profile dist -p simee-emu-x86soft --test kernel --no-run --message-format json \
+              | jq -r 'select(.executable != null) | .executable' | grep /kernel- | tail -1 | xargs -I{} cp {} "lab/$2"
+          }
+          build . soft
+          while read -r name ref; do
+            git fetch -q --depth 1 origin "$ref"
+            git worktree add -q --detach "../arm-$name" FETCH_HEAD
+            cp crates/emu-x86soft/tests/kernel.rs "../arm-$name/crates/emu-x86soft/tests/"
+            build "../arm-$name" "soft-$name"
+          done < scripts/x86-scaling/arms
           cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
           cp target/dist/examples/x86_boot lab/
       - name: Kernel and QEMU

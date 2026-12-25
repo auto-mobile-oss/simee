@@ -99,14 +99,18 @@ F256(0) F256(1) F256(2) F256(3) F256(4) F256(5) F256(6) F256(7)
 #define N256(n) N16(n##0) N16(n##1) N16(n##2) N16(n##3) N16(n##4) N16(n##5) N16(n##6) N16(n##7) N16(n##8) N16(n##9) N16(n##a) N16(n##b) N16(n##c) N16(n##d) N16(n##e) N16(n##f)
 static uint64_t (*const fs[2048])(uint64_t, uint64_t *) = {N256(0) N256(1) N256(2) N256(3) N256(4) N256(5) N256(6) N256(7)};
 
-static uint64_t bigcode(Me *m) {
+static void bigcode_some(Me *m, int n) {
   uint64_t x = m->x;
   uint32_t at = (uint32_t)x;
-  for (int i = 0; i < 1000; i++) {
+  for (int i = 0; i < n; i++) {
     at = at * 1664525 + 1013904223;
     x = fs[at >> 21](x, m->mem);
   }
   m->x = x;
+}
+
+static uint64_t bigcode(Me *m) {
+  bigcode_some(m, 1000);
   return 1000;
 }
 
@@ -226,10 +230,20 @@ static uint64_t pingpong(Me *m) {
   return 10;
 }
 
+// The same with work of its own for each: what a change of process loses.
+static uint64_t turns(Me *m) {
+  char c = 0;
+  for (int i = 0; i < 10; i++) {
+    bigcode_some(m, 200);
+    if (write(m->out, &c, 1) != 1 || read(m->in, &c, 1) != 1) die("pipe");
+  }
+  return 10;
+}
+
 typedef struct {
   const char *name;
   uint64_t (*body)(Me *);
-  int processes, partner;  // partner: 1 on the same CPU, 2 on the next
+  int processes, partner;  // partner: 1 on the same CPU, 2 on the next, 3 as 1 but both work in between
   uint64_t (*beside)(Me *);  // what the first worker does when there are more. Its rate comes first, and isn't the load's.
 } Load;
 
@@ -239,7 +253,7 @@ static const Load loads[] = {
     {"mutex", mutex, 0, 0},       {"ticket", ticket, 0, 0},       {"syscall", syscalls, 1, 0},
     {"faults", faults, 1, 0},     {"faults-mt", faults, 0, 0},    {"mprotect-mt", protect, 0, 0},
     {"first-code", firstcode, 1, 0}, {"first-code-mt", firstcode, 0, 0}, {"fork-exec", forkexec, 1, 0},
-    {"pingpong", pingpong, 1, 1}, {"pingpong-far", pingpong, 1, 2},
+    {"pingpong", pingpong, 1, 1}, {"pingpong-far", pingpong, 1, 2}, {"turns", turns, 1, 3},
     // Calls through pointers, while another vCPU translates; and while another thread unmaps.
     {"bigcode-beside-new-code", bigcode, 1, 0, firstcode}, {"bigcode-beside-unmap", bigcode, 0, 0, faults},
     {"write-own-beside-unmap", readown, 0, 0, faults},
@@ -279,8 +293,11 @@ static void *worker(void *arg) {
       close(there[1]);
       close(back[0]);
       char c;
-      while (read(there[0], &c, 1) == 1)
+      m.mem = fresh(4 * PAGE);
+      while (read(there[0], &c, 1) == 1) {
+        if (load->partner == 3) bigcode_some(&m, 200);
         if (write(back[1], &c, 1) != 1) break;
+      }
       _exit(0);
     }
     close(there[0]);
