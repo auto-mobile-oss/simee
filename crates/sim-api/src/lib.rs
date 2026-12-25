@@ -70,6 +70,7 @@ mod app_list;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
@@ -134,6 +135,7 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod record_calls;
 mod sdk_request;
 mod session_broker;
 mod share_sheet;
