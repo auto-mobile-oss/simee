@@ -510,8 +510,19 @@ struct PrototypeSession {
 
     /// Applies one sink effect atomically through the normal session transition. The caller checks
     /// owner identity and the current declaration inside its exclusive section before entering here.
+    /// A step that throws leaves the session as it was: no connection state without its event.
     mutating func applyChannelEffect(_ effect: PrototypeChannelEffect) throws -> [PrototypeEvent] {
         guard isShown else { return [] }
+        let saved = self
+        do {
+            return try applyChannelSteps(effect)
+        } catch {
+            self = saved
+            throw error
+        }
+    }
+
+    private mutating func applyChannelSteps(_ effect: PrototypeChannelEffect) throws -> [PrototypeEvent] {
         if let snapshot = effect.state {
             var platform = spec?.platformState ?? [:]
             var realtime = platform["realtime"]?.objectFields ?? [:]
@@ -541,7 +552,8 @@ struct PrototypeSession {
                     if case let .success(resolved) = PrototypeDataWrite.resolveValue(value, inputs: inputs) {
                         return .string(resolved.displayString)
                     }
-                    return value
+                    // A header is text on every runtime; one that does not resolve is empty, as on Android.
+                    return .string("")
                 })
             }
             return .object(fields)
@@ -1952,11 +1964,18 @@ extension PrototypeSession {
         let failed: Bool
         if case .failure = result { failed = true } else { failed = false }
         events += writeRequestStatus(pending.action.statusKey, failed ? "error" : "success")
+        let completion = events.endIndex
         events += platformCompletionEvent(pending, result, durationMs: durationMs)
         let previous = platformEventData
         platformEventData = pending.eventData
         defer { platformEventData = previous }
-        return events + run((failed ? pending.action.onError : pending.action.onSuccess) ?? [])
+        events += run((failed ? pending.action.onError : pending.action.onSuccess) ?? [])
+        // The event precedes its follow-ups' events, but counts the calls they started.
+        if events.indices.contains(completion), var fields = events[completion].payload.objectFields {
+            fields["inFlight"] = .number(Double(platformInFlight[pending.job.call.moduleName, default: 0]))
+            events[completion].payload = .object(fields)
+        }
+        return events
     }
 
     private func platformMeta(_ result: PlatformCallResult, durationMs: Int) -> JSONValue {

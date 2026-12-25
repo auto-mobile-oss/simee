@@ -194,32 +194,19 @@
                 if bounds != parent.map.bounds || force {
                     bounds = parent.map.bounds
                     if let bounds = parent.map.bounds {
-                        let region = MKCoordinateRegion(
-                            center: CLLocationCoordinate2D(
-                                latitude: (bounds.south + bounds.north) / 2, longitude: (bounds.west + bounds.east) / 2
-                            ),
-                            span: MKCoordinateSpan(
-                                latitudeDelta: Swift.max(0.002, bounds.north - bounds.south),
-                                longitudeDelta: Swift.max(0.002, bounds.east - bounds.west)
-                            )
-                        )
-                        let topLeft = MKMapPoint(CLLocationCoordinate2D(
-                            latitude: Swift.max(
-                                -85.05112878,
-                                Swift.min(85.05112878, region.center.latitude + region.span.latitudeDelta / 2)
-                            ),
-                            longitude: region.center.longitude - region.span.longitudeDelta / 2
-                        ))
-                        let bottomRight = MKMapPoint(CLLocationCoordinate2D(
-                            latitude: Swift.max(
-                                -85.05112878,
-                                Swift.min(85.05112878, region.center.latitude - region.span.latitudeDelta / 2)
-                            ),
-                            longitude: region.center.longitude + region.span.longitudeDelta / 2
-                        ))
+                        let latitude = (bounds.south + bounds.north) / 2
+                        let halfHeight = Swift.max(0.002, bounds.north - bounds.south) / 2
+                        func y(_ latitude: Double) -> Double {
+                            MKMapPoint(CLLocationCoordinate2D(
+                                latitude: Swift.max(-85.05112878, Swift.min(85.05112878, latitude)), longitude: 0
+                            )).y
+                        }
+                        let top = y(latitude + halfHeight)
+                        let world = MKMapSize.world.width
+                        let span = bounds.horizontalSpan(minimumDegrees: 0.002)
                         view.setVisibleMapRect(MKMapRect(
-                            x: topLeft.x, y: topLeft.y, width: Swift.max(1, bottomRight.x - topLeft.x),
-                            height: Swift.max(1, bottomRight.y - topLeft.y)
+                            x: span.x * world, y: top, width: Swift.max(1, span.width * world),
+                            height: Swift.max(1, y(latitude - halfHeight) - top)
                         ), edgePadding: UIEdgeInsets(
                             top: CGFloat(bounds.padding), left: CGFloat(bounds.padding),
                             bottom: CGFloat(bounds.padding), right: CGFloat(bounds.padding)
