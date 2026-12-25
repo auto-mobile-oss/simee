@@ -47,7 +47,8 @@ fn screen_at(uptime: u64, name: &str, focus: &str, keyboard: bool) -> ObserveFra
         b(0, 0, 400, 800),
         json!({"children": [
             el("save", "button", b(0, 0, 200, 50), json!({"actions": ["click"], "children": [
-                el("t", "text", b(50, 0, 100, 50), json!({"label": "Save"})),
+                el("t", "text", b(50, 0, 100, 50), json!({"label": "Save",
+                    "native": {"class": "android.widget.TextView", "text": "Save", "flags": ["visible_to_user", "enabled"]}})),
             ]})),
             el("canvas", "group", b(200, 0, 200, 50), json!({"actions": ["click"]})),
             el("c2", "group", b(200, 60, 200, 30), json!({"actions": ["click"]})),
