@@ -1,0 +1,35 @@
+name: x86 scaling tests
+
+# This lane's branches only: the translator's tests on a prototype. Dropped before a pull request.
+on:
+  push:
+    branches: ['x86-scaling-tests/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-scaling-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: lscpu | grep 'Model name'
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo fmt --all --check
+      - run: cargo test --locked --no-fail-fast -p simee-emu-x86gen -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        name: Every block compared with the interpreter
+        run: EMU_X86_CHECK=20 cargo test --locked --no-fail-fast -p simee-emu-x86soft
