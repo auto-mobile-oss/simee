@@ -32,6 +32,8 @@ jobs:
       - run: lscpu | grep 'Model name'
       - run: cargo test --locked --no-fail-fast -p simee-emu-vmm -p simee-emu-gfxstream --lib
       - if: ${{ !cancelled() }}
+        run: cargo test --locked -p simee-emu-avd --lib slow_guest
+      - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p simee-emu-x86soft -p simee-emu-x86run -p simee-emu-x86cache
       - if: ${{ !cancelled() }}
         run: |
@@ -123,7 +125,36 @@ jobs:
           lscpu | grep 'Model name'
           # The same script with one vCPU and more time.
           sed -e 's/seq 1 900/seq 1 6000/; s/in 180 s/in 20 minutes/; s/timeout 20 /timeout 120 /; s/date +%s) + 60/date +%s) + 300/' \
-            -e 's/-port "$port" -profile/-port "$port" -cores 1 -profile/' scripts/ci/x86-native-graphics.sh > scripts/ci/soft-graphics.sh
+            -e 's/-port "$port" -profile/-port "$port" -cores 1 -profile/' \
+            -e 's/300; sleep 2/300; sleep 15/; s/^sleep 3$/sleep 30/; s/^sleep 1$/sleep 15/' scripts/ci/x86-native-graphics.sh > soft.sh
+          # The phone is long at "Phone is starting..." after sys.boot_completed: wait for the launcher and the data call.
+          cat > settled.sh <<'EOF'
+          settled() {
+            local until=$(($(date +%s) + 900))
+            while [ "$(date +%s)" -lt "$until" ]; do
+              if adb shell 'dumpsys activity activities | grep ResumedActivity; ip -o -4 addr show eth0' | tr '\n' ' ' | tee "$out/settled.txt" |
+                grep -q 'launcher3.*10\.0\.2\.'; then
+                echo "the launcher and eth0 are up"
+                sleep 20
+                return
+              fi
+              sleep 5
+            done
+            fail "no launcher, or no address, in 15 minutes: $(cat "$out/settled.txt")"
+          }
+          EOF
+          python3 -I - <<'EOF'
+          t, s = open("soft.sh").read(), open("settled.sh").read()
+          def sub(a, b):
+              global t
+              assert t.count(a) == 1, a
+              t = t.replace(a, b)
+          sub('"$adb_bin" start-server\n', s + '"$adb_bin" start-server\n')
+          sub('\nsleep 20\nshot "$out/launcher.png"', '\nsettled\nshot "$out/launcher.png"')
+          sub('shot "$out/drawer.png" 50000\n', 'shot "$out/drawer.png" 50000\n'
+              'if python3 -I "$here/png-drawn.py" "$out/drawer.png" 0 "$out/launcher.png"; then fail "the swipe opened nothing"; fi\n')
+          open("scripts/ci/soft-graphics.sh", "w").write(t)
+          EOF
           diff scripts/ci/x86-native-graphics.sh scripts/ci/soft-graphics.sh || true
           bash scripts/ci/soft-graphics.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" drawn drawn
       - name: What the software CPU's logs say
