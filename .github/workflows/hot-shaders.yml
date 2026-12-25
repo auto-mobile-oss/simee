@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: rows is the row reader, which blur is on top of.
-  BUILDS: rows=51796184984 blur=51796829306
+  # The first is what the others are compared with: rows is the row reader, which copy is on top of, and fill on top of that.
+  BUILDS: rows=51796184984 copy=51797901943 fill=51797911023
   MODE: ""
   ROUNDS: "3"
 
