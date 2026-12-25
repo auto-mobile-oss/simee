@@ -33,6 +33,18 @@
 64 kernel code=0f23c00f23f9e58290 rax=80 rcx=e0401
 # general detect: writing DR7, then reading DR0
 64 kernel code=0f23f90f21c090 rcx=2401
+# the same after four other accesses, without GD and with it, and with RF from a popf: KVM lets the CPU have its debug
+# registers after the first access, so equal exits say that the CPU itself raised the #DB, whose frame has RF off
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f23c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f23f890 rcx=2401
 # mov ss, [rax] on a breakpoint; mov ss, ecx, then an access that hits
 64 kernel code=0f23c00f23f98e109090 rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23fa8ed189109090 rax=4000 rdx=d0401 rcx=10
