@@ -399,12 +399,19 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         "startup_time" => {
             let (package, kind, runs) = startup_request(p)?;
-            let t = d.adb(android)?.startup_time(package, kind, runs)?;
+            let setup = crate::startup::android_setup(p, kind)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs, setup)?;
             let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
             if !t.discarded.is_empty() {
                 answer["discarded"] = json!(t.discarded);
+            }
+            if setup.fully_drawn.is_some() {
+                answer["fully_drawn"] = crate::startup::fully_drawn(&t.fully_drawn);
+            }
+            if let Some(compiled) = t.compiled {
+                answer["compiled"] = json!(compiled);
             }
             Ok(answer)
         }
@@ -560,6 +567,7 @@ const MAX_EXEC_TIMEOUT_S: u64 = 86_400;
 fn startup_request(p: &Value) -> Result<(&str, sim_core::startup::Kind, usize), String> {
     let request = crate::startup::options(p)?;
     reject_ios_params("startup_time", p, IOS_STARTUP_PARAMS)?;
+    crate::startup::android_setup(p, request.1)?;
     Ok(request)
 }
 
@@ -1526,6 +1534,8 @@ pub(crate) type Early = fn(&Value) -> Result<(), String>;
 /// The Android methods that refuse a call for its parameters before they reach the device, each
 /// as its handler reads them ([`refuse_early`]).
 pub(crate) const EARLY: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", sim_core::platform::Platform::Android, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", sim_core::platform::Platform::Android, p).map(drop)),
     ("tap", |p| tap_request(p).map(drop)),
     ("swipe", |p| swipe_samples(p).map(drop)),
     ("scroll", |p| scroll_params(p).map(drop)),
@@ -1534,6 +1544,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("drag_path", |p| crate::params::drag_path_request(p).map(drop)),
     ("drag_and_drop", |p| crate::params::drag_and_drop_request(p).map(drop)),
     ("touch", |p| touch_sample(p).map(drop)),
+    ("keystore", |p| crate::android_keystore::parse(p).map(drop)),
     // `clear` is read after the device's own check (`d.check_type`), so only this reads it early.
     ("type", |p| type_request(p).and_then(|_| opt_bool(p, "clear")).map(drop)),
     ("key", |p| match crate::params::android_key(p)? {
@@ -1567,6 +1578,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
     ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
     ("seed", crate::content_seed::early),
+    ("device_resources", crate::android_resources::early),
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
@@ -2299,6 +2311,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "network_state"
         | "network_clear"
         | "network_flows"
+        | "network_stats"
         | "network_har"
         | "network_replay"
         | "network_mock"
@@ -2319,6 +2332,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
         m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
+        // An app's KeyStore keys and an attestation chain (#2517): `keystore_cli_v2` as the app's uid, and CtrlProxy.
+        m if crate::android_keystore::METHODS.contains(&m) => crate::android_keystore::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
         m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
@@ -2447,6 +2462,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             })
         }
         "profile" => profile(&android, &d, p),
+        "device_resources" => crate::android_resources::call(&android, &d, p),
         "location" => null(match crate::refuse_early::location_request(p)? {
             Some((lat, lon)) => d.set_location(lat, lon),
             None => d.clear_location(),
@@ -2954,11 +2970,13 @@ mod tests {
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
             "notifications" => json!({}),
             "notification_post" => json!({"text": "hello", "tag": "probe"}),
+            "notification" => json!({"action": "find", "title": "hello"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "screen_lock" => json!({"none": true}),
             "haptics" => json!({"action": "read"}),
+            "keystore" => json!({"action": "list", "bundle_id": "com.example.app"}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -3210,6 +3228,8 @@ mod tests {
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
+                        // Runs `keystore_cli_v2` in the guest, which the shared fake lacks: `android_keystore.rs` drives both paths.
+                        | "keystore"
                         // Needs a directory of APKs: `android_car_prepare.rs` runs it on a fake phone and through the fake adb.
                         | "car_prepare"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
@@ -3217,6 +3237,9 @@ mod tests {
                         // Native only, over the SDK channel: `sdk_request/tests.rs` drives them against a fake SDK.
                         | "sdk_request"
                         | "sdk_capabilities"
+                        // `trace_tests.rs` records on a fake guest's perfetto by both paths (#668).
+                        | "trace"
+                        | "trace_start"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"
@@ -3227,6 +3250,8 @@ mod tests {
                         | "add_files"
                         // `content_seed.rs` drives it on a fake phone that keeps rows.
                         | "seed"
+                        // `android_resources.rs` drives it on a fake phone that keeps packages and settings.
+                        | "device_resources"
                         | "widgets"
                         // `android_ctrlproxy.rs` runs its stock path on a fake guest; its native one is simee's adb client.
                         | "ctrlproxy"
@@ -3245,7 +3270,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "share_sheet")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -4550,6 +4575,35 @@ mod tests {
         let e = watch(&mut s, "wear", json!({"surface": "tile", "id": "com.a/.B; reboot"})).expect_err("bad id");
         assert!(e.contains("isn't a component"), "{e}");
         assert!(!adb.calls()[before..].iter().any(|c| c.contains("reboot") || c.contains("broadcast")), "{:?}", adb.calls());
+        // What the watch has, and a change it took but ignored.
+        std::fs::remove_file(tools.join("wear.old")).expect("rm");
+        std::fs::write(
+            tools.join("wear.faces"),
+            "Wear Service API: watch_faces\nisFallbackWatchFace=false\nactiveWatchFaceComponent=WatchFaceId[com.example.face,null]\nfavoriteId=1\n  All Favorites in Database:\n    id=1 packageName=com.example.face className=_placeholder_\n      ComplicationInfo{mWatchFaceSlotId=11, mProviderComponent=ComponentInfo{com.p/com.p.C}, mDataType=3, mSlotEnabled=true}\n",
+        )
+        .expect("faces");
+        let out = watch(&mut s, "wear", json!({"surface": "watch_face", "action": "list"})).expect("faces");
+        assert_eq!(out["surface"]["active"]["package"], "com.example.face", "{out}");
+        assert_eq!(out["surface"]["favorites"][0]["slots"][0], json!({"slot": 11, "type": 3, "provider": "com.p/com.p.C"}), "{out}");
+        let out = watch(&mut s, "wear", json!({"surface": "watch_face", "id": "com.example.face"})).expect("face");
+        assert_eq!(out["surface"]["applied"], true, "{out}");
+        let e = watch(&mut s, "wear", json!({"surface": "watch_face", "id": "com.other.face"})).expect_err("ignored");
+        assert!(e.contains("still shows com.example.face"), "{e}");
+        let on_current = json!({"surface": "complication", "id": "com.p/com.p.C", "slot": 11, "type": "short_text"});
+        assert_eq!(watch(&mut s, "wear", on_current).expect("the current face")["surface"]["applied"], true);
+        let e = watch(&mut s, "wear", json!({"surface": "complication", "action": "remove", "slot": 11})).expect_err("still there");
+        assert!(e.contains("isn't empty"), "{e}");
+        watch(&mut s, "wear", json!({"surface": "tile", "action": "remove", "id": "com.example.wear/.TileService"})).expect("remove tile");
+        watch(&mut s, "wear", json!({"surface": "tile", "index": 1})).expect("show by place");
+        let log = std::fs::read_to_string(tools.join("wear.log")).expect("wear.log");
+        for want in [
+            "operation set-complication --ecn component 'com.p/com.p.C' --es watchFaceId 'com.example.face' --ei slot 11 --ei type 3",
+            "unset-complication --ecn component 'com.p/com.p.C' --es watchFaceId 'com.example.face' --ei slot 11",
+            "remove-tile --ecn component 'com.example.wear/.TileService'",
+            "show-tile --ei index 1",
+        ] {
+            assert!(log.contains(want), "{want} in {log}");
+        }
         // Nothing asked: the power state is read and nothing changes.
         let out = watch(&mut s, "wear", json!({})).expect("read");
         assert_eq!(out["ambient"], json!({"requested": null, "wakefulness": "Awake", "reached": null}), "{out}");
