@@ -6,7 +6,7 @@
 //! It shares the decoder with the code generator and nothing else: no description of what an
 //! instruction does. `emu-x86diff` compares the two with a real CPU.
 //!
-//! Not built yet: the system instructions, [`deliver`], and SSE, MMX and x87. [`step`] panics on them.
+//! Not built yet: the system instructions and [`deliver`]. [`step`] panics on them.
 
 mod access;
 mod alu;
@@ -65,8 +65,11 @@ pub trait Env {
     fn flush(&mut self, s: &CpuState, what: Flush);
     fn tsc(&mut self) -> u64;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
-    /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
-    /// before and written after by the caller.
+    /// Runs one SSE, MMX or x87 instruction on `s.fpu`, `s.gpr` and the flags. `memory` is its operand, read
+    /// before and written after by the caller. After an error `s` is as before it, but for the flags that MXCSR
+    /// keeps of the exception. An x87 exception is no error: the status word has it for the next instruction.
+    ///
+    /// The x87's pointers to its last instruction and operand stay as they are: [`step`] sets them.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
 }
 
@@ -86,7 +89,7 @@ pub struct Shutdown;
 type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it; after a string instruction's, as
-/// after its last whole iteration, with RIP still on it.
+/// after its last whole iteration, with RIP still on it; after #XM, with MXCSR's flags of what went wrong.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
 /// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the

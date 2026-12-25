@@ -18,6 +18,6 @@ The integer core is built; the other groups are modules with an empty `step`, fo
 - `system.rs` (control and debug registers, `hlt`, `cli` and `sti`, ports, TLB invalidation, `syscall` and `iret`)
 - `tests.rs` (unit tests: a memory with planted faults, and modules beside it for each group and for small programs)
 - `undefined.rs` (`undefined_flags` and its kin: what the manual leaves undefined, for the comparison with a real CPU)
-- `vector.rs` (SSE, MMX and x87: the memory operand around `Env::vector`, `fxsave`)
+- `vector.rs` (SSE, MMX and x87: which exception comes first, the memory operand around `Env::vector`, moves, and saving and loading the state)
 
 Outside `src/`: `tests/speed.rs` measures an instruction (ignored: a release build), `tests/model.rs` holds the guest's CPUID (`emu-x86cpu`) against the decoder's model, both ways.
