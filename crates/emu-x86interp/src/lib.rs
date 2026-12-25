@@ -91,7 +91,7 @@ type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
-/// addresses in 64-bit code the upper halves of its registers are gone even if no iteration ended.
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
 /// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the
