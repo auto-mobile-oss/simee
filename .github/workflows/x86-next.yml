@@ -36,9 +36,10 @@ jobs:
       - name: What is between
         if: ${{ !cancelled() }}
         run: |
-          sudo apt-get install -y -q gdb > apt.log 2>&1 || cat apt.log
+          { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends gdb; } > apt.log 2>&1 || cat apt.log
           test=$(find target/release/deps -name 'fence-*' -executable -type f)
           for gap in None Nop Mfence Wbinvd Invlpg Cr3 Cpuid; do
             echo "found for $gap"
-            GAP=$gap timeout 2m gdb -q -batch -x scripts/fence-trace.py --args "$test" --ignored --exact steps --test-threads 1 2>&1 | grep -E '^(found|trace)|rror' || true
+            GAP=$gap timeout 2m gdb -q -batch -x scripts/fence-trace.py --args "$test" --ignored --exact steps --test-threads 1 > gdb.log 2>&1 || true
+            grep -E '^(found|trace)' gdb.log || tail -30 gdb.log
           done

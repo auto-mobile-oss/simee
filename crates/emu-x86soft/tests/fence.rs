@@ -74,7 +74,7 @@ fn put(a: &mut CodeAssembler, gap: Gap) -> Asm {
 }
 
 /// `apart`: the variable has a `mov` of its own, after the string.
-fn go(before: Before, hammers: usize, apart: bool, gap: Gap, rounds: u32) -> (usize, usize) {
+fn go(before: Before, hammers: usize, apart: bool, host: bool, gap: Gap, rounds: u32) -> (usize, usize) {
     let mode = Mode { engine: Engine::Interpret, mixed: false };
     let g = smp(mode, Size { cpus: 2 + hammers, ram: 128 << 20, ..Size::default() }, |a| {
         let (mut hammer, mut end) = (a.create_label(), a.create_label());
@@ -105,7 +105,7 @@ fn go(before: Before, hammers: usize, apart: bool, gap: Gap, rounds: u32) -> (us
             match before {
                 Before::None => a.lea(rdi, qword_ptr(rbx + mine))?,
                 Before::Cold(words) => a.lea(rdi, qword_ptr(rbx + mine - 8 * words))?,
-                Before::Hot(_) => a.mov(edi, HOT as i32)?,
+                Before::Hot(_) => a.mov(edi, (HOT + 0x1000 * me as u64 + 56) as i32)?,
             }
             let words = match before {
                 Before::None => 0,
@@ -152,7 +152,21 @@ fn go(before: Before, hammers: usize, apart: bool, gap: Gap, rounds: u32) -> (us
         g.ram.write(AT + page * 4096, &[0; 4096]).expect("in RAM");
     }
     black_box(vec![1u8; 160 << 20]);
-    g.run();
+    g.run_beside(|| {
+        // Each one's own lines are taken away by a thread of the host's, which is faster at it than a guest.
+        std::thread::scope(|scope| {
+            for me in 0..u64::from(host) * 2 {
+                let g = &g;
+                scope.spawn(move || {
+                    while g.peek(PROGRESS) as u32 != rounds {
+                        for i in 0..256 {
+                            g.ram.write(HOT + 0x1000 * me + i % 6 * 64 + 16, &i.to_le_bytes()).expect("in RAM");
+                        }
+                    }
+                });
+            }
+        });
+    });
     let mut weak = 0;
     let mut both = 0;
     for r in 0..u64::from(rounds) {
@@ -167,40 +181,16 @@ fn go(before: Before, hammers: usize, apart: bool, gap: Gap, rounds: u32) -> (us
 #[test]
 fn search() {
     let rounds = 16_000;
-    let shapes: Vec<(Before, usize, bool)> = [
-        (Before::None, 0, true),
-        (Before::Cold(1), 0, false),
-        (Before::Cold(1), 0, true),
-        (Before::Cold(9), 0, false),
-        (Before::Cold(17), 0, false),
-        (Before::Cold(17), 0, true),
-        (Before::Cold(33), 0, false),
-        (Before::Cold(64), 0, false),
-        (Before::Hot(8), 0, true),
-        (Before::Hot(32), 0, true),
-        (Before::Hot(8), 1, true),
-        (Before::Hot(16), 1, true),
-        (Before::Hot(32), 1, true),
-        (Before::Hot(64), 1, true),
-        (Before::Hot(8), 2, true),
-        (Before::Hot(16), 2, true),
-        (Before::Hot(32), 2, true),
-        (Before::Hot(64), 2, true),
-    ]
-    .into();
+    let hot = [0, 2, 10, 18, 34].map(|words| if words == 0 { Before::None } else { Before::Hot(words) });
+    let shapes = [false, true, true, true].into_iter().flat_map(|host| hot.map(|before| (before, 0, true, host)));
     println!("found {:28} {}", "", GAPS.map(|g| format!("{:>13}", format!("{g:?}"))).join(""));
-    for (before, hammers, apart) in shapes {
+    for (before, hammers, apart, host) in shapes {
         let t = std::time::Instant::now();
         let counts = GAPS.map(|gap| {
-            let (weak, both) = go(before, hammers, apart, gap, rounds);
+            let (weak, both) = go(before, hammers, apart, host, gap, rounds);
             format!("{:>13}", format!("{weak}/{both}"))
         });
-        println!(
-            "found {:28} {}  {:.1?}",
-            format!("{before:?} +{hammers} {}", if apart { "apart" } else { "" }),
-            counts.join(""),
-            t.elapsed()
-        );
+        println!("found {:28} {}  {:.1?}", format!("{before:?} {}", if host { "taken" } else { "" }), counts.join(""), t.elapsed());
     }
 }
 
@@ -210,13 +200,22 @@ struct Line(AtomicU64);
 
 /// The host's own code: `n` stores to lines that a thread has, between its store and its load. Then what is weak depends on how many a CPU
 /// keeps, and not on time alone. `hammer`: a third thread takes the variables' lines away all the time.
-fn raw(n: usize, work: usize, hammer: bool) -> usize {
+fn raw(n: usize, work: usize, hammer: bool, hot: usize) -> usize {
     const ROUNDS: u64 = 100_000;
     let vars: [Line; 2] = Default::default();
     let turn: [Line; 2] = Default::default();
     let got: [Vec<AtomicU64>; 2] = std::array::from_fn(|_| (0..=ROUNDS).map(|_| AtomicU64::new(0)).collect());
     let done = AtomicBool::new(false);
+    let taken: [[Line; 6]; 2] = Default::default();
     std::thread::scope(|s| {
+        for lines in taken.iter().take(if hot > 0 { 2 } else { 0 }) {
+            let done = &done;
+            s.spawn(move || {
+                while !done.load(Relaxed) {
+                    lines.iter().for_each(|l| l.0.store(1, Relaxed));
+                }
+            });
+        }
         if hammer {
             s.spawn(|| {
                 while !done.load(Relaxed) {
@@ -225,7 +224,7 @@ fn raw(n: usize, work: usize, hammer: bool) -> usize {
             });
         }
         let runs = [0, 1].map(|me| {
-            let (vars, turn, got) = (&vars, &turn, &got);
+            let (vars, turn, got, taken) = (&vars, &turn, &got, &taken);
             s.spawn(move || {
                 let scratch: [AtomicU64; 64] = std::array::from_fn(|_| AtomicU64::new(0));
                 let scratch = black_box(&scratch);
@@ -234,6 +233,7 @@ fn raw(n: usize, work: usize, hammer: bool) -> usize {
                     while turn[1 - me].0.load(Acquire) < r {
                         spin_loop();
                     }
+                    taken[me][..hot].iter().for_each(|l| l.0.store(r, Relaxed));
                     vars[me].0.store(r, Release);
                     for i in 0..n {
                         scratch[i % 64].store(r, Relaxed);
@@ -258,13 +258,22 @@ fn window() {
         let by = |all: &[usize], f: &dyn Fn(usize) -> usize| all.iter().map(|&n| format!("{n}: {}", f(n))).collect::<Vec<_>>().join(", ");
         println!(
             "found raw of 100000, hammer {hammer}, by stores between: {}",
-            by(&[0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 160, 256], &|n| raw(n, 0, hammer))
+            by(&[0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 160, 256], &|n| raw(n, 0, hammer, 0))
         );
         // A multiplication takes three or four cycles, and what `black_box` does a store and a load.
         println!(
             "found raw of 100000, hammer {hammer}, by multiplications between: {}",
-            by(&[0, 4, 8, 16, 24, 32, 48, 64, 96, 128], &|n| raw(0, n, hammer))
+            by(&[0, 4, 8, 16, 24, 32, 48, 64, 96, 128], &|n| raw(0, n, hammer, 0))
         );
+    }
+    for hot in [0, 1, 2, 4] {
+        for work in [0, 16, 32, 64, 128] {
+            let counts = [0, 16, 32, 48, 64, 96, 128].map(|n| format!("{n}: {}", raw(n, work, false, hot)));
+            println!(
+                "found raw of 100000 behind {hot} lines that others take, {work} multiplications, by stores between: {}",
+                counts.join(", ")
+            );
+        }
     }
 }
 
