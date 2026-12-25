@@ -293,7 +293,7 @@ impl Machine {
         // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
         if self.inner.memory.all_ram(at, len) {
             let removed = code.store(at, len, || ());
-            if !removed.gone().is_empty() {
+            if removed.has_told() {
                 code.settle(&removed, None);
             }
             return;
