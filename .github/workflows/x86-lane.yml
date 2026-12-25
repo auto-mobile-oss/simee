@@ -44,6 +44,30 @@ jobs:
           lscpu | grep 'Model name'
           mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
           cargo test --locked --release --no-fail-fast "${p[@]}" --tests -- --ignored --nocapture --test-threads=1 speed
+  # Guests with several vCPUs, long enough for what is rare.
+  smp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: litmus, times: 5, args: --test litmus }
+          - { name: guests, times: 15, args: --test smp }
+          - { name: mapping changes, times: 1, args: --test mmstress -- --ignored --nocapture }
+    name: smp, ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - env:
+          TIMES: ${{ matrix.times }}
+          ARGS: ${{ matrix.args }}
+        run: |
+          lscpu | grep 'Model name'
+          read -ra args <<< "$ARGS"
+          for _ in $(seq "$TIMES"); do timeout 10m cargo test --locked --release -p simee-emu-x86soft "${args[@]}" || exit 1; done
   clippy:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
