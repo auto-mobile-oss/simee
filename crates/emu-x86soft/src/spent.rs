@@ -309,7 +309,9 @@ mod tests {
         struct Slow(mpsc::Sender<()>);
 
         impl Host for Slow {
-            fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+            fn write(&self, _: u32, _: &[u8]) {}
+            fn stored(&self, _: BlockId) {}
+            fn close(&self, _: u32) {}
             fn patch(&self, _: Patch) {}
             fn serialize(&self) {}
             fn forget(&self, cpu: usize) {

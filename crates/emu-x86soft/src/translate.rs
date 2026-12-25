@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Room, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
@@ -91,8 +91,14 @@ pub(crate) struct Code<'a> {
 }
 
 impl Host for Code<'_> {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
-        self.translator.code.write_block(id, at, code);
+    fn write(&self, at: u32, code: &[u8]) {
+        self.translator.code.write(at, code);
+    }
+    fn stored(&self, id: BlockId) {
+        self.translator.code.stored(id);
+    }
+    fn close(&self, at: u32) {
+        self.translator.code.close(at);
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
@@ -209,6 +215,8 @@ pub(crate) struct Ahead {
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
     interpreted: bool,
     unit: Unit,
+    /// Where the next blocks go.
+    room: Room,
     made: u64,
     /// The blocks that ran while they are checked.
     checked: HashMap<u32, Runs>,
@@ -518,36 +526,44 @@ impl Vcpu<'_> {
         let ahead = &mut self.ahead;
         let page = cache.page(key);
         let number = page.map(|id| id.0);
-        self.bus.outside(|bus| {
-            let cpu = Some(bus.cpu);
-            loop {
+        let mut full = None;
+        loop {
+            let source = self.bus.outside(|bus| {
+                let cpu = Some(bus.cpu);
+                if let Some(seen) = full.take() {
+                    // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
+                    // it full, one makes room.
+                    let stopped = grace.exclusive(cpu, &|c| code.poke(c));
+                    bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
+                }
                 let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
                 let mut bytes = [0; SOURCE];
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
-                    return Made::NotNow;
+                    return Err(Made::NotNow);
                 }
                 let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
-                if made.is_err() {
-                    return Made::Never;
-                }
-                match cache.publish(&source, key, page, &ahead.unit, &code) {
-                    Ok(_) => break,
-                    Err(Refused::Full(seen)) => {
-                        // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
-                        // it full, one makes room.
-                        let stopped = grace.exclusive(cpu, &|c| code.poke(c));
-                        bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
-                    }
-                    Err(_) => return Made::NotNow,
-                }
+                made.map(|_| source).map_err(|_| Made::Never)
+            });
+            let source = match source {
+                Ok(source) => source,
+                Err(not) => return not,
+            };
+            // It goes in for the block anyway, and nobody waits long for it here.
+            self.bus.enter();
+            let Some(inside) = &self.bus.inside else { return Made::NotNow };
+            let made = emu_x86cache::Made { key, page, unit: &ahead.unit };
+            match cache.publish(inside, &mut ahead.room, &source, &made, &code) {
+                Ok(_) => break,
+                Err(Refused::Full(seen)) => full = Some(seen),
+                Err(_) => return Made::NotNow,
             }
-            bus.counters.blocks += 1;
-            ahead.made += 1;
-            if ahead.made.is_multiple_of(RETIRE_EVERY) {
-                cache.retire(RETIRE, &code);
-            }
-            Made::Block
-        })
+        }
+        self.bus.counters.blocks += 1;
+        ahead.made += 1;
+        if ahead.made.is_multiple_of(RETIRE_EVERY) {
+            self.bus.outside(|_| cache.retire(RETIRE, &code));
+        }
+        Made::Block
     }
 
     /// The interpreter's instruction, and then what it changed in the area.

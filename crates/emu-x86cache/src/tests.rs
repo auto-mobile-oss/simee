@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
@@ -53,11 +54,13 @@ impl Machine {
 }
 
 impl Host for Machine {
-    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, at: u32, code: &[u8]) {
         for (i, w) in code.as_chunks().0.iter().enumerate() {
             self.code[at as usize / 4 + i].store(u32::from_le_bytes(*w), Relaxed);
         }
     }
+    fn stored(&self, _: BlockId) {}
+    fn close(&self, _: u32) {}
     fn patch(&self, p: Patch) {
         let d = emu_x86math::patch(p.at.into(), p.to.into()).expect("aligned and in reach");
         self.code[p.at as usize / 4].store(d as u32, Relaxed);
@@ -100,11 +103,14 @@ struct Rig {
     m: Machine,
     grace: Grace,
     cache: Cache,
+    /// vCPU 0's, who makes all blocks.
+    room: Mutex<Room>,
 }
 
 impl Rig {
     fn new(bytes: u32) -> Rig {
-        Rig { m: Machine::new(bytes as usize, 2), grace: Grace::new(2), cache: Cache::new(bytes, 8, 2).expect("room") }
+        let cache = Cache::new(bytes, 8, 2).expect("room");
+        Rig { m: Machine::new(bytes as usize, 2), grace: Grace::new(2), cache, room: Mutex::default() }
     }
 
     fn source(&self, frame: u64, lines: u64) -> Source {
@@ -116,7 +122,12 @@ impl Rig {
     }
 
     fn publish_from(&self, source: &Source, key: &Key, unit: &Unit) -> Result<BlockId, Refused> {
-        self.cache.publish(source, key, self.cache.page(key), unit, &self.m)
+        self.publish_to(source, key, self.cache.page(key), unit, &self.m)
+    }
+
+    fn publish_to(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused> {
+        let inside = self.grace.enter(0).expect("nobody stops it");
+        self.cache.publish(&inside, &mut self.room.lock().expect("no panic"), source, &Made { key, page, unit }, host)
     }
 
     fn find(&self, key: &Key) -> Option<Block> {
@@ -190,7 +201,7 @@ fn a_number_outlives_evictions_before_its_block_is_published() {
     let (k, u) = (key(1, 0), unit(16, 0, 5, &[]));
     let n = r.cache.page(&k);
     let _ = (r.evict(), r.evict(), r.evict());
-    r.cache.publish(&r.source(k.frame, 1), &k, n, &u, &r.m).expect("room");
+    r.publish_to(&r.source(k.frame, 1), &k, n, &u, &r.m).expect("room");
     assert_eq!(r.cache.page(&k), n, "the block compares this one");
 }
 
@@ -198,7 +209,7 @@ fn a_number_outlives_evictions_before_its_block_is_published() {
 fn a_page_has_one_number_at_a_time() {
     let r = Rig::new(1 << 16);
     let (k, u) = (key(1, 0), unit(16, 0, 5, &[]));
-    let publish = |n| r.cache.publish(&r.source(k.frame, 1), &k, n, &u, &r.m);
+    let publish = |n| r.publish_to(&r.source(k.frame, 1), &k, n, &u, &r.m);
     let old = r.cache.page(&k);
     let _ = r.evict();
     let new = r.cache.page(&k);
@@ -405,8 +416,16 @@ impl Noted<'_> {
 }
 
 impl Host for Noted<'_> {
-    fn write(&self, id: BlockId, at: u32, _: &[u8]) {
-        self.note(format!("write {} at {at:#x}", id.0));
+    /// Would hang if the cache's lock were held.
+    fn write(&self, at: u32, _: &[u8]) {
+        let _ = self.r.cache.page(&self.meanwhile);
+        self.note(format!("write at {at:#x}"));
+    }
+    fn stored(&self, id: BlockId) {
+        self.note(format!("stored {}", id.0));
+    }
+    fn close(&self, at: u32) {
+        self.note(format!("close {at:#x}"));
     }
     fn patch(&self, p: Patch) {
         self.note(format!("patch {:#x} to {:#x}", p.at, p.to));
@@ -434,10 +453,11 @@ fn a_link_waits_until_every_cpu_has_serialized_since_its_target_was_stored() {
     let exits = [(ExitKind::SamePage, k(1).pc), (ExitKind::SamePage, k(2).pc), (ExitKind::SamePage, k(3).pc)];
     let publish = |i: u64| {
         let source = r.source(0x1000, !0);
-        r.cache.publish(&source, &k(i), r.cache.page(&k(i)), &unit(16, 0, 64, &exits), &host).expect("room")
+        r.publish_to(&source, &k(i), r.cache.page(&k(i)), &unit(16, 0, 64, &exits), &host).expect("room")
     };
     let ids: Vec<BlockId> = (0..3).map(publish).collect();
-    assert_eq!(did(), ["write 0 at 0x0", "write 1 at 0x40", "write 2 at 0x80"], "with its number, and nobody is stopped for it");
+    let stored = ["write at 0x0", "stored 0", "write at 0x40", "stored 1", "write at 0x80", "stored 2"];
+    assert_eq!(did(), stored, "each number after the code, and nobody is stopped for it");
 
     let link = |exit: u16, to: BlockId| Link { from: ids[0], exit, to };
     assert_eq!(r.cache.link(link(0, ids[1]), &host), Linked::Later);
@@ -843,7 +863,7 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
         let mut known: Vec<Known> = Vec::new();
         // The regions, oldest first; how many blocks of the oldest were retired; evictions.
         let mut order: Vec<u32> = Vec::new();
-        let (mut retired, mut evictions, mut all_retired) = (0, 0, 0);
+        let (mut retired, mut evictions, mut all_retired, mut links) = (0, 0, 0, 0);
         for step in 0..4000 {
             let pick = |x: &mut Mixer| key(1 + x.below(3), x.below(24) * 40);
             match x.below(100) {
@@ -886,8 +906,8 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                     let (most, before) = (x.below(6) as usize, retired);
                     let mut gone = Vec::new();
                     // In the order they were published, and dead ones count.
-                    let newest = known.last().map_or(0, |b| b.entry + b.len);
-                    if order.len() == 16 && newest - order[15] * 4096 >= 2048 {
+                    // The newest region is a chunk that is taken whole.
+                    if order.len() == 16 {
                         let of_oldest = |b: &&mut Known| b.entry / 4096 == order[0];
                         for b in known.iter_mut().filter(of_oldest).skip(retired).take(most) {
                             if b.alive {
@@ -908,6 +928,7 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                     let due = known[f].alive && t.alive;
                     assert_eq!(r.link(known[f].id, i as u16, t.id), due);
                     if due {
+                        links += 1;
                         known[f].to[i] = Some(t.id);
                     }
                 }
@@ -927,7 +948,6 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                 check(&r, &known);
             }
         }
-        let links = known.iter().flat_map(|b| &b.to).flatten().count();
         assert!(
             evictions > 20 && all_retired > 20 && links > 0,
             "seed {seed}: {evictions} evictions, {all_retired} retired, {links} links"
@@ -992,6 +1012,7 @@ fn no_vcpu_enters_an_old_block() {
         let mut jumps = [None::<u32>; LINES];
         // The value of this vCPU's own last store to each line.
         let mut own = [0u64; LINES];
+        let mut room = Room::default();
         'turn: for _ in 0..turns {
             let mut l = x.below(LINES as u64) as usize;
             let page = 1 + l / 6;
@@ -1092,7 +1113,15 @@ fn no_vcpu_enters_an_old_block() {
             u.code[8..12].copy_from_slice(&48u32.to_le_bytes());
             u.code[12..16].copy_from_slice(&(value as u32).to_le_bytes());
             cache.retire(2, &m);
-            if let Err(Refused::Full(seen)) = cache.publish(&source, &key(l), cache.page(&key(l)), &u, &m) {
+            let (k, page) = (key(l), cache.page(&key(l)));
+            let published = {
+                let Some(inside) = grace.enter(cpu) else {
+                    grace.park(cpu);
+                    continue;
+                };
+                cache.publish(&inside, &mut room, &source, &Made { key: &k, page, unit: &u }, &m)
+            };
+            if let Err(Refused::Full(seen)) = published {
                 let stopped = grace.exclusive(Some(cpu), &|c| m.poke(c));
                 let _ = cache.evict(&stopped, seen, &m);
                 evictions.fetch_add(1, Relaxed);

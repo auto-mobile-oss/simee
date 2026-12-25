@@ -8,6 +8,9 @@
 //! guest code is a number that counts its stores, and a block carries the number it was translated from.
 //! The first has more links, stores and evictions, the second more translations and tags.
 //!
+//! A vCPU publishes in three steps too: it goes in, writes the code in its own chunk without the cache's lock, and adds the block with it.
+//! Each vCPU's CPU is taken to have fetched the code as it was when it last serialized.
+//!
 //! `x86-grace` runs three vCPUs and a thread that isn't one over `Grace` alone: enter, poll, leave, waits and exclusive
 //! steps, any number at once. Each wait pokes a vCPU once.
 //!
@@ -24,7 +27,8 @@
 //! Invariants: `freed`: no vCPU arrives where there is no block, none is in a block whose bytes are written, and nothing
 //! is patched there; `stale`: once a store to code has waited for grace, no vCPU enters a block from before it,
 //! and the vCPU that stored doesn't as soon as its store returns; `unseen`: no store through a tag hits a line
-//! that has a block, or had its bytes read for one that is published; `alone`: nobody is inside during an exclusive
+//! that has a block, or had its bytes read for one that is published; `fetched`: no vCPU runs a block whose code was written after its CPU last
+//! serialized; `alone`: nobody is inside during an exclusive
 //! step; `twice`: vCPUs that found the cache full at the same time evict one region between them; `grace`: a wait is over
 //! exactly when all that were inside have polled or left; `stuck`: when vCPUs answer their pokes, and do no more than that,
 //! every wait and every exclusive step ends, and none is told to leave for nothing.
@@ -32,14 +36,17 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub mod chunks;
 pub mod reads;
 
+use chunks::Work;
 use emu_x86cache::{
-    Block, BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused,
-    Retiring, Settling, Source, Waiting,
+    Block, BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, Made, PageId, Patch, Polled, Refused,
+    Retiring, Room, Settling, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
+use emu_x86math::CHUNK;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
@@ -51,7 +58,6 @@ const CPUS: usize = 3;
 /// Lines of guest code, two in each of two pages. The block of each jumps to the next.
 const LINES: usize = 4;
 const CACHE: u32 = 1 << 16;
-const REGION: u32 = CACHE / 16;
 /// A block's length, and where its displacement and its stub are.
 const LEN: u32 = 64;
 const EXIT: u32 = 8;
@@ -62,8 +68,8 @@ fn fail(name: &str, msg: impl Into<String>) -> Failure {
 }
 
 /// It is never freed: what waits for it is kept beside it, and a run makes one or two.
-fn grace() -> &'static Grace {
-    Box::leak(Box::new(Grace::new(CPUS)))
+fn grace(cpus: usize) -> &'static Grace {
+    Box::leak(Box::new(Grace::new(cpus)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -191,6 +197,8 @@ struct Image {
     len: u32,
     /// Where its exit leads.
     goes: u32,
+    /// [`Memory::clock`] when its bytes were stored.
+    written: u64,
 }
 
 /// A `Cell` for a host that has to be `Send`. One thread uses it, so it is never contended.
@@ -225,8 +233,17 @@ impl<T> Slot<T> {
 #[derive(Default)]
 struct Memory {
     images: Slot<BTreeMap<u32, Image>>,
-    /// What the block being published is from.
+    /// What the code being written is from.
     publishing: Slot<Option<(usize, u64)>>,
+    /// Goes up with every write of code.
+    clock: Slot<u64>,
+    /// What each vCPU's CPU has fetched is from then, or later.
+    fetched: [Slot<u64>; CPUS],
+    /// As `CodeMemory` in emu-x86run has them: the code of every block before `stored` is, and how often everyone serialized.
+    stored: Slot<u32>,
+    serialized: Slot<u32>,
+    /// Where the block is that is getting its number.
+    committing: Slot<Option<u32>>,
     /// The entry of the block each vCPU is in.
     at: [Slot<Option<u32>>; CPUS],
     tags: [[Slot<bool>; 2]; CPUS],
@@ -255,10 +272,10 @@ impl Memory {
 }
 
 impl Code for Memory {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, at: u32, code: &[u8]) {
         let len = code.len() as u32;
         reads::look(self, true);
-        self.truth.written(id, at, len);
+        self.truth.written(at, len);
         let mut images = self.images.borrow();
         let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
         for e in over {
@@ -268,15 +285,31 @@ impl Code for Memory {
         if let Some(v) = self.at.iter().position(|a| a.get().is_some_and(|a| a >= at && a < at + len)) {
             self.breach(format!("vCPU {v} is where new code is written, at {at:#x}"));
         }
-        images.insert(at, Image { of: self.publishing.get(), len, goes: at + STUB });
+        let written = self.clock.get() + 1;
+        self.clock.set(written);
+        images.insert(at, Image { of: self.publishing.get(), len, goes: at + STUB, written });
     }
+
+    fn stored(&self, id: BlockId) {
+        reads::look(self, true);
+        self.stored.set(id.0.wrapping_add(1));
+        self.truth.published(id, self.committing.take().expect("the model said which block it is"));
+    }
+
+    fn close(&self, _: u32) {}
 
     fn patch(&self, p: Patch) {
         reads::look(self, false);
         if self.keep.get() { self.kept.set(Some(p)) } else { self.store(p) }
     }
 
-    fn serialize(&self) {}
+    /// Those in translated code do it at once, and the others before they go in, because of the count.
+    fn serialize(&self) {
+        self.serialized.set(self.serialized.get() + 1);
+        for v in (0..CPUS).filter(|&v| self.at[v].get().is_some()) {
+            self.fetched[v].set(self.clock.get());
+        }
+    }
 
     fn forget(&self, cpu: usize) {
         reads::look(self, true);
@@ -297,8 +330,10 @@ enum Doing {
     Outside,
     Inside(Inside<'static>),
     Settling(usize, Option<PageId>, Settling<'static>),
-    /// The bytes were read.
-    Generated(usize, Option<PageId>, Source, u64),
+    /// The bytes were read, and it is outside.
+    Generated(Work),
+    /// It is inside to publish that, and its code is there if it says where.
+    Publishing(Inside<'static>, Work, Option<u32>),
     /// Its store to these lines waits for the others to leave the removed blocks.
     Removing(Waiting<'static>, usize, u64),
     /// To evict. With the evictions there had been when it was refused a place, and the model's count of them then.
@@ -334,6 +369,16 @@ struct Vcpu {
     /// [`Cache::removals`] before it last looked up a block that it then went to.
     removals: u64,
     kept: Option<reads::Kept>,
+    room: Room,
+    mark: Mark,
+}
+
+/// `Mark` in emu-x86run: what its CPU's last serializing instruction was good for.
+#[derive(Clone, Copy)]
+struct Mark {
+    stored: BlockId,
+    serialized: u32,
+    wanted: bool,
 }
 
 pub struct Machine {
@@ -344,6 +389,9 @@ pub struct Machine {
     ram: [u64; LINES],
     /// The last store to each line whose removal has waited for grace.
     settled: [u64; LINES],
+    /// The cache's size, and the chunk of somebody who fills it with other blocks: one more vCPU, which never stays inside.
+    bytes: u32,
+    filler: Room,
     filled: u64,
     evictions: u32,
     bug: Option<String>,
@@ -355,7 +403,7 @@ type Outcome = Result<(), Failure>;
 
 impl Machine {
     /// With `warm`, every line has its block.
-    fn new(bug: Option<String>, warm: bool) -> Result<Machine, Failure> {
+    fn new(bug: Option<String>, warm: bool, bytes: u32) -> Result<Machine, Failure> {
         let vcpu = |_| Vcpu {
             doing: Doing::Outside,
             answer: Answer::Done,
@@ -367,25 +415,31 @@ impl Machine {
             late: None,
             removals: 0,
             kept: None,
+            room: Room::default(),
+            mark: Mark { stored: BlockId(0), serialized: 0, wanted: true },
         };
         let mut m = Machine {
-            cache: Arc::new(Cache::new(CACHE, 1024, CPUS).expect("64 KiB")),
-            grace: grace(),
+            cache: Arc::new(Cache::new(bytes, 1024, CPUS).expect("64 KiB")),
+            grace: grace(CPUS + 1),
             memory: Arc::default(),
             cpus: (0..CPUS).map(vcpu).collect(),
             ram: [1; LINES],
             settled: [0; LINES],
+            bytes,
+            filler: Room::default(),
             filled: 0,
             evictions: 0,
             bug,
             burier: None,
         };
-        m.memory.truth.start(&m.cache, m.bug.is_some());
+        m.memory.truth.start(&m.cache, m.bug.is_some(), bytes / 16);
         m.bury();
         for line in 0..if warm { LINES } else { 0 } {
             m.act(Act::Translate { v: 0, line })?;
-            m.step(0)?;
-            m.step(0)?;
+            for _ in 0..4 {
+                m.step(0)?;
+            }
+            m.act(Act::Leave { v: 0 })?;
         }
         Ok(m)
     }
@@ -401,6 +455,7 @@ impl Machine {
         let forget = self.memory.forget[v].take();
         if forget {
             self.cpus[v].jumps = [None; LINES];
+            self.cpus[v].mark.wanted = true;
         }
         self.cpus[v].answer = if asked || forget { Answer::Taken } else { Answer::Done };
         self.cpus[v].answer == Answer::Done
@@ -412,11 +467,16 @@ impl Machine {
         let found = self.find(inside, line);
         if let Some((id, entry)) = found {
             self.ask_page(v, inside, Block { id, entry })?;
+            self.found(v, id);
         }
         if self.cpus[v].jumps[line].is_none() {
             self.cpus[v].removals = removals;
         }
         if let Some(entry) = self.cpus[v].jumps[line].or(found.map(|f| f.1)) {
+            // Translated code that finds it in its jump cache goes there without asking anybody.
+            if self.memory.at[v].get().is_none() || self.cpus[v].jumps[line].is_none() {
+                self.entering(v);
+            }
             self.cpus[v].jumps[line] = Some(entry);
             self.arrive(v, line, entry)?;
         }
@@ -436,7 +496,7 @@ impl Machine {
 
     fn arrive(&mut self, v: usize, line: usize, entry: u32) -> Outcome {
         let image = self.memory.images.borrow().get(&entry).cloned();
-        let Some(Image { of: Some((l, value)), .. }) = image else {
+        let Some(Image { of: Some((l, value)), written, .. }) = image else {
             return Err(fail("freed", format!("vCPU {v} goes to {entry:#x} for line {line}, where there is no block of code")));
         };
         if l != line {
@@ -446,6 +506,7 @@ impl Machine {
         if value < floor {
             return Err(fail("stale", format!("vCPU {v} enters a block of line {line} from store {value}, after store {floor}")));
         }
+        self.is_fresh(v, entry, written)?;
         self.memory.at[v].set(Some(entry));
         self.keep_place(v, entry);
         Ok(())
@@ -508,7 +569,7 @@ impl Machine {
                 let watched_before = self.cache.watched(key(line).frame) != 0;
                 let watched = self.cache.watch(key(line).frame, 1 << (line % 2));
                 self.cpus[v].doing = if watched_before && self.planted(TRUST) {
-                    Doing::Generated(line, page, watched.trust(), self.ram[line])
+                    Doing::Generated(Work { line, page, source: watched.trust(), value: self.ram[line] })
                 } else {
                     let settling = watched.clear(&self.cache, self.grace, Some(v), &*self.memory);
                     settling.left().for_each(|c| self.memory.poke(c));
@@ -629,22 +690,12 @@ impl Machine {
     fn step(&mut self, v: usize) -> Outcome {
         self.cpus[v].doing = match std::mem::replace(&mut self.cpus[v].doing, Doing::Outside) {
             Doing::Settling(line, page, s) => match s.done(&self.cache) {
-                Ok(source) => Doing::Generated(line, page, source, self.ram[line]),
+                Ok(source) => Doing::Generated(Work { line, page, source, value: self.ram[line] }),
                 Err(s) => Doing::Settling(line, page, s),
             },
-            Doing::Generated(line, page, source, value) => {
-                self.memory.publishing.set(Some((line, value)));
-                self.memory.truth.publishing(key(line), page, reads::points(line));
-                match self.cache.publish(&source, &key(line), page, &unit(line), &*self.memory) {
-                    Ok(_) if value != self.ram[line] => {
-                        let msg = format!("line {line} was read at store {value} and published after store {}", self.ram[line]);
-                        return Err(fail("unseen", msg));
-                    }
-                    Ok(_) | Err(Refused::Changed) => Doing::Outside,
-                    Err(Refused::Full(seen)) => Doing::Claiming(self.grace.start_claim(Some(v)), Some((seen, self.evictions))),
-                    Err(Refused::Broken) => return Err(fail("model", "the cache refused a good unit")),
-                }
-            }
+            Doing::Generated(work) => self.go_in(v, work),
+            Doing::Publishing(inside, work, None) => self.write(v, inside, work)?,
+            Doing::Publishing(inside, work, Some(entry)) => self.commit(v, inside, work, entry)?,
             Doing::Removing(mut w, line, value) => {
                 if w.done() {
                     self.settled[line] = self.settled[line].max(value);
@@ -672,7 +723,7 @@ impl Machine {
     }
 
     fn evict(&mut self, stopped: &Exclusive<'_>, full: Option<(Evictions, u32)>) -> Outcome {
-        if let Some(v) = self.cpus.iter().position(|c| matches!(c.doing, Doing::Inside(_))) {
+        if let Some(v) = self.cpus.iter().position(|c| matches!(c.doing, Doing::Inside(_) | Doing::Publishing(..))) {
             return Err(fail("alone", format!("vCPU {v} is inside during an exclusive step")));
         }
         let (seen, then) = full.unwrap_or_else(|| (self.cache.evictions(), self.evictions));
@@ -711,14 +762,22 @@ impl Machine {
 
     fn fill(&mut self, n: u32) -> Outcome {
         for _ in 0..n {
+            // Kept out by an exclusive step.
+            let Some(inside) = self.grace.enter(CPUS) else { break };
             let k = Key { pc: 0x7e00_0000_0000 + self.filled * 64, frame: 0x3000 + self.filled / 64 * 4096, ..key(0) };
-            let code = vec![0; REGION as usize];
+            let code = vec![0; (self.bytes / 16).min(CHUNK) as usize];
             let unit = Unit { code, source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
             let settling = self.cache.watch(k.frame, !0).clear(&self.cache, self.grace, None, &*self.memory);
             let Ok(source) = settling.done(&self.cache) else { return Err(fail("model", "nobody has a tag for this page")) };
             self.memory.publishing.set(None);
             self.memory.truth.publishing(k, None, Vec::new());
-            match self.cache.publish(&source, &k, None, &unit, &*self.memory) {
+            let made = Made { key: &k, page: None, unit: &unit };
+            let wrote = self.cache.write_step(&inside, &mut self.filler, &source, &made, &*self.memory);
+            let published = wrote.and_then(|entry| {
+                self.memory.committing.set(Some(entry));
+                self.cache.commit_step(&mut self.filler, &source, &made, entry, &*self.memory).expect("nobody else had a turn")
+            });
+            match published {
                 Ok(_) => self.filled += 1,
                 Err(Refused::Full(_)) => break,
                 Err(e) => return Err(fail("model", format!("a block that fills a region: {e:?}"))),
@@ -732,6 +791,7 @@ pub struct MachineHost {
     warm: bool,
     /// Every region holds code from the start.
     full: bool,
+    bytes: u32,
 }
 
 impl Host for MachineHost {
@@ -741,9 +801,10 @@ impl Host for MachineHost {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Machine, Failure> {
-        let mut m = Machine::new(ctx.bug.clone(), self.warm)?;
+        let mut m = Machine::new(ctx.bug.clone(), self.warm, self.bytes)?;
         if self.full {
-            m.act(Act::Fill { n: 15 })?;
+            // The first chunk is a vCPU's.
+            m.act(Act::Fill { n: 16 * (self.bytes / 16).div_ceil(CHUNK) - 1 })?;
         }
         Ok(m)
     }
@@ -763,7 +824,8 @@ impl Host for MachineHost {
             Doing::Inside(_) if c.answer == Answer::Pointed => "inside, and said point".to_string(),
             Doing::Inside(i) => format!("inside at {:x?}", m.memory.at[i.cpu()].get()),
             Doing::Settling(l, ..) => format!("settling for line {l}"),
-            Doing::Generated(l, _, _, value) => format!("generated line {l} from store {value}"),
+            Doing::Generated(w) => format!("generated line {} from store {}", w.line, w.value),
+            Doing::Publishing(_, w, at) => format!("publishing line {} from store {}, written at {at:x?}", w.line, w.value),
             Doing::Removing(_, l, value) => format!("waiting after store {value} to line {l}"),
             Doing::Claiming(..) => "claiming".to_string(),
             Doing::Retiring(r) => format!("{r:?}"),
@@ -799,7 +861,7 @@ impl Test for BlocksTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("machine", MachineHost { warm: !self.first, full: false })
+        Hosts::new().host("machine", MachineHost { warm: !self.first, full: false, bytes: CACHE })
     }
 
     fn state(&self) {}
@@ -1077,7 +1139,7 @@ impl Host for GraceHost {
 
     fn open(&self, ctx: &HostCtx) -> Result<GraceRig, Failure> {
         let threads = (0..THREADS).map(|_| Thread::Idle).collect();
-        Ok(GraceRig { grace: grace(), threads, poked: [false; CPUS], unasked: ctx.bug.as_deref() == Some(UNASKED) })
+        Ok(GraceRig { grace: grace(CPUS), threads, poked: [false; CPUS], unasked: ctx.bug.as_deref() == Some(UNASKED) })
     }
 
     fn act(&self, rig: &mut GraceRig, action: GraceAct, _ctx: &HostCtx) -> Result<Value, Failure> {

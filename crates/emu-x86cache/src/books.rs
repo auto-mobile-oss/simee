@@ -1,6 +1,6 @@
-//! What the cache's lock guards: the blocks of each region, their exits, and the lists through them.
+//! What the cache's lock guards: the blocks of each chunk, their exits, and the lists through them.
 //!
-//! A region's blocks and exits are arrays, filled in order and emptied whole. What vCPUs ask about a block without the lock is in
+//! A chunk's blocks and exits are arrays, filled in order and emptied with its region. What vCPUs ask about a block without the lock is in
 //! [`Index`], at the same place in an array of its own. Doubly linked lists run through the arrays, by index: the exits that go
 //! to a block, and the blocks translated from a page of RAM. So linking, and taking a block or an exit out, takes the same time
 //! however many there are.
@@ -8,35 +8,35 @@
 //! A block that is removed stays in its region, dead, until the region is emptied: some vCPU may be in it, its
 //! exits may still be linked, and those links are taken away like any other when their targets go.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{ExitKind, Key};
-use emu_x86math::{REGIONS, Regions, line_mask};
+use emu_x86math::{REGIONS, Regions, Taken, line_mask};
 
 use crate::index::{self, Index};
 use crate::table::{Packed, Table, Writer};
 use crate::{BlockId, Host, Link, Linked, PageId, Patch};
 
-/// A block or an exit: its region in the top 4 bits, its index there below.
+/// A block or an exit: its chunk in the top half, its index there below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct At(u32);
 
 /// The end of a list, or no target.
 pub const NONE: At = At(!0);
 /// Indices stay below this.
-const MOST: usize = (1 << 28) - 1;
+const MOST: usize = (1 << 16) - 1;
 
 impl At {
-    fn new(region: usize, index: usize) -> At {
-        At((region as u32) << 28 | index as u32)
+    fn new(chunk: usize, index: usize) -> At {
+        At((chunk as u32) << 16 | index as u32)
     }
 
-    fn region(self) -> usize {
-        self.0 as usize >> 28
+    fn chunk(self) -> usize {
+        self.0 as usize >> 16
     }
 
     fn index(self) -> usize {
@@ -53,7 +53,7 @@ impl At {
 struct Record {
     /// Where links from another page arrive.
     outer: Option<u32>,
-    /// Its first exit in the region's array.
+    /// Its first exit in the chunk's array.
     exits_at: u32,
     /// The first exit that goes to it.
     incoming: At,
@@ -93,23 +93,18 @@ impl Exit {
     }
 }
 
-/// A block to add at `entry`, where [`Regions::place`] put it.
+/// A block to add at `entry`, where its code and its record in the index are.
 pub struct New<'a> {
     pub key: Packed,
     pub entry: u32,
-    pub len: u32,
-    /// These are offsets in the cache too.
+    /// An offset in the cache too. Its page has the number that is compared there: [`Books::keep_number`].
     pub outer: Option<u32>,
-    /// What it compares there. Its page's number: [`Books::keep_number`].
-    pub page: Option<PageId>,
     pub exits: &'a [Exit],
     pub source_len: u16,
-    /// As [`emu_x86math::encode_point`] writes them.
-    pub points: &'a [u8],
 }
 
 #[derive(Debug, Default)]
-struct Region {
+struct Chunk {
     blocks: Vec<Record>,
     exits: Vec<Exit>,
 }
@@ -138,7 +133,7 @@ const PAGES: usize = 1 << 16;
 #[derive(Debug)]
 pub struct Books {
     pub regions: Regions,
-    region: Vec<Region>,
+    chunks: Vec<Chunk>,
     pub index: Arc<Index>,
     writer: Writer,
     pub frames: HashMap<u64, Frame, BuildHasherDefault<Mix>>,
@@ -148,20 +143,29 @@ pub struct Books {
     most_pages: usize,
     /// Counts the changes to marked lines, so that a translator can tell whether its bytes may be old.
     pub changes: u64,
+    /// The number of the next block. They are given out in the order in which blocks are published, whichever chunk they are in, and when
+    /// their code is stored.
     next_block: u32,
+    /// Where the blocks are whose numbers come just before that, or [`NONE`] for one that [`Books::clear_out`] took. The first isn't.
+    ids: VecDeque<At>,
     /// Blocks from before this one may be linked to: [`Books::may_be_linked`].
     linkable: BlockId,
     /// 0 when they ran out.
     next_page: u32,
     pub evictions: u32,
     sweeps: u32,
-    /// How many blocks of the oldest region [`Books::clear_out`] is through with.
-    cleared: usize,
-    /// The region the last block went in.
-    current: usize,
+    /// Whether the oldest region is closed: no block is published there any more.
+    closed: bool,
+    /// Which of its chunks [`Books::clear_out`] is at, and how many blocks of that it is through with.
+    cleared: (usize, usize),
+    /// The region the last chunk was taken in.
+    current: u32,
     /// Blocks were removed, and the vCPUs haven't been told to forget them: a jump cache may still lead to one. No page loses a mark
     /// meanwhile, so a store to their bytes comes to the cache.
     pub unforgotten: bool,
+    /// The next block's number, if it got one before its code was written: a bug that a Tear model plants.
+    #[cfg(feature = "tear")]
+    early: Option<BlockId>,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -213,41 +217,47 @@ impl Books {
         Books {
             index: Arc::new(Index::new(&regions)),
             regions,
-            region: (0..REGIONS).map(|_| Region::default()).collect(),
+            chunks: (0..REGIONS * regions.chunks_each()).map(|_| Chunk::default()).collect(),
             writer: Writer::default(),
             frames: HashMap::default(),
             pages: HashMap::default(),
             most_pages: PAGES,
             changes: 0,
             next_block: 0,
+            // About as many as an Android guest's blocks fill the cache with.
+            ids: VecDeque::with_capacity((REGIONS * (regions.region_size() / 256)) as usize),
             linkable: BlockId(0),
             next_page: 1,
             evictions: 0,
             sweeps: 0,
-            cleared: 0,
+            closed: false,
+            cleared: (0, 0),
             current: 0,
             unforgotten: false,
+            #[cfg(feature = "tear")]
+            early: None,
         }
     }
 
     fn block(&mut self, at: At) -> &mut Record {
-        &mut self.region[at.region()].blocks[at.index()]
+        &mut self.chunks[at.chunk()].blocks[at.index()]
     }
 
     fn exit(&mut self, at: At) -> &mut Exit {
-        &mut self.region[at.region()].exits[at.index()]
+        &mut self.chunks[at.chunk()].exits[at.index()]
     }
 
     /// The living block with this number. (Numbers repeat after 2^32 blocks. One that a thread kept
     /// for that long could be taken for another's.)
-    fn living(&self, id: BlockId) -> Option<(At, Living)> {
-        let (r, i, b) = self.index.numbered(id).filter(|(.., b)| b.is_alive())?;
-        let Record { outer, exits_at, incoming, exits, .. } = self.region[r].blocks[i];
-        Some((At::new(r, i), Living { key: b.packed(), entry: b.entry(), outer, exits_at, incoming, exits }))
+    fn living(&mut self, id: BlockId) -> Option<(At, Living)> {
+        let at = self.slot(id)?.get()?;
+        let b = Some(self.indexed(at)).filter(|b| b.is_alive())?;
+        let Record { outer, exits_at, incoming, exits, .. } = self.chunks[at.chunk()].blocks[at.index()];
+        Some((at, Living { key: b.packed(), entry: b.entry(), outer, exits_at, incoming, exits }))
     }
 
     fn indexed(&self, at: At) -> index::Found<'_> {
-        self.index.get(at.region(), at.index()).expect("every block is in the index")
+        self.index.get(at.chunk(), at.index()).expect("every block is in the index")
     }
 
     /// The number of the key's page, a new one if it has none. `None` when there are none left.
@@ -290,26 +300,40 @@ impl Books {
         self.frames.entry(frame).or_insert(Frame { first: NONE, changed, swept: 0 })
     }
 
-    /// Whether every region's arrays can take another block with `exits` exits. They always can, unless exits overlap.
-    pub fn has_numbers(&self, exits: usize) -> bool {
-        self.region.iter().all(|r| r.blocks.len() < MOST && r.exits.len() + exits < MOST)
+    /// A chunk for a vCPU whose next block has `len` bytes, and [`Index::closings`] of its region.
+    pub fn take_chunk(&mut self, len: u32) -> (Taken, u32) {
+        // The region that goes is also the newest, when there is no other: nothing can go there before it is emptied.
+        if self.closed && self.regions.oldest() == self.current {
+            return (Taken::Full, 0);
+        }
+        let taken = self.regions.chunk(len);
+        if let Taken::Chunk(chunk) = taken
+            && let Some(at) = chunk.place(len)
+        {
+            self.current = self.regions.region_of(at);
+        }
+        (taken, self.index.closings(self.current))
     }
 
-    /// Adds a block and returns its number. Nobody finds it before [`Books::publish`]. If it has an outer entry, its page has the
-    /// number that is compared there ([`Books::keep_number`]).
+    /// Whether the arrays of the chunk that holds `entry` can take another block with `exits` exits. They always can, unless exits
+    /// overlap.
+    pub fn has_numbers(&self, entry: u32, exits: usize) -> bool {
+        let chunk = &self.chunks[self.regions.chunk_of(entry) as usize];
+        chunk.blocks.len() < MOST && chunk.exits.len() + exits < MOST
+    }
+
+    /// Adds the block that was prepared at `entry` in the index and returns its number. Nobody finds it before [`Books::publish`].
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
-        let &New { key, entry, len, outer, page, exits, source_len, points } = new;
-        let id = BlockId(self.next_block);
-        self.next_block = self.next_block.wrapping_add(1);
-        let r = self.regions.region_of(entry) as usize;
-        self.current = r;
-        let at = At::new(r, self.region[r].blocks.len());
-        self.index.add(&index::New { id, key, entry, len, page: outer.and(page), points });
+        let &New { key, entry, outer, exits, source_len } = new;
+        let c = self.regions.chunk_of(entry) as usize;
+        let at = At::new(c, self.chunks[c].blocks.len());
+        let id = self.number(at);
+        self.index.count_in(entry, id);
         let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
-        let region = &mut self.region[r];
-        let exits_at = region.exits.len() as u32;
-        region.blocks.push(Record { outer, exits_at, incoming: NONE, next, prev: NONE, exits: exits.len() as u16, source_len });
-        region.exits.extend_from_slice(exits);
+        let chunk = &mut self.chunks[c];
+        let exits_at = chunk.exits.len() as u32;
+        chunk.blocks.push(Record { outer, exits_at, incoming: NONE, next, prev: NONE, exits: exits.len() as u16, source_len });
+        chunk.exits.extend_from_slice(exits);
         if let Some(n) = next.get() {
             self.block(n).prev = at;
         }
@@ -319,12 +343,44 @@ impl Books {
         id
     }
 
+    /// The next number, for the block at `at`.
+    fn number(&mut self, at: At) -> BlockId {
+        #[cfg(feature = "tear")]
+        if let Some(id) = self.early.take() {
+            if let Some(slot) = self.slot(id) {
+                *slot = at;
+            }
+            return id;
+        }
+        let id = BlockId(self.next_block);
+        self.next_block = self.next_block.wrapping_add(1);
+        self.ids.push_back(at);
+        id
+    }
+
+    /// Where it says where block `id` is, if that is a number not long given out.
+    fn slot(&mut self, id: BlockId) -> Option<&mut At> {
+        let first = self.next_block.wrapping_sub(self.ids.len() as u32);
+        self.ids.get_mut(id.0.wrapping_sub(first) as usize)
+    }
+
+    #[cfg(feature = "tear")]
+    pub fn reserve(&mut self) -> BlockId {
+        // Any place that isn't none, so that it isn't given back.
+        self.number(At::new(0, 0))
+    }
+
+    #[cfg(feature = "tear")]
+    pub fn use_early(&mut self, id: Option<BlockId>) {
+        self.early = id;
+    }
+
     /// The page of a block with an outer entry.
     fn numbered(&mut self, key: Packed) -> &mut Page {
         self.pages.get_mut(&key.page()).expect("a page keeps its number as long as it has such a block")
     }
 
-    /// The number that the next block gets: the code of all before it is stored.
+    /// The number that the next block gets. The code of all before it is stored: each got its number after that, from who stored it.
     pub fn newest(&self) -> BlockId {
         BlockId(self.next_block)
     }
@@ -346,7 +402,7 @@ impl Books {
         if exit >= from.exits {
             return Linked::Never;
         }
-        let e = At::new(f.region(), from.exits_at as usize + usize::from(exit));
+        let e = At::new(f.chunk(), from.exits_at as usize + usize::from(exit));
         let was = *self.exit(e);
         if was.to != NONE {
             return if was.to == t { Linked::Done } else { Linked::Never };
@@ -389,7 +445,7 @@ impl Books {
 
     /// Nobody finds the block or gets to it through a link any more. Links from region `going` aren't
     /// patched: nobody runs them again.
-    fn remove(&mut self, table: &Table, b: At, going: Option<usize>, host: &dyn Host) -> Range<u32> {
+    fn remove(&mut self, table: &Table, b: At, going: Option<u32>, host: &dyn Host) -> Range<u32> {
         let r = *self.block(b);
         let (key, id, gone) = {
             let b = self.indexed(b);
@@ -402,7 +458,7 @@ impl Books {
             exit.to = NONE;
             e = exit.next;
             let patch = Patch { at: exit.at, to: exit.stub };
-            if going != Some(at.region()) {
+            if going != Some(self.regions.region_of(patch.at)) {
                 host.patch(patch);
             }
         }
@@ -417,7 +473,7 @@ impl Books {
             self.numbered(key).blocks -= 1;
         }
         self.block(b).incoming = NONE;
-        self.index.bury(b.region(), b.index());
+        self.index.bury(b.chunk(), b.index());
         self.unforgotten = true;
         gone
     }
@@ -449,56 +505,80 @@ impl Books {
 
     /// Whether the oldest region is the next to go: all hold code, and the last half of the newest is left.
     pub fn is_crowded(&self) -> bool {
-        let size = self.regions.region_size();
-        let last = |r: usize| self.index.get(r, self.region[r].blocks.len().checked_sub(1)?);
-        self.region.iter().all(|r| !r.blocks.is_empty())
-            && last(self.current).is_some_and(|b| b.entry() + b.len() - self.current as u32 * size >= size / 2)
+        self.regions.is_full() && self.regions.used() >= self.regions.region_size() / 2
     }
 
-    /// Takes the next `most` blocks of the oldest region out of every list. How many; the pages of RAM they
+    /// Takes the next `most` blocks of the oldest region out of every list, and first of all closes it. How many; the pages of RAM they
     /// came from go to `frames`. When everyone is `stopped`, the region's own code isn't patched: nobody runs it again.
     pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host, frames: &mut Vec<u64>) -> usize {
-        let r = self.regions.oldest() as usize;
+        let r = self.regions.oldest();
+        if !std::mem::replace(&mut self.closed, true) {
+            // From here on nothing is added to its chunks, so that none of its blocks is missed below.
+            self.index.close(r);
+            host.close(r * self.regions.region_size());
+        }
         let going = stopped.then_some(r);
         self.sweeps = self.sweeps.wrapping_add(1);
-        let from = self.cleared;
-        self.cleared = self.region[r].blocks.len().min(from.saturating_add(most));
-        for i in from..self.cleared {
-            let Record { exits_at, exits, .. } = self.region[r].blocks[i];
-            let b = self.indexed(At::new(r, i));
-            let (key, alive) = (b.packed(), b.is_alive());
-            if alive {
-                self.remove(table, At::new(r, i), going, host);
-                let sweeps = self.sweeps;
-                let frame = self.frame(key.frame());
-                if frame.swept != sweeps {
-                    frame.swept = sweeps;
-                    frames.push(key.frame());
-                }
+        let each = self.regions.chunks_each() as usize;
+        let mut taken = 0;
+        while self.cleared.0 < each {
+            let b = At::new(r as usize * each + self.cleared.0, self.cleared.1);
+            if self.cleared.1 == self.chunks[b.chunk()].blocks.len() {
+                self.cleared = (self.cleared.0 + 1, 0);
+                continue;
             }
-            for e in 0..usize::from(exits) {
-                let e = At::new(r, exits_at as usize + e);
-                let Exit { at, stub, to, .. } = *self.exit(e);
-                if to != NONE {
-                    self.unlink(e);
-                    if !stopped {
-                        host.patch(Patch { at, to: stub });
-                    }
+            if taken == most {
+                break;
+            }
+            taken += 1;
+            self.cleared.1 += 1;
+            self.clear_block(table, b, going, host, frames);
+        }
+        while self.ids.front() == Some(&NONE) {
+            self.ids.pop_front();
+        }
+        taken
+    }
+
+    fn clear_block(&mut self, table: &Table, b: At, going: Option<u32>, host: &dyn Host, frames: &mut Vec<u64>) {
+        let Record { exits_at, exits, .. } = *self.block(b);
+        let (key, id, alive) = {
+            let b = self.indexed(b);
+            (b.packed(), b.id(), b.is_alive())
+        };
+        if alive {
+            self.remove(table, b, going, host);
+            let sweeps = self.sweeps;
+            let frame = self.frame(key.frame());
+            if frame.swept != sweeps {
+                frame.swept = sweeps;
+                frames.push(key.frame());
+            }
+        }
+        for e in 0..usize::from(exits) {
+            let e = At::new(b.chunk(), exits_at as usize + e);
+            let Exit { at, stub, to, .. } = *self.exit(e);
+            if to != NONE {
+                self.unlink(e);
+                if going.is_none() {
+                    host.patch(Patch { at, to: stub });
                 }
             }
         }
-        self.cleared - from
+        *self.slot(id).expect("numbers stay until their blocks are cleared out") = NONE;
     }
 
     /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
     pub fn empty_oldest(&mut self) -> u32 {
+        let each = self.regions.chunks_each() as usize;
+        debug_assert!(self.closed && self.cleared.0 == each);
         let oldest = self.regions.evict();
-        let region = &mut self.region[oldest as usize];
-        debug_assert_eq!(self.cleared, region.blocks.len());
-        region.blocks.clear();
-        region.exits.clear();
-        self.index.clear(oldest as usize);
-        self.cleared = 0;
+        for c in oldest as usize * each..(oldest as usize + 1) * each {
+            self.chunks[c].blocks.clear();
+            self.chunks[c].exits.clear();
+            self.index.clear(c);
+        }
+        (self.closed, self.cleared) = (false, (0, 0));
         self.sweep_pages();
         self.evictions = self.evictions.wrapping_add(1);
         oldest
@@ -514,19 +594,12 @@ mod tests {
     fn pages_without_blocks_cost_a_bounded_amount() {
         let mut b = Books::new(Regions::new(1 << 16).expect("room"));
         let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
-        let new = |n| New {
-            key: key(n),
-            entry: n as u32 * 16,
-            len: 16,
-            outer: Some(0),
-            page: Some(PageId(1)),
-            exits: &[],
-            source_len: 1,
-            points: &[],
-        };
+        let new = |n| New { key: key(n), entry: n as u32 * 16, outer: Some(0), exits: &[], source_len: 1 };
         let kept: Vec<_> = (0..100).map(|n| b.page(key(n)).expect("numbers left")).collect();
         for n in 0..100 {
-            b.add(&new(n));
+            let new = new(n);
+            b.index.prepare(&index::New { key: new.key, entry: new.entry, len: 16, page: Some(PageId(1)), points: &[] });
+            b.add(&new);
         }
         let mut last = kept[99];
         for n in 100..5 * PAGES as u64 {

@@ -1,8 +1,8 @@
 //! The blocks: where each is, what it was translated from, and its links.
 //!
 //! [`Cache::find`], what is asked about a host offset, and the lines of RAM are read without a lock ([`crate::table`], [`crate::index`],
-//! [`crate::lines`]). Everything that changes
-//! holds one lock, never while it waits for a vCPU. What has to be done to the code and the vCPUs' jump caches is done
+//! [`crate::lines`]). A new block's code goes in a chunk that its vCPU has for itself ([`Room`]), without a lock either. Everything else
+//! that changes holds one lock, never while it waits for a vCPU. What has to be done to published code and the vCPUs' jump caches is done
 //! by [`Host`] under the same lock, so it happens in the order the cache decided it.
 
 use std::ops::Range;
@@ -11,12 +11,12 @@ use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use emu_x86gen::{Key, Point, Unit};
-use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, line_mask, page_piece};
+use emu_x86math::{BLOCK_ALIGN, Chunk, Previous, Regions, START, Taken, encode_point, line_mask, page_piece};
 
 use crate::books::{Books, Exit, New, pack};
-use crate::index::{Found, Index};
+use crate::index::{self, Found, Index};
 use crate::lines::Lines;
-use crate::table::Table;
+use crate::table::{Packed, Table};
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
@@ -31,7 +31,7 @@ pub struct PageId(pub u32);
 pub struct BlockId(pub u32);
 
 impl BlockId {
-    /// Whether this block was published after `other`. (Not when 2^31 others came between.)
+    /// Whether this block was published after `other`, and so its code stored after the other's. (Not when 2^31 others came between.)
     pub fn is_after(self, other: BlockId) -> bool {
         self.0.wrapping_sub(other.0) as i32 > 0
     }
@@ -108,6 +108,48 @@ pub struct Source {
     changes: u64,
 }
 
+/// Where a vCPU puts the blocks it makes: a chunk of the code cache ([`emu_x86math::Chunk`]) that no other vCPU writes in, so that they
+/// needn't wait for each other to copy code. For one [`Cache`], from its first block on.
+#[derive(Debug)]
+pub struct Room {
+    chunk: Chunk,
+    /// [`Index::closings`] of its region when the chunk was taken. Another number: it is somebody else's by now, or will be.
+    closings: u32,
+    /// For a bug that a Tear model plants.
+    #[cfg(feature = "tear")]
+    early: Option<BlockId>,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room {
+            chunk: Chunk::EMPTY,
+            closings: 0,
+            #[cfg(feature = "tear")]
+            early: None,
+        }
+    }
+}
+
+/// A translation to publish.
+#[derive(Clone, Copy, Debug)]
+pub struct Made<'a> {
+    pub key: &'a Key,
+    /// What [`Cache::page`] said, and what `unit` compares at its [`Unit::outer`]. Any time may have passed since.
+    pub page: Option<PageId>,
+    pub unit: &'a Unit,
+}
+
+/// One that the cache can hold, and what it is recorded as.
+struct Checked<'a> {
+    packed: Packed,
+    page: Option<PageId>,
+    unit: &'a Unit,
+    len: u32,
+    exits: Vec<Exit>,
+    points: Vec<u8>,
+}
+
 /// Blocks that are gone from the cache. Another vCPU may be in one until it polls.
 #[derive(Debug)]
 #[must_use = "another vCPU may still be in these blocks: `start`"]
@@ -140,6 +182,8 @@ pub struct Cache {
     books: Mutex<Books>,
     /// The one that `books` adds to.
     index: Arc<Index>,
+    /// Where regions and chunks are. Which are in use, only `books` knows.
+    layout: Regions,
     /// See [`Cache::removals`].
     removals: AtomicU64,
     cpus: usize,
@@ -181,10 +225,11 @@ impl Cache {
     /// Room for `bytes` of code, for guest RAM that ends below page `ram_pages` and `cpus` vCPUs. `None` below
     /// 64 KiB.
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
-        let books = Books::new(Regions::new(bytes)?);
+        let layout = Regions::new(bytes)?;
+        let books = Books::new(layout);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
         let index = books.index.clone();
-        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), index, removals: AtomicU64::new(0), cpus })
+        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), index, layout, removals: AtomicU64::new(0), cpus })
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -248,66 +293,126 @@ impl Cache {
         self.lines.allow_writes(frame, insert)
     }
 
-    /// Finds room for `unit`, has `host` write it there and adds the block. The block that got there first
-    /// if two threads raced. `page` is what [`Cache::page`] said, and what `unit` compares at its [`Unit::outer`]; any time may have passed since.
-    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused> {
-        let packed = pack(key).ok_or(Refused::Broken)?;
-        let lines = line_mask(key.pc, unit.source_len.into());
-        let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
-        let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
-        let mut exits = exits(unit).ok_or(Refused::Broken)?;
-        let points = points(unit).ok_or(Refused::Broken)?;
-        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
-        if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
-            return Err(Refused::Broken);
+    /// Finds room for the unit, has `host` write it there and adds the block. The block that got there first if two threads raced.
+    ///
+    /// The vCPU is inside, so that nobody empties the region it writes in. The code is written without the lock, and the block is known to
+    /// nobody then. It gets its number after that, with the lock: [`Books::newest`] and [`Host::stored`] are about blocks whose code is there.
+    pub fn publish(
+        &self,
+        inside: &Inside<'_>,
+        room: &mut Room,
+        source: &Source,
+        made: &Made<'_>,
+        host: &dyn Host,
+    ) -> Result<BlockId, Refused> {
+        let mut made = Checked::new(source, made).ok_or(Refused::Broken)?;
+        // The lookup is without the lock. Seldom was somebody faster, and then nothing has to be copied.
+        if self.table.find(made.packed).is_some()
+            && let Some(answer) = self.settled(&self.books(), source, made.packed)
+        {
+            return answer;
         }
+        loop {
+            let entry = self.write(inside, room, &made, host)?;
+            if let Some(answer) = self.commit(room, source, &mut made, entry, host) {
+                return answer;
+            }
+        }
+    }
 
-        let mut books = self.books();
-        if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
-            return Err(Refused::Changed);
+    /// Why nothing is published, if there is a reason: the bytes may be old, or there is a block.
+    fn settled(&self, books: &Books, source: &Source, key: Packed) -> Option<Result<BlockId, Refused>> {
+        if books.frames.get(&source.frame).is_none_or(|f| f.changed > source.changes) {
+            return Some(Err(Refused::Changed));
         }
         // A slow store that found no mark, because it looked before this translator set them, may have changed the bytes after they were
         // read. It will see the marks, but only after others can see what it stored. One that isn't counted here either finds the marks at
         // its first look, and waits for the lock before it stores, or was over before, and `changed` tells.
-        if self.lines.is_being_stored_to(key.frame) {
-            return Err(Refused::Changed);
+        if self.lines.is_being_stored_to(source.frame) {
+            return Some(Err(Refused::Changed));
         }
-        if let Some(b) = self.table.find(packed) {
-            return Ok(b.id);
+        self.table.find(key).map(|b| Ok(b.id))
+    }
+
+    /// Puts the code and its record where the block will be. Nobody else sees either.
+    fn write(&self, _inside: &Inside<'_>, room: &mut Room, made: &Checked<'_>, host: &dyn Host) -> Result<u32, Refused> {
+        let place = |room: &Room| {
+            let at = room.chunk.place(made.len)?;
+            let ours = self.index.closings(self.layout.region_of(at)) == room.closings;
+            (ours && self.index.has_room(at, made.points.len())).then_some(at)
+        };
+        let entry = match place(room) {
+            Some(at) => at,
+            None => {
+                self.take_chunk(room, made.len)?;
+                // Not even an empty one has room for its points, or the region is gone again.
+                place(room).ok_or(Refused::Broken)?
+            }
+        };
+        let Checked { packed, unit, .. } = *made;
+        let page = unit.outer.and(made.page);
+        self.index.prepare(&index::New { key: packed, entry, len: made.len, page, points: &made.points });
+        host.write(entry, &unit.code);
+        Ok(entry)
+    }
+
+    fn take_chunk(&self, room: &mut Room, len: u32) -> Result<(), Refused> {
+        let mut books = self.books();
+        match books.take_chunk(len) {
+            (Taken::Chunk(chunk), closings) => {
+                (room.chunk, room.closings) = (chunk, closings);
+                Ok(())
+            }
+            (Taken::Full, _) => Err(Refused::Full(Evictions(books.evictions))),
+            (Taken::Never, _) => Err(Refused::Broken),
         }
-        if !books.has_numbers(exits.len()) {
-            return Err(Refused::Broken);
+    }
+
+    /// Publishes what was written at `entry`. `None` when it can't be there any more: its region goes. Unless it is published, its place in
+    /// the chunk is the next one's.
+    fn commit(
+        &self,
+        room: &mut Room,
+        source: &Source,
+        made: &mut Checked<'_>,
+        entry: u32,
+        host: &dyn Host,
+    ) -> Option<Result<BlockId, Refused>> {
+        let Checked { packed, unit, page, .. } = *made;
+        let mut books = self.books();
+        if let Some(answer) = self.settled(&books, source, packed) {
+            return Some(answer);
+        }
+        if self.index.closings(self.layout.region_of(entry)) != room.closings {
+            return None;
+        }
+        if !books.has_numbers(entry, made.exits.len()) {
+            return Some(Err(Refused::Broken));
         }
         // Somebody asked after the page had lost this number. With two in use, vCPUs would fail one block's check or the other's.
         if unit.outer.is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
-            return Err(Refused::Changed);
+            return Some(Err(Refused::Changed));
         }
-        let entry = match books.regions.place(len) {
-            Placement::At(at) => at,
-            Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
-            Placement::Never => return Err(Refused::Broken),
-        };
-        // The place stays empty then, so that this ends with the region.
-        if !books.index.has_room(entry, points.len()) {
-            return Err(Refused::Broken);
-        }
-        for e in &mut exits {
+        room.chunk.keep(made.len);
+        for e in &mut made.exits {
             e.at += entry;
             e.stub += entry;
         }
         let outer = unit.outer.map(|o| entry + o);
-        let id = books.add(&New { key: packed, entry, len, outer, page, source_len: unit.source_len, exits: &exits, points: &points });
-        // Release, below: who finds the block finds its code, and that `Host::write` said so. Whether its CPU has old bytes of it,
+        #[cfg(feature = "tear")]
+        books.use_early(room.early.take());
+        let id = books.add(&New { key: packed, entry, outer, source_len: unit.source_len, exits: &made.exits });
+        // Release, below: who finds the block finds its code, and that `Host::stored` said so. Whether its CPU has old bytes of it,
         // fetched ahead, is what the vCPU sees to then.
-        host.write(id, entry, &unit.code);
+        host.stored(id);
         books.publish(&self.table, packed, id, entry);
-        Ok(id)
+        Some(Ok(id))
     }
 
     /// Sends an exit straight to another block, if every CPU may run that one.
     ///
     /// Who goes through a link hasn't looked its target up, and so has had no reason to serialize since that code was stored
-    /// ([`Host::write`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
+    /// ([`Host::stored`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
     /// that is why links to newer ones wait until there are some.
     pub fn link(&self, link: Link, host: &dyn Host) -> Linked {
         self.books().link(link, host)
@@ -508,6 +613,46 @@ impl Cache {
 /// What the Tear models take apart, and the bugs they plant.
 #[cfg(feature = "tear")]
 impl Cache {
+    /// The first half of [`Cache::publish`], without the lock. Where the code is now.
+    pub fn write_step(
+        &self,
+        inside: &Inside<'_>,
+        room: &mut Room,
+        source: &Source,
+        made: &Made<'_>,
+        host: &dyn Host,
+    ) -> Result<u32, Refused> {
+        self.write(inside, room, &Checked::new(source, made).ok_or(Refused::Broken)?, host)
+    }
+
+    /// The second, with it. `None`: the first again.
+    pub fn commit_step(
+        &self,
+        room: &mut Room,
+        source: &Source,
+        made: &Made<'_>,
+        entry: u32,
+        host: &dyn Host,
+    ) -> Option<Result<BlockId, Refused>> {
+        match Checked::new(source, made) {
+            Some(mut made) => self.commit(room, source, &mut made, entry, host),
+            None => Some(Err(Refused::Broken)),
+        }
+    }
+
+    /// The bugs `write-unasked` and `commit-unasked`: the chunk is taken for the vCPU's own, whatever has happened to its region.
+    pub fn trust_room(&self, room: &mut Room) {
+        if let Some(at) = room.chunk.place(1) {
+            room.closings = self.index.closings(self.layout.region_of(at));
+        }
+    }
+
+    /// The bug `early-number`: the vCPU's next block gets its number now, before its code is written.
+    pub fn number_early(&self, room: &mut Room) {
+        let mut books = self.books();
+        room.early.get_or_insert_with(|| books.reserve());
+    }
+
     /// One hold of the lock of a [`Cache::retire`], with slices of `slice` blocks or pages. True when all is done.
     pub fn retire_step(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
         self.retire_slice(r, slice, host)
@@ -522,6 +667,20 @@ impl Cache {
     /// with false.
     pub fn bury_late(&self, late: bool) {
         self.index.bury_late(late);
+    }
+}
+
+impl<'a> Checked<'a> {
+    /// `None` when it isn't a block that the cache can hold.
+    fn new(source: &Source, &Made { key, page, unit }: &Made<'a>) -> Option<Checked<'a>> {
+        let packed = pack(key)?;
+        let lines = line_mask(key.pc, unit.source_len.into());
+        let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
+        let len = u32::try_from(unit.code.len()).ok()?;
+        let (exits, points) = (exits(unit)?, points(unit)?);
+        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
+        let known = source.frame == key.frame && lines & !source.lines == 0 && (unit.outer.is_none() || page.is_some());
+        (fits && known).then_some(Checked { packed, page, unit, len, exits, points })
     }
 }
 

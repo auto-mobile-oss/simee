@@ -30,7 +30,11 @@ impl CodeMemory {
         match self.never {}
     }
 
-    pub fn write_block(&self, _id: BlockId, _at: u32, _code: &[u8]) {
+    pub fn stored(&self, _id: BlockId) {
+        match self.never {}
+    }
+
+    pub fn close(&self, _at: u32) {
         match self.never {}
     }
 

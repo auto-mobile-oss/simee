@@ -260,8 +260,8 @@ fn a_changed_state_or_new_code_has_no_place_to_resume() {
     rig.area.select(5);
     assert_eq!(rig.resume(), None);
     miss(&mut rig);
-    // The first region is filled again.
-    rig.code.write(0, &[0xcc; 16]);
+    // The first region is about to be filled again.
+    rig.code.close(0);
     assert_eq!(rig.resume(), None);
 }
 

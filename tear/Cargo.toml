@@ -39,6 +39,7 @@ emu-x86cache = { package = "simee-emu-x86cache", path = "../crates/emu-x86cache"
 emu-x86cpu = { package = "simee-emu-x86cpu", path = "../crates/emu-x86cpu" }
 emu-x86soft = { package = "simee-emu-x86soft", path = "../crates/emu-x86soft", features = ["tear"] }
 emu-x86gen = { package = "simee-emu-x86gen", path = "../crates/emu-x86gen" }
+emu-x86math = { package = "simee-emu-x86math", path = "../crates/emu-x86math" }
 sim-host = { package = "simee-host", path = "../crates/sim-host", features = ["tear"] }
 sim-bundle = { package = "simee-bundle", path = "../crates/sim-bundle" }
 

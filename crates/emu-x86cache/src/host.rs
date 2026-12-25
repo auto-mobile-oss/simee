@@ -11,7 +11,7 @@ pub struct Patch {
 
 /// The memory that holds the code, and the vCPUs' tables. The cache only says what to do to them.
 ///
-/// `write`, `patch` and `forget` are called with the cache's lock held, which is what keeps them in
+/// `stored`, `patch`, `forget` and `close` are called with the cache's lock held, which is what keeps them in
 /// order: a link stored after the cache forgot its target would lead into freed code. They don't call the
 /// cache or wait for a vCPU.
 ///
@@ -22,9 +22,14 @@ pub struct Patch {
 /// - it took the order to [`Host::forget`], or
 /// - there was a [`Host::serialize`] since, or it is on another CPU: that call may have passed it by while it slept.
 pub trait Host {
-    /// Stores a new block's code at offset `at`, where no thread can be, and then takes note that the code of every block up to `id`
-    /// is stored: a vCPU looks at that before it serializes, to know what it has done so for.
-    fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Stores a new block's code at offset `at`, where no thread can be, and in a chunk that no other vCPU writes in. Without the lock: others
+    /// store theirs at the same time.
+    fn write(&self, at: u32, code: &[u8]);
+    /// The code of every block up to `id` is stored by now: the calling thread's own, and the others' as far as it knows by the lock. A vCPU
+    /// looks at that before it serializes, to know what it has done so for.
+    fn stored(&self, id: BlockId);
+    /// The region that begins at offset `at` is about to go. A vCPU that went out of translated code from there may not go back to where it was.
+    fn close(&self, at: u32);
     fn patch(&self, patch: Patch);
     /// Returns when no thread can run what was there before the last `write` or `patch`: each that is in translated code has executed a
     /// serializing instruction since, and any other will before it goes in. Not called with the lock held: it takes a while.

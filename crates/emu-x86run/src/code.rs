@@ -18,8 +18,8 @@ pub struct CodeMemory {
     writable: Mapping,
     runnable: Mapping,
     regions: Regions,
-    /// How often each region was begun: code that was in it before is gone.
-    begun: [AtomicU32; REGIONS as usize],
+    /// How often each region was closed: code that was in it by then goes.
+    closed: [AtomicU32; REGIONS as usize],
     barrier: Barrier,
     /// The code of the blocks before this one is stored.
     stored: AtomicU32,
@@ -109,7 +109,7 @@ impl CodeMemory {
             writable,
             runnable,
             regions,
-            begun: Default::default(),
+            closed: Default::default(),
             barrier,
             stored: AtomicU32::new(0),
             serialized: AtomicU32::new(0),
@@ -117,7 +117,7 @@ impl CodeMemory {
         })
     }
 
-    /// Stores a block's code at `at`, where no thread can be.
+    /// Stores a block's code at `at`, where no thread can be. Several may do so at once, each in its own place.
     ///
     /// Nothing checks what the bytes do, and [`Area::run`](crate::Area::run) runs them: the caller promises that they are code
     /// that keeps `emu_x86gen`'s contract. That promise would make this an `unsafe fn`, had the crates that call it not forbidden
@@ -125,19 +125,20 @@ impl CodeMemory {
     pub fn write(&self, at: u32, code: &[u8]) {
         let start = at as usize;
         assert!(code.len() <= self.writable.len() && start <= self.writable.len() - code.len(), "code outside the cache");
-        if at.is_multiple_of(self.regions.region_size()) {
-            // The first block of a region: whatever was there is gone.
-            self.begun[self.region(at)].fetch_add(1, Ordering::SeqCst);
-        }
-        // SAFETY: inside the mapping, which nothing reads while the caller, who placed the block, writes it.
+        // SAFETY: inside the mapping. Nothing reads or writes these bytes while the caller, who placed the block, writes them.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.writable.ptr().add(start), code.len()) };
     }
 
-    /// [`CodeMemory::write`] for a block that others will find. The code of every block before `id` is stored by now, too.
-    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]) {
-        self.write(at, code);
+    /// The code of the blocks up to `id` was written ([`CodeMemory::write`]): by this thread, or by others before something of theirs that this
+    /// one has seen. No two threads say so at once.
+    pub fn stored(&self, id: BlockId) {
         // Release, and after the bytes: a vCPU that reads this and then serializes gets them.
         self.stored.store(id.0.wrapping_add(1), Ordering::Release);
+    }
+
+    /// The region that begins at `at` will get other code: [`Area::resume`](crate::Area::resume) doesn't go back there.
+    pub fn close(&self, at: u32) {
+        self.closed[self.region(at)].fetch_add(1, Ordering::SeqCst);
     }
 
     /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
@@ -193,9 +194,9 @@ impl CodeMemory {
         self.regions.region_of(at).min(REGIONS - 1) as usize
     }
 
-    /// Changes when the region that holds `at` is filled again.
-    pub(crate) fn begun(&self, at: u32) -> u32 {
-        self.begun[self.region(at)].load(Ordering::SeqCst)
+    /// Changes before the region that holds `at` gets other code.
+    pub(crate) fn closed(&self, at: u32) -> u32 {
+        self.closed[self.region(at)].load(Ordering::SeqCst)
     }
 
     /// `pages`' vCPU, which is outside, is about to run code from here for the first time since it ran another's.

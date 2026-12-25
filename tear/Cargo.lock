@@ -2424,6 +2424,7 @@ dependencies = [
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
  "simee-emu-x86gen",
+ "simee-emu-x86math",
  "simee-emu-x86soft",
  "simee-encode",
  "simee-host",

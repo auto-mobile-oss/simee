@@ -20,9 +20,10 @@
 //!         let page = cache.page(&key);
 //!         let source = cache.watch(frame, lines).clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
 //!         // read the bytes, generate, with the page's number
-//!         match cache.publish(&source, &key, page, &unit, host) {
+//!         let Some(inside) = grace.enter(cpu) else { /* as above */ };
+//!         match cache.publish(&inside, &mut room, &source, &Made { key: &key, page, unit: &unit }, host) {
 //!             Ok(_) => // once more
-//!             Err(Refused::Full(seen)) => // cache.evict(&grace.exclusive(..), seen, host), and publish again
+//!             Err(Refused::Full(seen)) => // go out, cache.evict(&grace.exclusive(..), seen, host), and publish again
 //!             Err(_) => // interpret an instruction
 //!         }
 //!     }
@@ -42,7 +43,7 @@ mod waited;
 
 #[cfg(feature = "tear")]
 pub use cache::Retiring;
-pub use cache::{Block, BlockId, Cache, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched};
+pub use cache::{Block, BlockId, Cache, Evictions, Link, Linked, Made, PageId, Refused, Removed, Room, Settling, Source, Watched};
 #[cfg(feature = "tear")]
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};

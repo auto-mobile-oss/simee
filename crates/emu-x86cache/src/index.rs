@@ -1,7 +1,9 @@
 //! Which block's code is where, and what it was made from: read without a lock, whenever a vCPU leaves a block for the
 //! interpreter or through an exit.
 //!
-//! A region's records are only added to, until the region is emptied, and then nobody is in translated code ([`crate::Exclusive`]). So who
+//! Each chunk of the code cache ([`emu_x86math::Chunk`]) has its records. The vCPU whose chunk it is writes one before it takes the
+//! cache's lock ([`Index::prepare`]), and counts it with the lock held, when the block is published ([`Index::count_in`]). Records are only
+//! added to a chunk, until its region is emptied, and then nobody is in the region's code ([`crate::Exclusive`]). So who
 //! has been inside ([`crate::Inside`]) since before it got into a block reads that block's record, and no other's. A record stays as it
 //! was made but for `alive`, which goes from true to false once.
 //!
@@ -15,24 +17,26 @@
 //!   the cache's lock held;
 //! - `alive` is stored, with the lock held, before [`crate::Cache::removals`] goes up and before a page loses its marks, both of them releases.
 //!   Who loaded either of those with acquire, and learned something new from it, finds `alive` false afterwards;
-//! - `count` goes back to 0 in an exclusive step. Who enters after it loads `stop` with acquire, and sees that.
+//! - `count` goes back to 0 in an exclusive step. Who enters after it loads `stop` with acquire, and sees that. So does the vCPU that gets the
+//!   chunk next, by the lock.
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use emu_x86gen::{Key, Point};
-use emu_x86math::{BLOCK_ALIGN, REGIONS, Regions, find_point};
+use emu_x86math::{BLOCK_ALIGN, CHUNK, REGIONS, Regions, find_point};
 
 use crate::books::unpack;
 use crate::table::Packed;
 use crate::{Block, BlockId, PageId};
 
-/// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
+/// How many bytes of code share a number in [`Chunk::starts`]: about a block, and 1/64 of the code's size for the numbers.
 const PIECE: u32 = 256;
-/// Records, and words of points, that are made at once.
-const SEGMENT: usize = 1024;
-/// In [`Region::starts`]: no block begins there or after it.
+/// Records, and words of points, that are made at once. A chunk that is full of an Android guest's blocks has about 250 records and
+/// 1,700 words.
+const SEGMENT: usize = 256;
+/// In [`Chunk::starts`]: no block begins there or after it.
 const NONE: u32 = !0;
 /// Most blocks' points take less, and are looked through without an allocation.
 const FEW: usize = 32;
@@ -63,9 +67,10 @@ impl<T: Default> Store<T> {
 struct Record {
     pc: AtomicU64,
     place: AtomicU64,
+    id: AtomicU32,
     entry: AtomicU32,
     len: AtomicU32,
-    /// Its first word in [`Region::points`], and how many bytes there are.
+    /// Its first word in [`Chunk::points`], and how many bytes there are.
     points_at: AtomicU32,
     points: AtomicU32,
     /// The number of its page that it compares at its outer entry, 0 without one.
@@ -74,32 +79,33 @@ struct Record {
 }
 
 #[derive(Debug)]
-struct Region {
+struct Chunk {
+    /// Where it begins.
+    at: u32,
     /// How many blocks it has.
     count: AtomicU32,
-    /// The number of its first block. The others' follow, since blocks go in one region at a time.
-    first: AtomicU32,
-    /// For each [`PIECE`] of the region the first block that begins in it or after it.
+    /// For each [`PIECE`] of the chunk the first block that begins in it or after it.
     starts: Box<[AtomicU32]>,
     records: Store<Record>,
     /// Every block's points, as [`emu_x86math::encode_point`] writes them, eight bytes a word. A block's begin with a word.
     points: Store<AtomicU64>,
 }
 
-/// The records of every region. Whatever changes them is called with the cache's lock held.
+/// The records of every chunk.
 #[derive(Debug)]
 pub struct Index {
-    /// A region's length.
-    size: u32,
-    regions: Box<[Region]>,
+    layout: Regions,
+    /// Made when the first block goes there.
+    chunks: Box<[OnceLock<Chunk>]>,
+    /// How often each region was closed: [`Index::closings`].
+    closings: [AtomicU32; REGIONS as usize],
     /// The blocks whose [`Index::bury`] is put off, for a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     late: std::sync::Mutex<Option<Vec<(usize, usize)>>>,
 }
 
-/// What a record is made of.
+/// What a record is made of. The number comes with [`Index::count_in`].
 pub struct New<'a> {
-    pub id: BlockId,
     pub key: Packed,
     pub entry: u32,
     pub len: u32,
@@ -110,14 +116,13 @@ pub struct New<'a> {
 /// A block, dead or alive.
 #[derive(Clone, Copy)]
 pub struct Found<'a> {
-    region: &'a Region,
+    chunk: &'a Chunk,
     record: &'a Record,
-    i: usize,
 }
 
 impl Found<'_> {
     pub fn id(&self) -> BlockId {
-        BlockId(self.region.first.load(Relaxed).wrapping_add(self.i as u32))
+        BlockId(self.record.id.load(Relaxed))
     }
 
     pub fn packed(&self) -> Packed {
@@ -159,17 +164,17 @@ impl Found<'_> {
             &mut many
         };
         for (i, word) in copy.iter_mut().enumerate() {
-            *word = self.region.points.get(at + i)?.load(Relaxed).to_le_bytes();
+            *word = self.chunk.points.get(at + i)?.load(Relaxed).to_le_bytes();
         }
         find_point(&copy.as_flattened()[..bytes], host - self.entry()).ok()?
     }
 }
 
-impl Region {
-    fn new(size: u32) -> Region {
-        Region {
+impl Chunk {
+    fn new(at: u32, size: u32) -> Chunk {
+        Chunk {
+            at,
             count: AtomicU32::new(0),
-            first: AtomicU32::new(0),
             starts: (0..size.div_ceil(PIECE)).map(|_| AtomicU32::new(NONE)).collect(),
             records: Store::new((size / BLOCK_ALIGN) as usize),
             // As many bytes as there are of code. Android's blocks need a fifth of that.
@@ -177,7 +182,7 @@ impl Region {
         }
     }
 
-    /// The last record, for who has the lock.
+    /// The last record that is counted, for the vCPU whose chunk it is.
     fn last(&self) -> Option<&Record> {
         self.records.get((self.count.load(Relaxed) as usize).checked_sub(1)?)
     }
@@ -186,46 +191,82 @@ impl Region {
     fn words(&self) -> usize {
         self.last().map_or(0, |r| r.points_at.load(Relaxed) as usize + (r.points.load(Relaxed) as usize).div_ceil(8))
     }
+
+    /// The block whose code holds the host offset.
+    fn at_host(&self, host: u32) -> Option<Found<'_>> {
+        let count = self.count.load(Acquire) as usize;
+        // What was stored after `count` is about blocks after the last one that is counted.
+        let start = |piece: usize| self.starts.get(piece).map_or(count, |s| count.min(s.load(Relaxed) as usize));
+        let piece = ((host - self.at) / PIECE) as usize;
+        // One that begins in this piece, or the last one before it.
+        let (mut from, mut to) = (start(piece), start(piece + 1));
+        while from < to {
+            let middle = usize::midpoint(from, to);
+            if self.records.get(middle)?.entry.load(Relaxed) <= host { from = middle + 1 } else { to = middle }
+        }
+        let found = Found { chunk: self, record: self.records.get(from.checked_sub(1)?)? };
+        (host - found.entry() < found.len()).then_some(found)
+    }
 }
 
 impl Index {
     pub fn new(regions: &Regions) -> Index {
-        let size = regions.region_size();
         Index {
-            size,
-            regions: (0..REGIONS).map(|_| Region::new(size)).collect(),
+            layout: *regions,
+            chunks: (0..REGIONS * regions.chunks_each()).map(|_| OnceLock::new()).collect(),
+            closings: Default::default(),
             #[cfg(feature = "tear")]
             late: Default::default(),
         }
     }
 
-    /// Whether the region that holds `entry` has room for so many bytes of points.
-    pub fn has_room(&self, entry: u32, points: usize) -> bool {
-        let region = &self.regions[(entry / self.size) as usize];
-        region.words() + points.div_ceil(8) <= region.points.capacity()
+    /// The chunk that holds the host offset, if a block ever was there.
+    fn chunk(&self, host: u32) -> Option<&Chunk> {
+        self.chunks.get(self.layout.chunk_of(host) as usize)?.get()
     }
 
-    /// Adds a block behind the others of its region: its number, and where it begins, come after theirs. There is room for its points.
-    pub fn add(&self, new: &New<'_>) {
-        let r = new.entry / self.size;
-        let region = &self.regions[r as usize];
-        let count = region.count.load(Relaxed);
-        if count == 0 {
-            region.first.store(new.id.0, Relaxed);
-        }
-        debug_assert_eq!(region.first.load(Relaxed).wrapping_add(count), new.id.0);
-        let piece = |entry: u32| (entry - r * self.size) / PIECE;
-        let from = region.last().map_or(0, |last| piece(last.entry.load(Relaxed)) + 1);
-        for start in region.starts.iter().take(piece(new.entry) as usize + 1).skip(from as usize) {
+    /// The one that will hold `entry`.
+    fn made(&self, entry: u32) -> &Chunk {
+        let slot = self.layout.chunk_of(entry);
+        self.chunks[slot as usize].get_or_init(|| {
+            let (size, each) = (self.layout.region_size(), self.layout.chunks_each());
+            let at = slot % each * CHUNK;
+            Chunk::new(slot / each * size + at, (size - at).min(CHUNK))
+        })
+    }
+
+    /// Whether the chunk that holds `entry` has room for so many bytes of points. For the vCPU whose chunk it is.
+    pub fn has_room(&self, entry: u32, points: usize) -> bool {
+        let chunk = self.made(entry);
+        chunk.words() + points.div_ceil(8) <= chunk.points.capacity()
+    }
+
+    /// Writes the record of a block behind the others of its chunk: where it begins comes after theirs. There is room for its points.
+    /// Nobody sees it, and the next call writes over it, unless [`Index::count_in`] comes first. For the vCPU whose chunk it is, without
+    /// a lock.
+    pub fn prepare(&self, new: &New<'_>) {
+        let chunk = self.made(new.entry);
+        let count = chunk.count.load(Relaxed);
+        let piece = |entry: u32| (entry - chunk.at) / PIECE;
+        let from = match chunk.last() {
+            Some(last) => piece(last.entry.load(Relaxed)) + 1,
+            None => {
+                // From before the region was emptied.
+                chunk.starts.iter().for_each(|s| s.store(NONE, Relaxed));
+                0
+            }
+        };
+        for start in chunk.starts.iter().take(piece(new.entry) as usize + 1).skip(from as usize) {
             start.store(count, Relaxed);
         }
-        let words = region.words();
+        let words = chunk.words();
+        debug_assert!(words + new.points.len().div_ceil(8) <= chunk.points.capacity());
         for (i, bytes) in new.points.chunks(8).enumerate() {
             let mut word = [0; 8];
             word[..bytes.len()].copy_from_slice(bytes);
-            region.points.make(words + i).store(u64::from_le_bytes(word), Relaxed);
+            chunk.points.make(words + i).store(u64::from_le_bytes(word), Relaxed);
         }
-        let record = region.records.make(count as usize);
+        let record = chunk.records.make(count as usize);
         record.pc.store(new.key.pc, Relaxed);
         record.place.store(new.key.place, Relaxed);
         record.entry.store(new.entry, Relaxed);
@@ -234,17 +275,25 @@ impl Index {
         record.points.store(new.points.len() as u32, Relaxed);
         record.page.store(new.page.map_or(0, |p| p.0), Relaxed);
         record.alive.store(true, Relaxed);
-        region.count.store(count + 1, Release);
+    }
+
+    /// The block that was prepared last in the chunk that holds `entry` is `id` from now on. With the cache's lock held, like whatever else
+    /// changes what others see.
+    pub fn count_in(&self, entry: u32, id: BlockId) {
+        let chunk = self.chunk(entry).expect("a block was prepared there");
+        let count = chunk.count.load(Relaxed);
+        chunk.records.make(count as usize).id.store(id.0, Relaxed);
+        chunk.count.store(count + 1, Release);
     }
 
     /// The block is found no more. Before anybody is told so, and before its page loses a mark.
-    pub fn bury(&self, region: usize, i: usize) {
+    pub fn bury(&self, chunk: usize, i: usize) {
         #[cfg(feature = "tear")]
         if let Some(late) = &mut *self.late.lock().expect("one thread") {
-            late.push((region, i));
+            late.push((chunk, i));
             return;
         }
-        if let Some(record) = self.regions[region].records.get(i) {
+        if let Some(record) = self.chunks[chunk].get().and_then(|c| c.records.get(i)) {
             record.alive.store(false, Relaxed);
         }
     }
@@ -252,64 +301,43 @@ impl Index {
     #[cfg(feature = "tear")]
     pub fn bury_late(&self, late: bool) {
         let kept = std::mem::replace(&mut *self.late.lock().expect("one thread"), late.then(Vec::new));
-        kept.into_iter().flatten().for_each(|(region, i)| self.bury(region, i));
+        kept.into_iter().flatten().for_each(|(chunk, i)| self.bury(chunk, i));
     }
 
-    /// Empties a region, while everyone is stopped.
-    pub fn clear(&self, region: usize) {
-        let region = &self.regions[region];
-        region.count.store(0, Relaxed);
-        for start in &region.starts {
-            // The first that isn't used, and so none after it.
-            if start.swap(NONE, Relaxed) == NONE {
-                break;
-            }
+    /// Empties a chunk, while everyone is stopped.
+    pub fn clear(&self, chunk: usize) {
+        if let Some(chunk) = self.chunks[chunk].get() {
+            chunk.count.store(0, Relaxed);
         }
     }
 
-    pub fn count(&self, region: usize) -> usize {
-        self.regions[region].count.load(Relaxed) as usize
+    /// Another number once a region is closed: no block is published there any more, until it is emptied. A vCPU that is inside and finds the
+    /// number from when it got a chunk may write there. Whoever closes a region and then waits for the vCPUs to have been outside has
+    /// waited for that too.
+    pub fn closings(&self, region: u32) -> u32 {
+        // After the fence in `Grace::enter`, as `stop` is.
+        self.closings[region as usize].load(Relaxed)
     }
 
-    /// Block `i` of a region.
-    pub fn get(&self, region: usize, i: usize) -> Option<Found<'_>> {
-        let region = &self.regions[region];
-        let i = Some(i).filter(|&i| i < region.count.load(Acquire) as usize)?;
-        Some(Found { region, record: region.records.get(i)?, i })
+    /// With the cache's lock held.
+    pub fn close(&self, region: u32) {
+        self.closings[region as usize].fetch_add(1, Relaxed);
+    }
+
+    /// Block `i` of a chunk.
+    pub fn get(&self, chunk: usize, i: usize) -> Option<Found<'_>> {
+        let chunk = self.chunks[chunk].get().filter(|c| i < c.count.load(Acquire) as usize)?;
+        Some(Found { chunk, record: chunk.records.get(i)? })
     }
 
     /// The record of a block, as long as its region isn't emptied.
     pub fn of(&self, block: Block) -> Option<Found<'_>> {
-        let r = (block.entry / self.size) as usize;
-        let first = self.regions.get(r)?.first.load(Relaxed);
-        self.get(r, block.id.0.wrapping_sub(first) as usize).filter(|b| b.entry() == block.entry)
-    }
-
-    /// The block with this number, dead or alive, and where it is. For who has the lock.
-    pub fn numbered(&self, id: BlockId) -> Option<(usize, usize, Found<'_>)> {
-        self.regions.iter().enumerate().find_map(|(r, region)| {
-            let i = id.0.wrapping_sub(region.first.load(Relaxed)) as usize;
-            Some((r, i, self.get(r, i)?))
-        })
+        self.at_host(block.entry).filter(|b| b.id() == block.id && b.entry() == block.entry)
     }
 
     /// The block whose code holds the host offset. `None` also for one that the caller doesn't see yet.
     pub fn at_host(&self, host: u32) -> Option<Found<'_>> {
-        let r = host / self.size;
-        let region = self.regions.get(r as usize)?;
-        let count = region.count.load(Acquire) as usize;
-        // What was stored after `count` is about blocks after the last one that is counted.
-        let start = |piece: usize| region.starts.get(piece).map_or(count, |s| count.min(s.load(Relaxed) as usize));
-        let piece = ((host - r * self.size) / PIECE) as usize;
-        // One that begins in this piece, or the last one before it.
-        let (mut from, mut to) = (start(piece), start(piece + 1));
-        while from < to {
-            let middle = usize::midpoint(from, to);
-            if region.records.get(middle)?.entry.load(Relaxed) <= host { from = middle + 1 } else { to = middle }
-        }
-        let i = from.checked_sub(1)?;
-        let found = Found { region, record: region.records.get(i)?, i };
-        (host - found.entry() < found.len()).then_some(found)
+        self.chunk(host)?.at_host(host)
     }
 }
 
@@ -329,7 +357,14 @@ mod tests {
     }
 
     fn new(n: u32, entry: u32, len: u32) -> New<'static> {
-        New { id: BlockId(n), key: Packed { pc: n.into(), place: 1 << 24 }, entry, len, page: Some(PageId(n + 1)), points: &[] }
+        New { key: Packed { pc: n.into(), place: 1 << 24 }, entry, len, page: Some(PageId(n + 1)), points: &[] }
+    }
+
+    impl Index {
+        fn add(&self, n: u32, new: &New<'_>) {
+            self.prepare(new);
+            self.count_in(new.entry, BlockId(n));
+        }
     }
 
     /// Every offset, against the ranges themselves: blocks shorter than a piece and longer than several, gaps, and a region that is
@@ -342,7 +377,9 @@ mod tests {
             let mut all: Vec<(u32, u32, u32)> = Vec::new();
             let mut at = 0;
             for len in [1, 16, 17, 239, 256, 257, 1, 1024, 3, 600].into_iter().skip(round) {
-                index.add(&new(n, at, len));
+                // One that isn't published after all, and leaves nothing.
+                index.prepare(&New { points: &[1; 40], ..new(n + 1000, at, len + 700) });
+                index.add(n, &new(n, at, len));
                 all.push((at, len, n));
                 (n, at) = (n + 1, at + len.next_multiple_of(16));
                 for host in 0..SIZE {
@@ -376,7 +413,7 @@ mod tests {
                 bytes.extend_from_slice(encode_point(prev, p).expect("in order").as_slice());
                 prev = Previous::of(p);
             }
-            index.add(&New { points: &bytes, ..new(n as u32, n as u32 * 320, 320) });
+            index.add(n as u32, &New { points: &bytes, ..new(n as u32, n as u32 * 320, 320) });
         }
         for (n, &points) in sizes.iter().enumerate() {
             let at = n as u32 * 320;
@@ -391,12 +428,15 @@ mod tests {
     #[test]
     fn points_that_would_not_fit_are_told_before() {
         let index = index();
-        assert!(index.has_room(0, 8 * SEGMENT) && !index.has_room(0, 8 * SEGMENT + 1));
-        index.add(&New { points: &[0; 17], ..new(0, 0, 16) });
-        assert!(index.has_room(16, 8 * (SEGMENT - 3)) && !index.has_room(16, 8 * (SEGMENT - 3) + 1));
-        assert!(index.has_room(SIZE, 8 * SEGMENT), "another region");
+        // As many bytes as there are of code, in whole segments.
+        const ROOM: usize = SIZE as usize;
+        assert!(ROOM.is_multiple_of(8 * SEGMENT));
+        assert!(index.has_room(0, ROOM) && !index.has_room(0, ROOM + 1));
+        index.add(0, &New { points: &[0; 17], ..new(0, 0, 16) });
+        assert!(index.has_room(16, ROOM - 24) && !index.has_room(16, ROOM - 23));
+        assert!(index.has_room(SIZE, ROOM), "another chunk");
         index.clear(0);
-        assert!(index.has_room(0, 8 * SEGMENT));
+        assert!(index.has_room(0, ROOM));
     }
 
     /// A reader that finds a block finds all of it, while a writer adds them: the last one counted is asked for first.
@@ -417,7 +457,7 @@ mod tests {
                         stop.wait();
                         let (first, mut last) = (round * 256, 0);
                         while last < 255 {
-                            let count = index.count(0) as u32;
+                            let count = index.chunks[0].get().map_or(0, |c| c.count.load(Relaxed));
                             let Some(i) = count.checked_sub(1) else { continue };
                             last = i;
                             // The one after it may be there or not, by now.
@@ -440,7 +480,7 @@ mod tests {
                 stop.wait();
                 for i in 0..256 {
                     let n = round * 256 + i;
-                    index.add(&New { points: &bytes(n), ..new(n, i * 16, 16) });
+                    index.add(n, &New { points: &bytes(n), ..new(n, i * 16, 16) });
                 }
                 stop.wait();
                 index.clear(0);
@@ -448,11 +488,34 @@ mod tests {
         });
     }
 
+    /// Chunks of one region and of the next, the last one of a region a short one, filled in turns.
+    #[test]
+    fn chunks_have_blocks_of_their_own() {
+        // A region of a chunk and a quarter.
+        let index = Index::new(&Regions::new(20 << 16).expect("room"));
+        let size = index.layout.region_size();
+        assert_eq!((size, index.chunks.len()), (CHUNK + CHUNK / 4, 32));
+        let chunks = [0, CHUNK, size, size + CHUNK];
+        for i in 0..40 {
+            for (c, at) in (0..).zip(chunks) {
+                index.add(i * 4 + c, &new(i * 4 + c, at + i * 400, 390));
+            }
+        }
+        for i in 0..40 {
+            for (c, at) in (0..).zip(chunks) {
+                let of = |host: u32| index.at_host(at + i * 400 + host).map(|b| (b.id().0, b.key().pc));
+                assert_eq!([0, 389, 390].map(of), [Some((i * 4 + c, u64::from(i * 4 + c))), Some((i * 4 + c, u64::from(i * 4 + c))), None]);
+            }
+        }
+        index.clear(1);
+        assert!(index.at_host(CHUNK).is_none() && index.at_host(0).is_some() && index.at_host(size).is_some());
+    }
+
     #[test]
     fn a_key_comes_back_as_it_was() {
         let key = Key { pc: 0xffff_8000_1234_5678, frame: 0xf_ffff_ffff_f000, mode: emu_x86cpu::CodeMode(0xab_cdef) };
         let index = index();
-        index.add(&New { key: pack(&key).expect("a key"), ..new(5, 0, 16) });
+        index.add(5, &New { key: pack(&key).expect("a key"), ..new(5, 0, 16) });
         assert_eq!(index.at_host(3).map(|b| b.key()), Some(key));
     }
 
@@ -460,7 +523,7 @@ mod tests {
     #[test]
     fn a_buried_block_is_dead_for_who_was_told() {
         let index = index();
-        (0..256).for_each(|i| index.add(&new(i, i * 16, 16)));
+        (0..256).for_each(|i| index.add(i, &new(i, i * 16, 16)));
         let told = AtomicU64::new(0);
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -484,7 +547,7 @@ mod tests {
                     }
                 }
                 index.clear(0);
-                (0..256).for_each(|i| index.add(&new(i, i * 16, 16)));
+                (0..256).for_each(|i| index.add(i, &new(i, i * 16, 16)));
                 told.fetch_add(256, Release);
             }
         });

@@ -246,8 +246,8 @@ struct View {
 pub(crate) struct Resume {
     /// The call's return address.
     pub site: u64,
-    /// `CodeMemory::begun` for it.
-    pub begun: u32,
+    /// `CodeMemory::closed` for it.
+    pub closed: u32,
     /// The block had called [`area::stub::X87`].
     pub x87: bool,
 }

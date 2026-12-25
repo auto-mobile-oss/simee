@@ -255,6 +255,10 @@ entered by the jump cache when that has it.
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
   a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
   the cache full at the same time, the first evicts, and the others find that somebody has.
+- **A chunk for each vCPU.** Each vCPU takes 64 KiB of the newest region at a time and stores its blocks there one behind the other, so the
+  lock isn't held while code is copied; it is taken to publish the block. That chunks never overlap and that a block lies in its owner's is proved
+  (`emu-x86math`). What is left of a chunk when the next block doesn't fit is wasted, and a block of over 64 KiB is interpreted. Before the
+  oldest region is cleared out it is closed: a vCPU that has a chunk there takes another, and code it was storing there isn't published.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
@@ -267,7 +271,8 @@ Every block counts, one in a region that never held code too: blocks begin at mu
 bytes behind it before the next is stored there. To stop every CPU for each block was 3.6 million `membarrier` calls and 15.8 s in a boot with
 4 vCPUs (measured), under the cache's lock. So **a vCPU sees to its own CPU**, on its way into translated code, and only links stop the others.
 
-- **Publish**: store the code, raise `stored` to the block's number (release), then insert the block in the table (release).
+- **Publish**: store the code; then, under the lock, give the block its number, raise `stored` to that (release), and insert the block in the table
+  (release). So a block's number says when its code was there, not when somebody began to store it.
 - **Enter**, the last thing before translated code: load `serialized`, and go in if it is as the vCPU remembers, the CPU is the one it remembers, and
   nothing is `wanted`. If not: load `stored` (acquire), serialize, and remember the two numbers from before the instruction and the CPU's from after it.
 - `wanted`: the vCPU found a block that isn't from before the `stored` it remembers, or took an order to forget blocks.
@@ -642,9 +647,14 @@ pub struct Block { pub id: BlockId, pub entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch { pub at: u32, pub to: u32 }
-/// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
+/// The code's memory and the vCPUs' tables. `stored`, `patch`, `close` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Without the lock: the place is the calling vCPU's own.
+    fn write(&self, at: u32, code: &[u8]);
+    /// The code of this block and of all before it is written.
+    fn stored(&self, id: BlockId);
+    /// The region that begins at `at` goes next.
+    fn close(&self, at: u32);
     fn patch(&self, patch: Patch);
     /// Every CPU that runs code. Without the lock.
     fn serialize(&self);
@@ -664,6 +674,11 @@ pub enum Refused {
     /// Interpret.
     Broken,
 }
+/// The chunk that a vCPU stores its blocks in: one for each, empty at first.
+#[derive(Default)]
+pub struct Room { /* private */ }
+/// What `publish` publishes. `page` is the number that `unit` compares at its outer entry.
+pub struct Made<'a> { pub key: &'a Key, pub page: Option<PageId>, pub unit: &'a Unit }
 /// Which blocks exist, where, and what links to what. Holds no code and touches none. Every method may be called
 /// from any thread.
 pub struct Cache { /* private */ }
@@ -675,8 +690,8 @@ impl Cache {
     /// A translation: `watch(..).clear(..).wait(..)` gives the `Source` that `publish` asks for. Read the bytes once there is one.
     /// Panics without a line, or when `frame` isn't a page's address.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched;
-    /// `page` is the number that `unit` compares at its outer entry.
-    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// Inside, so that no region goes while code is stored there.
+    pub fn publish(&self, inside: &Inside<'_>, room: &mut Room, source: &Source, made: &Made<'_>, host: &dyn Host) -> Result<BlockId, Refused>;
     /// The lines of the page that hold code.
     pub fn watched(&self, frame: u64) -> u64;
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only

@@ -12,7 +12,9 @@ use super::*;
 /// Code goes nowhere: what is measured is the bookkeeping.
 struct Nowhere;
 impl Host for Nowhere {
-    fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+    fn write(&self, _: u32, _: &[u8]) {}
+    fn stored(&self, _: BlockId) {}
+    fn close(&self, _: u32) {}
     fn patch(&self, p: Patch) {
         black_box(p);
     }
@@ -44,19 +46,23 @@ fn per(what: &str, n: u64, started: Instant) {
     println!("{what}: {:.1} ns", started.elapsed().as_nanos() as f64 / n as f64);
 }
 
-fn filled(blocks: u64, grace: &Grace) -> (Cache, Vec<BlockId>) {
+/// Block `n` from vCPU `cpu`.
+fn publish(cache: &Cache, grace: &Grace, cpu: usize, room: &mut Room, n: u64, unit: &Unit) -> Result<BlockId, Refused> {
+    let k = key(n);
+    let source = cache.watch(k.frame, !0).clear(cache, grace, None, &Nowhere).wait(cache, &Nowhere);
+    let inside = grace.enter(cpu).expect("nobody stops it");
+    cache.publish(&inside, room, &source, &Made { key: &k, page: cache.page(&k), unit }, &Nowhere)
+}
+
+fn filled(blocks: u64, grace: &Grace) -> (Cache, Vec<BlockId>, Room) {
     let cache = Cache::new(256 << 20, PAGES as usize, 4).expect("room");
     let units: Vec<Unit> = (0..1000).map(|n| unit(n + 1)).collect();
-    let started = Instant::now();
-    let ids = (0..blocks).map(|n| {
-        let k = key(n);
-        let source = cache.watch(k.frame, !0).clear(&cache, grace, None, &Nowhere).wait(&cache, &Nowhere);
-        // The target's address is wrong in most: only the test of links uses it, on the first thousand.
-        cache.publish(&source, &k, cache.page(&k), &units[n as usize % 1000], &Nowhere).expect("room")
-    });
+    let (mut room, started) = (Room::default(), Instant::now());
+    // The target's address is wrong in most: only the test of links uses it, on the first thousand.
+    let ids = (0..blocks).map(|n| publish(&cache, grace, 0, &mut room, n, &units[n as usize % 1000]).expect("room"));
     let ids = ids.collect();
     per(&format!("watch and publish, {blocks} blocks"), blocks, started);
-    (cache, ids)
+    (cache, ids, room)
 }
 
 #[test]
@@ -64,7 +70,7 @@ fn filled(blocks: u64, grace: &Grace) -> (Cache, Vec<BlockId>) {
 fn speed_lookup() {
     for blocks in [20_000, 200_000, 1_000_000] {
         let grace = Grace::new(4);
-        let (cache, _) = filled(blocks, &grace);
+        let (cache, ..) = filled(blocks, &grace);
         const N: u64 = 5_000_000;
         let (mut x, started) = (Mixer(0), Instant::now());
         for _ in 0..N {
@@ -96,7 +102,7 @@ fn speed_lookup() {
 fn speed_host_offsets() {
     const N: u64 = 5_000_000;
     let grace = Grace::new(4);
-    let (cache, _) = filled(1_000_000, &grace);
+    let (cache, ..) = filled(1_000_000, &grace);
     let inside = grace.enter(0).expect("nobody stops it");
     let entries: Vec<u32> = (0..1_000_000).map(|n| cache.find(&inside, &key(n)).expect("it is there").entry).collect();
     // A few places come again and again; others only once.
@@ -120,16 +126,15 @@ fn speed_host_offsets() {
 #[ignore = "a measurement"]
 fn speed_lookup_beside_a_writer() {
     let grace = Grace::new(4);
-    let (cache, _) = filled(200_000, &grace);
+    let (cache, ..) = filled(200_000, &grace);
     let over = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let u = unit(1);
+            let (u, mut room) = (unit(1), Room::default());
             let mut n = 0;
             while !over.load(std::sync::atomic::Ordering::Relaxed) {
                 let k = key(200_000 + n % 1000);
-                let source = cache.watch(k.frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
-                if let Err(Refused::Full(_)) = cache.publish(&source, &k, cache.page(&k), &u, &Nowhere) {
+                if let Err(Refused::Full(_)) = publish(&cache, &grace, 3, &mut room, 200_000 + n % 1000, &u) {
                     break;
                 }
                 let _ = cache.store(k.frame, 4096, &Nowhere, || ());
@@ -161,7 +166,7 @@ fn speed_lookup_beside_a_writer() {
 #[ignore = "a measurement"]
 fn speed_link_invalidate_evict() {
     let grace = Grace::new(4);
-    let (cache, ids) = filled(1_000_000, &grace);
+    let (cache, ids, mut room) = filled(1_000_000, &grace);
     // Only the first thousand have the right targets; go through them again and again.
     let links: Vec<_> = (0..999).map(|n| Link { from: ids[n], exit: 0, to: ids[n + 1] }).collect();
     let started = Instant::now();
@@ -193,8 +198,7 @@ fn speed_link_invalidate_evict() {
     // A million blocks leave three regions empty. The last has to be half full.
     let u = unit(1);
     for n in 1_000_000..1_270_000 {
-        let source = cache.watch(key(n).frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
-        cache.publish(&source, &key(n), cache.page(&key(n)), &u, &Nowhere).expect("room");
+        publish(&cache, &grace, 0, &mut room, n, &u).expect("room");
     }
     per("watch and publish, when the table is large", 270_000, started);
     loop {

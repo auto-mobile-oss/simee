@@ -21,7 +21,7 @@ use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
 
-use super::{Act, Answer, BlocksTest, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Memory, Outcome, REGION, Slot, fail, key};
+use super::{Act, Answer, BlocksTest, CACHE, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Memory, Outcome, Slot, fail, key};
 
 const NO_ORDER: &str = "slice-without-order";
 const LATE_DEATH: &str = "alive-after-unmark";
@@ -43,6 +43,9 @@ struct Known {
     points: Vec<Point>,
 }
 
+/// A block that has no place yet: its key, page and points.
+type New = (Key, Option<PageId>, Vec<Point>);
+
 /// The place a vCPU knows from the block it was last in.
 #[derive(Clone, Copy)]
 pub struct Kept {
@@ -56,9 +59,12 @@ pub struct Truth {
     /// Of somebody who only looks on. What is asked wants to see that its caller is inside.
     watcher: Slot<Option<Inside<'static>>>,
     /// What the next block to be written is.
-    next: Slot<Option<(Key, Option<PageId>, Vec<Point>)>>,
+    next: Slot<Option<New>>,
     /// By entry.
     blocks: Slot<BTreeMap<u32, Known>>,
+    /// Those whose code is written, and which are nobody's yet.
+    written: Slot<BTreeMap<u32, Known>>,
+    region: Slot<u32>,
     breach: Slot<Option<(&'static str, String)>>,
     /// With a bug planted, nobody looks on.
     blind: Slot<bool>,
@@ -69,13 +75,14 @@ impl Default for Truth {
         let alone: &'static Grace = Box::leak(Box::new(Grace::new(1)));
         let watcher = Slot::default();
         watcher.set(alone.enter(0));
-        let (cache, next, blocks, breach, blind) = Default::default();
-        Truth { cache, watcher, next, blocks, breach, blind }
+        let (cache, next, blocks, written, region, breach, blind) = Default::default();
+        Truth { cache, watcher, next, blocks, written, region, breach, blind }
     }
 }
 
 impl Truth {
-    pub fn start(&self, cache: &Arc<Cache>, planted: bool) {
+    pub fn start(&self, cache: &Arc<Cache>, planted: bool, region: u32) {
+        self.region.set(region);
         self.cache.set(Some(cache.clone()));
         self.blind.set(planted);
     }
@@ -84,9 +91,14 @@ impl Truth {
         self.next.set(Some((key, page, points)));
     }
 
-    pub fn written(&self, id: BlockId, entry: u32, len: u32) {
+    pub fn written(&self, entry: u32, len: u32) {
         let (key, page, points) = self.next.take().expect("the model said what it publishes");
-        self.blocks.borrow().insert(entry, Known { id, key, len, page, points });
+        self.written.borrow().insert(entry, Known { id: BlockId(!0), key, len, page, points });
+    }
+
+    pub fn published(&self, id: BlockId, entry: u32) {
+        let known = self.written.borrow().remove(&entry).expect("its code was written");
+        self.blocks.borrow().insert(entry, Known { id, ..known });
     }
 
     pub fn evicted(&self, gone: &Range<u32>) {
@@ -99,7 +111,7 @@ impl Truth {
 
     fn is_full(&self) -> bool {
         let blocks = self.blocks.borrow();
-        let regions: std::collections::BTreeSet<u32> = blocks.keys().map(|e| e / REGION).collect();
+        let regions: std::collections::BTreeSet<u32> = blocks.keys().map(|e| e / self.region.get()).collect();
         regions.len() == 16
     }
 
@@ -163,7 +175,7 @@ impl Truth {
 }
 
 /// For [`Memory`]'s calls: `told` as for [`Truth::look`].
-pub fn look(memory: &Memory, told: bool) {
+pub(super) fn look(memory: &Memory, told: bool) {
     memory.truth.look(told);
 }
 
@@ -422,7 +434,7 @@ impl Test for ReadsTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("machine", MachineHost { warm: true, full: self.0 != Focus::TagInside })
+        Hosts::new().host("machine", MachineHost { warm: true, full: self.0 != Focus::TagInside, bytes: CACHE })
     }
 
     fn state(&self) {}

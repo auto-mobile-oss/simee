@@ -758,7 +758,7 @@ impl Area {
         self.adopt_code(code);
         let resume = self.resume.take()?;
         let offset = code.offset(resume.site as usize)?;
-        if code.begun(offset) != resume.begun {
+        if code.closed(offset) != resume.closed {
             return None;
         }
         self.obey(memory);
@@ -873,7 +873,7 @@ impl Area {
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
         match why {
             reason::MISS => {
-                self.resume = Some(Resume { site: site as u64, begun: code.begun(offset), x87 });
+                self.resume = Some(Resume { site: site as u64, closed: code.closed(offset), x87 });
                 let (va, access) = self.missed();
                 Left::Miss { va, access }
             }

@@ -4,11 +4,11 @@
 
 The bookkeeping of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 3, 4 and 8).
 
-- `books.rs` (what the cache's lock guards: each region's blocks and exits, the lists of links and of a page's blocks, page numbers)
-- `cache.rs` (`Cache`: finding, publishing, linking and forgetting blocks; `Watched`, `Settling`, `Source`: the steps of a translation, in order)
+- `books.rs` (what the cache's lock guards: which chunk is next, each chunk's blocks and exits, the lists of links and of a page's blocks, block and page numbers)
+- `cache.rs` (`Cache`: finding, publishing, linking and forgetting blocks; `Room`: a vCPU's own chunk, where it stores code without the lock; `Watched`, `Settling`, `Source`: the steps of a translation, in order)
 - `grace.rs` (`Grace`, `Inside`, `Waiting` and `Exclusive`: which vCPUs may be in translated code, and waiting until none is)
 - `host.rs` (`Host` and `Patch`: what the cache asks of the memory that holds the code)
-- `index.rs` (which block's code is where, its points and its page's number: read without a lock by who is in it)
+- `index.rs` (which block's code is where, its points and its page's number, for each chunk: read without a lock by who is in it, filled in without one by the chunk's vCPU)
 - `lib.rs` (what is exported, and a vCPU's loop in short)
 - `lines.rs` (which lines of RAM hold code, and which pages may have write tags; read without a lock)
 - `speed.rs` (measurements, ignored)
