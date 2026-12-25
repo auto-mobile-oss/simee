@@ -47,3 +47,93 @@ fn a_client_policy_cannot_bring_back_a_tool_the_server_removed() {
     }
     assert!(rig.fake.called("exec").is_empty());
 }
+
+fn meta_of(client: &str) -> Value {
+    json!({META_VERSION: MODERN, META_CLIENT_CAPS: {}, META_CLIENT_INFO: {"name": client, "version": "1"}})
+}
+
+#[test]
+fn a_client_turns_a_toolset_on_is_told_its_list_changed_and_calls_the_tool() {
+    let rig = Rig::serving(Toolsets::default());
+    let filter = json!({"toolsListChanged": true, "resourcesListChanged": true});
+    let mine = rig.send_raw("subscriptions/listen", json!({"_meta": meta_of("a"), "notifications": filter}));
+    assert_eq!(rig.notification("notifications/subscriptions/acknowledged")["params"]["notifications"], filter);
+    rig.send_raw("subscriptions/listen", json!({"_meta": meta_of("b"), "notifications": {"toolsListChanged": true}}));
+    rig.notification("notifications/subscriptions/acknowledged");
+
+    let exec = json!({"device": "phone", "program": "/bin/ls"});
+    let refused = call_as(&rig, "a", "exec", exec.clone());
+    assert!(refused["error"]["message"].as_str().is_some_and(|m| m.contains("Turn it on here with `set_tool_enabled`")), "{refused}");
+    let set = call_as(&rig, "a", "set_tool_enabled", json!({"toolsets": ["debug"]}));
+    let added = set["result"]["structuredContent"]["added"].to_string();
+    assert!(added.contains("\"exec\"") && set["result"]["isError"] != true, "{set}");
+    // Told once on its own subscription, about both lists; the other client isn't.
+    for list in ["notifications/tools/list_changed", "notifications/resources/list_changed"] {
+        assert_eq!(rig.notification(list)["params"]["_meta"][META_SUBSCRIPTION], mine);
+    }
+    assert!(rig.quiet(), "{:?}", rig.notes.borrow());
+    assert!(listed(&rig, "a").iter().any(|n| n == "exec") && !listed(&rig, "b").iter().any(|n| n == "exec"));
+    assert!(call_as(&rig, "a", "exec", exec.clone())["result"].is_object());
+    assert_eq!(rig.fake.called("exec").len(), 1);
+    assert!(call_as(&rig, "b", "exec", exec)["error"].is_object());
+
+    // The same again changes nothing, so nobody is told; a wrong name is the tool's error.
+    call_as(&rig, "a", "set_tool_enabled", json!({"toolsets": ["debug"]}));
+    let wrong = call_as(&rig, "a", "set_tool_enabled", json!({"tools": ["exce"]}));
+    assert_eq!(wrong["result"]["isError"], true, "{wrong}");
+    assert!(rig.quiet());
+}
+
+#[test]
+fn an_older_client_is_told_without_asking() {
+    let rig = Rig::serving(Toolsets::default());
+    let id = rig.send_raw("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "old"}}));
+    assert_eq!(rig.response(id)["result"]["capabilities"]["tools"], json!({"listChanged": true}));
+    let id = rig.send_raw("tools/call", json!({"name": "set_tool_enabled", "arguments": {"tools": ["swipe"], "enabled": false}}));
+    assert_eq!(rig.response(id)["result"]["structuredContent"]["removed"], json!(["swipe"]));
+    assert_eq!(rig.notification("notifications/tools/list_changed")["params"], json!({}));
+    let id = rig.send_raw("tools/call", json!({"name": "swipe", "arguments": {}}));
+    assert!(rig.response(id)["error"].is_object());
+}
+
+#[test]
+fn a_client_that_listens_for_resources_alone_is_told_only_of_those() {
+    let rig = Rig::serving(Toolsets::default());
+    let mine = rig.send_raw("subscriptions/listen", json!({"_meta": meta_of("a"), "notifications": {"resourcesListChanged": true}}));
+    rig.notification("notifications/subscriptions/acknowledged");
+    call_as(&rig, "a", "set_tool_enabled", json!({"tools": ["logs"], "enabled": false}));
+    assert_eq!(rig.notification("notifications/resources/list_changed")["params"]["_meta"][META_SUBSCRIPTION], mine);
+    assert!(rig.quiet(), "{:?}", rig.notes.borrow());
+}
+
+#[test]
+fn an_older_client_unsubscribes_from_what_it_has_since_turned_off() {
+    let rig = Rig::serving(Toolsets::default());
+    let id = rig.send_raw("initialize", json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "old"}}));
+    rig.response(id);
+    let uri = json!({"uri": "simee://devices/phone/logs"});
+    let id = rig.send_raw("resources/subscribe", uri.clone());
+    assert_eq!(rig.response(id)["result"], json!({}));
+    let id = rig.send_raw("tools/call", json!({"name": "set_tool_enabled", "arguments": {"tools": ["logs"], "enabled": false}}));
+    rig.response(id);
+    let id = rig.send_raw("resources/unsubscribe", uri.clone());
+    assert_eq!(rig.response(id)["result"], json!({}));
+    let id = rig.send_raw("resources/subscribe", uri);
+    assert!(rig.response(id)["error"].is_object(), "but not subscribed to again");
+}
+
+#[test]
+fn an_operator_who_removes_the_tool_keeps_the_list_fixed() {
+    let sets = Toolsets::default().with_tools("", TOOLS_ENV, "set_tool_enabled", DISABLED_TOOLS_ENV).expect("names");
+    let rig = Rig::serving(sets);
+    let found = rig.modern("server/discover", json!({}))["result"].clone();
+    assert_eq!(found["capabilities"]["tools"], json!({}));
+    assert!(found["instructions"].as_str().is_some_and(|i| !i.contains("set_tool_enabled")), "{found}");
+    assert!(!listed(&rig, "a").iter().any(|n| n == "set_tool_enabled"));
+    let refused = call_as(&rig, "a", "set_tool_enabled", json!({"tools": ["exec"]}));
+    assert!(refused["error"]["message"].as_str().is_some_and(|m| m.contains("disabled on this server")), "{refused}");
+    let exec = call_as(&rig, "a", "exec", json!({"device": "phone", "program": "/bin/ls"}));
+    assert!(exec["error"]["message"].as_str().is_some_and(|m| !m.contains("set_tool_enabled")), "{exec}");
+    rig.send_raw("subscriptions/listen", json!({"_meta": meta_of("a"), "notifications": {"toolsListChanged": true}}));
+    assert_eq!(rig.notification("notifications/subscriptions/acknowledged")["params"]["notifications"], json!({}));
+}

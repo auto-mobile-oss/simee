@@ -919,7 +919,9 @@ impl NoteRx {
 fn supersedes(message: &Value) -> Option<String> {
     match message["method"].as_str()? {
         "notifications/resources/updated" => Some(format!("updated {}", message["params"]["uri"].as_str()?)),
-        method @ ("notifications/resources/list_changed" | "notifications/progress") => Some(method.to_owned()),
+        method @ ("notifications/resources/list_changed" | "notifications/tools/list_changed" | "notifications/progress") => {
+            Some(method.to_owned())
+        }
         "notifications/tasks" => Some(format!("task {}", message["params"]["taskId"].as_str()?)),
         _ => None,
     }
@@ -2022,7 +2024,8 @@ impl Exchange<'_> {
                 if let Some(s) = &session {
                     lock(&s.cancels).insert(client_key.clone(), key.clone());
                 }
-                server.handle_line(&json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string());
+                let line = json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string();
+                server.handle_line_from(&line, principal);
                 let headers: Vec<(&str, String)> = created.into_iter().map(|id| ("Mcp-Session-Id", id)).collect();
                 let keep = self.answer(&rx, &server, &key, &headers, running, modern);
                 self.shared.router.forget(&key);
