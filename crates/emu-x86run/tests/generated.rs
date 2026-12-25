@@ -330,6 +330,8 @@ struct Seen {
     known: u64,
     /// Repeated string instructions that faulted after generated code had done a part of them.
     parts: u64,
+    /// Repeated string instructions that the interpreter ran or went on with, and didn't fault in.
+    strings_interpreted: u64,
 }
 
 /// The CPU with generated code.
@@ -493,6 +495,12 @@ impl Cpu {
                 Left::Interpret if !program.insns.contains_key(&self.area.registers().rip) => {}
                 // What a machine does with these: the interpreter runs the instruction, and faults if it does.
                 Left::Miss { .. } | Left::Interpret | Left::Exception(_) => {
+                    // A machine looks before it goes in again. Nothing polls between string instructions, and each is the interpreter's
+                    // for as long as there is a request.
+                    if self.area.has_requests() {
+                        self.area.take_requests();
+                        self.seen.requests += 1;
+                    }
                     if let Some(e) = self.interpret(program, Some(left)) {
                         return e;
                     }
@@ -513,7 +521,9 @@ impl Cpu {
                 self.seen.faults += 1;
                 // The first instruction, whose count is still the program's.
                 self.seen.parts += u64::from(
-                    before.rip == program.order[0] && count != self.count && matches!(insn.opcode().1[0], 0xa4 | 0xa5 | 0xaa | 0xab),
+                    before.rip == program.order[0]
+                        && count != self.count
+                        && matches!(insn.opcode().1[0], 0xa4..=0xa7 | 0xaa | 0xab | 0xae | 0xaf),
                 );
                 if let Some(Left::Exception(own)) = left {
                     assert_eq!(own, e, "{insn:?}");
@@ -524,6 +534,7 @@ impl Cpu {
             Ok(_) => {
                 let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
                 assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
+                self.seen.strings_interpreted += u64::from(insn.rep() || insn.repne());
                 self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq));
                 *self.area.state() = s;
                 None
@@ -1198,6 +1209,8 @@ fn string_and_bit_instructions_do_what_the_interpreter_does() {
     }
     println!("{:?}", cpu.seen);
     assert!(cpu.seen.faults > 5000 && cpu.seen.misses > 10_000 && cpu.seen.parts > 500, "{:?}", cpu.seen);
+    // Most are the generated code's from beginning to end.
+    assert!(cpu.seen.strings_interpreted < 20_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
 }
 
 /// `repe cmps` and `repne scas` over memory that is nearly all alike: to the count's end, to the first difference, and over the ends of pages
@@ -1251,7 +1264,8 @@ fn repeated_comparisons_do_what_the_interpreter_does() {
         compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
     }
     println!("{:?}", cpu.seen);
-    assert!(cpu.seen.faults > 2000 && cpu.seen.misses > 10_000 && cpu.seen.parts > 500, "{:?}", cpu.seen);
+    assert!(cpu.seen.faults > 2000 && cpu.seen.misses > 20_000 && cpu.seen.parts > 100, "{:?}", cpu.seen);
+    assert!(cpu.seen.strings_interpreted < 15_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
 }
 
 /// `jrcxz` and `jecxz`, which changes no flags and looks at half of the register.
