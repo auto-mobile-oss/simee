@@ -44,6 +44,11 @@ enum Board {
 
 fn board(opts: &args::Opts) -> Result<Board> {
     if native_board(std::env::var(BOARD_VAR).ok().as_deref()).map_err(anyhow::Error::msg)? {
+        // For a benchmark alone: simee's own CPU needs no KVM, and says itself that it runs.
+        if std::env::var("EMU_X86_CPU").is_ok_and(|v| v == "soft") {
+            eprintln!("emu: guest CPU in simee's own x86-64 CPU, on simee's own x86 board, for a benchmark");
+            return Ok(Board::Native);
+        }
         if let Some(why) = native_refusal(opts, kvm_device) {
             anyhow::bail!(why);
         }
@@ -71,7 +76,7 @@ fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time:
     // fallible runs between here and `run`, which claims it.
     inst.start_native_renderer(opts)?;
     loop {
-        let out = emu_vmm::x86::android::run(cfg, stop.clone())?;
+        let out = emu_vmm::x86::android::run_on(emu_vmm::hv::x86::cpu()?, cfg, stop.clone())?;
         if opts.verbose {
             crate::print_stopped(&out, inst.logcat.as_ref());
         }
