@@ -1155,7 +1155,11 @@ mod tests {
             assert!(start(&Model::ANDROID, Some(f)).is_ok());
             assert!(matches!(start(&Model::ANDROID_SHA_AES, Some(f)), Err(Error::Unavailable(_))), "{f:?}");
         }
-        assert!(start(&Model::ANDROID_SHA_AES, None).is_ok());
+        for f in [F::RDRAND, F::RDSEED] {
+            assert!(start(&Model::ANDROID_SHA_AES, Some(f)).is_ok());
+            assert!(matches!(start(&Model::ANDROID_SHA_AES.with(&[f]), Some(f)), Err(Error::Unavailable(_))), "{f:?}");
+        }
+        assert!(start(&Model::ANDROID_ALL, None).is_ok());
     }
 
     /// Of a vCPU that never runs.
