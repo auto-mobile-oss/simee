@@ -15,7 +15,7 @@ use sim_core::xr::XrCommand;
 
 use crate::ime_typing::ImeTyping;
 use crate::params::{
-    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_result, shot_path_ready,
+    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result, shot_path_ready,
     shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
@@ -1366,7 +1366,10 @@ fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String
         _ if shape.is_default() && !crate::params::frame_wanted(p) => {
             d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p))
         }
-        _ => d.screenshot().and_then(|frame| shaped_result(&frame, &shape, p)),
+        _ => {
+            let shot = d.screenshot_for(&shape)?;
+            shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p)
+        }
     }
 }
 
