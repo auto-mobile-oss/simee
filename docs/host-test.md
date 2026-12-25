@@ -219,12 +219,12 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   `Bundle` (18) (these two work), `AccessibilityNodeInfo` and `AccessibilityWindowInfo` (11 and 15),
   `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: see below). The follow-up is the in-process
   fake services of research section 6.
-- **`android.os.Build` doesn't initialize** ([#4720](https://github.com/auto-mobile-oss/simee/issues/4720)) with `framework: true`, so a test that reaches it (or
-  `Build.VERSION`) is an `error`, and so is what it uses that asks which Android it is on: OkHttp does,
-  and every one of `prototype-saved`'s tests that runs on host ART errors for it, where Gradle passes them.
-  Layoutlib's library works out `ro.product.cpu.abilist64` while it loads, before a property can be set,
-  finds nothing and keeps the empty value, which `Build` indexes. `auto` runs such a module again in stock
-  and says so in `fallback_reason`; `backend: native` reports the errors.
+- **`android.os.Build` on host ART** ([#4720](https://github.com/auto-mobile-oss/simee/issues/4720)). Layoutlib's library works out
+  `ro.product.cpu.abilist` once, while it loads, so the properties set after loading left the list empty and `Build`
+  indexed it. The runner now sets the image's `build.prop` while the library loads, when it asks Java for
+  `graphics_native_classes` (the way `scripts/host-art/FrameworkProbe.java` does). Not yet run against a real image and
+  `prototype-saved`, so `auto` still runs a module again in stock when a native run's errors come from `Build`'s
+  initializer, and says so in `fallback_reason`; `backend: native` reports the errors.
 - The other 636 files, 4,804 tests: 574 files with 4,279 tests import nothing from `android.*` and
   run on the `jvm` profile; 57 files with 503 tests use `android.*` (mostly `InputType` constants,
   `Log`, accessibility classes) and need `framework: true`, where they see the real framework instead

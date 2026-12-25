@@ -44,6 +44,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -54,6 +55,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -125,8 +127,7 @@ public final class SimeeRunner {
     }
     if (nativeLib != null) {
       try {
-        System.load(nativeLib);
-        if (props != null) setProperties(props);
+        loadNative(nativeLib, props);
         if (fonts != null) loadFonts(fonts);
         prepareMainLooper();
       } catch (Throwable t) {
@@ -230,6 +231,58 @@ public final class SimeeRunner {
       for (String s; (s = r.readLine()) != null; ) if (!s.trim().isEmpty()) l.add(s.trim());
     }
     return l;
+  }
+
+  /**
+   * The system properties while the native library loads: its JNI_OnLoad registers SystemProperties,
+   * asks System.getProperty for "graphics_native_classes", and only then works out
+   * ro.product.cpu.abilist from ro.system.product.cpu.abilist64, once. Set any later, the list stays
+   * empty and android.os.Build's initializer indexes it (#4720). So the answer to that question is a
+   * Properties that first sets the build.prop.
+   */
+  private static final class Seed extends Properties {
+    private final String path;
+    private boolean done;
+    Exception error;
+
+    Seed(Properties real, String path) {
+      super(real);
+      this.path = path;
+    }
+
+    boolean done() { return done; }
+
+    @Override public String getProperty(String key, String def) {
+      if (!done && key.equals("graphics_native_classes")) {
+        done = true;
+        try {
+          setProperties(path);
+        } catch (Exception e) {
+          error = e; // rethrown by loadNative: the caller here is native code
+        }
+      }
+      return super.getProperty(key, def);
+    }
+  }
+
+  /** System.load, with the build.prop at props (if any) set on the way. */
+  private static void loadNative(String lib, String props) throws Exception {
+    if (props == null) {
+      System.load(lib);
+      return;
+    }
+    Field f = System.class.getDeclaredField("props"); // System.setProperties would copy the Seed
+    f.setAccessible(true);
+    Properties real = (Properties) f.get(null);
+    Seed seed = new Seed(real, props);
+    f.set(null, seed);
+    try {
+      System.load(lib);
+    } finally {
+      f.set(null, real);
+    }
+    if (seed.error != null) throw seed.error;
+    if (!seed.done()) setProperties(props);
   }
 
   /** Sets each key=value of a build.prop through SystemProperties (the native runtime keeps them). */
