@@ -503,14 +503,28 @@ impl Books {
 
     /// The block, dead or alive, whose code has offset `host`, and its points.
     pub fn at_host(&self, host: u32) -> Option<(Key, u32, &[u8])> {
+        let (region, i) = self.index_at(host)?;
+        let b = &region.blocks[i];
+        let end = region.blocks.get(i + 1).map_or(region.points.len(), |n| n.points_at as usize);
+        Some((unpack(b.key), b.entry, &region.points[b.points_at as usize..end]))
+    }
+
+    /// The block whose code holds the host offset, dead or alive.
+    pub fn id_at(&self, host: u32) -> Option<BlockId> {
+        let (region, i) = self.index_at(host)?;
+        Some(BlockId(region.first.wrapping_add(i as u32)))
+    }
+
+    /// Whether the block whose code holds the host offset is still one that is found.
+    pub fn is_alive_at(&self, host: u32) -> bool {
+        self.index_at(host).is_some_and(|(region, i)| region.blocks[i].alive)
+    }
+
+    fn index_at(&self, host: u32) -> Option<(&Region, usize)> {
         let region = self.region.get(self.regions.region_of(host) as usize)?;
         let i = region.blocks.partition_point(|b| b.entry <= host).checked_sub(1)?;
         let b = &region.blocks[i];
-        if host - b.entry >= b.len {
-            return None;
-        }
-        let end = region.blocks.get(i + 1).map_or(region.points.len(), |n| n.points_at as usize);
-        Some((unpack(b.key), b.entry, &region.points[b.points_at as usize..end]))
+        (host - b.entry < b.len).then_some((region, i))
     }
 }
 
