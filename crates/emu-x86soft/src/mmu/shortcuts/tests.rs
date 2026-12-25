@@ -39,7 +39,9 @@ fn compare(huge_pages: bool) -> ([u32; 3], u32) {
         // The entries at 0, 1 and 256 of the last directory: the first and the last share a slot.
         let (which, small) = ([0, 1, 256][random(3) as usize], random(4));
         let gib = random(2);
-        let va = gib << 30 | which << 21 | small << 12 | random(4096);
+        // At times with a bit that no table is asked about, which makes it no address at all, or another entry of a PML5.
+        let beyond = if random(16) == 0 { 1 << (48 + random(16)) } else { 0 };
+        let va = beyond | gib << 30 | which << 21 | small << 12 | random(4096);
         let bits = |random: &mut dyn FnMut(u64) -> u64| {
             let ones = [PRESENT, WRITABLE, USER, ACCESSED, DIRTY, GLOBAL].map(|bit| if random(10) == 0 { 0 } else { bit });
             ones.iter().sum::<u64>() | if random(16) == 0 { NO_EXECUTE } else { 0 } | if random(40) == 0 { 1 << 51 } else { 0 }

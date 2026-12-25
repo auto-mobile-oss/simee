@@ -304,38 +304,18 @@ impl Pages for Tlb {
     }
 }
 
-/// What an access needs is worked out once there is a page.
-struct Later(tlb::Tlb);
-
-impl Pages for Later {
-    #[inline]
-    fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
-        if let Some((leaf, size)) = self.0.leaf(va, pcid)
-            && leaf::Needs::of_a_page(paging, access).met(leaf)
-        {
-            return Some(leaf.page(size));
-        }
-        None
-    }
-    #[inline]
-    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-        self.0.insert(va, pcid, page);
-    }
-    #[inline]
-    fn flush(&mut self, what: Flush) {
-        self.0.flush(what);
-    }
-}
-
 /// The access's rights by the walk's own function.
 struct Plain(tlb::Tlb);
 
 impl Pages for Plain {
     #[inline]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
-        let (leaf, size) = self.0.leaf(va, pcid)?;
-        let page = leaf.page(size);
-        usable(paging, page, access).then_some(page)
+        if let Some(page) = self.0.find(va, pcid)
+            && usable(paging, page, access)
+        {
+            return Some(page);
+        }
+        None
     }
     #[inline]
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
@@ -350,7 +330,7 @@ impl Pages for Plain {
 impl Pages for tlb::Tlb {
     #[inline]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
-        tlb::Tlb::usable(self, va, pcid, leaf::Needs::of_a_page(paging, access))
+        tlb::Tlb::usable(self, va, pcid, paging, access)
     }
     #[inline]
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
@@ -565,7 +545,7 @@ fn simd_speed_of_a_boots_questions() {
         arm::<_, _, false>("as it was", Part::All, Tlb::new(), Shortcuts::new(), m(1)),
         arm::<_, _, true>("as it is", Part::All, tlb::Tlb::new(), shortcuts::Shortcuts::new(), m(2)),
         arm::<_, _, true>("nothing", Part::All, NoPages, NoFinds, m(0)),
-        arm::<_, _, true>("the needs later", Part::All, Later(tlb::Tlb::new()), shortcuts::Shortcuts::new(), m(9)),
+        arm::<_, _, false>("as it is, misses in line", Part::All, tlb::Tlb::new(), shortcuts::Shortcuts::new(), m(9)),
         arm::<_, _, true>("the rights as the walk has them", Part::All, Plain(tlb::Tlb::new()), shortcuts::Shortcuts::new(), m(10)),
         arm::<_, _, false>("nothing", Part::Finds, NoPages, NoFinds, m(3)),
         arm::<_, _, false>("as it was", Part::Finds, NoPages, Shortcuts::new(), m(4)),

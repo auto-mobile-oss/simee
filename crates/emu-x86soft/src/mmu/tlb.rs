@@ -1,7 +1,7 @@
 //! The interpreter's TLB.
 
 use emu_x86interp::Flush;
-use emu_x86walk::{Page, Size, offset_mask};
+use emu_x86walk::{Access, Page, Paging, Size, offset_mask};
 
 use super::leaf::{Leaf, Needs};
 
@@ -86,7 +86,7 @@ impl Tlb {
     }
 
     #[inline]
-    pub fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
+    fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
         let (space, global) = (u64::from(self.space(pcid)), u64::from(self.global));
         for size in [Size::Small, Size::Large, Size::Huge] {
             let slot = self.slot(size, va);
@@ -98,10 +98,16 @@ impl Tlb {
         None
     }
 
-    /// The page for `va`, if it has what an access needs ([`Needs::of_a_page`]).
+    /// The page for `va`, if the access may use it as it is ([`Needs::of_a_page`]).
     #[inline]
-    pub fn usable(&mut self, va: u64, pcid: u16, needs: Needs) -> Option<Page> {
-        self.leaf(va, pcid).filter(|(leaf, _)| needs.met(*leaf)).map(|(leaf, size)| leaf.page(size))
+    pub fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
+        // `Option`'s own functions make this a fifth slower.
+        if let Some((leaf, size)) = self.leaf(va, pcid)
+            && Needs::of_a_page(paging, access).met(leaf)
+        {
+            return Some(leaf.page(size));
+        }
+        None
     }
 
     #[cfg(test)]

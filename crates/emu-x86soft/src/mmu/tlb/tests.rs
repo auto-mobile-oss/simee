@@ -73,18 +73,20 @@ fn an_entry_goes_with_its_number_and_no_other_gets_it() {
     let mut kept = 0;
     for round in 1..8 * u64::from(SPACES) {
         let frame = round << 21;
-        let mut left = vec![(0x7000, 1, page), (0x9000, 2, page), (0x40_0000, 2, global)];
+        let small = Page { size: Size::Small, ..global };
+        let mut left = vec![(0x7000, 1, page), (0x9000, 2, page), (0x40_0000, 2, global), (0xb000, 2, small)];
         while !left.is_empty() {
             let (va, pcid, page) = left.swap_remove(random(left.len() as u64) as usize);
             tlb.insert(va, pcid, Page { frame, ..page });
-            assert_eq!(tlb.find(va, if page.global { 7 } else { pcid }), Some(Page { frame, ..page }), "round {round}");
+            assert_eq!(tlb.find(va, pcid), Some(Page { frame, ..page }), "round {round}");
         }
         assert_eq!((tlb.find(0x7000, 2), tlb.find(0x9000, 1)), (None, None));
         let what = [Flush::Pcid(1), Flush::NotGlobal, Flush::All][random(3) as usize];
         tlb.flush(what);
         assert_eq!(tlb.find(0x7000, 1), None, "round {round}");
         // Only some go, but none is an older one's.
-        for (va, pcid, stays) in [(0x9000, 2, matches!(what, Flush::Pcid(_))), (0x40_0000, 1, what != Flush::All)] {
+        let [one, globals] = [matches!(what, Flush::Pcid(_)), what != Flush::All];
+        for (va, pcid, stays) in [(0x9000, 2, one), (0x40_0000, 1, globals), (0xb000, 1, globals)] {
             let found = tlb.find(va, pcid).map(|page| page.frame);
             assert!(found.is_none() || stays && found == Some(frame), "round {round}: {va:#x} is {found:x?} after {what:?}");
             kept += u32::from(found.is_some());
