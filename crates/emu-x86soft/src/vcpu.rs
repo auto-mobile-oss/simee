@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeMode, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
+use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
@@ -42,28 +42,48 @@ pub(crate) struct Plain(usize);
 /// How many instructions are kept decoded.
 const KNOWN: usize = 1 << 14;
 
+/// Bytes with the first in the low bits.
+fn number(bytes: &[u8; MAX_LEN]) -> u128 {
+    bytes.iter().rev().fold(0, |all, b| all << 8 | u128::from(*b))
+}
+
 impl Decoded {
     fn new() -> Decoded {
         Decoded { at: vec![None; KNOWN].into() }
     }
 
-    /// What is known of the instruction at RIP, if it is all in one page and nothing is wrong with it. [`turn`] finds out about the others.
+    /// What is known of the instruction at RIP, if nothing is wrong with it. [`turn`] finds out about the others, and about those outside
+    /// 64-bit mode that go on in the next page.
     fn next(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
         let mode = s.code_size();
         // Outside 64-bit mode CS has a base and a limit.
         let at = if mode == CodeSize::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
         // Sixteen bytes in one page. The end of a page, and code without paging, take longer.
         let direct = bus.code_page(s, at).and_then(|page| bus.memory.read_16(physical(page, at)));
-        let (bytes, have) = match direct {
+        let (mut bytes, mut have) = match direct {
             Some(bytes) => (bytes, MAX_LEN),
             None => {
                 let mut bytes = [0; MAX_LEN];
                 let have = bus.fetch(s, at, &mut bytes).ok()?;
-                (bytes.iter().rev().fold(0, |all, b| all << 8 | u128::from(*b)), have)
+                (number(&bytes), have)
             }
         };
-        let n = s.rip as usize % KNOWN;
+        // Those over the end of a page all have nearly the same low bits, so the page's number counts too.
+        let n = (s.rip ^ s.rip >> 12) as usize % KNOWN;
         let slot = &mut self.at[n];
+        if have < MAX_LEN && mode == CodeSize::Bits64 {
+            // Nothing may be asked of the next page unless these bytes alone say that the instruction goes on there.
+            let goes_on = match slot {
+                Some(k) if k.pc == s.rip && k.mode == mode && (k.bytes ^ bytes) & k.mask & !(u128::MAX << (8 * have)) == 0 => k.len > have,
+                _ => decode(bus.decodes, Mode::Bits64, &bytes.to_le_bytes()[..have], s.rip).err() == Some(Fault::NeedMore),
+            };
+            if goes_on {
+                let mut more = [0; MAX_LEN];
+                let read = bus.fetch(s, at.wrapping_add(have as u64), &mut more).ok()?;
+                bytes |= number(&more) << (8 * have);
+                have = MAX_LEN.min(have + read);
+            }
+        }
         let same = |k: &Known| k.pc == s.rip && k.mode == mode && (k.bytes ^ bytes) & k.mask == 0 && k.len <= have;
         let known = match slot {
             Some(known) if same(known) => known,
