@@ -155,11 +155,11 @@ mod tests {
                 if let Ok(c) = classes(&d) {
                     let _ = robolectric(&c);
                 }
-                let _ = crate::dex_critical::patch(&d, &["t.PlainTest"]);
+                let _ = crate::dex_critical::patch(&d, &["t.PlainTest"], &[]);
             }
             if i % 7 == 0 {
                 let _ = classes(&FIXTURE[..i]);
-                let _ = crate::dex_critical::patch(&FIXTURE[..i], &["t.PlainTest"]);
+                let _ = crate::dex_critical::patch(&FIXTURE[..i], &["t.PlainTest"], &[]);
             }
         }
     }
