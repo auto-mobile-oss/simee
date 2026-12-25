@@ -15,6 +15,8 @@ name: x86 use
 #   arms: qemu soft kvm     in this order in odd rounds and the other way round in even ones
 #   rounds: 3
 #   bins: RUN               programs that an earlier run built, instead of building them
+#   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME; `bins` is about the rest
+#   tests: PACKAGE ...      whose tests have to pass on each of those branches
 #   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
 #   loads: a page fault,... the loads of .github/x86-use/load.c whose names have these words
 #
@@ -46,6 +48,7 @@ jobs:
       settings: ${{ steps.plan.outputs.settings }}
       parts: ${{ steps.plan.outputs.parts }}
       bins: ${{ steps.plan.outputs.bins }}
+      emus: ${{ steps.plan.outputs.emus }}
     env:
       # As shipped, but with the names `perf` needs.
       CARGO_PROFILE_DIST_STRIP: none
@@ -59,19 +62,19 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, re
-          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": ""}
+          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": "", "emus": "", "tests": ""}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key.strip() in found:
                   found[key.strip()] = value.strip()
           for key, value in found.items():
-              assert re.fullmatch(r"[A-Za-z0-9:,. -]*", value), (key, value)
+              assert re.fullmatch(r"[A-Za-z0-9:,. =/_-]*", value), (key, value)
           run = found["bins"] or os.environ["GITHUB_RUN_ID"]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\n")
+              out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\nemus={found['emus']}\ntests={found['tests']}\n")
           print(found)
           PY
-      - if: steps.plan.outputs.bins == github.run_id
+      - if: steps.plan.outputs.bins == github.run_id || steps.plan.outputs.emus
         uses: ./.github/actions/rust-toolchain
       - name: Build
         if: steps.plan.outputs.bins == github.run_id
@@ -84,8 +87,8 @@ jobs:
           cp target/dist/emu target/dist/simee target/dist/examples/input_latency bins/
           git rev-parse HEAD > bins/commit
       - name: The guest's loads
-        if: steps.plan.outputs.bins == github.run_id
         run: |
+          mkdir -p bins
           sdk=/usr/local/lib/android/sdk
           clang=$(find "$sdk/ndk" -name x86_64-linux-android31-clang | sort -V | tail -n 1)
           tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
@@ -103,6 +106,32 @@ jobs:
           name: use-bins
           path: bins/
           retention-days: 7
+      - name: Other branches' emu
+        if: steps.plan.outputs.emus
+        env:
+          EMUS: ${{ steps.plan.outputs.emus }}
+          TESTS: ${{ steps.plan.outputs.tests }}
+        run: |
+          mkdir -p more
+          cp bins/load bins/libfresh.so bins/load.dex more/
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends nasm > /dev/null
+          for emu in $EMUS; do
+            name=${emu%%=*} branch=${emu#*=}
+            git fetch -q --depth 1 origin "$branch"
+            git checkout -qf FETCH_HEAD
+            echo "$name: $branch $(git rev-parse HEAD)" | tee -a more/emus
+            for package in $TESTS; do cargo test --locked --release -p "$package"; done
+            cargo build --locked --profile dist -p simee-emu
+            cp target/dist/emu "more/emu-$name"
+            if grep -q '"EMU_X86_BOARD=qemu runs"' apps/emu/src/software.rs; then echo soft; else echo native; fi > "more/emu-$name.board"
+          done
+      - if: steps.plan.outputs.emus
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: use-more
+          path: more/
+          retention-days: 7
 
   use:
     needs: build
@@ -117,6 +146,7 @@ jobs:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       SETTINGS: ${{ needs.build.outputs.settings }}
       BINS: ${{ needs.build.outputs.bins }}
+      EMUS: ${{ needs.build.outputs.emus }}
       GH_TOKEN: ${{ github.token }}
       # A run of `ondevice-android` on main, whose APKs are the apps.
       APKS: "51797311094"
@@ -136,6 +166,11 @@ jobs:
       - name: Programs and apps
         run: |
           gh run download "$BINS" -n use-bins -D bins
+          if [ -n "$EMUS" ]; then
+            gh run download "$GITHUB_RUN_ID" -n use-more -D more
+            cp -f more/* bins/
+            cat bins/emus
+          fi
           gh run download "$APKS" -n ondevice-android-apks -D apks
           chmod +x bins/*
           cat bins/commit

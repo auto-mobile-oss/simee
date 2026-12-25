@@ -34,7 +34,34 @@ ARMS = {
     "qemu": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
     "soft": ({"EMU_X86_BOARD": "soft"}, [], False, r"guest CPU in simee's own x86-64 CPU"),
     "kvm": ({"EMU_X86_BOARD": "native"}, [], True, r"guest CPU on KVM"),
+    # QEMU, its CPU without what simee's own doesn't offer the guest.
+    "qemu-plain": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
+    # Counts why blocks were left and what was interpreted, and is slower for it.
+    "soft-count": ({"EMU_X86_BOARD": "soft", "EMU_X86_COUNT": "1"}, [], False, r"guest CPU in simee's own x86-64 CPU"),
 }
+HIDDEN = "avx avx2 fma f16c bmi1 bmi2 movbe abm rdrand rdseed adx vaes pclmulqdq sse4a xsave xsaveopt".split()
+
+
+def arm_of(arm):
+    """How `arm` is started, and its emu. `soft-NAME` is the emu that the setting `emus` built from another branch."""
+    if arm in ARMS:
+        return *ARMS[arm], BIN / "emu"
+    emu = BIN / f"emu-{arm.removeprefix('soft-')}"
+    env = {"EMU_X86_BOARD": Path(f"{emu}.board").read_text().strip(), "EMU_X86_CPU": "soft"}
+    return env, [], False, ARMS["soft"][3], emu
+
+
+def plain_qemu(on):
+    """Puts a program before QEMU that hides `HIDDEN` from the guest, or takes it away again."""
+    for real in Path(os.environ["ANDROID_HOME"]).glob("simee/qemu/*/bin/qemu-system-x86_64"):
+        kept = real.with_name("qemu-system-x86_64.kept")
+        if on and not kept.exists():
+            real.rename(kept)
+            less = "".join(f",-{f}" for f in HIDDEN)
+            real.write_text(f'#!/bin/bash\nfor a; do shift; [[ $a == max,* ]] && a+="{less}"; set -- "$@" "$a"; done\nexec "{kept}" "$@"\n')
+            real.chmod(0o755)
+        elif not on and kept.exists():
+            kept.replace(real)
 
 
 def say(text):
@@ -231,10 +258,11 @@ class Use:
 
     def boot(self, name, arm, more=()):
         """Starts `emu` and waits for a completed boot; seconds from its start, or None."""
-        env, args, usable, says = ARMS[arm]
+        env, args, usable, says, emu = arm_of(arm)
+        plain_qemu(arm == "qemu-plain")
         answer = kvm(usable)
         self.log, self.logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
-        cmd = [str(BIN / "emu"), "-avd", "bench", "-port", "5554", *args, *more, "-no-window", "-no-audio", "-no-boot-anim"]
+        cmd = [str(emu), "-avd", "bench", "-port", "5554", *args, *more, "-no-window", "-no-audio", "-no-boot-anim"]
         cmd += ["-no-snapshot-save", "-profile", "full", "-verbose", "-show-kernel", "-logcat-output", str(self.logcat)]
         self.cpu_began, self.steal_began = None, steal()
         with self.log.open("wb") as to:
