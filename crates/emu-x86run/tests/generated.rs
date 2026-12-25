@@ -87,7 +87,8 @@ impl Env for World {
         unreachable!("decoded already")
     }
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
-        for (b, p) in into.iter_mut().zip(self.find(s, at, by, false, into.len())?) {
+        let from = self.find(s, at, by, false, into.len())?;
+        for (b, p) in into.iter_mut().zip(from) {
             self.ram.read(p, std::slice::from_mut(b)).expect("in RAM");
         }
         Ok(())
