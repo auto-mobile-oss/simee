@@ -1,6 +1,6 @@
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -231,7 +231,7 @@ impl Cache {
+@@ -264,7 +264,7 @@ impl Cache {
          }
  
          let mut books = self.books();

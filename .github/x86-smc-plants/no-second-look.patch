@@ -1,6 +1,6 @@
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -346,7 +346,7 @@ impl Cache {
+@@ -387,7 +387,7 @@ impl Cache {
          pieces(at, len).for_each(|(f, _)| self.lines.begin_store(f));
          pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get(f)));
          let value = write();
