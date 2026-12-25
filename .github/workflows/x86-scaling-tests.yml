@@ -1,0 +1,59 @@
+name: x86 scaling tests
+
+# This lane's branches only: the translator's tests on a prototype. Dropped before a pull request.
+on:
+  push:
+    branches: ['x86-scaling-tests/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-scaling-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: lscpu | grep 'Model name'
+      - uses: ./.github/actions/rust-toolchain
+      - name: The tests of code over two pages, at length and against the interpreter
+        run: |
+          two="smc_in_both_pages protect_the_second_page smc_over_two_pages"
+          SIMEE_X86_FULL=1 timeout 20m cargo test --locked --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 $two
+          EMU_X86_CHECK=1 timeout 10m cargo test --locked --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 $two
+      - name: Planted mistakes, which they must find
+        if: ${{ !cancelled() }}
+        run: |
+          file=crates/emu-x86gen/src/link.rs
+          plant() {
+            echo "::group::$1"
+            python3 -I - "$file" "$2" "$3" <<'EOF'
+          import sys
+          path, old, new = sys.argv[1:]
+          text = open(path).read()
+          assert text.count(old) == 1, text.count(old)
+          open(path, "w").write(text.replace(old, new))
+          EOF
+            for test in smc_in_both_pages protect_the_second_page smc_over_two_pages; do
+              timeout 10m cargo test --locked --release -p simee-emu-x86soft --test coherence -- --test-threads=1 $test > out.txt 2>&1 && how=passes || how=fails
+              grep -q "test result" out.txt || how="did not run"
+              echo "PLANTED $1: $test $how"
+              grep -m2 -E "^thread|check [0-9]+: found|error" out.txt || true
+            done
+            git checkout -q -- "$file"
+            echo "::endgroup::"
+          }
+          plant "the next page's number is not compared" "beyond.number as i32, 4);
+                  self.interpret_if_not_equal();" "beyond.number as i32, 4);"
+          plant "the bytes there are not compared" "            self.interpret_if_not_equal();
+                      at += size;" "            at += size;"
