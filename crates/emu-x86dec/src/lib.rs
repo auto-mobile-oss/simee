@@ -86,30 +86,57 @@ fn raw(mode: Mode, bytes: &[u8], pc: u64, options: u32) -> Result<Instruction, F
     let insn = decoder.decode();
     match decoder.last_error() {
         DecoderError::None => Ok(insn),
-        // Without its first prefix it would still go on: longer than 15 bytes.
-        _ if bytes.len() == MAX_LEN && is_prefix(mode, bytes[0]) && raw(mode, &bytes[1..], pc, options) == Err(Fault::NeedMore) => {
-            Err(Fault::TooLong)
-        }
         DecoderError::NoMoreBytes if bytes.len() < MAX_LEN && goes_on(mode, bytes, options) => Err(Fault::NeedMore),
+        _ if bytes.len() == MAX_LEN && goes_on(mode, bytes, options) => Err(Fault::TooLong),
         _ => Err(Fault::Undefined),
     }
 }
 
-const fn is_prefix(mode: Mode, byte: u8) -> bool {
-    matches!(byte, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)
-        || matches!(mode, Mode::Bits64) && matches!(byte, 0x40..=0x4f)
+/// `bytes` without the prefixes that a later one repeals, and how many are left. Its length changes by as many
+/// bytes and by nothing else, so an instruction over 15 bytes, which always has some of those, can be decoded.
+fn without_repeats(mode: Mode, bytes: &[u8]) -> ([u8; MAX_LEN], usize) {
+    let group = |byte: u8| match byte {
+        0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 => Some(0),
+        0x66 => Some(1),
+        0x67 => Some(2),
+        0xf0 => Some(3),
+        0xf2 | 0xf3 => Some(4),
+        // A REX prefix before another prefix means nothing (SDM 2A 2.2.1).
+        0x40..=0x4f if mode == Mode::Bits64 => Some(5),
+        _ => None,
+    };
+    let prefixes = bytes.iter().take_while(|b| group(**b).is_some()).count();
+    let mut short = [0; MAX_LEN];
+    let mut len = 0;
+    for (at, byte) in bytes.iter().enumerate() {
+        let repealed = at + 1 < prefixes && (group(*byte) == Some(5) || bytes[at + 1..prefixes].iter().any(|b| group(*b) == group(*byte)));
+        if !repealed {
+            short[len] = *byte;
+            len += 1;
+        }
+    }
+    (short, len)
 }
 
-/// Whether some next byte could go on from `bytes`. The decoder reads a ModRM byte even for opcodes
+/// Whether some next byte could go on from `bytes`, were there no limit on the length. The decoder reads a ModRM byte even for opcodes
 /// that have none because they aren't instructions (`06` in 64-bit mode); a CPU doesn't, so at the end
 /// of a page those raise #UD and not the next page's fault.
 #[cold]
 fn goes_on(mode: Mode, bytes: &[u8], options: u32) -> bool {
-    let mut longer = [0; MAX_LEN];
-    longer[..bytes.len()].copy_from_slice(bytes);
+    let (mut longer, len) = without_repeats(mode, bytes);
+    // 15 bytes with nothing repealed are as long as an instruction gets.
+    if len == MAX_LEN {
+        return false;
+    }
+    // It ended before the last byte.
+    let mut decoder = Decoder::new(mode.bits(), &longer[..len], options);
+    let _ = decoder.decode();
+    if decoder.last_error() != DecoderError::NoMoreBytes {
+        return false;
+    }
     (0..=u8::MAX).any(|next| {
-        longer[bytes.len()] = next;
-        let mut decoder = Decoder::new(mode.bits(), &longer[..=bytes.len()], options);
+        longer[len] = next;
+        let mut decoder = Decoder::new(mode.bits(), &longer[..=len], options);
         let _ = decoder.decode();
         decoder.last_error() != DecoderError::InvalidInstruction
     })
