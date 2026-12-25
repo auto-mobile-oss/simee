@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Fault, Insn, Mode, Model, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86run::Vector;
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
 use crate::case::Case;
@@ -28,6 +29,8 @@ struct Machine {
     model: CpuModel,
     ports: Vec<(u16, Vec<u8>)>,
     cr8: u8,
+    /// `Err` where the host isn't x86-64 Linux.
+    vector: Result<Vector, emu_x86run::Error>,
     /// Why the case can't go on, when that isn't the guest's doing.
     unsupported: Option<String>,
 }
@@ -156,10 +159,15 @@ impl Env for Machine {
         self.model.cpuid(leaf, subleaf, 0, 1)
     }
 
-    /// Runs on the host's own CPU, in a crate that may use `unsafe`: not here.
-    fn vector(&mut self, _: &mut CpuState, insn: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        self.unsupported = Some(format!("{:?} needs a host CPU", insn.form()));
-        Ok(())
+    /// Runs on the host's own CPU, in a crate that may use `unsafe`.
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        match &mut self.vector {
+            Ok(vector) => vector.run(s, insn, memory),
+            Err(why) => {
+                self.unsupported = Some(why.to_string());
+                Ok(())
+            }
+        }
     }
 }
 
@@ -179,22 +187,29 @@ impl Interpreter {
             model: CpuModel::android(physical_bits, None),
             ports: Vec::new(),
             cr8: 0,
+            vector: Vector::new(),
             unsupported: None,
         };
         Interpreter { machine, slot: Slot::new(0) }
     }
 
     fn one(&mut self, case: &Case) -> Outcome {
-        let outcome = self.try_one(case);
+        self.run_from(case, |_| {})
+    }
+
+    /// Runs the case with something changed that a case doesn't say.
+    pub fn run_from(&mut self, case: &Case, change: impl FnOnce(&mut CpuState)) -> Outcome {
+        let mut start = case.state(self.slot.at);
+        change(&mut start);
+        let outcome = self.try_one(case, start);
         if outcome.left_its_slot(self.slot.at) {
             (self.machine.memory.0, self.slot) = (image(), Slot::new(0));
         }
         outcome
     }
 
-    fn try_one(&mut self, case: &Case) -> Outcome {
+    fn try_one(&mut self, case: &Case, mut s: CpuState) -> Outcome {
         self.slot.fill(&mut self.machine.memory.0, case);
-        let mut s = case.state(self.slot.at);
         self.machine.unsupported = None;
         let end = catch_unwind(AssertUnwindSafe(|| self.machine.execute(&mut s))).unwrap_or_else(|panic| {
             let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));

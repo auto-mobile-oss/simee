@@ -13,17 +13,17 @@ use emu_x86cpu::{CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Model, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step};
+use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
-use emu_x86walk::{Access, Memory as _, Operation, Outcome as Walk, Page, physical, walk};
+use emu_x86walk::{Access, Operation, Outcome as Walk, Page, physical, walk};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::engine::Engine;
 use simee_emu_x86diff::forms::Group;
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
-use simee_emu_x86diff::layout::{self, FILL, PAGE, Ram};
+use simee_emu_x86diff::layout::{self, PAGE, Ram};
 use simee_emu_x86diff::leeway;
 use simee_emu_x86diff::outcome::{End, Outcome, Slot};
-use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
 
 struct Physical(Arc<GuestRam>);
 
@@ -56,6 +56,7 @@ impl emu_x86walk::Memory for Physical {
 struct Machine {
     memory: Physical,
     model: CpuModel,
+    vector: Vector,
 }
 
 fn by(s: &CpuState) -> By {
@@ -142,8 +143,8 @@ impl Env for Machine {
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }
-    fn vector(&mut self, _: &mut CpuState, _: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unreachable!()
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.vector.run(s, insn, memory)
     }
 }
 
@@ -185,7 +186,7 @@ impl Generated {
             area: Area::new().expect("an area"),
             code: CodeMemory::new(CODE).expect("code memory"),
             memory: Memory::new(ram),
-            machine: Machine { memory, model: CpuModel::android(40, None) },
+            machine: Machine { memory, model: CpuModel::android(40, None), vector: Vector::new().expect("stub memory") },
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
@@ -284,7 +285,11 @@ impl Generated {
                 *self.area.state() = s;
                 None
             }
-            Err(e) => Some(e),
+            Err(e) => {
+                // #XM leaves MXCSR's flags of it.
+                self.area.state().fpu = s.fpu;
+                Some(e)
+            }
         }
     }
 
@@ -345,7 +350,13 @@ fn generated_code_agrees_with_the_cpu() {
 
     let cases = std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let plan = Plan { modes: vec![Mode::Bits64], groups: vec![Group::Integer], cases, threads, ..Plan::default() };
+    let plan = Plan {
+        modes: vec![Mode::Bits64],
+        groups: vec![Group::Integer, Group::Mmx, Group::X87, Group::Sse],
+        cases,
+        threads,
+        ..Plan::default()
+    };
     let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
     let generated = || Ok(Box::new(Generated::new()) as Box<dyn Engine>);
     let skip = if is_amd() { leeway::on_amd } else { leeway::leeway };
