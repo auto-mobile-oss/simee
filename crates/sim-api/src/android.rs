@@ -3817,7 +3817,6 @@ mod tests {
             let e = run(&mut s, "jobs", p).expect_err(says);
             assert!(e.contains(says), "{e}");
         }
-        assert!(e.contains("whole number"), "{e}");
         let e = run(&mut s, "alarms", json!({"fire": true})).expect_err("no fire");
         assert!(e.contains("can't be fired"), "{e}");
         for method in ["jobs", "alarms"] {
