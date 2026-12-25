@@ -110,6 +110,12 @@ std::arch::global_asm!(
     RFLAGS = const std::mem::offset_of!(Frame, rflags),
 );
 
+/// Whether this CPU has the SHA and AES instructions. Where it does, a guest may be offered them: the decoder's model is
+/// then `Model::ANDROID_SHA_AES`, and CPUID says so after `CpuModel::with_sha_aes`.
+pub fn sha_aes() -> bool {
+    std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("aes")
+}
+
 impl Vector {
     pub fn new() -> Result<Vector, Error> {
         fault::install()?;
@@ -254,8 +260,10 @@ impl Stub {
     }
 
     /// Whether this is `insn` with its operands where [`Vector::run`] puts them, and can't do anything else.
+    ///
+    /// SHA and AES pass here on any host. Without them the stub is #UD, so a guest there must not be offered them.
     fn is(&self, insn: &Insn) -> bool {
-        let Ok(own) = decode(&Model::ANDROID, Mode::Bits64, &self.bytes[..self.len], 0) else { return false };
+        let Ok(own) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, &self.bytes[..self.len], 0) else { return false };
         let same = |(own, guest): (Operand, Operand)| match (own, guest) {
             (Operand::Reg(a), Operand::Reg(b)) if b.is_gpr() => a.is_gpr() && a.number() == 0 && a.size() == b.size() && b.size() >= 4,
             (Operand::Reg(a), Operand::Reg(b)) => a == b && (a.is_xmm() || a.is_mm() || a.is_st()),

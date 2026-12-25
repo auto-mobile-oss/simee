@@ -10,7 +10,7 @@ use std::time::Instant;
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Insn, Mode, Model, Op, Operand, decode};
 use emu_x86interp::{By, Env, Flush, step};
-use simee_emu_x86run::Vector;
+use simee_emu_x86run::{Vector, sha_aes};
 
 /// Flat memory from address 0, and the CPU.
 struct Guest {
@@ -24,7 +24,7 @@ impl Guest {
     }
 
     fn run(&mut self, s: &mut CpuState, bytes: &[u8]) -> Result<(), Exception> {
-        let insn = decode(&Model::ANDROID, Mode::Bits64, bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"));
+        let insn = decode(&offered(), Mode::Bits64, bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"));
         step(s, self, &insn).map(|_| ())
     }
 
@@ -130,6 +130,11 @@ fn host() -> (u32, [u16; 3]) {
     (mxcsr & !0x3f, [env[0] as u16, env[1] as u16, env[2] as u16])
 }
 
+/// What a guest is offered on this CPU.
+fn offered() -> Model {
+    if sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -169,7 +174,7 @@ fn every_form(mut each: impl FnMut(&[u8], Insn)) {
     let mut one = |bytes: &[u8]| {
         let mut padded = [0; 15];
         padded[..bytes.len()].copy_from_slice(bytes);
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, &padded, 0x1000) else { return };
+        let Ok(insn) = decode(&offered(), Mode::Bits64, &padded, 0x1000) else { return };
         let vector = insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_xmm() || r.is_mm()));
         if vector || matches!(insn.opcode().1[0], 0xd8..=0xdf) {
             each(insn.bytes(), insn);
@@ -288,6 +293,58 @@ fn singles_are_what_the_cpu_makes_of_them() {
         "roundps xmm0, xmm1, 4 #" => [0x66, 0x0f, 0x3a, 0x08, 0xc1, 4], [0x66, 0x0f, 0x3a, 0x08, 0x03, 4];
         "pmaddwd" => [0x66, 0x0f, 0xf5, 0xc1], [0x66, 0x0f, 0xf5, 0x03];
         "pshufb" => [0x66, 0x0f, 0x38, 0x00, 0xc1], [0x66, 0x0f, 0x38, 0x00, 0x03];
+    );
+}
+
+/// SHA and AES are the CPU's own, with XMM0 as the operand that `sha256rnds2` doesn't name.
+#[test]
+fn sha_and_aes_are_what_the_cpu_makes_of_them() {
+    if !sha_aes() {
+        eprintln!("skipped: this CPU has no SHA or no AES");
+        return;
+    }
+    macro_rules! check {
+        ($guest:ident, $random:ident, $($insn:literal => $bytes:expr;)*) => {$({
+            for _ in 0..1000 {
+                let mut values: [u128; 3] = std::array::from_fn(|_| u128::from($random.next()) << 64 | u128::from($random.next()));
+                let before = values;
+                // SAFETY: loads and stores a local.
+                unsafe {
+                    asm!("movups xmm0, [{v}]", "movups xmm1, [{v} + 16]", "movups xmm2, [{v} + 32]", $insn, "movups [{v} + 16], xmm1",
+                         v = in(reg) &mut values, out("xmm0") _, out("xmm1") _, out("xmm2") _);
+                }
+                $guest.memory[DATA as usize..][..16].copy_from_slice(&before[2].to_le_bytes());
+                // xmm1, xmm2 and xmm1, [rbx]
+                for modrm in [0xca, 0x0b] {
+                    let mut bytes = $bytes.to_vec();
+                    let at = bytes.iter().rposition(|b| *b == 0xca).expect("a ModRM byte");
+                    bytes[at] = modrm;
+                    let mut s = state();
+                    (0..3).for_each(|n| set_xmm(&mut s, n, before[n]));
+                    $guest.ok(&mut s, &bytes);
+                    assert_eq!([0, 1, 2].map(|n| xmm(&s, n)), [before[0], values[1], before[2]], "{} {before:x?} {bytes:02x?}", $insn);
+                }
+            }
+        })*};
+    }
+    let (mut guest, mut random) = (Guest::new(), Random(3));
+    check!(guest, random,
+        "sha1nexte xmm1, xmm2" => [0x0f, 0x38, 0xc8, 0xca];
+        "sha1msg1 xmm1, xmm2" => [0x0f, 0x38, 0xc9, 0xca];
+        "sha1msg2 xmm1, xmm2" => [0x0f, 0x38, 0xca, 0xca];
+        "sha256rnds2 xmm1, xmm2, xmm0" => [0x0f, 0x38, 0xcb, 0xca];
+        "sha256msg1 xmm1, xmm2" => [0x0f, 0x38, 0xcc, 0xca];
+        "sha256msg2 xmm1, xmm2" => [0x0f, 0x38, 0xcd, 0xca];
+        "sha1rnds4 xmm1, xmm2, 0" => [0x0f, 0x3a, 0xcc, 0xca, 0];
+        "sha1rnds4 xmm1, xmm2, 1" => [0x0f, 0x3a, 0xcc, 0xca, 1];
+        "sha1rnds4 xmm1, xmm2, 2" => [0x0f, 0x3a, 0xcc, 0xca, 2];
+        "sha1rnds4 xmm1, xmm2, 3" => [0x0f, 0x3a, 0xcc, 0xca, 3];
+        "aesimc xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xdb, 0xca];
+        "aesenc xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xdc, 0xca];
+        "aesenclast xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xdd, 0xca];
+        "aesdec xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xde, 0xca];
+        "aesdeclast xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xdf, 0xca];
+        "aeskeygenassist xmm1, xmm2, 0x1b" => [0x66, 0x0f, 0x3a, 0xdf, 0xca, 0x1b];
     );
 }
 
@@ -454,7 +511,7 @@ fn speed_of_a_stub() {
     ] {
         let mut s = state();
         s.fpu.0[4] = 0xff;
-        let insn = decode(&Model::ANDROID, Mode::Bits64, bytes, s.rip).expect("an instruction");
+        let insn = decode(&offered(), Mode::Bits64, bytes, s.rip).expect("an instruction");
         let mut rounds: Vec<f64> = (0..15)
             .map(|_| {
                 let start = Instant::now();

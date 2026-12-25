@@ -12,7 +12,7 @@ fn every(mut f: impl FnMut(&[u8], &Insn)) {
     let mut one = |bytes: &[u8]| {
         let mut padded = [0; 15];
         padded[..bytes.len()].copy_from_slice(bytes);
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, &padded, user().pc) else { return };
+        let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, &padded, user().pc) else { return };
         let vector = insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_xmm() || r.is_mm()));
         if vector || matches!(insn.opcode().1[0], 0xd8..=0xdf) || matches!(insn.op(), Op::Ldmxcsr | Op::Stmxcsr | Op::Emms) {
             f(&padded[..insn.len()], &insn);
@@ -59,6 +59,9 @@ fn all_but_a_few_are_translated() {
     });
     let expect = ["Emms", "Fldenv", "Fnsave", "Fnstenv", "Frstor", "Maskmovdqu", "Maskmovq"];
     assert_eq!(left.iter().map(String::as_str).collect::<Vec<_>>(), expect);
+    let new = ["Sha1rnds4", "Sha1nexte", "Sha1msg1", "Sha1msg2", "Sha256rnds2", "Sha256msg1", "Sha256msg2"];
+    let aes = ["Aesenc", "Aesenclast", "Aesdec", "Aesdeclast", "Aesimc", "Aeskeygenassist"];
+    assert!(new.iter().chain(&aes).all(|op| taken.contains(*op)), "{taken:?}");
     assert!(taken.len() > 300, "{} instructions: {taken:?}", taken.len());
 }
 

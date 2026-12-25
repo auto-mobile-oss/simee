@@ -211,7 +211,7 @@ pub(crate) fn mode_of(s: &CpuState) -> Mode {
 }
 
 pub(crate) fn insn(s: &CpuState, bytes: &[u8]) -> Insn {
-    decode(&Model::ANDROID, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
+    decode(&Model::ANDROID_SHA_AES, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
 }
 
 /// Decodes and runs one instruction at RIP.

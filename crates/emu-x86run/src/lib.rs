@@ -41,10 +41,10 @@ pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub use elsewhere::{Area, CodeMemory, Remote, Vector};
+pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
 pub use ram::{HostPage, Memory};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use vector::Vector;
+pub use vector::{Vector, sha_aes};
 
 use emu_x86cache::BlockId;
 use emu_x86cpu::Exception;

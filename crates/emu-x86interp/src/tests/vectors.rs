@@ -552,3 +552,29 @@ fn an_operand_reaches_the_operation_as_it_is_in_memory() {
         assert_eq!((s.gpr[1], s.gpr[2]), (size, 0x10 + size - 1), "{bytes:02x?}");
     }
 }
+
+/// SHA and AES are the CPU's, with an operand that has to be aligned and what every SSE instruction checks first.
+#[test]
+fn sha_and_aes_are_sse_instructions_with_an_aligned_operand() {
+    // sha256rnds2 xmm0, [rbx]; aesenc; sha1rnds4 with a constant; aeskeygenassist
+    const FORMS: [&[u8]; 4] =
+        [&[0x0f, 0x38, 0xcb, 0x03], &[0x66, 0x0f, 0x38, 0xdc, 0x03], &[0x0f, 0x3a, 0xcc, 0x03, 1], &[0x66, 0x0f, 0x3a, 0xdf, 0x03, 1]];
+    for bytes in FORMS {
+        let mut ram = Ram { fill: 0x5a, ..Ram::default() };
+        ram.operation = Some(|s, memory| {
+            let memory: &[u8] = memory.expect("a memory operand");
+            set_xmm(s, 0, u128::from_le_bytes(memory.try_into().expect("16 bytes")));
+            Ok(())
+        });
+        let mut s = ready(Mode::Bits64);
+        ok(&mut s, &mut ram, bytes);
+        assert_eq!(xmm(&s, 0), u128::from_le_bytes([0x5a; 16]), "{bytes:02x?}");
+        let mut s = ready(Mode::Bits64);
+        s.gpr[3] += 8;
+        assert_eq!(fault(&s, &ram, bytes), Exception::protection(0), "{bytes:02x?}");
+        s.cr0 |= cr0::TS;
+        assert_eq!(fault(&s, &ram, bytes), Exception::no_fpu(), "{bytes:02x?}");
+        s.cr4 &= !cr4::OSFXSR;
+        assert_eq!(fault(&s, &ram, bytes), Exception::undefined(), "{bytes:02x?}");
+    }
+}
