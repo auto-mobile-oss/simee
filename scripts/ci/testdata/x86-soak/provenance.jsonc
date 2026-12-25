@@ -10,6 +10,7 @@
     "soft-anr-no-stacks.txt": "run 51759881537 of x86-soak.yml, commit 2643b69404fa, soft-1, API 36 default: a whole file of /data/anr, of a process that never gave its stacks",
     "kvm12-anr-receiver.txt, kvm12-anr-receiver.logcat": "the same run, kvm-12-1: KVM with 12% of a CPU; the first 12 lines of a file of /data/anr, and logcat's lines of the same ANR",
     "soft-network-stack.logcat, soft-tsc.log": "run 51751671950 of the branch x86-bench/sysdeath, commit d6770351881d, job orig 2, boots orig-3 and orig-1: the translator with Android's own timeouts",
+    "soft-vulkan-order.txt": "run 51815443246 of x86-soak.yml, emu ff021442ed2a, host-2, soft, boot-1.stuck-3: of `debuggerd -b` on the app whose page hangs, the two threads that wait for each other",
     "soft-tsc-warp.log": "run 51798641347 of x86-soak.yml, emu ff021442ed2a (work/x86-next 59016a334), job 36-google-tv, 4 vCPUs on a Xeon 8573C: the guest saw its TSC go back between two vCPUs",
     "qemu-hci.logcat": "run 51735213490 of x86-seam.yml, commit 4830a7ee756f, x86-seam-android's qemu: patched QEMU without KVM",
     // On KVM (EMU_X86_BOARD=native). Run 51730929362 of x86-images.yml on main, commit 869ef24ee047.

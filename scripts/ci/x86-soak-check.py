@@ -20,6 +20,7 @@ import math
 import re
 import statistics
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -95,6 +96,21 @@ def once(events):
         elif isinstance(e.boot, int) and isinstance(twin.boot, int):
             twin.boot = min(twin.boot, e.boot)
     return sorted(out, key=lambda e: e.at)
+
+
+def vulkan_order(text):
+    """Whether `debuggerd -b` of an app shows the deadlock of the guest's Vulkan driver with gfxstream's order of commands.
+
+    One thread submits and waits for the host's answer with the driver's lock held. Another has the number that the host
+    waits for, and waits for that lock before it sends. Both have to be there, in one process.
+    """
+    for process in re.split(r"(?m)^(?:==== stacks of |-----  ?pid )", text):
+        threads = re.split(r'(?m)^"[^"\n]*" sysTid=', process)[1:]
+        submits = any("::on_vkQueueSubmit" in t and "VkEncoder::vkQueueWaitIdle(" in t and "AddressSpaceStream::" in t for t in threads)
+        holds = any("recursive_mutex::lock(" in t and "DestroyMapping::mapHandles_" in t and "VkEncoder::vk" in t for t in threads)
+        if submits and holds:
+            return True
+    return False
 
 
 # --- Logs -------------------------------------------------------------------------------------------------------------
@@ -373,6 +389,7 @@ RULES = {
     **{s: f"step: {s}" for s in STEPS},
     "webview": "step: webview, whose page works out the right answers",
     "frames": "that page gets its frames",
+    "vulkan-order": "no page waits for good on the guest's Vulkan driver and gfxstream's order of commands, KVM's either",
     "native-crash": "no process ends by a fatal signal",
     "java-crash": "no app or service ends by an exception",
     "anr": "none that doesn't respond",
@@ -394,6 +411,8 @@ RULES = {
 ORDER = list(RULES)
 # Known from other runs to be the image's own, whether or not this run's control shows it.
 KNOWN = {"bootanimation-mutex": "QEMU has, in other runs"}
+# Known to be nobody's CPU: told apart, by its stacks alone, on every arm. A page that hangs otherwise fails.
+APART = ("vulkan-order",)
 STRETCH = 10
 # API 37.2's /vendor/build.prop sets this, over emu's own. Its soak keeps it, so what runs out of time there is told apart.
 IMAGES_OWN_STRETCH = 3
@@ -469,11 +488,32 @@ def shard(path):
         elif e["ok"] is False:
             note = str(e["note"] or "failed")
             s.events.append(Event(rule, e["what"], plain(note), note, f"{e['t']:.0f} s", e["boot"]))
+    ordered(path, s)
     samples(path, s)
     logs(path, s)
+    # The app that hangs so doesn't respond either.
+    hung = [e for e in s.events if e.rule == "vulkan-order"]
+    for e in s.events:
+        if e.rule == "anr" and base(e.who) == APP and any(h.boot == e.boot and 0 <= e.at - h.at < 600 for h in hung):
+            e.rule, e.line = "vulkan-order", f"{e.line}; after that page"
     for e in s.events:
         e.arm, e.shard = s.arm, label(path)
     return s
+
+
+def ordered(path, s):
+    """Takes the pages that the known deadlock stopped out of the steps that failed."""
+    for step in [e for e in s.steps if e["what"] in ("webview", "frames") and e["ok"] is False and e.get("asked")]:
+        try:
+            stacks = read(path / f"boot-{step['boot']}.stuck-{step['asked']}")
+        except OSError:
+            continue
+        if vulkan_order(stacks):
+            step["ok"] = None
+            s.events = [e for e in s.events if (e.who, e.boot, e.when) != (step["what"], step["boot"], f"{step['t']:.0f} s")]
+            line = f"{step['note'] or 'no answer'}: one thread in vkQueueWaitIdle within a submit, another at the driver's lock"
+            at = seconds(time.strftime("%m-%d %H:%M:%S", time.gmtime((s.run.get("began") or 0) + step["t"])))
+            s.events.append(Event("vulkan-order", APP, "deadlock", line, f"{step['t']:.0f} s", step["boot"], at=at))
 
 
 def samples(path, s):
@@ -689,7 +729,7 @@ def soak(paths, runs):
     def fails(e):
         if e.rule in ("complete", "cpu") or is_control(e.arm):
             return e.rule in ("complete", "cpu")
-        if apart(e):
+        if apart(e) or e.rule in APART:
             return False
         same_too = {k.arm for k in twins(e) if excuses(k.arm)}
         return e.rule not in KNOWN and all(oftener(tries(e.rule, e.arm), tries(e.rule, a)) for a in same_too)
@@ -728,7 +768,7 @@ def soak(paths, runs):
             if any(map(fails, mine)):
                 said += " **FAIL**"
             elif mine and not is_control(arm):
-                said += ", told apart below" if any(map(apart, mine)) else ", the image's own"
+                said += ", told apart below" if rule in APART or any(map(apart, mine)) else ", the image's own"
             elif not mine and said not in ("too short to tell", "not tried") and not said.startswith("can't"):
                 said += " ok"
             row.append(said)
@@ -770,6 +810,13 @@ def soak(paths, runs):
             (a, x), (b, y) = [(sum(apart(e) and e.arm == w for e in events), sum(uptime(s) for s in own if s.arm == w)) for w in (arm, "qemu")]
             if qemu and not is_control(arm) and denser((a, x), (b, y)):
                 out += ["", f"**{cell(arm)} runs out of time clearly more often than QEMU**: {a} in {x:.1f} hours, QEMU {b} in {y:.1f}."]
+    if any(e.rule in APART for e in events):
+        rates = []
+        for arm in arms:
+            pages = sum(e["what"] == "webview" for s in of[arm] for e in s.steps)
+            hung = sum(e.arm == arm and e.why == "deadlock" for e in events)
+            rates += [f"{cell(arm)} {hung} of {pages} pages"] if pages else []
+        out += ["", f"The deadlock of the guest's Vulkan driver with gfxstream's order of commands, known by its stacks, fails nothing: {', '.join(rates)}."]
     out += power(arms, tries, {a: sum(map(uptime, of[a])) for a in arms}, {a: sum(e["what"] in ("boot", "reboot") and bool(e["ok"]) for s in of[a] for e in s.steps) for a in arms})
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]
@@ -792,7 +839,7 @@ def soak(paths, runs):
             if too == "no" and (others := sorted({base(k.who) for k in control if (k.rule, k.why) == (e.rule, e.why)})):
                 too = f"no, but for the same reason in {cell(', '.join(others))}"
             where = " ".join(str(x) for x in (e.shard, "" if e.boot in ("-", None) else f"boot {e.boot}", e.when) if x)
-            rows.append(["**FAIL**" if fails(e) else "apart" if apart(e) else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
+            rows.append(["**FAIL**" if fails(e) else "apart" if apart(e) or e.rule in APART else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
         out += ["", "### What went wrong", "", *table(rows)]
     if notes := [n for s in shards for n in s.notes]:
         out += ["", *(f"- {cell(n)}" for n in notes[:20])]

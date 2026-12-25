@@ -141,6 +141,30 @@ class Soak(Case):
         self.assertEqual({line.split("**")[1] for line in others} - {"FAIL"}, {rule}, "no other rule fails")
         return out
 
+    def test_the_known_deadlock_of_the_driver_is_told_apart(self):
+        stacks = real("soft-vulkan-order.txt")
+        page = {"what": "frames", "note": "stalled at frame 9 of 30", "asked": 3, "t": 100}
+        # Its app doesn't respond a minute later, by the guest's clock, which `began` is on too.
+        anr = START + (
+            "01-01 00:19:00.000   600   700 E ActivityManager: ANR in dev.simee.soak (dev.simee.soak/.Main)\n"
+            "01-01 00:19:00.000   600   700 E ActivityManager: PID: 2935\n"
+            "01-01 00:19:00.000   600   700 E ActivityManager: Reason: Input dispatching timed out\n"
+        )
+        self.shard("kvm")
+        hung = self.shard("soft", events=[page], files={"boot-1.stuck-3": stacks}, logcat=anr)
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("2, told apart below", self.row(out, "**vulkan-order**"))
+        self.assertIn("soft 1 of 1 pages", out)
+        # Either thread alone is another hang, and so is one that nobody looked into.
+        one, two = stacks.split('"Chrome_InProcGp"')
+        for other in (one, two, ""):
+            (hung / "boot-1.stuck-3").write_text(other)
+            code, out = self.check("soak")
+            self.assertEqual(code, 1, out)
+            self.assertIn("**FAIL**", self.row(out, "**frames**"))
+            self.assertIn("**FAIL**", self.row(out, "**anr**"))
+
     def test_all_is_well(self):
         self.shard("soft")
         self.shard("kvm")

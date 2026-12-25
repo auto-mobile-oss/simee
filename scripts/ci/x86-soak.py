@@ -248,7 +248,7 @@ class Soak:
         return time.monotonic() - self.zero
 
     def note(self, what, ok, took=0.0, note=""):
-        event = {"t": round(self.now(), 1), "boot": self.boot, "round": self.round, "what": what, "ok": ok}
+        event = {"t": round(self.now(), 1), "boot": self.boot, "round": self.round, "what": what, "ok": ok, "asked": self.asked}
         event |= {"took": round(took, 1), "note": " ".join(str(note).split())[:400]}
         with self.lock, (self.out / "events.jsonl").open("a") as f:
             f.write(json.dumps(event) + "\n")
