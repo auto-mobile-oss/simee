@@ -562,8 +562,10 @@ an element", and may name a field by the caption before it.
 
 - The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
 - The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
-- Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app changed
-  the text's case, spacing or punctuation, and `observed` is what it holds.
+- Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app
+  formatted the text that was typed, and `observed` is what it holds. Formatting is AutoMobile's rule: spaces, the commas between
+  thousands, and the parentheses and dashes of a phone number. A changed sign, decimal point, letter case or address is an error.
+- A text field is left alone only when it already holds exactly `value`.
 - A secure field shows only bullets, so it is typed on every call and its `verified` is null.
 - No field is started after `timeout_ms` (45000, at most 120000).
 

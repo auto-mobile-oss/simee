@@ -150,6 +150,25 @@ fn a_scoped_token_without_a_session_is_confined_too() {
 }
 
 #[test]
+fn a_scoped_token_keeps_the_toolsets_it_was_opened_with() {
+    let mut farm = Farm::new("scope-choosing");
+    let (_, token) = farm.open("s-one", "phone-a", 3600, json!({"toolsets": ["core"]}));
+    let mut client = Client::connect(farm.running.addr());
+    client.token = Some(token.clone());
+    let found = client.call("server/discover", modern(json!({}), false))["result"].clone();
+    assert_eq!(found["capabilities"]["tools"], json!({}), "{found}");
+    assert!(found["instructions"].as_str().is_some_and(|i| !i.contains("set_tool_enabled")), "{found}");
+    assert!(!names(&client.call("tools/list", modern(json!({}), false))).iter().any(|t| t == "set_tool_enabled"));
+    let call = json!({"name": "set_tool_enabled", "arguments": {"toolsets": ["debug"]}});
+    let (reply, _) = client.request("tools/call", modern(call.clone(), false));
+    assert!(is_error(&reply.json()), "{reply:?}");
+    // The same over an older client's session.
+    let mut older = farm.scoped(&token);
+    let (reply, _) = older.request("tools/call", call);
+    assert!(is_error(&reply.json()), "{reply:?}");
+}
+
+#[test]
 fn the_toolsets_asked_for_are_the_only_ones_served() {
     let mut farm = Farm::new("scope-toolsets");
     let (_, token) = farm.open("s-one", "phone-a", 3600, json!({"toolsets": ["core"], "tools_disabled": ["screenshot"]}));
