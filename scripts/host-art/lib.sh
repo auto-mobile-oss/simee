@@ -73,9 +73,8 @@ hart_setup() {
   image=(-Ximage:"$art/apex/art_boot_images/javalib/boot.art")
   [[ $image_libcore == image || $own == 1 ]] && image=(-Xnoimage-dex2oat)
   if [[ $own == 1 ]]; then
-    # core-all.jar holds core-oj, core-libart, okhttp, ICU4J, conscrypt and Bouncy Castle; the
-    # image's apache-xml is plain Java and runs on it.
-    host_bcp=$art/framework/core-all.jar:$fw/apex/com.android.art/javalib/apache-xml.jar
+    # core-all.jar holds all of the seven above.
+    host_bcp=$art/framework/core-all.jar
     host_loc=$host_bcp
   fi
 

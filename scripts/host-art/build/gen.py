@@ -335,6 +335,8 @@ class Gen:
         m = self.bp.module(name)
         if m is not None and m.type.startswith("art_cc"):
             f = list(self.ov["art_cflags"]) + f
+        # __FILE__ in a log line or a check names the source, not this machine's directories.
+        f += [f"-ffile-prefix-map={d}/=" for d in (self.out, self.tree, HERE)]
         return [shlex.quote(y) for x in f for y in (shlex.split(x) if " " in x and not x.startswith("-D") else [x])] + [shlex.quote(x) for x in extra]
 
     # ---- ninja
