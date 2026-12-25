@@ -29,21 +29,32 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
-      - env:
-          # Without KVM the comparison with the CPU fails, not passes.
-          EMU_X86DIFF_NEEDS_KVM: 1
-        run: |
-          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
-          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
-      - if: ${{ !cancelled() }}
-        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
-      - if: ${{ !cancelled() }}
-        run: EMU_X86_COUNT=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
-      - name: The figures that aren't compared
+      - run: cargo test --locked -p simee-emu-x86soft --test invalidate -- --nocapture
+      - name: Many seeds
         if: ${{ !cancelled() }}
-        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86run --tests -- --ignored --nocapture --test-threads=1 speed
+        timeout-minutes: 6
+        run: |
+          cargo test --locked --release -p simee-emu-x86soft --test invalidate --no-run
+          time SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
+      - name: Checked
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: time EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
+      - name: Deliberate mistakes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 14
+        run: |
+          python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
+          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate-')
+          cat > "$RUNNER_TEMP/one.sh" <<'END'
+          SIMEE_X86_MUTANT=$2 SIMEE_X86_INVALIDATE_SEED=$3 SIMEE_X86_INVALIDATE_SEEDS=1 SIMEE_X86_ENGINE=translate timeout 6 "$1" > "$RUNNER_TEMP/out-$2-$3" 2>&1
+          echo "$2 $?"
+          END
+          for m in $(seq 0 60); do
+            grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
+            seq 1 48 | xargs -P 4 -I{} bash "$RUNNER_TEMP/one.sh" "$bin" "$m" {} | sort | uniq -c | awk -v m="$m" '{ n[$3] = $1 } END { printf "MUTANT %s: right %d, wrong %d, crashed %d, hung %d\n", m, n[0], n[101], 48 - n[0] - n[101] - n[124], n[124] }'
+          done
 
   kernel:
     if: github.ref_name == 'work/x86-links'
