@@ -8,6 +8,7 @@ The bookkeeping of simee's own CPU translator (#4827, docs/design/x86-translator
 - `cache.rs` (`Cache`: finding, publishing, linking and forgetting blocks; `Watched`, `Settling`, `Source`: the steps of a translation, in order)
 - `grace.rs` (`Grace`, `Inside`, `Waiting` and `Exclusive`: which vCPUs may be in translated code, and waiting until none is)
 - `host.rs` (`Host` and `Patch`: what the cache asks of the memory that holds the code)
+- `index.rs` (which block's code is where, its points and its page's number: read without a lock by who is in it)
 - `lib.rs` (what is exported, and a vCPU's loop in short)
 - `lines.rs` (which lines of RAM hold code, and which pages may have write tags; read without a lock)
 - `once.rs` (which lines each vCPU may be storing to without a write tag, beside code in the same page)
