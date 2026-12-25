@@ -172,6 +172,12 @@ impl Blocks for Table {
     }
 }
 
+/// Whether an x87 store has just been held back by an exception: it touched no memory (SDM 1, 8.5.1), where generated
+/// code looked for its page first.
+fn held_back(s: &CpuState, insn: &Insn) -> bool {
+    matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
+}
+
 /// Room for one case's blocks, which are translated for it alone.
 const CODE: u32 = 1 << 20;
 
@@ -229,6 +235,10 @@ impl Generated {
         let mut found: HashMap<u64, Block> = HashMap::new();
         for _ in 0..10_000 {
             let s = self.area.registers().clone();
+            // From a `popf` that crosses a page, which the interpreter runs.
+            if s.rflags & rflags::TF != 0 {
+                return End::Unsupported("single-stepping".into());
+            }
             let (insn, page) = match self.fetch(&s) {
                 Ok(it) => it,
                 Err(e) => return vectored(e),
@@ -279,26 +289,19 @@ impl Generated {
                     assert!(!matches!(left, Left::Exception(own) if own != e), "{left:?}, not {e:?}");
                     return vectored(e);
                 }
-                assert!(left == Left::Interpret, "{left:?} for {insn:?}, which doesn't fault");
+                assert!(left == Left::Interpret || held_back(self.area.state(), &insn), "{left:?} for {insn:?}, which doesn't fault");
             }
         }
         End::Hang
     }
 
-    /// Has the interpreter run the instruction. Its fault, if it raises one.
+    /// Has the interpreter run the instruction. Its fault, if it raises one, with the state as it left it: a repeated
+    /// string instruction's has moved on.
     fn step(&mut self, insn: &Insn) -> Option<Exception> {
         let mut s = self.area.state().clone();
-        match step(&mut s, &mut self.machine, insn) {
-            Ok(_) => {
-                *self.area.state() = s;
-                None
-            }
-            Err(e) => {
-                // #XM leaves MXCSR's flags of it.
-                self.area.state().fpu = s.fpu;
-                Some(e)
-            }
-        }
+        let done = step(&mut s, &mut self.machine, insn);
+        *self.area.state() = s;
+        done.err()
     }
 
     fn one(&mut self, case: &Case) -> Outcome {

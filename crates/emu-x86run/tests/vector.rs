@@ -235,11 +235,12 @@ fn every_form_runs() {
         // Only the registers it names, but for the ones that aren't named.
         let named = |o: Operand, n: usize| matches!(o, Operand::Reg(r) if r.is_gpr() && r.number() == n);
         for n in 0..16 {
-            let implicit = n == 0 && insn.op() == Op::Fnstsw || n == 1 && matches!(insn.op(), Op::Pcmpestri | Op::Pcmpistri);
+            let implicit =
+                n == 0 && insn.op() == Op::Fnstsw || n == 1 && matches!(insn.op(), Op::Pcmpestri | Op::Pcmpestri64 | Op::Pcmpistri);
             if !implicit && !insn.operand(0).is_some_and(|o| named(o, n)) {
                 assert_eq!(s.gpr[n], expect.gpr[n], "{bytes:02x?} register {n}");
             }
-            let implicit = n == 0 && matches!(insn.op(), Op::Pcmpestrm | Op::Pcmpistrm);
+            let implicit = n == 0 && matches!(insn.op(), Op::Pcmpestrm | Op::Pcmpestrm64 | Op::Pcmpistrm);
             if !implicit && !matches!(insn.operand(0), Some(Operand::Reg(r)) if r.is_xmm() && r.number() == n) {
                 assert_eq!(xmm(&s, n), xmm(&expect, n), "{bytes:02x?} xmm{n}");
             }
@@ -376,8 +377,8 @@ fn the_x87_works_and_its_exceptions_wait() {
     let pi_1 = [0x1a, 0x61, 0xb4, 0x10, 0x51, 0xed, 0x87, 0x84, 0x01, 0x40];
     assert_eq!(st0(&s), pi_1);
     assert_eq!((word(&s, 2) >> 11 & 7, s.fpu.0[4]), (7, 0x80));
-    // The pointers are the guest's: the last instruction, DE C1.
-    assert_eq!((word(&s, 6), u64::from_le_bytes(s.fpu.0[8..16].try_into().expect("8 bytes"))), (0x6c1, 0x1004));
+    // The pointer is the guest's: the last instruction, whose opcode isn't kept without an exception.
+    assert_eq!((word(&s, 6), u64::from_le_bytes(s.fpu.0[8..16].try_into().expect("8 bytes"))), (0, 0x1004));
     // fstp tword [rbx]; fld tword [rbx] again; fistp qword [rbx]
     let value = st0(&s);
     guest.ok(&mut s, &[0xdb, 0x3b]);

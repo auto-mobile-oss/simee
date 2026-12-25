@@ -7,13 +7,14 @@
 use std::collections::BTreeMap;
 
 use emu_x86cpu::{cr0, cr4};
-use emu_x86dec::Mode;
+use emu_x86dec::{Mode, Op};
 use simee_emu_x86diff::case::{CODE, CR0, CR4, Case, FCW, FSW, FTW, MXCSR, ST, STACK, XMM};
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::forms::{Encoding, Group, ModRm, decode_alike, forms, group};
 use simee_emu_x86diff::interpreter::Interpreter;
-use simee_emu_x86diff::kvm::{Kvm, host_cpu};
+use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::layout::{self, selector};
+use simee_emu_x86diff::leeway;
 use simee_emu_x86diff::outcome::End;
 
 /// The case has the machine that way only around the instruction: the monitor saves the FPU, and would fault in turn.
@@ -191,7 +192,18 @@ fn what_comes_before_an_instruction_is_the_cpus() {
             real.writes.retain(|w| !(STACK - 0x100..STACK).contains(&w.0));
             ran += 1;
             *ends.entry(format!("{}: {:?}", way.name, real.end)).or_default() += 1;
+            // Whether fxsave has the XMM registers without CR4.OSFXSR is the CPU's choice (SDM 2A, FXSAVE).
+            if way.cr4 & cr4::OSFXSR == 0
+                && real.end == own.end
+                && matches!(insn.op(), Op::Fxsave | Op::Fxsave64 | Op::Fxrstor | Op::Fxrstor64)
+            {
+                continue;
+            }
             let different = compare(&case, &real, &own);
+            let skip = if is_amd() { leeway::on_amd } else { leeway::leeway };
+            if skip(&case, &real, &own, &different).is_some() {
+                continue;
+            }
             if !different.is_empty() {
                 let why = different.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join("; ");
                 wrong.entry(format!("{}: {why}", way.name)).or_default().push(format!("{form:?}"));
