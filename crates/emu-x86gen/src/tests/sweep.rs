@@ -153,12 +153,15 @@ fn a_pop_whose_displacement_wraps_is_the_interpreters() {
 /// Flags that nobody reads may be nowhere by the time the counter is read, which changes the host's.
 #[test]
 fn the_counter_after_flags_nobody_wants() {
+    let apart = HostCpu { tsc: true, apart: true, ..HostCpu::default() };
     // cmp rax, 1; mov eax, 5; rdtsc or rdtscp; add ebx, ecx; hlt
     for counter in [&[0x0f, 0x31][..], &[0x0f, 0x01, 0xf9]] {
         let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x01, 0xcb, 0xf4]].concat();
         assert!(block(&kernel(), &code).is_some());
+        assert!(block_on(apart, &kernel(), &code).is_some());
         // The same where somebody does: setb bl instead of the add.
         let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x0f, 0x92, 0xc3, 0xf4]].concat();
         assert!(block(&kernel(), &code).is_some());
+        assert!(block_on(apart, &kernel(), &code).is_some());
     }
 }

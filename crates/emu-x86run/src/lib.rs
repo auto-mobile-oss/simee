@@ -15,6 +15,7 @@
 //! - A TLB entry's host address comes from a [`HostPage`], which only a [`Memory`] makes. An area forgets
 //!   its entries when it is run with another memory, or after one of the memory's mappings went away.
 
+mod apart;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

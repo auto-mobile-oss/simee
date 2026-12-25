@@ -1126,10 +1126,28 @@ impl Gen<'_> {
             // The ones before it may be nowhere by now.
             self.flags = Flags { host: false, saved: false, source: None };
         }
-        // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
-        self.asm.bytes(if aux { &[0x0f, 0xae, 0xe8, 0x0f, 0x31] } else { &[0x0f, 0x31] });
+        if self.host.apart {
+            // Only RDTSCP says of which CPU the counter is, and it writes ECX. mov r10, rcx; rdtscp
+            if !aux {
+                self.asm.bytes(&[0x49, 0x89, 0xca]);
+            }
+            self.asm.bytes(&[0x0f, 0x01, 0xf9]);
+        } else {
+            // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
+            self.asm.bytes(if aux { &[0x0f, 0xae, 0xe8, 0x0f, 0x31] } else { &[0x0f, 0x31] });
+        }
         // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
         self.asm.bytes(&[0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0]);
+        if self.host.apart {
+            // and ecx, CPU_NUMBER; mov rdx, gs:[APART]; mov ecx, [rdx + rcx * 4]; add rax, rcx; mov rcx, r10
+            self.asm.bytes(&[0x81, 0xe1]);
+            self.asm.bytes(&area::CPU_NUMBER.to_le_bytes());
+            self.asm.load(RDX, Rm::area(area::APART), 8);
+            self.asm.bytes(&[0x8b, 0x0c, 0x8a, 0x48, 0x01, 0xc8]);
+            if !aux {
+                self.asm.bytes(&[0x4c, 0x89, 0xd1]);
+            }
+        }
         self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);
         self.asm.bytes(&[0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 32, 0x89, 0xc0]);
         if aux {

@@ -242,6 +242,8 @@ pub struct HostCpu {
     pub bmi2: bool,
     /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
     pub tsc: bool,
+    /// The host's CPUs' counters are apart, and [`area::APART`] leads to what to add to each. Without it that word isn't used.
+    pub apart: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
 }
@@ -486,6 +488,12 @@ pub mod area {
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
     pub const RUNTIME: usize = 0x8f0;
+
+    /// With [`super::HostCpu::apart`]: the host address of 32 bits for each value of [`CPU_NUMBER`], which are added to the counter that was
+    /// read on that CPU.
+    pub const APART: usize = 0x9f0;
+    /// The bits of what RDTSCP gives in ECX that number the CPU.
+    pub const CPU_NUMBER: u32 = 0xfff;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;

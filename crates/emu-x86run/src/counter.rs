@@ -1,7 +1,10 @@
 //! The counter behind the guest's TSC: the host's own where it counts at one rate for ever, and a clock elsewhere.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Instant;
+
+use crate::apart::Apart;
 
 /// A counter that never stops or changes its rate, the same on every thread.
 ///
@@ -12,6 +15,19 @@ pub struct Counter {
     hosts: bool,
     hz: u64,
     start: Instant,
+    /// What to add to it, by the number of the CPU it was read on: [`crate::apart`]. `None` where the CPUs agree.
+    apart: Option<&'static Table>,
+}
+
+/// For every number that [`CPU_NUMBER`] leaves. A CPU that wasn't there when they were compared has 0.
+type Table = [u32; CPU_NUMBER as usize + 1];
+
+/// The part of what RDTSCP gives in ECX that is the CPU's number. That is the kernel's to say (SDM volume 2B, "RDTSCP"), so it is looked at
+/// on each CPU before it is relied on.
+const CPU_NUMBER: u32 = emu_x86gen::area::CPU_NUMBER;
+
+thread_local! {
+    static STAND_IN: Cell<Option<Counter>> = const { Cell::new(None) };
 }
 
 impl Default for Counter {
@@ -24,16 +40,61 @@ impl Counter {
     /// Measures the host's counter the first time, for about 20 ms.
     pub fn new() -> Counter {
         static ONE: OnceLock<Counter> = OnceLock::new();
-        *ONE.get_or_init(|| {
-            let start = Instant::now();
-            let steady = tsc::is_steady().then(tsc::measure).filter(|hz| *hz > 0);
-            Counter { hosts: steady.is_some(), hz: steady.unwrap_or(1_000_000_000), start }
-        })
+        STAND_IN.get().unwrap_or_else(|| *ONE.get_or_init(|| Counter::measured(&|_| 0, true)))
     }
 
-    /// Its value now.
+    /// For tests: a counter as on a host where each CPU's is ahead by `shift`, which is less than a million, for this thread's
+    /// [`Counter::new`] from now on. It is put right as it would be there if `corrects`. False where this host's CPUs can't be compared.
+    #[doc(hidden)]
+    pub fn stand_in(shift: fn(usize) -> u32, corrects: bool) -> bool {
+        let counter = Counter::measured(&shift, corrects);
+        STAND_IN.set(Some(counter));
+        counter.hosts
+    }
+
+    fn measured(shift: &(dyn Fn(usize) -> u32 + Sync), corrects: bool) -> Counter {
+        let start = Instant::now();
+        let clock = Counter { hosts: false, hz: 1_000_000_000, start, apart: None };
+        if !tsc::is_steady() {
+            return clock;
+        }
+        let (hz, cpus, apart) = tsc::measure(shift);
+        let add = match apart {
+            _ if hz == 0 => return clock,
+            Apart::Unusable if corrects => return clock,
+            Apart::By(add) if corrects => add,
+            _ => vec![0; cpus.len()],
+        };
+        let mut table: Table = [0; CPU_NUMBER as usize + 1];
+        for (&cpu, add) in cpus.iter().zip(add) {
+            table[cpu] = add + shift(cpu);
+        }
+        if table.iter().all(|add| *add == 0) {
+            return Counter { hosts: true, hz, start, apart: None };
+        }
+        // The CPU that it was read on has to be known at once.
+        if !tsc::knows_its_cpu(&cpus) {
+            return clock;
+        }
+        Counter { hosts: true, hz, start, apart: Some(Box::leak(Box::new(table))) }
+    }
+
+    /// Its value now, read after every load before it.
     pub fn now(&self) -> u64 {
-        if self.hosts { tsc::read() } else { self.start.elapsed().as_nanos() as u64 }
+        match self.apart {
+            _ if !self.hosts => self.start.elapsed().as_nanos() as u64,
+            None => tsc::read(),
+            Some(table) => {
+                let (counter, cpu) = tsc::read_with_cpu();
+                counter.wrapping_add(table[(cpu & CPU_NUMBER) as usize].into())
+            }
+        }
+    }
+
+    /// Where translated code finds what to add to `rdtsc`, for [`emu_x86gen::area::APART`]: 32 bits for each CPU's number. `None` where that is
+    /// nothing on any.
+    pub fn apart(&self) -> Option<u64> {
+        self.apart.map(|table| table.as_ptr() as u64)
     }
 
     /// How often it counts a second.
@@ -41,15 +102,18 @@ impl Counter {
         self.hz
     }
 
-    /// Whether it is what `rdtsc` answers, so that translated code may ask the CPU itself.
+    /// Whether it is what `rdtsc` answers, but for [`Counter::apart`], so that translated code may ask the CPU itself.
     pub fn is_hosts(&self) -> bool {
         self.hosts
     }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod tsc {
+pub(crate) mod tsc {
+    use std::arch::x86_64::{__cpuid, __rdtscp};
     use std::time::Duration;
+
+    use crate::apart::{self, Apart};
 
     pub fn read() -> u64 {
         // First every load before it: RDTSCP waits for those, and the guest's is this (SDM volume 2B, "RDTSCP").
@@ -58,6 +122,22 @@ mod tsc {
         // SAFETY: every x86-64 CPU has RDTSC, and Linux lets programs run it unless one asked for otherwise
         // (prctl(2), PR_SET_TSC).
         unsafe { std::arch::x86_64::_rdtsc() }
+    }
+
+    /// The counter and what the kernel put in the CPU's `IA32_TSC_AUX`, both of one CPU: RDTSCP reads them at once.
+    pub fn read_with_cpu() -> (u64, u32) {
+        let mut aux = 0;
+        // SAFETY: `knows_its_cpu` found that the CPUs have RDTSCP, and `aux` is a live word.
+        let counter = unsafe { __rdtscp(&mut aux) };
+        (counter, aux)
+    }
+
+    /// Whether RDTSCP says which of `cpus` it runs on, on each.
+    pub fn knows_its_cpu(cpus: &[usize]) -> bool {
+        // CPUID.80000001H:EDX bit 27 (SDM volume 2A, table 3-17).
+        let has = __cpuid(0x8000_0000).eax >= 0x8000_0001 && __cpuid(0x8000_0001).edx & 1 << 27 != 0;
+        let says = || cpus.iter().all(|&cpu| apart::pin(cpu) && (read_with_cpu().1 & super::CPU_NUMBER) as usize == cpu);
+        has && std::thread::scope(|scope| scope.spawn(says).join().unwrap_or(false))
     }
 
     /// Whether the kernel found that it counts at one rate, in every state the CPU sleeps in too. CPUID has a bit for both
@@ -90,27 +170,40 @@ mod tsc {
         (counter, clock)
     }
 
-    pub fn measure() -> u64 {
+    /// Its rate, and how far apart the host's CPUs are, which is found out in the time that the rate takes.
+    pub fn measure(shift: &(dyn Fn(usize) -> u32 + Sync)) -> (u64, Vec<usize>, Apart) {
         let (from, begin) = both();
-        std::thread::sleep(Duration::from_millis(20));
+        let cpus = apart::cpus();
+        let apart = apart::corrections(cpus.len(), &apart::measure(&cpus, &|cpu| shift(cpu).into()));
+        std::thread::sleep(Duration::from_millis(20).saturating_sub(Duration::from_nanos(clock().saturating_sub(begin))));
         let (to, end) = both();
         let ns = end.saturating_sub(begin).max(1);
-        (u128::from(to.wrapping_sub(from)) * 1_000_000_000 / u128::from(ns)) as u64
+        ((u128::from(to.wrapping_sub(from)) * 1_000_000_000 / u128::from(ns)) as u64, cpus, apart)
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod tsc {
+    use crate::apart::Apart;
+
     pub fn read() -> u64 {
         0
+    }
+
+    pub fn read_with_cpu() -> (u64, u32) {
+        (0, 0)
+    }
+
+    pub fn knows_its_cpu(_: &[usize]) -> bool {
+        false
     }
 
     pub fn is_steady() -> bool {
         false
     }
 
-    pub fn measure() -> u64 {
-        0
+    pub fn measure(_: &(dyn Fn(usize) -> u32 + Sync)) -> (u64, Vec<usize>, Apart) {
+        (0, Vec::new(), Apart::No)
     }
 }
 
