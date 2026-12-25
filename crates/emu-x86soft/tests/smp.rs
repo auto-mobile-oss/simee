@@ -3,13 +3,14 @@
 
 mod rig;
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::{Config, End, Engine, Machine, host_model, tsc_hz};
+use simee_emu_x86soft::{Board, Config, End, Engine, Machine, host_model, tsc_hz};
 
 type Asm = Result<(), IcedError>;
 
@@ -224,6 +225,82 @@ fn one_vcpus_triple_fault_ends_the_others() {
         .run();
         assert!(matches!(ran.ends[1], End::Shutdown(_)), "{mode:?}");
         assert_eq!((&ran.ends[0], &ran.ends[2]), (&End::Stopped, &End::Stopped), "{mode:?}");
+    }
+}
+
+/// A port of [`Breaks`].
+const BREAK: u32 = 0x70;
+
+/// The devices, with one more: writing to it panics.
+struct Breaks<'a>(&'a Ports);
+
+impl Board for Breaks<'_> {
+    fn mmio_read(&self, cpu: usize, at: u64, into: &mut [u8]) {
+        self.0.mmio_read(cpu, at, into);
+    }
+    fn mmio_write(&self, cpu: usize, at: u64, from: &[u8]) {
+        self.0.mmio_write(cpu, at, from);
+    }
+    fn port_read(&self, cpu: usize, port: u16, into: &mut [u8]) {
+        self.0.port_read(cpu, port, into);
+    }
+    fn port_write(&self, cpu: usize, port: u16, from: &[u8]) {
+        assert_ne!(u32::from(port), BREAK, "this device breaks when it is written, as the test wants");
+        self.0.port_write(cpu, port, from);
+    }
+    fn eoi(&self, vector: u8) {
+        self.0.eoi(vector);
+    }
+}
+
+/// Whoever runs a machine joins its vCPUs' threads, and can't learn of the panic of one before the others are over.
+#[test]
+fn one_vcpus_panic_ends_the_others() {
+    // The second breaks, the last waits for a startup IPI by then, and the others do something each.
+    const CPUS: usize = STATES as usize + 2;
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            let mut other = a.create_label();
+            a.cmp(r15d, 1)?;
+            a.jne(other)?;
+            wait_for(a, word(0), CPUS as i32 - 1)?;
+            icr(a, (CPUS as u32 - 1) << 24, 0xc500)?;
+            delay(a, 300_000)?;
+            a.mov(edx, BREAK)?;
+            a.out(dx, al)?;
+            a.set_label(&mut other)?;
+            a.lock().inc(dword_ptr(word(0)))?;
+            // By its number. The last one's is taken from it, and is another's too.
+            a.lea(ebx, dword_ptr(r15 - 2))?;
+            a.test(r15, r15)?;
+            let mut busy = a.create_label();
+            a.jnz(busy)?;
+            a.xor(ebx, ebx)?;
+            a.set_label(&mut busy)?;
+            a.nop()?;
+            be_busy(a)
+        });
+        let _alone = alone();
+        let (say, hear) = mpsc::channel();
+        let mut ends = vec![None; CPUS];
+        std::thread::scope(|scope| {
+            for cpu in 0..CPUS {
+                let (say, g) = (say.clone(), &g);
+                scope.spawn(move || {
+                    let end = catch_unwind(AssertUnwindSafe(|| g.machine.run(cpu, &Breaks(&g.ports)).expect("it runs once")));
+                    say.send((cpu, end.ok()))
+                });
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            for _ in 0..CPUS {
+                let Ok((cpu, end)) = hear.recv_timeout(until.saturating_duration_since(Instant::now())) else { break };
+                ends[cpu] = Some(end);
+            }
+            // The threads of those that hang have to end, for the test to fail.
+            g.machine.stop();
+        });
+        let right = |cpu| Some((cpu != 1).then_some(End::Stopped));
+        assert_eq!(ends, (0..CPUS).map(right).collect::<Vec<_>>(), "{mode:?}: `None` for one that didn't end");
     }
 }
 

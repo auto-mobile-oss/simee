@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
@@ -316,9 +316,7 @@ impl Guest {
 
     /// The same, with something else going on.
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
-        // vCPUs that wait for each other take many times as long beside another guest's, where there is a CPU for each of them alone.
-        static ALONE: Mutex<()> = Mutex::new(());
-        let _alone = (self.runs.len() > 1).then(|| ALONE.lock().unwrap_or_else(PoisonError::into_inner));
+        let _alone = (self.runs.len() > 1).then(alone);
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
             let watchdog = scope.spawn(move || {
@@ -342,6 +340,12 @@ impl Guest {
         assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
         ran
     }
+}
+
+/// vCPUs that wait for each other take many times as long beside another guest's, where there is a CPU for each of them alone.
+pub fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Assembles a guest and runs it with each engine. They have to end the same way and say the same, which is returned.
