@@ -3110,12 +3110,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "failures_watch",
-        "device, cursor?, wait_ms?, bundle_id?",
+        "device, cursor?, wait_ms?, bundle_id?; iOS: set?",
         "Failures as a feed, a long poll like observe's `watch` that keeps no state on the host: without a cursor it answers {cursor, \
-         failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the crashes, ANRs and native crashes the \
-         device's DropBox filed after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
-         {at, kind(crash|anr|native_crash), tag, process, pid, package, summary, report}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, so some may have rotated out unread; incomplete says a \
-         tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. Android only, one path (adb, as crash_reports); iOS has no feed yet",
+         failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the failures \
+         filed after it (Android: the crashes, ANRs and native crashes of the device's DropBox; iOS: the crash reports the host keeps for \
+         the simulator, those `crash_reports` lists), oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
+         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread; incomplete says a \
+         tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. One path on each platform, as crash_reports. macOS files a report seconds after the crash (20 s measured), so wait_ms \
+         on iOS should allow for that",
     ),
     (
         "logs_watch",
@@ -4184,6 +4186,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // The log as a feed by cursor: Android's logcat (#3574), iOS's kept stream (#4020).
     "logs_watch",
     "crash_reports",
+    // The crash feed: Android's DropBox (#2469), the host's reports of a simulator (#4241).
+    "failures_watch",
     // iOS: the app's main thread through libproc; Android: the system's ANR from logcat, the trace and DropBox (#184).
     "hang_watch",
     "processes",
@@ -4362,8 +4366,6 @@ const ALL_PLATFORMS: &[&str] = &[
 const ANDROID_ONLY: &[&str] = &[
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
-    // The crash feed over DropBox (#2469).
-    "failures_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",

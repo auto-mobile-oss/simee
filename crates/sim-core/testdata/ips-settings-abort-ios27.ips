@@ -1,0 +1,32 @@
+{"app_name":"Preferences","timestamp":"2026-12-25 07:12:11.00 -0600","app_version":"1.0","slice_uuid":"00000000-0000-4000-8000-000000000000","build_version":"2027.1.9.100","platform":7,"bundleID":"com.apple.Preferences","share_with_app_devs":1,"is_first_party":0,"bug_type":"309","os_version":"macOS 26.6.2 (25G83)","roots_installed":0,"name":"Preferences","incident_id":"00000000-0000-4000-8000-000000000000"}
+{
+  "captureTime": "2026-12-25 07:11:52.9893 -0600",
+  "pid": 71368,
+  "procName": "Preferences",
+  "procPath": "/Volumes/VOLUME/*/Preferences.app/Preferences",
+  "bundleInfo": {
+    "CFBundleShortVersionString": "1.0",
+    "CFBundleVersion": "2027.1.9.100",
+    "CFBundleIdentifier": "com.apple.Preferences"
+  },
+  "parentProc": "launchd_sim",
+  "exception": {
+    "codes": "0x0000000000000000, 0x0000000000000000",
+    "rawCodes": [
+      0,
+      0
+    ],
+    "type": "EXC_CRASH",
+    "signal": "SIGABRT"
+  },
+  "termination": {
+    "flags": 0,
+    "code": 6,
+    "namespace": "SIGNAL",
+    "indicator": "Abort trap: 6",
+    "byProc": "simee",
+    "byPid": 98492
+  },
+  "bug_type": "309",
+  "coalitionName": "com.apple.CoreSimulator.SimDevice.6F1C2B7E-0000-4000-8000-000000000001"
+}
