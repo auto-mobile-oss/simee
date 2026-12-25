@@ -474,7 +474,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `prototype`'s status, inspect and await_event only read.
     if method == "prototype"
-        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event"))
+        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event" | "list_saved"))
     {
         return Some(Effect::Read);
     }
