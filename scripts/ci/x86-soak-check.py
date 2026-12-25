@@ -405,7 +405,7 @@ LEAST_NOTES, LEAST_SECONDS = 20, 3000
 
 
 def is_control(arm):
-    return arm.partition("@")[0] in ("kvm", "qemu")
+    return re.split("[@+]", arm)[0] in ("kvm", "qemu")
 
 
 def excuses(arm):

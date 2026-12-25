@@ -50,6 +50,7 @@ COMPLETED = b"emu: boot completed in"
 PORT = 5554
 APP = "dev.simee.soak"
 KEPT = "/data/local/tmp/soak.kept"
+SLEEPERS = "/data/local/tmp/sleepers"
 # Screens that don't turn: a television, a car, a watch, a headset, a desktop.
 FIXED = re.compile(r"tv|automotive|wear|xr|desktop")
 SILENT = 300  # Seconds without an answer that make a device hung.
@@ -92,9 +93,15 @@ def on_kvm(pid, proc=Path("/proc")):
     return False
 
 
+def parts(arm):
+    """`kvm@10all+1cpu+ref2` is (kvm, 10, True): what follows a plus, the planner has seen to."""
+    kind, _, percent = arm.partition("+")[0].partition("@")
+    return kind, int(percent.removesuffix("all") or 0), percent.endswith("all")
+
+
 def slowness(arm):
-    kind, _, percent = arm.partition("@")
-    return 100 / int(percent.removesuffix("all")) if percent else SLOWER.get(kind, 1)
+    kind, percent, _ = parts(arm)
+    return 100 / percent if percent else SLOWER.get(kind, 1)
 
 
 def quota(percent):
@@ -203,8 +210,7 @@ class Soak:
         self.out = Path(args.out)
         self.avd = f"x86-soak-{os.getpid()}"
         self.slow = slowness(args.arm)
-        percent = args.arm.partition("@")[2]
-        self.percent, self.whole = int(percent.removesuffix("all") or 0), percent.endswith("all")
+        self.kind, self.percent, self.whole = parts(args.arm)
         # With `--tries`, the boot isn't what is asked about: the brake comes after it.
         self.braking = not args.tries
         self.fixed = bool(FIXED.search(args.image.partition(":")[2]))
@@ -224,6 +230,7 @@ class Soak:
         self.asked = 0
         self.seen = {}
         self.planted, self.logcat_by = False, None
+        self.hangs = 0
         self.lock = threading.Lock()
         self.over = threading.Event()
 
@@ -388,8 +395,8 @@ class Soak:
         a = self.args
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
-        cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if a.arm == "qemu" else [])
-        ours = ARMS[a.arm.partition("@")[0]]
+        cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if self.kind == "qemu" else [])
+        ours = ARMS[self.kind]
         env = {**os.environ, **ours}
         print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
@@ -403,7 +410,7 @@ class Soak:
             cut = time.monotonic() >= self.work_end and self.booted > 0
             self.note("boot", None if cut else False, took, f"{'cut off by the end' if cut else 'not completed'} after {took:.0f} s")
             raise Gone("no boot")
-        held, wanted = on_kvm(self.emu.pid), a.arm.partition("@")[0] == "kvm"
+        held, wanted = on_kvm(self.emu.pid), self.kind == "kvm"
         self.note("cpu", held == wanted, 0, f"emu {'has' if held else 'has not'} opened KVM, on the arm {a.arm}")
         if held != wanted:
             raise Wrong(f"the arm {a.arm} {'runs' if held else 'does not run'} on KVM")
@@ -513,7 +520,7 @@ class Soak:
             if self.emu.poll() is None:
                 self.emu.kill()
             self.emu.wait()
-            if self.args.arm == "qemu":
+            if self.kind == "qemu":
                 # Its QEMU ends after it, and holds the disks until then.
                 time.sleep(5)
         if self.logcat_by is not None:
@@ -657,32 +664,24 @@ class Soak:
                 self.note("frames", not note.startswith(STALLED), 0, note)
             if not ok or note.startswith(STALLED):
                 self.stuck()
-                self.nudge()
         return ok
 
     def beats(self):
         said = re.findall(r"simee-soak-beat: #(\d+) (.*)", self.shell("logcat -d -s simee-soak-beat"))
         return next((what for number, what in reversed(said) if int(number) == self.asked), "no beat")
 
-    def nudge(self):
-        """Whether a page that hangs goes on once something else makes its window draw."""
-        self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
-        try:
-            before = self.beats()
-            self.shell("input tap 200 400")
-            time.sleep(min(5 * self.slow, 20))
-            print(f"a tap on the page that hangs: {before} before, {self.beats()} after", flush=True)
-        except Late as e:
-            print(f"nudge: {e}", flush=True)
-
     def tries(self, n):
         """The app's page and nothing else, over and over, each from a new installation, as a round has it."""
         self.start()
+        if self.args.sleepers and self.is_root:
+            self.adb("push", self.args.sleepers, SLEEPERS, seconds=60)
+            self.shell(f"chmod 755 {SLEEPERS}")
         self.braking, seen = True, False
         for self.round in range(1, n + 1):
             if time.monotonic() >= self.work_end:
                 break
-            if self.install() and self.app("webview", 90) and not seen:
+            # In seconds, on whatever arm: a page answers in about ten, or never.
+            if self.install() and self.app("webview", self.args.wait / self.slow) and not seen:
                 # The same look at a page that is done, to compare with.
                 self.stuck("done")
                 seen = True
@@ -690,18 +689,86 @@ class Soak:
             self.rounds += 1
             self.write_run()
 
+    def those(self):
+        """The processes that a page needs, by what they are: WebView's GPU thread is one of the app's own."""
+        found = {}
+        for line in self.shell("ps -A -o PID,ARGS").splitlines():
+            pid, _, args = line.strip().partition(" ")
+            for what, name in (("page", "webview:sandboxed_process"), ("app", APP), ("surfaceflinger", "surfaceflinger"), ("composer", "graphics.composer")):
+                if pid.isdigit() and name in args.split(" ")[0]:
+                    found[what] = pid
+        return found
+
     def stuck(self, why="stuck"):
-        """Where every thread of the app and of its page's process is, while they still hang."""
-        # WebView has its GPU thread in the app's own process.
-        names = f"{APP} webview:sandboxed_process surfaceflinger graphics.composer"
-        script = "top -H -b -n 2 -d 3 -m 25;"
-        script += f"for n in {names}; do for p in $(pgrep -f $n); do echo \"== $n $p\"; debuggerd -b $p; done; done"
-        self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
+        """What a page that hangs waits for, what sets it free, and where each thread is.
+
+        First what disturbs nothing (sleepers.c). Then one thing after another that could wake a sleeper, the mildest first, until
+        the page goes on. Stopping a process, or tracing it, has the kernel start its threads' system calls again: whoever slept on
+        something that had come true already finds out. Whose restart helps is who had missed it.
+        """
+        self.until = min(time.monotonic() + 240, self.end - 20)
+        path, those = self.path(f"{why}-{self.asked}"), {}
+
+        def add(title, command, seconds=60):
+            with path.open("ab") as to:
+                to.write(f"==== {title}, at {self.now():.1f} s\n".encode())
+                to.flush()
+                self.adb("shell", command, to=to, seconds=seconds)
+
         try:
-            with self.path(f"{why}-{self.asked}").open("wb") as to:
-                self.adb("shell", script, to=to, seconds=60 * min(self.slow, 3))
+            those = self.those()
+            print(f"{why} {self.asked}: {those}", flush=True)
+            counts = "cat /proc/interrupts; cat /proc/softirqs; cat /proc/timer_list"
+            if self.is_root and self.args.sleepers:
+                add("interrupts and timers, before", counts)
+                add("sleepers", f"{SLEEPERS} 5 {' '.join(those.values())}")
+                add("interrupts and timers, 5 s after", counts)
+                add("binder", "cat /dev/binderfs/binder_logs/transactions")
+            add("busy threads", "top -H -b -n 2 -d 3 -m 25")
+            if why == "stuck":
+                for line in path.read_text(errors="replace").splitlines():
+                    if line.startswith("SUSPECT"):
+                        print(f"  {line}", flush=True)
+                self.free(those)
+            for what, pid in those.items():
+                add(f"stacks of the {what}", f"debuggerd -b {pid}")
         except Late as e:
-            print(f"stuck: {e}", flush=True)
+            print(f"{why}: {e}", flush=True)
+
+    def free(self, those):
+        """Which of the things that can wake a sleeper has the page go on."""
+
+        def answered():
+            return bool(answer(self.shell("logcat -d -s simee-soak"), self.asked))
+
+        def state():
+            beat = self.beats()
+            frames = re.search(r"frame (\d+)", beat)
+            return int(frames[1]) if frames else -1, beat
+
+        whom = [(w, p) for w, p in those.items()]
+        ways = [("nothing, 5 s more", "sleep 1"), ("a tap", "input tap 200 400")]
+        ways += [(f"SIGCONT to the {w}", f"kill -CONT {p}") for w, p in whom]
+        stop = [(f"a stop and go of the {w}", f"kill -STOP {p}; sleep 0.3; kill -CONT {p}") for w, p in whom]
+        trace = [(f"debuggerd on the {w}", f"debuggerd -b {p} > /dev/null") for w, p in whom]
+        self.hangs += 1
+        ways += stop + trace if self.hangs % 2 else trace + stop
+        done, (frames, beat) = answered(), state()
+        out = {"boot": self.boot, "try": self.asked, "answered": done, "before": beat, "freed": None}
+        for way, command in ways:
+            self.shell(command)
+            time.sleep(4)
+            now, beat = state()
+            if now > frames or answered() != done:
+                out |= {"freed": way, "after": beat}
+                break
+            # Its script had stopped as well, and goes on.
+            if beat != out["before"] and out["before"] == "no beat":
+                out |= {"freed": way, "after": beat}
+                break
+        print(f"  freed by: {out['freed']}; {out['before']} before, {beat} at the end", flush=True)
+        with (self.out / "hangs.jsonl").open("a") as f:
+            f.write(json.dumps(out) + "\n")
 
     def rotate(self):
         if self.fixed or not self.installed:
@@ -972,10 +1039,12 @@ def main():
     much.add_argument("--minutes", type=int)
     much.add_argument("--boots", type=int)
     much.add_argument("--tries", type=int, help="of the app's page alone, on one boot")
+    parse.add_argument("--wait", type=int, default=90, help="seconds that a page of --tries may take")
+    parse.add_argument("--sleepers", help="sleepers.c, built: looks at a page of --tries that hangs")
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
     parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
     args = parse.parse_args()
-    if not re.fullmatch(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?", args.arm):
+    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref[2-9])?", args.arm):
         parse.error("--arm: soft, interpreter, check, qemu, kvm, kvm@<percent> or kvm@<percent>all")
     if (args.minutes or args.boots or args.tries or 0) < 1:
         parse.error("--minutes, --boots or --tries: at least 1")

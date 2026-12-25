@@ -57,7 +57,7 @@ jobs:
   build:
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 90
     env:
       # As shipped, but a crash of emu's own has names.
       CARGO_PROFILE_DIST_STRIP: none
@@ -78,6 +78,28 @@ jobs:
           git log -1 --format='%H %s' | tee ../bin/emu.commit
           cargo build --locked --profile dist -p simee-emu
           cp target/dist/emu ../bin/emu
+      - name: Build the other emus
+        if: fromJSON(needs.plan.outputs.settings).refs != ''
+        env:
+          REFS: ${{ fromJSON(needs.plan.outputs.settings).refs }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/src/target
+        run: |
+          n=1
+          read -ra refs <<< "$REFS"
+          for ref in "${refs[@]}"; do
+            n=$((n + 1))
+            git -C src fetch --depth 1 origin "$ref"
+            git -C src checkout --detach --force FETCH_HEAD
+            mkdir -p "bin/ref$n"
+            git -C src log -1 --format='%H %s' | tee "bin/ref$n/emu.commit"
+            (cd src && cargo build --locked --profile dist -p simee-emu)
+            cp src/target/dist/emu "bin/ref$n/emu"
+          done
+      - name: Build what looks at a page that hangs
+        if: fromJSON(needs.plan.outputs.settings).tries != ''
+        run: |
+          gcc -O2 -Wall -Wextra -Werror -static -o bin/sleepers scripts/ci/x86-soak-app/sleepers.c
+          python3 -I scripts/ci/x86-soak-app/sleepers-test.py bin/sleepers
       # The runner's own SDK has build-tools and a platform.
       - name: Build the test app
         if: fromJSON(needs.plan.outputs.settings).what == 'soak'
@@ -122,7 +144,7 @@ jobs:
           path: bin
       - name: Packages
         run: |
-          chmod +x bin/emu
+          chmod -R +x bin
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
           bin/emu -provision-renderer
