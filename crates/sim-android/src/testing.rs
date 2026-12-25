@@ -309,6 +309,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             Some(lines) => format!("{lines}\r\nOK"),
                             None => "OK".to_owned(),
                         },
+                        // A Pixel Fold's hinge, as emu (and stock) refuse the postures it lacks.
+                        ["posture", id @ ("4" | "5")] => format!("KO: Posture {id} not supported"),
                         ["car", "get", ..] => "property=GEAR_SELECTION id=0x11400400 area=0 status=available value=8\r\nOK".to_owned(),
                         ["car", "list"] => "property=GEAR_SELECTION id=0x11400400 area=0 status=available value=8\r\n\
                                         property=INFO_MAKE id=0x11100101 area=0 status=available value=Toy Car\r\nOK"

@@ -1204,7 +1204,10 @@
         "properties": {
           "android_keycode": {
             "description": "give one of `usage`, `android_keycode`",
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "backend": {
             "description": "auto prefers native",
@@ -1420,7 +1423,10 @@
             "type": "boolean"
           },
           "user": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           }
         },
         "required": [
@@ -1792,7 +1798,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto) | follow_host?; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1803,6 +1809,7 @@
             "type": "boolean"
           },
           "mode": {
+            "description": "auto: Android",
             "enum": [
               "light",
               "dark",
@@ -1854,14 +1861,19 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Simulated location. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
+      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude | clear, longitude?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
+          "clear": {
+            "description": "give one of `latitude`, `clear`",
+            "type": "boolean"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
           },
           "latitude": {
+            "description": "give one of `latitude`, `clear`",
             "type": "number"
           },
           "longitude": {
@@ -1879,9 +1891,7 @@
           }
         },
         "required": [
-          "device",
-          "latitude",
-          "longitude"
+          "device"
         ],
         "type": "object"
       },

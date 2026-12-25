@@ -87,6 +87,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // emu runs; Java has no call that lists every property).
     ("users", Platform::Android, Support::Since(30), Support::All),
     ("getprop", Platform::Android, Support::All, Support::All),
+    // `setprop` (#4779): the guest's `setprop`, over the same two adbs.
+    ("setprop", Platform::Android, Support::All, Support::All),
     // `wear` (#2523). Stock: the power keys and `dumpsys power` for ambient, the Wear OS system's
     // `DEBUG_SURFACE` broadcast for tiles, complications and watch faces. Native, the guest agent, is missing.
     ("wear", Platform::Android, Support::Missing, Support::All),
@@ -104,6 +106,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `jobs` and `alarms` (#2513). Stock: `dumpsys jobscheduler`, `dumpsys alarm` and `cmd
     // jobscheduler run` over adb. Native, the app_process server's JobScheduler and AlarmManager
     // reads, is missing.
+    // `media_session` (#2520): `dumpsys media_session` and `cmd media_session dispatch`, over simee's own adb client or the `adb` binary.
+    ("media_session", Platform::Android, Support::All, Support::All),
     ("jobs", Platform::Android, Support::Missing, Support::All),
     ("alarms", Platform::Android, Support::Missing, Support::All),
     // `install` options (#2441). Native: the files streamed over simee's own adb client into one
@@ -557,6 +561,7 @@ mod tests {
                         include_str!("android_display_profile.rs"),
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
+                        include_str!("android_media_session.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),

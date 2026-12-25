@@ -423,7 +423,9 @@ before `install`; it also reads the current value at revert time.
 Status (#2462): the journal is in-memory and keyed by device and lease owner (leases have
 no ids until the broker's store lands). A setter's prior is read on the path the setter ran on:
 `settings`, `ime`, `rotate`, `locale`, `status_bar`, `network_shape`, `privacy`, `system`,
-`display_profile` and `app_links`. `location` isn't journaled: neither CoreSimulator nor the emulator's
+`display_profile`, `app_links`, `setprop`, `clock` and `screen_lock` (#4779). A clock goes back to the host's
+time and a screen lock is cleared; a clock that was off the host's time before, or a lock set before, can't be
+put back and marks the device dirty. An empty property and an unset one count as the same. `location` isn't journaled: neither CoreSimulator nor the emulator's
 console says which fix is set; `journal` lists it as `not_journaled` with the reason in `why_not`.
 `journal_revert` takes `device` and `to_seq` and has no `backend`: each entry reverts on the path its
 setter ran on and falls back to auto, and every step reports `backend_used`. A lease's end reverts

@@ -47,6 +47,7 @@ mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;
+mod android_media_session;
 mod android_mem;
 mod android_method_trace;
 mod android_net;

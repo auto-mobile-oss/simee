@@ -1,6 +1,7 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_app_module(
     package = "dev.jasonpearson.automobile.prototype.appshell",
     application_id = "dev.jasonpearson.automobile.app.template",
@@ -27,5 +28,20 @@ android_app_module(
         "@maven//:androidx_core_core_splashscreen",
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+# The template app has no privileged or HTTP transport code.
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":lib",
+    forbidden_groups = [
+        "com.squareup.okhttp3",
+        "com.squareup.retrofit2",
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
     ],
 )

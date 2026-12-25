@@ -1,11 +1,11 @@
 load("//bazel/android:defs.bzl", "android_lib_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_lib_module(
     package = "dev.jasonpearson.automobile.onboarding",
     compose = True,
     robolectric_sdks = [24],
-    # CI ran this module's tests under Gradle neither; `bazel test` runs them only by name.
+    # CI doesn't run this module's tests; `bazel test` runs them only by name.
     tests_manual = True,
     test_deps = [
         "//ondevice/android/junit-runner",

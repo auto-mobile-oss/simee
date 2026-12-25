@@ -312,6 +312,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "display_profile" => Set,
         // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
         "screen_lock" => Set,
+        // One system property (#4779): read back, and setting it again changes nothing more.
+        "setprop" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
         // Deletes an app's keys (#2517), and what they encrypted with them; `call_effect` lowers its reads.
@@ -335,7 +337,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
         // Scheduled work (#2513): `jobs` lists, or with `run` starts one job now (`call_effect` reads the list); `alarms` lists.
-        "jobs" => Act,
+        "jobs" | "media_session" => Act,
         "alarms" => Read,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
@@ -496,6 +498,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
+    // `media_session` reads unless it sends a key (#2520).
+    if method == "media_session" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("get")) {
+        return Some(Effect::Read);
+    }
     // `jobs` runs a job only with `run` (#2513).
     if method == "jobs" && params.get("run").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
@@ -543,7 +549,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
-    if method == "clock" && !given("time_s") && !given("offset_s") {
+    if method == "clock" && !given("time_s") && !given("offset_s") && params.get("host") != Some(&serde_json::Value::Bool(true)) {
         return Some(Effect::Read);
     }
     // `widgets` list and read only read (#3050).
@@ -745,7 +751,7 @@ pub fn group(method: &str) -> Option<Group> {
         "prototype_launch" => Apps,
         "ctrlproxy" => Apps,
         // Android's users and system properties (#2474).
-        "users" | "getprop" => Settings,
+        "users" | "getprop" | "setprop" => Settings,
         "widgets" => Apps,
         "appearance"
         | "location"
@@ -817,6 +823,7 @@ pub fn group(method: &str) -> Option<Group> {
         "certs" | "cert_install" | "cert_remove" | "inspect_ca" => Network,
         "audio_state"
         | "audio_volume"
+        | "media_session"
         | "audio_route"
         | "audio_capture_start"
         | "audio_capture_stop"

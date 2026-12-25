@@ -1426,7 +1426,7 @@ case "$1" in
         if [ -f "$D/proberr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
       *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
-      "tr "*)
+      "cat /proc/"*)
         n=$(( $(cat "$D/alives" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/alives"
         if [ "$(cat "$D/alive.$n" 2>/dev/null)" = ERR ]; then exit 1; fi
         cat "$D/alive" 2>/dev/null ;;
@@ -1698,6 +1698,16 @@ fn a_server_that_outlives_the_stop_says_so() {
     let err = d.adb.ui_stop().expect_err("still running");
     assert_eq!(err, format!("the UI server (pid 812) didn't exit within {STOP_LIMIT:?}"));
     assert_eq!(d.calls().iter().filter(|c| c.starts_with("shell i=0; while ")).count(), 1, "{:?}", d.calls());
+}
+
+/// #4864: Android 11's `tr` never ends when its input can't be read, as an exiting process's
+/// `cmdline` can't, so no script gives it one: `cat` reads, and `tr` sees the end.
+#[test]
+fn no_script_lets_tr_read_a_process_file() {
+    for script in [probe_script(), kill_script(812), stop_wait_script(812, STOP_POLLS)] {
+        assert!(script.contains("/cmdline 2>/dev/null | tr "), "{script}");
+        assert!(!script.contains("' < /proc"), "{script}");
+    }
 }
 
 /// The wait on a real shell, with `/proc` and the pid file in a directory of the test's own:
