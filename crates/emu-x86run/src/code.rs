@@ -9,6 +9,7 @@ use emu_x86math::{REGIONS, Regions};
 
 use crate::Error;
 use crate::area::Pages;
+use crate::ram::new_stamp;
 use crate::sys::{Mapping, PAGE, membarrier, memfd};
 
 /// The code cache's memory: written through one mapping, run through another. No page is ever both.
@@ -20,6 +21,8 @@ pub struct CodeMemory {
     /// How often each region was begun: code that was in it before is gone.
     begun: [AtomicU32; REGIONS as usize],
     barrier: Barrier,
+    /// Another number for each. Its address could be a dropped one's.
+    stamp: u64,
 }
 
 /// How [`CodeMemory::serialize`] reaches the threads that run code.
@@ -73,10 +76,14 @@ impl CodeMemory {
         let mut runnable = Mapping::reserve(len)?;
         runnable.place(0, &file, 0, len, libc::PROT_READ | libc::PROT_EXEC).map_err(refused)?;
         let barrier = if sync_core { Barrier::SyncCore } else { Barrier::Ask(Asked::default()) };
-        Ok(CodeMemory { writable, runnable, regions, begun: Default::default(), barrier })
+        Ok(CodeMemory { writable, runnable, regions, begun: Default::default(), barrier, stamp: new_stamp() })
     }
 
     /// Stores a block's code at `at`, where no thread can be.
+    ///
+    /// Nothing checks what the bytes do, and [`Area::run`](crate::Area::run) runs them: the caller promises that they are code
+    /// that keeps `emu_x86gen`'s contract. That promise would make this an `unsafe fn`, had the crates that call it not forbidden
+    /// all `unsafe` code; whoever writes here takes it on.
     pub fn write(&self, at: u32, code: &[u8]) {
         let start = at as usize;
         assert!(code.len() <= self.writable.len() && start <= self.writable.len() - code.len(), "code outside the cache");
@@ -88,7 +95,8 @@ impl CodeMemory {
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.writable.ptr().add(start), code.len()) };
     }
 
-    /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it.
+    /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
+    /// cache for a block that was written here is the caller's promise, as in [`CodeMemory::write`].
     ///
     /// One store of 4 aligned bytes, which a CPU fetches whole: a thread takes the old way or the new.
     /// Release, so that it finds the target's code, stored before, when it takes the new one.
@@ -107,7 +115,7 @@ impl CodeMemory {
             Barrier::SyncCore => {
                 assert!(membarrier(libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE), "membarrier: {}", io::Error::last_os_error());
             }
-            Barrier::Ask(asked) => asked.serialize(),
+            Barrier::Ask(asked) => asked.serialize(self.stamp),
         }
     }
 
@@ -121,6 +129,10 @@ impl CodeMemory {
     pub(crate) fn offset(&self, address: usize) -> Option<u32> {
         let offset = address.checked_sub(self.runnable.ptr() as usize)?;
         (offset < self.runnable.len()).then_some(offset as u32)
+    }
+
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     pub(crate) fn range(&self) -> std::ops::Range<usize> {
@@ -137,12 +149,14 @@ impl CodeMemory {
         self.begun[self.region(at)].load(Ordering::SeqCst)
     }
 
-    /// `pages`' vCPU is about to run code from here for the first time.
+    /// `pages`' vCPU, which is outside, is about to run code from here for the first time since it ran another's.
     pub(crate) fn add_vcpu(&self, pages: &Arc<Pages>) {
         if let Barrier::Ask(asked) = &self.barrier {
             let mut vcpus = asked.vcpus.lock().unwrap_or_else(PoisonError::into_inner);
             vcpus.retain(|v| v.strong_count() > 0 && !std::ptr::eq(v.as_ptr(), Arc::as_ptr(pages)));
             vcpus.push(Arc::downgrade(pages));
+            // What it has done for another code memory says nothing here: older than any `wanted` to come, and not the current one.
+            pages.serialized.store(asked.wanted.load(Ordering::SeqCst).wrapping_sub(1), Ordering::SeqCst);
         }
     }
 
@@ -151,7 +165,7 @@ impl CodeMemory {
         if let Barrier::Ask(asked) = &self.barrier {
             // Dekker's pattern with `Asked::serialize`, all of it SeqCst: either it sees `running` here, and
             // waits for the vCPU, or this sees its `wanted`.
-            pages.running.store(1, Ordering::SeqCst);
+            pages.running.store(self.stamp, Ordering::SeqCst);
             let wanted = asked.wanted.load(Ordering::SeqCst);
             if pages.serialized.load(Ordering::Relaxed) != wanted {
                 // CPUID is a serializing instruction (SDM volume 3A, 11.3).
@@ -170,13 +184,14 @@ impl CodeMemory {
 }
 
 impl Asked {
-    /// A vCPU outside translated code runs CPUID before it goes in again; one inside is made to come out. It
+    /// A vCPU outside the translated code of `code` runs CPUID before it goes in again; one inside is made to come out. It
     /// polls at least every 4,096 guest instructions, and needs no lock to get from there to `left`.
-    fn serialize(&self) {
+    fn serialize(&self, code: u64) {
         let wanted = self.wanted.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         let vcpus: Vec<_> = self.vcpus.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
         for v in vcpus {
-            let inside = || v.running.load(Ordering::SeqCst) != 0 && (v.serialized.load(Ordering::SeqCst).wrapping_sub(wanted) as i32) < 0;
+            let inside =
+                || v.running.load(Ordering::SeqCst) == code && (v.serialized.load(Ordering::SeqCst).wrapping_sub(wanted) as i32) < 0;
             if inside() {
                 v.come_out();
                 while inside() {

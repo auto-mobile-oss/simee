@@ -113,6 +113,7 @@ pub struct Rig {
     pub memory: Arc<Memory>,
     pub blocks: Arc<Table>,
     next: u32,
+    written: Vec<u8>,
 }
 
 /// A point at `host` for the guest instruction at `guest`.
@@ -140,6 +141,7 @@ impl Rig {
             ram,
             blocks: Arc::default(),
             next: 0,
+            written: Vec::new(),
         }
     }
 
@@ -147,9 +149,27 @@ impl Rig {
         let entry = self.next;
         self.next += (code.len() as u32).next_multiple_of(16);
         self.code.write(entry, code);
+        self.written.resize(entry as usize, 0xcc);
+        self.written.extend(code);
         let mut blocks = self.blocks.0.lock().expect("the blocks");
         blocks.push(Entered { start: entry, len: code.len() as u32, key, points });
         Block { id: BlockId(blocks.len() as u32 - 1), entry }
+    }
+
+    /// How much code there is.
+    pub fn code_len(&self) -> u32 {
+        self.next
+    }
+
+    /// 16 bytes of it.
+    pub fn code_at(&self, at: u32) -> Vec<u8> {
+        self.code_at_len(at, 16)
+    }
+
+    pub fn code_at_len(&self, at: u32, len: usize) -> Vec<u8> {
+        let mut bytes = self.written[at as usize..].to_vec();
+        bytes.resize(len, 0xcc);
+        bytes
     }
 
     /// A block at [`PC`] with one point, whose flags are the host's.
