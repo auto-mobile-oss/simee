@@ -200,7 +200,7 @@ def recording_dir(started):
 def recording_plays(d):
     """ffprobe, which isn't simee, decodes the MP4 simee writes of the stopped recording (AutoMobile's answer is an MP4)."""
     whole = os.path.join(d.tmp, "recording.mp4")
-    wrote = d.simee("recording_export", id=d.recording_id, format="mp4", path=whole)
+    wrote = d.simee("recording_export", _device=False, id=d.recording_id, format="mp4", path=whole)
     probe = json.loads(run_tool(["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", whole]))
     video = probe["streams"][0]
     require(video["codec_name"] == "h264" and int(video["nb_read_frames"]) > 5, f"read back: ffprobe reads {video.get('nb_read_frames')} {video['codec_name']} frames")
