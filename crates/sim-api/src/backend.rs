@@ -142,6 +142,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
+    // `ble_peripheral` (#2524). Native: emu's console `ble`, a peripheral on the netsimd the guest's Bluetooth joined. Stock:
+    // none; neither adb nor the stock emulator's console can start one, so `backend: stock` answers `unsupported`.
+    ("ble_peripheral", Platform::Android, Support::All, Support::Missing),
     // `keystore` (#2517). list and reset run the guest's `keystore_cli_v2` as the app's uid: native over
     // simee's own adb client, stock over the `adb` binary. attestation is native only (CtrlProxy's
     // WebSocket over an `adb forward`): no stock tool exports a chain, so `backend: stock` is `unsupported`.
@@ -592,6 +595,7 @@ mod tests {
                         include_str!("android_haptics.rs"),
                         include_str!("android_keystore.rs"),
                         include_str!("android_prototype.rs"),
+                        include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),

@@ -298,7 +298,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" | "port_reverse" => Set,
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
-        "fault" => Danger,
+        "fault" | "integrity" => Danger,
         "fault_state" => Read,
         // Overrides an app's compat changes (and stops it); `action: list` only reads.
         "app_compat" => Set,
@@ -327,6 +327,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "setprop" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
+        // Starts, changes or stops a simulated BLE peripheral (#2524); `call_effect` lowers its status.
+        "ble_peripheral" => Act,
         // Deletes an app's keys (#2517), and what they encrypted with them; `call_effect` lowers its reads.
         "keystore" => Destroy,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
@@ -447,12 +449,20 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // Asked for no change, `integrity` only reads.
+    if method == "integrity" && ["preset", "signals", "reset"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null)) {
+        return Some(Effect::Read);
+    }
     // A graph is read unless the call learns or forgets one.
     if method == "nav_graph" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "read") {
         return Some(Effect::Read);
     }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
+    // `ble_peripheral {action: status}` only reads.
+    if method == "ble_peripheral" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
         return Some(Effect::Read);
     }
     // `keystore`'s list and attestation leave the app's keys alone.
@@ -830,7 +840,14 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" | "notifications" | "notification_post" => Settings,
+        "fault"
+        | "fault_state"
+        | "integrity"
+        | "app_compat"
+        | "app_ops"
+        | "notification_policy"
+        | "notifications"
+        | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "screen_awake" => Settings,
@@ -838,6 +855,7 @@ pub fn group(method: &str) -> Option<Group> {
         "content" => Settings,
         "seed" => Settings,
         "connectivity" => Settings,
+        "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
