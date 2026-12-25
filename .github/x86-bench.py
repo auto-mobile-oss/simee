@@ -255,6 +255,21 @@ def mapped(pid):
     return {k: int(n) // 1024 for k, n in re.findall(r"^(Rss|AnonHugePages|ShmemPmdMapped):\s+(\d+) kB", text, re.M)}
 
 
+# What the host's CPUs count, where the runner's machine lets it: user and kernel mode apart for the first two.
+EVENTS = "cycles:u,instructions:u,cycles:k,instructions:k,L1-dcache-load-misses,L1-icache-load-misses,iTLB-load-misses,dTLB-load-misses,LLC-load-misses"
+
+
+def hardware(text):
+    """Of `perf stat -x,`: each event's count, and in brackets the percentage of the time it was counted for if that isn't all."""
+    found = {}
+    for line in text.splitlines():
+        words = line.split(",")
+        if len(words) > 4 and words[0].isdigit():
+            part = float(words[4])
+            found[words[2]] = f"{int(words[0]) / 1e9:.2f}" + (f" ({part:.0f}%)" if part < 99.5 else "")
+    return found
+
+
 def vcpus(n):
     if n[-1] == "h":
         return f"{vcpus(n[:-1])}, large pages forced on for the host"
@@ -278,7 +293,7 @@ def guest_counts(said):
 class Bench:
     def __init__(self):
         self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
-        self.idle, self.why, self.guest = {}, {}, {}
+        self.idle, self.why, self.guest, self.hardware = {}, {}, {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -321,6 +336,11 @@ class Bench:
             # It starts `emu` itself: attached later, it can miss a vCPU's thread that is starting.
             data = str(self.out / f"{name}.data")
             cmd = ["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", data, "--", *cmd]
+        # The whole host: `emu` starts QEMU as a process of its own, and nothing else runs here.
+        counts = self.out / f"{name}.perf"
+        counter = None
+        if kind == "timed" and not profile:
+            counter = subprocess.Popen(["sudo", "perf", "stat", "-a", "-x,", "-e", EVENTS, "-o", str(counts)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with log.open("wb") as to:
             began = time.monotonic()
             run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
@@ -333,6 +353,12 @@ class Bench:
             if until in took:
                 break
             time.sleep(0.05)
+        if counter:
+            subprocess.run(["sudo", "pkill", "-INT", "-x", "perf"], check=False)
+            counter.wait(30)
+            said = subprocess.run(["sudo", "cat", str(counts)], capture_output=True, text=True).stdout
+            self.hardware[name] = hardware(said)
+            print(f"{name}: hardware {self.hardware[name] or said[:600]}", flush=True)
         if until == "completed" and until in took:
             ask = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", "emulator-5554", "shell"]
             try:
@@ -510,6 +536,8 @@ class Bench:
         row("the guest's own count at completed, s of all vCPUs: idle with I/O under way", lambda a: " ".join(f"{t[4]:.1f}" for t in guest(a)))
         for key, title in (("ctxt", "context switches"), ("processes", "processes and threads made"), ("softirq", "soft interrupts"), ("LOC", "timer interrupts"), ("RES", "reschedule IPIs"), ("CAL", "function call IPIs"), ("TLB", "TLB shootdowns")):
             row(f"the guest's own count at completed: {title}", lambda a, key=key: " ".join(str(self.guest.get(f"{a}-{n}", {}).get(key, "?")) for n in rounds))
+        for what in dict.fromkeys(k for a in order for n in rounds for k in self.hardware.get(f"{a}-{n}", {})):
+            row(f"the host's CPUs, 10^9 of {what}, each", lambda a, what=what: " ".join(self.hardware.get(f"{a}-{n}", {}).get(what, "-") for n in rounds))
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.why.get(f"{a}-{n}", {})):
             row(f"all vCPUs, why: {what}, s (times), each", lambda a, what=what: " ".join(self.why.get(f"{a}-{n}", {}).get(what, "-") for n in rounds), names)
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.spent.get(f"{a}-{n}", {})):
