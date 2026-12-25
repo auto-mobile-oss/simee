@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: mesa PR 16, then with fills, edges and wake-ups added, again
-  BUILDS: combo=51840822150 rest=51840825883
+  # The first is what the others are compared with: one build; where QEMU's CPU goes, by CPU model
+  BUILDS: combo=51840822150
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
   MODE: ""
-  ROUNDS: "4"
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5]
+        replica: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:

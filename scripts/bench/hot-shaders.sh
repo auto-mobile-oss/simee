@@ -101,6 +101,38 @@ settings_scene() {
   record settings swipes 10
 }
 launcher_scene() { record launcher bench_jank "$evidence/$BENCH_ROUND-$ARM-jank.log" "$serial" "$BOOT_PID"; }
+# exits: where QEMU's CPU goes during Settings swipes: KVM's own counters, exits by reason and time, and a host profile.
+kvm_counts() { sudo sh -c 'cd /sys/kernel/debug/kvm && grep -H . $(find . -maxdepth 1 -type f)' 2>/dev/null | sed 's/^\.\///' | sort; }
+exits() {
+  local t="$evidence/$BENCH_ROUND-$ARM" d="$BENCH_WORK/kvm.data"
+  {
+    echo "host clocksource $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
+    grep -H . /sys/module/kvm*/parameters/* 2>/dev/null
+    echo "guest clocksource $(sh_ cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
+    echo "guest cmdline $(sh_ cat /proc/cmdline)"
+    echo "guest cpu $(sh_ grep -m1 '^flags' /proc/cpuinfo)"
+  } >"$t-kvm.txt"
+  sh_ am start -W -n com.android.settings/.Settings >/dev/null
+  sleep 5
+  cat /proc/"$QEMU_PID"/task/*/stat >"$t-tasks-0.txt"
+  kvm_counts >"$t-counts-0.txt"; now >>"$t-kvm.txt"
+  swipes 5
+  kvm_counts >"$t-counts-1.txt"; now >>"$t-kvm.txt"
+  cat /proc/"$QEMU_PID"/task/*/stat >"$t-tasks-1.txt"
+  sh_ cat /proc/interrupts >"$t-interrupts-0.txt"
+  swipes 3 & local s=$!
+  (cd "$BENCH_WORK" && sudo "$PERF_BIN" kvm stat record -p "$QEMU_PID" -o "$d" sleep 10) >"$t-exits.txt" 2>&1
+  wait "$s"
+  sh_ cat /proc/interrupts >"$t-interrupts-1.txt"
+  for e in vmexit msr ioport mmio; do echo "== $e"; sudo "$PERF_BIN" kvm -i "$d" stat report --event=$e 2>&1 | head -40; done >>"$t-exits.txt"
+  sudo rm -f "$d"
+  swipes 3 & s=$!
+  sudo "$PERF_BIN" record -F 999 -g -p "$QEMU_PID" -o "$d" sleep 10 >/dev/null 2>&1
+  wait "$s"
+  sudo "$PERF_BIN" report -i "$d" --no-children -g none --sort comm,dso,sym --stdio 2>/dev/null | head -90 >"$t-host.txt"
+  sudo "$PERF_BIN" report -i "$d" --no-children -G --sort sym --stdio --percent-limit 2 2>/dev/null | head -250 >"$t-stacks.txt"
+  sudo rm -f "$d"
+}
 # arm_flags ARM: how that arm boots.
 arm_flags() {
   local i
@@ -162,6 +194,7 @@ measure() {
   bench_sample "$ARM" "launcher swipes: frame time p50, ms" "$(jank_field p50 "$out")"
   bench_sample "$ARM" "launcher swipes: frame time p90, ms" "$(jank_field p90 "$out")"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
+  exits
   with_timeout "$BENCH_ADB" -s "$serial" logcat -d -b crash >"$evidence/$BENCH_ROUND-$ARM-crash.txt" 2>/dev/null
   bench_sample "$ARM" "guest crashes logged" "$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$BENCH_ROUND-$ARM-crash.txt")"
   bench_sample "$ARM" "ANRs logged" "$(sh_ logcat -d -b events | grep -c am_anr)"
