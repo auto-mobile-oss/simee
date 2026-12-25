@@ -18,7 +18,7 @@ name: x86 use
 #   bins: RUN               programs that an earlier run built, instead of building them
 #   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME, or soft-NAME+N with EMU_X86_SHARED=N; `bins` is about
 #                           the rest
-#   tests: PACKAGE ...      whose tests have to pass on each of those branches
+#   tests: PACKAGE ...      whose tests have to pass on each of those branches; PACKAGE+N has EMU_X86_SHARED=N
 #   speed: NAME             a measurement of crates/emu-x86run/tests/speed.rs, `rounds` times on each of those branches in turns
 #   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
 #   loads: a page fault,... the loads of .github/x86-use/load.c whose names have these words
@@ -138,7 +138,8 @@ jobs:
             git checkout -qf FETCH_HEAD
             echo "$name: $branch $(git rev-parse HEAD)" | tee -a more/emus
             for package in $TESTS; do
-              if cargo test --locked --release -p "$package" -- --nocapture; then echo "TESTS $name $package: passed"
+              # PACKAGE+N: with EMU_X86_SHARED=N.
+              if ( case $package in *+*) export EMU_X86_SHARED=${package#*+} ;; esac; cargo test --locked --release -p "${package%+*}" -- --nocapture ); then echo "TESTS $name $package: passed"
               elif [ -n "$ONLY_TESTS" ]; then echo "TESTS $name $package: FAILED"
               else exit 1; fi
             done
