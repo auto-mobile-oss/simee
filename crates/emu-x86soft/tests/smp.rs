@@ -1286,7 +1286,7 @@ fn a_small_code_cache_is_shared() {
             }
             assert_eq!(g.peek(word(1) + 4 * u64::from(cpu)) as u32, x, "{mode:?}, vCPU {cpu}");
         }
-        if mode.engine == Engine::Translate && !cfg!(debug_assertions) {
+        if mode.engine == Engine::Translate {
             let evictions: u64 = (0..CPUS).map(|cpu| g.machine.counters(cpu).evictions).sum();
             assert!(evictions > 0, "{mode:?}: {:?}", ran.counters);
         }
