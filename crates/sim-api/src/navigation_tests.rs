@@ -15,18 +15,25 @@ struct App {
     prompt: bool,
     /// The titles are gone, and a frame says its activity only when the window event was the app's.
     bare: bool,
+    /// Until then the screen shows no app.
+    blank_until: u64,
     sent: Vec<(String, Value)>,
     now: u64,
 }
 
 fn app(stack: &[&'static str]) -> App {
-    App { stack: stack.to_vec(), scrolled: false, moved: false, prompt: false, bare: false, sent: Vec::new(), now: 0 }
+    App { stack: stack.to_vec(), scrolled: false, moved: false, prompt: false, bare: false, blank_until: 0, sent: Vec::new(), now: 0 }
 }
 
 impl App {
     fn draw(&self) -> Value {
         let title =
             |t: &str| node("title", "heading", t, [0, 0, 1000, 90], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+        if self.now < self.blank_until {
+            let mut s = screen(vec![]);
+            s["windows"] = json!([]);
+            return s;
+        }
         let Some(top) = self.stack.last() else {
             let mut s = screen(vec![title("Launcher")]);
             s["windows"][0]["app"] = json!("home.app");
@@ -268,4 +275,13 @@ fn another_packages_screen_on_the_apps_task_is_closed_after_a_launch() {
     assert_eq!(found["stopped"], "everything found was tried", "{found}");
     assert_eq!(found["new_screens"].as_array().map(Vec::len), Some(4), "{found}");
     assert_eq!(r.sent()[..2], ["launch", "button"]);
+}
+
+#[test]
+fn an_app_slow_to_draw_is_launched_again_and_never_backed_out_of() {
+    let mut r = Rig::new("nav-slow", &[]);
+    r.app.blank_until = 9_000;
+    r.call("explore", json!({"bundle_id": "a.b", "max_interactions": 1})).expect("explored");
+    let sent = r.sent();
+    assert!(sent.len() > 2 && sent[..sent.len() - 1].iter().all(|m| m == "launch"), "{sent:?}");
 }

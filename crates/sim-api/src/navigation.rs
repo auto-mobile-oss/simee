@@ -267,19 +267,24 @@ impl Nav<'_> {
         let p = json!({"bundle_id": app, "restart": true});
         self.send("launch", p.as_object().unwrap_or(&Map::new()))?;
         let start = self.io.now_ms();
-        let mut backs = 0;
+        let mut tries = 0;
         loop {
-            if let (seen, Some(id)) = self.led_to(None, "launch", &p)?
+            let (seen, id) = self.led_to(None, "launch", &p)?;
+            let covered = seen.at.is_some();
+            if let Some(id) = id
                 && seen.app() == app
             {
                 return Ok((seen, id));
             }
             let waited = self.io.now_ms().saturating_sub(start);
-            if self.platform == Platform::Android && waited >= COVERED_MS * (backs + 1) {
-                backs += 1;
-                if let Some((method, params)) = self.back(None) {
-                    self.send(&method, &params)?;
-                }
+            if self.platform == Platform::Android && waited >= COVERED_MS * (tries + 1) {
+                tries += 1;
+                // Back closes what is over the app. With nothing over it, or after that, Back may have
+                // closed the app itself: it is launched again.
+                match self.back(None).filter(|_| covered && tries % 2 == 1) {
+                    Some((method, params)) => self.send(&method, &params)?,
+                    None => self.send("launch", p.as_object().unwrap_or(&Map::new()))?,
+                };
             }
             if waited >= LAUNCH_MS {
                 return Err(format!("{app} was launched, and isn't in front {} s later", LAUNCH_MS / 1000));
