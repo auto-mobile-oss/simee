@@ -268,23 +268,40 @@ impl Cache {
         (value, removed)
     }
 
+    /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
+    /// many. Nobody has to stop for it, and what it did [`Cache::evict`] needn't do while everyone is stopped.
+    /// Meant for whoever published a block: say 500 at every 250th.
+    ///
+    /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is.
+    pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
+        let mut books = self.books();
+        if books.is_crowded() { self.clear_out(&mut books, most, false, host) } else { 0 }
+    }
+
+    fn clear_out(&self, books: &mut Books, most: usize, stopped: bool, host: &dyn Host) -> usize {
+        let (blocks, frames) = books.clear_out(&self.table, most, stopped, host);
+        if blocks > 0 || stopped {
+            self.make_forget(host);
+        }
+        for frame in frames {
+            let used = books.used_lines(frame);
+            if self.lines.get(frame) & !used != 0 {
+                books.change(frame);
+                self.unmark(books, frame, used);
+            }
+        }
+        blocks
+    }
+
     /// Empties the oldest region.
     ///
     /// Nobody is in translated code, nobody has a block (it is found and run inside), and whoever enters next
     /// forgets its tables first. So nobody can get to the region's old code when new code is written there.
     pub fn evict(&self, _stopped: &Exclusive<'_>, host: &dyn Host) -> Removed {
         let mut books = self.books();
-        let (region, frames) = books.remove_oldest(&self.table, host);
-        self.make_forget(host);
-        for frame in frames {
-            let used = books.used_lines(frame);
-            if self.lines.get(frame) & !used != 0 {
-                books.change(frame);
-                self.unmark(&mut books, frame, used);
-            }
-        }
-        let size = books.regions.region_size();
-        Removed { gone: vec![region * size..(region + 1) * size] }
+        self.clear_out(&mut books, usize::MAX, true, host);
+        let start = books.empty_oldest() * books.regions.region_size();
+        Removed { gone: Vec::from([start..start + books.regions.region_size()]) }
     }
 
     /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there: the offset is
