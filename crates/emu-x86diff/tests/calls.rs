@@ -3,7 +3,8 @@
 //! x86-64 Linux with `/dev/kvm`; where there is none that test says so and passes, unless `EMU_X86DIFF_NEEDS_KVM` is set.
 //!
 //! EPYC 7763 and 9V74 did all that is here for AMD's. None of Intel's had been asked when this was written: their selectors are from
-//! the manual, and their steps are taken to be as AMD's.
+//! the manual, and that their steps are as AMD's is an assumption. On an Intel host the last test decides it: where it fails, change
+//! `turn` and these tables to what it printed.
 //!
 //! LSTAR is 1100H, where a case may have code; `int3` is all around it, and ends a case behind itself.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -55,8 +56,8 @@ fn case(text: &str, frame: Frame) -> Case {
     case
 }
 
-/// With these RPLs in both selectors of STAR (8 for SYSCALL and 20H for SYSRET): what each loads. SYSCALL leaves the RPL in SS on both. SYSRET makes it 3 in SS on Intel's (SDM 2B), and leaves it on
-/// AMD's: the guest gets Intel's.
+/// With these RPLs in both selectors of STAR (8 for SYSCALL and 20H for SYSRET): what each loads. SYSCALL leaves the RPL in SS
+/// on both. SYSRET makes it 3 in SS on Intel's (SDM 2B), and leaves it on AMD's: the guest gets Intel's.
 fn selectors(rpl: u16) -> [Call; 3] {
     let star = u64::from(0x20 | rpl) << 16 | u64::from(8 | rpl);
     let with = |text: &str, frame| case(&format!("{text} rcx=c0000081 rdx={star:x}"), frame);

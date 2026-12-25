@@ -252,6 +252,9 @@ With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
 
 `syscall`, `sysretq` and `swapgs` run there too. What the first two load is worked out when an MSR or control register they depend on changes.
+A `sysretq` that loads RFLAGS.TF is the interpreter's, and has its #DB before the user's first instruction. That is measured on AMD's EPYC
+7763 and 9V74. For Intel's CPUs, one of which the guest has, it is an assumption, as the manual doesn't say: `emu-x86diff`'s `tests/calls.rs`
+fails on the first Intel host that does otherwise.
 
 **An instruction for the interpreter** leaves by a stub that takes its address, so no point is looked up, and what follows it is
 entered by the jump cache when that has it.
