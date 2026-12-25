@@ -1070,6 +1070,12 @@ class Methods:
         params.update(extra)
         return self.call("content", {k: v for k, v in params.items() if v is not None})
 
+    def seed(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, calendar: Optional[List[Any]] = None, call_log: Optional[List[Any]] = None, contacts: Optional[List[Any]] = None, namespace: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, reset: Optional[bool] = None, sms_inbox: Optional[List[Any]] = None, **extra: Any) -> Any:
+        """Fill the device's own providers with made-up people and history, so an app that reads them has something to show: contacts [{name, phones?, emails?, photo_path?}] (photo_path: an absolute host path to a PNG or JPEG of at most 512 KB), calendar [{title, start, end, all_day?, location?, calendar?}] (calendar: a local calendar's name, made when missing, the namespace by default; an all-day event starts and ends, exclusive, at midnight UTC), call_log [{number, type: incoming|outgoing|missed, date, duration_s?}] and sms_inbox [{address, body, date, read?}], at most 100 of each; a date is epoch milliseconds or ISO 8601. Every row is tagged with `namespace` (seed by default), and reset: true first removes that namespace's rows of the sections given, or of all four when none is: other rows are never touched, and sending the same plan with reset again gives the same content. Returns {namespace, removed, inserted}, each a count per section read back from the provider. Messages and photos need a device with root (an AVD without Google Play); a plan with one is refused before anything is written where there is none. `sms` sends a message that arrives through the modem instead. backend: stock is the guest's `content` command over adb, which can't carry a `:` in a contact's, event's or call's text; native is simee's guest agent (API 30+), which can. Not on iOS Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "calendar": calendar, "call_log": call_log, "contacts": contacts, "namespace": namespace, "platform": platform, "reset": reset, "sms_inbox": sms_inbox}
+        params.update(extra)
+        return self.call("seed", {k: v for k, v in params.items() if v is not None})
+
     def system(self, *, device: str, animation_scale: Optional[float] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, brightness: Optional[float] = None, dnd: Optional[Any] = None, platform: Optional[Literal["ios", "android"]] = None, screen_timeout_ms: Optional[int] = None, **extra: Any) -> Any:
         """Set and read back Android's do not disturb filter (dnd: off, priority, alarms or none, and on or true for none, as `set_dnd on` reads; `cmd notification set_dnd`, API 30+), the window, transition and animator animation scales (animation_scale: 0 to 10, one value for all three; 0 turns animations off), the screen brightness (brightness: 0 to 255, and the manual mode so it applies) and the screen-off timeout (screen_timeout_ms: 1 to 2147483647), each over `settings put` and read back (a reading that isn't what was set is an error). With none of them it only reads. Returns {dnd, animation_scale (null when the three differ), animation_scales: {window, transition, animator}, brightness, brightness_auto, screen_timeout_ms, commands}; null is a setting no one has set. backend: stock is adb's shell; native (API 30+) is simee's guest agent: the settings provider's calls and the notification service's own `set_dnd` command, with no shell; auto prefers native. Not on iOS Platforms: Android."""
         params: Dict[str, Any] = {"device": device, "animation_scale": animation_scale, "backend": backend, "brightness": brightness, "dnd": dnd, "platform": platform, "screen_timeout_ms": screen_timeout_ms}
@@ -2233,6 +2239,7 @@ METHOD_NAMES = (
     "wear",
     "settings",
     "content",
+    "seed",
     "system",
     "clock",
     "ime",
