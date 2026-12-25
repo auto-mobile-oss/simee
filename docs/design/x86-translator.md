@@ -975,6 +975,7 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
 | `map_memory`, `unmap_memory` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob's is `BlobWindow`'s own mapping of its descriptor, which goes once `unmap_host` has returned |
+| `map_pages` | refused with an error: the renderer's own pages, for a blob it doesn't export, have no owner that keeps them mapped |
 | `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
