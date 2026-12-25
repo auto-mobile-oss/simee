@@ -256,7 +256,13 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
         }
         ref ending => {
             v["target_os"] = json!(plan.os.map(Target::name));
-            v["errors"] = json!(core::errors(&output));
+            let mut errors = core::errors(&output);
+            if plan.tool == Tool::Gradle
+                && let Some(advice) = core::jdk_advice(&output, cfg!(windows), cfg!(target_os = "macos"))
+            {
+                errors.insert(0, advice);
+            }
+            v["errors"] = json!(errors);
             if let Ending::Exited { code, .. } = ending {
                 v["exit_code"] = json!(code);
             }
