@@ -49,7 +49,8 @@ jobs:
           done; done
       - name: Traces
         if: ${{ !cancelled() }}
-        run: for t in $TESTS; do echo "== $t"; grep -v 'reply. null\|reply: null' plant-$t-1.log | sed -n '/^FAIL test x86/,$p'; done
+        run: |
+          for t in $TESTS; do echo "== $t"; grep -v 'reply: null' plant-$t-1.log | sed -n '/^FAIL test x86/,$p'; done
       - name: Clean, many
         if: ${{ !cancelled() }}
         run: |
