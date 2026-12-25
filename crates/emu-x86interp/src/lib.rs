@@ -89,7 +89,8 @@ pub struct Shutdown;
 type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it; after a string instruction's, as
-/// after its last whole iteration, with RIP still on it; after #XM, with MXCSR's flags of what went wrong.
+/// after its last whole iteration, with RIP still on it; after #XM, with MXCSR's flags of what went wrong; after an
+/// MMX store's, with the x87's TOP at 0.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
 /// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the
