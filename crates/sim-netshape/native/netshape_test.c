@@ -724,7 +724,7 @@ static void test_offline_cuts_open_streams(void) {
     swap_conf("");
     picked_up(0, 0);
     remote_pair(&other, &other_s, "192.0.2.8");
-    CHECK(fd_rule(fd_get(keep)) == 1 && echoes(other, other_s)); // back online, new streams work
+    CHECK(echoes(other, other_s)); // back online, new streams work
     swap_conf("rule 192.0.2.8 offline=1\n");
     CHECK(cut_soon(other));
     FAILS(my_read(other, b, 1));
@@ -789,6 +789,49 @@ static void test_offline_cuts_open_streams(void) {
 }
 
 /// A child forked while other threads hold the shaper's locks and a socket can still use both.
+/// Waits up to 10 s for the socket on `fd` to go by rule `rule`; returns whether it does.
+static int rule_soon(int fd, int rule) {
+    for (int64_t t0 = now_ns(); elapsed_ms(t0) < 10000; sleep_ns(5000000))
+        if (fd_rule(fd_get(fd)) == rule) return 1;
+    return 0;
+}
+
+/// #4979: new rules give an index to another host; an open connection keeps its own host's rule.
+static void test_open_streams_follow_their_rule(void) {
+    int a, a_s, b, b_s, u = udp_socket(AF_INET);
+    char x[8];
+    swap_conf("rule a.order.test latency_ms=1\n");
+    picked_up(0, 1);
+    struct sockaddr_storage at_a = addr("192.0.2.21", 443), at_b = addr("192.0.2.22", 443);
+    learn("a.order.test", (struct sockaddr *)&at_a);
+    learn("b.order.test", (struct sockaddr *)&at_b);
+    remote_pair(&a, &a_s, "192.0.2.21");
+    remote_pair(&b, &b_s, "192.0.2.22");
+    test_peers[u] = at_a;
+    CHECK(admit(u, (struct sockaddr *)&test_peers[u]) == 0);
+    watch_open(u);
+    CHECK(fd_rule(fd_get(a)) == 1 && fd_rule(fd_get(b)) == 0 && fd_rule(fd_get(u)) == 1);
+
+    // b's rule first: nothing is offline, and each goes by its own host's.
+    swap_conf("rule b.order.test latency_ms=300\nrule a.order.test latency_ms=1\n");
+    picked_up(0, 2);
+    CHECK(rule_soon(a, 2) && rule_soon(b, 1) && rule_soon(u, 2));
+    int64_t t0 = now_ns();
+    CHECK(echoes(a, a_s) && elapsed_ms(t0) < 250);
+    t0 = now_ns();
+    CHECK(my_send(b, "ping", 4, 0) == 4 && recv(b_s, x, 4, MSG_WAITALL) == 4 && send(b_s, "pong", 4, 0) == 4);
+    CHECK(my_recv(b, x, 4, MSG_WAITALL) == 4 && elapsed_ms(t0) >= 290);
+
+    // A rule that is gone shapes nothing.
+    swap_conf("rule b.order.test latency_ms=1\n");
+    picked_up(0, 1);
+    CHECK(rule_soon(a, 0) && rule_soon(b, 1) && rule_soon(u, 0) && echoes(a, a_s));
+    close_pair(a, a_s);
+    close_pair(b, b_s);
+    my_close(u);
+    memset(&test_peers[u], 0, sizeof test_peers[u]);
+}
+
 static void test_fork_while_sweeping(void) {
     int fd = udp_socket(AF_INET);
     pthread_mutex_lock(&g_reload_lock);
@@ -1038,6 +1081,7 @@ int main(int argc, char **argv) {
         test_fork_while_sweeping();
         // Last: they leave the shaper's own thread running, which reads the profile when it likes.
         test_offline_cuts_open_streams();
+    test_open_streams_follow_their_rule();
         test_close_while_sweeping();
     }
     unlink(conf_path);
