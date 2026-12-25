@@ -433,16 +433,9 @@ impl Books {
         self.frame(frame).changed = self.changes;
     }
 
-    /// The lines of the page that a block was translated from.
-    pub fn used_lines(&mut self, frame: u64) -> u64 {
-        let mut lines = 0;
-        let mut b = self.frames.get(&frame).map_or(NONE, |f| f.first);
-        while let Some(at) = b.get() {
-            let r = self.block(at);
-            lines |= r.lines();
-            b = r.next;
-        }
-        lines
+    /// Whether a living block was translated from the page.
+    pub fn has_blocks(&self, frame: u64) -> bool {
+        self.frames.get(&frame).is_some_and(|f| f.first != NONE)
     }
 
     /// Whether the oldest region is the next to go: all hold code, and the last half of the newest is left.
