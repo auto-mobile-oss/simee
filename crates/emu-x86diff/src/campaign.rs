@@ -129,6 +129,8 @@ pub struct Report {
     pub unsupported: BTreeMap<String, u64>,
     /// The same for a reason nobody listed: these fail the run.
     pub unanswered: BTreeMap<String, u64>,
+    /// The first case of each of those, with the reason in full.
+    pub silent: BTreeMap<String, (String, Case)>,
     /// Cases with an instruction that KVM ran in software, by form: whether they agree says nothing of the CPU.
     pub emulated: BTreeMap<String, u64>,
     /// Those of them that differ.
@@ -158,6 +160,9 @@ impl Report {
         self.failures.extend(other.failures);
         self.never.extend(other.never);
         self.missed.extend(other.missed);
+        for (what, first) in other.silent {
+            self.silent.entry(what).or_insert(first);
+        }
         for (mine, theirs) in [
             (&mut self.skipped, other.skipped),
             (&mut self.unsupported, other.unsupported),
@@ -209,6 +214,9 @@ impl fmt::Display for Report {
             if !cases.is_empty() {
                 writeln!(f, "{what}: {}", list(cases))?;
             }
+        }
+        for (why, case) in self.silent.values() {
+            write!(f, "{why}, as in\n  {case}\n{}", listing(case))?;
         }
         for (what, forms) in [("never compared", &self.never), ("NOTHING COMPARED of", &self.missed)] {
             if !forms.is_empty() {
@@ -352,11 +360,14 @@ fn one_form(
             if !panicked && let Some(why) = no_answer(x, y) {
                 let known = forms::cannot_run(&case.instructions(), &why);
                 // KVM's own words after the first few are the instruction's bytes.
-                let why = why.split(" (").next().unwrap_or_default();
-                count(if known { &mut report.unsupported } else { &mut report.unanswered }, format!("{form:?}: {why}"));
+                let short = why.split(" (").next().unwrap_or_default();
+                let what = format!("{form:?}: {short}");
                 if known {
-                    because.get_or_insert(why.into());
+                    because.get_or_insert(short.into());
+                } else {
+                    report.silent.entry(what.clone()).or_insert_with(|| (why.clone(), case.clone()));
                 }
+                count(if known { &mut report.unsupported } else { &mut report.unanswered }, what);
                 continue;
             }
             // Where the CPU found an invalid opcode KVM only looked at it: a difference there is one.
@@ -520,6 +531,9 @@ mod tests {
         };
         let report = against(&Plan { cases: 4, ..plan("Bswap_r64") }, none);
         assert!(!report.passed() && !report.unanswered.is_empty() && !report.missed.is_empty(), "{report}");
+        // The report says which case it was.
+        let case = report.silent.values().next().expect("a case").1.to_string();
+        assert!(report.to_string().contains(&case), "{report}");
         // What only names a counter or ends every case is listed, and is nothing by itself.
         let int3 = Plan { groups: vec![Group::System, Group::Integer], ..plan("Int3") };
         let report = run(&int3, &model, &model, &all).expect("both engines");

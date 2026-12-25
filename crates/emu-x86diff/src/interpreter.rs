@@ -14,7 +14,7 @@ use crate::case::Case;
 use crate::engine::Engine;
 use crate::forms::{NO_TABLES, cpu_model, offered, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
-use crate::monitor::{STUB_LEN, TSS};
+use crate::monitor::{CURRENT, LEFT, STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
 
 /// Steps a case may take, iterations of a repeated instruction included.
@@ -241,11 +241,14 @@ fn check_slot(s: &CpuState, at: u64, size: usize) -> Result<(), Exception> {
     if checked && !at.is_multiple_of(size as u64) { Err(Exception::alignment()) } else { Ok(()) }
 }
 
-/// The memory with one slot, and the TSS as the monitor leaves it for that slot.
+/// The memory with one slot, and the TSS and the monitor's own words as it leaves them for that slot: a case that loads
+/// the monitor's tables runs the monitor.
 fn image() -> Vec<u8> {
     let mut memory = vec![0; layout::ram_len(1) as usize];
     layout::build(&mut memory, 1);
     memory.set_word(TSS - HIGH + 0x24, HIGH + layout::slot(0) + control::TOP);
+    memory.set_word(CURRENT - HIGH, HIGH + layout::slot(0));
+    memory.set_word(LEFT - HIGH, 0);
     memory
 }
 
@@ -494,6 +497,9 @@ mod tests {
         // `add eax, imm32` with its last byte on a page that isn't there.
         assert_eq!(end("64 user at=2ffc code=05010203"), (vector(14, Some(0x14), Some(0x3000)), 0x2ffc));
         assert_eq!(end("64 user at=8000000000000000 code="), (vector(13, Some(0), None), 1 << 63));
+        // mov cr3, rcx: the table of the monitor's pages as the root, by which it runs the monitor from address 1FFAH.
+        // That stops at the first use of the slot's linear address, on a Xeon 6975P-C too.
+        assert_eq!(end("64 kernel at=1ff6 code=f20f22d9 rcx=5000").0, End::Shutdown);
     }
     /// Each as an EPYC 9V74 and a Xeon 6975P-C ended it.
     #[test]
