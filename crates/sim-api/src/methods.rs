@@ -1378,13 +1378,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_calls",
-        "device, action(begin|status|end), name?; iOS: set?",
+        "device, action(begin|status|end), name?; Android: touches?; iOS: set?",
         "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device \
          that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an \
          element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the \
          plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has \
          no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the \
-         desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps",
+         desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with \
+         touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the \
+         navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else \
+         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only",
     ),
     (
         "plan_cancel",
@@ -1654,7 +1657,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start` VIEW)"),
+    (
+        "open_url",
+        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
+        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
+    ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
@@ -2127,6 +2134,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
          since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
          binary. Not on iOS yet (#2948's in-process shim)",
+    ),
+    (
+        "ble_peripheral",
+        "device, action(status|start|set|stop), name?, services?:objects, address?, connectable?:bool, interval_ms?(20-10240), \
+         characteristic?:str, value?:str, backend?(auto|native|stock)",
+        "Android only (#2524): a simulated BLE peripheral in the device's radio range, which its apps find by scanning, connect to, \
+         read, write and subscribe to. The device must have been booted in a netsim group (`SIMEE_BT_NETSIM=<group>` in the \
+         environment of what boots it, `emu -bt-netsim <group>`, or a bt-netsim link): the default Bluetooth controller has no \
+         peers, and a start says so. start: name (at most 29 bytes) and services ([{uuid, characteristics: [{uuid, properties: \
+         [read, write, write_no_response, notify, indicate], value: hex}]}]; at most 16 services of 32 characteristics, a value at \
+         most 512 bytes, each characteristic UUID once; the service UUIDs must fit a 31-byte advertisement, which holds one \
+         128-bit UUID), address (F0:F1:F2:F3:F4:F5; default: one made from the device's), connectable (default true) and \
+         interval_ms (default 100); returns once it advertises. set: characteristic's new value (hex, \"\" for none), which a \
+         subscribed app is notified of (the first MTU - 3 bytes). status: how it is. stop: takes it away. Each returns state (off, \
+         starting, advertising, connected, rejoining: netsimd went away and it is joining again, failed), name, address, group, \
+         central (the connected device's address), subscribed (characteristic UUIDs) and services with their values now, an app's \
+         writes included. Limits: one per device; the radio is netsimd's, so every device in the group sees it and it can't be \
+         shown to one alone; one device connects at a time, and it doesn't advertise meanwhile. No pairing or encryption. It lasts until stop or until the \
+         emulator exits, through a guest reboot and whatever becomes of the session that started it. Native only: stock answers \
+         unsupported, since neither adb nor the stock emulator's console has a command for it",
     ),
     (
         "keystore",
@@ -2960,11 +2987,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "system_alert",
         "device, press?(accept|deny|<label>), backend?(auto|native|stock); iOS: set?",
-        "The system alert on top of the screen (Android: an ANR or crash dialog, a runtime permission prompt, any AlertDialog; iOS: a permission or paste prompt, an app's own alert), \
-         and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|paste|other), \
+        "The system alert on top of the screen (Android: an ANR or crash dialog, a runtime permission prompt, the app chooser, any AlertDialog; iOS: a permission or paste prompt, an app's own alert), \
+         and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|paste|chooser|other), \
          title, message, buttons: [{label, kind(allow|allow_once|deny|other), window, key, id, bounds}], window, process, \
          system_process}}. press is accept (the first allow button, else the first allow-once one), deny (the first deny one), or a \
-         button's label matched whole, ignoring case; the result adds {pressed: the button, via}. A crash dialog has only a \
+         button's label matched whole, ignoring case; the result adds {pressed: the button, via}. An app chooser's buttons are its apps, then \
+         Just once (accept) and Always once an app is chosen. A crash dialog has only a \
          close button, which accept and deny both press. An ANR of a system process (System UI, the launcher, the phone), or of one \
          the frame doesn't name, is answered with Wait only: accept, deny and `Wait` press it, and a label that names Close app or \
          App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that \
@@ -4301,6 +4329,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // A simulated BLE peripheral on the netsimd emu's Bluetooth joined (#2524); a simulator has no Bluetooth.
+    "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
     // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
@@ -4597,6 +4627,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
             "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
             "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
             _ => None,
@@ -6663,6 +6694,17 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let result = crate::focus_navigate::call(s, platform, &udid, p);
             note_input(s, platform, &udid, method, result)
         }
+        // iOS's "Open in <app>?" (#4472): the URL is opened, then the prompt read and answered.
+        "open_url" if crate::params::opt_bool(p, "accept_prompt")?.unwrap_or(false) && resolve(s, p)?.0 == Platform::Ios => {
+            let (platform, udid) = resolve(s, p)?;
+            let udid = ios_state_id(s, platform, &udid)?;
+            let mut asked = p.clone();
+            asked["device"] = json!(udid);
+            let mut opened = crate::ios::call(&mut s.ios, method, &asked)?;
+            s.observe.ios.use_set(s.ios.set()?);
+            opened["prompt"] = json!(crate::system_alert_ios::accept_open_in(s, &udid)?);
+            Ok(opened)
+        }
         // The system alert on top of the screen (#3433): the UI reader's frames, or `uiautomator dump`.
         m if crate::system_alert::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
@@ -6671,7 +6713,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
             }
-            let result = crate::system_alert::call(s, platform, &udid, m, p);
+            let result = crate::system_alert::call(s, platform, &udid, m, p, dispatch_method);
             note_input(s, platform, &udid, m, result)
         }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.

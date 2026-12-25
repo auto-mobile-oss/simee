@@ -130,6 +130,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("prototype", "data", "a simulated platform event's payload, not typed text"),
     ("prototype", "label", "a name the caller gives a saved prototype, shown under its icon"),
     ("prototype", "pin", "a boolean: whether to ask for a home-screen shortcut"),
+    ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),

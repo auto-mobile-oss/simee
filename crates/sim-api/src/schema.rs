@@ -48,6 +48,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     Some(match name {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
+        "touches" if method == "record_calls" => Bool,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
@@ -417,6 +418,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "categories" | "domains" => Strings,
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
+        // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
+        "accept_prompt" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
@@ -1344,10 +1347,8 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
-        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
-        let open_url = schema("open_url");
-        assert!(open_url["properties"].get("package").is_none());
-        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
+        // `open_url`'s `bundle_id` is both platforms' (#4472): the app that gets the link.
+        assert_eq!(schema("open_url")["required"], json!(["device", "url"]));
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 

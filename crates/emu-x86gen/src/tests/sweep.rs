@@ -1,0 +1,104 @@
+//! Every opcode, with many operands: what the generator takes, and that the rules hold for all of it.
+
+use std::collections::BTreeMap;
+
+use emu_x86dec::{Mode, Model, decode};
+
+use super::{block, kernel, user};
+use crate::alu::{Effect, Raw, Shape, effect_by_tables, known_effect};
+
+/// `shl rdx, 3`: flags that are nowhere but in the host's.
+const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
+/// `cmp rax, rcx`: put off until they are read.
+const PUT_OFF: &[u8] = &[0x48, 0x39, 0xc8];
+/// `sub rcx, rsi`: flags a point has no name for.
+const NAMELESS: &[u8] = &[0x48, 0x29, 0xf1];
+/// `adc ebx, ebx` and a `hlt`, which reads them and ends the block.
+const READS: &[u8] = &[0x11, 0xdb, 0xf4];
+
+/// Instructions by brute force: prefixes, REX, opcode, ModRM and what may follow.
+fn every(mut f: impl FnMut(&[u8])) {
+    let prefixes: [&[u8]; 9] = [&[], &[0x66], &[0xf3], &[0xf2], &[0xf0], &[0x64], &[0x65], &[0x67], &[0xf0, 0x66]];
+    for prefix in prefixes {
+        for rex in [0, 0x40, 0x48, 0x4f, 0x45] {
+            for map in 0..3 {
+                for opcode in 0..=255u8 {
+                    let special = matches!(opcode, 0x0f | 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
+                    if map == 0 && special || map == 2 && opcode < 0xf0 {
+                        continue;
+                    }
+                    let all = prefix.is_empty() && (rex == 0 || rex == 0x4f);
+                    for modrm in (0..=255u8).filter(|m| all || m % 15 == 0 || matches!(m, 4 | 5 | 0xc4 | 0xe0)) {
+                        let mut bytes = prefix.to_vec();
+                        if rex != 0 {
+                            bytes.push(rex);
+                        }
+                        bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38]][map]);
+                        // SIB with an index and base, then a displacement or a constant.
+                        bytes.extend([opcode, modrm, 0x8c, 0x10, 2, 3, 4, 5, 6, 7, 8]);
+                        bytes.truncate(15);
+                        f(&bytes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_block_keeps_the_rules() {
+    let mut blocks = 0;
+    every(|bytes| {
+        let key = user();
+        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, bytes, key.pc) else { return };
+        let own = &bytes[..insn.len()];
+        if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
+            assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");
+            if let Some(known) = known_effect(&insn, &Raw::new(own), &shape) {
+                assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
+            }
+        }
+        for before in [HOST_ONLY, PUT_OFF, NAMELESS] {
+            let source = [before, own, READS].concat();
+            let key = if blocks % 2 == 0 { user() } else { kernel() };
+            let (unit, _) = block(&key, &source).expect("the first instruction is known");
+            assert!(usize::from(unit.source_len) >= before.len(), "{own:02x?}");
+            blocks += 1;
+        }
+    });
+    assert!(blocks > 50_000, "{blocks} blocks");
+}
+
+/// docs/research/x86-coverage/executed.tsv has every form an Android 36 guest executed and how often.
+#[test]
+pub(super) fn most_of_what_a_guest_executes_is_translated() {
+    let table = include_str!("../../../../docs/research/x86-coverage/executed.tsv");
+    let mut taken: BTreeMap<String, bool> = BTreeMap::new();
+    every(|bytes| {
+        // Named as the table does, which has instructions the model lacks by their own names.
+        let Ok(insn) = decode(&Model::EVERY, Mode::Bits64, bytes, user().pc) else { return };
+        let prefix = if insn.lock() { "lock " } else { "" };
+        let known = taken.entry(format!("{prefix}{:?}", insn.form())).or_default();
+        *known = *known || block(&user(), &bytes[..insn.len()]).is_some();
+    });
+    let (mut all, mut yes) = (0u64, 0u64);
+    let mut left = Vec::new();
+    for row in table.lines().skip(1) {
+        let cells: Vec<&str> = row.split('\t').collect();
+        let count: u64 = cells[3].parse::<u64>().expect("a count") + cells[4].parse::<u64>().expect("a count");
+        all += count;
+        if taken.get(cells[0]).copied().unwrap_or(false) {
+            yes += count;
+        } else {
+            left.push((count, cells[0], cells[1]));
+        }
+    }
+    left.sort_unstable_by(|a, b| b.cmp(a));
+    let share = |n: u64| 100.0 * n as f64 / all as f64;
+    let vector: u64 = left.iter().filter(|l| l.2.contains("SSE") || l.2 == "FPU").map(|l| l.0).sum();
+    println!("translated: {:.3}% of executions; vector and x87: {:.3}%", share(yes), share(vector));
+    for (count, form, _) in left.iter().filter(|l| !l.2.contains("SSE")).take(60) {
+        println!("{:9.4}% {form}", share(*count));
+    }
+    assert!(share(yes) > 90.0, "{:.3}%", share(yes));
+}

@@ -203,6 +203,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let capture: Arc<Mutex<Option<String>>> = Arc::default();
     // What `audio mic` last set, shared by every session.
     let mic: Arc<Mutex<sim_core::mic::Status>> = Arc::default();
+    // The simulated BLE peripheral (`ble`), shared by every session.
+    let ble: Arc<Mutex<sim_core::ble_console::Status>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -237,6 +239,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
             let (capture, mic, exiting, trail) = (capture.clone(), mic.clone(), served_exiting.clone(), served_trail.clone());
+            let ble = ble.clone();
             let (at, clock) = (served_at.clone(), served_clock.clone());
             let redirs = redirs.clone();
             std::thread::spawn(move || {
@@ -431,6 +434,37 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                                     format!("{}\r\nOK", mic.lines().expect("lines").join("\r\n"))
                                 }
                             }
+                        }
+                        // A device in a netsim group, whose peripheral advertises at once.
+                        ["ble", words @ ..] => {
+                            use sim_core::ble_console::{Command, State, Status};
+                            let mut ble = ble.lock().expect("ble");
+                            let ran = Command::parse(words).and_then(|c| match c {
+                                Command::Start(_) if ble.state != State::Off => Err("a BLE peripheral runs on this device already".into()),
+                                Command::Start(p) => {
+                                    *ble = Status {
+                                        state: State::Advertising,
+                                        name: Some(p.name),
+                                        address: Some(p.address.unwrap_or_else(|| "BB:BB:BB:00:00:02".into())),
+                                        group: Some("fake".into()),
+                                        services: p.services,
+                                        ..Default::default()
+                                    };
+                                    Ok(())
+                                }
+                                Command::Set { characteristic, value } => {
+                                    let is = |uuid: &str| sim_core::ble_peripheral::Uuid::parse(uuid) == Ok(characteristic);
+                                    let c = ble.services.iter_mut().flat_map(|s| &mut s.characteristics).find(|c| is(&c.uuid));
+                                    c.map(|c| c.value = sim_core::ble_peripheral::to_hex(&value))
+                                        .ok_or_else(|| "no such characteristic".into())
+                                }
+                                Command::Status => Ok(()),
+                                Command::Stop => {
+                                    *ble = Status::default();
+                                    Ok(())
+                                }
+                            });
+                            ran.map_or_else(|e| format!("KO: {e}"), |()| format!("{}\r\nOK", ble.line()))
                         }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };

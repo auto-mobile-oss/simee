@@ -141,6 +141,8 @@ pub struct Instance {
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
     pub bt_netsim: Option<std::sync::Arc<emu_vmm::bt::netsim::Link>>,
+    /// The simulated BLE peripheral beside the guest on that netsimd (the console's `ble`, #2524).
+    pub ble: std::sync::Arc<emu_vmm::bt::ble::Ble>,
     /// What `network speed|delay` (and `-netspeed`/`-netdelay`) ask for: the console writes it,
     /// the guest's NAT shapes by it, and it survives a guest reset.
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
@@ -188,9 +190,9 @@ pub struct Instance {
 
 /// The `bluetooth` port's netsimd link (#435), when the device is in a netsim group: joined (or
 /// started) and recorded in `<avd>/simee/netsim.json`. Any failure prints why and leaves the
-/// built-in controller.
+/// built-in controller. With the link, what a BLE peripheral joins the same netsimd by (#2524).
 #[cfg(boots)]
-fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Arc<emu_vmm::bt::netsim::Link>> {
+fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<(std::sync::Arc<emu_vmm::bt::netsim::Link>, emu_vmm::bt::ble::Radio)> {
     let _ = std::fs::remove_file(state_dir.join(sim_core::netsim::JOINED_FILE));
     let links = std::fs::read_to_string(state_dir.join("links.json")).ok();
     let (group, from) =
@@ -224,7 +226,7 @@ fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Ar
             if let Err(e) = crate::netsim::record(state_dir, &joined) {
                 eprintln!("emu: bluetooth: {e:#}");
             }
-            Some(link)
+            Some((link, emu_vmm::bt::ble::Radio { addr: crate::netsim::addr(joined.tcp_port), group, device }))
         }
         Err(e) => {
             eprintln!("emu: bluetooth: not joining netsim group {group} ({e:#}); using the built-in controller");
@@ -448,7 +450,7 @@ impl Instance {
         let watch = display.clone().filter(|_| follows_rotation(avd));
         let logcat =
             logcat_sink(opts, watch).with_context(|| format!("opening -logcat-output {}", opts.logcat_output.as_deref().unwrap_or("")))?;
-        let bt_netsim = join_netsim(avd, opts, &dir);
+        let (bt_netsim, radio) = join_netsim(avd, opts, &dir).unzip();
         Ok(Instance {
             avd: avd.clone(),
             console_port,
@@ -466,6 +468,7 @@ impl Instance {
             profiler: Default::default(),
             telephony: Default::default(),
             bt_netsim,
+            ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
             nat_flows: std::sync::Arc::default(),
             redirects: std::sync::Arc::default(),

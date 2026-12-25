@@ -1054,9 +1054,12 @@ enum Cmd {
         /// iOS: `app` delivers an https link to --bundle-id as a universal link (its domain approved first), `auto` as the system routes it.
         #[arg(long)]
         route: Option<String>,
-        /// iOS: the app a `--route app` link is for.
+        /// The app the link is for: Android opens it there, past any app chooser; iOS with `--route app`.
         #[arg(long)]
         bundle_id: Option<String>,
+        /// iOS: press Open when the system asks "Open in ...?".
+        #[arg(long)]
+        accept_prompt: bool,
     },
     /// Android: send an intent (am start, broadcast or startservice).
     Intent {
@@ -1311,6 +1314,9 @@ enum Cmd {
         /// The plan's name.
         #[arg(long)]
         name: Option<String>,
+        /// With `begin`, on Android: also what a person does on the device's own screen.
+        #[arg(long)]
+        touches: bool,
         /// With `end`: the file to write the plan to.
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
@@ -4566,8 +4572,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::OpenUrl { device, url, route, bundle_id } => {
+        Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
             let mut p = json!({"device": device, "url": url});
+            if accept_prompt {
+                p["accept_prompt"] = json!(true);
+            }
             for (k, v) in [("route", route), ("bundle_id", bundle_id)] {
                 if let Some(v) = v {
                     p[k] = json!(v);
@@ -4769,8 +4778,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
         }
-        Cmd::RecordCalls { device, action, name, output } => {
-            let r = call("record_calls", json!({"device": device, "action": action, "name": name}))?;
+        Cmd::RecordCalls { device, action, name, touches, output } => {
+            let r = call("record_calls", json!({"device": device, "action": action, "name": name, "touches": touches.then_some(true)}))?;
             let Some(plan) = r["plan"].as_str() else {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
