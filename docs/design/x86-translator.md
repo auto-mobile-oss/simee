@@ -241,7 +241,8 @@ under 1 ms when each of 4,096 instructions takes the slow path. A signal would c
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
-`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
+`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead. So do
+`cld` and `std`: they change DF in the area's RFLAGS, which the string stub and the interpreter read. The host's own DF stays 0.
 
 **An instruction for the interpreter** leaves by a stub that takes its address, so no point is looked up, and what follows it is
 entered by the jump cache when that has it.
