@@ -35,7 +35,7 @@ private class AndroidAudioStatusGateway(private val context: Context) : AndroidS
    */
   private fun outputs(): List<AudioDeviceInfo> {
     val routed =
-      if (Build.VERSION.SDK_INT >= 33) manager.getAudioDevicesForAttributes(MEDIA) else emptyList()
+      if (Build.VERSION.SDK_INT >= 33) manager.getAudioDevicesForAttributes(media) else emptyList()
     return routed.ifEmpty { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }
   }
 
@@ -91,12 +91,12 @@ private class AndroidAudioStatusGateway(private val context: Context) : AndroidS
       else -> "other"
     }
 
-  private companion object {
-    val MEDIA: AudioAttributes =
-      AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-        .build()
+  // Made at the first read, like all else here: registering the source touches no framework class.
+  private val media: AudioAttributes by lazy {
+    AudioAttributes.Builder()
+      .setUsage(AudioAttributes.USAGE_MEDIA)
+      .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+      .build()
   }
 }
 
