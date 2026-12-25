@@ -150,9 +150,9 @@ pub fn candidates(frame: &ObserveFrame) -> Vec<Candidate> {
         }
         let selector = if scrolls { None } else { selector_for(frame, n) };
         // The "Open" of each of ten cards is an element of its own (#5140). The first keeps the plain
-        // name, as the only one on another screen has.
-        let nth = selector.as_ref().and_then(|s| s["index"].as_u64()).filter(|&i| i > 0);
-        let key = nth.map_or_else(|| place.0.clone(), |i| format!("{}#{i}", place.0));
+        // name, as the only one on another screen has. Counted here: a list has no selector to say it.
+        let nth = places.iter().filter(|(name, _)| *name == place.0).count();
+        let key = if nth > 0 { format!("{}#{nth}", place.0) } else { place.0.clone() };
         places.push(place);
         out.push(Candidate { key, label, selector, bounds: b, scrolls, depth });
     }
@@ -303,6 +303,15 @@ mod tests {
         tried.pressed("Home", &all[0], true);
         let left = |t: &Tried| t.rank("Home", &all, Strategy::Weighted, Mode::Hybrid).len();
         assert_eq!((left(&tried), tried.coverage()), (2, (1, 3)));
+        // Two lists with one id are two as well.
+        let list = |i: i32| {
+            let mut n = node(&format!("l{i}"), "list", "", i * 300, json!(["visible_to_user"]), json!([]));
+            (n["identifier"], n["label"]) = (json!("a.b:id/recycler"), json!(null));
+            n
+        };
+        let lists = candidates(&frame(json!([list(0), list(1)])));
+        let keys: Vec<&str> = lists.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys, ["a.b:id/recycler||true", "a.b:id/recycler||true#1"]);
         // The only one on another screen is the first of these.
         let alone = candidates(&frame(json!([open(0)])));
         assert_eq!(alone[0].key, all[0].key);

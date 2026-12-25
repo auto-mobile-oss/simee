@@ -51,6 +51,7 @@ use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions,
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
 use crate::act_around::Found;
+use crate::by_selector::{Goal, pick};
 use crate::methods::Session;
 use crate::params::str_param;
 

@@ -27,7 +27,7 @@ use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::platform::Platform;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
-use sim_core::selector::{self as lookup, Intent, Query, Resolved, Strategy};
+use sim_core::selector::{self as lookup, Intent, Query, Resolved};
 
 use crate::act_around::{Found, with_found};
 use crate::params::{opt_bool, opt_u64, str_param};
@@ -330,8 +330,13 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, method: &str, p: &Value) 
         Ask::Drag { from, to, search_ms } => drag(io, call, from, to, search_ms),
         Ask::Swipe { direction, container, look_for: None } => {
             let frame = parsed(&io.observe()?)?;
-            let bounds = scroll_search::pick_container(&frame, direction, container.as_ref().map(|c| &c.query), None)
-                .map_err(|e| format!("the container: {}", lookup_error(container.as_ref().map_or("", |c| &c.name), &e)))?;
+            let bounds =
+                scroll_search::pick_container(&frame, direction, container.as_ref().map(|c| &c.query), None).map_err(
+                    |e| match &container {
+                        Some(c) => format!("the container: {}", lookup_error(&c.name, &elsewhere(&frame, &c.query, e))),
+                        None => format!("the container: {}", lookup_error("", &e)),
+                    },
+                )?;
             let stroke = scroll_search::plan_move(bounds, direction, SWIPE_TRAVEL);
             let mut call = call;
             put_stroke(method, &mut call, &stroke);
@@ -384,6 +389,15 @@ pub(crate) fn describe(found: &Resolved<'_>, (x, y): (i64, i64)) -> Value {
     v
 }
 
+/// A miss of `q` in `frame`, naming the display that has it when that isn't the main one: a drag and a
+/// swipe go where a tap does. [`lookup::resolve`] says so of a tap by itself.
+fn elsewhere(frame: &ObserveFrame, q: &Query, e: lookup::Error) -> lookup::Error {
+    match e {
+        lookup::Error::NotFound => lookup::other_display(frame, q).map_or(e, lookup::Error::OtherDisplay),
+        e => e,
+    }
+}
+
 /// Reads the screen until `target` is on it, for `search_ms` (0: one look). A selector that can't be
 /// used, or that names several where it asked for one, won't change by waiting.
 fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<Seen, String> {
@@ -400,7 +414,7 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
                 Err(why) => format!("selector {}: {why}", target.name),
             },
             Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(&target.name, &e)),
-            Err(e) => lookup_error(&target.name, &e),
+            Err(e) => lookup_error(&target.name, &elsewhere(&typed, &target.query, e)),
         };
         let spent = io.now_ms().saturating_sub(start);
         if spent >= search_ms {
@@ -414,19 +428,14 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
     }
 }
 
-/// The first texts a person can see, so a miss says what was there instead.
+/// The texts of the main display a person can see, so a miss says what was there instead.
 pub(crate) fn texts_on_screen(frame: &ObserveFrame) -> Vec<String> {
     let mut texts: Vec<String> = Vec::new();
-    for root in frame.windows.iter().filter_map(|w| w.root.as_ref()) {
-        for n in root.walk() {
-            let Some(label) = n.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { continue };
-            if n.bounds.is_none_or(|b| b.width <= 0 || b.height <= 0) {
-                continue;
-            }
-            let short: String = label.chars().take(40).collect();
-            if !texts.contains(&short) {
-                texts.push(short);
-            }
+    for n in lookup::nodes_on_screen(frame) {
+        let Some(label) = n.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { continue };
+        let short: String = label.chars().take(40).collect();
+        if !texts.contains(&short) {
+            texts.push(short);
         }
     }
     texts
@@ -552,7 +561,7 @@ pub(crate) fn has_focus(frame: &ObserveFrame, key: &str, (x, y): (i64, i64)) -> 
 pub(crate) enum Goal {
     Tap,
     /// To type into: the first text field among the matches, since a row or a caption can have the
-    /// field's name too; else the best match. An `index` or `unique` picks by itself.
+    /// field's name too; else the best match. An `index` or `unique` picks among all that match.
     Field,
     Inspect,
 }

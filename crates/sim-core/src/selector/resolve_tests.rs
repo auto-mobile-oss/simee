@@ -1192,6 +1192,7 @@ fn a_selector_looks_on_the_main_display_and_a_miss_names_the_other() {
     let mut f = android(vec![button(json!({"text": "Cancel", "flags": CLICKABLE}), 0)]);
     let mut other = android(vec![button(json!({"text": "Save", "flags": CLICKABLE}), 0)]).windows.remove(0);
     (other.id, other.display) = (2, 2);
+    other.root.as_mut().expect("root").identifier = Some("dialog".into());
     // Topmost in the frame, as its display's window.
     f.windows.insert(0, other);
     let mut second = f.displays[0].clone();
@@ -1203,6 +1204,9 @@ fn a_selector_looks_on_the_main_display_and_a_miss_names_the_other() {
     }
     let strict = query(json!({"text": "Save"})).legacy().expect("legacy");
     assert_eq!(resolve(&f, &strict, Intent::Tap).expect_err("on display 2"), Error::OtherDisplay(2));
+    // The container is there too.
+    let inside = json!({"text": "Save", "container": {"elementId": "dialog"}});
+    assert_eq!(find(&f, inside, Intent::Tap).expect_err("on display 2"), Error::OtherDisplay(2));
     assert!(Error::OtherDisplay(2).to_string().contains("display 2"));
     assert_eq!(find(&f, json!({"text": "Nope"}), Intent::Tap).expect_err("nowhere"), Error::NotFound);
     let r = find(&f, json!({"text": "Cancel"}), Intent::Tap).expect("on the main display");
@@ -1231,7 +1235,10 @@ fn a_container_id_repeated_inside_is_the_outermost() {
     // Two cells beside each other are two, and `unique` says so.
     let mut second = cell.clone();
     second["bounds"]["y"] = json!(300);
+    second["children"][1]["label"] = json!("Boost");
     let f = ios_frame(vec![cell, second]);
+    let q = json!({"text": "Boost", "container": {"elementId": "cell", "index": 1}});
+    assert!(find(&f, q, Intent::Tap).is_ok(), "an index counts the cells, not what is in them");
     let q = json!({"text": "Turbo", "container": {"elementId": "cell"}, "selectionStrategy": "unique"});
     assert!(matches!(find(&f, q, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })));
 }

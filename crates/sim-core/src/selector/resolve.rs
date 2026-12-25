@@ -823,7 +823,7 @@ pub(super) fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, base: Option<usi
     }
     let outer = scope_of(flat, &c, ios, base, parent_unique)?;
     let (mut ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
-    if ios && c.index.is_none() && by_id_alone(&c) {
+    if ios && by_id_alone(&c) {
         // iOS repeats an element's identifier on a view inside it: a cell and its content view, a
         // SwiftUI container and what it draws. The outermost holds all that either does (#5136).
         let all: Vec<usize> = ranked.iter().map(|h| h.source).collect();
@@ -964,14 +964,17 @@ pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result
         if q.matching.legacy { legacy(frame, q)?.into_iter().next().ok_or(Error::NotFound) } else { resolve_visible(frame, q, intent) };
     match found {
         // Only a selector that finds nothing: an `index` past the last of several is not a cover.
-        Err(Error::NotFound) if intent == Intent::Tap && resolve_all(frame, q, intent).is_ok_and(|all| all.is_empty()) => {
-            Err(covered::covering(frame, q)
+        Err(Error::NotFound) if intent == Intent::Tap => Err(match resolve_all(frame, q, intent) {
+            Ok(all) if all.is_empty() => covered::covering(frame, q)
                 .map(Error::Covered)
                 .or_else(|| only_key(frame, q).map(Error::OnlyKey))
                 .or_else(|| other_display(frame, q).map(Error::OtherDisplay))
                 .or_else(|| covered::only_on_top(frame).map(Error::NotSearched))
-                .unwrap_or(Error::NotFound))
-        }
+                .unwrap_or(Error::NotFound),
+            // Its container isn't here: both can be on the other display.
+            Err(Error::NotFound) => other_display(frame, q).map_or(Error::NotFound, Error::OtherDisplay),
+            _ => Error::NotFound,
+        }),
         found => found,
     }
 }
@@ -991,7 +994,7 @@ fn only_key(frame: &ObserveFrame, q: &Query) -> Option<String> {
 }
 
 /// The display that has what `q` names, for a query the main one has nothing for.
-fn other_display(frame: &ObserveFrame, q: &Query) -> Option<i64> {
+pub fn other_display(frame: &ObserveFrame, q: &Query) -> Option<i64> {
     let ios = frame.platform == "ios";
     let main = super::main_display(frame);
     frame.displays.iter().map(|d| d.id).filter(|&id| id != main).find(|&id| {
@@ -1006,15 +1009,13 @@ fn other_display(frame: &ObserveFrame, q: &Query) -> Option<i64> {
 
 /// The input field `q` names, for text that is to be typed (#5113). A text is looked for among the
 /// fields' hints as well when what it matched is no field: a caption beside a field often says what
-/// the field's hint does. `None` when `q` asks for a certain match (`index`, `unique`) or names no
-/// field; [`resolve`] then says what it names.
+/// the field's hint does. An `index` or `unique` picks among those hints, and among all that matched
+/// when a field did. `None` when that is [`resolve`]'s to pick, or `q` names no field.
 pub fn resolve_field<'a>(frame: &'a ObserveFrame, q: &Query) -> Option<Resolved<'a>> {
-    if q.index.is_some() || q.strategy != Strategy::First {
-        return None;
-    }
+    let certain = q.index.is_some() || q.strategy != Strategy::First;
     let is_field = |r: &Resolved<'_>| r.node.role == Role::TextField || r.matched.role == Role::TextField;
     if let Some(r) = resolve_all(frame, q, Intent::Tap).ok()?.into_iter().find(is_field) {
-        return Some(r);
+        return (!certain).then_some(r);
     }
     if q.matching.legacy || q.sibling.is_some() || q.text_clause().is_none() {
         return None;
@@ -1024,8 +1025,8 @@ pub fn resolve_field<'a>(frame: &'a ObserveFrame, q: &Query) -> Option<Resolved<
     let scope = scope_of(&flat, q, ios, None, false).ok()?;
     let (mut found, mode) = matched_in(&flat, (visible(&flat, scope), scope), q, ios, Hints::Only).ok()?;
     rank(&flat, &mut found, Intent::Tap, ios);
-    let best = *found.first()?;
-    resolved(&flat, frame, Hit { target: best, source: best }, mode)
+    let ranked: Vec<Hit> = found.into_iter().map(|n| Hit { target: n, source: n }).collect();
+    resolved(&flat, frame, *pick(&flat, q, &ranked, ios).ok()?, mode)
 }
 
 fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {
