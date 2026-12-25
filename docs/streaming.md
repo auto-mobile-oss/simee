@@ -897,7 +897,7 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
                                                                           -> Chromium (WHEP player page)
 ```
 
-- **The synthetic device** (`display.rs`) is an emulator's display socket (the `sim_core::stream`
+- **The synthetic device** (`simee-android`'s `synthetic_display`) is an emulator's display socket (the `sim_core::stream`
   protocol) serving a 360x640 screen the test controls: a flat color that can change (one frame),
   a bar that can animate (a frame every 1/30 s), or stillness. The stream reads it with the same
   `AndroidSource` a real Android device uses and the same encode loop `stream_start` runs
@@ -932,8 +932,10 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 | `mcp_view::a_refused_stream_falls_back_to_polling_screenshots` | A forged ticket is refused (403) and the view goes back to polling `screenshot` |
 
 Each test prints `SKIP` without its pieces (no encoder or DTLS backend in the build, MediaMTX or
-Chromium; the `mcp_view` tests need only the encoder and Chromium), unless `SIMEE_REQUIRE_CHROME` or `SIMEE_REQUIRE_MEDIAMTX` is set (CI sets both): then a
-missing piece fails. A test starts its own MediaMTX and Chromium (about 1 s) and runs one at a
+Chromium; the `mcp_view` tests need only the encoder and Chromium), unless CI says they must be there: `SIMEE_REQUIRE_CHROME` fails an `mcp_view` test that would skip,
+`SIMEE_REQUIRE_MEDIAMTX` one of the others. The `mediamtx` job and `lint-test` set both; `linux`, which has no
+MediaMTX, sets the first on a pull request (not on the Fly runners, whose image has no Chromium), so there the `mcp_view` tests can't
+pass by skipping (#4588). A test starts its own MediaMTX and Chromium (about 1 s) and runs one at a
 time (a process-wide lock for `cargo test`, a test group of one in `.config/nextest.toml`).
 
 ```bash

@@ -1,7 +1,7 @@
 # Bazel pilot
 
-A pilot of a second build next to Cargo. It covers `simee` and `simee-api` and the 31 workspace
-crates they build on for x86_64 Linux: 33 crates, each library's unit tests and `simee`'s binary
+A pilot of a second build next to Cargo. It covers `simee`, `simee-api`, `simee-whep-tests` and
+the workspace crates they build on for x86_64 Linux, each library's unit tests and `simee`'s binary
 tests. The question is whether Bazel and
 [grotz](https://github.com/tinkworks/grotz) make simee's CI faster. grotz is a remote cache and
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
