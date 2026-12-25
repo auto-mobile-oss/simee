@@ -403,6 +403,8 @@ impl Timers {
 }
 
 #[cfg(hv_kvm_x86)]
+pub use run::start_with;
+#[cfg(hv_kvm_x86)]
 pub(crate) use run::{Host, start_on};
 #[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
@@ -535,6 +537,12 @@ mod run {
     #[cfg(hv_x86)]
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
         start_on(Hypervisor::new(cfg.cpus)?, cfg, |_, _| Ok(()))
+    }
+
+    /// [`start`], with the guest's CPU chosen by the caller.
+    #[cfg(hv_kvm_x86)]
+    pub fn start_with(cpu: crate::hv::x86::Cpu, cfg: X86Config) -> anyhow::Result<Running> {
+        start_on(Hypervisor::on(cpu, cfg.cpus)?, cfg, |_, _| Ok(()))
     }
 
     /// What a device needs of the machine it joins. On Windows nothing joins one yet.
@@ -775,7 +783,7 @@ mod tests {
     mod on_any_host {
         use std::sync::mpsc::{Receiver, channel};
 
-        use super::super::run::{Running, X86Config, start_on};
+        use super::super::run::{Host, Running, X86Config, start_on};
         use super::*;
         use crate::hv::x86::Hypervisor;
         use crate::vcpu::StopReason;
@@ -797,9 +805,19 @@ mod tests {
         }
 
         fn boot(hv: Hypervisor, code: &[u8]) -> (Running, Receiver<u8>) {
+            boot_with(hv, &[(ENTRY, code)], |_, _| ())
+        }
+
+        /// Where the kernel's payload is, and where its first instruction is in that.
+        const PAYLOAD: u64 = 0x100_0000;
+        const ENTRY: usize = 0x200;
+
+        /// Boots a kernel with each of `parts` at its offset in the payload.
+        fn boot_with(hv: Hypervisor, parts: &[(usize, &[u8])], attach: impl FnOnce(&mut Board, &Host)) -> (Running, Receiver<u8>) {
             let mut kernel = bzimage(0x1000);
-            let entry = 512 * 32 + 0x200;
-            kernel[entry..entry + code.len()].copy_from_slice(code);
+            for (at, bytes) in parts {
+                kernel[512 * 32 + at..][..bytes.len()].copy_from_slice(bytes);
+            }
             let (tx, rx) = channel();
             let cfg = X86Config {
                 kernel,
@@ -812,7 +830,170 @@ mod tests {
                 console: Box::new(Bytes(tx)),
                 clock: Default::default(),
             };
-            (start_on(hv, cfg, |_, _| Ok(())).expect("start"), rx)
+            let attach = |board: &mut Board, host: &Host| {
+                attach(board, host);
+                Ok(())
+            };
+            (start_on(hv, cfg, attach).expect("start"), rx)
+        }
+
+        /// simee's own CPU, each way it runs code here.
+        fn soft() -> Vec<Hypervisor> {
+            use crate::hv::soft_x86::Engine;
+            // Translated code needs the host it was made for.
+            let translate = cfg!(all(target_os = "linux", target_arch = "x86_64")).then_some(Engine::Translate);
+            let on = |engine| Hypervisor::Soft(Arc::new(crate::hv::soft_x86::Hypervisor::new(1, engine)));
+            [Engine::Interpret].into_iter().chain(translate).map(on).collect()
+        }
+
+        const PATIENCE: Duration = Duration::from_secs(20);
+
+        /// The guest calls a function over and over, and says when it answers something else. A device writes the function anew:
+        /// what was translated from it has to go.
+        #[test]
+        fn code_that_a_device_writes_is_what_runs_next() {
+            let code = [
+                0x31, 0xc9, // xor ecx, ecx
+                0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+                0xe8, 0x09, 0, 0, 0, // again: call function
+                0x38, 0xc8, // cmp al, cl
+                0x74, 0xf7, // je again
+                0x88, 0xc1, // mov cl, al
+                0xee, // out dx, al
+                0xeb, 0xf2, // jmp again
+                0xb0, b'a', // function: mov al, 'a'
+                0xc3, // ret
+            ];
+            for hv in soft() {
+                let mut ram = None;
+                let (running, console) = boot_with(hv, &[(ENTRY, &code)], |_, host| ram = Some(host.ram.clone()));
+                let ram = ram.expect("attached");
+                assert_eq!(console.recv_timeout(PATIENCE), Ok(b'a'));
+                for letter in b'b'..=b'z' {
+                    ram.write(PAYLOAD + ENTRY as u64 + 21, &[letter]).expect("in RAM");
+                    assert_eq!(console.recv_timeout(PATIENCE), Ok(letter), "{}", char::from(letter));
+                }
+                running.stop(StopReason::Requested);
+            }
+        }
+
+        /// A line that stays up interrupts again after each EOI, which has to come back from the CPU to the IOAPIC, and no more
+        /// once it is down.
+        #[test]
+        fn a_level_interrupt_comes_again_after_its_eoi_while_the_line_is_up() {
+            const HANDLER: usize = ENTRY + 0x43;
+            const IDT: usize = 0x800;
+            const VECTOR: usize = 0x31;
+            let code = [
+                0xbb, 0, 0, 0xe0, 0xfe, // mov ebx, 0xfee00000
+                0xc7, 0x83, 0xf0, 0, 0, 0, 0xff, 1, 0, 0, // mov dword [rbx + 0xf0], 0x1ff: the APIC is on
+                0x0f, 0x01, 0x1d, 0x23, 0, 0, 0, // lidt [table]
+                0xb9, 0, 0, 0xc0, 0xfe, // mov ecx, 0xfec00000
+                0xc7, 0x01, 0x27, 0, 0, 0, // mov dword [rcx], 0x27: input 11, to APIC 0
+                0xc7, 0x41, 0x10, 0, 0, 0, 0, // mov dword [rcx + 0x10], 0
+                0xc7, 0x01, 0x26, 0, 0, 0, // mov dword [rcx], 0x26
+                0xc7, 0x41, 0x10, 0x31, 0x80, 0, 0,    // mov dword [rcx + 0x10], 0x8031: level, vector 0x31
+                0xfb, // sti
+                0xf4, // again: hlt
+                0xeb, 0xfd, // jmp again
+                0x1f, 0x03, 0, 0x08, 0, 0x01, 0, 0, 0, 0, // table: the limit and address of the IDT
+                0x50, 0x52, // push rax; push rdx
+                0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+                0xb0, b'i', // mov al, 'i'
+                0xee, // out dx, al
+                0xc7, 0x83, 0xb0, 0, 0, 0, 0, 0, 0, 0, // mov dword [rbx + 0xb0], 0: EOI
+                0x5a, 0x58, // pop rdx; pop rax
+                0x48, 0xcf, // iretq
+            ];
+            let handler = PAYLOAD + HANDLER as u64;
+            let mut gate = [0; 16];
+            gate[..2].copy_from_slice(&(handler as u16).to_le_bytes());
+            gate[2..4].copy_from_slice(&BOOT_CS.to_le_bytes());
+            gate[5] = 0x8e; // present, an interrupt gate
+            gate[6..8].copy_from_slice(&((handler >> 16) as u16).to_le_bytes());
+            for hv in soft() {
+                let mut ioapic = None;
+                let parts: [(usize, &[u8]); 2] = [(ENTRY, &code), (IDT + VECTOR * 16, &gate)];
+                let (running, console) = boot_with(hv, &parts, |board, _| ioapic = Some(board.ioapic.clone()));
+                let line = ioapic.expect("attached").gsi(11);
+                for _ in 0..3 {
+                    line.set(true);
+                    for n in 0..5 {
+                        assert_eq!(console.recv_timeout(PATIENCE), Ok(b'i'), "{n}");
+                    }
+                    line.set(false);
+                    // What was sent before that, and then silence.
+                    while console.recv_timeout(Duration::from_millis(200)).is_ok() {}
+                }
+                assert!(running.wait_stop(Duration::ZERO).is_none(), "it still runs");
+                running.stop(StopReason::Requested);
+            }
+        }
+
+        /// Blobs come and go at one place of the GPU's window. The guest reads each, writes to it, and finds nothing in between.
+        #[cfg(unix)]
+        #[test]
+        fn the_guest_reaches_a_blob_while_it_is_mapped() {
+            use std::io::Write as _;
+            use std::os::unix::fs::FileExt;
+
+            use crate::hv::x86::{map_on, unmap_on};
+            use crate::virtio::blob_window::{BlobWindow, Slots};
+            use crate::virtio::gpu::ShmWindow;
+
+            const WINDOW: u64 = 0xd000_0000;
+            const LEN: usize = 0x4000;
+            let code = [
+                0xbb, 0, 0, 0, 0xd0, // mov ebx, 0xd0000000
+                0x31, 0xc9, // xor ecx, ecx
+                0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+                0x8a, 0x03, // again: mov al, [rbx]
+                0x38, 0xc8, // cmp al, cl
+                0x74, 0xfa, // je again
+                0x88, 0xc1, // mov cl, al
+                0x88, 0x43, 0x01, // mov [rbx + 1], al
+                0xee, // out dx, al
+                0xeb, 0xf2, // jmp again
+            ];
+            for (i, hv) in soft().into_iter().enumerate() {
+                let Hypervisor::Soft(cpu) = &hv else { panic!("ours") };
+                let (cpu, on_unmap) = (cpu.clone(), cpu.clone());
+                let (running, console) = boot_with(hv, &[(ENTRY, &code)], |_, _| ());
+                let path = std::env::temp_dir().join(format!("emu-window-{}-{i}", std::process::id()));
+                let mut blob = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
+                std::fs::remove_file(&path).expect("unlinked");
+                blob.write_all(&[b'x'; LEN]).expect("fill");
+                let exported = blob.try_clone().expect("a descriptor");
+                let kvm = |_, _| -> Result<(), String> { panic!("KVM was asked") };
+                let window = BlobWindow::new(
+                    WINDOW,
+                    4096,
+                    Box::new(move |_| exported.try_clone().map(Into::into).map_err(|e| e.to_string())),
+                    Slots {
+                        map: Box::new(move |host, at| map_on(cpu.running(), host, at, kvm).map_err(|e| e.to_string())),
+                        unmap: Box::new(move |at, len| {
+                            unmap_on(on_unmap.running(), at, len, |_, _| -> Result<(), String> { panic!("KVM was asked") })
+                                .map_err(|e| e.to_string())
+                        }),
+                    },
+                );
+                for letter in [b'x', b'y', b'z'] {
+                    blob.write_all_at(&[letter, 0], 0).expect("fill");
+                    window.map(7, None, 0, LEN).expect("mapped");
+                    assert_eq!(console.recv_timeout(PATIENCE), Ok(letter));
+                    // The byte on the console comes after the store.
+                    let mut stored = [0];
+                    blob.read_exact_at(&mut stored, 1).expect("read");
+                    assert_eq!(stored, [letter]);
+                    window.unmap(0, LEN).expect("unmapped");
+                    // Nothing is there, which reads as 0 on the bus.
+                    assert_eq!(console.recv_timeout(PATIENCE), Ok(0));
+                    let mut stored = [0];
+                    blob.read_exact_at(&mut stored, 1).expect("read");
+                    assert_eq!(stored, [letter], "the store after the unmapping isn't the blob's");
+                }
+                running.stop(StopReason::Requested);
+            }
         }
 
         /// mov dx, `port`; mov al, `value`; out dx, al

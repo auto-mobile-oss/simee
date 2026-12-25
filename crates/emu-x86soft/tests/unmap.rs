@@ -36,8 +36,9 @@ fn until(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Result<(
     Ok(())
 }
 
-/// The guest reads one word over and over and then fills a page, while another thread takes the window away and at once writes
-/// something else to the memory that was there. The guest may not find that, nor write over it.
+/// The guest reads one word over and over and then fills a page, while another thread takes the window away. The moment the machine
+/// lets go of the memory's owner, which may be the last one, something else is written there. The guest may not find that, nor
+/// write over it.
 #[test]
 fn no_access_reaches_host_memory_after_the_unmapping() {
     const ROUNDS: u32 = 300;
@@ -78,7 +79,9 @@ fn no_access_reaches_host_memory_after_the_unmapping() {
         let round = |n: u32| -> Result<(), String> {
             ram.write(READ, &GOOD.to_le_bytes()).expect("in RAM");
             ram.write(FILLED, &[0; 4096]).expect("in RAM");
-            g.machine.map_host(window(&ram), WINDOW).expect("nothing is there");
+            let owner = window(&ram);
+            let held = Arc::downgrade(&owner);
+            g.machine.map_host(owner, WINDOW).expect("nothing is there");
             until("a store to the window", || Ok(filled()[0] != 0))?;
             if n == 0 {
                 // Anything but the whole mapping is refused, and stays.
@@ -90,9 +93,13 @@ fn no_access_reaches_host_memory_after_the_unmapping() {
             }
             // Another moment of the guest's loop each time.
             (0..n * 37 % 4000).for_each(|_| std::hint::spin_loop());
-            g.machine.unmap_host(WINDOW, LEN).expect("mapped");
-            ram.write(READ, &GONE.to_le_bytes()).expect("in RAM");
-            ram.write(FILLED, &[0x6e; 4096]).expect("in RAM");
+            std::thread::scope(|scope| {
+                let unmapping = scope.spawn(|| g.machine.unmap_host(WINDOW, LEN));
+                until("the end of the owner", || Ok(held.strong_count() == 0))?;
+                ram.write(READ, &GONE.to_le_bytes()).expect("in RAM");
+                ram.write(FILLED, &[0x6e; 4096]).expect("in RAM");
+                unmapping.join().expect("no panic").map_err(|e| e.to_string())
+            })?;
 
             g.ports.mmio.lock().expect("no panic").clear();
             let before = g.ports.reads.load(Ordering::SeqCst);

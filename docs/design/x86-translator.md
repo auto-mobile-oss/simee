@@ -852,7 +852,8 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
   the board and `Cpus` are the same on both.
 - Until `-accel` chooses, the environment does: `EMU_X86_BOARD=soft` is the translator, and nobody gets it without asking.
   `EMU_X86_CPU=soft` means the same, and `interpreter` is its interpreter alone. Neither CPU falls back to the other. emu
-  chooses (`apps/emu/src/software.rs`) and names the CPU: `x86::android::run_on`.
+  chooses (`apps/emu/src/software.rs`) and names the CPU: `x86::android::run_on`. The
+  `x86_boot` example reads `EMU_X86_CPU` too, with `kvm` as the default.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 

@@ -235,6 +235,38 @@ fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<(std::sync::A
     }
 }
 
+/// What the environment asks Android's timeouts to be multiplied by, as given: what isn't a number is the boot's to refuse.
+fn timeouts_var() -> Option<String> {
+    std::env::var_os(emu_avd::slow_guest::MULTIPLIER_ENV).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// The timeouts' multiplier on simee's own x86 board: what `var` asks for, or else 1 on KVM and more on simee's own CPU.
+#[cfg(soft)]
+fn own_board_multiplier(cpu: emu_vmm::hv::x86::Cpu, var: Option<&str>) -> Result<u32> {
+    emu_avd::slow_guest::multiplier(var, cpu != emu_vmm::hv::x86::Cpu::Kvm).map_err(anyhow::Error::msg)
+}
+
+/// The timeouts' multiplier of a guest in QEMU.
+#[cfg(soft)]
+fn qemu_multiplier(accel: emu_vmm::soft::Accel, var: Option<&str>) -> Result<u32> {
+    emu_avd::slow_guest::multiplier(var, accel == emu_vmm::soft::Accel::Tcg).map_err(anyhow::Error::msg)
+}
+
+/// `-dry-run`'s line about Android's timeouts, if a boot stretches them; a value the boot refuses is an error.
+pub fn dry_run_timeouts(opts: &Opts) -> Result<Option<String>> {
+    timeouts_line(timeouts_var().as_deref(), cfg!(soft), opts.accel)
+}
+
+/// [`dry_run_timeouts`] for the variable's value `var`, on a host whose guests may run on an emulated CPU (`software`).
+fn timeouts_line(var: Option<&str>, software: bool, accel: Option<bool>) -> Result<Option<String>> {
+    // `-accel on` is KVM or an error.
+    let maybe_emulated = software && accel != Some(true);
+    let times = emu_avd::slow_guest::multiplier(var, maybe_emulated).map_err(anyhow::Error::msg)?;
+    // Which CPU it will be, the boot finds out.
+    let when = if var.is_none() && accel.is_none() { " if the guest's CPU is emulated" } else { "" };
+    Ok((times > 1).then(|| format!("timeouts  Android's stretched {times} times{when}")))
+}
+
 #[cfg(boots)]
 impl Instance {
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
@@ -524,18 +556,12 @@ impl Instance {
         })
     }
 
-    /// The timeouts' multiplier on simee's own x86 board: what `var` asks for, or else 1 on KVM and more on simee's own CPU.
-    #[cfg(soft)]
-    fn own_board_multiplier(cpu: emu_vmm::hv::x86::Cpu, var: Option<&str>) -> Result<u32> {
-        emu_avd::slow_guest::multiplier(var, cpu != emu_vmm::hv::x86::Cpu::Kvm).map_err(anyhow::Error::msg)
-    }
-
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(hv)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
-        let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
-        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(var.as_deref(), false).map_err(anyhow::Error::msg)?;
+        // The host's CPU runs the guest on each of emu's own boards.
+        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), false).map_err(anyhow::Error::msg)?;
         self.config_of(plan, opts, launched)
     }
 
@@ -550,8 +576,7 @@ impl Instance {
     ) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
         plan.cpus = cpus;
-        let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
-        plan.timeout_multiplier = Self::own_board_multiplier(cpu, var.as_deref())?;
+        plan.timeout_multiplier = own_board_multiplier(cpu, timeouts_var().as_deref())?;
         self.config_of(plan, opts, launched)
     }
 
@@ -796,9 +821,7 @@ impl Instance {
             bail!("missing {}", missing.display());
         }
         // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts unless others are asked for.
-        let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
-        plan.timeout_multiplier =
-            emu_avd::slow_guest::multiplier(var.as_deref(), accel == emu_vmm::soft::Accel::Tcg).map_err(anyhow::Error::msg)?;
+        plan.timeout_multiplier = qemu_multiplier(accel, timeouts_var().as_deref())?;
         plan.warn_unpatched();
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
@@ -3334,15 +3357,34 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
     #[cfg(soft)]
     #[test]
-    fn androids_timeouts_are_stretched_for_our_own_cpu_and_on_kvm_when_asked() {
-        use emu_vmm::hv::x86::{Cpu, Engine};
-        for engine in [Engine::Translate, Engine::Interpret] {
-            assert_eq!(Instance::own_board_multiplier(Cpu::Soft(engine), None).expect("default"), 10, "{engine:?}");
-            assert_eq!(Instance::own_board_multiplier(Cpu::Soft(engine), Some("3")).expect("asked for"), 3, "{engine:?}");
+    fn androids_timeouts_are_stretched_in_tcg_and_on_kvm_when_asked() {
+        use emu_vmm::soft::Accel;
+        for (accel, var, want) in [(Accel::Tcg, None, 10), (Accel::Kvm, None, 1), (Accel::Tcg, Some("3"), 3), (Accel::Kvm, Some("3"), 3)] {
+            assert_eq!(qemu_multiplier(accel, var).expect("a multiplier"), want, "{accel:?}, {var:?}");
         }
-        assert!(Instance::own_board_multiplier(Cpu::Soft(Engine::Translate), Some("0")).is_err());
-        assert_eq!(Instance::own_board_multiplier(Cpu::Kvm, None).expect("KVM"), 1);
-        assert_eq!(Instance::own_board_multiplier(Cpu::Kvm, Some("3")).expect("KVM"), 3);
+        for accel in [Accel::Tcg, Accel::Kvm] {
+            assert!(qemu_multiplier(accel, Some("0")).is_err(), "{accel:?}");
+        }
+        use emu_vmm::hv::x86::{Cpu, Engine};
+        for (cpu, unset) in [(Cpu::Kvm, 1), (Cpu::Soft(Engine::Translate), 10), (Cpu::Soft(Engine::Interpret), 10)] {
+            assert_eq!(own_board_multiplier(cpu, None).expect("default"), unset, "{cpu:?}");
+            assert_eq!(own_board_multiplier(cpu, Some("3")).expect("asked for"), 3, "{cpu:?}");
+            assert!(own_board_multiplier(cpu, Some("0")).is_err(), "{cpu:?}");
+        }
+    }
+
+    #[test]
+    fn a_dry_run_says_how_far_androids_timeouts_are_stretched() {
+        let said = |var, software, accel| timeouts_line(var, software, accel).expect("a good value").unwrap_or_default();
+        for software in [false, true] {
+            assert!(said(Some("3"), software, None).contains("stretched 3 times"), "{software}");
+            assert_eq!(said(Some("1"), software, None), "");
+            assert!(timeouts_line(Some("0"), software, None).is_err(), "the boot refuses it too");
+        }
+        assert_eq!(said(None, false, None), "");
+        assert!(said(None, true, Some(false)).ends_with("stretched 10 times"));
+        assert!(said(None, true, None).contains("10 times if the guest's CPU is emulated"));
+        assert_eq!(said(None, true, Some(true)), "", "KVM or no boot");
     }
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's
