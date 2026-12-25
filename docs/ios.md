@@ -298,7 +298,9 @@ public call that says so. simee infers it, and says that it does:
 A tap's list of processes can't change while it runs, so simee makes a new one when the device's audio
 apps change (an app starts, quits or restarts). The old tap runs until the new one takes over. The WAV
 runs from the start of the capture to its stop: time no audio came for is silence in the file, counted
-in `silence_ms`, and `gaps` lists the times the tap didn't cover the device.
+in `silence_ms`, and `gaps` lists the times the tap didn't cover the device, from when simee noticed the
+change (it looks every 0.5 s). A WAV's size fields end at 4 GiB, about 6.2 hours of 48 kHz stereo: stop
+a capture before that.
 
 A tap that doesn't start is tried again after 0.5, 1, 2, 4 and 8 s, then not until the audio apps
 change again. The capture goes on with the old tap, and the stop answers `degraded` with `since_ms`,

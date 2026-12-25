@@ -2855,8 +2855,9 @@ mod audio_tap {
             tx.send(status(Status::Dropped { frames: 100 })).unwrap();
             tx.send(status(Status::Dropped { frames: 50 })).unwrap();
             tx.send(status(Status::Degraded { failures: 6 })).unwrap();
-            tx.send(status(Status::SilentWhilePlaying { ms: 1000 })).unwrap();
             tx.send(buffer(origin + 10 * step, 7).into()).unwrap();
+            // Only zeros from here on: a sound after it would withdraw it.
+            tx.send(status(Status::SilentWhilePlaying { ms: 1000 })).unwrap();
         }
         wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
         let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
@@ -2866,6 +2867,23 @@ mod audio_tap {
             assert!(audio.iter().any(|w| w.contains(want)), "{want}: {audio:?}");
         }
         assert_eq!(audio::read_index(&rig.dir("pixel", &id)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_sound_withdraws_a_takes_permission_warning() {
+        let rig = Rig::new();
+        let (_, feed) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        {
+            let feed = feed.lock().unwrap();
+            let tx = feed.as_ref().unwrap();
+            tx.send(Item::Status { t_mono_ns: origin, status: Status::SilentWhilePlaying { ms: 1000 } }).unwrap();
+            tx.send(buffer(origin, 7).into()).unwrap();
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(!stopped.warnings.iter().any(|w| w.starts_with("audio: ")), "{:?}", stopped.warnings);
     }
 
     #[test]

@@ -11,6 +11,7 @@ const CASES: &[&str] = &[
     "a_buffer_at_another_rate_keeps_its_length",
     "a_failed_rebuild_recovers",
     "a_gap_is_filled_with_silence",
+    "a_silent_new_tap_does_not_replace_one_that_hears",
     "a_stalled_reader_drops_and_counts",
     "backoff_is_bounded_and_reported",
     "gaps_say_what_was_not_heard",

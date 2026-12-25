@@ -35,7 +35,8 @@ struct Follower<Client: Hashable> {
         /// was covered until now.
         case rebuild(first: Bool)
         /// The clients went back to those the running tap covers, so a pending rebuild isn't needed.
-        case caughtUp
+        /// The device wasn't covered from `since` until now.
+        case caughtUp(since: UInt64)
     }
     enum Outcome: Equatable {
         /// The new tap covers the device; `failures` attempts failed before it.
@@ -58,9 +59,9 @@ struct Follower<Client: Hashable> {
         // A device with no client has nothing to tap.
         guard !clients.isEmpty else { return .wait }
         if clients == covered {
-            guard behindSince != nil else { return .wait }
+            guard let since = behindSince else { return .wait }
             reset()
-            return .caughtUp
+            return .caughtUp(since: since)
         }
         // Other clients are a reason to try again after giving up; the same ones aren't.
         if backoff.gaveUp && clients != tried { backoff = Backoff() }
@@ -91,6 +92,23 @@ struct Follower<Client: Hashable> {
         failures = 0
         degraded = false
         backoff = Backoff()
+    }
+}
+
+/// The rebuilt tap started, and the old one runs until its first buffer. What to do when that takes
+/// long: a device with nothing playing sends no buffer to either tap, but while the old one still
+/// hears audio a new one that doesn't is slow, or dead.
+enum Handover: Equatable {
+    /// How long one look lasts.
+    static let look = 0.5
+    /// Looks before a tap that hears nothing, while the old one does, counts as failed.
+    static let looks = 6
+    case wait, takeOver, giveUp
+
+    /// After look number `looks`; `oldHears`: the old tap got a buffer during it.
+    static func after(looks: Int, oldHears: Bool) -> Handover {
+        if !oldHears { return .takeOver }
+        return looks >= Handover.looks ? .giveUp : .wait
     }
 }
 
@@ -161,10 +179,11 @@ struct Gaps {
     static let listed = 64
     private(set) var list: [(from: UInt64, to: UInt64)] = []
     private(set) var count = 0
-    /// The tap covers the device again at `to`. While rebuilds failed, all the time since `since`
-    /// is a gap; otherwise only what the old tap didn't hear (its audio ended at `heard`).
-    mutating func covered(since: UInt64, to: UInt64, failures: Int, heard: UInt64) {
-        let from = failures > 0 ? since : max(since, heard)
+    /// The tap covers the device again at `to`. All the time since `since` is a gap when an app the
+    /// old tap didn't cover was playing (`missed`) or rebuilds failed; otherwise only what the old
+    /// tap didn't hear is (its audio ended at `heard`).
+    mutating func covered(since: UInt64, to: UInt64, failures: Int, heard: UInt64, missed: Bool = false) {
+        let from = missed || failures > 0 ? since : max(since, heard)
         guard to > from + Gaps.least else { return }
         count += 1
         if list.count < Gaps.listed { list.append((from, to)) }

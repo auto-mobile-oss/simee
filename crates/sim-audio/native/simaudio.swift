@@ -9,7 +9,8 @@
 //       device), following clients as they start and stop. --mute keeps the device silent on the
 //       host while capturing (a per-device null sink). Runs until stdin closes or SIGTERM, then
 //       writes a 16-bit stereo WAV (when --out is given) and prints JSON stats. The file runs from
-//       the started line to the stop: time without a buffer is silence in it (#4103).
+//       the tap's start to the stop: time without a buffer is silence in it (#4103). The started line
+//       comes up to about 1 s after the file's start when a playing device sounds silent.
 //   simaudio tap --launchd <pid> --stream [--mute]
 //       The same tap for a recording (#1057): waits for the device's first audio client for as long
 //       as it runs, prints the started line (with the host timebase), then streams every buffer as
@@ -394,9 +395,35 @@ func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
     var follower = Follower(covered: Set(clients))
     var gaps = Gaps()
     var saidSilent = false
+    // Waits until the new tap's first buffer takes over, or lets it take over from a quiet old one.
+    // False: the new one hears nothing while the old one does (`Handover`), or the capture stops.
+    func handOver() -> Bool {
+        var looks = 0
+        while true {
+            let before = capture.locked { capture.end }
+            if capture.switched.wait(timeout: .now() + Handover.look) == .success { return true }
+            looks += 1
+            var next = Handover.after(looks: looks, oldHears: capture.locked { capture.end } > before)
+            if next == .wait, stop.wait(timeout: .now()) == .success {
+                stop.signal() // for the loop below
+                next = .giveUp
+            }
+            if next == .wait { continue }
+            // Its first buffer may have come just now: then it has taken over.
+            let pending = capture.locked { () -> Bool in
+                guard capture.next != nil else { return false }
+                if next == .takeOver { capture.promote(first: .max) } else { capture.next = nil }
+                return true
+            }
+            if pending && next == .giveUp { return false }
+            capture.switched.wait()
+            return true
+        }
+    }
     while stop.wait(timeout: .now() + 0.5) == .timedOut {
         let now = Set(deviceClients(root: root))
-        look(now)
+        // Only the clients the running tap covers: it can't hear the others, whatever is allowed.
+        look(follower.covered)
         if !saidSilent, let ms = capture.locked({ capture.watch.suspected ? Int(capture.watch.silentWhilePlaying / 1_000_000) : nil }) {
             saidSilent = true
             capture.mark(at: uptime(), flags: flagStatus, value: ms, kind: statusSilent)
@@ -404,29 +431,37 @@ func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
         let noticed = uptime()
         switch follower.step(now, at: noticed) {
         case .wait: continue
-        case .caughtUp:
+        case let .caughtUp(since):
             capture.locked { capture.rebuilt = true }
+            gaps.covered(since: since, to: noticed, failures: 1, heard: noticed)
             continue
         case let .rebuild(first):
             // Marked once, before the new tap starts: the audio is unknown, not quiet, until its
             // first buffer.
             if first { capture.mark(at: noticed, flags: flagRebuilding) }
         }
-        let fresh = start(Array(now))
+        // Whether an app the old tap can't hear plays: looked at before and after the rebuild.
+        let unheard = now.subtracting(follower.covered)
+        var missed = playing(unheard)
+        var fresh = start(Array(now))
         let at = uptime()
-        if let fresh {
-            // A device with nothing playing sends no buffer: the new tap then takes over by itself.
-            if capture.switched.wait(timeout: .now() + 0.5) == .timedOut {
-                capture.locked { if capture.next != nil { capture.promote(first: .max) } }
-                capture.switched.wait()
+        if let made = fresh {
+            if handOver() {
+                session.stop()
+                session = made
+            } else {
+                made.stop()
+                fresh = nil
             }
-            session.stop()
-            session = fresh
         }
-        switch follower.finished(started: fresh != nil, at: at) {
+        missed = missed || playing(unheard)
+        switch follower.finished(started: fresh != nil, at: uptime()) {
         case let .running(since, failures):
             let (heard, begins) = capture.locked { capture.takeover }
-            gaps.covered(since: since, to: min(at, begins), failures: failures, heard: heard)
+            // An app only the new tap can hear was lost until its first buffer, however late that came
+            // (.max: none did, the device was quiet).
+            let to = missed && begins != .max ? max(at, begins) : min(at, begins)
+            gaps.covered(since: since, to: to, failures: failures, heard: heard, missed: missed)
         case .retrying: break
         case let .gaveUp(since, failures): capture.mark(at: since, flags: flagStatus, value: failures, kind: statusDegraded)
         }

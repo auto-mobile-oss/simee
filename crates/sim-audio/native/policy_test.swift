@@ -52,9 +52,15 @@ let cases: [String: () -> Void] = [
         check(outcomes.contains { if case .gaveUp = $0 { true } else { false } }, false, "already reported")
         check(f.behindSince, 500 * ms, "behind since the first change")
         // An app that quits: the clients are the running tap's again.
-        check(f.step([1], at: 200_000 * ms), .caughtUp, "nothing to rebuild")
+        check(f.step([1], at: 200_000 * ms), .caughtUp(since: 500 * ms), "nothing to rebuild")
         check(f.degraded, false, "no longer degraded")
         check(f.step([], at: 201_000 * ms), .wait, "no clients, nothing to tap")
+    },
+    // The old tap is stopped only when it hears nothing either; a new one that stays silent fails.
+    "a_silent_new_tap_does_not_replace_one_that_hears": {
+        check(Handover.after(looks: 1, oldHears: false), .takeOver, "a quiet device")
+        check((1 ... 6).map { Handover.after(looks: $0, oldHears: true) }, [.wait, .wait, .wait, .wait, .wait, .giveUp], "the old tap hears")
+        check(Handover.after(looks: 6, oldHears: false), .takeOver, "the old tap went quiet")
     },
     // 1 s of audio, a 700 ms gap, 1 s of audio, 300 ms with nothing at the end.
     "a_gap_is_filled_with_silence": {
@@ -91,6 +97,9 @@ let cases: [String: () -> Void] = [
         g.covered(since: 2000 * ms, to: 2200 * ms, failures: 0, heard: 1500 * ms)
         g.covered(since: 3000 * ms, to: 9000 * ms, failures: 3, heard: 8990 * ms)
         check(g.list.map { [$0.from / ms, $0.to / ms] }, [[2000, 2200], [3000, 9000]], "gaps")
+        var missed = Gaps()
+        missed.covered(since: 2000 * ms, to: 2200 * ms, failures: 0, heard: 2190 * ms, missed: true)
+        check(missed.list.map { [$0.from / ms, $0.to / ms] }, [[2000, 2200]], "a new app played while the old tap heard another")
         for i in 0 ..< 1000 { g.covered(since: UInt64(i) * 1000 * ms, to: UInt64(i) * 1000 * ms + 500 * ms, failures: 1, heard: 0) }
         check([g.count, g.list.count], [1002, Gaps.listed], "the list is bounded, the count isn't")
     },

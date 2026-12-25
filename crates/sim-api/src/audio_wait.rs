@@ -24,7 +24,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_audio::stream::Item;
+use sim_audio::stream::{Item, Status};
 use sim_core::platform::Platform;
 use sim_core::vad::{Config, Detector, Until, arrival_start_ns};
 
@@ -149,6 +149,8 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
     // The tap doesn't cover every client of the device now.
     let mut partial = false;
     let mut warning = None;
+    // A suspected missing permission, until a sample other than zero proves it wrong.
+    let mut silent = None;
     while detector.matched().is_none() {
         let now = Instant::now();
         if now >= deadline {
@@ -163,10 +165,16 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
                 detector.rebuild_began(t);
                 partial = true;
             }
-            Ok(Ok(Some(Item::Status { status, .. }))) => warning = Some(status.message(crate::audio_permission::app().as_deref())),
+            Ok(Ok(Some(Item::Status { status, .. }))) => {
+                let message = Some(status.message(crate::audio_permission::app().as_deref()));
+                if matches!(status, Status::SilentWhilePlaying { .. }) { silent = message } else { warning = message }
+            }
             // `feed` would resume the idle accounting: this buffer doesn't end the unknown time.
             Ok(Ok(Some(Item::Buffer(b)))) if partial && !b.discontinuity && request.config.until == Until::Silence => {}
             Ok(Ok(Some(Item::Buffer(b)))) => {
+                if silent.is_some() && b.pcm.iter().any(|&v| v != 0) {
+                    silent = None;
+                }
                 if let Err(e) = detector.check_rate(b.sample_rate) {
                     failed = Some(e);
                     break;
@@ -227,7 +235,7 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
         "peak_hz": level.peak_hz.map(|hz| (hz * 10.0).round() / 10.0),
         "threshold_dbfs": request.config.threshold_dbfs,
         "min_ms": request.config.min_ms,
-        "warning": warning,
+        "warning": warning.or(silent),
     }))
 }
 
@@ -244,7 +252,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    use sim_audio::stream::{Buffer, Status};
+    use sim_audio::stream::Buffer;
     use sim_core::wav::tone_s16;
 
     use super::*;
@@ -476,6 +484,35 @@ mod tests {
         let req = request(json!({"until": "sound", "timeout_ms": 5000}));
         let out = run(partial(10_000), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
         assert_eq!(out["matched"], true, "{out}");
+    }
+
+    /// #4103: digital silence from a playing device suggests a missing permission, until a sound
+    /// proves the permission is there.
+    #[test]
+    fn a_sound_withdraws_the_permission_warning() {
+        let suspected = |level: i16| {
+            let mut n = 0u64;
+            let mut t0 = None;
+            let next = move || {
+                let t0 = *t0.get_or_insert_with(sim_hostclock::mono_ns);
+                n += 1;
+                if n == 1 {
+                    return Ok(Some(Item::Status { t_mono_ns: t0, status: Status::SilentWhilePlaying { ms: 1000 } }));
+                }
+                let due = t0 + (n - 2) * 10_000_000;
+                while sim_hostclock::mono_ns() < due {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(Some(Buffer { t_mono_ns: due, sample_rate: 48_000, pcm: vec![level; 960], discontinuity: false }.into()))
+            };
+            AudioSource { next: Box::new(next), stop: Box::new(|| {}) }
+        };
+        let req = request(json!({"until": "sound", "timeout_ms": 5000}));
+        let out = run(suspected(10_000), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert_eq!((&out["matched"], &out["warning"]), (&json!(true), &Value::Null), "{out}");
+        let req = request(json!({"until": "sound", "timeout_ms": 300}));
+        let out = run(suspected(0), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert!(out["warning"].as_str().is_some_and(|w| w.contains("System Audio Recording")), "{out}");
     }
 
     #[test]

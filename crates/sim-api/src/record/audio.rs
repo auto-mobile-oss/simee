@@ -161,6 +161,8 @@ fn read(
     let mut first_rate = 0;
     let mut first = Some(first);
     let mut warnings = Vec::new();
+    // A suspected missing permission, until a sample other than zero proves it wrong.
+    let mut silent = None;
     let mut dropped = 0u32;
     let error = loop {
         let buffer = match next() {
@@ -174,12 +176,20 @@ fn read(
                 continue;
             }
             Ok(Some(Item::Status { status, .. })) => {
-                warnings.push(status.message(crate::audio_permission::app().as_deref()));
+                let message = status.message(crate::audio_permission::app().as_deref());
+                if matches!(status, Status::SilentWhilePlaying { .. }) {
+                    silent = Some(message);
+                } else {
+                    warnings.push(message);
+                }
                 continue;
             }
             Ok(None) => break None,
             Err(e) => break Some(e),
         };
+        if silent.is_some() && buffer.pcm.iter().any(|&v| v != 0) {
+            silent = None;
+        }
         let w = match writer.as_mut() {
             Some(w) => w,
             None => match Writer::create(take_dir, origin_mono_ns, buffer.sample_rate) {
@@ -198,6 +208,7 @@ fn read(
             break Some(format!("audio/: {e}"));
         }
     };
+    warnings.extend(silent);
     if dropped > 0 {
         warnings.push(Status::Dropped { frames: dropped }.message(None));
     }
