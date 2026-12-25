@@ -1189,8 +1189,10 @@ pub fn flush_input(timeout: Duration) -> bool {
 /// How long `tap` holds the touch without `hold_ms`. UIKit and SwiftUI buttons, WKWebView links
 /// and table rows recognized 20 of 20 taps at every hold from 0 ms (down and up sent back to back,
 /// as idb does) to 30 ms, quiet and with 32 busy processes on the host (docs/benchmarks.md
-/// "iOS input defaults"); 10 ms keeps a margin over that floor while a tap stays one display frame.
-pub const TAP_HOLD: Duration = Duration::from_millis(10);
+/// "iOS input defaults"). A `UISwitch` is stricter: it ignores a touch that begins and ends within one
+/// display frame (16.7 ms at 60 Hz), so at 10 ms it missed 11 of 25 taps on a busy host, and at 25 ms
+/// still 2 of 25. 40 ms spans two frames, with a margin.
+pub const TAP_HOLD: Duration = Duration::from_millis(40);
 /// How long `home` and `lock` hold without `hold_ms` on an iPhone or iPad ([`button_hold`]): both
 /// were recognized 20 of 20 times at every hold from 0 ms to 30 ms, quiet and loaded
 /// (docs/benchmarks.md "iOS input defaults").
@@ -7768,7 +7770,14 @@ mod tests {
         for f in [Some(FormFactor::Tv), Some(FormFactor::Watch), Some(FormFactor::Vision), None] {
             assert_eq!(super::button_hold(Button::Home, f), Duration::from_millis(80), "{f:?}: unmeasured, as before");
         }
-        assert!(super::TAP_HOLD <= Duration::from_millis(20) && super::BUTTON_HOLD <= Duration::from_millis(20));
+        assert!(super::BUTTON_HOLD <= Duration::from_millis(20));
+    }
+
+    /// A `UISwitch` ignores a touch that begins and ends within one display frame.
+    #[test]
+    fn a_tap_holds_for_two_display_frames() {
+        let frame = Duration::from_secs(1) / 60;
+        assert!(super::TAP_HOLD >= 2 * frame && super::TAP_HOLD < 3 * frame, "{:?}", super::TAP_HOLD);
     }
 
     /// Only a short press of the side button locks, so only that waits for the lock to show (#4853).

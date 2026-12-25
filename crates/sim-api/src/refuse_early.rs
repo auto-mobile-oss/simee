@@ -12,7 +12,7 @@
 //!
 //! A refusal that needs the running device (a point off the screen, an element that isn't there, a
 //! feature the image lacks, the device type for an iPhone Duo's `display`) is not made here: that
-//! call unparks first, then is refused. [`covered`] and the table test in this file make a new
+//! call unparks first, then is refused. `covered` and the table test in this file make a new
 //! unparking method name which of the two it is.
 
 use std::time::Duration;

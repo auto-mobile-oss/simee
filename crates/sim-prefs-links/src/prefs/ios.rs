@@ -890,7 +890,7 @@ mod device {
                 if self.locate(udid, &store)?.0 != container {
                     continue;
                 }
-                let ops: Vec<Op> = self.read_fresh(udid, &store)?.into_iter().map(|(key, _)| Op::Delete { key }).collect();
+                let ops: Vec<Op> = self.read_fresh(udid, &store)?.into_keys().map(|key| Op::Delete { key }).collect();
                 if !ops.is_empty() {
                     self.write_batch(udid, &store, &ops)?;
                 }
