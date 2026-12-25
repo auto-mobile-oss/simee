@@ -16,4 +16,5 @@ against the interpreter.
 - `link.rs` (the forms of an exit: polls, page numbers, `call` and `ret`)
 - `mem.rs` (memory operands: the TLB check, its slow path and the kept stack entry)
 - `regs.rs` (which host register holds each guest register, and the scratch ones)
+- `tests/` (golden bytes, the rules every block keeps, and a sweep of the opcodes)
 - `vector.rs` (SSE, MMX and x87 instructions: which are emitted as they are, what they do to memory and flags, and which can fault)
