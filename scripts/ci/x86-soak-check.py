@@ -251,13 +251,19 @@ def dropbox(text, boot="-"):
     return out, len(entries), int(counted[1]) if counted else 0
 
 
-def anr_file(text, boot):
+def anr_file(text, boot, name=""):
     """An `anr_*` file. Android writes one too when its watchdog has waited half its time, which nobody is killed for."""
     m = re.search(r"-{5} pid (\d+) at (\S+ [\d:.]+)", text)
-    if not m:
-        return None
-    who = re.search(r"(?m)^Cmd ?line: (\S+)", text)
     subject = re.search(r"(?m)^Subject: (.*)", text)
+    if not m:
+        # A process that never got to give its stacks: the subject names it, the file's name says when.
+        who = re.search(r"ProcessRecord\{\S+ (\d+):([\w.:]+)/", subject[1]) if subject else None
+        at = re.search(r"anr_(\d{4}-\d\d-\d\d)-(\d\d)-(\d\d)-(\d\d)", name)
+        if not who or not at:
+            return None
+        when = f"{at[1]} {at[2]}:{at[3]}:{at[4]}"
+        return Event("anr", who[2], plain(subject[1]), f"ANR in {who[2]}: {subject[1]}", when[5:], boot, int(who[1]), seconds(when))
+    who = re.search(r"(?m)^Cmd ?line: (\S+)", text)
     who, said = who[1] if who else "?", subject[1] if subject else "stack traces only"
     return Event("anr", who, plain(said), f"ANR in {who}: {said}", m[2][5:19], boot, int(m[1]), seconds(m[2]), vague=not subject)
 
@@ -337,7 +343,8 @@ RULES = {
 ORDER = list(RULES)
 # As scripts/ci/x86-native-soak.sh allows. The translator's code cache, which fills, is a column of its own (code_mib).
 SLACK = {"memory": ("other_mib", 64, " MiB"), "threads": ("threads", 8, ""), "held-files": ("files", 25, "")}
-LEAST_NOTES, LEAST_SECONDS = 20, 600
+# A renderer and an allocator warm up for longer than that: in 20 minutes KVM's own memory grew by 78 MiB.
+LEAST_NOTES, LEAST_SECONDS = 20, 3000
 
 
 def is_kvm(arm):
@@ -370,7 +377,8 @@ def shard(path):
     began, ended = s.run.get("began") or 0, s.run.get("ended")
     if not ended:
         s.bad("end", f"{path.name}: cut off: the script never wrote its end")
-    elif "minutes" in asked and ended - began < 54 * asked["minutes"]:
+    # The soak keeps up to 150 s of its time to collect logs, and may not need them.
+    elif "minutes" in asked and ended - began < 60 * asked["minutes"] - max(6 * asked["minutes"], 180):
         s.bad("much", f"{path.name}: {(ended - began) / 60:.0f} of {asked['minutes']} minutes")
     if "boots" in asked and (s.run.get("boots") or 0) < asked["boots"]:
         s.bad("much", f"{path.name}: {s.run.get('boots') or 0} of {asked['boots']} boots")
@@ -451,7 +459,7 @@ def logs(path, s):
         # Beside them are stack traces that something asked for (trace_00, temp_anr_1.txt): no verdict of Android's.
         if file.parent.name == "anr" and (not re.match(r"(\d+-)?anr_", file.name) or "Watchdog-Type: pre_watchdog" in text[:2000]):
             continue
-        e = tombstone(text.splitlines(), boot=boot) if file.parent.name == "tombstones" else anr_file(text, boot)
+        e = tombstone(text.splitlines(), boot=boot) if file.parent.name == "tombstones" else anr_file(text, boot, file.name)
         if e:
             crashes.append(e)
         elif file.suffix != ".pb":
@@ -459,8 +467,8 @@ def logs(path, s):
     s.events += once(crashes)
 
 
-def held(shards, column, slack, unit):
-    """(what the cell says, whether it grew, None if there is too little to tell), over the longest run of one emu a shard."""
+def held(shards, column, unit):
+    """(what the cell says, by how much it grew, None if there is too little to tell), over the longest run of one emu a shard."""
     told = []
     for s in shards:
         count = Counter(r["boot"] for r in s.samples)
@@ -474,7 +482,7 @@ def held(shards, column, slack, unit):
     if not told:
         return "", None
     most, said = max(told)
-    return said + (f", the most of {len(told)} jobs" if len(told) > 1 else ""), most > slack
+    return said + (f", the most of {len(told)} jobs" if len(told) > 1 else ""), most
 
 
 def soak(paths, runs):
@@ -494,26 +502,29 @@ def soak(paths, runs):
     of = {a: [s for s in shards if s.arm == a] for a in arms}
     cells, unsure = {}, []
 
-    for arm in arms:
-        for rule, (column, slack, unit) in SLACK.items():
-            said, grew = held(of[arm], column, slack, unit)
+    for rule, (column, slack, unit) in SLACK.items():
+        # KVM first: what it grows by, the translator may too.
+        for arm in sorted(arms, key=lambda a: not is_kvm(a)):
+            said, grew = held(of[arm], column, unit)
             if grew is None:
                 cells[rule, arm] = "too short to tell"
                 unsure.append(f"{rule} on {arm}")
             else:
                 cells[rule, arm] = said
-                if grew:
-                    events.append(Event(rule, "emu", "grew", f"{said}, and {slack}{unit} are allowed", arm=arm, shard=arm))
+                if grew > slack:
+                    events.append(Event(rule, "emu", "grew", f"{said}, and {slack:.0f}{unit} are allowed", arm=arm, shard=arm))
+                if is_kvm(arm):
+                    slack = max(slack, SLACK[rule][1] + grew)
 
     kvm = [e for e in events if is_kvm(e.arm)]
 
     def twins(e):
-        return [k for k in kvm if same(e, k)]
+        return [k for k in kvm if same(e, k) and e.rule not in SLACK]
 
     def fails(e):
         return e.rule == "complete" or (not is_kvm(e.arm) and not twins(e))
 
-    rows = [["rule", *(cell(a) for a in arms)]]
+    rows, never = [["rule", *(cell(a) for a in arms)]], set()
     for rule in ORDER:
         row = [f"**{rule}**: {RULES[rule]}"]
         for arm in arms:
@@ -535,6 +546,11 @@ def soak(paths, runs):
                 said = f"{len(whole)} of {len(of[arm]) + sum(e.who == 'job' for e in mine)}"
             elif not said:
                 said = str(len(mine))
+            if tried and rule not in never and not any(e["ok"] for a in arms if is_kvm(a) for s in of[a] for e in s.steps if WHATS.get(e["what"]) == rule):
+                # Then the step may be what is wrong: that proves nothing about anyone's CPU.
+                if any(is_kvm(a) and any(WHATS.get(e["what"]) == rule and e["ok"] is False for s in of[a] for e in s.steps) for a in arms):
+                    never.add(rule)
+                    unsure.append(f"{rule}, which never worked on KVM")
             if any(map(fails, mine)):
                 said += " **FAIL**"
             elif mine and not is_kvm(arm):

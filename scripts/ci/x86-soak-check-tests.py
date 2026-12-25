@@ -104,7 +104,7 @@ class Case(unittest.TestCase):
 
 
 class Soak(Case):
-    def shard(self, arm="soft", n=1, log="", logcat="", events=(), files=(), samples=61, step=20, grow=lambda i: (300, 60, 200), **run):
+    def shard(self, arm="soft", n=1, log="", logcat="", events=(), files=(), samples=61, step=60, grow=lambda i: (300, 60, 200), **run):
         """A shard in which all is well, but for what is given."""
         d = self.dir / f"logs-{arm.replace('@', '-')}-{n}"
         d.mkdir()
@@ -335,6 +335,29 @@ class Soak(Case):
         self.assertIn("| can't: cut off |", self.row(out, "**camera**"))
         self.assertIn("Neither passed nor failed, for want of something to go by: camera on soft.", out)
 
+    def test_a_step_that_never_worked_on_kvm_tells_nothing(self):
+        wrong = {"what": "camera", "note": "TypeError in the page"}
+        self.shard("kvm", events=[wrong])
+        self.shard("soft", events=[wrong])
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("camera, which never worked on KVM", out)
+
+    def test_an_anr_of_a_process_that_gave_no_stacks(self):
+        self.shard("kvm")
+        self.shard("soft", files={"anr/1-anr_2026-12-25-09-49-34-895": real("soft-anr-no-stacks.txt")})
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("ANR in com.android.phone: Process ProcessRecord", out)
+        self.assertNotIn("can't be read", out)
+
+    def test_the_time_kept_for_logs_isnt_missing(self):
+        self.shard("kvm")
+        self.shard("soft", ended=1000 + 18 * 60)
+        self.assertEqual(self.check("soak")[0], 0)
+        self.shard("soft", n=2, ended=1000 + 16 * 60)
+        self.assertIn("16 of 20 minutes", self.check("soak")[1])
+
     # What emu holds.
 
     def test_memory_grows(self):
@@ -347,6 +370,15 @@ class Soak(Case):
 
     def test_what_grows_beside_the_code_cache_is_a_leak(self):
         self.fails("memory", "64 MiB are allowed", grow=lambda i: (300 + min(5 * i, 150), 60, 200, 250))
+
+    def test_the_translator_may_grow_by_what_kvm_does_and_no_more(self):
+        self.shard("kvm", grow=lambda i: (300 + 2 * i, 60, 200))
+        self.shard("soft", grow=lambda i: (300 + 3 * i, 60, 200))
+        self.assertEqual(self.check("soak")[0], 0)
+        self.shard("soft", n=2, grow=lambda i: (300 + 10 * i, 60, 200))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("**FAIL**", self.row(out, "**memory**"))
 
     def test_threads_grow(self):
         self.fails("threads", "10 to", grow=lambda i: (300, i + 1, 200))
