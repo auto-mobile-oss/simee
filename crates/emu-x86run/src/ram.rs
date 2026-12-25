@@ -13,7 +13,7 @@ const PAGE: u64 = 4096;
 /// Guest physical memory as the TLB sees it: RAM, and host memory mapped since.
 ///
 /// Guest CPUs and devices write it at any time, so everything here copies, and an aligned access of 1, 2,
-/// 4 or 8 bytes is a single one.
+/// 4 or 8 bytes is a single one. On x86-64 so is any of them inside a cache line, which a guest counts on (SDM 9.1.1).
 pub struct Memory {
     ram: Arc<GuestRam>,
     mapped: RwLock<Vec<Mapped>>,
@@ -187,12 +187,60 @@ pub fn aligned_pieces(at: usize, len: usize) -> impl Iterator<Item = (usize, usi
     })
 }
 
-/// Copies what is at `from` to `into`, in [`aligned_pieces`].
+/// The `size` bytes at `from` in one `mov`, as the guest's own would be: a single access unless it crosses a cache line.
+///
+/// # Safety
+///
+/// As for [`copy_out`]; `size` is 2, 4 or 8.
+#[cfg(target_arch = "x86_64")]
+unsafe fn load_once(from: *const u8, size: usize) -> u64 {
+    use std::arch::asm;
+    let value: u64;
+    // SAFETY: the caller's. A `mov` needs no alignment, and `asm!` takes one that races with other CPUs' stores.
+    unsafe {
+        match size {
+            2 => {
+                asm!("movzx {v:e}, word ptr [{from}]", v = out(reg) value, from = in(reg) from, options(nostack, preserves_flags, readonly))
+            }
+            4 => {
+                asm!("mov {v:e}, dword ptr [{from}]", v = out(reg) value, from = in(reg) from, options(nostack, preserves_flags, readonly))
+            }
+            _ => asm!("mov {v}, qword ptr [{from}]", v = out(reg) value, from = in(reg) from, options(nostack, preserves_flags, readonly)),
+        }
+    }
+    value
+}
+
+/// Stores the low `size` bytes of `value` at `to`, as [`load_once`].
+///
+/// # Safety
+///
+/// As for [`load_once`].
+#[cfg(target_arch = "x86_64")]
+unsafe fn store_once(to: *mut u8, size: usize, value: u64) {
+    use std::arch::asm;
+    // SAFETY: as in `load_once`.
+    unsafe {
+        match size {
+            2 => asm!("mov word ptr [{to}], {v:x}", v = in(reg) value, to = in(reg) to, options(nostack, preserves_flags)),
+            4 => asm!("mov dword ptr [{to}], {v:e}", v = in(reg) value, to = in(reg) to, options(nostack, preserves_flags)),
+            _ => asm!("mov qword ptr [{to}], {v}", v = in(reg) value, to = in(reg) to, options(nostack, preserves_flags)),
+        }
+    }
+}
+
+/// Copies what is at `from` to `into`: 2, 4 or 8 bytes on x86-64 as one access, anything else in [`aligned_pieces`].
 ///
 /// # Safety
 ///
 /// `from` has as many bytes, mapped, which everybody else uses atomically or through a guest.
 unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if let size @ (2 | 4 | 8) = into.len() {
+        // SAFETY: the caller's.
+        let value = unsafe { load_once(from, size) };
+        return into.copy_from_slice(&value.to_ne_bytes()[..size]);
+    }
     const O: Ordering = Ordering::Acquire;
     for (i, size) in aligned_pieces(from.addr(), into.len()) {
         let to = &mut into[i..i + size];
@@ -215,6 +263,13 @@ unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
 ///
 /// As for [`copy_out`].
 unsafe fn copy_in(to: *mut u8, from: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if let size @ (2 | 4 | 8) = from.len() {
+        let mut value = [0; 8];
+        value[..size].copy_from_slice(from);
+        // SAFETY: the caller's.
+        return unsafe { store_once(to, size, u64::from_ne_bytes(value)) };
+    }
     const O: Ordering = Ordering::Release;
     for (i, size) in aligned_pieces(to.addr(), from.len()) {
         // The low `size` bytes, on a host of either order.
@@ -521,6 +576,33 @@ mod tests {
             under_way += u32::from(done);
         }
         assert!(under_way > 0, "no copy began before the memory went");
+    }
+
+    /// A guest's own accesses inside a cache line are (SDM 9.1.1), so the interpreter's have to be.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn an_access_inside_a_cache_line_is_never_seen_in_halves() {
+        let m = memory();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        // Each in a line of its own, and none a multiple of its size.
+        let places = [(0x1000 + 9, 2usize), (0x1040 + 27, 4), (0x1080 + 3, 8), (0x10c0 + 53, 8)];
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 0..400_000u32 {
+                    for (at, size) in places {
+                        assert!(m.write(at, &[if n % 2 == 0 { 0xff } else { 0 }; 8][..size]));
+                    }
+                }
+                done.store(true, Ordering::Relaxed);
+            });
+            while !done.load(Ordering::Relaxed) {
+                for (at, size) in places {
+                    let mut seen = [0; 8];
+                    assert!(m.read(at, &mut seen[..size]));
+                    assert!(seen[..size].iter().all(|b| *b == seen[0]), "{size} bytes at {at:#x}: {seen:x?}");
+                }
+            }
+        });
     }
 
     #[cfg(target_arch = "x86_64")]
