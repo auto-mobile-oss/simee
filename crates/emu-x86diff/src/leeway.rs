@@ -119,10 +119,9 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         let why = zen5_copies_old_bytes(case, &insns, first, differences);
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
-            if amd_checks_the_offset(case, last, first) {
-                return Some("an offset in FS or GS that isn't canonical itself");
-            }
-            amd_reads_32_bits(case, last, first).or_else(|| amd_faults_differently(case, last, first, second))
+            amd_checks_the_offset(case, last, first)
+                .or_else(|| amd_reads_32_bits(case, last, first))
+                .or_else(|| amd_faults_differently(case, last, first, second))
         });
         why.map(|why| format!("AMD: {why}"))
     })
@@ -226,16 +225,24 @@ fn calls_out_of_bounds(case: &Case, insn: &Insn, now: &Outcome) -> bool {
     }
 }
 
-/// An offset in FS or GS that isn't canonical is #GP before the base is added, which may make it so. Whatever the
-/// other engine did with the access, it went on from there.
-fn amd_checks_the_offset(case: &Case, insn: &Insn, first: &Outcome) -> bool {
+/// An offset in FS or GS that isn't canonical is #GP before the base is added, which may make it so. So is an access that
+/// passes 2^64 twice, by the base and by its size; once, by either, isn't (measured on an EPYC 7763). Whatever the other
+/// engine did with the access, it went on from there.
+fn amd_checks_the_offset(case: &Case, insn: &Insn, first: &Outcome) -> Option<&'static str> {
     if case.mode != Mode::Bits64 || !matches!(first.end, End::Vector { vector: GP, .. }) {
-        return false;
+        return None;
     }
-    accesses(case, insn, first)
-        .iter()
-        .filter(|a| matches!(a.seg, Reg::FS | Reg::GS))
-        .any(|a| [a.offset, a.offset.wrapping_add(a.size - 1)].iter().any(|&at| !emu_x86walk::is_canonical(at, false)))
+    let all = accesses(case, insn, first);
+    let mut based = all.iter().filter(|a| matches!(a.seg, Reg::FS | Reg::GS));
+    based.find_map(|a| {
+        let last = a.offset.wrapping_add(a.size - 1);
+        let sum = u128::from(a.offset) + u128::from(accesses::base(case, first, a.seg)) + u128::from(a.size - 1);
+        if [a.offset, last].iter().any(|&at| !emu_x86walk::is_canonical(at, false)) {
+            Some("an offset in FS or GS that isn't canonical itself")
+        } else {
+            (sum >> 65 != 0).then_some("an access in FS or GS that passes the end of all addresses twice")
+        }
+    })
 }
 
 #[cfg(test)]
@@ -349,6 +356,9 @@ mod tests {
         assert!(why(wraps, page(4, 0xffff_fffd), fault(SS), wrote(0x47fc)).is_some());
         assert!(why(wraps, page(4, 0xffff_fffd), fault(SS), wrote(0x4800)).is_none());
         assert!(why(wraps, page(4, 0xffff_fffd), fault(GP), wrote(0x47fc)).is_none());
+        // enter 0xff80, 31, which ends with ESP at FFFFFFFDH: only what is written there wraps.
+        assert!(why("32 user code=c880ff1f rsp=fffd rbp=4f00", page(6, 0xffff_fffd), fault(SS), wrote(0xff80)).is_some());
+        assert!(why("32 user code=c890ff1f rsp=fffd rbp=4f00", page(6, 0xffff_fffd), fault(SS), wrote(0xff80)).is_none());
         // enter on a 16-bit stack: a borrow from the upper half of EBP and nothing else.
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 0xffff_0000).is_some());
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 0xfffe_0000).is_none());
@@ -407,6 +417,11 @@ mod tests {
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", fault(GP), page(4, 0), same));
         assert!(!why("64 user code=8a00 rax=7ffffffffffffff", fault(GP), page(4, 0), same));
         assert!(!why("64 user code=648a00 rax=7fff", fault(GP), page(4, 0), same));
+        // mov rax, gs:[-2], whose last byte is past 2^64 twice, and once
+        let twice = |base: &str| format!("64 user code=654ea1feffffffffffffff gsbase={base}");
+        assert!(why(&twice("fffffffffffffffb"), fault(GP), page(4, 0xffff_ffff_ffff_fff9), same));
+        assert!(!why(&twice("fffffffffffffffa"), fault(GP), page(4, 0xffff_ffff_ffff_fff8), same));
+        assert!(!why(&twice("1"), fault(GP), page(4, 0xffff_ffff_ffff_ffff), same));
         // The same where the other engine's access was a good one, and where it was the CPU's that was.
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", fault(GP), RAN, |o| o.rip += 3));
         assert!(!why("64 user code=648a00 rax=7ffffffffffffff", RAN, fault(GP), same));
