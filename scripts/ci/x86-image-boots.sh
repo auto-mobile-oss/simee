@@ -82,7 +82,7 @@ for spec in "$@"; do
   echo "::group::$spec"
   for board in native qemu; do
     avd=$board-$RANDOM ok=0
-    if "$emu" -provision "$api" -tag "$tag" -abi x86_64 -create-avd "$avd" -cores "${shape%x*}" -memory "${shape#*x}" >"$out/provision.log" 2>&1; then
+    if "$emu" -provision "$api" -tag "$tag" -abi x86_64 -create-avd "$avd" -no-golden -cores "${shape%x*}" -memory "${shape#*x}" >"$out/provision.log" 2>&1; then
       "$adb_bin" start-server >/dev/null 2>&1
       row=$(boot "$board" "$avd" "$out/$api-$tag-$shape/$board") || ok=1
     else

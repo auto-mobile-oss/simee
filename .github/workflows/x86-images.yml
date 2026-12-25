@@ -144,7 +144,7 @@ jobs:
           ./emu -provision-renderer
       - name: Soak
         run: |
-          ./emu -provision 36 -tag default -abi x86_64 -create-avd soak
+          ./emu -provision 36 -tag default -abi x86_64 -create-avd soak -no-golden
           scripts/ci/x86-native-soak.sh ./emu "$ANDROID_HOME/platform-tools/adb" soak soak "$WHAT" "$MUCH"
       - if: ${{ !cancelled() }}
         run: rm -f soak/blob soak/back; { echo '```'; cat soak/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
