@@ -6,11 +6,13 @@ import sys
 
 CRATE = pathlib.Path("crates/emu-x86cache/src")
 TEAR = pathlib.Path("tear/src")
-LOOK_ONCE = "Polled::GoOn => self.look(v),"
+LOOK_ONCE = "if self.look(v)\n                    && let Some(line) = self.cpus[v].jump.take()"
+NO_LOOK = "self.cpus[v].answer = Answer::Done;\n                if let Some(line) = self.cpus[v].jump.take()"
 UNIT = [
+    ("nothing", CRATE / "lib.rs", "mod books;", "mod books; "),
     ("point never says leave", CRATE / "grace.rs", "if self.grace.stop.load(Relaxed) { Polled::Leave }", "if false { Polled::Leave }"),
     ("point: no fence", CRATE / "grace.rs", "number.swap(number.load(Relaxed) + by, SeqCst);\n        fence_after_exchange();", "number.store(number.load(Relaxed) + by, Release);"),
-    ("the test's vCPU looks at its word once", CRATE / "tests.rs", "                    if inside.point() == Polled::Leave {\n                        return false;\n                    }\n                }", "                    if inside.point() == Polled::Leave {\n                        return false;\n                    }\n                    break;\n                }"),
+("the test's vCPU looks at its word once", CRATE / "tests.rs", "                    now = None;\n                    floor = settled[l].load(Acquire).max(own[l]);\n", "                    now = None;\n                    floor = settled[l].load(Acquire).max(own[l]);\n                    break;\n"),
     ("evict whatever others did", CRATE / "cache.rs", "if books.evictions != seen.0 {", "if false {"),
     ("pages are never swept", CRATE / "books.rs", "if self.pages.len() >= self.most_pages {", "if false {"),
     ("a page has two numbers", CRATE / "cache.rs", "!page.is_some_and(|p| books.keep_number(packed, p))", "!page.is_some_and(|p| books.keep_number(packed, p) || true)"),
@@ -21,8 +23,8 @@ UNIT = [
 MODEL = [
     ("point never says leave", "x86-grace", CRATE / "grace.rs", "if self.grace.stop.load(Relaxed) { Polled::Leave }", "if false { Polled::Leave }"),
     ("bits are taken without point", "x86-grace", TEAR / "x86cache.rs", "*taken |= std::mem::take(&mut self.poked[v]);", "*taken = false; self.poked[v] = false;"),
-    ("no look after point", "x86-blocks", TEAR / "x86cache.rs", LOOK_ONCE, "Polled::GoOn => self.cpus[v].taken = false,"),
-    ("no look after point", "x86-first-translation", TEAR / "x86cache.rs", LOOK_ONCE, "Polled::GoOn => self.cpus[v].taken = false,"),
+    ("no look after point", "x86-blocks", TEAR / "x86cache.rs", LOOK_ONCE, NO_LOOK),
+    ("no look after point", "x86-first-translation", TEAR / "x86cache.rs", LOOK_ONCE, NO_LOOK),
     ("evict whatever others did", "x86-blocks", CRATE / "cache.rs", "if books.evictions != seen.0 {", "if false {"),
 ]
 

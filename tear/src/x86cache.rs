@@ -3,8 +3,8 @@
 //!
 //! `x86-blocks` and `x86-first-translation` run three vCPUs over the real cache, each a step at a time: look a block
 //! up, follow its exit, link it, translate, store to code through the slow path or through a write tag, poll,
-//! evict. An answer to a request is two steps, so that others get between them: the vCPU takes the bits and does what they
-//! ask, then says `Inside::point` and looks at the word again. The code's memory is a fake that knows where each block is and where its exit leads. A line of
+//! evict. An answer to a request is three steps, so that others get between them: the vCPU takes the bits and does what they
+//! ask, says `Inside::point`, and looks at the word again. The code's memory is a fake that knows where each block is and where its exit leads. A line of
 //! guest code is a number that counts its stores, and a block carries the number it was translated from.
 //! The first has more links, stores and evictions, the second more translations and tags.
 //!
@@ -82,8 +82,12 @@ pub enum Act {
     Poll {
         v: usize,
     },
-    /// It says that it has, and looks again, or leaves when it is told to.
+    /// It says that it has, and leaves when it is told to.
     Point {
+        v: usize,
+    },
+    /// It looks at the word again, and if it is 0 goes on, with its jump if that is what polled.
+    Again {
         v: usize,
     },
     Leave {
@@ -269,10 +273,21 @@ enum Doing {
     Claiming(Claim<'static>, Option<(Evictions, u32)>),
 }
 
+/// How far it is with its answer to a request.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Done,
+    /// It took bits out of its request word, and did what they ask.
+    Taken,
+    /// It said [`Inside::point`], and hasn't looked at the word again.
+    Pointed,
+}
+
 struct Vcpu {
     doing: Doing,
-    /// It took bits out of its request word, and hasn't said [`Inside::point`] since.
-    taken: bool,
+    answer: Answer,
+    /// The indirect jump that polled.
+    jump: Option<usize>,
     jumps: [Option<u32>; LINES],
     /// The number of its own last store to each line.
     own: [u64; LINES],
@@ -304,8 +319,16 @@ type Outcome = Result<(), Failure>;
 impl Machine {
     /// With `warm`, every line has its block.
     fn new(bug: Option<String>, warm: bool) -> Result<Machine, Failure> {
-        let vcpu =
-            |_| Vcpu { doing: Doing::Outside, taken: false, jumps: [None; LINES], own: [0; LINES], from: None, landing: None, late: None };
+        let vcpu = |_| Vcpu {
+            doing: Doing::Outside,
+            answer: Answer::Done,
+            jump: None,
+            jumps: [None; LINES],
+            own: [0; LINES],
+            from: None,
+            landing: None,
+            late: None,
+        };
         let mut m = Machine {
             cache: Arc::new(Cache::new(CACHE, 1024, CPUS).expect("64 KiB")),
             grace: grace(),
@@ -330,15 +353,34 @@ impl Machine {
         self.bug.as_deref() == Some(bug)
     }
 
-    /// The vCPU looks at its request word: when it enters, at a poll, and after each `point`. If a bit was set it can do nothing
-    /// before the next `point`.
-    fn look(&mut self, v: usize) {
+    /// The vCPU looks at its request word: when it enters, at a poll, and after each `point`. True when it is 0. If not, it
+    /// can do nothing but answer.
+    fn look(&mut self, v: usize) -> bool {
         let asked = self.memory.poked[v].take();
         let forget = self.memory.forget[v].take();
         if forget {
             self.cpus[v].jumps = [None; LINES];
         }
-        self.cpus[v].taken = asked || forget;
+        self.cpus[v].answer = if asked || forget { Answer::Taken } else { Answer::Done };
+        self.cpus[v].answer == Answer::Done
+    }
+
+    /// The jump cache first, as translated code does, and the exit it came from is linked.
+    fn jump(&mut self, v: usize, inside: &Inside<'_>, line: usize) -> Outcome {
+        let found = self.find(inside, line);
+        if let Some(entry) = self.cpus[v].jumps[line].or(found.map(|f| f.1)) {
+            self.cpus[v].jumps[line] = Some(entry);
+            self.arrive(v, line, entry)?;
+        }
+        if let (Some((from, target)), Some((to, _))) = (self.cpus[v].from.take(), found)
+            && target == line
+        {
+            self.memory.keep.set(self.planted(LATE_PATCH));
+            self.cache.link(from, 0, to, &*self.memory);
+            self.memory.keep.set(false);
+            self.cpus[v].late = self.memory.kept.take();
+        }
+        Ok(())
     }
 
     fn arrive(&mut self, v: usize, line: usize, entry: u32) -> Outcome {
@@ -374,6 +416,7 @@ impl Machine {
             | Act::Follow { v }
             | Act::Poll { v }
             | Act::Point { v }
+            | Act::Again { v }
             | Act::Leave { v }
             | Act::Translate { v, .. }
             | Act::Step { v }
@@ -433,7 +476,7 @@ impl Machine {
         let Doing::Inside(inside) = std::mem::replace(&mut self.cpus[v].doing, Doing::Outside) else { unreachable!("checked by `act`") };
         // Between its check and the store, translated code does nothing else.
         let landing = self.cpus[v].landing;
-        let taken = self.cpus[v].taken;
+        let answer = self.cpus[v].answer;
         match action {
             Act::Land { .. } => {
                 if let Some(line) = self.cpus[v].landing.take() {
@@ -445,24 +488,31 @@ impl Machine {
                 }
             }
             _ if landing.is_some() => {}
-            Act::Point { .. } if taken => match inside.point() {
-                Polled::GoOn => self.look(v),
+            Act::Point { .. } if answer == Answer::Taken => match inside.point() {
+                Polled::GoOn => self.cpus[v].answer = Answer::Pointed,
                 Polled::Leave => {
-                    self.cpus[v].taken = false;
-                    self.memory.at[v].set(None);
+                    self.cpus[v].answer = Answer::Done;
+                    self.cpus[v].jump = None;
                     drop(inside);
                     return Ok(());
                 }
             },
-            _ if taken => {}
+            // The stores that the vCPU knows of now are those it may not miss, so nothing gets between this look and the jump.
+            Act::Again { .. } if answer == Answer::Pointed => {
+                if self.look(v)
+                    && let Some(line) = self.cpus[v].jump.take()
+                {
+                    self.jump(v, &inside, line)?;
+                }
+            }
+            _ if answer != Answer::Done => {}
             Act::Leave { .. } => {
                 self.memory.at[v].set(None);
                 drop(inside);
                 return Ok(());
             }
             Act::Poll { .. } => {
-                self.look(v);
-                if self.cpus[v].taken {
+                if !self.look(v) {
                     self.memory.at[v].set(None);
                     self.cpus[v].from = None;
                 }
@@ -473,20 +523,12 @@ impl Machine {
                 }
             }
             Act::Find { line, .. } => {
-                // An indirect jump polls before it looks in the jump cache. That is `Poll`, and others may do anything between
-                // the last look at the word and this.
-                let found = self.find(&inside, line);
-                if let Some(entry) = self.cpus[v].jumps[line].or(found.map(|f| f.1)) {
-                    self.cpus[v].jumps[line] = Some(entry);
-                    self.arrive(v, line, entry)?;
-                }
-                if let (Some((from, target)), Some((to, _))) = (self.cpus[v].from.take(), found)
-                    && target == line
-                {
-                    self.memory.keep.set(self.planted(LATE_PATCH));
-                    self.cache.link(from, 0, to, &*self.memory);
-                    self.memory.keep.set(false);
-                    self.cpus[v].late = self.memory.kept.take();
+                // An indirect jump polls before it looks in the jump cache.
+                if self.look(v) {
+                    self.jump(v, &inside, line)?;
+                } else {
+                    self.memory.at[v].set(None);
+                    self.cpus[v].jump = Some(line);
                 }
             }
             Act::Follow { .. } => {
@@ -632,7 +674,8 @@ impl Host for MachineHost {
     fn observe(&self, m: &Machine, _ctx: &HostCtx) -> Option<Value> {
         let doing = |c: &Vcpu| match &c.doing {
             Doing::Outside => "outside".to_string(),
-            Doing::Inside(_) if c.taken => "inside, and took its request bits".to_string(),
+            Doing::Inside(_) if c.answer == Answer::Taken => "inside, and took its request bits".to_string(),
+            Doing::Inside(_) if c.answer == Answer::Pointed => "inside, and said point".to_string(),
             Doing::Inside(i) => format!("inside at {:x?}", m.memory.at[i.cpu()].get()),
             Doing::Settling(l, ..) => format!("settling for line {l}"),
             Doing::Generated(l, _, _, value) => format!("generated line {l} from store {value}"),
@@ -707,7 +750,8 @@ impl Test for BlocksTest {
                     }
                 }
                 Doing::Inside(_) if cpu.landing.is_some() => add(10, Act::Land { v }),
-                Doing::Inside(_) if cpu.taken => add(10, Act::Point { v }),
+                Doing::Inside(_) if cpu.answer == Answer::Taken => add(10, Act::Point { v }),
+                Doing::Inside(_) if cpu.answer == Answer::Pointed => add(10, Act::Again { v }),
                 Doing::Inside(_) => {
                     add(3, Act::Poll { v });
                     add(4, Act::Leave { v });
