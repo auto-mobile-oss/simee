@@ -95,6 +95,15 @@ if [ "$(state)" != device ]; then
   fail "adb has no device a minute after the boot: $was; after adb reconnect offline: $(state)"
 fi
 
+if [ "$ff" = watch ]; then
+  # As on a wrist: on its charger a watch covers every app with the charging screen, then sleeps.
+  "$adb" -s "emulator-$port" emu power ac off
+  "$adb" -s "emulator-$port" shell 'settings put system screen_off_timeout 1800000; input keyevent WAKEUP; input keyevent HOME'
+fi
+if [ "$ff" = tv ]; then # TEMPORARY
+  "$adb" -s "emulator-$port" shell 'p=com.android.tv.settings; for op in SCHEDULE_EXACT_ALARM CAMERA; do appops get $p $op; appops set $p $op deny; appops get $p $op; dumpsys appops --op $op | grep -B3 -A3 -m3 $p; appops set $p $op default; done; dumpsys package $p | grep -E "userId=|appId=|sharedUser|EXACT_ALARM|targetSdk"; cmd appops get 1000 SCHEDULE_EXACT_ALARM' 2>&1 | sed 's/^/DIAG /'
+fi
+
 harness=0
 TMPDIR=$out/tmp SIMEE=$simee ADB=$adb HARNESS_FORM_FACTOR=$ff HARNESS_FAIL_SHOT=emulator-$port \
   timeout 900 "$here/../automobile-harness-android.sh" "emulator-$port" "$am" 2>&1 |
