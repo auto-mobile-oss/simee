@@ -716,9 +716,15 @@ fn ask(guest: &mut Guest, pass: Duration, samples: u64) -> Vec<f64> {
         });
         for n in 1..=samples {
             turn.store(n, Ordering::SeqCst);
-            assert_eq!(guest.run(), Left::Request);
-            took.push((now() - asked.load(Ordering::SeqCst)) as f64 / 1000.0);
-            assert_eq!(guest.area.take_requests(), 1);
+            // A string instruction that sees it leaves for the interpreter, before which a vCPU looks at the word.
+            loop {
+                let (left, out) = (guest.run(), now());
+                if guest.area.take_requests() == 1 {
+                    took.push(out.saturating_sub(asked.load(Ordering::SeqCst)) as f64 / 1000.0);
+                    break;
+                }
+                assert!(left == Left::Interpret && guest.area.registers().rip != guest.image.stop, "{left:?} without a request");
+            }
         }
     });
     took.sort_by(f64::total_cmp);
