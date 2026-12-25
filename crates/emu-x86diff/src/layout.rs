@@ -159,7 +159,7 @@ impl Page {
             Rights::ReadOnly => USER | NO_EXECUTE,
             Rights::Supervisor => WRITABLE | NO_EXECUTE,
         };
-        slot + self.frame | rights | PRESENT
+        (slot + self.frame) | rights | PRESENT
     }
 
     /// Whether something wrote the page since [`Page::clean`]: the dirty bit.
@@ -185,7 +185,7 @@ fn contents((n, page): (usize, &Page)) -> [u8; PAGE as usize] {
     }
     let mut rng = Rng::new(n as u64);
     let mut bytes = [0; PAGE as usize];
-    for word in bytes.chunks_exact_mut(8) {
+    for word in bytes.as_chunks_mut::<8>().0 {
         word.copy_from_slice(&crate::values::number(&mut rng).to_le_bytes());
     }
     bytes
@@ -304,13 +304,13 @@ pub fn build<R: Ram>(ram: &mut R, slots: u64) {
     }
     for slot in (0..slots).map(slot) {
         ram.set_word(slot + control::CR3, slot + PML4);
-        ram.set_word(slot + PML4, slot + PDPT | table);
-        ram.set_word(slot + PDPT, slot + PD | table);
-        ram.set_word(slot + PD, slot + PT | table);
+        ram.set_word(slot + PML4, (slot + PDPT) | table);
+        ram.set_word(slot + PDPT, (slot + PD) | table);
+        ram.set_word(slot + PD, (slot + PT) | table);
         // The top of the lower half goes through the same three tables, by their last entries.
-        ram.set_word(slot + PML4 + 8 * 255, slot + PDPT | table);
-        ram.set_word(slot + PDPT + 8 * 511, slot + PD | table);
-        ram.set_word(slot + PD + 8 * 511, slot + PT | table);
+        ram.set_word(slot + PML4 + 8 * 255, (slot + PDPT) | table);
+        ram.set_word(slot + PDPT + 8 * 511, (slot + PD) | table);
+        ram.set_word(slot + PD + 8 * 511, (slot + PT) | table);
         ram.set_word(slot + PML4 + 8 * 256, HIGH_PDPT | PRESENT | WRITABLE | ACCESSED);
         for (n, page) in PAGES.iter().enumerate() {
             page.clean(ram, slot);

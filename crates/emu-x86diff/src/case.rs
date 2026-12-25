@@ -192,10 +192,10 @@ pub fn hex(bytes: &[u8]) -> String {
 
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
     let digits: Vec<u32> = text.chars().map(|c| c.to_digit(16)).collect::<Option<_>>().ok_or_else(|| format!("not hex: {text}"))?;
-    if digits.len() % 2 != 0 {
+    if !digits.len().is_multiple_of(2) {
         return Err(format!("half a byte: {text}"));
     }
-    Ok(digits.chunks_exact(2).map(|d| (d[0] << 4 | d[1]) as u8).collect())
+    Ok(digits.as_chunks::<2>().0.iter().map(|d| (d[0] << 4 | d[1]) as u8).collect())
 }
 
 /// The parts of the FXSAVE image that are registers, with their names and lengths.

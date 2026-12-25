@@ -18,7 +18,7 @@ use emu_x86dec::Mode;
 use crate::case::{Case, NAMES, msrs};
 use crate::engine::Engine;
 use crate::forms::runs_alone;
-use crate::layout::{self, HIGH, MONITOR, Ram, selector};
+use crate::layout::{self, HIGH, MONITOR, Ram};
 use crate::monitor::{CURRENT, DONE, DONE_PORT, LEFT};
 use crate::outcome::{End, Outcome, Slot, System, port_value};
 

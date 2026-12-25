@@ -176,7 +176,11 @@ fn one_instruction_at_a_time_is_the_same() {
     if kvm().is_none() {
         return;
     }
-    let steps = || Kvm::new().map(|inner| Box::new(Planted { inner, bug: |_, _, _| {} }) as Box<dyn Engine>).map_err(|e| e.to_string());
+    let steps = || {
+        Kvm::new()
+            .map(|inner| Box::new(Planted { inner, bug: |_: &Insn, _: &Case, _: &mut Outcome| {} }) as Box<dyn Engine>)
+            .map_err(|e| e.to_string())
+    };
     let plan = Plan { groups: vec![Group::Integer], cases: 6, threads: 4, ..Plan::default() };
     let report = campaign::run(&plan, &real, &steps, &campaign::all).expect("both engines");
     println!("{report}");

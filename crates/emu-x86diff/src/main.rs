@@ -91,7 +91,7 @@ mod real {
         println!("{}; seed {}, {} cases a form, {} threads", host_cpu(), plan.seed, plan.cases, plan.threads);
         let bits = kvm()?.physical_bits;
         let real = || kvm().map(|k| Box::new(k) as Box<dyn Engine>);
-        let interpreter = || Ok(Box::new(Interpreter::new(bits)) as Box<dyn Engine>);
+        let interpreter = move || Ok(Box::new(Interpreter::new(bits)) as Box<dyn Engine>);
         let report = match with {
             "kvm" => campaign::run(plan, &real, &real, &campaign::all)?,
             "interpreter" => campaign::run(plan, &real, &interpreter, &campaign::all)?,

@@ -129,7 +129,7 @@ pub fn extended(rng: &mut Rng) -> [u8; 10] {
 pub fn vector(rng: &mut Rng) -> [u8; 16] {
     let kind = rng.below(4);
     let mut out = [0; 16];
-    for half in out.chunks_exact_mut(8) {
+    for half in out.as_chunks_mut::<8>().0 {
         let bits = match kind {
             0 => u64::from(single(rng)) | u64::from(single(rng)) << 32,
             1 => double(rng),

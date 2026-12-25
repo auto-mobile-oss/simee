@@ -287,9 +287,7 @@ fn encode(case: &mut Case, e: &Encoding, chosen: &mut Chosen, rng: &mut Rng) -> 
                 _ => 0,
             };
             displacement = (bytes.len(), if short && len == 4 { 2 } else { len });
-            for _ in 0..displacement.1 {
-                bytes.push(0);
-            }
+            bytes.resize(displacement.0 + displacement.1, 0);
             if md != 0 && rng.chance(70) {
                 let small = if displacement.1 == 1 { rng.u64() } else { rng.below(0x200).wrapping_sub(0x100) };
                 bytes[displacement.0..].copy_from_slice(&small.to_le_bytes()[..displacement.1]);
