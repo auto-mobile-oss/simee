@@ -9,8 +9,11 @@
 //!   with the renderer's own pages in the VM, a touch after the free makes `KVM_RUN` answer `EFAULT`,
 //!   which ends the VM, or reaches whatever emu has put at that address since.
 //! - On macOS [`HvWindow`] maps the renderer's own pages: a Metal allocation has no descriptor.
-//!   Hypervisor.framework kept anonymous memory the host had replaced (docs/android.md, `mmap` alone);
-//!   the `probe_host_pages` tests of `emu-hvf/tests/discard_probe.rs` ask the same of a Metal buffer.
+//!   Hypervisor.framework keeps the pages it mapped: a guest still read the old contents after a Metal
+//!   buffer (16 KiB to 16 MiB) was released and a new one was written at its address, and it reads
+//!   nothing after the unmap (M3 Max, macOS 26.6.2, 2026-12-25; the `probe_host_pages` tests of
+//!   `emu-hvf/tests/discard_probe.rs`). Memory from `malloc` stays mapped in the process when it is
+//!   freed, so this doesn't speak for a software driver that allocates there.
 //!
 //! [`BlobFds`], the descriptors and the check of their size, also serves the window a vhost-user
 //! frontend owns (`crate::vhost_user::ShmemWindow`).
