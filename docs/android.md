@@ -107,7 +107,8 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 The Boot-changing row is an error by default (exit 1 and `refusing stock flags that change what boots`, naming each flag and `-simee-lenient-flags`); with `-simee-lenient-flags` it is a warning. `-strict-flags` turns the Harmless, Unsupported and Boot-changing rows into errors (exit 1, all offenders named), lenient or not. The
 gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`: `streamAudio`,
 `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`); every other
-method answers UNIMPLEMENTED.
+method answers UNIMPLEMENTED. On x86_64 Linux only emu's own board (`EMU_X86_BOARD=native`) serves
+it; the QEMU board says it doesn't (#5050).
 
 `-report-console` and `-quit-after-boot` (#3594) follow stock 37.2.13 as measured on API 36 AVDs:
 the report is the bare decimal port (no newline) sent before the guest starts, with stock's error
