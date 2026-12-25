@@ -130,7 +130,7 @@ fn boot_and_run(hv: impl FnOnce(u32) -> Result<Hypervisor>, mut cfg: MachineConf
     }
     let refused = graphics::dma_refusals();
     if verbose && refused > 0 {
-        eprintln!("emu: the renderer asked {refused} times for guest RAM to use directly, and got none");
+        eprintln!("emu: the renderer asked {refused} times for guest RAM to use directly, and got empty memory");
     }
     drop(area);
     teardown_step(Some(RETURNING_STEP), verbose);

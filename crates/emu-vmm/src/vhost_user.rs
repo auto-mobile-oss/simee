@@ -929,7 +929,7 @@ impl crate::virtio::gpu::ShmWindow for ShmemWindow {
         host_page()
     }
 
-    fn map(&self, id: u32, _host: Option<Arc<dyn emu_hvf::HostMemory>>, offset: u64, len: usize) -> std::result::Result<(), String> {
+    fn map(&self, id: u32, _host: Option<emu_hvf::HostRange>, offset: u64, len: usize) -> std::result::Result<(), String> {
         self.send_deferred();
         let msg = self.mmap_msg(offset, len as u64, true);
         self.fds.map(id, len, |fd| self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd)).map_err(|e| e.to_string()))
