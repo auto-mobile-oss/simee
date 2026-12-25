@@ -16,6 +16,9 @@ const PUT_OFF: &[u8] = &[0x48, 0x39, 0xc8];
 const NAMELESS: &[u8] = &[0x48, 0x29, 0xf1];
 /// The same with RBX and RBP, which a `rep movs` leaves alone, and `mov rdx, [rdx]`, whose check loses the host's.
 const LOST: &[u8] = &[0x48, 0x29, 0xeb, 0x48, 0x8b, 0x12];
+/// `sub rcx, rsi` and `mov rdx, [rbx]`, whose check takes the host's: they are to be had from the registers only, and a point
+/// still has no name for them.
+const RECOMPUTED: &[u8] = &[0x48, 0x29, 0xf1, 0x48, 0x8b, 0x13];
 /// `adc ebx, ebx` and a `hlt`, which reads them and ends the block.
 const READS: &[u8] = &[0x11, 0xdb, 0xf4];
 
@@ -32,15 +35,19 @@ fn every(mut f: impl FnMut(&[u8])) {
                     }
                     let all = prefix.is_empty() && (rex == 0 || rex == 0x4f);
                     for modrm in (0..=255u8).filter(|m| all || m % 15 == 0 || matches!(m, 4 | 5 | 0xc4 | 0xe0)) {
-                        let mut bytes = prefix.to_vec();
-                        if rex != 0 {
-                            bytes.push(rex);
+                        // SIB with an index and a base, and with RSP or R12 alone: a stack access goes through the kept entry.
+                        let sibs: &[u8] = if modrm < 0xc0 && modrm & 7 == 4 { &[0x8c, 0x24] } else { &[0x8c] };
+                        for sib in sibs {
+                            let mut bytes = prefix.to_vec();
+                            if rex != 0 {
+                                bytes.push(rex);
+                            }
+                            bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38], &[0x0f, 0x3a]][map]);
+                            // Then a displacement or a constant.
+                            bytes.extend([opcode, modrm, *sib, 0x10, 2, 3, 4, 5, 6, 7, 8]);
+                            bytes.truncate(15);
+                            f(&bytes);
                         }
-                        bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38], &[0x0f, 0x3a]][map]);
-                        // SIB with an index and base, then a displacement or a constant.
-                        bytes.extend([opcode, modrm, 0x8c, 0x10, 2, 3, 4, 5, 6, 7, 8]);
-                        bytes.truncate(15);
-                        f(&bytes);
                     }
                 }
             }
@@ -61,7 +68,7 @@ fn every_block_keeps_the_rules() {
                 assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
             }
         }
-        for before in [HOST_ONLY, PUT_OFF, NAMELESS, LOST] {
+        for before in [HOST_ONLY, PUT_OFF, NAMELESS, LOST, RECOMPUTED] {
             let source = [before, own, READS].concat();
             // Each start with either, in turns.
             let key = if blocks % 3 == 0 { user() } else { kernel() };

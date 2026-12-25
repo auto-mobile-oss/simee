@@ -423,6 +423,9 @@ impl Gen<'_> {
     fn point(&mut self) {
         let flags = self.flags.record();
         debug_assert!(flags.is_some(), "a point without a record of the flags");
+        if flags == Some(FlagsAt::Host) {
+            flags::needed(&self.asm);
+        }
         self.points.push(Point { host: self.asm.here(), guest: self.guest, flags: flags.unwrap_or(FlagsAt::Host) });
     }
 }

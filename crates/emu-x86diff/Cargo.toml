@@ -23,13 +23,15 @@ emu-x86interp.workspace = true
 emu-x86run.workspace = true
 emu-x86walk.workspace = true
 
+[dev-dependencies]
+emu-x86gen.workspace = true
+
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 emu-hvf.workspace = true
 emu-kvm.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
 emu-x86cache.workspace = true
-emu-x86gen.workspace = true
 
 [lints]
 workspace = true

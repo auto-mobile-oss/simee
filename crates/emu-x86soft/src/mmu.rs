@@ -320,7 +320,7 @@ impl<'a> Bus<'a> {
             here: None,
             unsettled: Vec::new(),
             walk_stored: false,
-            vectors: Vector::new().ok(),
+            vectors: Vector::new(inner.decodes).ok(),
         }
     }
 

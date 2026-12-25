@@ -930,6 +930,8 @@ impl Area {
 mod tests {
     use std::time::Instant;
 
+    use emu_x86dec::Model;
+
     use super::*;
 
     /// The entry loads no x87 registers and asks nothing about them, whatever the guest's are and whichever way the way out puts
@@ -946,7 +948,7 @@ mod tests {
         let code = CodeMemory::new(1 << 16).expect("code memory");
         code.write(0, &leave);
         code.write(16, &[through(0x14, area::stub::X87), leave].concat());
-        for (area, xrstor) in [(Area::new(), sys::tracks_x87()), (Area::new_without_xrstor(), false)] {
+        for (area, xrstor) in [(Area::new(&Model::ANDROID), sys::tracks_x87()), (Area::new_without_xrstor(&Model::ANDROID), false)] {
             let mut area = area.expect("an area");
             assert_eq!(area.get32(own::X87_TRACKED), xrstor.into());
             area.adopt_code(&code);
@@ -983,7 +985,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement"]
     fn speed_of_the_bare_entry() {
-        let mut area = Area::new().expect("an area");
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
         let code = CodeMemory::new(1 << 16).expect("code memory");
         // jmp qword ptr gs:[INDIRECT]
         let mut block = [0x65, 0xff, 0x24, 0x25, 0, 0, 0, 0];
