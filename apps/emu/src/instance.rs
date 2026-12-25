@@ -568,6 +568,7 @@ impl Instance {
             image_features: image_renderer_features(&self.avd),
             #[cfg(soft)]
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
+            features_off: image_renderer_features_off(&self.avd),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
             pages: guest_pages(&self.avd),
@@ -575,11 +576,22 @@ impl Instance {
     }
 
     /// `launched`: when the process started, for `-verbose` launch timings.
-    #[cfg(boots)]
+    #[cfg(hv)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
+        self.config_on(false, opts, launched)
+    }
+
+    /// The same for simee's own x86 board, on `cpu`.
+    #[cfg(soft)]
+    pub fn x86_config(&self, opts: &Opts, launched: std::time::Instant, cpu: emu_vmm::hv::x86::Cpu) -> Result<emu_vmm::MachineConfig> {
+        self.config_on(cpu != emu_vmm::hv::x86::Cpu::Kvm, opts, launched)
+    }
+
+    /// The machine for a guest whose CPU is the host's, or software (`emulated`).
+    #[cfg(boots)]
+    fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
-        // The host's CPU runs the guest on each of emu's own boards.
-        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), false).map_err(anyhow::Error::msg)?;
+        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?;
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -842,6 +854,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
+            features_off: image_renderer_features_off(&self.avd),
             pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
@@ -1322,6 +1335,8 @@ pub enum X86Board {
     Unpicked,
     /// simee's own, on KVM (`emu_vmm::x86::android`).
     Native,
+    /// simee's own, on simee's own x86-64 CPU.
+    Soft,
     /// QEMU's, its CPU on KVM or in TCG (`emu_vmm::soft`).
     Qemu { kvm: bool },
 }
@@ -1331,6 +1346,7 @@ impl X86Board {
         match self {
             X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux with KVM, QEMU's without",
             X86Board::Native => "simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM",
+            X86Board::Soft => "simee's own x86 board (8250 UART, RTC, goldfish battery), on simee's own x86-64 CPU",
             X86Board::Qemu { kvm: true } => "QEMU's pc board (8250 UART, RTC), CPU on KVM",
             X86Board::Qemu { kvm: false } => "QEMU's pc board (8250 UART, RTC), CPU in TCG",
         }
@@ -2525,6 +2541,13 @@ fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
 
+/// The renderer features turned off because `avd`'s image has a feature list without them
+/// (`sim_core::image_features::ONLY_IF_LISTED`), as on API 30 (#3275).
+#[cfg_attr(not(boots), allow(dead_code))]
+fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
+    sim_core::image_features::renderer_features_off(|name| avd.image_feature(name) == Some(false))
+}
+
 /// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
 /// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
 /// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
@@ -2700,6 +2723,19 @@ mod tests {
         assert_eq!(of("yuv-cache"), ["YuvCache"]);
         assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
         assert!(of("neither").is_empty());
+    }
+
+    #[test]
+    fn vulkan_sequence_numbers_are_expected_only_of_images_that_list_them() {
+        let s = sdk("seqno");
+        add_image(&s, "r", 30, "Vulkan = on\nVulkanIgnoredHandles = on\n");
+        add_image(&s, "t", 33, "VulkanQueueSubmitWithCommands = on\n");
+        let of = |name: &str| image_renderer_features_off(&s.env.load(name).expect("load"));
+        assert_eq!(of("r"), ["VulkanQueueSubmitWithCommands"]);
+        assert!(of("t").is_empty());
+        let list = s.env.load("r").expect("load").sysdir.join("advancedFeatures.ini");
+        std::fs::remove_file(list).expect("remove");
+        assert!(of("r").is_empty(), "an image that says nothing keeps the renderer's defaults");
     }
 
     #[test]
@@ -4411,6 +4447,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         };
         assert!(board(X86Board::Native).contains("simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM"));
         assert!(!board(X86Board::Native).contains("QEMU") && !board(X86Board::Native).contains("TCG"));
+        assert!(board(X86Board::Soft).contains("goldfish battery), on simee's own x86-64 CPU"));
         assert!(board(X86Board::Qemu { kvm: false }).contains("QEMU's pc board (8250 UART, RTC), CPU in TCG"));
         assert!(board(X86Board::Qemu { kvm: true }).contains("QEMU's pc board (8250 UART, RTC), CPU on KVM"));
         assert!(x86.to_string().contains("simee's own on x86_64 Linux with KVM, QEMU's without"), "{x86}");

@@ -1072,10 +1072,11 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 - `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
   `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
   the board and `Cpus` are the same on both.
-- `emu` runs its guests on KVM or in QEMU and can't choose the translator yet: `Hypervisor::new` is KVM. A caller that wants
-  the translator names it, `x86::android::run_on` or `x86::machine::start_with`. The `x86_boot` example takes the name from
-  `EMU_X86_CPU`: `soft` is the translator, `interpreter` its interpreter alone, and `kvm` the default. Neither falls back to the other.
-- `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
+- **Until `-accel` chooses, `EMU_X86_CPU` does**, for `emu` (`apps/emu/src/software.rs`) and the `x86_boot` example: `soft` is the
+  translator, `interpreter` its interpreter alone, and nobody gets either without asking. Unset or `kvm`, emu picks its board as
+  it did, KVM or else QEMU. Neither CPU falls back to the other. The caller names the CPU to the machine, `x86::android::run_on`
+  or `x86::machine::start_with`; `Hypervisor::new` is KVM.
+- Then `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |
