@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use emu_x86cpu::{CodeMode, rflags};
-use emu_x86dec::{Insn, Mem, Mode, Op, Operand, Reg};
+use emu_x86dec::{Form, Insn, Mem, Mode, Op, Operand, Reg};
 use emu_x86gen::{HostCpu, Key, Unit, generate};
 use simee_emu_x86diff::accesses::prefixes;
 use simee_emu_x86diff::case::Case;
@@ -29,7 +29,7 @@ const LEFT: &str = "
     Lodsd_EAX_m32 Lodsq_RAX_m64 Lodsw_AX_m16 Loop_rel8_64_ECX Loop_rel8_64_RCX Loope_rel8_64_ECX Loope_rel8_64_RCX
     Loopne_rel8_64_ECX Loopne_rel8_64_RCX Maskmovdqu_rDI_xmm_xmm Maskmovq_rDI_mm_mm Mov_AL_moffs8 Mov_AX_moffs16
     Mov_EAX_moffs32 Mov_RAX_moffs64 Mov_moffs16_AX Mov_moffs32_EAX Mov_moffs64_RAX Mov_moffs8_AL Movsxd_r16_rm16 Pause Pop_r16
-    Pop_rm16 Popfw Push_imm16 Push_r16 Push_rm16 Pushfw Pushw_imm8 Scasb_AL_m8 Scasd_EAX_m32 Scasq_RAX_m64 Scasw_AX_m16 Std
+    Pop_rm16 Popfw Push_imm16 Push_r16 Push_rm16 Pushfw Pushw_imm8 Rdrand_r16 Rdrand_r32 Rdrand_r64 Rdseed_r16 Rdseed_r32 Rdseed_r64 Scasb_AL_m8 Scasd_EAX_m32 Scasq_RAX_m64 Scasw_AX_m16 Std
     Ud0_r16_rm16 Ud0_r32_rm32 Ud0_r64_rm64 Ud1_r16_rm16 Ud1_r32_rm32 Ud1_r64_rm64 Ud2 Wait Xlat_m8";
 
 /// Why the generator leaves an instruction of [`GROUPS`] to the interpreter, if it does.
@@ -122,6 +122,8 @@ fn the_interpreters_instructions_are_the_ones_listed() {
             }
         }
     }
-    let gone: Vec<&str> = LEFT.split_whitespace().filter(|name| !seen.contains(*name)).collect();
+    // One that this host's guest isn't offered can't be seen.
+    let lacks = |name: &str| Form::values().any(|f| format!("{f:?}") == name && offered().missing(f).is_some());
+    let gone: Vec<&str> = LEFT.split_whitespace().filter(|name| !seen.contains(*name) && !lacks(name)).collect();
     assert!(wrong.is_empty() && gone.is_empty(), "{wrong:#?}, and no such form: {gone:?}");
 }

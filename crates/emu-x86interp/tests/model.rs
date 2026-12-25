@@ -103,10 +103,17 @@ const WITHOUT_AN_INSTRUCTION: &[(u32, usize, u32)] = &[
     (EXT, EDX, 1 << 20 | 1 << 26),
 ];
 
-/// What the decoder decodes beside what CPUID says, on a host without the SHA and AES instructions and on one with them.
-fn models() -> [(Model, CpuModel); 2] {
+/// What the decoder decodes beside what CPUID says, on a host without the SHA and AES instructions, on one with them, on one with
+/// RDRAND, on one with RDSEED, and on one with all.
+fn models() -> [(Model, CpuModel); 5] {
     let plain = CpuModel::android(39, None);
-    [(Model::ANDROID, plain.clone()), (Model::ANDROID_SHA_AES, plain.with_sha_aes())]
+    [
+        (Model::ANDROID, plain.clone()),
+        (Model::ANDROID_SHA_AES, plain.clone().with_sha_aes()),
+        (Model::ANDROID.with(&[F::RDRAND]), plain.clone().with_rdrand()),
+        (Model::ANDROID.with(&[F::RDSEED]), plain.clone().with_rdseed()),
+        (Model::ANDROID_ALL, plain.with_sha_aes().with_rdrand().with_rdseed()),
+    ]
 }
 
 #[test]
@@ -122,7 +129,7 @@ fn an_instruction_is_decoded_when_cpuid_offers_it_and_only_then() {
 #[test]
 fn sha_and_aes_are_offered_together_or_not_at_all() {
     let offered = models().map(|(model, _)| [F::SHA, F::AES].map(|f| model.has(f)));
-    assert_eq!(offered, [[false, false], [true, true]]);
+    assert!(offered.iter().all(|[sha, aes]| sha == aes) && offered.contains(&[true, true]) && offered.contains(&[false, false]));
 }
 
 #[test]

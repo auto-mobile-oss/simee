@@ -1,0 +1,13 @@
+Found by: coherence huge
+
+--- a/crates/emu-x86soft/src/mmu/tlb.rs
++++ b/crates/emu-x86soft/src/mmu/tlb.rs
+@@ -146,7 +146,7 @@ impl Tlb {
+     fn drop_page(&mut self, va: u64, pcid: u16, global_too: bool) {
+         let space = u64::from(self.space(pcid));
+         let global = if global_too { u64::from(self.global) } else { space };
+-        for size in [Size::Small, Size::Large, Size::Huge] {
++        for size in [Size::Small] {
+             let slot = self.slot(size, va);
+             let whose = slot.tag ^ (va & !offset_mask(size));
+             if whose == space || whose == global {

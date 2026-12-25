@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use emu_hvf::{GuestRam, RamRange};
-use emu_x86cpu::CpuState;
+use emu_x86cpu::{CpuModel, CpuState};
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::{Clock, End, Engine, Message, tsc_hz};
+use simee_emu_x86soft::{Clock, End, Engine, Message, host_model, tsc_hz};
 
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
@@ -865,6 +865,146 @@ fn a_locked_store_over_a_line_or_a_page_changes_code() {
     }
 }
 
+/// `mov eax, imm32` whose last two bytes are in the next page, called often enough to be known: the first of its block, and behind a `nop`.
+#[test]
+fn an_instruction_over_two_pages_changes_with_the_second() {
+    const PLACE: u64 = 0x12_0ffd;
+    const SECOND: u64 = 0x12_1000;
+    const OTHER: u64 = 0x12_4000;
+    const ENTRY: u64 = TABLE + 8 * (SECOND >> 12);
+    const NX: u64 = 1 << 63;
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        let often = |a: &mut CodeAssembler| {
+            for place in [PLACE, PLACE - 1] {
+                let mut again = a.create_label();
+                a.mov(rdi, place)?;
+                a.mov(ecx, 20)?;
+                a.set_label(&mut again)?;
+                a.xor(eax, eax)?;
+                a.call(rdi)?;
+                a.dec(ecx)?;
+                a.jnz(again)?;
+                say(a, eax)?;
+            }
+            Ok::<_, IcedError>(())
+        };
+        let map = |a: &mut CodeAssembler, entry: u64| {
+            a.mov(rax, entry)?;
+            a.mov(qword_ptr(ENTRY), rax)?;
+            a.invlpg(byte_ptr(SECOND))
+        };
+        gate(a, 14, handler, 0)?;
+        often(a)?;
+        a.mov(byte_ptr(SECOND), 0x55)?;
+        often(a)?;
+        map(a, OTHER | 7)?;
+        often(a)?;
+        // The handler gives it the first page again.
+        map(a, 0)?;
+        often(a)?;
+        map(a, NX | OTHER | 7)?;
+        often(a)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.pop(rax)?;
+        say(a, eax)?;
+        a.mov(rax, cr2)?;
+        say(a, eax)?;
+        a.mov(rax, qword_ptr(rsp))?;
+        say(a, eax)?;
+        a.mov(qword_ptr(ENTRY), SECOND as i32 | 7)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        // nop; mov eax, 11223344h; ret
+        g.ram.write(PLACE - 1, &[0x90, 0xb8, 0x44, 0x33, 0x22, 0x11, 0xc3]).expect("in RAM");
+        g.ram.write(OTHER, &[0x88, 0x77, 0xc3]).expect("in RAM");
+        let ran = g.run();
+        let (first, stored, other) = (0x1122_3344, 0x1155_3344, 0x7788_3344);
+        let mut said = vec![first, first, stored, stored, other, other];
+        // A fetch from a page that isn't there, and from one that has no code (SDM 5.7).
+        for error in [0x10, 0x11] {
+            said.extend([error, SECOND as u32, PLACE as u32, stored, stored]);
+        }
+        assert_eq!((ran.end, ran.said), (End::Stopped, said), "{engine:?}");
+    }
+}
+
+/// A fetch from the next page would set the accessed bit of its entry.
+#[test]
+fn an_instruction_that_ends_with_its_page_leaves_the_next_alone() {
+    const PAGES: [u64; 4] = [0x120, 0x122, 0x124, 0x126];
+    const ACCESSED: u64 = 0x20;
+    let entry = |page: u64| TABLE + 8 * (page + 1);
+    let last = |page: u64, len: u64| ((page + 1) << 12) - len;
+    let code = assemble(64, CODE, |a| {
+        let often = |a: &mut CodeAssembler, go: &dyn Fn(&mut CodeAssembler) -> Result<(), IcedError>| {
+            let mut again = a.create_label();
+            a.mov(ebx, 20)?;
+            a.set_label(&mut again)?;
+            go(a)?;
+            a.dec(ebx)?;
+            a.jnz(again)
+        };
+        let call = |at: u64| {
+            move |a: &mut CodeAssembler| {
+                a.mov(rdi, at)?;
+                a.call(rdi)
+            }
+        };
+        often(a, &call(last(PAGES[0], 1)))?;
+        often(a, &|a| {
+            let mut after = a.create_label();
+            a.lea(rcx, qword_ptr(after))?;
+            a.mov(rdi, last(PAGES[1], 2))?;
+            a.jmp(rdi)?;
+            a.set_label(&mut after)?;
+            a.nop()
+        })?;
+        // No block has an IRET.
+        often(a, &|a| {
+            let mut after = a.create_label();
+            a.mov(rax, rsp)?;
+            a.push(i32::from(KDATA))?;
+            a.push(rax)?;
+            a.pushfq()?;
+            a.push(i32::from(KCODE))?;
+            a.lea(rax, qword_ptr(after))?;
+            a.push(rax)?;
+            a.mov(rdi, last(PAGES[2], 2))?;
+            a.jmp(rdi)?;
+            a.set_label(&mut after)?;
+            a.nop()
+        })?;
+        // One that went on there, and is another now.
+        often(a, &call(last(PAGES[3], 3)))?;
+        a.mov(rbx, qword_ptr(entry(PAGES[3])))?;
+        say(a, ebx)?;
+        a.mov(qword_ptr(entry(PAGES[3])), ((PAGES[3] + 1) << 12 | 7) as i32)?;
+        a.invlpg(byte_ptr((PAGES[3] + 1) << 12))?;
+        a.mov(byte_ptr(last(PAGES[3], 3)), 0xc3u32)?;
+        often(a, &call(last(PAGES[3], 3)))?;
+        exit(a)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        // ret; jmp rcx; iretq; and mov eax, 11223344h with a ret behind it.
+        let ends: [&[u8]; 4] = [&[0xc3], &[0xff, 0xe1], &[0x48, 0xcf], &[0xb8, 0x44, 0x33]];
+        for (page, bytes) in PAGES.into_iter().zip(ends) {
+            g.ram.write(last(page, bytes.len() as u64), bytes).expect("in RAM");
+        }
+        g.ram.write((PAGES[3] + 1) << 12, &[0x22, 0x11, 0xc3]).expect("in RAM");
+        let ran = g.run();
+        let used = ((PAGES[3] + 1) << 12 | 7 | ACCESSED) as u32;
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![used]), "{engine:?}");
+        for page in PAGES {
+            assert_eq!(g.peek(entry(page)) & ACCESSED, 0, "{engine:?}: the page after {page:x}");
+        }
+    }
+}
+
 /// A page table entry that is run as code: `add eax, 0x1500; add [rax], al`, a prefix, and `ret` in the next one. Its
 /// accessed bit makes the first an `and`.
 #[test]
@@ -964,5 +1104,93 @@ fn a_pop_to_the_farthest_address_from_the_stack() {
             assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x18_0000]), "{engine:?}");
             assert_eq!(g.peek(0x18_0000 + 8 + d as u64 - 0x8000_0000 + 0x20_0000), 0x1122_3344_5566_7788, "{engine:?}: {d:#x}");
         }
+    }
+}
+
+/// Each random number instruction that CPUID offers here gives other numbers each time, in every size, with CF alone set. Code
+/// before and after it is translated where that engine runs, and has its registers and flags from it.
+#[test]
+fn random_numbers_are_there_where_cpuid_says_so() {
+    let model = host_model(40);
+    for (offered, name, last) in [(model.rdrand, "rdrand", 0xf0u8), (model.rdseed, "rdseed", 0xf8)] {
+        if !offered {
+            eprintln!("this host has no {name}");
+            continue;
+        }
+        let ran = run(|a| {
+            // Of 32, 16 and 64 bits, into rbx. Until there is one: a loop, as programs have it.
+            for prefix in [&[][..], &[0x66], &[0x48]] {
+                for _ in 0..2 {
+                    a.mov(rbp, rbx)?;
+                    let mut again = a.create_label();
+                    a.set_label(&mut again)?;
+                    a.mov(rbx, -1i64)?;
+                    a.push(0x8d7)?;
+                    a.popfq()?;
+                    a.db(&[prefix, &[0x0f, 0xc7, last | 3]].concat())?;
+                    a.pushfq()?;
+                    a.pop(rcx)?;
+                    a.jnc(again)?;
+                }
+                a.and(ecx, 0x8d5)?;
+                say(a, ecx)?;
+                // Not the one before it.
+                a.xor(eax, eax)?;
+                a.cmp(rbx, rbp)?;
+                a.setne(al)?;
+                say(a, eax)?;
+                // What is above it: nothing after 32 bits, what was there after 16.
+                a.mov(rcx, rbx)?;
+                a.shr(rcx, if prefix == [0x66] { 16 } else { 32 })?;
+                if prefix != [0x48] {
+                    say(a, ecx)?;
+                }
+            }
+            exit(a)
+        });
+        // Two numbers of 16 bits are the same once in 65,536 runs, which is why nothing is said of those.
+        let [flags32, differs32, above32, flags16, _, above16, flags64, differs64] = ran.said[..] else { panic!("{name}: {ran:x?}") };
+        assert_eq!((flags32, flags16, flags64), (1, 1, 1), "{name}: CF, and no other");
+        assert_eq!((differs32, differs64), (1, 1), "{name}: the same number twice");
+        assert_eq!((above32, above16), (0, 0xffff_ffff), "{name}: the rest of the register");
+    }
+}
+
+/// A CPU without them says so in CPUID and raises #UD, whatever the host has.
+#[test]
+fn a_guest_without_random_numbers_gets_ud() {
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        gate(a, 6, handler, 0)?;
+        a.mov(eax, 1)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ecx, 30)?;
+        a.and(ecx, 1)?;
+        say(a, ecx)?;
+        a.mov(eax, 7)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ebx, 18)?;
+        a.and(ebx, 1)?;
+        say(a, ebx)?;
+        a.mov(ebx, 0x1234)?;
+        a.db(&[0x0f, 0xc7, 0xf3, 0x0f, 0xc7, 0xfb])?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rdx)?;
+        a.mov(eax, 6)?;
+        say(a, eax)?;
+        a.pop(rdx)?;
+        a.pop(rax)?;
+        a.add(qword_ptr(rsp), 3)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let model = CpuModel::android(40, Some(tsc_hz()));
+        let ran = Guest::with_model(engine, Size::default(), &code, Arc::new(Hosts), model).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0, 0, 6, 6, 0x1234]), "{engine:?}");
     }
 }
