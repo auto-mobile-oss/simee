@@ -268,8 +268,9 @@ mode (images, renderer, display profile) in [that section](#software-mode-linux-
 needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and Linux 5.16 for the
 [guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. A foldable folds as on a Mac
 (`fold`, `unfold` and `posture`; folded, the screen is the outer one's size), and on QEMU's board too
-(#5274). Not there yet: `-balloon` and stdin for `-shell`. Its boot time and memory haven't been
-measured on a quiet host ([owed](benchmarks-pending.md)).
+(#5274). The size goes to the guest over adb, which on QEMU's board stays offline after a guest reboot
+until `adb reconnect offline`. Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
+memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
 
