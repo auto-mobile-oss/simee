@@ -1261,6 +1261,9 @@ fn live_blank(s: &State) -> bool {
     };
     match (&s.live, &s.screen) {
         (Some(l), _) => l.shared.blank.load(Ordering::Relaxed),
+        (None, Some(sc)) if sc.surface().is_some() => sc.frame().is_some_and(|f| {
+            !sim_core::duo::lit(&f.rgba, f.width as usize, f.height as usize, f.width as usize * 4, screen_hold::BLANK_STEP)
+        }),
         (None, Some(sc)) => pixels(&sc.pixels),
         (None, None) if s.offline_screen => pixels(&s.pixels),
         (None, None) => false,

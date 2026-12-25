@@ -1710,6 +1710,7 @@ pub fn screen(
     let inner = format!("{key}-pixels");
     match (live, sc) {
         (Some(_), _) => crate::view::live_surface(device, native, turn, ratio, corners, &inner),
+        (None, Some(sc)) if let Some(native) = sc.surface() => crate::view::live_surface(device, native, turn, ratio, corners, &inner),
         (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, pixels, turn, ratio, corners),

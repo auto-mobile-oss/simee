@@ -31,6 +31,11 @@ impl Outbox {
     pub fn take(&self) -> Vec<String> {
         self.lines.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
     }
+
+    /// The window this outbox wakes, if any.
+    pub fn waker(&self) -> Option<&rune::Waker> {
+        self.waker.as_ref()
+    }
 }
 
 /// What a job reports: a status line, nothing, or an error (also shown).
@@ -96,6 +101,11 @@ impl<T: Send + 'static> Worker<T> {
             return false;
         }
         true
+    }
+
+    /// The window its status lines wake: the one showing what it works for.
+    pub fn waker(&self) -> Option<&rune::Waker> {
+        self.outbox.waker()
     }
 
     /// No job queued or running: whatever the jobs sent has been sent.

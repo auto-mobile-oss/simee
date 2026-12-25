@@ -14,6 +14,14 @@
 //! `rotates`): the view turns them as it draws, on the GPU, so no frame is turned on the CPU,
 //! here or in the emulator. Touches go back in the upright screen's pixels, which emu maps onto
 //! the panel.
+//! On macOS the screen also asks for frames as IOSurfaces (`surfaces <name>`, #1642): an emulator
+//! that has them (`emu -gpu metal`) sends each full-size frame's surface to the screen's Mach port,
+//! and the window draws it through the zero-copy bridge (`crate::surface`) into the screen's
+//! [`NativeSurface`], so no pixel is copied on the CPU, here or in the emulator. Each surface is
+//! held until no draw can read it ([`SurfaceLeases`]), then given back (`release <seq>`). Any frame
+//! that isn't a surface (another renderer, a downscaled stream, every surface held) still comes as
+//! pixels into [`Screen::pixels`], and the view shows whichever came last ([`Screen::surface`]).
+//! `SIMEE_ANDROID_SURFACES=0` asks for pixels only.
 //! What the socket doesn't carry (typing with shift, rotation, the hinge, screenshots) goes over
 //! the console through `sim-android`, on the screen's console worker: a console session can take
 //! seconds on a busy emulator, and the window never waits for one.
@@ -22,11 +30,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rune::Pixels;
+use rune::{NativeSurface, Pixels};
 use sim_core::gesture::Phase;
 use sim_core::hid::{KeyStroke, linux_keycode};
 use sim_core::rotation::Rotation;
 use sim_core::stream::Input;
+use sim_core::surface_frames::SurfaceLeases;
 
 use crate::work::{Outcome, Worker};
 
@@ -51,6 +60,13 @@ pub struct Screen {
     pub udid: String,
     pub avd_dir: PathBuf,
     pub pixels: Pixels,
+    /// Frames that came as IOSurfaces, presented zero-copy; [`Screen::surface`] says when it,
+    /// not `pixels`, holds the newest frame.
+    native: NativeSurface,
+    /// The newest frame is a surface (in `native`), not pixels.
+    on_surface: Arc<AtomicBool>,
+    /// The surfaces held for the window (the shown one, and the replaced ones a draw may read).
+    leases: Arc<Mutex<SurfaceLeases<Held>>>,
     link: Arc<Mutex<sim_android::display::Display>>,
     device: Arc<(AtomicU32, AtomicU32)>,
     /// Quarter turns clockwise that show the latest frame upright.
@@ -97,17 +113,31 @@ pub fn stream_max_width((w, h): (u32, u32)) -> u32 {
 
 impl Screen {
     /// Connects and asks for frames at most `max_width` pixels wide. Console work for the
-    /// device goes to `console`.
+    /// device goes to `console`, and the screen wakes the window `console` reports to.
     pub fn connect(udid: &str, avd_dir: PathBuf, max_width: u32, console: Worker<Lookup>) -> Result<Screen, String> {
         let mut display = sim_android::display::Display::connect(&avd_dir)?;
         display.request_shared()?;
         display.request_rotation()?;
+        // Surfaces where the emulator has them, from the emulator at the other end alone; one
+        // without ignores the line. Asked before `hello`, so the first frame can be one.
+        let inbox = surface_inbox(&display);
+        if let Some(name) = inbox_name(inbox.as_ref()) {
+            display.send(&Input::Surfaces(name))?;
+        }
         display.send(&Input::Hello { max_width })?;
         let mut frames = sim_android::display::Frames::new(display.try_clone()?).with_fallback(display.try_clone()?);
+        let releases = display.try_clone()?;
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
         let read = Arc::new(AtomicU64::new(0));
         let turn = Arc::new(AtomicU32::new(0));
+        let native = NativeSurface::new();
+        if let Some(w) = console.waker() {
+            native.set_waker(w.clone());
+        }
+        let on_surface = Arc::new(AtomicBool::new(false));
+        let leases: Arc<Mutex<SurfaceLeases<Held>>> = Arc::default();
         let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
+        let (n, on, l) = (native.clone(), on_surface.clone(), leases.clone());
         std::thread::Builder::new()
             .name("simee-android-frames".into())
             .spawn(move || {
@@ -121,15 +151,44 @@ impl Screen {
                 // Each frame is read into the buffer the previous one came back in, so a steady
                 // stream allocates nothing per frame (`spare` is empty only for the first frame,
                 // or while Rune is still copying the previous one out).
+                let mut taker = Taker { inbox, releases, native: n, on_surface: on, leases: l, frame_id: 0 };
+                // `SIMEE_VIEW_STATS=1`: a pacing summary on stderr; a path: each frame's gap and
+                // hand-over time appended there, for a measurement to read.
+                let stats_to = std::env::var_os("SIMEE_VIEW_STATS");
+                let mut raw = stats_to
+                    .as_ref()
+                    .filter(|v| *v != "1")
+                    .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
+                let mut stats = stats_to.is_some().then(sim_core::surface_frames::Intervals::default);
                 let mut spare = Vec::new();
                 while a.load(Ordering::Relaxed)
-                    && let Ok(header) = frames.newest_frame_into(&mut spare, || true)
+                    && let Ok(next) = frames.newest_into(&mut spare, || true)
                 {
+                    let started = std::time::Instant::now();
+                    let (header, how) = match next {
+                        sim_android::display::Next::Pixels(header) => {
+                            taker.pixels();
+                            spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
+                            (header, "pixels")
+                        }
+                        sim_android::display::Next::Surface { header, seq } => {
+                            if !taker.surface(header, seq) {
+                                continue;
+                            }
+                            (header, "surface")
+                        }
+                    };
                     r.fetch_add(1, Ordering::Relaxed);
                     d.0.store(header.device_width, Ordering::Relaxed);
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
-                    spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
+                    if let Some(f) = raw.as_mut() {
+                        use std::io::Write;
+                        let gap = stats.as_mut().and_then(|s| s.gap(started)).map_or(-1.0, |g| g.as_secs_f64() * 1000.0);
+                        let _ = writeln!(f, "{how} {gap:.3} {:.3}", started.elapsed().as_secs_f64() * 1000.0);
+                    } else if let Some(line) = stats.as_mut().and_then(|s| s.add(started, started.elapsed(), how)) {
+                        eprintln!("simee-desktop: view: {line}");
+                    }
                 }
                 a.store(false, Ordering::Relaxed);
             })
@@ -140,6 +199,9 @@ impl Screen {
             udid: udid.to_owned(),
             avd_dir,
             pixels,
+            native,
+            on_surface,
+            leases,
             link,
             device,
             turn,
@@ -150,6 +212,24 @@ impl Screen {
             shown: AtomicBool::new(true),
             read,
         })
+    }
+
+    /// The newest frame when it came as an IOSurface: the native surface the view presents
+    /// instead of [`Screen::pixels`]. `None` while frames come as pixels.
+    pub fn surface(&self) -> Option<&NativeSurface> {
+        self.on_surface.load(Ordering::Acquire).then_some(&self.native)
+    }
+
+    /// The newest frame as RGBA, as the panel lies (turn it by [`Screen::rotation`]): read once
+    /// from the surface the window shows, or the pixels. For a press (the color picker, the
+    /// loupe's snapshot), never per frame.
+    pub fn frame(&self) -> Option<sim_core::frame::Frame> {
+        if self.surface().is_some()
+            && let Some(frame) = capture(&lock(&self.leases))
+        {
+            return Some(frame);
+        }
+        self.pixels.with_rgba(|width, height, rgba| sim_core::frame::Frame { width, height, rgba: rgba.to_vec() })
     }
 
     /// Switched away from: stops the stream as a hidden window does and drops the console work
@@ -165,6 +245,7 @@ impl Screen {
     /// sent either way (`hello 0` while hidden keeps the stream paused): the write is what finds
     /// an emulator that went away while this screen was paused.
     pub fn resume(&mut self, console: Worker<Lookup>, visible: bool) {
+        self.follow(&console);
         self.console = Some(console);
         self.shown.store(visible, Ordering::Relaxed);
         self.send(&Input::Hello { max_width: if visible { self.max_width } else { 0 } });
@@ -173,8 +254,16 @@ impl Screen {
     /// Moved to another window: console work from now on goes to `console`, whose outbox is that
     /// window's. Work still queued on the old worker is dropped, as a pause drops it.
     pub fn set_console(&mut self, console: Worker<Lookup>) {
+        self.follow(&console);
         self.console = Some(console);
         *lock(&self.tail) = None;
+    }
+
+    /// Surface frames wake the window `console` reports to: the one showing this screen now.
+    fn follow(&self, console: &Worker<Lookup>) {
+        if let Some(w) = console.waker() {
+            self.native.set_waker(w.clone());
+        }
     }
 
     /// Pauses the frame stream while the window is hidden (minimized, or covered where the
@@ -283,6 +372,164 @@ impl Screen {
     }
 }
 
+/// What the frame thread holds a surface frame by: the emulator's IOSurface (none off macOS).
+#[cfg(target_os = "macos")]
+type Held = sim_coresim::Surface;
+#[cfg(not(target_os = "macos"))]
+enum Held {}
+
+#[cfg(target_os = "macos")]
+type Inbox = sim_coresim::SurfaceInbox;
+#[cfg(not(target_os = "macos"))]
+type Inbox = std::convert::Infallible;
+
+/// A Mach port for the emulator at the other end of `display` to send surfaces to, unless
+/// `SIMEE_ANDROID_SURFACES=0`. None off macOS.
+fn surface_inbox(display: &sim_android::display::Display) -> Option<Inbox> {
+    if !sim_core::surface_frames::surfaces_wanted(std::env::var(sim_core::surface_frames::ENV).ok().as_deref()) {
+        return None;
+    }
+    // Tests' fake emulators are this process: only a test that asks gets a port.
+    #[cfg(test)]
+    if !tests::SURFACES.with(std::cell::Cell::get) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pid = display.try_clone().ok().and_then(|s| sim_coresim::surface_port::peer_pid(&s))?;
+        sim_coresim::SurfaceInbox::check_in(pid).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display;
+        None
+    }
+}
+
+fn inbox_name(inbox: Option<&Inbox>) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return inbox.map(|i| i.name().to_owned());
+    #[cfg(not(target_os = "macos"))]
+    inbox.map(|i| match *i {})
+}
+
+/// The shown surface's pixels, read once.
+fn capture(leases: &SurfaceLeases<Held>) -> Option<sim_core::frame::Frame> {
+    #[cfg(target_os = "macos")]
+    return leases.shown().and_then(|s| s.capture().ok());
+    #[cfg(not(target_os = "macos"))]
+    leases.shown().map(|h| match *h {})
+}
+
+/// The frame thread's side of surface frames: takes each from the Mach port, shows it, and gives
+/// back the ones no draw reads any more.
+struct Taker {
+    inbox: Option<Inbox>,
+    /// The connection's write side, for `release <seq>` and `surfaces -`.
+    releases: std::os::unix::net::UnixStream,
+    native: NativeSurface,
+    on_surface: Arc<AtomicBool>,
+    leases: Arc<Mutex<SurfaceLeases<Held>>>,
+    frame_id: u64,
+}
+
+impl Taker {
+    /// A frame came as pixels: the surface shown before is replaced.
+    fn pixels(&mut self) {
+        self.on_surface.store(false, Ordering::Release);
+        let back = lock(&self.leases).show_pixels(std::time::Instant::now(), self.native.counts());
+        self.give_back(back);
+    }
+
+    /// Frame `seq` came as a surface: shown when it arrives and fits; false when it can't be
+    /// shown (given back, and from a misfit on, frames are asked for as pixels).
+    fn surface(&mut self, header: sim_core::stream::FrameHeader, seq: u32) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(surface) = self.inbox.as_ref().and_then(|i| receive(i, seq, &self.releases)) else {
+                // Never came: let the emulator have it back.
+                release(&self.releases, seq);
+                return false;
+            };
+            let fits = sim_core::surface_frames::fits(surface.size(), surface.pixel_format(), (header.width, header.height));
+            let wrapped = if fits { crate::surface::wrap(&surface) } else { Err("not the frame its record describes".into()) };
+            let buffer = match wrapped {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!(
+                        "simee-desktop: a {:?} {:?} surface for a {}x{} frame ({e}); taking frames as pixels",
+                        surface.size(),
+                        String::from_utf8_lossy(&surface.pixel_format()),
+                        header.width,
+                        header.height
+                    );
+                    release(&self.releases, seq);
+                    surfaces_off(&self.releases);
+                    self.inbox = None;
+                    return false;
+                }
+            };
+            // Shown from this frame on: the flag first, so the draw the push wakes picks it.
+            self.on_surface.store(true, Ordering::Release);
+            self.frame_id += 1;
+            if let Err(e) = self.native.push(buffer, self.frame_id) {
+                eprintln!("simee-desktop: present: {e}");
+            }
+            let back = lock(&self.leases).show(seq, surface, std::time::Instant::now(), self.native.counts());
+            self.give_back(back);
+            true
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (header, &self.inbox);
+            release(&self.releases, seq);
+            false
+        }
+    }
+
+    fn give_back(&self, back: Vec<(u32, Held)>) {
+        for (seq, held) in back {
+            drop(held);
+            release(&self.releases, seq);
+        }
+    }
+}
+
+/// Tells the emulator it may have surface `seq` back. One short write: lines from other threads
+/// (input) don't interleave with it.
+fn release(link: &std::os::unix::net::UnixStream, seq: u32) {
+    use std::io::Write;
+    let line = format!("{}\n", Input::Release(seq).to_line());
+    let _ = (&*link).write_all(line.as_bytes());
+}
+
+/// Asks the emulator for pixels instead of surfaces from the next frame on (`surfaces -`).
+#[cfg(target_os = "macos")]
+fn surfaces_off(link: &std::os::unix::net::UnixStream) {
+    use std::io::Write;
+    let line = format!("{}\n", Input::Surfaces(sim_core::stream::NO_SURFACES.into()).to_line());
+    let _ = (&*link).write_all(line.as_bytes());
+}
+
+/// Waits for surface `seq` in `inbox`: its message goes out just before its record, so it's
+/// there (or one before it whose record was passed over, given back here).
+#[cfg(target_os = "macos")]
+fn receive(inbox: &Inbox, seq: u32, link: &std::os::unix::net::UnixStream) -> Option<Held> {
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+    loop {
+        let (got, surface) = inbox.recv(WAIT).ok()??;
+        if got == seq {
+            return Some(surface);
+        }
+        drop(surface);
+        release(link, got);
+        // A newer one can't come before its record.
+        if got > seq {
+            return None;
+        }
+    }
+}
+
 impl Drop for Screen {
     /// Ends the frame thread: it holds its own handle on the connection, so it would otherwise
     /// keep reading after the screen is gone.
@@ -298,6 +545,41 @@ impl Drop for Screen {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
+
+    thread_local! {
+        /// Screens this test thread connects ask for surfaces (off by default: the fake emulators
+        /// these tests run are this process, which would otherwise always get a port).
+        pub(super) static SURFACES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// On macOS a screen asks the emulator at the other end for surfaces, before `hello`, through
+    /// a Mach port only that emulator may send to; elsewhere it never does.
+    #[test]
+    fn a_screen_asks_for_surfaces_before_hello_where_it_can_draw_them() {
+        let dir = PathBuf::from("/tmp").join(format!("rs-surfaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            BufReader::new(conn).lines().map_while(Result::ok).take_while(|l| !l.starts_with("hello")).collect::<Vec<_>>()
+        });
+        SURFACES.with(|s| s.set(true));
+        let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
+        SURFACES.with(|s| s.set(false));
+        let lines = server.join().expect("server");
+        assert_eq!(&lines[..2], ["shm", "rotates"]);
+        let asked: Vec<_> = lines[2..].iter().filter_map(|l| l.strip_prefix("surfaces ")).collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(asked.len(), 1, "{lines:?}");
+            assert!(asked[0].starts_with("dev.simee.surfaces."), "{lines:?}");
+        } else {
+            assert!(asked.is_empty(), "{lines:?}");
+        }
+        assert!(screen.surface().is_none(), "no surface frame yet: the view draws pixels");
+        drop(screen);
+        let _ = std::fs::remove_dir_all(dir);
+    }
     use std::os::unix::fs::FileExt;
     use std::os::unix::net::UnixListener;
     use std::time::{Duration, Instant};

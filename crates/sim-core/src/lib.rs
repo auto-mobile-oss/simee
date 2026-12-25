@@ -112,6 +112,7 @@ pub mod storage_page;
 pub mod stream;
 pub mod stylus;
 pub mod support;
+pub mod surface_frames;
 pub mod textedit;
 pub mod thumbnail;
 pub mod timeline;

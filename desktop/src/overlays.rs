@@ -25,7 +25,7 @@
 //! screen element, layers included, and its pointer reaches `on_point` through the projection.
 
 use rune::tok::{radius, type_};
-use rune::{Color, Drag, El, Icon, ImageFilter, Phase, Pixels, PointerEvent, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, Drag, El, Icon, ImageFilter, NativeSurface, Phase, Pixels, PointerEvent, SurfaceFit, Tx, col, el, row, text};
 use sim_core::contrast::Rgb;
 use sim_core::frame::Frame;
 use sim_core::overlay::{self as geo, Keepout, Rect, Unit};
@@ -358,10 +358,11 @@ fn snapshot(s: &State) -> Option<Snapshot> {
     let udid = s.selected.clone()?;
     let frame = match &s.live {
         Some(live) => live.capture().ok()?,
-        None => {
-            let pixels = s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels);
-            pixels.with_rgba(|width, height, rgba| Frame { width, height, rgba: rgba.to_vec() })?
-        }
+        // An Android screen's newest frame, from its surface when it came as one.
+        None => match &s.screen {
+            Some(sc) => sc.frame()?,
+            None => s.pixels.with_rgba(|width, height, rgba| Frame { width, height, rgba: rgba.to_vec() })?,
+        },
     };
     let frame = geo::upright(frame, s.screen_rotation());
     let pixels = Pixels::new();
@@ -538,9 +539,10 @@ pub fn layer(device: El, s: &State) -> El {
 /// What the loupe draws.
 #[derive(Debug)]
 enum LoupeSource<'a> {
-    /// The live iOS screen: the native surface the screen element presents, and how far it turns
-    /// to show upright (an iPhone Duo's inner screen), as the screen element turns it.
-    Native(Rotation),
+    /// The live iOS screen, or an Android screen whose frames come as surfaces: the native
+    /// surface the screen element presents, and how far it turns to show upright (an iPhone
+    /// Duo's inner screen, a turned Android panel), as the screen element turns it.
+    Native(&'a NativeSurface, Rotation),
     /// The shown frame and how the panel lies (Android, or a headless scene).
     Pixels(&'a Pixels, Rotation),
 }
@@ -549,7 +551,10 @@ enum LoupeSource<'a> {
 /// [`LOUPE_FILTER`]; otherwise the shown frame as the panel lies.
 fn loupe_source(s: &State, live: bool) -> LoupeSource<'_> {
     if live {
-        return LoupeSource::Native(s.screen_rotation());
+        return LoupeSource::Native(&s.native, s.screen_rotation());
+    }
+    if let Some(native) = s.screen.as_ref().and_then(crate::android::Screen::surface) {
+        return LoupeSource::Native(native, s.screen_rotation());
     }
     LoupeSource::Pixels(s.screen.as_ref().map_or(&s.pixels, |sc| &sc.pixels), s.screen_rotation())
 }
@@ -568,12 +573,12 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
     let [cl, ct, cw, ch] = loupe_content(p, (w, h), zoom);
     let content = el().key("overlay-loupe-screen").absolute(cl, ct).size(cw, ch).image_filter(LOUPE_FILTER).inert();
     let content = match loupe_source(s, s.live.is_some()) {
-        LoupeSource::Native(turn) if turn != Rotation::Deg0 => {
+        LoupeSource::Native(native, turn) if turn != Rotation::Deg0 => {
             crate::view::turned_with(content, turn, cw / ch.max(1.0), 0.0, LOUPE_PIXELS, LOUPE_FILTER, |e| {
-                e.native_surface(&s.native, SurfaceFit::Fill)
+                e.native_surface(native, SurfaceFit::Fill)
             })
         }
-        LoupeSource::Native(_) => content.native_surface(&s.native, SurfaceFit::Fill),
+        LoupeSource::Native(native, _) => content.native_surface(native, SurfaceFit::Fill),
         LoupeSource::Pixels(pixels, turn) if turn != Rotation::Deg0 => {
             crate::view::turned_as(content, pixels, turn, cw / ch.max(1.0), 0.0, LOUPE_PIXELS, LOUPE_FILTER)
         }
@@ -1022,7 +1027,7 @@ mod tests {
         let (raw, turn) = (sim_core::duo::INNER_PX, crate::DUO_INNER_TURN);
         assert_eq!((rt.state.screen_size(), rt.state.screen_rotation()), (turn.turned(raw), turn));
         // The live loupe turns the native surface as the screen does.
-        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(t) if t == turn));
+        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(_, t) if t == turn));
         let screen = info(&rt, "device-screen").expect("the screen").rect;
         let (w, h) = rt.state.screen_size();
         let k = screen[2] / w as f32;
@@ -1084,7 +1089,7 @@ mod tests {
         assert_eq!(LOUPE_FILTER, ImageFilter::Nearest);
         let mut rt = window(crate::demo);
         run(&mut rt, Command::Loupe);
-        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(Rotation::Deg0)), "the native surface, before any press");
+        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(_, Rotation::Deg0)), "the native surface, before any press");
         let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
         rt.pointer_move(x + w * 0.5, y + h * 0.5);
         rt.frame(1.0 / 60.0);
@@ -1093,7 +1098,10 @@ mod tests {
         rt.pointer_up(x + w * 0.5, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.overlays.snapshot.is_some(), "a pick still reads the screen");
-        assert!(matches!(loupe_source(&rt.state, true), LoupeSource::Native(Rotation::Deg0)), "and the loupe still draws the live surface");
+        assert!(
+            matches!(loupe_source(&rt.state, true), LoupeSource::Native(_, Rotation::Deg0)),
+            "and the loupe still draws the live surface"
+        );
         // Off iOS the loupe draws the shown frame.
         assert!(matches!(loupe_source(&rt.state, false), LoupeSource::Pixels(p, Rotation::Deg0) if p.size() == (402, 874)));
         // A turned Android screen: the loupe's turned picture has its own key, beside the

@@ -2692,6 +2692,9 @@ fn screen(d: &Popped) -> El {
     let device = match (&d.live, &d.screen) {
         // Turned upright as the main window does: the Duo's inner screen, a turned iPhone (#800).
         (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners, "popout-pixels"),
+        (None, Some(sc)) if let Some(native) = sc.surface() => {
+            crate::view::live_surface(device, native, turn, ratio, corners, "popout-pixels")
+        }
         (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, &d.pixels, turn, ratio, corners),

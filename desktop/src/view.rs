@@ -887,6 +887,8 @@ pub fn screen(s: &State) -> El {
         // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
         // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).
         (Some(_), _) => live_surface(device, &s.native, turn, ratio, corners, "device-pixels"),
+        // An Android frame that came as an IOSurface (`emu -gpu metal`) is drawn zero-copy too.
+        (None, Some(sc)) if let Some(native) = sc.surface() => live_surface(device, native, turn, ratio, corners, "device-pixels"),
         (None, Some(sc)) if turn != Rotation::Deg0 => turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => turned(device, &s.pixels, turn, ratio, corners),
