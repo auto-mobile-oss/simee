@@ -53,6 +53,8 @@ pub struct Sighting {
     pub print: ScreenFingerprint,
     /// Android: the activity in front.
     pub activity: Option<String>,
+    /// Android: its window's title, when nothing on the screen names it. Often it is only the app's name.
+    pub window: Option<String>,
 }
 
 /// The screen `frame` shows; `None` with no app window that has a tree.
@@ -70,7 +72,10 @@ pub fn sight(frame: &ObserveFrame) -> Option<Sighting> {
             (name.name, name.source) = (t.to_owned(), source);
         }
     }
-    Some(Sighting { app, name: name.name, source: name.source, print: screen::fingerprint(&root), activity })
+    // A window nobody titled is called by its component.
+    let title = window.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !t.contains('/'));
+    let window = title.filter(|_| frame.platform == "android" && !titled(name.source)).map(str::to_owned);
+    Some(Sighting { app, name: name.name, source: name.source, print: screen::fingerprint(&root), activity, window })
 }
 
 /// Whether `text` is the shell's (SpringBoard's), over another app: a permission prompt is over
@@ -89,6 +94,8 @@ pub struct Screen {
     pub source: NameSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
     /// What it looked like: a new look under a known title is kept as another.
     pub prints: Vec<ScreenFingerprint>,
     pub visits: u64,
@@ -169,7 +176,7 @@ impl Graph {
     pub fn find(&self, s: &Sighting) -> Option<&str> {
         let looks = |k: &&String| {
             let screen = &self.screens[*k];
-            screen.activity == s.activity && screen.prints.iter().any(|p| screen::same_screen(p, &s.print))
+            screen.activity == s.activity && screen.window == s.window && screen.prints.iter().any(|p| screen::same_screen(p, &s.print))
         };
         let named = |k: &&String| {
             let screen = &self.screens[*k];
@@ -181,20 +188,24 @@ impl Graph {
     /// Notes that `s` is on screen, and answers its id. `arrived`: the screen before was another, so
     /// this is a visit.
     pub fn see(&mut self, s: &Sighting, arrived: bool, now_ms: u64) -> String {
+        // A window title another activity has too is the app's name, not the screen's.
+        let shared = |t: &String| self.screens.values().any(|o| o.window.as_ref() == Some(t) && o.activity != s.activity);
+        let title = s.window.clone().filter(|t| s.source != NameSource::Tab && !shared(t)).unwrap_or_else(|| s.name.clone());
         let id = match self.find(s) {
             Some(id) => id.to_owned(),
             None => {
                 let taken = |id: &str| self.screens.contains_key(id);
                 (1..)
-                    .map(|n| if n == 1 { s.name.clone() } else { format!("{} ({n})", s.name) })
+                    .map(|n| if n == 1 { title.clone() } else { format!("{title} ({n})") })
                     .find(|id| !taken(id))
-                    .unwrap_or_else(|| s.name.clone())
+                    .unwrap_or_else(|| title.clone())
             }
         };
         let screen = self.screens.entry(id.clone()).or_insert_with(|| Screen {
-            title: s.name.clone(),
+            title: title.clone(),
             source: s.source,
             activity: s.activity.clone(),
+            window: s.window.clone(),
             prints: Vec::new(),
             visits: 0,
             first_seen_ms: now_ms,

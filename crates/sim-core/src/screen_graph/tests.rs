@@ -121,3 +121,22 @@ fn a_permission_prompt_over_an_ios_app_is_not_one_of_its_screens() {
     assert_eq!(named("com.apple.springboard"), "General");
     assert_eq!(named("com.a"), "Allow Maps?", "the app's own alert is a screen of it");
 }
+
+#[test]
+fn an_android_screen_nothing_on_it_names_takes_its_windows_title_unless_that_is_the_apps_name() {
+    let mut g = Graph::new("a.b");
+    let mut under = |window: &str, activity: &str| {
+        let mut f = frame("", activity, &["Row", "Other"]);
+        f.windows[0].title = Some(window.to_owned());
+        g.see(&sight(&f).expect("a screen"), true, 5)
+    };
+    // One activity, two screens that look alike.
+    assert_eq!(under("Network", "a.b/.Sub"), "Network");
+    assert_eq!(under("Display", "a.b/.Sub"), "Display");
+    assert_eq!(under("Network", "a.b/.Sub"), "Network");
+    // Every other window is called what the app is.
+    assert_eq!(under("App", "a.b/.Main"), "App");
+    assert_eq!(under("App", "a.b/.Edit"), "Edit");
+    assert_eq!(under("App", "a.b/.Edit"), "Edit");
+    assert_eq!(under("a.b/a.b.List", "a.b/.List"), "List", "a component is no title");
+}

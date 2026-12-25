@@ -2700,7 +2700,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "nav_graph",
         "device, action?(read|record|stop|clear), bundle_id?; iOS: set?",
         "The screens of an app that simee has seen and the calls that led from one to the next, for the app in front or bundle_id. \
-         Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab or activity), not the app's own route. \
+         Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab, window or activity), not the app's own route. \
          explore learns by itself; record starts learning from every tap, swipe, button, key, link and launch sent to this device by any caller, each \
          taking two or three screen reads longer, until stop. clear forgets the app. Answers {app, current (the screen in front, null when it isn't known), start, recording, \
          screens: [{id, source, activity, visits, first_seen_ms, last_seen_ms}], transitions: [{id, from, to, method, params, replayable, count, failures, \
