@@ -1,9 +1,9 @@
 //! The guest's TSC on a host whose CPUs' counters are apart. Such a host can't be had for a test, so here the guest's own offset puts one vCPU
 //! ahead of the others: IA32_TSC is a CPU's own, and to who reads the counter it is all the same.
 //!
-//! **On a busy host** these take longer and don't fail. Whatever keeps a vCPU makes the time from one read to the next longer, never shorter, so it can
-//! hide that time goes back and can't make it. [`a_wait_hides_that_cpus_are_apart`] has to see it go back, so it measures again when it was kept
-//! from that. Under nextest they run alone, with the others that have several vCPUs (`.config/nextest.toml`).
+//! **On a busy host** none of these fails for that. Whatever keeps a vCPU from its CPU makes the time from one read to the next longer, never shorter, and a
+//! guest gives up its turns after half a second. [`a_wait_hides_that_cpus_are_apart`] is the exception, which has to see time go back: it is
+//! a measurement for a quiet host. Under nextest they run alone, with the others that have several vCPUs (`.config/nextest.toml`).
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 mod rig;
@@ -50,15 +50,17 @@ fn cpus(list: &str) -> Vec<usize> {
 }
 
 /// The first vCPU is `ahead` counts ahead, and `cpus` of them read in turns, `rounds` times each. The least that a read was more than the one
-/// before it: below zero, time went back.
+/// before it: below zero, time went back. It ends early after 2^30 counts, as a turn takes milliseconds where others want the CPUs.
 ///
 /// Not under a lock: who gives it up takes it again before anybody else sees that, so hardly a read would follow another vCPU's.
 fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
     // Each in a line of its own, so that who waits for its turn doesn't keep the value from who has it.
-    let (turn, last, least, changed) = (word(1), word(2), word(3), word(4));
+    let (turn, last, least, changed, begin) = (word(1), word(2), word(3), word(4), word(5));
+    const OVER: i32 = -1;
     let g = smp(mode, Size::cpus(cpus), |a| {
         let (mut again, mut look, mut kept) = (a.create_label(), a.create_label(), a.create_label());
-        let (mut mine, mut more) = (a.create_label(), a.create_label());
+        let (mut mine, mut more, mut begun) = (a.create_label(), a.create_label(), a.create_label());
+        let (mut over, mut done) = (a.create_label(), a.create_label());
         meet(a, word(0), cpus)?;
         a.mov(r14d, rounds)?;
         // The runtime's answer to a `pause` takes far longer than two reads may be apart. So only after a wait in which the other has long been
@@ -71,6 +73,8 @@ fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
         a.dec(ecx)?;
         a.jnz(look)?;
         a.set_label(&mut kept)?;
+        a.cmp(dword_ptr(turn), OVER)?;
+        a.je(done)?;
         a.pause()?;
         a.cmp(dword_ptr(turn), r15d)?;
         a.jne(kept)?;
@@ -93,11 +97,20 @@ fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
         // Not from rax: that has a form of its own, which is the interpreter's and would be most of the time from read to read.
         a.mov(rdi, rax)?;
         a.mov(qword_ptr(last), rdi)?;
+        a.test(rbx, rbx)?;
+        a.jnz(begun)?;
+        a.mov(qword_ptr(begin), rdi)?;
+        a.set_label(&mut begun)?;
+        a.mov(rsi, rdi)?;
+        a.sub(rsi, qword_ptr(begin))?;
+        a.sar(rsi, 30)?;
         a.sub(rdi, rbx)?;
         a.cmp(rdi, qword_ptr(least))?;
         a.jge(more)?;
         a.mov(qword_ptr(least), rdi)?;
         a.set_label(&mut more)?;
+        a.test(rsi, rsi)?;
+        a.jg(over)?;
         a.lea(ecx, dword_ptr(r15 + 1))?;
         a.xor(edx, edx)?;
         a.cmp(ecx, cpus as i32)?;
@@ -105,6 +118,10 @@ fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
         a.mov(dword_ptr(turn), ecx)?;
         a.dec(r14d)?;
         a.jnz(again)?;
+        a.jmp(done)?;
+        a.set_label(&mut over)?;
+        a.mov(dword_ptr(turn), OVER)?;
+        a.set_label(&mut done)?;
         finish(a, cpus)
     });
     g.word(least, i64::MAX as u64);
@@ -161,6 +178,7 @@ fn stand_in(waits: bool) -> bool {
 
 /// One vCPU is ahead by a little more than the least time from one's read to the other's. Without a wait time goes back then.
 #[test]
+#[ignore = "a measurement, for a quiet host"]
 fn a_wait_hides_that_cpus_are_apart() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     if !stand_in(false) {
@@ -197,6 +215,77 @@ fn on_two(cpus: &str) {
             counts
         });
         assert!(seen, "{read:?}: time never went back without a wait, so this test sees nothing");
+    }
+}
+
+/// The least from a read of the counter, which nothing orders, to one that is ordered after it, on one vCPU.
+fn least_after(mode: Mode, way: Ordered) -> u64 {
+    let least = word(1);
+    let g = smp(mode, Size::cpus(1), |a| {
+        let (mut again, mut next, mut more) = (a.create_label(), a.create_label(), a.create_label());
+        a.mov(r14d, times(200_000))?;
+        a.set_label(&mut again)?;
+        // Not the block's first instruction, which may come after a fence.
+        a.nop()?;
+        a.rdtsc()?;
+        a.mov(ebx, eax)?;
+        a.mov(edi, edx)?;
+        match way {
+            Ordered::Fenced => {
+                a.lfence()?;
+                a.rdtsc()?;
+            }
+            Ordered::NextBlock => {
+                a.lfence()?;
+                a.jmp(next)?;
+                a.set_label(&mut next)?;
+                a.rdtsc()?;
+            }
+            Ordered::Rdtscp => a.rdtscp()?,
+        }
+        for (low, high) in [(rax, rdx), (rbx, rdi)] {
+            a.shl(high, 32)?;
+            a.or(low, high)?;
+        }
+        a.sub(rax, rbx)?;
+        a.mov(rbx, rax)?;
+        a.cmp(rbx, qword_ptr(least))?;
+        a.jae(more)?;
+        a.mov(qword_ptr(least), rbx)?;
+        a.set_label(&mut more)?;
+        a.dec(r14d)?;
+        a.jnz(again)?;
+        finish(a, 1)
+    });
+    g.word(least, u64::MAX);
+    g.run();
+    g.peek(least)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ordered {
+    Fenced,
+    /// The fence ends the block before.
+    NextBlock,
+    Rdtscp,
+}
+
+/// Without the wait it takes 25 to 50 counts on the CPUs that were tried. The host can only make it longer.
+#[test]
+fn an_ordered_read_comes_as_much_later_as_it_says() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mode = Mode { engine: Engine::Translate, mixed: false };
+    for way in [Ordered::Fenced, Ordered::NextBlock, Ordered::Rdtscp] {
+        if !stand_in(false) {
+            return;
+        }
+        let without = least_after(mode, way);
+        stand_in(true);
+        for mode in modes() {
+            let with = least_after(mode, way);
+            println!("{way:?}, {mode:?}: {with} counts later, and {without} without a wait");
+            assert!(with >= u64::from(emu_x86gen::APART), "{way:?}, {mode:?}: only {with} counts later");
+        }
     }
 }
 
