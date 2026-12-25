@@ -147,13 +147,18 @@ impl CodeMemory {
         self.stored.0.store(id.0.wrapping_add(1), Ordering::Release);
     }
 
-    /// The code at offset `at`, which stays as it is meanwhile: the caller has the cache's lock, and so keeps everybody from
-    /// [`CodeMemory::write`] and [`CodeMemory::patch`].
+    /// The code of the block at offset `at`, whose bytes the caller has seen published and which stays where it is. Its links may be
+    /// patched meanwhile: each is as it was before or after.
     pub fn read(&self, at: u32, into: &mut [u8]) {
         let start = at as usize;
-        assert!(into.len() <= self.writable.len() && start <= self.writable.len() - into.len(), "code outside the cache");
-        // SAFETY: inside the mapping, which nobody writes meanwhile, as the caller promises.
-        unsafe { std::ptr::copy_nonoverlapping(self.writable.ptr().add(start), into.as_mut_ptr(), into.len()) };
+        assert!(start.is_multiple_of(4) && start <= self.writable.len(), "code outside the cache");
+        assert!(into.len().next_multiple_of(4) <= self.writable.len() - start, "code outside the cache");
+        for (i, bytes) in into.chunks_mut(4).enumerate() {
+            // SAFETY: 4 aligned bytes inside the mapping, which nothing but `patch` writes meanwhile, with stores like this load. After the
+            // last ones of a block nothing begins before the next multiple of `BLOCK_ALIGN`.
+            let word = unsafe { AtomicU32::from_ptr(self.writable.ptr().add(start + i * 4).cast()).load(Ordering::Relaxed) };
+            bytes.copy_from_slice(&word.to_le_bytes()[..bytes.len()]);
+        }
     }
 
     /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the

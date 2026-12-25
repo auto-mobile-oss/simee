@@ -281,7 +281,8 @@ entered by the jump cache when that has it.
   the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
   generated where an encoding would have another length. The result is byte for byte what the generator makes. Nothing is waited for and no guest
   byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
-  So all of it is one step under the lock; a model in Tear plants the version in two.
+  The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
+  whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
 - **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
   each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
   times per block on an EPYC 9V74 and 7763, not booted:
@@ -698,6 +699,7 @@ pub struct Patch { pub at: u32, pub to: u32 }
 /// The code's memory and the vCPUs' tables. `write`, `read`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Without the lock, beside `patch`.
     fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
     /// Every CPU that runs code. Without the lock.

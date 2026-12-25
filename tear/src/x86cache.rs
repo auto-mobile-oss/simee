@@ -101,6 +101,11 @@ pub enum Act {
         v: usize,
         place: usize,
     },
+    /// The first half of that: it reads the other block's code. Its next action begins with the second, under the lock.
+    Look {
+        v: usize,
+        place: usize,
+    },
     /// It takes its block's exit.
     Follow {
         v: usize,
@@ -451,7 +456,7 @@ struct Vcpu {
     /// [`Cache::removals`] before it last looked up a block that it then went to.
     removals: u64,
     kept: Option<reads::Kept>,
-    /// A place, and the block it will copy there (planted).
+    /// A place, and the block it will copy there.
     found: Option<(usize, Sibling)>,
 }
 
@@ -636,13 +641,13 @@ impl Machine {
         }
     }
 
-    /// With the planted bug, the vCPU copies what it looked up in its last action.
+    /// The vCPU copies what it read in its last action. With the planted bug, whether it still lives or not.
     fn copy_late(&mut self, v: usize) -> Outcome {
         if let Some((place, sibling)) = self.cpus[v].found.take()
             && let Doing::Inside(inside) = &self.cpus[v].doing
         {
             self.memory.truth.publishing(key(place), None, reads::points(place % LINES));
-            let did = self.cache.copy_of(inside, sibling, &key(place), &*self.memory);
+            let did = self.cache.copy_of(inside, sibling, &key(place), &*self.memory, !self.planted(LATE_COPY));
             self.copied(place, did)?;
         }
         Ok(())
@@ -660,6 +665,7 @@ impl Machine {
             Act::Enter { v }
             | Act::Find { v, .. }
             | Act::Copy { v, .. }
+            | Act::Look { v, .. }
             | Act::Follow { v }
             | Act::Ring { v }
             | Act::Poll { v }
@@ -794,8 +800,8 @@ impl Machine {
                     self.cpus[v].jump = Some(place);
                 }
             }
-            Act::Copy { place, .. } if self.planted(LATE_COPY) => {
-                self.cpus[v].found = self.cache.sibling(&inside, &key(place)).map(|s| (place, s));
+            Act::Look { place, .. } => {
+                self.cpus[v].found = self.cache.sibling(&inside, &key(place), &*self.memory).map(|s| (place, s));
             }
             Act::Copy { place, .. } => {
                 let removals = self.cache.removals();
@@ -1137,12 +1143,15 @@ impl BlocksTest {
                     }
                     if let Some((_, place)) = cpu.from {
                         add(20, Act::Find { v, place });
-                        add(4 * copies, Act::Copy { v, place });
+                        add(2 * copies, Act::Copy { v, place });
+                        add(2 * copies, Act::Look { v, place });
                     }
                     for line in 0..lines {
                         for place in at(line) {
                             add(2 - copies, Act::Find { v, place });
-                            add(if translated.contains(&line) { 2 * copies } else { 0 }, Act::Copy { v, place });
+                            let there = if translated.contains(&line) { copies } else { 0 };
+                            add(there, Act::Copy { v, place });
+                            add(there, Act::Look { v, place });
                         }
                         add(1 + 5 * first + copies, Act::Check { v, line });
                     }

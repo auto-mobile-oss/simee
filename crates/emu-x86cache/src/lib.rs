@@ -43,7 +43,7 @@ mod table;
 mod waited;
 
 #[cfg(feature = "tear")]
-pub use cache::Sibling;
+pub use books::Sibling;
 pub use cache::{Block, BlockId, Cache, Copied, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched};
 #[cfg(feature = "tear")]
 pub use grace::Claim;

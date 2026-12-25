@@ -47,6 +47,19 @@ impl At {
     fn get(self) -> Option<At> {
         (self != NONE).then_some(self)
     }
+
+    /// The block's record, if it can be seen by now.
+    pub fn found(self, index: &Index) -> Option<index::Found<'_>> {
+        index.get(self.region(), self.index())
+    }
+
+    pub fn from_bits(bits: u32) -> At {
+        At(bits)
+    }
+
+    pub fn to_bits(self) -> u32 {
+        self.0
+    }
 }
 
 /// What the index doesn't have of a block, dead or alive.
@@ -114,15 +127,22 @@ pub struct New<'a> {
     pub spots: Option<&'a [u32]>,
 }
 
-/// A block's code and what goes with it, for a copy.
+/// A block that a copy is made of, as it was found without the lock.
+#[derive(Debug)]
+pub struct Sibling {
+    pub at: At,
+    /// Its exits may lead anywhere: they were linked, or are just now.
+    pub code: Vec<u8>,
+    pub points: Vec<u8>,
+}
+
+/// What else goes with a copy's code.
 #[derive(Debug, Default)]
 pub struct Copy {
-    pub code: Vec<u8>,
     /// Offsets are from the block's start, as in a [`emu_x86gen::Unit`].
     pub outer: u32,
     pub exits: Vec<Exit>,
     pub source_len: u16,
-    pub points: Vec<u8>,
     pub spots: Vec<u32>,
 }
 
@@ -161,7 +181,7 @@ pub struct Books {
     region: Vec<Region>,
     pub index: Arc<Index>,
     writer: Writer,
-    siblings: Siblings,
+    pub siblings: Arc<Siblings>,
     /// Kept for its memory: each copy is made in it.
     pub copy: Copy,
     pub frames: HashMap<u64, Frame, BuildHasherDefault<Mix>>,
@@ -239,7 +259,7 @@ impl Books {
         Books {
             index: Arc::new(Index::new(&regions)),
             // About a block for each.
-            siblings: Siblings::new((REGIONS * regions.region_size() / 256) as usize),
+            siblings: Arc::new(Siblings::new((REGIONS * regions.region_size() / 256) as usize)),
             copy: Copy::default(),
             regions,
             region: (0..REGIONS).map(|_| Region::default()).collect(),
@@ -278,7 +298,7 @@ impl Books {
     }
 
     fn indexed(&self, at: At) -> index::Found<'_> {
-        self.index.get(at.region(), at.index()).expect("every block is in the index")
+        at.found(&self.index).expect("every block is in the index")
     }
 
     /// The number of the key's page, a new one if it has none. `None` when there are none left.
@@ -363,32 +383,28 @@ impl Books {
         id
     }
 
-    /// The living block of the same guest code as `key`'s, at another address. It is up to date: the lines it was made from are marked as long
-    /// as it lives, so every store to them goes through [`Books::remove_lines`] first.
-    pub fn sibling(&self, key: Packed) -> Option<At> {
-        self.siblings.of(key).find(|at| {
-            let same = |k: Packed| k.place == key.place && k.pc % 4096 == key.pc % 4096;
-            self.region[at.region()].blocks.get(at.index()).is_some_and(|b| b.movable)
-                && self.index.get(at.region(), at.index()).is_some_and(|b| b.is_alive() && same(b.packed()))
-        })
+    /// Whether the block is still up to date: the lines it was made from are marked as long as it lives, so every store to them goes
+    /// through [`Books::remove_lines`] first.
+    pub fn lives(&self, from: &Sibling) -> bool {
+        self.indexed(from.at).is_alive()
     }
 
-    /// Puts in `copy` what `at` was published with, at `to`'s address and with `page` for its page's number. False when its code
-    /// there would have another form.
-    pub fn copy(&self, at: At, to: Packed, page: PageId, host: &dyn Host, copy: &mut Copy) -> bool {
+    /// Puts in `copy` what `from` was published with, and makes its code that of `to`'s address, with `page` for its page's number.
+    ///
+    /// `None` when it can't be copied, false when its code there would have another form. It is to be alive: [`Books::lives`].
+    pub fn copy(&self, from: &mut Sibling, to: Packed, page: PageId, copy: &mut Copy) -> Option<bool> {
+        let Sibling { at, code, .. } = from;
         let region = &self.region[at.region()];
-        let (b, Some(from)) = (&region.blocks[at.index()], self.index.get(at.region(), at.index())) else { return false };
+        let b = region.blocks.get(at.index()).filter(|b| b.movable)?;
+        let from = self.indexed(*at);
         // Without one it was made when the page had no number.
-        let Some(outer) = b.outer else { return false };
+        let Some(outer) = b.outer else { return Some(false) };
         let (entry, pc) = (from.entry(), from.packed().pc);
         let by = to.pc.wrapping_sub(pc);
-        copy.code.resize(from.len() as usize, 0);
-        host.read(entry, &mut copy.code);
         copy.exits.clear();
         for e in &region.exits[b.exits_at as usize..][..usize::from(b.exits)] {
-            // It may be linked to a block of the other address.
             let (at, stub) = (e.at - entry, e.stub - entry);
-            let Some(field) = copy.code.get_mut(at as usize..).and_then(|f| f.first_chunk_mut()) else { return false };
+            let Some(field) = code.get_mut(at as usize..).and_then(|f| f.first_chunk_mut()) else { return Some(false) };
             *field = stub.wrapping_sub(at + 4).to_le_bytes();
             // The other kinds have none.
             let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage);
@@ -398,10 +414,8 @@ impl Books {
         let end = region.blocks.get(at.index() + 1).map_or(region.spots.len(), |n| n.spots_at as usize);
         copy.spots.clear();
         copy.spots.extend_from_slice(&region.spots[b.spots_at as usize..end]);
-        copy.points.clear();
         (copy.outer, copy.source_len) = (outer - entry, b.source_len);
-        from.points(&mut copy.points).is_some()
-            && move_to(&mut copy.code, copy.spots.iter().map(|&s| Spot::unpack(s)), pc, to.pc, page.0).is_some()
+        Some(move_to(code, copy.spots.iter().map(|&s| Spot::unpack(s)), pc, to.pc, page.0).is_some())
     }
 
     /// The page of a block with an outer entry.
