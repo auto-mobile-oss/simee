@@ -253,10 +253,13 @@ impl Cache {
         if !books.frames.contains_key(&frame) {
             return Removed { gone: Vec::new() };
         }
+        let _t = crate::stats::time(crate::stats::T::Written, 1);
+        crate::stats::going(crate::stats::Class::SameStore);
         // Refuses every translator that marked the page before now, whose bytes may be the old ones.
         books.change(frame);
         let gone = books.remove_lines(&self.table, frame, lines, host);
         if !gone.is_empty() {
+            crate::stats::forgets(crate::stats::J::Store);
             self.make_forget(host);
         }
         // Only now: a vCPU that stores to these lines and finds no mark goes on at once, and may run them.
@@ -315,10 +318,18 @@ impl Cache {
     }
 
     fn clear_out(&self, books: &mut Books, most: usize, stopped: bool, host: &dyn Host) -> usize {
+        use crate::stats::{Class, J, T, forgets, going, time};
+        going(if stopped { Class::SameEvicted } else { Class::SameRetired });
+        let t = time(T::ClearOut, 1);
         let (blocks, frames) = books.clear_out(&self.table, most, stopped, host);
+        drop(t);
+        let t = time(T::Forget, 1);
         if blocks > 0 || stopped {
+            forgets(if stopped { J::Evict } else { J::Retire });
             self.make_forget(host);
         }
+        drop(t);
+        let _t = time(T::Used, 1);
         for frame in frames {
             let used = books.used_lines(frame);
             if self.lines.get(frame) & !used != 0 {

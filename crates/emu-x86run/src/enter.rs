@@ -392,6 +392,7 @@ std::arch::global_asm!(
     "jne 70f",
     "cmp ecx, r10d",
     "jne 70f",
+    "inc qword ptr gs:[{HITS}]",
     "shr rcx, 32",
     "add rcx, gs:[{CODE_BASE}]",
     "mov r10, rcx",
@@ -429,6 +430,7 @@ std::arch::global_asm!(
     X87_INITIAL = const own::X87_INITIAL,
     HOST_CW = const own::HOST_CW,
     MISSES = const own::MISSES,
+    HITS = const own::HITS,
     GPR = const area::STATE + offset::GPR,
     FPU = const area::STATE + offset::FPU,
     REQUEST = const area::REQUEST,
@@ -612,6 +614,7 @@ impl Area {
                 return Left::NoBlock { from };
             }
             reason::INDIRECT => {
+                self.jump_missed(r11, r10 as u32);
                 jump(self);
                 return Left::NoBlock { from: None };
             }

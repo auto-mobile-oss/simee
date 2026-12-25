@@ -248,6 +248,9 @@ pub enum ExitKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interpret;
 
+/// TEMPORARY: where the next block counts its runs, 4 bytes, or 0.
+pub static COUNT_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The most guest instructions in a block.
 pub const MAX_INSTRUCTIONS: usize = 64;
 
@@ -291,6 +294,13 @@ pub fn generate_counting(
         x87: false,
         cold: Vec::with_capacity(16),
     };
+    let counter = COUNT_AT.load(std::sync::atomic::Ordering::Relaxed);
+    if counter != 0 {
+        g.asm.constant(regs::SCRATCH, counter);
+        g.asm.load(regs::SCRATCH2, emit::Rm::at(regs::SCRATCH, 0), 4);
+        g.asm.lea(regs::SCRATCH2, emit::Address { base: Some(regs::SCRATCH2), index: None, disp: 1 }, 4);
+        g.asm.modrm(emit::Opcode::sized(0x89, 4), regs::SCRATCH2, emit::Rm::at(regs::SCRATCH, 0), emit::Bytes::None, &[]);
+    }
     let mut ended = false;
     for d in &block {
         if let Kind::Flow(flow) = d.shape.kind {

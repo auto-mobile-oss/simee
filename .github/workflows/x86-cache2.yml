@@ -1,0 +1,69 @@
+name: x86 cache2
+
+# TEMPORARY, this lane's branch only: an API 36 boot on simee's own x86-64 CPU, with the cache's counters.
+on:
+  push:
+    branches: [work/x86-cache2-count]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-cache2-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  BASE: 0e54299b0
+
+jobs:
+  boots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      CARGO_PROFILE_DIST_STRIP: none
+      CARGO_PROFILE_DIST_DEBUG: line-tables-only
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - name: The counters' build, and the one without them
+        run: |
+          mkdir out-bin
+          cargo build --locked --profile dist -p simee-emu
+          cp target/dist/emu out-bin/count
+          git checkout -q "$BASE" -- crates apps
+          cargo build --locked --profile dist -p simee-emu
+          cp target/dist/emu out-bin/base
+          ! cmp out-bin/count out-bin/base
+          ls target/dist
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - run: out-bin/base -provision 36 -tag default -abi x86_64 -no-renderer
+      - run: out-bin/base -create-avd seam -sysdir system-images/android-36/default/x86_64 -no-golden
+      - run: out-bin/base -provision-renderer
+      - name: Boots
+        timeout-minutes: 45
+        run: bash .github/x86-cache2-boot.sh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-cache2-boots
+          path: out/
+          if-no-files-found: ignore

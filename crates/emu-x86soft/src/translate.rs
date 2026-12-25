@@ -10,11 +10,13 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86gen::{HostCpu, Key, Point, Unit};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
+
+use emu_x86cache::stats::{self, Got, T, Waste, time};
 
 use crate::check::Trace;
 use crate::irq::request;
@@ -118,15 +120,18 @@ struct Found<'a, 'b> {
 
 impl Blocks for Found<'_, '_> {
     fn point(&self, host: u32) -> Option<(Key, Point)> {
+        let _t = time(T::Point, 64);
         self.code.translator.cache.point(self.inside, host)
     }
     fn block(&self, host: u32) -> Option<BlockId> {
+        let _t = time(T::BlockAt, 64);
         self.code.translator.cache.block_at(self.inside, host)
     }
 
     /// False when the access is the interpreter's: it faults, or reaches a device or a page that holds code, or no
     /// entry could allow it.
     fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
+        let _t = time(T::Fill, 64);
         let mut bus = self.bus.borrow_mut();
         bus.walk_stored = false;
         let s = area.registers();
@@ -150,7 +155,11 @@ impl Blocks for Found<'_, '_> {
         }
         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
         // watches them any more if another vCPU had it forgotten before.
-        if (writable || bus.walk_stored) && !self.code.translator.cache.still_has(self.inside, host) {
+        let has = || {
+            let _t = time(T::StillHas, 64);
+            self.code.translator.cache.still_has(self.inside, host)
+        };
+        if (writable || bus.walk_stored) && !has() {
             return false;
         }
         let filled = writable || access.kind != Operation::Write;
@@ -209,32 +218,65 @@ impl Vcpu<'_> {
         }
         // Its bytes are compared each time.
         let first = std::mem::take(&mut self.ahead.interpreted);
-        if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
+        let t = time(T::Refused, 64);
+        let known = if first { self.decoded.refused(self.regs.get(), &mut self.bus) } else { None };
+        drop(t);
+        if let Some(plain) = known {
+            stats::got(Got::Known);
+            stats::came(stats::From::Alone);
             self.ahead.interpreted = true;
             return self.plain(plain);
         }
-        let Some(place) = self.place() else { return self.interpret() };
+        let t = time(T::Place, 64);
+        let place = self.place();
+        drop(t);
+        let Some(place) = place else {
+            stats::got(Got::Nothing);
+            stats::came(stats::From::Alone);
+            return self.interpret();
+        };
         let block = match self.find(code, &place, !first) {
             Ok(block) => block,
             Err(Some(plain)) => {
+                stats::got(Got::Known);
+                stats::came(stats::From::Alone);
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
                 return self.plain(plain);
             }
-            Err(None) => return self.interpret(),
+            Err(None) => {
+                stats::came(stats::From::Alone);
+                return self.interpret();
+            }
         };
         if code.translator.check != 0 {
             return self.checked(code, block);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        if std::mem::take(&mut self.ahead.missed)
-            && let Some(id) = code.translator.cache.page(&place.key)
-        {
-            enter_page(area, &place, id, block);
+        if std::mem::take(&mut self.ahead.missed) {
+            let t = time(T::Number, 64);
+            let id = code.translator.cache.page(&place.key);
+            drop(t);
+            if let Some(id) = id {
+                let _t = time(T::Enter, 64);
+                enter_page(area, &place, id, block);
+            }
         }
         if let Some((from, exit)) = self.ahead.from.take() {
+            let _t = time(T::Link, 64);
             code.translator.cache.link(from, exit, block.id, &code);
         }
-        match self.start(code, block) {
+        let t = time(T::Run, 64);
+        let left = self.start(code, block);
+        drop(t);
+        stats::came(match &left {
+            Left::Miss { .. } => stats::From::Missed,
+            Left::Interpret => stats::From::Asked,
+            Left::NoBlock { from: Some(_) } => stats::From::Exit,
+            Left::NoBlock { from: None } => stats::From::Indirect,
+            Left::Request => stats::From::Request,
+            Left::Exception(_) => stats::From::Raised,
+        });
+        match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
@@ -314,13 +356,25 @@ impl Vcpu<'_> {
     fn find(&mut self, code: Code<'_>, place: &Place, ask: bool) -> Result<Block, Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
-        if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
+        let t = time(T::Find, 64);
+        let found = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key));
+        drop(t);
+        if let Some(block) = found {
+            stats::got(Got::Found);
             return Ok(block);
         }
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
-        match self.make(code, &place.key) {
+        let t = time(T::Make, 1);
+        let made = self.make(code, &place.key);
+        drop(t);
+        stats::got(match made {
+            Made::Block => Got::Made,
+            Made::Never => Got::Never,
+            Made::NotNow => Got::NotNow,
+        });
+        match made {
             Made::Block => {}
             Made::Never => {
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
@@ -344,30 +398,60 @@ impl Vcpu<'_> {
         let number = page.map(|id| id.0);
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
+            // Without evictions, which count by themselves.
+            let mut start = std::time::Instant::now();
             loop {
+                let t = time(T::Watch, 1);
                 let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
+                drop(t);
+                let t = time(T::Generate, 1);
                 let mut bytes = [0; SOURCE];
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
+                    stats::wasted(Waste::NoBytes, start.elapsed().as_nanos() as u64);
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
+                emu_x86gen::COUNT_AT.store(stats::attempt(), std::sync::atomic::Ordering::Relaxed);
+                let mut counts = emu_x86gen::Counts::default();
+                let made = emu_x86gen::generate_counting(
+                    code.translator.cpu,
+                    code.inner.decodes,
+                    key,
+                    number,
+                    &bytes[..len],
+                    &mut ahead.unit,
+                    &mut counts,
+                );
+                drop(t);
                 if made.is_err() {
+                    stats::wasted(Waste::Never, start.elapsed().as_nanos() as u64);
                     return Made::Never;
                 }
-                match cache.publish(&source, key, page, &ahead.unit, &code) {
+                stats::source(&bytes[..usize::from(ahead.unit.source_len)], counts.instructions);
+                let t = time(T::Publish, 1);
+                let published = cache.publish(&source, key, page, &ahead.unit, &code);
+                drop(t);
+                match published {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
+                        stats::wasted(Waste::Full, start.elapsed().as_nanos() as u64);
+                        let _t = time(T::Evict, 1);
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
                         // it full, one makes room.
                         let stopped = grace.exclusive(cpu, &|c| code.poke(c));
                         bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
+                        start = std::time::Instant::now();
                     }
-                    Err(_) => return Made::NotNow,
+                    Err(_) => {
+                        stats::wasted(Waste::Changed, start.elapsed().as_nanos() as u64);
+                        return Made::NotNow;
+                    }
                 }
             }
+            stats::cost(start.elapsed().as_nanos() as u64);
             bus.counters.blocks += 1;
             ahead.made += 1;
             if ahead.made.is_multiple_of(RETIRE_EVERY) {
+                let _t = time(T::Retire, 1);
                 cache.retire(RETIRE, &code);
             }
             Made::Block

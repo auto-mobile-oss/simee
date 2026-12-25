@@ -73,6 +73,7 @@ pub struct Exit {
     pub stub: u32,
     pub target: u64,
     pub kind: ExitKind,
+    before: bool,
     to: At,
     /// Its neighbors in the list of `to`'s incoming exits.
     next: At,
@@ -81,7 +82,7 @@ pub struct Exit {
 
 impl Exit {
     pub fn new(at: u32, stub: u32, kind: ExitKind, target: u64) -> Exit {
-        Exit { at, stub, target, kind, to: NONE, next: NONE, prev: NONE }
+        Exit { at, stub, target, kind, before: false, to: NONE, next: NONE, prev: NONE }
     }
 }
 
@@ -291,6 +292,7 @@ impl Books {
         let &New { key, entry, len, outer, exits, source_len, points } = new;
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
+        crate::stats::added(key.pc, key.place, id.0, source_len, len);
         let r = self.regions.region_of(entry) as usize;
         self.current = r;
         let at = At::new(r, self.region[r].blocks.len());
@@ -340,13 +342,19 @@ impl Books {
 
     /// Links an exit, if it can go to `to`. True when it goes there now.
     pub fn link(&mut self, from: BlockId, exit: u16, to: BlockId, host: &dyn Host) -> bool {
-        let (Some((f, from)), Some((t, to))) = (self.living(from), self.living(to)) else { return false };
+        use crate::stats::{L, linked};
+        let from = self.living(from);
+        let (Some((f, from)), Some((t, to))) = (from, self.living(to)) else {
+            linked(if from.is_none() { L::FromDead } else { L::ToDead });
+            return false;
+        };
         if exit >= from.exits {
             return false;
         }
         let e = At::new(f.region(), from.exits_at as usize + usize::from(exit));
         let was = *self.exit(e);
         if was.to != NONE {
+            linked(if was.to == t { L::Same } else { L::Elsewhere });
             return was.to == t;
         }
         let arrives = match was.kind {
@@ -357,13 +365,24 @@ impl Books {
             _ => None,
         };
         let Some(arrives) = arrives.filter(|&a| was.target == to.key.pc && emu_x86math::patch(was.at.into(), a.into()).is_some()) else {
+            linked(if from.key.mode() != to.key.mode() {
+                L::OtherMode
+            } else if was.kind == ExitKind::SamePage && from.key.page() != to.key.page() {
+                L::OtherFrame
+            } else if was.kind == ExitKind::OtherPage && to.outer.is_none() {
+                L::NoOuter
+            } else {
+                L::Broken
+            });
             return false;
         };
+        linked(if was.before { L::Again } else { L::New });
         if let Some(n) = to.incoming.get() {
             self.exit(n).prev = e;
         }
         let exit = self.exit(e);
         (exit.to, exit.next, exit.prev) = (t, to.incoming, NONE);
+        exit.before = true;
         self.block(t).incoming = e;
         host.patch(Patch { at: was.at, to: arrives });
         true
@@ -387,6 +406,7 @@ impl Books {
     fn remove(&mut self, table: &Table, b: At, going: Option<usize>, host: &dyn Host) -> Range<u32> {
         let r = *self.block(b);
         let region = &self.region[b.region()];
+        crate::stats::removed(region.first.wrapping_add(b.index() as u32));
         table.remove(&mut self.writer, r.key, BlockId(region.first.wrapping_add(b.index() as u32)));
         let mut e = r.incoming;
         while let Some(at) = e.get() {

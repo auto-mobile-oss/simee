@@ -130,6 +130,13 @@ impl<'a> Vcpu<'a> {
 
     pub fn run(mut self) -> End {
         self.bus.enter();
+        let start = std::time::Instant::now();
+        std::thread::spawn(move || {
+            for n in 1.. {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                emu_x86cache::stats::print(&format!("{} s", n * 10), start, false);
+            }
+        });
         let end = loop {
             if let Some(end) = self.once() {
                 break end;
@@ -137,6 +144,7 @@ impl<'a> Vcpu<'a> {
         };
         self.inner.alarm.set(self.cpu, NEVER);
         self.publish_counters();
+        emu_x86cache::stats::print("end", start, true);
         end
     }
 
@@ -295,6 +303,7 @@ impl<'a> Vcpu<'a> {
     /// Sleeps until there may be something to do: a request, or the timer.
     fn wait(&mut self) {
         self.publish_counters();
+        let _t = emu_x86cache::stats::time(emu_x86cache::stats::T::Idle, 1);
         // This thread keeps the time itself, which saves waking the other one.
         self.arm(NEVER);
         self.bus.inside = None;
@@ -328,6 +337,7 @@ impl<'a> Vcpu<'a> {
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Stop> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
+        let _t = emu_x86cache::stats::time(emu_x86cache::stats::T::Interpret, 64);
         let s = self.regs.get_mut();
         match step(s, &mut self.bus, &known.insn) {
             Ok(Step::Unsupported) => Err(Stop::Unsupported),

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use emu_x86cache::stats::{self, J};
 use emu_x86cache::{Block, PageId};
 use emu_x86cpu::{CodeMode, CpuState, offset};
 use emu_x86gen::{Key, area};
@@ -54,6 +55,8 @@ pub(crate) mod own {
     pub const ENTER_AT: usize = RUNTIME + 0x68;
     /// How often a TLB check failed.
     pub const MISSES: usize = RUNTIME + 0x70;
+    /// TEMPORARY: indirect jumps that the jump cache answered.
+    pub const HITS: usize = RUNTIME + 0x98;
     /// The number of the host's exception.
     pub const TRAP: usize = RUNTIME + 0x78;
     /// What the second table's set of a lower half address is turned by, 128 bytes a set.
@@ -266,6 +269,9 @@ pub struct Area {
     kernel: CodePages,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
+    /// TEMPORARY: what each jump cache entry held last, the kernel's and each view's, and what took it away.
+    shadow: Vec<(u64, u32, u8)>,
+    why: J,
     pub(crate) resume: Option<Resume>,
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
@@ -320,6 +326,8 @@ impl Area {
             pcid: 0,
             kernel: CodePages::new(),
             memory: 0,
+            shadow: vec![(1, 0, 0); 9 * 1024],
+            why: J::FlushAll,
             resume: None,
             here: Box::new(here),
             code: 0,
@@ -474,6 +482,11 @@ impl Area {
                 self.take_write_tags(frame);
             }
             if orders.forget {
+                self.why = match stats::FORGOT.load(Ordering::Relaxed) {
+                    n if n == J::Store as usize => J::Store,
+                    n if n == J::Retire as usize => J::Retire,
+                    _ => J::Evict,
+                };
                 self.clear_jumps();
                 self.reset_returns();
             }
@@ -502,6 +515,7 @@ impl Area {
             Some(view) => view,
             None => {
                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
+                self.why = J::View;
                 self.clear_view(oldest);
                 self.views[oldest].space = space;
                 oldest
@@ -520,6 +534,7 @@ impl Area {
             self.empty_kept(0);
         }
         if self.kernel.local {
+            self.why = J::Local;
             self.clear_code(None);
         }
     }
@@ -573,6 +588,12 @@ impl Area {
     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
     /// (`emu_x86walk::tlb::drops`), and sometimes more, as the manuals allow.
     pub fn flush(&mut self, what: Flush) {
+        self.why = match what {
+            Flush::Nothing | Flush::All => J::FlushAll,
+            Flush::NotGlobal => J::FlushNotGlobal,
+            Flush::Pcid(_) => J::FlushPcid,
+            _ => J::Page,
+        };
         match what {
             Flush::Nothing => {}
             Flush::All => self.clear_tables(),
@@ -786,6 +807,7 @@ impl Area {
         if old != 0 && (old != page | flags || self.page_number(table, slot) != id.0) {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
+            self.why = J::Number;
             self.drop_jumps(table, |va| (va ^ old) & PAGE_MASK == 0);
         }
         let code = self.code_pages(table);
@@ -827,6 +849,7 @@ impl Area {
         self.code_pages(table).jumps = true;
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
+        self.shadow[table.map_or(0, |v| v + 1) * 1024 + area::jump_offset(key.pc) / 16] = (key.pc, key.mode.0, 0);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
     }
@@ -869,6 +892,7 @@ impl Area {
             // SAFETY: an entry's address, in a view of the area that only this thread uses.
             let va = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
             if goes(va) {
+                self.shadow[table.map_or(0, |v| v + 1) * 1024 + i].2 = self.why as u8;
                 self.put_in(view, at, empty_jump(i));
             }
         }
@@ -877,8 +901,33 @@ impl Area {
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
         self.zero(view, jumps, 1024 * 16);
+        stats::emptied(self.why as usize);
+        let from = table.map_or(0, |v| v + 1) * 1024;
+        for s in self.shadow[from..from + 1024].iter_mut().filter(|s| s.2 == 0) {
+            s.2 = self.why as u8;
+        }
         self.put_in(view, jumps, empty_jump(0));
         self.code_pages(table).jumps = false;
+    }
+
+    /// TEMPORARY: why the jump cache had nothing for `pc` in `mode`.
+    pub(crate) fn jump_missed(&mut self, pc: u64, mode: u32) {
+        let table = self.table_for(CodeMode(mode));
+        let (view, _, jumps) = self.code_tables(table);
+        let slot = area::jump_offset(pc) / 16;
+        // SAFETY: an entry's address, in a view of the area that only this thread uses.
+        let there = unsafe { self.pages.view(view).add(jumps + 16 * slot).cast::<u64>().read() };
+        let last = self.shadow[table.map_or(0, |v| v + 1) * 1024 + slot];
+        stats::jumped(if there == pc {
+            J::Mode as usize
+        } else if there != empty_jump(slot) {
+            J::Other as usize
+        } else if last.0 == pc && last.1 == mode {
+            usize::from(last.2)
+        } else {
+            J::New as usize
+        });
+        stats::JUMP_HITS.store(self.get(own::HITS), Ordering::Relaxed);
     }
 
     /// Every jump cache: the kernel's and each view's.
