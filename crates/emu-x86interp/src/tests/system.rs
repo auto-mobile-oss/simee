@@ -483,7 +483,7 @@ fn msrs_hold_what_they_take_and_refuse_the_rest() {
         (msr::IA32_SYSENTER_EIP, KERNEL, Some(1 << 47)),
         (msr::IA32_PAT, 0x0007_0406_0005_0100, Some(0x0200)),
         (msr::IA32_EFER, efer::SCE | efer::LME | efer::LMA | efer::NXE, Some(efer::SCE | 1 << 14)),
-        (msr::IA32_SPEC_CTRL, 1, Some(2)),
+        (msr::IA32_SPEC_CTRL, 1, Some(4)),
         (0x10, 0x1234_5678_9abc_def0, None),
         // The machine's: the APIC base, the deadline and an x2APIC register.
         (0x1b, 0xfee0_0900, None),
@@ -508,6 +508,10 @@ fn msrs_hold_what_they_take_and_refuse_the_rest() {
     assert_eq!(read(msr::IA32_MISC_ENABLE), Ok(msr::MISC_ENABLE));
     for unknown in [msr::IA32_PRED_CMD, 0x1234_5678, 0x3b, 0x7ff, 0x900] {
         assert_eq!(read(unknown), Err(GP0), "{unknown:x}");
+    }
+    // STIBP, which this CPU doesn't have, is ignored.
+    for (value, kept) in [(3, 1), (2, 0)] {
+        assert_eq!(msr_round(&mut s, &mut ram, msr::IA32_SPEC_CTRL, value), Ok(kept));
     }
     // A barrier for indirect branches: accepted, and only bit 0.
     (s.gpr[0], s.gpr[1], s.gpr[2]) = (1, msr::IA32_PRED_CMD.into(), 0);
@@ -535,6 +539,14 @@ fn the_time_stamp_counter() {
     let (mut s, mut ram) = kernel();
     s.cr4 |= cr4::TSD;
     ok(&mut s, &mut ram, &[0x0f, 0x31]);
+}
+
+#[test]
+fn a_write_of_the_counter_reaches_the_machines_deadline() {
+    let (mut s, mut ram) = kernel();
+    ram.tsc = 1000;
+    assert_eq!(msr_round(&mut s, &mut ram, 0x10, 400), Ok(400));
+    assert_eq!((s.msr.tsc_offset, &ram.offsets[..]), (600u64.wrapping_neg(), &[600u64.wrapping_neg()][..]));
 }
 
 #[test]

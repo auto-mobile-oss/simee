@@ -5,7 +5,7 @@ use std::fmt::Write;
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
-use emu_x86interp::{Env, Flush, Shutdown, deliver, step, turn};
+use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
 use crate::irq::{Irq, Start, request};
@@ -164,9 +164,9 @@ impl<'a> Vcpu<'a> {
         // One that waits for a startup IPI takes nothing else (SDM table 11-1, note 1).
         if self.regs.get().activity != Activity::WaitForSipi
             && let Some(event) = self.bus.irq.take(self.regs.get())
-            && let Err(Shutdown) = deliver(self.regs.get_mut(), &mut self.bus, event)
+            && let Err(stop) = deliver(self.regs.get_mut(), &mut self.bus, event)
         {
-            return Some(self.shutdown("a fault while delivering a double fault"));
+            return Some(self.stopped(stop));
         }
         if self.regs.get().activity != Activity::Running {
             self.wait();
@@ -176,8 +176,8 @@ impl<'a> Vcpu<'a> {
             Some(code) => self.translated(code),
             None => self.instruction(),
         };
-        if ran.is_err() {
-            return Some(self.shutdown("a fault while delivering a double fault"));
+        if let Err(stop) = ran {
+            return Some(self.stopped(stop));
         }
         self.bus.unsupported.map(|what| self.shutdown(what))
     }
@@ -303,7 +303,7 @@ impl<'a> Vcpu<'a> {
     }
 
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
-    pub fn instruction(&mut self) -> Result<(), Shutdown> {
+    pub fn instruction(&mut self) -> Result<(), Stop> {
         let s = self.regs.get();
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
@@ -317,14 +317,22 @@ impl<'a> Vcpu<'a> {
     }
 
     /// The same for one that is decoded, with no trap after it.
-    pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Shutdown> {
+    pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Stop> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
         let s = self.regs.get_mut();
         match step(s, &mut self.bus, &known.insn) {
+            Ok(Step::Unsupported) => Err(Stop::Unsupported),
             Ok(_) => Ok(()),
             Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
         }
+    }
+
+    fn stopped(&self, stop: Stop) -> End {
+        self.shutdown(match stop {
+            Stop::Shutdown => "a fault while delivering a double fault",
+            Stop::Unsupported => "a task switch, or an instruction this CPU doesn't have",
+        })
     }
 
     /// Why the vCPU stopped, with what somebody needs who wants to know how it came to that.

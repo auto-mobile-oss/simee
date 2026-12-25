@@ -4,7 +4,7 @@ use emu_x86cpu::{Activity, Event, Table};
 
 use super::system::*;
 use super::*;
-use crate::{Shutdown, deliver, takes_interrupt, takes_nmi, turn};
+use crate::{Stop, deliver, takes_interrupt, takes_nmi, turn};
 
 fn go(s: &mut CpuState, ram: &mut Ram) -> Step {
     turn(s, ram, &Model::ANDROID).expect("no shutdown")
@@ -118,7 +118,7 @@ fn a_fault_goes_to_its_handler_with_rip_where_it_was() {
     let (mut s, mut ram) = user_mode();
     s.idt.limit = 0;
     ram.poke(CODE, &[0x0f, 0x0b]);
-    assert_eq!(turn(&mut s, &mut ram, &Model::ANDROID), Err(Shutdown));
+    assert_eq!(turn(&mut s, &mut ram, &Model::ANDROID), Err(Stop::Shutdown));
 }
 
 #[test]
@@ -306,4 +306,6 @@ fn general_detect_is_off_in_its_handler() {
     turns(&mut s, &mut ram, &[0x0f, 0x21, 0xc0], 1);
     assert_eq!(trapped(&s, &ram), Some((CODE, 1 << 13)));
     assert_eq!(s.dr[7], 0x400);
+    // No RF in the frame, though it is a fault: as four CPUs do, and not as the manual says.
+    assert_eq!(ram.peek(s.gpr[4] + 16, 8) & rflags::RF, 0);
 }

@@ -13,7 +13,7 @@ The integer core and the system instructions are built; SSE, MMX and x87 are a m
 - `lib.rs` (`Env`, what an instruction reaches outside the registers; `step`, which asks each group in turn)
 - `mov.rs` (moves, extensions, `lea`, the stack, no-ops, fences and hints)
 - `msr.rs` (`rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `rdpmc`, `cpuid`)
-- `segment.rs` (segment loads, far transfers and call gates, the TSS's stacks, descriptor tables, `swapgs` and the FS and GS bases)
+- `segment.rs` (segment loads, far transfers and call gates, what a task switch checks before it, the TSS's stacks, descriptor tables, `swapgs` and the FS and GS bases)
 - `string.rs` (`movs`, `stos`, `cmps`, `scas`, `lods`, `ins` and `outs`, a page at a time)
 - `system.rs` (control and debug registers, `hlt`, `cli` and `sti`, ports, TLB invalidation, `syscall` and `iret`)
 - `tests.rs` (unit tests: a memory with planted faults, and modules beside it for each group and for small programs)

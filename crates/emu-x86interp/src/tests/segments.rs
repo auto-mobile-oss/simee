@@ -497,3 +497,20 @@ fn real_mode_far_transfers() {
     goes(&mut s, &mut ram, &[0xcb]);
     assert_eq!((s.seg[seg::CS].base, s.rip, s.gpr[4]), (0, CODE + 5, STACK));
 }
+
+/// Outside long mode a GDT near 4 GiB goes on at 0: also where the accessed bit is set.
+#[test]
+fn a_table_across_4_gib_goes_on_at_0() {
+    for (base, at) in [(0xffff_fff0u64, 0u64), (0xffff_ffec, 0xffff_fffc)] {
+        let (mut s, mut ram) = protected();
+        s.gdt = Table { base, limit: 0xff };
+        let fresh = descriptor(0, 0xf_ffff, 0x92, 0xc).to_le_bytes();
+        for (n, byte) in fresh.iter().enumerate() {
+            ram.poke((at + n as u64) & 0xffff_ffff, &[*byte]);
+        }
+        assert_eq!(move_to(&mut s, &mut ram, seg::DS, 0x10), Ok(()));
+        assert_eq!(s.seg[seg::DS].attrs, 0xc093);
+        assert_eq!(ram.peek((at + 5) & 0xffff_ffff, 1), 0x93, "{base:x}");
+        assert!(ram.accesses.iter().all(|&(at, len)| at + len as u64 <= 1 << 32), "{:x?}", ram.accesses);
+    }
+}

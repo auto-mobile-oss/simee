@@ -161,6 +161,7 @@ impl Env for Machine {
     fn tsc(&mut self) -> u64 {
         0
     }
+    fn set_tsc_offset(&mut self, _: u64) {}
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.model.cpuid(leaf, subleaf, 0, 1)
@@ -283,6 +284,7 @@ impl Machine {
             match done {
                 Err(e) => return vectored(e),
                 Ok(Step::Halt) => return End::Halt,
+                Ok(Step::Unsupported) => return End::Unsupported("the interpreter doesn't have it".into()),
                 Ok(_) => {}
             }
             // `int n` went through the IDT by itself, to one of the monitor's stubs.

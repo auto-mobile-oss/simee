@@ -591,6 +591,11 @@ impl Env for Bus<'_> {
         self.source.now()
     }
 
+    /// The loop sees the change too, before the next instruction, and sets the timer again.
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.offset = offset;
+    }
+
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         let mut out = self.model.cpuid(leaf, subleaf, self.cpu as u32, self.mail.len() as u32);
         // The CPU works as if it had no local APIC while that is off (SDM 13.4.3).

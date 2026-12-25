@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{Shutdown, deliver};
+use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
@@ -199,7 +199,7 @@ enum Made {
 
 impl Vcpu<'_> {
     /// Runs blocks from RIP on, until one asks for something that the loop has to see to.
-    pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Shutdown> {
+    pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Stop> {
         self.pass_on();
         if !suits(self.regs.get()) {
             return self.interpret();
@@ -255,7 +255,7 @@ impl Vcpu<'_> {
 
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
     #[cold]
-    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Shutdown> {
+    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Stop> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         let runs = self.ahead.checked.entry(block.id.0).or_default();
@@ -372,7 +372,7 @@ impl Vcpu<'_> {
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
-    fn interpret(&mut self) -> Result<(), Shutdown> {
+    fn interpret(&mut self) -> Result<(), Stop> {
         (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
         self.instruction()
     }

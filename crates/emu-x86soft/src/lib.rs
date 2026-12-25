@@ -96,7 +96,7 @@ pub struct Message {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
     Stopped,
-    /// A triple fault, with the registers.
+    /// A triple fault, or something of the guest's that this CPU doesn't have, such as a task switch: which, and the registers.
     Shutdown(String),
 }
 

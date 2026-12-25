@@ -178,6 +178,39 @@ fn a_deadline_stops_a_loop() {
     assert_eq!(ran.said, [1], "not before the deadline");
 }
 
+/// The deadline is a value of the guest's counter, so it comes sooner when the guest sets that forward.
+#[test]
+fn a_new_counter_moves_the_deadline() {
+    const FAR: u32 = 1 << 20;
+    let begin = Instant::now();
+    let ran = run(|a| {
+        let mut handler = a.create_label();
+        gate(a, 0x41, handler, 0)?;
+        apic_on(a)?;
+        a.mov(dword_ptr(rsi + 0x320), 2 << 17 | 0x41)?;
+        // Over 2^52 ticks from now: weeks.
+        a.rdtsc()?;
+        a.add(edx, FAR as i32)?;
+        a.mov(ecx, 0x6e0)?;
+        a.wrmsr()?;
+        // A hundredth of a second before it.
+        a.sub(eax, (tsc_hz() / 100) as i32)?;
+        a.sbb(edx, 0)?;
+        a.mov(ecx, 0x10)?;
+        a.wrmsr()?;
+        a.sti()?;
+        a.hlt()?;
+        a.ud2()?;
+        a.set_label(&mut handler)?;
+        a.rdtsc()?;
+        a.shr(edx, 20)?;
+        say(a, edx)?;
+        exit(a)
+    });
+    assert_eq!((ran.end, ran.said), (End::Stopped, vec![1]));
+    assert!(begin.elapsed() >= Duration::from_millis(9), "it came after {:?}", begin.elapsed());
+}
+
 #[test]
 fn system_calls_from_user_mode() {
     let ran = run(|a| {
@@ -480,6 +513,23 @@ fn a_triple_fault_ends_the_machine() {
     });
     let End::Shutdown(why) = ran.end else { panic!("{ran:?}") };
     assert!(why.contains(&format!("rip {:x}", CODE + 5)) && why.contains("rbx 1234"), "{why}");
+}
+
+#[test]
+fn a_task_switch_ends_the_machine_and_says_so() {
+    // jmp 30h:0 in 32-bit code. The descriptor there is a TSS that isn't busy.
+    let code = [0xea, 0, 0, 0, 0, 0x30, 0];
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        let mut s = CpuState::reset(true);
+        s.cr0 |= emu_x86cpu::cr0::PE;
+        s.gdt = emu_x86cpu::Table { base: GDT, limit: 0x3f };
+        s.seg[emu_x86cpu::seg::CS] = emu_x86cpu::Segment { selector: KCODE, attrs: 0xc09b, limit: u32::MAX, base: 0 };
+        s.rip = CODE;
+        g.machine.set_boot_state(s);
+        let End::Shutdown(why) = g.run().end else { panic!("it went on") };
+        assert!(why.starts_with("a task switch") && why.contains(&format!("rip {CODE:x} ")), "{why}");
+    }
 }
 
 #[test]
