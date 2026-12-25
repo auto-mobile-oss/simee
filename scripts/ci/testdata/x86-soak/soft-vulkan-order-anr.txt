@@ -1,0 +1,43 @@
+2026-12-25 19:19:58 data_app_anr (compressed text, 13389 bytes)
+SystemUptimeMs: 311993
+Process: dev.simee.soak
+PID: 2982
+UID: 10150
+Frozen: false
+Timestamp: 2026-12-25 19:19:57.794+0000
+Flags: 0x30a8be46
+
+"RenderThread" daemon prio=7 tid=14 Native
+  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x20120b8 self=0x7fe3e8ae1b90
+  | sysTid=2995 nice=-10 cgrp=top-app sched=0/0 handle=0x7fe3dfa93690
+  | state=S schedstat=( 16560199338 621845377 670911 ) utm=1053 stm=602 core=2 HZ=100
+  | stack=0x7fe3df99c000-0x7fe3df99e000 stackSize=989KB
+  | held mutexes=
+  native: #00 pc 000dd367  /apex/com.android.runtime/lib64/bionic/libc.so (nanosleep+7) (BuildId: fcb82240218d1473de1e3d2137c0be35)
+  native: #01 pc 00085df2  /apex/com.android.runtime/lib64/bionic/libc.so (usleep+66) (BuildId: fcb82240218d1473de1e3d2137c0be35)
+  native: #02 pc 0012cb54  /vendor/lib64/hw/vulkan.ranchu.so (AddressSpaceStream::speculativeRead+340) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #03 pc 0012c91f  /vendor/lib64/hw/vulkan.ranchu.so (AddressSpaceStream::readFully+191) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #04 pc 00090104  /vendor/lib64/hw/vulkan.ranchu.so (gfxstream::vk::VulkanStreamGuest::read+84) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #05 pc 000b9a4a  /vendor/lib64/hw/vulkan.ranchu.so (gfxstream::vk::VkEncoder::vkQueueWaitIdle+234) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #06 pc 00077cbc  /vendor/lib64/hw/vulkan.ranchu.so (gfxstream::vk::ResourceTracker::on_vkQueueSubmit+3660) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #07 pc 000e1560  /vendor/lib64/hw/vulkan.ranchu.so (gfxstream_vk_QueueSubmit+1824) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #08 pc 00022ce5  /system/lib64/libvulkan.so (vulkan::driver::QueueSubmit+53) (BuildId: d126f820178f2f19038c25bcfe4c63fa)
+  native: #09 pc 06035b37  /product/app/webview/webview.apk (offset 7b3c000) (???) (BuildId: 3fed08901ee0e6620bf486e4e9e34fba0a577d62)
+  (no managed stack frames)
+DumpLatencyMs: 382.143
+
+"Chrome_InProcGpuThread" prio=7 tid=28 Native
+  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x2078770 self=0x7fe3e8b0b710
+  | sysTid=3063 nice=-4 cgrp=top-app sched=0/0 handle=0x7fe35ee24690
+  | state=S schedstat=( 1471594278 1054686769 750 ) utm=122 stm=24 core=1 HZ=100
+  | stack=0x7fe35ed2d000-0x7fe35ed2f000 stackSize=989KB
+  | held mutexes=
+  native: #00 pc 0008f806  /apex/com.android.runtime/lib64/bionic/libc.so (syscall+22) (BuildId: fcb82240218d1473de1e3d2137c0be35)
+  native: #01 pc 0006c91b  /apex/com.android.runtime/lib64/bionic/libc.so (__futex_wait_ex+155) (BuildId: fcb82240218d1473de1e3d2137c0be35)
+  native: #02 pc 0007c0b5  /apex/com.android.runtime/lib64/bionic/libc.so (NonPI::MutexLockWithTimeout+549) (BuildId: fcb82240218d1473de1e3d2137c0be35)
+  native: #03 pc 0009d6a8  /vendor/lib64/libc++.so (std::__1::recursive_mutex::lock+8) (BuildId: 2152edc243cb4e44a53f7f9ded6b2814dd5bb8b2)
+  native: #04 pc 00086e55  /vendor/lib64/hw/vulkan.ranchu.so (gfxstream::vk::DestroyMapping::mapHandles_VkImageView+165) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #05 pc 000be869  /vendor/lib64/hw/vulkan.ranchu.so (gfxstream::vk::VkEncoder::vkDestroyImageView+329) (BuildId: 2382e7136b40a899db31be33fce20645)
+  native: #06 pc 05c0fb31  /product/app/webview/webview.apk (offset 7b3c000) (???) (BuildId: 3fed08901ee0e6620bf486e4e9e34fba0a577d62)
+  (no managed stack frames)
+DumpLatencyMs: 607.644
