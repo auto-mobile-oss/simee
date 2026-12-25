@@ -537,7 +537,9 @@ mod tests {
         let waited = |stock: bool| {
             let bundle_id = stock.then(|| Rc::new(RefCell::new("com.x".to_owned())));
             let picked = Picked { read: Some(Box::new(|| Ok(1))), every: Duration::from_millis(5), bundle_id, missing: None };
-            android_wait(picked, json!({}), &json!({}), None).expect("still")["waited_ms"].as_u64().expect("ms")
+            android_wait(picked, &(Arc::new(|| None) as Look), json!({}), &json!({}), None).expect("still")["waited_ms"]
+                .as_u64()
+                .expect("ms")
         };
         assert!((200..300).contains(&waited(false)), "native");
         assert!(waited(true) >= 300, "stock");

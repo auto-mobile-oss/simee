@@ -127,7 +127,9 @@ mod tests {
     #[test]
     fn a_download_icon_is_the_status_bars_alone() {
         let l = Layers::parse(DOWNLOAD).expect("layers");
-        assert_eq!(l.only_bars(HALF, 5), Some(vec!["StatusBar".to_owned()]));
+        // Its two frames in the half second explain four posted ones.
+        assert_eq!(l.only_bars(HALF, 4), Some(vec!["StatusBar".to_owned()]));
+        assert_eq!(l.only_bars(HALF, 5), None);
         assert!(l.drawing(HALF)[0].starts_with("StatusBar ("), "{:?}", l.drawing(HALF));
     }
 
