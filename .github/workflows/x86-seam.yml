@@ -20,15 +20,23 @@ env:
 jobs:
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
       - run: cargo test --locked --no-fail-fast -p simee-emu-vmm -p simee-emu-gfxstream --lib
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p simee-emu-x86soft -p simee-emu-x86run -p simee-emu-x86cache
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p simee-emu androids_timeouts_are_stretched | tee one.log
+          grep -q '1 passed' one.log
       - name: KVM's tests, 400 times
         if: ${{ !cancelled() }}
         run: |
@@ -39,35 +47,26 @@ jobs:
           done
           echo "KVM's tests: $bad of 400 runs failed"
           [ "$bad" = 0 ]
-  lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          components: clippy rustfmt
-      - run: cargo fmt --all --check
       - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-emu-vmm -p simee-emu-gfxstream -p simee-emu --all-targets -- -D warnings
+        run: cargo fmt --all --check
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-emu-vmm -p simee-emu-gfxstream -p simee-emu -p simee-emu-x86soft -p simee-emu-x86run --all-targets -- -D warnings
       - if: ${{ !cancelled() }}
         run: |
           rustup target add aarch64-apple-darwin
-          cargo clippy --locked --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' -p simee-emu-vmm -p simee-emu-gfxstream --all-targets -- -D warnings
+          cargo clippy --locked --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' -p simee-emu-vmm -p simee-emu-gfxstream -p simee-emu-x86soft --all-targets -- -D warnings
       - if: ${{ !cancelled() }}
         run: |
           python3 scripts/check-map.py
           scripts/repo-rules.sh
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    # boot: to a shell, with graphics, a swipe, profiled, its clock moved. ends: every way a guest stops, 20 reboots among them.
+    timeout-minutes: 75
+    # kvm: to a shell, with graphics, a swipe, profiled, its clock moved, and every way a guest stops. soft: with graphics, on our CPU.
     strategy:
       fail-fast: false
       matrix:
-        part: [boot, ends]
+        part: [kvm, soft]
     env:
       # Accepts the Android SDK License for what `emu -provision` downloads, as software-mode.yml does.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
@@ -99,7 +98,7 @@ jobs:
             target/release/emu -create-avd "$avd" -sysdir system-images/android-36/default/x86_64 -no-golden
           done
       - name: Boot to an adb shell, kill, boot again
-        if: matrix.part == 'boot'
+        if: matrix.part == 'kvm'
         timeout-minutes: 12
         run: |
           scripts/ci/x86-native-boot.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci \
@@ -107,23 +106,45 @@ jobs:
       - name: Install the renderer
         run: target/release/emu -provision-renderer
       - name: Reboot 20 times, panic, power off, kill
-        if: matrix.part == 'ends'
+        if: matrix.part == 'kvm'
         timeout-minutes: 20
         run: scripts/ci/x86-native-ends.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci ends
       - name: Boot with graphics, swipe, reboot, boot again
-        if: matrix.part == 'boot'
+        if: matrix.part == 'kvm'
         timeout-minutes: 15
         run: scripts/ci/x86-native-graphics.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" drawn drawn
+      - name: On simee's own CPU, boot with graphics, swipe, reboot, boot again
+        if: matrix.part == 'soft'
+        timeout-minutes: 50
+        env:
+          EMU_X86_CPU: soft
+          EMU_GPU_TRACE: "1"
+        run: |
+          lscpu | grep 'Model name'
+          # The same script with one vCPU and more time.
+          sed -e 's/seq 1 900/seq 1 6000/; s/in 180 s/in 20 minutes/; s/timeout 20 /timeout 120 /; s/date +%s) + 60/date +%s) + 300/' \
+            -e 's/-port "$port" -profile/-port "$port" -cores 1 -profile/' scripts/ci/x86-native-graphics.sh > scripts/ci/soft-graphics.sh
+          diff scripts/ci/x86-native-graphics.sh scripts/ci/soft-graphics.sh || true
+          bash scripts/ci/soft-graphics.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" drawn drawn
+      - name: What the software CPU's logs say
+        if: ${{ !cancelled() && matrix.part == 'soft' }}
+        run: |
+          for l in drawn/first.log drawn/second.log; do
+            echo "== $l: $(grep -c 'gpu: map blob' "$l") blobs mapped"
+            grep -v 'gpu: ' "$l" | grep -E '^emu: ' | grep -E 'guest CPU|own x86|refus|asked|vcpu|unmap|map blob|kept|stopped|timeouts|completed|renderer' | head -40
+          done
+          grep -hE 'unmap|map blob .*:.*(no |refus|stopped|memory)' drawn/*.log | grep -v 'from host' | head || true
+          grep -ahE 'destroyed mutex|ANR in|FATAL EXCEPTION|F DEBUG' drawn/*.logcat | head -20 || true
       - name: Profile the guest from outside
-        if: matrix.part == 'boot'
+        if: matrix.part == 'kvm'
         timeout-minutes: 6
         run: scripts/ci/x86-native-profile.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci profile
       - name: Freeze, step and rate the guest's clock
-        if: matrix.part == 'boot'
+        if: matrix.part == 'kvm'
         timeout-minutes: 12
         run: scripts/ci/x86-native-clock.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci clock
       - name: Reboots
-        if: ${{ !cancelled() && matrix.part == 'ends' }}
+        if: ${{ !cancelled() && matrix.part == 'kvm' }}
         run: |
           {
             echo "## Reboots on simee's own x86 board"
@@ -135,7 +156,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
-        if: ${{ !cancelled() && matrix.part == 'boot' }}
+        if: ${{ !cancelled() && matrix.part == 'kvm' }}
         run: |
           {
             echo "## API 36 on simee's own x86 board (KVM, no QEMU)"
