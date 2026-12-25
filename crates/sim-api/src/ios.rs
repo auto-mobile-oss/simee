@@ -929,7 +929,10 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
         "instruments" => {
             let tool = crate::xctrace::Xctrace::default();
             let runtime = sim_trace::xctrace::runtime_version(&info.runtime_id);
-            if let Some(why) = sim_trace::xctrace::refusal(tool.version(), runtime, default_set) {
+            // A root that can't be read is no evidence that the framework is missing.
+            let has_tracing =
+                device.runtime_root().map_or(true, |root| Path::new(&root).join(sim_trace::xctrace::SWIFTUI_TRACING).is_dir());
+            if let Some(why) = sim_trace::xctrace::refusal(tool.version(), runtime, default_set, has_tracing) {
                 return Err(why);
             }
             let seconds = window.as_secs_f64().ceil() as u64;

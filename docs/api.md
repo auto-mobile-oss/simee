@@ -2260,8 +2260,9 @@ was found and measured is in docs/research/swiftui-updates.md.
   (the export's root causes). `xctrace` only sees the default device set, so a device of another
   set is refused; so is a pair known never to finish saving (Xcode 26.6 with an iOS 26.5
   simulator). The recording has `duration_s` (rounded up to a second) plus 180 s to stop and
-  save; past that it is stopped and the call fails. Recording a simulator this way has not been
-  verified on a device yet (#724).
+  save; past that it is stopped and the call fails. A simulator runtime without Apple's
+  `SwiftUITracingSupport.framework`, which is every one so far, is refused: its apps write nothing for the
+  instrument to record (#739). Use `trace`.
 
 The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
 is open. One window at a time per app, across processes (an agent through `simee mcp` and the
