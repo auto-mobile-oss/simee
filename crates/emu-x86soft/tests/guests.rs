@@ -10,14 +10,6 @@ use iced_x86::code_asm::*;
 use rig::*;
 use simee_emu_x86soft::{End, Engine, Message, tsc_hz};
 
-const APIC: u64 = 0xfee0_0000;
-
-/// Turns the local APIC on.
-fn apic_on(a: &mut CodeAssembler) -> Result<(), IcedError> {
-    a.mov(esi, APIC as u32)?;
-    a.mov(dword_ptr(rsi + 0xf0), 0x1ff)
-}
-
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
     const REAL: u64 = 0x8000;
@@ -64,7 +56,6 @@ fn the_way_from_a_reset_to_long_mode() {
     });
     for engine in engines() {
         let g = Guest::new(engine, &long);
-        g.word(GDT + 0x38, 0x00cf_9b00_0000_ffff);
         g.ram.write(REAL, &real).expect("in RAM");
         g.ram.write(REAL + 0x100, &protected).expect("in RAM");
         let mut s = CpuState::reset(true);
