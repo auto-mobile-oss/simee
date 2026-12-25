@@ -653,6 +653,74 @@ fn a_shift_by_nothing_keeps_the_flags_before_it() {
     }
 }
 
+/// Every way flags are made, with up to two instructions that keep them or lose what they could be had from, and
+/// every way out of a block, where they are the host's again. Random programs seldom have the three together.
+#[test]
+fn flags_get_to_the_end_of_a_block() {
+    // sub ax, 101h; sub eax, ebx; sub al, bl; add eax, ebx; add eax, 5; adc eax, ebx; cmp eax, ebx; cmp eax, 5;
+    // test eax, ebx; and eax, ebx; inc eax; neg eax; shl eax, 3; sub r10, r11
+    let makers: [&[u8]; 14] = [
+        &[0x66, 0x2d, 1, 1],
+        &[0x29, 0xd8],
+        &[0x28, 0xd8],
+        &[0x01, 0xd8],
+        &[0x83, 0xc0, 5],
+        &[0x11, 0xd8],
+        &[0x39, 0xd8],
+        &[0x83, 0xf8, 5],
+        &[0x85, 0xd8],
+        &[0x21, 0xd8],
+        &[0xff, 0xc0],
+        &[0xf7, 0xd8],
+        &[0xc1, 0xe0, 3],
+        &[0x4d, 0x29, 0xda],
+    ];
+    // Nothing; mov edi, [rsi]; mov [rsi], edi; mov edi, [rsp + 8]; push rdi; pop rdi; mov eax, edi; lea rbx, [rbx + 1];
+    // cmovz edi, ebx
+    let between: [&[u8]; 9] = [
+        &[],
+        &[0x8b, 0x3e],
+        &[0x89, 0x3e],
+        &[0x8b, 0x7c, 0x24, 8],
+        &[0x57],
+        &[0x5f],
+        &[0x89, 0xf8],
+        &[0x48, 0x8d, 0x5b, 1],
+        &[0x0f, 0x44, 0xfb],
+    ];
+    // ret; ret 8; jmp [rsi + 16]; call [rsi + 16]; jmp rbp; call rbp; call, jmp and jz to what follows; mov [rdx], edi,
+    // which faults
+    let ends: [&[u8]; 10] = [
+        &[0xc3],
+        &[0xc2, 8, 0],
+        &[0xff, 0x66, 16],
+        &[0xff, 0x56, 16],
+        &[0xff, 0xe5],
+        &[0xff, 0xd5],
+        &[0xe8, 0, 0, 0, 0],
+        &[0xeb, 0],
+        &[0x74, 0],
+        &[0x89, 0x3a],
+    ];
+    let (mut cpu, mut other) = (Cpu::new(), World { ram: ram(), user: true });
+    let mut r = Random(5);
+    for maker in makers {
+        for (first, second) in between.iter().flat_map(|a| between.iter().map(move |b| (a, b))) {
+            for end in ends {
+                for target in [CODE, 1 << 47] {
+                    let mut s = state(&mut r);
+                    (s.gpr[2], s.gpr[4], s.gpr[5], s.gpr[6]) =
+                        (DATA + 0x2000, DATA + 0x1000 + 8 * r.below(400), target, DATA + 8 * r.below(400));
+                    s.rip = CODE + 0x100;
+                    let parts: Vec<Vec<u8>> = [maker, first, second, end].iter().filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
+                    let fill = r.next();
+                    compare(&mut cpu, &mut other, &parts, &s, fill, &mut r);
+                }
+            }
+        }
+    }
+}
+
 /// Pages for the measurements: 16 of them in a row, all there.
 const WIDE: u64 = 0x7f00_0010_0000;
 

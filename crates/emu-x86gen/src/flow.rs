@@ -243,6 +243,10 @@ impl Gen<'_> {
     /// Goes on if the address in [`SCRATCH2`] is canonical. Going to another is #GP at the branch, before it
     /// changes anything (SDM 2B, RET; APM 3, RET). The host's flags are lost, and [`SCRATCH`].
     fn canonical(&mut self) {
+        // A check through the kept entry can have brought them back for its record. They are elsewhere too, so nothing
+        // is saved here, which would change the address.
+        debug_assert!(!self.flags.only_host(), "flags lost before a branch");
+        self.flags.clobber(false, &mut self.asm, self.counts);
         self.asm.mov(SCRATCH, SCRATCH2);
         // sar r10, 47; inc r10: 0 or 1 for a canonical one.
         self.asm.modrm(Opcode::sized(0xc1, 8), 7, Rm::Reg(SCRATCH), Bytes::None, &[47]);
