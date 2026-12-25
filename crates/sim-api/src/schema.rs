@@ -284,6 +284,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "keyboard_profile" => Str,
         "target" if method == "screenshot_compare" => Doc,
         "pixel_ratio" => Num,
+        "requires" if method == "manufacturer_profile" => Strings,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,

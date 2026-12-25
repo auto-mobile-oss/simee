@@ -67,6 +67,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
     "fault",
+    "manufacturer_profile",
     // The first call fetches the model (151 MB for tiny.en); then about a second of CPU per few seconds of audio, up
     // to 600 s of it (#2952).
     "audio_transcribe",

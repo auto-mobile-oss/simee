@@ -2116,6 +2116,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          native runs over simee's own adb client (no adb binary; devices simee's emu runs), stock is `adb pull`. Not on iOS",
     ),
     (
+        "manufacturer_profile",
+        "device, action(list|describe|apply|reset), oem?, bundle_id?, requires?",
+        "A phone maker's Android on a stock device (#2484), as an app sees it: the keyboard's typing (`keyboard_profiles`, which needs \
+         CtrlProxy), what the battery manager does to bundle_id (`fault` kind kill_profile) and the cutout and navigation bar \
+         (`display_profile`). Not the maker's firmware or SystemUI. list answers all 13 and describe one oem: {oem, name, facets: \
+         [{facet, evidence, ...}], not_emulated: [{id, note}]}; evidence says how well each is known. apply sets them, putting back \
+         the one applied before first, and answers {status: applied|partial, steps: [{facet, status, value | detail}], replaced}; \
+         partial: a step failed and says why. bundle_id is needed by every oem but pixel-baseline, and its app may be stopped or lose \
+         permissions. requires names abilities the test needs (samsung-dex, knox, ...): one this oem can't show is refused before \
+         anything changes. reset puts everything back; the record is in the AVD, so it outlives the server. oem is as in `display_profile`",
+    ),
+    (
         "display_profile",
         "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
         "Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default \
@@ -4365,6 +4377,8 @@ const ANDROID_ONLY: &[&str] = &[
     "window_mode",
     "wear",
     "connectivity",
+    // A maker's keyboard, battery manager and display together (#2484).
+    "manufacturer_profile",
     "display_profile",
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
@@ -10455,6 +10469,10 @@ pub(crate) mod tests {
             "every parameter is optional and it reads as root, which the shared fake adb refuses: integrity_tests.rs runs it on a fake guest",
         ),
         (
+            "integrity",
+            "every parameter is optional and it reads as root, which the shared fake adb refuses: integrity_tests.rs runs it on a fake guest",
+        ),
+        (
             "device_resources",
             "every parameter is optional and it reads through the settings agent, which the shared fake adb can't run: android_resources.rs runs it on a fake guest",
         ),
@@ -10569,6 +10587,10 @@ pub(crate) mod tests {
         (
             "screen_lock",
             "runs `locksettings` in the guest, which the shared fake adb's host sh lacks: android_screen_lock.rs runs it on a fake guest",
+        ),
+        (
+            "manufacturer_profile",
+            "keeps its record in an AVD and calls the methods above: manufacturer_profile.rs runs it on a phone of plain state",
         ),
         (
             "display_profile",
