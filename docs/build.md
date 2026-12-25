@@ -675,6 +675,16 @@ that were not tests. `cargo xtask check` asked `ci-scope.py` what the change rea
 lockfile (18 to 22 s) while clippy and the tests waited, which `checks` does too. `big` also took five more packages, whose
 dependencies it builds anyway: `simee-emu-vmm`, `simee-recording`, `simee-plan`, `simee-a11y` and `simee-trace`.
 
+Dispatched twice on main and twice on the branch at the same time (2026-12-24 23:56Z, GitHub's runners; #4942):
+
+| | `rest` | `big` | tests, `rest` + `big` |
+|---|---|---|---|
+| main, 51689804984 and 51689808885 | 548 s, 560 s | 320 s, 362 s | 7,002 + 4,670 = 11,672 |
+| branch, 51689796531 and 51689800798 | 457 s, 334 s | 470 s, 381 s | 4,915 + 6,757 = 11,672 |
+
+The longer half went from 548 and 560 s to 470 and 381 s. `windows-openh264` took 391 to 490 s in the same four runs, so it is now
+about as long.
+
 Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
 build with no dependency cache, then its tests):
 
