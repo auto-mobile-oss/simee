@@ -447,7 +447,7 @@ mod tests {
             Command::Dnd { package: "p".into(), allow: false },
             Command::Permission { package: "p".into(), grant: true },
             Command::Permission { package: "p".into(), grant: false },
-            Command::Post { tag: "t".into(), title: Some("T".into()), text: "x".into() },
+            Command::Post { tag: "t".into(), title: Some("T".into()), text: "x".into(), picture: None },
         ];
         let served = SOURCE.split("static boolean served(").nth(1).and_then(|s| s.split("\n        }\n").next()).expect("served()");
         for c in &commands {
@@ -456,6 +456,13 @@ mod tests {
             let (service, verb) = (req["service"].as_str().expect("service"), req["args"][0].as_str().expect("verb"));
             assert!(served.contains(&format!("case \"{service}\":")), "{c:?}: no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "{c:?}: `{service} {verb}` isn't served");
+        }
+        // `device_resources`' (#2519), whose lines are written out in sim-api.
+        let mut lines = vec![("activity", "get-current-user"), ("role", "get-role-holders"), ("package", "list"), ("package", "dump")];
+        lines.extend((0..=4).map(|n| ("package", sim_core::device_resources::enabled_verb(n))));
+        for (service, verb) in lines {
+            assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");
+            assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "`{service} {verb}` isn't served");
         }
     }
 
@@ -527,7 +534,7 @@ mod tests {
     /// sent again after a drop, and its error doesn't say nothing ran, so stock won't run it either.
     #[test]
     fn a_dropped_connection_is_not_retried_for_a_request_that_must_run_once() {
-        let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into() };
+        let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None };
         let repeatable = provider::agent_repeatable(&post.agent_request());
         assert!(!repeatable, "a post is not repeatable");
         let (out, sent, starts, stops) = script_for(vec![Some(DROP), Some(FINE)], false, repeatable);

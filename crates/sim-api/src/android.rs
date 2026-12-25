@@ -1559,6 +1559,8 @@ pub(crate) type Early = fn(&Value) -> Result<(), String>;
 /// The Android methods that refuse a call for its parameters before they reach the device, each
 /// as its handler reads them ([`refuse_early`]).
 pub(crate) const EARLY: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", sim_core::platform::Platform::Android, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", sim_core::platform::Platform::Android, p).map(drop)),
     ("tap", |p| tap_request(p).map(drop)),
     ("swipe", |p| swipe_samples(p).map(drop)),
     ("scroll", |p| scroll_params(p).map(drop)),
@@ -1600,6 +1602,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
     ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
     ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("device_resources", crate::android_resources::early),
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
@@ -2351,6 +2354,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "network_state"
         | "network_clear"
         | "network_flows"
+        | "network_stats"
         | "network_har"
         | "network_replay"
         | "network_mock"
@@ -2501,6 +2505,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             })
         }
         "profile" => profile(&android, &d, p),
+        "device_resources" => crate::android_resources::call(&android, &d, p),
         "location" => null(match crate::refuse_early::location_request(p)? {
             Some((lat, lon)) => d.set_location(lat, lon),
             None => d.clear_location(),
@@ -3007,6 +3012,7 @@ mod tests {
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
             "notifications" => json!({}),
             "notification_post" => json!({"text": "hello", "tag": "probe"}),
+            "notification" => json!({"action": "find", "title": "hello"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
@@ -3275,6 +3281,9 @@ mod tests {
                         // Native only, over the SDK channel: `sdk_request/tests.rs` drives them against a fake SDK.
                         | "sdk_request"
                         | "sdk_capabilities"
+                        // `trace_tests.rs` records on a fake guest's perfetto by both paths (#668).
+                        | "trace"
+                        | "trace_start"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"
@@ -3283,6 +3292,8 @@ mod tests {
                         | "observe"
                         | "act"
                         | "add_files"
+                        // `android_resources.rs` drives it on a fake phone that keeps packages and settings.
+                        | "device_resources"
                         | "widgets"
                         // `android_ctrlproxy.rs` runs its stock path on a fake guest; its native one is simee's adb client.
                         | "ctrlproxy"
@@ -3301,7 +3312,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "share_sheet")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -4606,6 +4617,35 @@ mod tests {
         let e = watch(&mut s, "wear", json!({"surface": "tile", "id": "com.a/.B; reboot"})).expect_err("bad id");
         assert!(e.contains("isn't a component"), "{e}");
         assert!(!adb.calls()[before..].iter().any(|c| c.contains("reboot") || c.contains("broadcast")), "{:?}", adb.calls());
+        // What the watch has, and a change it took but ignored.
+        std::fs::remove_file(tools.join("wear.old")).expect("rm");
+        std::fs::write(
+            tools.join("wear.faces"),
+            "Wear Service API: watch_faces\nisFallbackWatchFace=false\nactiveWatchFaceComponent=WatchFaceId[com.example.face,null]\nfavoriteId=1\n  All Favorites in Database:\n    id=1 packageName=com.example.face className=_placeholder_\n      ComplicationInfo{mWatchFaceSlotId=11, mProviderComponent=ComponentInfo{com.p/com.p.C}, mDataType=3, mSlotEnabled=true}\n",
+        )
+        .expect("faces");
+        let out = watch(&mut s, "wear", json!({"surface": "watch_face", "action": "list"})).expect("faces");
+        assert_eq!(out["surface"]["active"]["package"], "com.example.face", "{out}");
+        assert_eq!(out["surface"]["favorites"][0]["slots"][0], json!({"slot": 11, "type": 3, "provider": "com.p/com.p.C"}), "{out}");
+        let out = watch(&mut s, "wear", json!({"surface": "watch_face", "id": "com.example.face"})).expect("face");
+        assert_eq!(out["surface"]["applied"], true, "{out}");
+        let e = watch(&mut s, "wear", json!({"surface": "watch_face", "id": "com.other.face"})).expect_err("ignored");
+        assert!(e.contains("still shows com.example.face"), "{e}");
+        let on_current = json!({"surface": "complication", "id": "com.p/com.p.C", "slot": 11, "type": "short_text"});
+        assert_eq!(watch(&mut s, "wear", on_current).expect("the current face")["surface"]["applied"], true);
+        let e = watch(&mut s, "wear", json!({"surface": "complication", "action": "remove", "slot": 11})).expect_err("still there");
+        assert!(e.contains("isn't empty"), "{e}");
+        watch(&mut s, "wear", json!({"surface": "tile", "action": "remove", "id": "com.example.wear/.TileService"})).expect("remove tile");
+        watch(&mut s, "wear", json!({"surface": "tile", "index": 1})).expect("show by place");
+        let log = std::fs::read_to_string(tools.join("wear.log")).expect("wear.log");
+        for want in [
+            "operation set-complication --ecn component 'com.p/com.p.C' --es watchFaceId 'com.example.face' --ei slot 11 --ei type 3",
+            "unset-complication --ecn component 'com.p/com.p.C' --es watchFaceId 'com.example.face' --ei slot 11",
+            "remove-tile --ecn component 'com.example.wear/.TileService'",
+            "show-tile --ei index 1",
+        ] {
+            assert!(log.contains(want), "{want} in {log}");
+        }
         // Nothing asked: the power state is read and nothing changes.
         let out = watch(&mut s, "wear", json!({})).expect("read");
         assert_eq!(out["ambient"], json!({"requested": null, "wakefulness": "Awake", "reached": null}), "{out}");
