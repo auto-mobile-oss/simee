@@ -349,6 +349,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "port_reverse",
     "fault",
     "integrity",
+    "manufacturer_profile",
     "app_ops",
     "notification_policy",
     "notifications",
