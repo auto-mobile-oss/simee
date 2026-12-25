@@ -38,9 +38,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           cargo test --locked -p simee-emu androids_timeouts_are_stretched | tee one.log
-          grep -q '1 passed' one.log
-          cargo test --locked -p simee-emu a_dry_run_says | tee one.log
-          grep -q '1 passed' one.log
+          grep -q '2 passed' one.log
       - name: KVM's tests, 400 times
         if: ${{ !cancelled() }}
         run: |
