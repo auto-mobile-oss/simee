@@ -73,6 +73,7 @@ jobs:
           $env:PATH = "C:\Program Files\NASM;$env:PATH"
           nasm -v
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           workspaces: desktop
           shared-key: desktop-windows
@@ -96,3 +97,11 @@ jobs:
           name: desktop-windows-scenes
           path: desktop/scenes/*.png
           if-no-files-found: warn
+      # Before rust-cache's post step saves: simee's own crates are built again every run, and rust-cache
+      # keeps them because they live outside desktop/ (#1977).
+      - if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        name: Leave simee's crates out of the cache
+        continue-on-error: true
+        working-directory: .
+        shell: bash
+        run: scripts/ci/cache-mtimes.sh --purge desktop/target
