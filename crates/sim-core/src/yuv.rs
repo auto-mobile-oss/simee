@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn every_sample_is_its_blocks_mean_at_odd_and_even_sizes() {
-        for (w, h) in [(1, 1), (2, 2), (3, 5), (6, 3), (7, 4), (33, 18), (64, 31), (130, 6)] {
+        for (w, h) in [(1usize, 1usize), (2, 2), (3, 5), (6, 3), (7, 4), (33, 18), (64, 31), (130, 6)] {
             let bgra: Vec<u8> = (0..w * h * 4).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
             let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
             // Each sample by itself, straight from the module's description.
