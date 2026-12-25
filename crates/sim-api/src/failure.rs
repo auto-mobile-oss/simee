@@ -39,7 +39,19 @@ const RULES: &[(&str, Rule)] = &[
     ("screenshot_compare", compare),
     ("screen_compare", compare),
     ("host_test", host_test),
+    ("build_app", build_app),
 ];
+
+/// `build_app`'s build left no app: its first error, or that it ran out of time.
+fn build_app(_: &Value, r: &Value) -> Option<String> {
+    let first = r["errors"][0].as_str().unwrap_or("it printed nothing").trim();
+    match r["status"].as_str()? {
+        "built" => None,
+        "no_artifact" => Some(first.to_owned()),
+        "timeout" => Some(format!("the build was stopped at its deadline after {} ms (give a longer timeout_s)", r["duration_ms"])),
+        _ => Some(format!("the build failed: {first}")),
+    }
+}
 
 /// `host_test`'s run didn't pass: the tests that failed, or how the process ended.
 fn host_test(_: &Value, r: &Value) -> Option<String> {

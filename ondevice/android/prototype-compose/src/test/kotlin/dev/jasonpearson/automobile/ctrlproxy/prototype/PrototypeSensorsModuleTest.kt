@@ -178,6 +178,20 @@ class PrototypeSensorsModuleTest {
     }
 
   @Test
+  fun `proximity edges inside the default rate's window all arrive`() = runTest {
+    val source = FakePrototypeSensorSource()
+    val module = PrototypeSensorsModule(source, backgroundScope)
+    module.startSensors(block(PrototypeSensor.PROXIMITY))
+    val readings = source.readings.getValue(PrototypeSensor.PROXIMITY)
+    for ((at, near) in listOf(0L to true, 40L to false, 80L to true, 120L to false)) {
+      readings.emit(PrototypeSensorSample.Proximity(at, near))
+      runCurrent()
+      assertEquals("at $at ms", JsonPrimitive(near), module.state.value["proximityNear"])
+    }
+    module.close()
+  }
+
+  @Test
   fun `listens only to declared present sensors and rereads steps permission at start`() = runTest {
     val source =
       FakePrototypeSensorSource().apply {
