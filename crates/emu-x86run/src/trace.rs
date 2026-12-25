@@ -313,7 +313,7 @@ const COUNTS: [&str; 16] = [
     "slots made read-only",
 ];
 
-const MORE: [&str; 9] = [
+const MORE: [&str; 10] = [
     "misses of the kept entry",
     "misses for a write",
     "misses by user code",
@@ -323,6 +323,7 @@ const MORE: [&str; 9] = [
     "real hits, lower half, global",
     "real hits, lower half, not global",
     "real misses that something inserted before would allow",
+    "misses with the guest's flags in the host's",
 ];
 
 impl Models {
@@ -562,6 +563,7 @@ impl Models {
         }
         let mut more = |i: usize, on: bool| self.counts[COUNTS.len() + i].1 += u64::from(on);
         more(0, kept);
+        more(9, access & 1 << 21 != 0);
         more(1, write);
         more(2, table > 0 && table <= VIEWS);
         more(3, table > VIEWS);

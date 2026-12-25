@@ -917,8 +917,6 @@ impl Area {
         let at = if matches!(why, reason::FAULT | reason::KEPT) { site } else { site - 1 };
         let offset = code.offset(at).unwrap_or_else(|| panic!("left translated code from {at:#x}, which isn't any"));
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
-        // LAB: are the flags that the miss stub stores ever used?
-        assert!(why != reason::MISS || point.flags != emu_x86gen::FlagsAt::Host, "a miss with the guest's flags in the host's");
         let saved = self.get_flags(area::SAVED_FLAGS);
         let x87 = self.used_x87();
         let s = self.registers_mut();

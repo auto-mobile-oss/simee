@@ -396,7 +396,9 @@ impl Gen<'_> {
         m.place.address(&mut self.asm);
         let kept = matches!(m.place, Place::Stack(_));
         let word = area::access(self.mode, m.access.size.into(), m.access.write, kept);
-        self.asm.constant(SCRATCH2, word.into());
+        // LAB: whether the stub has to keep the flags, for the trace.
+        let host = self.host.count && self.flags.record() == Some(emu_x86math::FlagsAt::Host);
+        self.asm.constant(SCRATCH2, u64::from(word) | u64::from(host) << 21);
         self.call(area::stub::MISS);
         if let Place::Fixed(_) = m.place {
             self.asm.mov(SCRATCH, SCRATCH2);
