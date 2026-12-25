@@ -10,9 +10,10 @@ struct Chooser {
     /// Rows carry their list index (API 31 and newer).
     indexed: bool,
     stuck: bool,
-    /// A target asks which of its activities to open; whether it asks now.
+    /// A target asks which of its activities to open; whether it asks now, and since when that shows.
     asks: bool,
     asking: bool,
+    asks_at: u64,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -30,6 +31,7 @@ impl Chooser {
             stuck: false,
             asks: false,
             asking: false,
+            asks_at: 0,
             sent: Vec::new(),
             now: 0,
         }
@@ -69,12 +71,13 @@ impl Chooser {
 impl Io for Chooser {
     fn observe(&mut self) -> Result<Value, String> {
         let mut frame = screen(if self.open { vec![self.sheet()] } else { vec![] });
-        if self.asking {
+        let asking = self.asking && self.now >= self.asks_at;
+        if asking {
             let row = |key: &str, says: &str| node(key, "text", says, [0, 1000, 900, 90], json!({"identifier": "android:id/text"}));
             let id = json!({"identifier": "com.android.intentresolver:id/chooser_dialog_content", "children": [row("a", "Chat"), row("b", "Mail")]});
             frame = screen(vec![node("d", "group", "", [0, 900, 900, 300], id)]);
         }
-        if self.open || self.asking {
+        if self.open || asking {
             frame["windows"][0]["app"] = json!("com.android.intentresolver");
         }
         frame["backend_used"] = json!("native");
@@ -86,7 +89,7 @@ impl Io for Chooser {
             "swipe" if self.collapsed => self.collapsed = false,
             "swipe" if call["y1"].as_i64() > call["y2"].as_i64() => self.top = (self.top + 2).min(last),
             "swipe" => self.top = self.top.saturating_sub(2),
-            "tap" if self.asks => (self.open, self.asking) = (false, true),
+            "tap" if self.asks => (self.open, self.asking, self.asks_at) = (false, true, self.now + 400),
             "global_action" if self.asking => (self.open, self.asking) = (true, false),
             "tap" | "global_action" => self.open = self.stuck,
             "apps" if call["type"] == "all" => {

@@ -21,6 +21,9 @@ const SETTLE_MS: u64 = 500;
 /// How long a sheet may take to close.
 const CLOSE_MS: u64 = 3000;
 const POLL_MS: u64 = 150;
+/// Looks in a row that show no sheet before it counts as closed: the question which activity to open
+/// comes up a moment after the sheet has gone.
+const GONE_LOOKS: u32 = 4;
 
 /// What the call asked for, checked.
 #[derive(Debug, PartialEq)]
@@ -197,12 +200,16 @@ impl Device<'_> {
     /// Whether the sheet goes away within [`CLOSE_MS`]; it doesn't when it asks which activity to open.
     fn closes(&mut self) -> Result<bool, String> {
         let end = self.io.now_ms() + CLOSE_MS;
+        let mut gone = 0;
         loop {
-            let gone = self.look()?.is_none();
-            if gone && self.choices.is_empty() {
+            gone = if self.look()?.is_none() { gone + 1 } else { 0 };
+            if !self.choices.is_empty() {
+                return Ok(false);
+            }
+            if gone == GONE_LOOKS {
                 return Ok(true);
             }
-            if gone || self.io.now_ms() >= end {
+            if gone == 0 && self.io.now_ms() >= end {
                 return Ok(false);
             }
             self.io.sleep_ms(POLL_MS);
