@@ -331,3 +331,27 @@ fn a_filled_miss_keeps_the_stack_for_code_of_its_own_kind_alone() {
         assert!(matches!(rig.run(block), Left::Miss { .. }));
     }
 }
+
+/// The kept entry has one tag for reads and writes, so a page that may only be read isn't kept: a push would write to it.
+#[test]
+fn a_filled_pop_keeps_no_page_that_may_not_be_written() {
+    let mut rig = Rig::new();
+    // A pop whose check has failed.
+    let mut code = code!(
+        "lea r10, [rcx - 8]", "mov r11d, 0x77777777", "call qword ptr gs:[{MISS}]", "mov rax, [r10 + r11]", "call qword ptr gs:[{INTERPRET}]";
+        MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+    .to_vec();
+    put_word(&mut code, area::access(USER, 8, false, true));
+    let (pop, push) = (rig.simple(USER, &code), push(&mut rig, USER));
+    let host = rig.memory.page(50 << 12).expect("RAM");
+    for writable in [false, true] {
+        rig.area.flush(Flush::All);
+        put(&rig.ram, (50 << 12) + 0xff8, 7);
+        let fill = |area: &mut Area, va| area.insert(va, USER_PAGE.entry(va, 50, 0).0, host, writable);
+        assert_eq!(run_filled(&mut rig, pop, VA + 0x1000, fill), (Left::Interpret, 1));
+        assert_eq!(rig.area.registers().gpr[0], 7);
+        rig.area.state().gpr[0] = 8;
+        assert_eq!(rig.run(push) == Left::Interpret, writable);
+        assert_eq!(rig.ram.read_u64((50 << 12) + 0xff8), Ok(if writable { 8 } else { 7 }));
+    }
+}
