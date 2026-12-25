@@ -19,6 +19,7 @@ pub mod files;
 pub mod forward;
 pub mod host;
 pub mod listing;
+pub mod method_trace;
 pub mod net;
 pub mod notify;
 pub mod procs;

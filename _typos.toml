@@ -9,6 +9,8 @@ extend-exclude = [
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # ART method traces of a real app, and the inspector agent's report of the same window.
+  "crates/sim-core/testdata/method-trace-*",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]
