@@ -1327,8 +1327,8 @@ the call ends one sample step (17 ms) after the last move, when the finger lifts
 
 ## Desktop: Rune's native Metal backend against wgpu
 
-What the desktop window costs on wgpu's Metal backend (`SIMEE_GPU_BACKEND=wgpu`) against Rune's
-native Metal backend, the default. Both draw the 3D device view since anomalyco/rune#2563 (#193);
+What the desktop window cost on wgpu's Metal backend against Rune's native Metal backend, the
+default. Rune has since retired wgpu, so the comparison can't be run again (#3613). Both drew the 3D device view since anomalyco/rune#2563 (#193);
 its headless cost on each is in [desktop.md](desktop.md#3d-device-view). The flat view is the same in
 both. Apple M3 Max (Mac15,9, 16 CPUs), macOS 26.6.2, Rune `f6f6e04`, 2026-11-27. Each value is the
 median of 5 runs per backend, run alternately (metal then wgpu, then wgpu then metal). The 1-minute
@@ -1833,8 +1833,7 @@ python3 -I scripts/bench/summarize.py check bench/results/environment-*.host.jso
 
 Run it as root or with passwordless `sudo` so the gate can read `powermetrics` (bench-protocol.md).
 Check the note under the table: it names the adapter, and must say `timestamps` (without timestamp
-queries there is no GPU time). The desktop's default macOS backend is native Metal; run it again
-with `SIMEE_GPU_BACKEND=wgpu` in the environment for the wgpu row. A publishable result's GPU time
+queries there is no GPU time). The desktop's macOS backend is native Metal. A publishable result's GPU time
 p50 and p95 per quality level replace "Environment effects at 60 fps or more" under "Not yet
 measured", with the date, the Mac and the command.
 

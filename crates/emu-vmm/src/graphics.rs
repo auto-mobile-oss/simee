@@ -261,8 +261,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
         crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
-    #[cfg(hv_kvm_x86)]
-    {
+    if BLOBS_AS_DESCRIPTORS {
         flags |= blob_flags(std::env::var_os("ANDROID_EMU_VK_ICD").as_deref());
     }
     let fences = virtio::gpu::fence_handler();
@@ -359,6 +358,10 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
+/// Whether the renderer hands blobs over as descriptors, which hold their memory: under KVM, on both
+/// boards. On macOS a blob is a Metal allocation, which has none.
+const BLOBS_AS_DESCRIPTORS: bool = cfg!(target_os = "linux");
+
 /// How the renderer allocates the memory the guest maps, given the driver `ANDROID_EMU_VK_ICD` names
 /// (set before the renderer loads: `emu_gfxstream::configure_environment`). It always comes as
 /// descriptors, which [`blob_window`] maps.
@@ -370,7 +373,6 @@ pub(crate) struct GpuPlace {
 ///
 /// Every other driver allocates its own: the renderer doesn't check that a driver can import before
 /// it follows the flag, so on one that can't, every allocation the guest maps would fail.
-#[cfg(any(hv_kvm_x86, test))]
 fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
     use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
     if icd.is_some_and(|name| name == emu_gfxstream::Icd::Lavapipe.name()) {
@@ -380,17 +382,23 @@ fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
     }
 }
 
-/// The GPU's host-visible region, with each blob mapped through its own descriptor
-/// ([`virtio::blob_window`]).
-#[cfg(hv_kvm_x86)]
-fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<virtio::blob_window::BlobWindow> {
-    let renderer = renderer.clone();
-    let export = Box::new(move |id| renderer.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
-    let slots = virtio::blob_window::Slots {
+/// The GPU's host-visible region ([`virtio::blob_window`]): each blob mapped through its own
+/// descriptor where there are any ([`BLOBS_AS_DESCRIPTORS`]), else from the renderer's pages.
+fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<dyn virtio::gpu::ShmWindow> {
+    use virtio::blob_window::{BlobWindow, HvWindow, Slots};
+    let slots = Slots {
         map: Box::new(|host, at| crate::hv::map_memory(host, at).map_err(|e| e.to_string())),
+        pages: Box::new(|host, at| crate::hv::map_pages(host, at).map_err(|e| e.to_string())),
         unmap: Box::new(|at, len| crate::hv::unmap_memory(at, len).map_err(|e| e.to_string())),
     };
-    Arc::new(virtio::blob_window::BlobWindow::new(place.shm.0, place.page, export, slots))
+    let window = HvWindow::new(place.shm.0, place.page, slots);
+    if !BLOBS_AS_DESCRIPTORS {
+        return Arc::new(window);
+    }
+    let (exporter, mapper) = (renderer.clone(), renderer.clone());
+    let export = Box::new(move |id| exporter.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
+    let pages = Box::new(move |id| mapper.map(id).map_err(|e| e.to_string()));
+    Arc::new(BlobWindow::new(window, export, pages))
 }
 
 /// What [`attach_gpu`] leaves the boot.
@@ -423,10 +431,7 @@ pub(crate) fn attach_gpu(
     let make: GpuMaker = {
         let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
-            #[cfg(hv_kvm_x86)]
             let window = blob_window(place, &renderer);
-            #[cfg(not(hv_kvm_x86))]
-            let window = Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page });
             virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
         })
     };
@@ -490,6 +495,17 @@ pub(crate) fn dma_refusals() -> u64 {
     DMA_REFUSED.swap(0, Ordering::Relaxed)
 }
 
+/// How often the renderer looked up a place in the address-space area that is in no block, since
+/// `dma_without_block` was last called.
+static DMA_NO_BLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// How often this boot's renderer looked up a place in no block: its buffer was freed and no longer
+/// held back, as a rule.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn dma_without_block() -> u64 {
+    DMA_NO_BLOCK.swap(0, Ordering::Relaxed)
+}
+
 /// [`dma_addr`] for the renderer to use when it likes. It gets none of the RAM whose writes somebody has to hear
 /// of (a CPU translator, which may have code from there), since nobody would tell of these. The renderer uses a null pointer as
 /// it is, so it gets the same place in `elsewhere`: as much memory as the RAM, empty at first and never the guest's.
@@ -499,8 +515,13 @@ fn dma_pointer(
     elsewhere: &OnceLock<Option<GuestRam>>,
     gpa: u64,
 ) -> Option<emu_gfxstream::DmaAddr> {
-    if !ram.reports_writes() || ram.host_range(gpa, 1).is_none() {
-        return dma_addr(Some(ram), area, gpa);
+    let in_ram = ram.host_range(gpa, 1).is_some();
+    if !ram.reports_writes() || !in_ram {
+        let at = dma_addr(Some(ram), area, gpa);
+        if !in_ram && at.as_ref().is_some_and(|a| a.hold.is_none()) {
+            DMA_NO_BLOCK.fetch_add(1, Ordering::Relaxed);
+        }
+        return at;
     }
     if DMA_REFUSED.fetch_add(1, Ordering::Relaxed) == 0 {
         eprintln!(
@@ -763,6 +784,7 @@ mod tests {
         let of = |ram: &GuestRam, gpa| ram.host_range(gpa, 1).map(|r| r.as_ptr());
         assert_eq!(at(0x4000_1000), of(&ram, 0x4000_1000));
         dma_refusals();
+        assert_eq!(dma_without_block(), 0, "guest RAM has no blocks");
         ram.on_write(Box::new(|_, _| ())).expect("the first listener");
         let given = at(0x4000_1000);
         let empty = elsewhere.get_or_init(|| panic!("it isn't there yet"));
@@ -772,6 +794,7 @@ mod tests {
         assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "nobody listens to the address space's area");
         assert_eq!(at(0x9000_0000), None);
         assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
+        assert_eq!(dma_without_block(), 1, "the one in the area");
     }
 
     #[test]

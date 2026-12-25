@@ -37,6 +37,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg(boots)]
+mod renderer_check;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod report_console;
 #[cfg(test)]
@@ -44,7 +46,10 @@ mod sdk_root;
 #[cfg(soft)]
 mod software;
 mod stock_console;
-#[cfg(hv_hvf)]
+// The driver probes are Apple silicon's; every host that boots runs its load check on this module's
+// child runner (`renderer_check`).
+#[cfg(boots)]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 mod vkprobe;
 
 #[cfg(windows)]
@@ -494,6 +499,13 @@ fn real_main() -> Result<ExitCode> {
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.
     raise_nofile();
+    // Internal: `emu -probe-load <lib64>` (see renderer_check.rs).
+    #[cfg(boots)]
+    if let [_, flag, lib64] = raw.as_slice()
+        && flag == renderer_check::FLAG
+    {
+        renderer_check::child(std::path::Path::new(lib64));
+    }
     // Internal: `emu -probe-vulkan <lib64>`, `emu -probe-kosmickrisp <lib64>` and
     // `emu -warm-renderer <lib64>` (see vkprobe.rs).
     #[cfg(hv_hvf)]
@@ -666,10 +678,12 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     if let Some(why) = &unsupported {
         eprintln!("emu: {why}");
     }
-    // The boot itself would refuse the image; `-no-renderer` boots it short of the home screen.
+    // The boot itself would refuse the image, or a renderer that isn't the one asked for by name;
+    // `-no-renderer` boots it short of the home screen.
     let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
         .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
-        .flatten();
+        .flatten()
+        .or_else(|| instance::named_source_refusal(&avd, opts).filter(|_| cfg!(boots)));
     if let Some(why) = &no_gl {
         eprintln!("emu: {why}");
     }
@@ -878,7 +892,7 @@ fn boot(
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
-    let inst = instance::Instance::prepare(&avd, opts)?;
+    let inst = instance::Instance::prepare(&avd, opts, false)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
