@@ -136,6 +136,8 @@ jobs:
           path: bins
       - name: Packages
         run: |
+          # An artifact that is the only one comes without a directory of its own.
+          if [ -e bins/timed ]; then mkdir bins/bin-a && find bins -maxdepth 1 -type f -exec mv -t bins/bin-a {} +; fi
           for bin in bins/bin-*; do mv "$bin" "bins/${bin#bins/bin-}"; done
           chmod +x bins/*/*
           sudo apt-get update -q

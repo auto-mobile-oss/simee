@@ -312,7 +312,8 @@ def boots():
 def report(directory):
     tasks, every = json.loads(os.environ["TASKS"]), []
     for task in tasks:
-        path = Path(directory) / f"boots-{task['name']}" / "results.json"
+        # An artifact that is the only one comes without a directory of its own.
+        path = Path(directory) / ("" if len(tasks) == 1 else f"boots-{task['name']}") / "results.json"
         got = json.loads(path.read_text()) if path.exists() else []
         have = {r["boot"] for r in got}
         none = {"task": task["name"], "arm": task["arm"], "cpu": "?", "failed": ["no result: its job ended first, or never ran"], "signs": []}
