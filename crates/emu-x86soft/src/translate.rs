@@ -34,7 +34,7 @@ const RETIRE: usize = 500;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;
-const TAKEN: u32 = 8;
+const TAKEN: u32 = 4;
 
 /// A vCPU's area until it runs, and how others reach it.
 struct Slot {
