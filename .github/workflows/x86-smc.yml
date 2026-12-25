@@ -38,6 +38,10 @@ jobs:
           cargo clippy --locked "${p[@]}" --all-targets -- -D warnings || rc=1
           cargo test --locked --no-fail-fast "${p[@]}" --all-targets || rc=1
           python3 scripts/check-map.py || rc=1
+          # Without its exception the check has to fail its test.
+          sed -i 's/matches!(insn.op(), Op::Pushfq | Op::Syscall)/(insn.op() == Op::Pushfq)/' crates/emu-x86soft/src/check.rs
+          git diff --quiet && rc=1
+          cargo test --locked -p simee-emu-x86soft --lib a_flag_that_is_open && { echo "the check's test finds nothing"; rc=1; }
           exit "${rc:-0}"
   coherence:
     if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
