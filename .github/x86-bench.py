@@ -28,6 +28,7 @@ DEFAULTS = {
     "references": "qemu qemu4",
     "counts": "yes",
     "cores": "1",
+    "first": "no",
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A reference, and its vCPUs: one without a number.
@@ -39,7 +40,7 @@ BOTH = r"Parsing file /system/etc/init/logcatd\.rc"
 COMPLETED = b"emu: boot completed in"
 NAMES = {"init": "init starts zygote", "zygote": "zygote", "completed": "completed"}
 HERTZ = 499
-TIMEOUT = 420
+TIMEOUT = 900
 
 
 def settings(message):
@@ -65,6 +66,8 @@ def settings(message):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
     if found["counts"] not in ("yes", "no", "profile", "waits"):
         sys.exit("counts: yes, no, profile or waits")
+    if found["first"] not in ("yes", "no"):
+        sys.exit("first: yes or no")
     return found
 
 
@@ -246,7 +249,7 @@ class Bench:
         # By name: `a`, or `a1` and `a4` when each build runs with one and with four vCPUs.
         self.arms = {b["name"] + (c if len(cores) > 1 else ""): (b, c) for b in self.builds for c in cores}
         self.avd = Path(os.environ["ANDROID_AVD_HOME"]) / "bench.avd"
-        self.kept = self.avd.with_name("bench.kept")
+        self.kept, self.fresh = self.avd.with_name("bench.kept"), self.avd.with_name("bench.fresh")
         self.out = Path("out")
         self.out.mkdir(exist_ok=True)
         self.failed = []
@@ -262,9 +265,9 @@ class Bench:
         more = {"EMU_X86_COUNT": "1"} if kind == "counted" else {}
         return f"bins/{build['name']}/{kind}", {**env, **more}, ["-cores", cores]
 
-    def restore(self):
+    def restore(self, disk=None):
         shutil.rmtree(self.avd, ignore_errors=True)
-        subprocess.run(["cp", "-a", "--sparse=always", self.kept, self.avd], check=True)
+        subprocess.run(["cp", "-a", "--sparse=always", disk or self.kept, self.avd], check=True)
 
     def boot(self, name, arm, until, kind="timed", profile=False, settle=None):
         """Milliseconds from the start of `emu` to zygote and to a completed boot, as the host sees them, and what `emu` said."""
@@ -337,13 +340,14 @@ class Bench:
         return took, text
 
     def first(self):
-        """KVM makes the disk every boot starts from, so no arm has another's leftovers."""
+        """KVM makes the disk every boot starts from, but for the first boots, so no arm has another's leftovers."""
 
         def settle():
             time.sleep(20)
             adb = f"{os.environ['ANDROID_HOME']}/platform-tools/adb"
             subprocess.run([adb, "-s", "emulator-5554", "shell", "sync"], timeout=60, check=True)
 
+        subprocess.run(["cp", "-a", "--sparse=always", self.avd, self.fresh], check=True)
         self.boot("first", "kvm", "completed", settle=settle)
         if self.failed:
             sys.exit("the first boot failed")
@@ -415,11 +419,15 @@ class Bench:
         order = [r for r in self.set["references"].split() if r != "none"] + names
         self.first()
         times, logs = {a: [] for a in order}, {}
+        self.firsts = {a: [] for a in order}
         for n in range(rounds):
             for arm in order if n % 2 == 0 else reversed(order):
                 self.restore()
                 took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until)
                 times[arm].append(took)
+                if self.set["first"] == "yes":
+                    self.restore(self.fresh)
+                    self.firsts[arm].append(self.boot(f"{arm}-first-{n + 1}", arm, until)[0])
         profiles, counted, waits = {}, {}, {}
         if self.set["cpu"] == "soft" and self.set["counts"] != "no":
             for arm in names:
@@ -452,6 +460,11 @@ class Bench:
                 row(f"{NAMES[what]}, median s", lambda a, got=got: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
                 row(f"{NAMES[what]}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
         rounds = range(1, 1 + int(self.set["rounds"]))
+        if self.set["first"] == "yes":
+            got = {a: [t[until] / 1000 for t in self.firsts[a] if t.get(until) is not None] for a in order}
+            row(f"first boot of a new disk: {NAMES[until]}, median s", lambda a: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
+            row(f"first boot of a new disk: {NAMES[until]}, each s", lambda a: " ".join(f"{s:.1f}" for s in got[a]))
+            row("first boot of a new disk: ANRs, each", lambda a: " ".join(str(len(self.anrs.get(f"{a}-first-{n}", []))) for n in rounds))
         row("ro.hw_timeout_multiplier in the guest", lambda a: " ".join(self.stretched.get(f"{a}-{n}", "?") for n in rounds))
         guest = lambda a: [t for n in rounds if len(t := self.idle.get(f"{a}-{n}", [])) == 7]
         row("the guest's own count at completed, s of all vCPUs: busy", lambda a: " ".join(f"{sum(t) - t[3] - t[4]:.1f}" for t in guest(a)))
