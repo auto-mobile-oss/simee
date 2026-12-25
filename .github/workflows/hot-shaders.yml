@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: the fork head with the pinned gfxstream, then its ring polling held to 48 us and to 12 us
-  BUILDS: base=51821194816 bound=51821194816 park=51821194816
+  # The first is what the others are compared with: a profile of the fork head, with names for generated code
+  BUILDS: base=51821314032
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
-  RENDERERS: bound=51821454874 park=51821458939
-  MODE: ""
-  ROUNDS: "3"
+  RENDERERS: ""
+  MODE: --profile
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5]
+        replica: [0, 1]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
