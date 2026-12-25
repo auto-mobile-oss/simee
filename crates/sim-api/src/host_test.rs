@@ -19,8 +19,7 @@
 //! `module` are given; the answer's `backend_used` says which ran and `fallback_reason` why not the
 //! first choice. A Bazel module whose test sources use Robolectric goes to stock before anything is
 //! built; for the others making the dex is part of native's check, so a module that doesn't build for it, or
-//! whose tests need Robolectric (#4692) or hold a class D8 refuses, goes to stock whole; so does one
-//! that reaches `android.os.Build`, found only by running it. A run whose tests fail answers with
+//! whose tests need Robolectric (#4692) or hold a class D8 refuses, goes to stock whole. A run whose tests fail answers with
 //! `passed: false` (and the `failure` the envelope carries); only a run that couldn't start is an
 //! error.
 
@@ -233,53 +232,15 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
     }
     let auto = matches!(str_param(p, "backend"), None | Some("auto"));
     let mut ctx = Ctx { host, req: &req, stock_can: auto && req.project.is_some() && req.module.is_some() };
-    let mut go = |p: &Value| {
-        crate::backend::run(
-            "host_test",
-            Platform::Android,
-            p,
-            &mut ctx,
-            |_| None,
-            (|c: &mut Ctx| c.native_check(), |c: &mut Ctx, found| c.native_act(found)),
-            (|c: &mut Ctx| c.stock_check(), |c: &mut Ctx, found| c.stock_act(found)),
-        )
-    };
-    let mut first = go(p)?;
-    // What host ART can't do shows only once a test reaches it, and is no failure of the module's.
-    let Some(why) = no_build_class(&first).filter(|_| auto && req.project.is_some() && req.module.is_some()) else {
-        return Ok(first);
-    };
-    crate::progress::call_progress(&format!("running the tests again with the project's build tool: {why}"));
-    let mut stock = p.clone();
-    stock["backend"] = json!("stock");
-    match go(&stock) {
-        Ok(mut v) => {
-            v["fallback_reason"] = json!(why);
-            Ok(v)
-        }
-        Err(e) if crate::progress::call_canceled() => Err(e),
-        Err(e) => {
-            let mut notes = first["notes"].as_array().cloned().unwrap_or_default();
-            notes.push(json!(format!("{why}; the project's build tool couldn't run them instead: {e}")));
-            first["notes"] = json!(notes);
-            Ok(first)
-        }
-    }
-}
-
-/// Why a native run's errors are host ART's and not the tests': `android.os.Build` doesn't initialize
-/// on this framework (docs/host-test.md, "Not yet"), so whatever asks which Android it is on fails.
-fn no_build_class(v: &Value) -> Option<String> {
-    let hit = |t: &&Value| {
-        let stack = t["stack"].as_str().unwrap_or_default();
-        t["status"] == "error" && (stack.contains("at android.os.Build.<clinit>") || stack.contains("at android.os.Build$VERSION.<clinit>"))
-    };
-    let first = v["results"].as_array().filter(|_| v["backend_used"] == "native")?.iter().find(hit)?;
-    Some(format!(
-        "native: android.os.Build doesn't initialize on host ART, which {}#{} needs",
-        first["class"].as_str().unwrap_or_default(),
-        first["test"].as_str().unwrap_or_default()
-    ))
+    crate::backend::run(
+        "host_test",
+        Platform::Android,
+        p,
+        &mut ctx,
+        |_| None,
+        (|c: &mut Ctx| c.native_check(), |c: &mut Ctx, found| c.native_act(found)),
+        (|c: &mut Ctx| c.stock_check(), |c: &mut Ctx, found| c.stock_act(found)),
+    )
 }
 
 struct Ctx<'a> {

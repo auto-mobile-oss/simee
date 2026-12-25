@@ -76,7 +76,7 @@ options:
   -memory MB        guest RAM (default: hw.ramSize)
   -port N           console port; adb uses N+1
   -ports C,A        console port C and adb port A, independent of each other (the later of -port and -ports wins)
-  -id NAME          the instance id discovery files show (avd.id)
+  -id NAME          the instance id discovery files (avd.id) and the console's `avd id` show
   -android-serialno S
                     the guest's ro.serialno (default EMULATOR0EMURS0)
   -report-console S send the bound console port to S before the guest starts, as stock does:

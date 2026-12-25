@@ -5,8 +5,9 @@ use std::fmt::{self, Display, Write as _};
 use std::str::FromStr;
 
 use emu_x86cpu::{Activity, Blocked, CpuState, Fpu, Msrs, Segment, cr0, cr4, efer, msr, rflags};
-use emu_x86dec::{Insn, Mode, Model, decode};
+use emu_x86dec::{Insn, Mode, decode};
 
+use crate::forms::offered;
 use crate::layout::{self, selector};
 
 /// The most instructions in a case.
@@ -169,7 +170,7 @@ impl Case {
             let rest = &self.code[at..];
             let len = rest.len().min(15);
             bytes[..len].copy_from_slice(&rest[..len]);
-            let Ok(insn) = decode(&Model::ANDROID, self.mode, &bytes, self.at + at as u64) else { break };
+            let Ok(insn) = decode(&offered(), self.mode, &bytes, self.at + at as u64) else { break };
             at += insn.len();
             out.push(insn);
         }

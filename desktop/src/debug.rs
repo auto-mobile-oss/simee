@@ -607,6 +607,7 @@ impl Debug {
             self.traffic.clear();
             self.containers.clear();
             self.log_view.logs.clear();
+            self.log_view.held = false;
             self.log_view.log_on = false;
             self.ios_log_next = None;
             self.ios_cursor = None;
@@ -1796,11 +1797,12 @@ impl Debug {
                         value
                     };
                     let lines: Vec<String> = parse(value);
-                    // A follow read of an iOS device's log adds to the lines shown.
-                    let lines = if tag == Tag::Tail && !self.android {
-                        crate::data::follow_log(&self.log_view.logs, lines, 300)
+                    // A follow read of an iOS device's log adds to the lines shown; so does an Android
+                    // one's window while the reader is scrolled up.
+                    let lines = if tag == Tag::Tail && (!self.android || self.log_view.held) {
+                        crate::data::follow_log(&self.log_view.logs, lines, self.log_view.keeps())
                     } else {
-                        let skip = lines.len().saturating_sub(300);
+                        let skip = lines.len().saturating_sub(crate::logs::LINES);
                         lines.into_iter().skip(skip).collect()
                     };
                     // The same lines again (a quiet device): no new rows and no redraw.
