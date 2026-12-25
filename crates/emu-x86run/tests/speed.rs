@@ -152,7 +152,7 @@ fn speed_of_the_runtime() {
     });
     initial_x87(&mut rig);
     // Used by the guest, and by the host between two runs.
-    let uses = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let uses = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
     measure("in and out, when the guest uses the x87 registers", 20_000, || {
         black_box(rig.area.run(&rig.code, &rig.memory, &one, uses));
     });

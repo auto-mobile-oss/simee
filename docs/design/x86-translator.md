@@ -69,7 +69,8 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX state stays in the host's x87 registers, which Rust doesn't use. The CPU's pointers to the last x87
+- x87 and MMX state is in the host's x87 registers from a block's first instruction that uses it, which calls a stub to load it, until
+  the code leaves for Rust. Loading and storing cost over 100 cycles, and most runs need neither. The CPU's pointers to the last x87
   instruction and its operand are host addresses then, and the guest never sees them: they read as 0 after translated code,
   and as the guest's own after the interpreter. `fxsave`, `fnstenv` and their kind run in the interpreter.
 - `CR0.TS`, `CR0.EM` and `CR4.OSFXSR` are part of the block's mode: where they forbid an instruction, a block ends before it, and

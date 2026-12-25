@@ -181,6 +181,8 @@ pub(crate) struct Shape {
     pub implicit: u16,
     /// It can raise a host fault that is the guest's, with its operands checked.
     pub traps: bool,
+    /// It uses the x87 or MMX registers.
+    pub x87: bool,
     pub flags: Effect,
     /// It reads some of the arithmetic flags.
     pub reads_flags: bool,
@@ -244,6 +246,7 @@ impl Shape {
             imm: 0,
             implicit: 0,
             traps: false,
+            x87: false,
             flags: Effect::None,
             reads_flags: false,
         };
@@ -562,6 +565,10 @@ impl Gen<'_> {
     /// Emits an instruction that isn't a branch.
     pub fn instruction(&mut self, d: &Decoded) {
         self.kept = false;
+        if d.shape.x87 && !self.x87 {
+            self.call(area::stub::X87);
+            self.x87 = true;
+        }
         match d.shape.kind {
             Kind::Nop | Kind::Flow(_) => {}
             Kind::Constant(value) => {
