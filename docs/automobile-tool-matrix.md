@@ -199,8 +199,8 @@ A method not named below passed on each platform it names.
 **Problems were found**, and fixed on 2026-12-24. The issues have the calls and the evidence:
 [#4752](https://github.com/auto-mobile-oss/simee/issues/4752), [#4844](https://github.com/auto-mobile-oss/simee/issues/4844), [#4845](https://github.com/auto-mobile-oss/simee/issues/4845), [#4846](https://github.com/auto-mobile-oss/simee/issues/4846), [#4849](https://github.com/auto-mobile-oss/simee/issues/4849), [#4850](https://github.com/auto-mobile-oss/simee/issues/4850), [#4851](https://github.com/auto-mobile-oss/simee/issues/4851), [#4852](https://github.com/auto-mobile-oss/simee/issues/4852), [#4853](https://github.com/auto-mobile-oss/simee/issues/4853), [#4854](https://github.com/auto-mobile-oss/simee/issues/4854), [#4855](https://github.com/auto-mobile-oss/simee/issues/4855), [#4856](https://github.com/auto-mobile-oss/simee/issues/4856), [#4857](https://github.com/auto-mobile-oss/simee/issues/4857), [#4858](https://github.com/auto-mobile-oss/simee/issues/4858), [#4864](https://github.com/auto-mobile-oss/simee/issues/4864), [#4865](https://github.com/auto-mobile-oss/simee/issues/4865), [#4866](https://github.com/auto-mobile-oss/simee/issues/4866), [#4867](https://github.com/auto-mobile-oss/simee/issues/4867), [#4868](https://github.com/auto-mobile-oss/simee/issues/4868), [#4874](https://github.com/auto-mobile-oss/simee/issues/4874).
 
-One thing is left: `button apple-pay` on an iPhone 17 (iOS 27.2) answers ok and shows nothing. It wasn't tried while an
-app shows a payment sheet.
+`button apple-pay` on an iPhone 17 (iOS 27.2) answers ok and changes nothing, also while an app shows a payment sheet and
+with Face ID enrolled: a simulator's sheet offers only "Pay with Passcode". Tap that button, and the app gets its payment.
 
 **Not run, or only refused:**
 
