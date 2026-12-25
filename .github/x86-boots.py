@@ -4,6 +4,7 @@
   plan             the settings in $MESSAGE, checked, as job outputs
   boots            one job's boots, what $TASK says, each with its logs and its signs of a crash under out/
   report <dir>     one table of every job's boots; fails when one failed or only simee's own CPU shows a sign
+  again <dir>      looks for the signs in every boot's logs once more, after a change here, for another `report`
 """
 
 import json
@@ -108,6 +109,9 @@ def signs(kernel, logcat):
             if "FATAL EXCEPTION" in line:
                 more = [m[1] for later in lines[n + 1 : n + 12] if (m := re.search(r" E AndroidRuntime: (.*)", later))]
                 line = " | ".join([line, *more[:4]])
+            if "ANR in " in line:
+                more = [m[0] for later in lines[n + 1 : n + 6] if (m := re.search(r"Reason: .*", later))]
+                line = " | ".join([line, *more[:1]])
             found.append(("logcat", line[:600]))
     found += [("tombstone", line) for line in tombstones(lines)]
     starts = [line for line in lines if SERVER in line]
@@ -355,6 +359,19 @@ def report(directory):
         sys.exit("\n".join([*failed, *(f"only on simee's own CPU: {found[0][1]}" for found in ours.values())]))
 
 
+def again(directory):
+    """A reboot's logs are the ones of the `emu` before it, so its signs stay as its job found them, and so do that boot's."""
+    for path in Path(directory).glob("**/results.json"):
+        results = json.loads(path.read_text())
+        for n, r in enumerate(results):
+            if "reboot" in [r["boot"], *(later["boot"] for later in results[n + 1 : n + 2])]:
+                continue
+            log = path.with_name(f"{r['task']}-{r['boot']}.log")
+            dmesg, logcat = log.with_name(f"{log.stem}-{r['boot']}.dmesg"), log.with_suffix(".logcat")
+            r["signs"] = signs(read(log) + "\n" + read(dmesg), read(log.with_suffix(".logcat.1")) + read(logcat))
+        path.write_text(json.dumps(results, indent=1))
+
+
 def bare(text):
     """Without the time, process and thread that a line of a log begins with."""
     return re.sub(r"^(\[ *[\d.]+\](\[[^]]*\])?|(system_server started again: )?\d\d-\d\d [\d:.]+ +\d+ +\d+) ", "", text)
@@ -366,6 +383,8 @@ if __name__ == "__main__":
             plan()
         case ["boots"]:
             boots()
+        case ["again", directory]:
+            again(directory)
         case ["report", directory]:
             report(directory)
         case _:

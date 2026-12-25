@@ -157,11 +157,13 @@ def count(tree):
 
 # A symbol's group is the first whose pattern it matches.
 GROUPS = [
+    ("a lock that another thread has", r"lock_contended|Mutex.*::(lock|wake)"),
     ("waiting for the other vCPUs", r"Grace>::(wait|exclusive|start)|Exclusive|Waiting|Claim|Settling|spin_loop"),
     ("interrupts between vCPUs", r"Mail>|Bell>|Doorbell|Remote>|Irq>|irq::|smp::|Lapic"),
     ("evicting blocks", r"used_lines|collect|Books>::(remove|clear)|evict|retire"),
     ("translating", r"x86gen|iced|x86dec|encode_point|publish|patch|::watch|x86cache::host"),
     ("finding blocks", r"Cache>::(point|block_at|still_has|page|find|link)|next_point|Table>::find|set_page|set_jump"),
+    ("a miss of the first TLB or the jump cache", r"simee_x86run_(miss|indirect)|Shortcuts"),
     ("the interpreter", r"interp|Decoded|instruction|::plain|Vector"),
     ("entering, leaving, the loop", r"Area>::|Grace>|Inside|start|Machine>::run|Vcpu>"),
     ("TLB, walks, memory", r"Bus|Tlb|walk|Memory>|Found"),
@@ -295,7 +297,7 @@ class Bench:
         text = subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
         (self.out / f"{name}.profile").write_text(text)
         data.unlink(missing_ok=True)
-        groups, busy, top = {}, {}, []
+        groups, busy, top = {}, {}, Counter()
         for line in text.splitlines():
             parts = [p.strip() for p in line.split("~", 3)]
             if line.startswith("#") or len(parts) != 4 or not parts[0].isdigit():
@@ -305,8 +307,9 @@ class Bench:
             groups[what] = groups.get(what, 0) + n
             if comm.startswith("vcpu"):
                 busy[comm] = busy.get(comm, 0) + n
-            top.append((n, what, dso, symbol))
-        return groups, sorted(top, reverse=True)[:40], busy
+            # Of all vCPUs together.
+            top[what, symbol] += n
+        return groups, [(n, *at) for at, n in top.most_common(40)], busy
 
     def run(self):
         until, rounds = self.set["until"], int(self.set["rounds"])
@@ -388,7 +391,7 @@ class Bench:
         text += ["| " + " | ".join(r) + " |" for r in rows[1:]]
         for a, (_, top, *_) in profiles.items():
             text += ["", f"Most time in {a}:", "", "```"]
-            text += [f"{n / HERTZ:6.2f} s  {what:28} {symbol[:110]}" for n, what, _, symbol in top] + ["```"]
+            text += [f"{n / HERTZ:6.2f} s  {what:41} {symbol[:110]}" for n, what, symbol in top] + ["```"]
         for a in names:
             lines = re.findall(r"(?m)^bench: (\d+)\| (.*)", counted.get(a, ""))
             for cpu in dict.fromkeys(cpu for cpu, _ in lines):
