@@ -834,6 +834,8 @@ impl BlocksTest {
         let blocks = 1 - first;
         // One page is enough for the race, and is hit more often.
         let lines = if self.first { 2 } else { LINES };
+        // Only the planted bug has a patch that waits. What it breaks is a block that goes before it is stored.
+        let late = m.cpus.iter().any(|c| c.late.is_some());
         let busy = |v: usize| !matches!(m.cpus[v].doing, Doing::Outside | Doing::Inside(_));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
@@ -845,7 +847,7 @@ impl BlocksTest {
                     }
                     for line in 0..lines {
                         add(3, Act::Translate { v, line });
-                        add(2, Act::Store { v, line });
+                        add(if late { 12 } else { 2 }, Act::Store { v, line });
                         for w in (0..CPUS).filter(|&w| w != v && busy(w)) {
                             add(1, Act::StoreAcross { v, line, w, before: true });
                             add(1, Act::StoreAcross { v, line, w, before: false });
@@ -870,8 +872,9 @@ impl BlocksTest {
                         add(1 + 5 * first, Act::Check { v, line });
                     }
                 }
-                // What comes between two slices is what `x86-retire` is about.
-                Doing::Retiring(_) if focus == Some(reads::Focus::Retire) => add(3, Act::Step { v }),
+                // What comes between two slices, and between a removal and its vCPU's next step, is what two of the tests are about.
+                Doing::Retiring(_) if focus == Some(reads::Focus::Retire) => add(2, Act::Step { v }),
+                Doing::Removing(..) if focus == Some(reads::Focus::TagInside) => add(4, Act::Step { v }),
                 _ => add(12, Act::Step { v }),
             }
         }
@@ -879,7 +882,8 @@ impl BlocksTest {
             add(blocks, Act::Fill { n });
         }
         for n in [1, 9] {
-            add(blocks, Act::Retire { n });
+            // Where slices are to do it, this leaves them nothing.
+            add(if focus == Some(reads::Focus::Retire) { 0 } else { blocks }, Act::Retire { n });
         }
         // The bugs of the two tests without a focus are about other steps, and more kinds of them only make the bugs rarer.
         if focus.is_some() || m.bug.is_none() {

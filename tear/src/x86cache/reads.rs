@@ -99,6 +99,19 @@ impl Truth {
         self.blocks.borrow().get(&entry).cloned()
     }
 
+    /// The region that the next blocks to be retired are in.
+    fn oldest(&self) -> Option<u32> {
+        let blocks = self.blocks.borrow();
+        let (entry, _) = blocks.iter().reduce(|a, b| if a.1.id.is_after(b.1.id) { b } else { a })?;
+        Some(entry / REGION)
+    }
+
+    /// The entry of the block of `key` that can be found.
+    fn living(&self, key: &Key) -> Option<u32> {
+        let (cache, watcher) = (self.cache.borrow(), self.watcher.borrow());
+        Some(cache.as_ref()?.find(watcher.as_ref()?, key)?.entry)
+    }
+
     fn is_full(&self) -> bool {
         let blocks = self.blocks.borrow();
         let regions: std::collections::BTreeSet<u32> = blocks.keys().map(|e| e / REGION).collect();
@@ -362,24 +375,39 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
     let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
     let much = |f: Focus, few: u32, many: u32| if focus == Some(f) { many } else { few };
     let full = m.memory.truth.is_full();
+    let truth = &m.memory.truth;
+    let inside = || m.cpus.iter().filter(|c| matches!(c.doing, Doing::Inside(_)));
+    // Whether somebody inside has a line's block in its jump cache.
+    let known = |line: usize| inside().any(|c| c.jumps[line].is_some());
+    // The next one that slices take out is one of those.
+    let aimed = truth
+        .oldest()
+        .is_some_and(|region| (0..lines).any(|l| known(l) && truth.living(&key(l)).is_some_and(|entry| entry / REGION == region)));
     // Between two slices, stores to what is gone and jumps to it are what matters.
     let retiring = focus == Some(Focus::Retire) && m.cpus.iter().any(|c| matches!(c.doing, Doing::Retiring(_)));
+    let exposed = |line: usize| retiring && known(line) && truth.living(&key(line)).is_none();
     // Whose block a store just removed.
     let removing = |page: usize| m.cpus.iter().any(|c| matches!(c.doing, Doing::Removing(_, line, _) if line / 2 == page));
-    let known = m.cpus.iter().any(|c| matches!(c.doing, Doing::Inside(_)) && c.jumps.iter().any(Option::is_some));
+    // A page gives a tag once it has no block, and the last one to go should be one that a vCPU is in.
+    let last = |line: usize| {
+        let other = truth.living(&key(line ^ 1)).is_some();
+        let entry = truth.living(&key(line));
+        let used = entry.is_some() && (0..CPUS).any(|v| m.memory.at[v].get() == entry);
+        focus == Some(Focus::TagInside) && entry.is_some() && used != other
+    };
     for (v, cpu) in m.cpus.iter().enumerate() {
-        for line in 0..if retiring { lines } else { 0 } {
+        for line in 0..lines {
             match &cpu.doing {
-                Doing::Outside => add(8, Act::Store { v, line }),
-                Doing::Inside(_) if cpu.jumps[line].is_some() => add(8, Act::Find { v, line }),
+                Doing::Outside if exposed(line) => add(20, Act::Store { v, line }),
+                Doing::Outside if last(line) => add(8, Act::Store { v, line }),
+                Doing::Inside(_) if exposed(line) && cpu.jumps[line].is_some() => add(12, Act::Find { v, line }),
                 _ => {}
             }
         }
         match &cpu.doing {
             Doing::Outside if full => {
                 for n in [2, 6] {
-                    // Worth more when somebody can still get to the blocks.
-                    add(much(Focus::Retire, 1, if known { 10 } else { 2 }), Act::Slices { v, n });
+                    add(much(Focus::Retire, 1, if aimed { 15 } else { 1 }), Act::Slices { v, n });
                 }
                 if focus == Some(Focus::HostOffset) {
                     add(6, Act::Evict { v });
