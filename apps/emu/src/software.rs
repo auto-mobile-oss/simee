@@ -202,6 +202,11 @@ fn is_kvms_fault(fault: &str) -> bool {
     fault.contains("KVM") || fault.contains("entry failed (reason ")
 }
 
+/// The fault of a guest on `cpu` as it is printed: with the way to QEMU when it is KVM's. `named` is [`BOARD_VAR`]'s value.
+fn fault_text(fault: String, cpu: Cpu, named: Option<&str>) -> String {
+    if cpu == Cpu::Kvm && is_kvms_fault(&fault) { with_qemu_hint(&fault, named) } else { fault }
+}
+
 /// `failure`, one of KVM's, with the way to QEMU. `named` is [`BOARD_VAR`]'s value: `native` refuses
 /// `-accel off`.
 fn with_qemu_hint(failure: &str, named: Option<&str>) -> String {
@@ -245,8 +250,7 @@ fn run_own(inst: &instance::Instance, opts: &args::Opts, cpu: Cpu, launched: std
                 cfg = inst.x86_config(opts, launched, cpu)?;
             }
             emu_vmm::StopReason::Fault(msg) => {
-                let msg = if cpu == Cpu::Kvm && is_kvms_fault(&msg) { with_qemu_hint(&msg, named.as_deref()) } else { msg };
-                eprintln!("emu: guest fault: {msg}");
+                eprintln!("emu: guest fault: {}", fault_text(msg, cpu, named.as_deref()));
                 return Ok(1);
             }
             _ => {
@@ -440,6 +444,10 @@ pub fn boot(
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
+    // simee's own board's; QEMU has a limit of its own.
+    if let Board::Own(cpu) = board {
+        crate::limit_stops(&held, opts.verbose, move |fault| fault_text(fault, cpu, std::env::var(BOARD_VAR).ok().as_deref()));
+    }
     {
         let stop = stop.clone();
         let held = held.clone();
@@ -746,6 +754,20 @@ mod tests {
         assert_eq!(unused_qemu(Some("")), None);
         let line = unused_qemu(Some("/opt/q")).expect("a notice");
         assert!(line.contains("EMU_QEMU is set but not used") && line.contains("EMU_X86_BOARD=qemu") && !line.contains('\n'), "{line}");
+    }
+
+    #[test]
+    fn only_a_fault_of_kvms_on_kvm_is_told_the_way_to_qemu() {
+        for fault in ["vcpu0: entry failed (reason 0x80000021, cpu 3) (rip 0x0)", "vcpu0: KVM internal error 1"] {
+            assert_eq!(fault_text(fault.into(), Cpu::Kvm, None), with_qemu_hint(fault, None));
+            assert_eq!(fault_text(fault.into(), Cpu::Kvm, Some("native")), with_qemu_hint(fault, Some("native")));
+            for engine in [Engine::Translate, Engine::Interpret] {
+                assert_eq!(fault_text(fault.into(), Cpu::Soft(engine), None), fault, "KVM ran nothing");
+            }
+        }
+        for cpu in [Cpu::Kvm, Cpu::Soft(Engine::Translate)] {
+            assert_eq!(fault_text("vcpu0: triple fault (rip 0x0)".into(), cpu, None), "vcpu0: triple fault (rip 0x0)");
+        }
     }
 
     #[test]
