@@ -3,6 +3,8 @@
 //!
 //! `SIMEE_X86_ENGINE=interpret` runs it with the interpreter alone, and `SIMEE_X86_CPUS` says with how many vCPUs. The console goes to
 //! stderr.
+//!
+//! `SIMEE_X86_LAB` names an initramfs of `scripts/x86-scaling/lab.py`, for the test that runs it.
 #![cfg(target_os = "linux")]
 
 use std::io::Write;
@@ -20,9 +22,9 @@ use emu_vmm::x86::machine::{Board as Devices, load};
 use emu_vmm::x86::pio::{ClockNanos, GuestNanos, PioBus};
 use emu_vmm::x86::probe::{PROBE_LINE, initramfs};
 use emu_x86cpu::{CpuState, Segment, Table, seg};
-use simee_emu_x86soft::{Board, Clock, Config, End, Engine, Machine, Message, host_model};
+use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, Part, host_model};
 
-const RAM: u64 = 512 << 20;
+const RAM: u64 = 1 << 30;
 
 struct Hosts;
 
@@ -124,9 +126,21 @@ fn used() -> Duration {
 /// Boots until every one of `expect` has been in a line, and answers when each was, and the cores it used after that, idle. Fails after
 /// `patience`.
 fn boot(engine: Engine, cpus: usize, expect: &[&str], patience: Duration) -> (Vec<Duration>, f64) {
+    boot_with(engine, cpus, initramfs(PROBE_LINE), expect, patience, true, &mut |_, _| ())
+}
+
+/// The same with another initramfs, and `said` for each line of the console, with every vCPU's counters.
+fn boot_with(
+    engine: Engine,
+    cpus: usize,
+    initrd: Vec<u8>,
+    expect: &[&str],
+    patience: Duration,
+    rests: bool,
+    said: &mut dyn FnMut(&str, &dyn Fn() -> Vec<Counters>),
+) -> (Vec<Duration>, f64) {
     let path = std::env::var("SIMEE_X86_KERNEL").expect("SIMEE_X86_KERNEL names a kernel");
     let kernel = std::fs::read(&path).expect("the kernel");
-    let initrd = initramfs(PROBE_LINE);
     let cmdline = std::env::var("SIMEE_X86_CMDLINE")
         .unwrap_or_else(|_| "8250.nr_uarts=1 console=ttyS0 earlycon=uart8250,io,0x3f8,115200 no_timer_check panic=-1 rdinit=/init".into());
     let regions = ram_regions(RAM).expect("a size the board takes");
@@ -172,13 +186,14 @@ fn boot(engine: Engine, cpus: usize, expect: &[&str], patience: Duration) -> (Ve
         while found.contains(&None) && begin.elapsed() < patience && !over() {
             let Ok((at, line)) = console.recv_timeout(Duration::from_millis(50)) else { continue };
             eprintln!("{:9.3} | {line}", (at - begin).as_secs_f64());
+            said(&line, &|| (0..cpus).map(|cpu| machine.counters(cpu)).collect());
             for (seen, wanted) in found.iter_mut().zip(expect) {
                 if seen.is_none() && line.contains(wanted) {
                     *seen = Some(at - begin);
                 }
             }
         }
-        if !found.contains(&None) {
+        if rests && !found.contains(&None) {
             // What it still had to do.
             std::thread::sleep(Duration::from_secs(1));
             let (from, before) = (Instant::now(), used());
@@ -243,4 +258,48 @@ fn kernel_runs_its_first_program() {
     for _ in 0..times {
         boot(engine(), cpus, &expect, Duration::from_secs(600));
     }
+}
+
+/// What each of the lab's loads cost, from its `begin` to its `end`, of all vCPUs: `LAB count <load> <workers> <name>=<number> ...`, times in
+/// nanoseconds.
+#[test]
+#[ignore = "needs SIMEE_X86_KERNEL and SIMEE_X86_LAB; run it in release"]
+fn kernel_runs_the_scaling_lab() {
+    let initrd = std::fs::read(std::env::var("SIMEE_X86_LAB").expect("SIMEE_X86_LAB names an initramfs")).expect("the initramfs");
+    let sums = |all: Vec<Counters>| -> Vec<(String, u64)> {
+        type Of = fn(&Counters) -> u64;
+        let plain: [(&str, Of); 13] = [
+            ("tlb_misses", |c| c.tlb_misses),
+            ("walks", |c| c.walks),
+            ("blocks", |c| c.blocks),
+            ("lookups", |c| c.lookups),
+            ("entries", |c| c.entries),
+            ("interpreted", |c| c.interpreted),
+            ("polls_taken", |c| c.polls_taken),
+            ("invalidated", |c| c.invalidated),
+            ("watched_writes", |c| c.watched_writes),
+            ("return_misses", |c| c.return_misses),
+            ("evictions", |c| c.evictions),
+            ("split_locks", |c| c.split_locks),
+            ("yields", |c| c.yields),
+        ];
+        let plain = plain.into_iter().map(|(name, of)| (name.to_owned(), all.iter().map(of).sum()));
+        let times = Part::ALL.into_iter().flat_map(|part| {
+            let name = format!("{part:?}").to_lowercase();
+            let took = |of: fn(&Counters, Part) -> u64| all.iter().map(|c| of(c, part)).sum::<u64>();
+            [(format!("{name}_ns"), took(|c, p| c.spent.on(p).time().as_nanos() as u64)), (name, took(|c, p| c.spent.on(p).times))]
+        });
+        plain.chain(times).collect()
+    };
+    let mut before = Vec::new();
+    let cpus = cpus().0;
+    boot_with(engine(), cpus, initrd, &["LAB done"], Duration::from_secs(900), false, &mut |line, counters| {
+        if line.starts_with("LAB begin ") {
+            before = sums(counters());
+        } else if let Some(what) = line.strip_prefix("LAB end ") {
+            let load = what.rsplit_once(' ').map_or(what, |(load, _)| load);
+            let all = sums(counters()).into_iter().zip(&before).map(|((name, now), (_, was))| format!(" {name}={}", now - was));
+            println!("LAB count {load}{}", all.collect::<String>());
+        }
+    });
 }
