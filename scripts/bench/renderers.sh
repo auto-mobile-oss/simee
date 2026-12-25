@@ -5,6 +5,7 @@
 #                              [--settle S] [--window S] [--shots DIR] [--avd PREFIX] [--port N]
 #                              [--ref ARM] [--boot-gate SCRIPT] [--no-cold-init] [--cold-only] [--dry-run]
 #                              [--rounds N] [--quick] [--out DIR]
+#                              [--deep] [--fork-lib64 DIR] [--burn N] [--note TEXT]
 #
 # Arms (host Vulkan under gfxstream + the renderer's host GLES, ANGLE):
 #   mvk-metal     MoltenVK + ANGLE on Metal       -gpu host, ANDROID_EMU_VK_ICD=moltenvk,
@@ -17,6 +18,8 @@
 #   kk-swangle    KosmicKrisp + SwANGLE
 #   lavapipe      -gpu lavapipe (software Vulkan; host GLES as emu picks it)
 #   swiftshader   -gpu swiftshader (software Vulkan; host GLES as emu picks it)
+#   google, fork  the driver emu picks itself, no settings: google loads --lib64, fork loads
+#                 --fork-lib64 (renderer-default.sh compares the two, #2102)
 # Under -gpu host, ANDROID_EMU_VK_ICD=moltenvk or =kosmickrisp picks emu's driver (without it,
 # API 35 runs KosmicKrisp, #412, and API 34 MoltenVK, #495), and emu's configure_environment
 # (crates/emu-gfxstream/src/lib.rs) then sets ANDROID_EMU_VK_ICD, VK_DRIVER_FILES and
@@ -58,6 +61,22 @@
 # sys.boot_completed, plus its own settle. A boot that gets no slot is recorded as no-slot.
 # --dry-run prints the plan (images, arms, ICDs, AVD names, port) and exits: no build, no device.
 #
+# --deep adds what a change of default renderer has to show (#2102), and gates every round: each
+# arm's turn starts with quiet.sh, and each finished round is written to the result files, so a
+# refusal (exit 4) keeps the rounds before it. Both arms get an uncounted setup boot. On the warm boot:
+#   after the idle window  emu's footprint(1); 5 cold starts of Settings (force-stop, then
+#                          am start -W's TotalTime), their median
+#   after the swipes       --burn N CPU burners (the CPU count): the same cold starts and swipes
+#                          again, as "under load: ...". They go in a result of their own,
+#                          renderers-api<N>-loaded-*.json, which summarize.py check always
+#                          refuses: a busy-host reading (docs/research/bench-protocol.md, --load)
+#   after the screenshots  Settings drawn with GL, then with Vulkan (debug.hwui.renderer; the
+#                          pipeline is read back from gfxinfo), captured from the host (simee
+#                          screenshot) and the guest and compared; android-decode-check.sh (color
+#                          bars played through MediaCodec); adb reboot, and the home screen after it
+# In --deep the --ref arm's own shots are compared with its previous round's: the noise floor.
+# --note TEXT goes into every result's note.
+#
 # Defaults: --port 5700 (adb 5701), --avd bench-renderers-<pid> (the AVD is <prefix>-<api>),
 # --shots bench/results/renderers-shots. --quick: one round, --settle 20 --window 20.
 # Devices: the port must be even, and neither emulator-<port> nor emulator-<port+1> may be on
@@ -84,6 +103,10 @@ ref_arm=lavapipe
 cold_init=1
 cold_only=0
 dry=0
+deep=0
+fork_lib64=""
+burn=""
+extra_note=""
 while [ $# -gt 0 ]; do
   case $1 in
     --api)
@@ -138,6 +161,22 @@ while [ $# -gt 0 ]; do
       cold_only=1
       shift
       ;;
+    --deep)
+      deep=1
+      shift
+      ;;
+    --fork-lib64)
+      fork_lib64=$2
+      shift 2
+      ;;
+    --burn)
+      burn=$2
+      shift 2
+      ;;
+    --note)
+      extra_note=$2
+      shift 2
+      ;;
     --dry-run)
       dry=1
       shift
@@ -155,6 +194,8 @@ fi
 settle=${settle:-45}
 window=${window:-60}
 shots=${shots:-$BENCH_OUT/renderers-shots}
+burn=${burn:-$(ncpu)}
+case $burn in *[!0-9]*) bench_die "--burn $burn: a burner count, 0 or more" ;; *) ;; esac
 
 # --- Processes this run started ----------------------------------------------------------------
 
@@ -272,6 +313,11 @@ run_failed() {
   bench_sample "$1" "$2 boot: launch until sys.boot_completed, s" "$3"
   printf '%s\t%s boot\t%s\n' "$1" "$2" "$3" >>"$BENCH_WORK/failures.tsv"
 }
+# deep_split TSV PREFIX: TSV's samples with and without the "under load: " measures, in PREFIX-loaded.tsv
+# and PREFIX-quiet.tsv.
+deep_split() {
+  awk -F'\t' -v p="$2" '{ print > (p (index($3, "under load: ") == 1 ? "-loaded.tsv" : "-quiet.tsv")) }' "$1"
+}
 failure_note() {
   local f="$BENCH_WORK/failures.tsv"
   if [ -s "$f" ]; then
@@ -312,7 +358,7 @@ boot_arm() {
   BOOT_T0=$(now)
   # -renderer, not SIMEE_RENDERER: android_boot runs emu under `env -i`, which drops the caller's
   # environment, so the boots load the lib64 the cold init timed (--lib64, or emu's own choice).
-  android_boot "emu${envs:+:$envs}" "$AVD" "$port" "$log" -gpu "$(arm_gpu "$a")" -renderer "$lib64" "$@"
+  android_boot "emu${envs:+:$envs}" "$AVD" "$port" "$log" -gpu "$(arm_gpu "$a")" -renderer "$(arm_lib64 "$a")" "$@"
   local rc=$?
   gate_release
   INIT_MS=$(sed -n 's/.*renderer initialized in \([0-9]*\) ms.*/\1/p' "$log" | head -1)
@@ -326,8 +372,12 @@ stop_boot() {
 }
 # --- The arms (functions; $lib64 is set by the caller) ---------------------------------------
 
+# The renderer an arm loads: every arm --lib64, fork its own.
+arm_lib64() { if [ "$1" = fork ]; then echo "$fork_lib64"; else echo "$lib64"; fi; }
 label() {
   case $1 in
+    google) echo "Google prebuilt" ;;
+    fork) echo "simee fork" ;;
     mvk-metal) echo "MoltenVK + ANGLE-Metal" ;;
     mvk-swangle) echo "MoltenVK + SwANGLE" ;;
     kk-metal) echo "KosmicKrisp + ANGLE-Metal" ;;
@@ -369,7 +419,7 @@ init_env() {
 }
 arm_icd() {
   case $1 in
-    mvk-*) echo MoltenVK_icd.json ;;
+    mvk-* | google | fork) echo MoltenVK_icd.json ;;
     kk-*) echo libkosmickrisp_icd.json ;;
     lavapipe) echo lvp_icd.json ;;
     swiftshader) echo vk_swiftshader_icd.json ;;
@@ -407,8 +457,41 @@ fi
 # Arms whose ICD this renderer ships.
 usable=()
 for a in "${arm_list[@]}"; do
-  if [ -f "$lib64/vulkan/$(arm_icd "$a")" ]; then usable+=("$a"); else bench_log "arm $a skipped: no $(arm_icd "$a") in $lib64/vulkan (not downloaded)"; fi
+  if [ -f "$(arm_lib64 "$a")/vulkan/$(arm_icd "$a")" ]; then usable+=("$a"); else bench_log "arm $a skipped: no $(arm_icd "$a") in $(arm_lib64 "$a")/vulkan (not downloaded)"; fi
 done
+
+order_for() { # round -> the arms, reversed on even rounds
+  if [ $(($1 % 2)) = 0 ]; then
+    local i
+    for ((i = ${#usable[@]} - 1; i >= 0; i--)); do echo "${usable[i]}"; done
+  else printf '%s\n' "${usable[@]}"; fi
+}
+# The --deep dry run: every step of the run in order, with the command each one is.
+deep_plan() {
+  local v a r emu=${BENCH_EMU:-target/release/emu} serial="emulator-$port"
+  echo "  results: $BENCH_OUT/renderers-api<N>-<time>.json and renderers-api<N>-loaded-<time>.json"
+  [ "$cold_init" = 1 ] && for r in $(seq 1 "$BENCH_ROUNDS"); do
+    echo "init round $r: quiet.sh gate"
+    for a in $(order_for "$r"); do echo "  $a: emu -warm-renderer $(arm_lib64 "$a")   (new bundle id: Metal cache cold, then warm)"; done
+  done
+  for v in "${api_list[@]}"; do
+    echo "API $v: $emu -create-avd $avd_prefix-$v -sysdir $ANDROID_HOME/$(image_for "$v") -no-golden -cores 4 -memory 2048 -lcd $lcd"
+    for a in "${usable[@]}"; do echo "  setup boot, not counted: $a"; done
+    for r in $(seq 1 "$BENCH_ROUNDS"); do
+      for a in $(order_for "$r"); do
+        echo "API $v round $r $a: quiet.sh gate"
+        echo "  $emu -avd $avd_prefix-$v -port $port -no-window -no-audio -no-boot-anim -verbose -profile full -no-snapshot-save -gpu $(arm_gpu "$a") -renderer $(arm_lib64 "$a") -wipe-data"
+        echo "  the same without -wipe-data; sleep $settle; host CPU over $window s; footprint <emu pid>"
+        echo "  5 x adb -s $serial shell am force-stop com.android.settings; am start -W -a android.settings.SETTINGS"
+        echo "  scripts/android-jank.sh $serial <emu pid>"
+        echo "  $burn x yes; the 5 starts and android-jank.sh again; the burners stop"
+        echo "  shots: home, Gboard; for skiagl, skiavk: setprop debug.hwui.renderer, Settings, simee screenshot and screencap"
+        echo "  scripts/android-decode-check.sh $serial $shots/api$v-r$r-$a-decode"
+        echo "  adb -s $serial reboot; sys.boot_completed under a new boot_id; home screen shot; stop <emu pid>"
+      done
+    done
+  done
+}
 
 if [ "$dry" = 1 ]; then
   echo "renderers.sh plan (dry run: nothing built, created or booted)"
@@ -418,7 +501,7 @@ if [ "$dry" = 1 ]; then
   for a in "${arm_list[@]}"; do
     icd=$(arm_icd "$a")
     have=missing
-    [ -f "$lib64/vulkan/$icd" ] && have=present
+    [ -f "$(arm_lib64 "$a")/vulkan/$icd" ] && have=present
     printf '  arm %-12s %-26s -gpu %-11s ICD %s (%s) env: %s\n' "$a" "$(label "$a")" "$(arm_gpu "$a")" "$icd" "$have" "$(arm_env "$a")"
   done
   for v in "${api_list[@]}"; do
@@ -427,6 +510,7 @@ if [ "$dry" = 1 ]; then
     [ -f "$img/system.img" ] && have=installed
     echo "  API $v: $img ($have), AVD $avd_prefix-$v"
   done
+  [ "$deep" = 1 ] && deep_plan
   exit 0
 fi
 
@@ -436,8 +520,12 @@ if [ "$cold_only" = 0 ]; then
   android_env
   android_port "$port"
 fi
+if [ "$deep" = 1 ] && [ "$cold_only" = 0 ]; then
+  for t in ffmpeg javac footprint timeout; do command -v "$t" >/dev/null 2>&1 || bench_skip "--deep needs $t"; done
+fi
 bench_start renderers
 emu_ready
+[ "$deep" = 1 ] && [ "$cold_only" = 0 ] && simee_ready
 mkdir -p "$shots"
 serial="emulator-$port"
 # Private AVD home: this run's AVDs never land in (or collide with) ~/.android/avd; the directory
@@ -453,12 +541,6 @@ if [ "$cold_only" = 0 ]; then
 fi
 adb_() { "$BENCH_ADB" -s "$serial" "$@"; }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
-order_for() { # round -> the arms, reversed on even rounds
-  if [ $(($1 % 2)) = 0 ]; then
-    local i
-    for ((i = ${#usable[@]} - 1; i >= 0; i--)); do echo "${usable[i]}"; done
-  else printf '%s\n' "${usable[@]}"; fi
-}
 
 # --- Cold renderer init ------------------------------------------------------------------------
 
@@ -477,13 +559,14 @@ init_once() { # arm exe -> seconds, or "failed"
   local envs=() t0 rc
   IFS=, read -r -a envs <<<"$(init_env "$1")"
   t0=$(now)
-  env ${envs[@]+"${envs[@]}"} "$2" -warm-renderer "$lib64" >>"$BENCH_WORK/init.log" 2>&1
+  env ${envs[@]+"${envs[@]}"} "$2" -warm-renderer "$(arm_lib64 "$1")" >>"$BENCH_WORK/init.log" 2>&1
   rc=$?
   if [ "$rc" = 0 ]; then since "$t0" 3; else echo failed; fi
 }
 cold_inits() {
   local a id dir n=0 c w
   for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
+    [ "$deep" = 1 ] && bench_gate
     for a in $(order_for "$BENCH_ROUND"); do
       n=$((n + 1))
       id=$(printf 'dev.simee.%s' "$(printf '%03d' $((($$ + n) % 1000)))")
@@ -539,11 +622,14 @@ shot() {
   adb_ exec-out screencap -p >"$shots/$1-$2.png"
   adb_ exec-out screencap >"$BENCH_WORK/$1-$2.raw"
 }
-# The reference arm's latest shot of the same screen on this API (ARM TAG WHAT), if it has one.
+# The reference arm's latest shot of the same screen on this API (ARM TAG WHAT), if it has one. The
+# reference arm itself has none, except in --deep: its own from an earlier round.
 ref_raw() {
-  [ "$1" != "$ref_arm" ] || return 0
+  [ "$1" != "$ref_arm" ] || [ "$deep" = 1 ] || return 0
   local r
-  for r in "$BENCH_WORK/${2%%-r*}"-r*-"$ref_arm-$3.raw"; do [ -s "$r" ] && echo "$r"; done | tail -1
+  for r in "$BENCH_WORK/${2%%-r*}"-r*-"$ref_arm-$3.raw"; do
+    [ "$r" != "$BENCH_WORK/$2-$3.raw" ] && [ -s "$r" ] && echo "$r"
+  done | tail -1
 }
 correctness() {
   local a=$1 tag=$2 line ref w h
@@ -576,6 +662,122 @@ correctness() {
   adb_ shell input keyevent KEYCODE_BACK
   adb_ shell input keyevent KEYCODE_HOME
 }
+# --- --deep: what a change of default renderer has to show ---------------------------------------
+
+adb_t() { with_timeout "$BENCH_ADB" -s "$serial" "$@"; }
+simee_() { ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" SIMEE_IN_PROCESS=1 with_timeout "$@"; }
+# The median TotalTime of 5 cold starts of Settings, ms.
+cold_starts() {
+  local v
+  v=$(for _ in 1 2 3 4 5; do
+    adb_t shell am force-stop com.android.settings
+    sleep 1
+    adb_t shell am start -W -a android.settings.SETTINGS | tr -d '\r' | awk -F': *' '/TotalTime/ { print $2; exit }'
+  done | median)
+  echo "${v:-failed}"
+}
+# deep_idle LABEL, deep_loaded LABEL: the samples beside the idle window, and with the burners up.
+deep_idle() {
+  local v
+  v=$(footprint --noCategories -f bytes "$BOOT_PID" 2>/dev/null | awk 'match($0, /Footprint: [0-9]+ B/) { split(substr($0, RSTART, RLENGTH), a, " "); printf "%.0f\n", a[2] / 1048576; exit }')
+  bench_sample "$1" "footprint of emu after the idle window, MB" "${v:-failed}"
+  bench_sample "$1" "cold app launch of Settings, ms" "$(cold_starts)"
+}
+deep_loaded() {
+  local line
+  bench_burn_start "$burn"
+  bench_sample "$1" "under load: cold app launch of Settings, ms" "$(cold_starts)"
+  line=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "$serial" "$BOOT_PID")
+  bench_sample "$1" "under load: swipes: janky frames, %" "$(jank_field janky_pct "$line")"
+  bench_sample "$1" "under load: swipes: frame time p90, ms" "$(jank_field p90 "$line")"
+  bench_burn_stop
+}
+# host_shot TAG WHAT: the host's composed frame as $shots/TAG-WHAT.png and $BENCH_WORK/TAG-WHAT.raw, the
+# latter with screencap's header (8 bytes: width, height). Fails when there is none.
+host_shot() {
+  local png="$shots/$1-$2.png" raw="$BENCH_WORK/$1-$2.raw"
+  rm -f "$png" "$raw"
+  simee_ "$BENCH_SIMEE" screenshot "$AVD" "$png" >>"$BENCH_WORK/shots.log" 2>&1 || return 1
+  python3 -I -c '
+import struct, subprocess, sys
+png, raw = sys.argv[1:]
+w, h = struct.unpack(">II", open(png, "rb").read(24)[16:24])
+px = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", png, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], stdout=subprocess.PIPE, check=True).stdout
+assert len(px) == w * h * 4, "short frame"
+open(raw, "wb").write(struct.pack("<II", w, h) + px)' "$png" "$raw" 2>>"$BENCH_WORK/shots.log"
+}
+# host_check ARM TAG WHAT NAME [GUEST_RAW]: a host frame's samples: blank or not, against the
+# guest's own capture, against the reference arm's.
+host_check() {
+  local l line ref
+  l=$(label "$1")
+  if ! host_shot "$2" "$3"; then
+    bench_log "$1: no host frame of $4: $(tail -1 "$BENCH_WORK/shots.log")"
+    bench_sample "$l" "$4, host frame: share of the dominant color" failed
+    return 0
+  fi
+  line=$(score 0.06 "$BENCH_WORK/$2-$3.raw" ${5:+"$5"})
+  bench_sample "$l" "$4, host frame: share of the dominant color" "$(field flat "$line")"
+  [ -n "${5:-}" ] && bench_sample "$l" "$4, host frame: pixels differing from the guest's capture, %" "$(field diff "$line")"
+  ref=$(ref_raw "$1" "$2" "$3")
+  [ -n "$ref" ] && bench_sample "$l" "$4, host frame: pixels differing from the reference arm's, %" \
+    "$(field diff "$(score 0.06 "$BENCH_WORK/$2-$3.raw" "$ref")")"
+  return 0
+}
+deep_checks() {
+  local a=$1 tag=$2 l log=$3 name pipe want was rc b0 b1 t0 s="" deadline
+  l=$(label "$a")
+  # Vulkan composition under a GL guest shows video as green (#1542); emu says when it falls back.
+  bench_sample "$l" "emu composes as the guest's GLES needs (1 = yes)" "$(grep -q 'composing with Vulkan' "$log" && echo 0 || echo 1)"
+  was=$(adb_t shell getprop debug.hwui.renderer | tr -d '\r')
+  for name in GL Vulkan; do
+    if [ "$name" = GL ]; then pipe=skiagl want=OpenGL; else pipe=skiavk want=Vulkan; fi
+    adb_t shell setprop debug.hwui.renderer "$pipe"
+    adb_t shell am force-stop com.android.settings
+    adb_t shell am start -W -a android.settings.SETTINGS >/dev/null
+    sleep 4
+    grep -q "Pipeline=.*$want" < <(adb_t shell dumpsys gfxinfo com.android.settings)
+    rc=$?
+    bench_sample "$l" "Settings on $name: drawn with it (1 = yes)" "$((rc == 0))"
+    shot "$tag" "app-$name"
+    host_check "$a" "$tag" "app-$name-host" "Settings on $name" "$BENCH_WORK/$tag-app-$name.raw"
+  done
+  adb_t shell setprop debug.hwui.renderer "'$was'"
+  adb_t shell input keyevent KEYCODE_HOME
+  BENCH_CALL_TIMEOUT=240 simee_ env SIMEE="$BENCH_SIMEE" "$BENCH_REPO/scripts/android-decode-check.sh" "$serial" "$shots/$tag-decode" >"$shots/$tag-decode.txt" 2>&1 </dev/null
+  rc=$?
+  # Any status but 0 and 1 is a check that couldn't run (a missing tool, a timeout), not a wrong picture.
+  case $rc in 0) rc=1 ;; 1) rc=0 ;; *) rc=failed ;; esac
+  bench_sample "$l" "video: decoded bars on the host and guest captures, no abort (1 = yes)" "$rc"
+  b0=$(adb_t shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
+  if [ -z "$b0" ]; then
+    bench_sample "$l" "guest reboot: until sys.boot_completed, s" failed
+    return 0
+  fi
+  t0=$(now)
+  adb_t reboot >/dev/null 2>&1
+  deadline=$((SECONDS + 300))
+  while [ "$SECONDS" -lt "$deadline" ] && boot_alive; do
+    b1=$(adb_t shell 'cat /proc/sys/kernel/random/boot_id; getprop sys.boot_completed' 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+    case $b1 in
+      "$b0 "* | "") ;;
+      *" 1 ")
+        s=$(since "$t0")
+        break
+        ;;
+      *) ;;
+    esac
+    sleep 0.5
+  done
+  bench_sample "$l" "guest reboot: until sys.boot_completed, s" "${s:-never}"
+  [ -n "$s" ] || return 0
+  launcher_s "$serial" "$(now)" 120 >/dev/null
+  sleep 5
+  adb_t shell input keyevent KEYCODE_HOME
+  sleep 3
+  host_check "$a" "$tag" reboot "home screen after a guest reboot"
+}
+
 # The warm boot's measures, after boot_arm: returns 1 when emu died (crashed) before they were
 # complete and 2 when the CPU reading is unusable. The caller drops the samples of such a run.
 warm_measure() {
@@ -597,6 +799,7 @@ warm_measure() {
   idle=$(awk -v a="$c0" -v b="$c1" -v w="$w" 'BEGIN { printf "%.1f", 100 * (b - a) / w }')
   case $idle in -* | "") return 2 ;; *) ;; esac
   bench_sample "$l" "idle host CPU, % of a core (${settle} s after boot, over ${window} s)" "$idle"
+  [ "$deep" = 1 ] && deep_idle "$l"
   line=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "$serial" "$BOOT_PID") || bench_log "$a: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
   boot_alive || return 1
   bench_log "$a: $line"
@@ -607,8 +810,29 @@ warm_measure() {
   r=$(rss_mb "$BOOT_PID")
   [ "${r:-0}" -gt "$peak" ] && peak=$r
   bench_sample "$l" "peak RSS (boot, or after the swipes), MB" "$peak"
+  [ "$deep" = 1 ] && deep_loaded "$l"
   correctness "$a" "api$api-r$BENCH_ROUND-$a"
+  [ "$deep" = 1 ] && deep_checks "$a" "api$api-r$BENCH_ROUND-$a" "$BENCH_WORK/api$api-r$BENCH_ROUND-$a-warm.log"
   boot_alive || return 1
+}
+# api_finish API: writes the API's result from the samples so far (--deep: after every round, over the
+# same files, the loaded measures in a result of their own).
+api_finish() {
+  local arms note loaded
+  arms=$(for a in "${usable[@]}"; do label "$a"; done | paste -sd, -)
+  failure_note >"$BENCH_WORK/failure-note.txt"
+  note="API $1 google_apis arm64 (AVD created ${AVD_MODE:-fresh}), 4 vCPUs, 2 GB, $lcd; -no-window -no-audio -no-boot-anim -no-snapshot-save; renderer $lib64${fork_lib64:+, fork $fork_lib64}; shots in $shots; $BENCH_ROUND first boots and $BENCH_ROUND warm boots per arm. $(cat "$BENCH_WORK/failure-note.txt")${extra_note:+ $extra_note}"
+  if [ "$deep" = 0 ]; then
+    bench_finish "$arms" "$note"
+    return
+  fi
+  rm -f "$BENCH_WORK/split-quiet.tsv" "$BENCH_WORK/split-loaded.tsv"
+  deep_split "$BENCH_SAMPLES" "$BENCH_WORK/split"
+  BENCH_SAMPLES="$BENCH_WORK/split-quiet.tsv" BENCH_RESULT="$BENCH_OUT/$BENCH_NAME-$API_STAMP.json" bench_finish "$arms" "$note"
+  [ -s "$BENCH_WORK/split-loaded.tsv" ] || return 0
+  loaded="$BENCH_NAME-loaded"
+  BENCH_NAME="$loaded" BENCH_SAMPLES="$BENCH_WORK/split-loaded.tsv" BENCH_RESULT="$BENCH_OUT/$loaded-$API_STAMP.json" \
+    BENCH_LOAD="{\"burn_threads\": $burn}" bench_finish "$arms" "$note"
 }
 run_api() {
   local api=$1 a l rc
@@ -618,11 +842,15 @@ run_api() {
   : >"$BENCH_WORK/failures.tsv"
   # The AVD's very first boot formats /data; uncounted, so each arm's first boot is a -wipe-data.
   BENCH_ROUND=0
-  boot_arm "${usable[0]}" "$BENCH_WORK/api$api-setup.log" && bench_log "API $api setup boot ${BOOT_S}s (not counted)"
-  stop_boot
+  for a in "${usable[@]}"; do
+    boot_arm "$a" "$BENCH_WORK/api$api-setup-$a.log" && bench_log "API $api setup boot of $a ${BOOT_S}s (not counted)"
+    stop_boot
+    [ "$deep" = 1 ] || break
+  done
   for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     for a in $(order_for "$BENCH_ROUND"); do
       l=$(label "$a")
+      [ "$deep" = 1 ] && bench_gate
       # First boot.
       buf_begin
       if boot_arm "$a" "$BENCH_WORK/api$api-r$BENCH_ROUND-$a-first.log" -wipe-data; then
@@ -660,6 +888,7 @@ run_api() {
       esac
       stop_boot
     done
+    [ "$deep" = 1 ] && api_finish "$api" >/dev/null
   done
   failure_note >"$BENCH_WORK/failure-note.txt"
   bench_log "API $api: $(cat "$BENCH_WORK/failure-note.txt")"
@@ -670,7 +899,7 @@ if [ "$cold_init" = 1 ]; then
   BENCH_NAME=renderers-init
   cold_inits
   bench_finish "$(for a in "${usable[@]}"; do label "$a"; done | paste -sd, -)" \
-    "emu -warm-renderer $lib64 (an API 36 boot's renderer init, no guest), timed from launch to exit; cold: a copy of emu under a new bundle id, so Metal's shader cache for it is empty; warm: the same copy again."
+    "emu -warm-renderer $lib64${fork_lib64:+, fork $fork_lib64} (an API 36 boot's renderer init, no guest), timed from launch to exit; cold: a copy of emu under a new bundle id, so Metal's shader cache for it is empty; warm: the same copy again.${extra_note:+ $extra_note}"
   : >"$BENCH_SAMPLES"
 fi
 [ "$cold_only" = 1 ] && exit 0
@@ -680,8 +909,9 @@ for api in "${api_list[@]}"; do
     continue
   fi
   BENCH_NAME="renderers-api$api"
+  API_STAMP=$(date +%Y%m%d-%H%M%S)
+  [ "$deep" = 1 ] && python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-start.json"
   run_api "$api"
-  bench_finish "$(for a in "${usable[@]}"; do label "$a"; done | paste -sd, -)" \
-    "API $api google_apis arm64 (AVD created ${AVD_MODE:-fresh}), 4 vCPUs, 2 GB, $lcd; -no-window -no-audio -no-boot-anim -no-snapshot-save; renderer $lib64; shots in $shots; $BENCH_ROUNDS first boots and $BENCH_ROUNDS warm boots per arm. $(cat "$BENCH_WORK/failure-note.txt")"
+  api_finish "$api"
   : >"$BENCH_SAMPLES"
 done
