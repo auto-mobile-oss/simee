@@ -143,6 +143,10 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   `ensureTap: false` is as if absent: `preTapStability` and `retryIfNoChange` stand as written. Like
   `preTapStability`, the keys are not read on iOS or on a tap at `x` and `y`: they are listed among the
   step's ignored keys and the tap goes as it would without them.
+- **After `launchApp` and a swipe** (#4982) the runner waits as AutoMobile does, so the next step doesn't act on the
+  screen before it: a launch until a window of the app is on screen (5 s at most), then either until two reads 150 ms
+  apart agree (2.5 s at most). A wait that runs out doesn't fail the step. It costs about 0.4 s on a still screen. The
+  run's `wait_settled` sets the limit of the second wait, and `wait_settled: false` turns both off.
 - **`ensureChecked: true`** or `false` on a `tapOn` with a selector (#5109, both platforms) is `tap`'s `ensure_checked`: the
   toggle is read, tapped only when it is in the other state, and read again; a toggle that didn't flip fails the step.
   `preTapStability`, `ensureTap` and `retryIfNoChange` are not read beside it (a second tap would flip it back) and are

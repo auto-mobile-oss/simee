@@ -1408,6 +1408,7 @@ impl Dispatch for Shots {
                     Ok(json!({"ok": true}))
                 }
             }
+            "launch" | "swipe" => Ok(json!({"ok": true})),
             other => Err(format!("fake: no method {other}")),
         }
     }
@@ -2105,4 +2106,50 @@ fn a_wait_for_absence_needs_a_read_of_the_app() {
     let rec = holding(&mut Shots::new(vec![blank]), "absent", yaml);
     assert_eq!(rec["status"], "failed", "{rec}");
     assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("not shown to be gone")), "{rec}");
+}
+
+// ---- The wait after a launch and a swipe (#4982) ----------------------------------------------------
+
+/// `save_at` as the app `app` shows it.
+fn save_in(app: &str, y: i64) -> Value {
+    let mut frame = save_at(y, false);
+    frame["windows"][0]["app"] = json!(app);
+    frame
+}
+
+#[test]
+fn a_launch_waits_for_the_apps_window_and_a_still_screen() {
+    let yaml = "name: l\nsteps:\n  - tool: launchApp\n    appId: a.b\n  - tool: tapOn\n    text: Save\n";
+    let mut f = Shots::new(vec![save_in("the.launcher", 200), save_in("a.b", 300), save_in("a.b", 600), save_in("a.b", 600)]);
+    let rec = holding(&mut f, "launch_waits", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(650), "where it came to rest");
+}
+
+#[test]
+fn a_swipe_waits_until_the_list_rests() {
+    let yaml =
+        "name: s\nsteps:\n  - tool: swipeAt\n    from: { x: 10, y: 900 }\n    to: { x: 10, y: 100 }\n  - tool: tapOn\n    text: Save\n";
+    let moving = || vec![save_at(900, false), save_at(500, false), save_at(300, false), save_at(300, false)];
+    let mut f = Shots::new(moving());
+    assert_eq!(holding(&mut f, "swipe_waits", yaml)["status"], "passed");
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(350));
+    // Turned off, the tap goes where the element was seen first.
+    let mut f = Shots::new(moving());
+    let d = dir("swipe_no_wait");
+    let req = parse_request(&json!({"plan": yaml, "run": "swipe_no_wait", "wait_settled": false})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!((&rec["status"], f.sent("tap")[0]["y"].as_i64()), (&json!("passed"), Some(950)));
+}
+
+#[test]
+fn an_app_that_never_shows_does_not_fail_its_launch() {
+    let mut f = Shots::new(vec![save_in("another.app", 200)]);
+    let mut clock = Ticks::default();
+    let d = dir("launch_never_shows");
+    let yaml = "name: l\nsteps:\n  - tool: launchApp\n    appId: a.b\n";
+    let req = parse_request(&json!({"plan": yaml, "run": "launch_never_shows"})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert!((5000..8000).contains(&clock.0), "bounded: {} ms", clock.0);
 }
