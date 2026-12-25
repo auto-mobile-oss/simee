@@ -53,6 +53,20 @@ public final class Load {
 
     public static void main(String[] args) {
         String[] names = {"hash maps and strings", "sorting strings", "arithmetic on arrays", "allocating trees"};
+        // The number of one of them and how often: each pass alone.
+        if (args.length == 2) {
+            for (int pass = 0; pass < Integer.parseInt(args[1]); pass++) {
+                long t = System.nanoTime();
+                switch (args[0]) {
+                    case "0": maps(); break;
+                    case "1": sorts(); break;
+                    case "2": numbers(); break;
+                    default: garbage();
+                }
+                System.out.println("pass " + pass + "\t" + (System.nanoTime() - t) / 1e6);
+            }
+            return;
+        }
         double[][] ms = new double[names.length][12];
         for (int pass = 0; pass < 12; pass++) {
             for (int w = 0; w < names.length; w++) {
