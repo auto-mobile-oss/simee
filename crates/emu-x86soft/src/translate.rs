@@ -909,7 +909,7 @@ mod tests {
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = CODE;
         let place = cpu.place().expect("mapped");
-        assert!(cpu.find(code, &place, false).is_ok());
+        assert!(cpu.find(code, &place, false, false, false).is_ok());
         assert_eq!(cpu.ahead.unit.source_len as usize, bytes.len());
         // A store to its last line takes it away, and none to the next one does.
         assert_eq!(code.store(CODE + 512, 1, || ()).gone().len(), 0);

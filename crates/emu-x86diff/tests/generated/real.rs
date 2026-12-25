@@ -58,7 +58,7 @@ fn compare(cases: u64) {
     let plan = Plan { modes: vec![Mode::Bits64], groups: GROUPS.to_vec(), cases, threads, cut, ..Plan::default() };
     let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
     let run = |shared: bool| {
-        let generated = || {
+        let generated = move || {
             let mut engine = Generated::new();
             engine.shared = shared;
             Ok(Box::new(engine) as Box<dyn Engine>)
