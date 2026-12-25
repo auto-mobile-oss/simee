@@ -1,0 +1,155 @@
+name: x86 bench
+
+# Boots API 36 on simee's own x86-64 CPU, one vCPU, from two or more branches or commits: each built here, all booted on
+# one runner in alternated rounds, beside patched QEMU without KVM as the fixed reference. It prints one table.
+#
+# To start it, from any checkout or worktree of this repository:
+#
+#   git fetch origin
+#   git show origin/work/x86-seam:.github/x86-bench-start.sh > /tmp/x86-bench-start.sh
+#   bash /tmp/x86-bench-start.sh links "refs: work/4830-seam work/x86-links"
+#
+# `links` is any name of your own; a second start under the same name cancels the first. Settings, one an argument:
+#
+#   refs: A B ...            what to compare, up to six; the first is the one to compare with
+#   rounds: 3                timed boots of each
+#   until: zygote            or `completed`, about four times as long
+#   references: qemu qemu4   patched QEMU with one and four vCPUs; also `kvm`, or `none`
+#   counts: yes              `no` leaves out the profile and the counted boot
+#   with: work/4830-seam     merged into a ref that has no `hv/soft_x86.rs`; a conflict fails the build
+#   cpu: soft                `kvm` boots the refs as they are with KVM
+#
+# To read the table: `gh run view <run> -R auto-mobile-oss/simee --log | sed -n '/=== TABLE/,/=== END/p'`, or the artifact
+# `x86-bench`, which also has each boot's log and the whole profile.
+#
+# Compare columns of one run only: runners have different CPUs. Times are the host's, from the start of `emu`. Every boot
+# starts from the same disk. The profile and the counts are boots of their own, and the counts a build of its own
+# (`.github/x86-bench.py` puts the counters in), so no timed boot pays for them.
+#
+# This lane's branch only, never for main.
+on:
+  push:
+    branches: ['x86-bench/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      arms: ${{ steps.plan.outputs.arms }}
+      settings: ${{ steps.plan.outputs.settings }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - id: plan
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: python3 -I .github/x86-bench.py plan
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        arm: ${{ fromJSON(needs.plan.outputs.arms) }}
+    env:
+      # As shipped, but with the names `perf` needs.
+      CARGO_PROFILE_DIST_STRIP: none
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      COUNTS: ${{ fromJSON(needs.plan.outputs.settings).counts }}
+      CPU: ${{ fromJSON(needs.plan.outputs.settings).cpu }}
+      MERGE: ${{ matrix.arm.merge }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.arm.sha }}
+          path: src
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - name: Merge the seam in
+        if: matrix.arm.merge != ''
+        run: git -C src -c user.name=bench -c user.email=bench@localhost merge --no-edit "$MERGE"
+      - name: Build
+        working-directory: src
+        run: |
+          mkdir -p ../bin
+          cargo build --locked --profile dist -p simee-emu
+          cp ../target/dist/emu ../bin/timed
+      - name: Build with counters
+        if: env.COUNTS == 'yes' && env.CPU == 'soft'
+        run: |
+          python3 -I .github/x86-bench.py count src
+          cd src
+          cargo build --locked --profile dist -p simee-emu
+          cp ../target/dist/emu ../bin/counted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.arm.name }}
+          path: bin/
+          retention-days: 3
+
+  boot:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      ARMS: ${{ needs.plan.outputs.arms }}
+      SETTINGS: ${{ needs.plan.outputs.settings }}
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: bins
+      - name: Packages
+        run: |
+          for bin in bins/bin-*; do mv "$bin" "bins/${bin#bins/bin-}"; done
+          chmod +x bins/*/*
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: Provision API 36
+        run: |
+          bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
+          bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
+          bins/a/timed -provision-renderer
+          "$ANDROID_HOME/platform-tools/adb" start-server
+      - name: Boots
+        run: python3 -I .github/x86-bench.py boot
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-bench
+          path: out/
+          if-no-files-found: ignore
