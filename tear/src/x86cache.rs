@@ -322,6 +322,8 @@ pub struct Machine {
     filled: u64,
     evictions: u32,
     bug: Option<String>,
+    /// The line that an exit was linked to last, until somebody stores to it.
+    linked: Option<usize>,
 }
 
 type Outcome = Result<(), Failure>;
@@ -349,6 +351,7 @@ impl Machine {
             filled: 0,
             evictions: 0,
             bug,
+            linked: None,
         };
         for line in 0..if warm { LINES } else { 0 } {
             m.act(Act::Translate { v: 0, line })?;
@@ -386,8 +389,13 @@ impl Machine {
         {
             self.memory.keep.set(self.planted(LATE_PATCH));
             let link = Link { from, exit: 0, to };
-            if self.cache.link(link, &*self.memory) == Linked::Later {
-                self.cache.link_all(&[link], &*self.memory);
+            let made = match self.cache.link(link, &*self.memory) {
+                Linked::Done => true,
+                Linked::Never => false,
+                Linked::Later => self.cache.link_all(&[link], &*self.memory) == 1,
+            };
+            if made {
+                self.linked = Some(line);
             }
             self.memory.keep.set(false);
             self.cpus[v].late = self.memory.kept.take();
@@ -648,6 +656,7 @@ impl Machine {
         let (stepped, removed) = cache.store(at, 8, &*memory, || {
             let before = across.filter(|a| a.1).map_or(Ok(()), |(w, _)| self.step(w));
             self.ram[line] += 1;
+            self.linked = self.linked.filter(|&l| l != line);
             let after = across.filter(|a| !a.1).map_or(Ok(()), |(w, _)| self.step(w));
             before.and(after)
         });
@@ -763,6 +772,9 @@ impl Test for BlocksTest {
         let blocks = 1 - first;
         // One page is enough for the race, and is hit more often.
         let lines = if self.first { 2 } else { LINES };
+        // Both races are short: a store to the line that was just linked to, and a translation from a page with a store on its way.
+        let store = |line: usize| if m.linked == Some(line) { 1 + 11 * blocks } else { 1 };
+        let translate = |line: usize| if m.cpus.iter().any(|c| c.landing.is_some_and(|l| l / 2 == line / 2)) { 1 + 5 * first } else { 1 };
         let busy = |v: usize| !matches!(m.cpus[v].doing, Doing::Outside | Doing::Inside(_));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
@@ -773,11 +785,11 @@ impl Test for BlocksTest {
                         add(1 + 8 * (first - once), Act::Tag { v, page });
                     }
                     for line in 0..lines {
-                        add(3, Act::Translate { v, line });
-                        add(2, Act::Store { v, line });
+                        add(3 * translate(line), Act::Translate { v, line });
+                        add(2 * store(line), Act::Store { v, line });
                         for w in (0..CPUS).filter(|&w| w != v && busy(w)) {
-                            add(1, Act::StoreAcross { v, line, w, before: true });
-                            add(1, Act::StoreAcross { v, line, w, before: false });
+                            add(store(line), Act::StoreAcross { v, line, w, before: true });
+                            add(store(line), Act::StoreAcross { v, line, w, before: false });
                         }
                     }
                 }
