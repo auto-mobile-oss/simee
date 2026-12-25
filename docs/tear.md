@@ -113,7 +113,8 @@ runs every night on Linux:
 
 1. `scripts/tear.sh test --runs 2000 --seed 1 --time 25m --keep-going`. The seed is fixed, so a
    night's failure repeats with the same command.
-2. `scripts/tear.sh plant --runs 300`: every model's planted bug must still fail.
+2. `scripts/tear.sh plant --runs 2000`: every model's planted bug must still fail. Each stops at its first failure, so only a bug
+   that isn't found takes them all.
 3. The job summary lists each model's result, with the failed assertion and the replay command.
    The log and Tear's JSON report are uploaded as the run's artifact.
 

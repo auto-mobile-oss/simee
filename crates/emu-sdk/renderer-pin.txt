@@ -1,6 +1,8 @@
 # The gfxstream renderer simee releases from its fork, auto-mobile-oss/gfxstream (#3098): one tag
 # and, per host, one archive pinned by size and SHA-256. `emu -provision-renderer` reads this file
-# (crates/emu-sdk/src/fork.rs); a new release edits it and nothing else. Google's prebuilt is
+# (crates/emu-sdk/src/fork.rs). A new release edits it, adds its macos-arm64 build to FORK_BUILDS
+# (crates/emu-gfxstream/src/lib.rs, whose doc says what to check first; a test fails without it)
+# and refreshes crates/emu-gfxstream/exports.txt. Google's prebuilt is
 # the default on macOS and x86_64 Windows and the fallback on x86_64 Linux; arm64 Linux and arm64 Windows have none.
 #
 # release: the fork's tag; the archives are its release assets.

@@ -39,6 +39,8 @@ pub struct GpuSpec {
     /// The guest composer's vsync rate (`hw.lcd.vsync`): a Vulkan-only renderer's post notices
     /// expect a post once per frame of it.
     pub vsync_hz: u32,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
 }
 
 /// A machine to boot: the kernel, the disks and what every device is connected to.

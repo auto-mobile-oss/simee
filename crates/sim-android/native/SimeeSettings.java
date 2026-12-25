@@ -1604,8 +1604,8 @@ public final class SimeeSettings {
         }
 
         /**
-         * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`,
-         * `system`, `clock`, `widgets`, `tasks` and `device_resources` make, and no others.
+         * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`, `system`,
+         * `clock`, `widgets`, `tasks`, `device_resources` and `intent`'s dry run make, and no others.
          */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
@@ -1625,7 +1625,9 @@ public final class SimeeSettings {
                     return args[0].equals("grant") || args[0].equals("revoke") || args[0].equals("dump")
                             || (args[0].equals("list") && args.length > 1 && args[1].equals("packages"))
                             || args[0].equals("enable") || args[0].equals("disable") || args[0].equals("disable-user")
-                            || args[0].equals("disable-until-used") || args[0].equals("default-state");
+                            || args[0].equals("disable-until-used") || args[0].equals("default-state")
+                            || args[0].equals("query-activities") || args[0].equals("resolve-activity")
+                            || args[0].equals("query-services") || args[0].equals("query-receivers");
                 case "activity": return args[0].equals("get-current-user");
                 case "role": return args[0].equals("get-role-holders");
                 case "alarm": return args[0].equals("set-time");

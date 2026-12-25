@@ -480,7 +480,7 @@ fn old_split_settings_migrate_to_the_selected_pane() {
 }
 
 /// The a11y node keyed `key` in Rune's accessibility dump, depth first.
-fn a11y_node(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+fn a11y_node(v: &rune::rune_json::Value, key: &str) -> Option<rune::rune_json::Value> {
     if v["key"] == key {
         return Some(v.clone());
     }
