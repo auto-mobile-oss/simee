@@ -399,12 +399,19 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         "startup_time" => {
             let (package, kind, runs) = startup_request(p)?;
-            let t = d.adb(android)?.startup_time(package, kind, runs)?;
+            let setup = crate::startup::android_setup(p, kind)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs, setup)?;
             let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
             if !t.discarded.is_empty() {
                 answer["discarded"] = json!(t.discarded);
+            }
+            if setup.fully_drawn.is_some() {
+                answer["fully_drawn"] = crate::startup::fully_drawn(&t.fully_drawn);
+            }
+            if let Some(compiled) = t.compiled {
+                answer["compiled"] = json!(compiled);
             }
             Ok(answer)
         }
@@ -560,6 +567,7 @@ const MAX_EXEC_TIMEOUT_S: u64 = 86_400;
 fn startup_request(p: &Value) -> Result<(&str, sim_core::startup::Kind, usize), String> {
     let request = crate::startup::options(p)?;
     reject_ios_params("startup_time", p, IOS_STARTUP_PARAMS)?;
+    crate::startup::android_setup(p, request.1)?;
     Ok(request)
 }
 
