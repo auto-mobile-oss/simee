@@ -336,8 +336,8 @@ impl Engine for Generated {
     }
 }
 
-#[test]
-fn generated_code_agrees_with_the_cpu() {
+/// Compares `cases` of each form but the segment and system ones, and prints the report.
+fn compare(cases: u64) {
     if let Err(e) = Kvm::new() {
         assert!(std::env::var_os("EMU_X86DIFF_NEEDS_KVM").is_none(), "{e}");
         eprintln!("skipped: {e}");
@@ -348,7 +348,6 @@ fn generated_code_agrees_with_the_cpu() {
     assert_eq!((o.end, o.gpr[0], o.gpr[4]), (End::Vector { vector: 3, code: None, address: None }, 3, 0x47f8));
     assert_eq!(o.writes, [(0x47f8, vec![3, 0, 0, 0, 0, 0, 0, 0])]);
 
-    let cases = std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let plan = Plan {
         modes: vec![Mode::Bits64],
@@ -365,4 +364,15 @@ fn generated_code_agrees_with_the_cpu() {
     println!("{}\n{report}\n{skipped} of {} cases not compared", host_cpu(), report.cases);
     assert!(report.failures.is_empty());
     assert!(report.cases - skipped > report.cases / 4, "most cases weren't compared");
+}
+
+#[test]
+fn generated_code_agrees_with_the_cpu() {
+    compare(std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100));
+}
+
+#[test]
+#[ignore = "a longer comparison, whose report says how fast it goes"]
+fn speed_of_a_long_comparison() {
+    compare(2_000);
 }

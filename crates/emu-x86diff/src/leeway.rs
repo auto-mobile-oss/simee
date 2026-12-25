@@ -81,9 +81,13 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         let insns = case.instructions();
         let why = insns.iter().find_map(|insn| amd_differs(case, insn));
         let why = why.or_else(|| amd_keeps_upper_halves(case, &insns, first, second, differences));
+        let why = why.or_else(|| zen5_copies_old_bytes(case, &insns, first, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
-            amd_faults_differently(case, last, first, second, differences)
+            if amd_checks_the_offset(case, last, first) {
+                return Some("an offset in FS or GS that isn't canonical itself");
+            }
+            amd_faults_differently(last, first, second, differences)
         });
         why.map(|why| format!("AMD: {why}"))
     })
@@ -136,8 +140,24 @@ fn amd_keeps_upper_halves(
     found.then_some("the upper halves of a repeated string instruction's 32-bit registers")
 }
 
+/// An EPYC 9V45 (family 1AH) copies bytes the copy itself should have replaced, in a forward REP MOVS with 16-bit
+/// addresses onto its own source, when the upper half of EDI isn't 0, which the address doesn't use. The manuals'
+/// one element at a time gives the model's answer, as an EPYC 9V74 does: here it is the CPU that is wrong.
+fn zen5_copies_old_bytes(case: &Case, insns: &[Insn], first: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    let copies = |i: &Insn| matches!(i.op(), Op::Movsb | Op::Movsw | Op::Movsd) && (i.rep() || i.repne());
+    let short = |i: &Insn| i.mem().is_some_and(|m| m.addr_size == 2);
+    let ahead = (first.gpr[7] as u16).wrapping_sub(first.gpr[6] as u16);
+    let overlaps = (1..0x1000).contains(&ahead) && first.gpr[7] as u32 >> 16 != 0;
+    let found = case.mode != Mode::Bits64
+        && overlaps
+        && first.rflags & emu_x86cpu::rflags::DF == 0
+        && differences.iter().all(|d| d.what == "memory")
+        && insns.iter().any(|i| copies(i) && short(i));
+    found.then_some("a 16-bit rep movs onto its own source with EDI's upper half set")
+}
+
 /// Faults of the instruction that both engines stopped at.
-fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn amd_faults_differently(insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     if first.rip != second.rip {
         return None;
@@ -153,28 +173,32 @@ fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Ou
         _ if [a, b].iter().any(|v| ![SS, GP, PF].contains(v)) => None,
         Op::Call if only("end") => Some("which of a call's faults comes first"),
         Op::Cmpxchg16b if only("end") => Some("which of cmpxchg16b's faults comes first"),
-        // An offset that isn't canonical is #GP before the base is added, which may make it so.
-        _ if only("end") && *a == GP && case.mode == Mode::Bits64 => {
-            let based = insn.mem().filter(|m| matches!(m.seg, Reg::FS | Reg::GS))?;
-            let offset = based.offset(|r| {
-                let whole = if r.is_gpr() { first.gpr[r.full_register().number()] } else { 0 };
-                if r.size() == 4 { whole & 0xffff_ffff } else { whole }
-            });
-            // A bit test's register operand moves it by whole operands, up or down.
-            let offset = match (insn.op(), insn.operand(1)) {
-                (Op::Bt | Op::Bts | Op::Btr | Op::Btc, Some(Operand::Reg(r))) => {
-                    let unused = 64 - 8 * r.size() as u32;
-                    let bit = (first.gpr[r.full_register().number()] << unused) as i64 >> unused;
-                    offset.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64)
-                }
-                _ => offset,
-            };
-            let last = offset.wrapping_add(u64::from(based.size.max(1)) - 1);
-            let canonical = |at| emu_x86walk::is_canonical(at, false);
-            (!canonical(offset) || !canonical(last)).then_some("an offset in FS or GS that isn't canonical itself")
-        }
         _ => None,
     }
+}
+
+/// An offset in FS or GS that isn't canonical is #GP before the base is added, which may make it so. Whatever the
+/// other engine did with the access, it went on from there.
+fn amd_checks_the_offset(case: &Case, insn: &Insn, first: &Outcome) -> bool {
+    if case.mode != Mode::Bits64 || !matches!(first.end, End::Vector { vector: GP, .. }) {
+        return false;
+    }
+    let Some(based) = insn.mem().filter(|m| matches!(m.seg, Reg::FS | Reg::GS)) else { return false };
+    let offset = based.offset(|r| {
+        let whole = if r.is_gpr() { first.gpr[r.full_register().number()] } else { 0 };
+        if r.size() == 4 { whole & 0xffff_ffff } else { whole }
+    });
+    // A bit test's register operand moves it by whole operands, up or down.
+    let offset = match (insn.op(), insn.operand(1)) {
+        (Op::Bt | Op::Bts | Op::Btr | Op::Btc, Some(Operand::Reg(r))) => {
+            let unused = 64 - 8 * r.size() as u32;
+            let bit = (first.gpr[r.full_register().number()] << unused) as i64 >> unused;
+            offset.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64)
+        }
+        _ => offset,
+    };
+    let last = offset.wrapping_add(u64::from(based.size.max(1)) - 1);
+    [offset, last].iter().any(|&at| !emu_x86walk::is_canonical(at, false))
 }
 
 #[cfg(test)]
@@ -250,10 +274,20 @@ mod tests {
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=8a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=648a00 rax=7fff", (13, 14), same));
+        // The same where the other engine's access was a good one, and where it was the CPU's that was.
+        assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 3), |o| o.rip += 3));
+        assert!(!why("64 user code=648a00 rax=7ffffffffffffff", (3, 13), same));
         // repne stosq [edi], and [rdi]
         let upper: fn(&mut Outcome) = |o| o.gpr[7] ^= 1 << 32;
         assert!(why("64 user code=67f24fab", (3, 3), upper) && !why("64 user code=f24fab", (3, 3), upper));
         assert!(!why("64 user code=67f24fab", (3, 3), |o| o.gpr[7] ^= 1));
+        // rep movsd es:[di], ds:[si]: with the upper half of EDI and without, onto what it has read, a register, and 32-bit addresses
+        let wrote: fn(&mut Outcome) = |o| o.writes = vec![(0x4e98, vec![1])];
+        assert!(why("16 user code=f366a5 rsi=4e08 rdi=14e40", (3, 3), wrote));
+        assert!(!why("16 user code=f366a5 rsi=4e08 rdi=4e40", (3, 3), wrote));
+        assert!(!why("16 user code=f366a5 rsi=14e40 rdi=14e08", (3, 3), wrote));
+        assert!(!why("16 user code=f366a5 rsi=4e08 rdi=14e40", (3, 3), rsp));
+        assert!(!why("32 user code=f3a5 rsi=4e08 rdi=14e40", (3, 3), wrote));
         // btc fs:[rdi+0x1c], rdi, whose bit offset reaches below the upper half
         assert!(why("64 kernel code=64480fbb7f1c rdi=ffff800000000000", (13, 14), same));
         assert!(!why("64 kernel code=64480fbb7f1c rdi=4000", (13, 14), same));

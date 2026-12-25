@@ -259,6 +259,7 @@ struct Seen {
     interpreted: u64,
     linked: u64,
     exceptions: u64,
+    requests: u64,
     blocks: u64,
 }
 
@@ -365,11 +366,14 @@ impl Cpu {
                     global: false,
                     dirty: false,
                 };
-                self.area.set_page(&key, entry(rip, 0, code), PageId(number(rip)));
+                self.area.set_page(&key, entry(rip, 0, code), PageId(if random.one_in(8) { 99 } else { number(rip) }));
                 self.area.set_jump(&key, block);
             }
             if random.one_in(4) {
                 self.area.flush(Flush::All);
+            }
+            if random.one_in(8) {
+                self.area.remote().request(1);
             }
             let mut left = self.area.run(&self.code, &self.memory, &self.table, block);
             while let Left::Miss { va, access } = left {
@@ -385,7 +389,10 @@ impl Cpu {
             }
             match left {
                 Left::NoBlock { from: exit } => from = exit,
-                Left::Request => {}
+                Left::Request => {
+                    self.area.take_requests();
+                    self.seen.requests += 1;
+                }
                 // What a machine does with these: the interpreter runs the instruction, and faults if it does.
                 Left::Miss { .. } | Left::Interpret | Left::Exception(_) => {
                     if let Some(e) = self.interpret(program, Some(left)) {
@@ -673,7 +680,7 @@ fn programs_do_what_the_interpreter_does() {
 #[test]
 fn programs_with_jumps_do_what_the_interpreter_does() {
     let seen = programs(3, 8_000, 16, true);
-    assert!(seen.linked > 1_000, "{seen:?}");
+    assert!(seen.linked > 1_000 && seen.requests > 200, "{seen:?}");
 }
 
 /// Instructions that may write no flags at all, between a compare and what reads its flags.

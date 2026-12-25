@@ -29,6 +29,7 @@ fn blocks(code: &[u8], mut f: impl FnMut(&Key, &[u8]) -> usize) {
 #[test]
 #[ignore = "a measurement, on Linux"]
 fn speed_translate() {
+    super::sweep::most_of_what_a_guest_executes_is_translated();
     let path = "/lib/x86_64-linux-gnu/libc.so.6";
     let Ok(file) = std::fs::read(path) else { return println!("no {path}") };
     let code = text(&file);
