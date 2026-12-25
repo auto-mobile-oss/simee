@@ -1,5 +1,15 @@
 public class Hello {
+  static long cpu() throws Exception {
+    return (Long) Class.forName("dalvik.system.VMDebug").getMethod("threadCpuTimeNanos").invoke(null);
+  }
+
   public static void main(String[] a) throws Exception {
+    if (a.length > 0 && a[0].equals("dump")) {  // SIGQUIT to itself: ART writes every thread's stack
+      Class<?> os = Class.forName("android.system.Os");
+      os.getMethod("kill", int.class, int.class).invoke(null, os.getMethod("getpid").invoke(null), 3);
+      Thread.sleep(1000);
+      return;
+    }
     long t0 = System.nanoTime();
     java.util.Map<String,Integer> m = new java.util.HashMap<>();
     for (int i = 0; i < 100000; i++) m.merge("k" + (i % 100), 1, Integer::sum);
@@ -43,6 +53,15 @@ public class Hello {
     boolean random = !java.util.UUID.randomUUID().equals(java.util.UUID.randomUUID());
     java.nio.file.Files.delete(java.nio.file.Files.createTempDirectory("smoke"));
     System.out.println("security " + (sha.equals("c41293fa608bc1dd0134c73bbb4c97aaf2ef43b3c4ad582fd33423b646f6617f") && random && keys.size() == 0 ? "ok" : "WRONG: " + sha + " " + random));
+    // A thread's CPU time grows with work and not with sleep.
+    long c0 = cpu();
+    t0 = System.nanoTime();
+    long x = 1;
+    while (System.nanoTime() - t0 < 50_000_000) x = x * 31 + t0;
+    long c1 = cpu();
+    Thread.sleep(200);
+    long c2 = cpu();
+    System.out.println("cpu time " + (c1 > c0 && c2 - c1 < 100_000_000 && x != 0 ? "ok" : "WRONG: " + (c1 - c0) + " ns busy, " + (c2 - c1) + " asleep"));
     // A timed wait is a futex with a timeout, which macOS has under another name (shims/darwin).
     Object lock = new Object();
     t0 = System.nanoTime();

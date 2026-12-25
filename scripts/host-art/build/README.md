@@ -13,13 +13,12 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   itself (operator_out sources, mterp, `asm_defines.h`, aconfig flag headers, which read false).
 - `overrides.json`: what Soong decides in Go (global flags, ART's `art.go` flags, codegen arches),
   modules taken from the system (libcap on Linux), dropped, or extended.
-- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp and ICU4J in one
-  dex jar), the way Soong compiles core-all: javac with `--patch-module java.base`, then D8 (R8
+- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp, ICU4J, conscrypt
+  and Bouncy Castle in one dex jar), the way Soong compiles core-all: javac with `--patch-module java.base`, then D8 (R8
   9.6.3, sha256-checked: the tag's own D8 can't read Java 21 class files). aconfig flags compile
   as `Flags` classes that read false, like the C headers. Lays out the runtime root
   (`out/root`: ICU's data and the time zone files).
-- `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++) and
-  `shims/java`, compile-only stand-ins for other APEXes' classes, left out of the jar.
+- `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++).
 - `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs
   dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and checks its output.
 
@@ -51,6 +50,22 @@ macOS arm64 differs from what ART assumes in three more places a wrong answer hi
   `BufferedWriter`'s `char[]` became another thread's `byte[]`).
 
 `smoke/Hello.java` checks all three.
+
+What ART reads from Linux's /proc and libunwindstack has a macOS form in
+`patches/art.darwin-diagnostics.patch` (#4579): thread and process CPU time, the registers and
+native frames of a crash and of a `SIGQUIT` stack dump (the chain of frame pointers, named by
+`dladdr`), a crashed thread's name. It also ends a hang: macOS drops an ignored signal that a thread
+waits for, so a run started with `SIGQUIT` ignored, as a script's background job is, never got the
+signal its signal catcher ends on.
+
+These stay without a macOS form:
+
+- `membarrier`: macOS has none. `ClassLinker` runs a checkpoint instead, as on an old Linux kernel;
+  the other users are the JIT and unloaded oat files, which this build doesn't have.
+- Niceness per thread: `setpriority` takes a process there, and the kernel's own scale (QoS classes)
+  can't be raised again once lowered. Java's priorities are kept and change nothing.
+- Netlink and packet sockets, `prctl`, capabilities, `splice` and `memfd_create`: macOS has no such
+  calls. They fail with `EAFNOSUPPORT` or `ENOSYS`, as a kernel without them answers.
 
 layoutlib-runtime 16.0.1 registers Parcel's natives as plain JNI, 15.0.1 as real @CriticalNative.
 `lib.sh` tries both and keeps the one that reads back what it wrote. The macOS library has none
