@@ -169,13 +169,16 @@ impl Cache {
         Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), removals: AtomicU64::new(0), cpus })
     }
 
-    fn books(&self) -> MutexGuard<'_, Books> {
+    fn books(&self, who: &'static str) -> MutexGuard<'_, Books> {
         match self.books.try_lock() {
             Ok(books) => books,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => {
                 let _waits = Timed::begun(Wait::Lock);
-                self.books.lock().unwrap_or_else(PoisonError::into_inner)
+                let since = std::time::Instant::now();
+                let books = self.books.lock().unwrap_or_else(PoisonError::into_inner);
+                crate::why::add(who, since.elapsed().as_nanos() as u64);
+                books
             }
         }
     }
@@ -183,7 +186,7 @@ impl Cache {
     /// The number of `key`'s page, a new one the first time, and when it lost its old one ([`PageId`]). `None` once 2^32 - 1
     /// have been given out: such a page's blocks have no [`Unit::outer`], and no other page links to them.
     pub fn page(&self, key: &Key) -> Option<PageId> {
-        self.books().page(pack(key)?)
+        self.books("page waits for the lock").page(pack(key)?)
     }
 
     /// Takes no lock.
@@ -199,7 +202,7 @@ impl Cache {
     /// so the page would be taken for settled when it isn't.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched {
         assert!(lines != 0 && frame.is_multiple_of(4096), "watching lines {lines:#x} of {frame:#x}");
-        let mut books = self.books();
+        let mut books = self.books("watch waits for the lock");
         books.frame(frame);
         self.lines.mark(frame, lines);
         Watched { source: Source { frame, lines, changes: books.changes }, tagged: self.lines.tagged(frame) }
@@ -237,7 +240,7 @@ impl Cache {
             return Err(Refused::Broken);
         }
 
-        let mut books = self.books();
+        let mut books = self.books("publish waits for the lock");
         if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
             return Err(Refused::Changed);
         }
@@ -281,15 +284,15 @@ impl Cache {
     /// ([`Host::write`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
     /// that is why links to newer ones wait until there are some.
     pub fn link(&self, link: Link, host: &dyn Host) -> Linked {
-        self.books().link(link, host)
+        self.books("link waits for the lock").link(link, host)
     }
 
     /// The links that had to wait: has every CPU serialize, and then makes those that still can be. How many it made.
     pub fn link_all(&self, links: &[Link], host: &dyn Host) -> usize {
-        let stored = self.books().newest();
+        let stored = self.books("link_all waits for the lock").newest();
         // Without the lock. It takes the time of a few translations.
         host.serialize();
-        let mut books = self.books();
+        let mut books = self.books("link_all waits for the lock");
         books.may_be_linked(stored);
         links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count()
     }
@@ -300,7 +303,7 @@ impl Cache {
     /// translated code. [`Removed::start`] waits for those that are running now.
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed {
         assert!(frame.is_multiple_of(4096), "{frame:#x} isn't a page");
-        let mut books = self.books();
+        let mut books = self.books("written waits for the lock");
         if !books.frames.contains_key(&frame) {
             return Removed { gone: Vec::new() };
         }
@@ -374,7 +377,7 @@ impl Cache {
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        let mut books = self.books();
+        let mut books = self.books("retire waits for the lock");
         if books.is_crowded() { self.clear_out(&mut books, most, false, host) } else { 0 }
     }
 
@@ -393,7 +396,7 @@ impl Cache {
 
     /// How many evictions there have been, for an [`Cache::evict`] that no [`Refused::Full`] asks for.
     pub fn evictions(&self) -> Evictions {
-        Evictions(self.books().evictions)
+        Evictions(self.books("evictions waits for the lock").evictions)
     }
 
     /// Empties the oldest region, unless there was another eviction since `seen`: of the vCPUs that found the cache full at
@@ -402,7 +405,7 @@ impl Cache {
     /// Nobody is in translated code, nobody has a block (it is found and run inside), and whoever enters next
     /// forgets its tables first. So nobody can get to the region's old code when new code is written there.
     pub fn evict(&self, _stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed {
-        let mut books = self.books();
+        let mut books = self.books("evict waits for the lock");
         if books.evictions != seen.0 {
             return Removed { gone: Vec::new() };
         }
@@ -414,7 +417,7 @@ impl Cache {
     /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there: the offset is
     /// another block's once this one was evicted.
     pub fn point(&self, _inside: &Inside<'_>, host: u32) -> Option<(Key, Point)> {
-        let books = self.books();
+        let books = self.books("point waits for the lock");
         let (key, entry, points) = books.at_host(host)?;
         Some((key, find_point(points, host - entry).ok()??))
     }
@@ -422,13 +425,13 @@ impl Cache {
     /// The block whose code holds a host offset: whose exit it is that a vCPU left through. `inside` as for [`Cache::point`].
     /// It may have been forgotten since; [`Cache::link`] then does nothing.
     pub fn block_at(&self, _inside: &Inside<'_>, host: u32) -> Option<BlockId> {
-        self.books().id_at(host)
+        self.books("block_at waits for the lock").id_at(host)
     }
 
     /// Whether [`Cache::find`] still has the block whose code holds a host offset: whether a vCPU that is in it may go on after a
     /// store of its own or a new write tag ([`Cache::store`]). `inside` as for [`Cache::point`].
     pub fn still_has(&self, _inside: &Inside<'_>, host: u32) -> bool {
-        self.books().is_alive_at(host)
+        self.books("still_has waits for the lock").is_alive_at(host)
     }
 }
 
@@ -477,7 +480,7 @@ impl<'a> Settling<'a> {
     }
 
     fn settled(self, cache: &Cache) -> Source {
-        let books = cache.books();
+        let books = cache.books("start over: the lock");
         // Unless marks were taken away meanwhile, and with them what kept vCPUs from setting new tags.
         if books.frames.get(&self.source.frame).is_some_and(|f| f.changed <= self.source.changes) {
             cache.lines.untagged(self.source.frame);

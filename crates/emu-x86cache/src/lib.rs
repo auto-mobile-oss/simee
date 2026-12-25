@@ -38,6 +38,7 @@ mod host;
 mod lines;
 mod table;
 mod waited;
+pub mod why;
 
 pub use cache::{Block, BlockId, Cache, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched};
 #[cfg(feature = "tear")]

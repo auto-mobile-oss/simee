@@ -40,6 +40,7 @@ pub use crate::spent::{Part, Spent};
 use crate::time::{Alarm, Source};
 use crate::translate::{Code, Translator};
 use crate::vcpu::Vcpu;
+pub use emu_x86cache::why;
 
 /// The machine around the CPUs. Called on a vCPU's thread, which counts as out of the guest meanwhile.
 pub trait Board: Send + Sync {

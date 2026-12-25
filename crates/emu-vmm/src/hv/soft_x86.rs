@@ -133,6 +133,7 @@ impl Hypervisor {
     #[cfg_attr(not(hv_kvm_x86), allow(dead_code))]
     pub fn summary(&self) -> Option<String> {
         let machine = self.machine.get()?;
+        eprint!("{}", emu_x86soft::why::report());
         let each: Vec<String> = (0..self.cpus).map(|cpu| format!("vcpu{cpu} {:?}", machine.counters(cpu as usize))).collect();
         Some(format!("simee's own x86-64 CPU: {}", each.join("; ")))
     }

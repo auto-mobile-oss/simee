@@ -91,6 +91,7 @@ pub(crate) struct Pages {
     orders: Mutex<Orders>,
     /// The vCPU waits on the request word, or is about to.
     asleep: AtomicBool,
+    rung: AtomicU64,
     /// The stamp of the code memory whose code the vCPU is running, or 0. This and the next are `code`'s, for hosts
     /// without `membarrier`.
     pub running: AtomicU64,
@@ -127,6 +128,7 @@ impl Remote {
         let bell = self.pages.bell();
         bell.set(bits);
         if bell.is_asleep() {
+            let _ = self.pages.rung.compare_exchange(0, emu_x86cache::why::now(), Ordering::SeqCst, Ordering::SeqCst);
             // SAFETY: wakes waiters on a word that lives as long as `pages`.
             unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
         }
@@ -185,6 +187,7 @@ impl Pages {
             space,
             orders: Mutex::default(),
             asleep: AtomicBool::new(false),
+            rung: AtomicU64::new(0),
             running: AtomicU64::new(0),
             serialized: AtomicU32::new(0),
         })
@@ -476,6 +479,12 @@ impl Area {
             unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
         }
         bell.get_up();
+        let rung = self.pages.rung.swap(0, Ordering::SeqCst);
+        if rung != 0 {
+            emu_x86cache::why::add("up later than a request came", emu_x86cache::why::now().saturating_sub(rung));
+        } else if let Some(until) = until {
+            emu_x86cache::why::add("up later than the timer was due", until.elapsed().as_nanos() as u64);
+        }
     }
 
     /// Before translated code runs: does what others left to do. True when somebody wants the vCPU for
