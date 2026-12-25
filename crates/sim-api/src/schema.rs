@@ -68,6 +68,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "for" if method == "wait_for" => Str,
         // A form (#4776): each field is {selector, value} or {selector, selected}.
         "fields" if method == "set_ui_state" => Objects,
+        // An app's screens (#4035).
+        "screen" if method == "navigate_to" => Str,
+        "via" if method == "navigate_to" => Int,
+        "max_interactions" | "reset_every" => Int,
+        "strategy" => Str,
+        "mode" if method == "explore" => Str,
+        "reset" | "dry_run" if method == "explore" => Bool,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
         "search" if method == "apps" => Str,
@@ -1579,6 +1586,14 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
+            (_, "navigate_to") => {
+                let mut p = p.clone();
+                if p.get("via").is_none() && p.get("screen").is_none() {
+                    p["screen"] = json!("Home");
+                }
+                text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
             (_, "set_ui_state") => {

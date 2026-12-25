@@ -12734,6 +12734,180 @@
     },
     {
       "deprecated": null,
+      "description": "The screens of an app that simee has seen and the calls that led from one to the next, for the app in front or bundle_id. Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab, window or activity), not the app's own route. explore learns by itself; record starts learning from every tap, swipe, button, key, link and launch sent to this device by any caller, each taking two or three screen reads longer, until stop. clear forgets the app. Answers {app, current (the screen in front, null when it isn't known), start, recording, screens: [{id, source, activity, visits, first_seen_ms, last_seen_ms}], transitions: [{id, from, to, method, params, replayable, count, failures, last_seen_ms}]}. A tap at pixels is kept as the element's selector. Typed text and a link's query aren't kept, and such a transition isn't replayable. Kept per app under `<state dir>/nav/screens/`, for every device of the platform",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "read",
+              "record",
+              "stop",
+              "clear"
+            ],
+            "type": "string"
+          },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "nav_graph",
+      "parameters": "device, action?(read|record|stop|clear), bundle_id?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Goes to a screen nav_graph knows by replaying the calls that led there: the cheapest known way, which may go back the way a tap came or start the app again. Each step's screen is read; one that ends elsewhere is counted against that transition and the way is planned again from there. An element off the screen is scrolled to. via: a transition's id, to go to where it starts and through it alone. The app (bundle_id, else the one in front) is launched when it isn't in front. Answers {reached, screen, current, path: the screens passed, steps, duration_ms, error? when it wasn't reached}",
+      "input_schema": {
+        "properties": {
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "screen": {
+            "description": "give one of `screen`, `via`",
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "milliseconds; 30000, at most 300000",
+            "type": "integer"
+          },
+          "via": {
+            "description": "give one of `screen`, `via`",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "navigate_to",
+      "parameters": "device, screen | via, bundle_id?, timeout_ms?(30000, at most 300000); iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Presses its way through an app and keeps the screens it finds for nav_graph and navigate_to. It really presses: a button that sends, buys or deletes does so. It leaves text fields and switches alone, answers permission prompts with accept, goes back from a screen with nothing left to press, and starts the app again when it leaves it. strategy: weighted (score, novelty and coverage), breadth-first (the best score) or depth-first (what was never pressed first). mode discover favors what is new; validate replays each known transition instead and says which still hold. reset starts the app again every reset_every interactions (15). dry_run sends nothing and answers what it would press first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]}",
+      "input_schema": {
+        "properties": {
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "max_interactions": {
+            "description": "50, at most 1000",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "hybrid",
+              "discover",
+              "validate"
+            ],
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "reset_every": {
+            "type": "integer"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "strategy": {
+            "enum": [
+              "weighted",
+              "breadth-first",
+              "depth-first"
+            ],
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "milliseconds; 300000, at most 3600000",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "explore",
+      "parameters": "device, bundle_id?, max_interactions?(50, at most 1000), timeout_ms?(300000, at most 3600000), strategy?(weighted|breadth-first|depth-first), mode?(hybrid|discover|validate), reset?, reset_every?, dry_run?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
       "input_schema": {
         "properties": {

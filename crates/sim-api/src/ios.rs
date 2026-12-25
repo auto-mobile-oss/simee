@@ -7964,6 +7964,9 @@ mod tests {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
                 }
+                "navigate_to" => p["screen"] = json!("Home"),
+                "nav_graph" => p["action"] = json!("read"),
+                "explore" => p["mode"] = json!("hybrid"),
                 // It names a target or lists them all: this sweep lists.
                 "share_sheet" => {
                     p["action"] = json!("list");

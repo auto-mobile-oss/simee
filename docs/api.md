@@ -484,6 +484,33 @@ simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
 ```
 
+## An app's screens (`nav_graph`, `navigate_to`, `explore`)
+
+simee learns an app's screens from the accessibility tree, with no code in the app, on Android and iOS:
+
+```bash
+simee explore emulator-5554 com.example.app --max-interactions 30   # press through the app
+simee nav-graph emulator-5554                                       # what was found, as JSON
+simee navigate-to emulator-5554 "Notifications"                     # go to one of its screens
+simee explore emulator-5554 com.example.app --mode validate         # do the known ways still hold?
+```
+
+- **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
+  first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
+  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+- **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
+  `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
+- **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
+  the device's language, not the app's own route. Two screens with one title on one activity count as one.
+- **A tap is kept as a selector** (`{"text": "Sound"}`), so the graph of one device works on another of another
+  size. Typed text and what follows a link's `?` aren't written down; such a transition is listed with
+  `replayable: false`.
+- **`navigate_to` reads where each step ended.** One that ended elsewhere gets a failure in the graph and the way is
+  planned again from there. Besides recorded calls it may go back the way a tap came, or start the app again.
+
+Graphs are kept per platform and app under `<state dir>/nav/screens/`. An Apple TV or Android TV app, which moves by
+focus, isn't explored: use `focus_navigate`.
+
 ## Filling in a form (`set_ui_state`)
 
 One call sets a form's fields, switches and pickers (#4776): AutoMobile's `setUIState`. What already has its value is left alone, and

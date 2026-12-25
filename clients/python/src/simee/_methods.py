@@ -1514,6 +1514,24 @@ class Methods:
         params.update(extra)
         return self.call("wait_for", {k: v for k, v in params.items() if v is not None})
 
+    def nav_graph(self, *, device: str, action: Optional[Literal["read", "record", "stop", "clear"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The screens of an app that simee has seen and the calls that led from one to the next, for the app in front or bundle_id. Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab, window or activity), not the app's own route. explore learns by itself; record starts learning from every tap, swipe, button, key, link and launch sent to this device by any caller, each taking two or three screen reads longer, until stop. clear forgets the app. Answers {app, current (the screen in front, null when it isn't known), start, recording, screens: [{id, source, activity, visits, first_seen_ms, last_seen_ms}], transitions: [{id, from, to, method, params, replayable, count, failures, last_seen_ms}]}. A tap at pixels is kept as the element's selector. Typed text and a link's query aren't kept, and such a transition isn't replayable. Kept per app under `<state dir>/nav/screens/`, for every device of the platform Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "action": action, "bundle_id": bundle_id, "package": package, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("nav_graph", {k: v for k, v in params.items() if v is not None})
+
+    def navigate_to(self, *, device: str, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, screen: Optional[str] = None, set: Optional[str] = None, timeout_ms: Optional[int] = None, via: Optional[int] = None, **extra: Any) -> Any:
+        """Goes to a screen nav_graph knows by replaying the calls that led there: the cheapest known way, which may go back the way a tap came or start the app again. Each step's screen is read; one that ends elsewhere is counted against that transition and the way is planned again from there. An element off the screen is scrolled to. via: a transition's id, to go to where it starts and through it alone. The app (bundle_id, else the one in front) is launched when it isn't in front. Answers {reached, screen, current, path: the screens passed, steps, duration_ms, error? when it wasn't reached} Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "bundle_id": bundle_id, "package": package, "platform": platform, "screen": screen, "set": set, "timeout_ms": timeout_ms, "via": via}
+        params.update(extra)
+        return self.call("navigate_to", {k: v for k, v in params.items() if v is not None})
+
+    def explore(self, *, device: str, bundle_id: Optional[str] = None, dry_run: Optional[bool] = None, max_interactions: Optional[int] = None, mode: Optional[Literal["hybrid", "discover", "validate"]] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, reset: Optional[bool] = None, reset_every: Optional[int] = None, set: Optional[str] = None, strategy: Optional[Literal["weighted", "breadth-first", "depth-first"]] = None, timeout_ms: Optional[int] = None, **extra: Any) -> Any:
+        """Presses its way through an app and keeps the screens it finds for nav_graph and navigate_to. It really presses: a button that sends, buys or deletes does so. It leaves text fields and switches alone, answers permission prompts with accept, goes back from a screen with nothing left to press, and starts the app again when it leaves it. strategy: weighted (score, novelty and coverage), breadth-first (the best score) or depth-first (what was never pressed first). mode discover favors what is new; validate replays each known transition instead and says which still hold. reset starts the app again every reset_every interactions (15). dry_run sends nothing and answers what it would press first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]} Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "bundle_id": bundle_id, "dry_run": dry_run, "max_interactions": max_interactions, "mode": mode, "package": package, "platform": platform, "reset": reset, "reset_every": reset_every, "set": set, "strategy": strategy, "timeout_ms": timeout_ms}
+        params.update(extra)
+        return self.call("explore", {k: v for k, v in params.items() if v is not None})
+
     def share_sheet(self, *, action: Literal["list", "select", "dismiss"], device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, label: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error Platforms: Android, iOS."""
         params: Dict[str, Any] = {"action": action, "device": device, "backend": backend, "bundle_id": bundle_id, "label": label, "package": package, "platform": platform, "set": set}
@@ -2289,6 +2307,9 @@ METHOD_NAMES = (
     "global_action",
     "hit_test",
     "wait_for",
+    "nav_graph",
+    "navigate_to",
+    "explore",
     "share_sheet",
     "set_ui_state",
     "foreground",
