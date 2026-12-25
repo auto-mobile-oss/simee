@@ -457,6 +457,13 @@ mod tests {
             assert!(served.contains(&format!("case \"{service}\":")), "{c:?}: no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "{c:?}: `{service} {verb}` isn't served");
         }
+        // `device_resources`' (#2519), whose lines are written out in sim-api.
+        let mut lines = vec![("activity", "get-current-user"), ("role", "get-role-holders"), ("package", "list"), ("package", "dump")];
+        lines.extend((0..=4).map(|n| ("package", sim_core::device_resources::enabled_verb(n))));
+        for (service, verb) in lines {
+            assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");
+            assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "`{service} {verb}` isn't served");
+        }
     }
 
     /// A scripted guest socket: the replies it gives in order ([`DROP`] for a connection that

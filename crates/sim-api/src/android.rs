@@ -1575,6 +1575,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
     ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
     ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("device_resources", crate::android_resources::early),
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
@@ -2457,6 +2458,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             })
         }
         "profile" => profile(&android, &d, p),
+        "device_resources" => crate::android_resources::call(&android, &d, p),
         "location" => null(match crate::refuse_early::location_request(p)? {
             Some((lat, lon)) => d.set_location(lat, lon),
             None => d.clear_location(),
@@ -3238,6 +3240,8 @@ mod tests {
                         | "observe"
                         | "act"
                         | "add_files"
+                        // `android_resources.rs` drives it on a fake phone that keeps packages and settings.
+                        | "device_resources"
                         | "widgets"
                         // `android_ctrlproxy.rs` runs its stock path on a fake guest; its native one is simee's adb client.
                         | "ctrlproxy"

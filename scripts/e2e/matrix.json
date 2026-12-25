@@ -305,6 +305,7 @@
     {"method": "environment", "variant": "set", "phase": "state", "params": {"device": "{device}", "name": "daylight"}, "after": [{"method": "environment", "params": {"device": "{device}", "name": "off"}}]},
     {"method": "device_finish", "variant": "set", "phase": "state", "params": {"device": "{device}", "finish": "default"}},
     {"method": "scene_set", "phase": "state", "params": {"view": "front"}},
+    {"method": "device_resources", "phase": "state", "params": {"device": "{device}"}, "ios": {"params": {"resources": {"tips_services": false}}}, "android": {"params": {"resources": {"screensavers": false}}}, "timeout": 120, "after": [{"method": "device_resources", "params": {"device": "{device}", "restore": true}}]},
     {"method": "profile", "phase": "state", "params": {"device": "{device}", "name": "slim"}, "timeout": 180, "after": [{"method": "profile", "params": {"device": "{device}", "name": "slim", "undo": true}, "timeout": 180}]},
     {"method": "settle", "phase": "state", "smoke": true, "params": {"device": "{device}", "timeout_s": 300}, "ios": {"params": {"ready": "ui"}}, "timeout": 330},
     {"method": "link", "phase": "state", "skip": "needs a second device of a companion form factor (a watch, a car unit): scripts/automobile-farm.sh and the link tests cover it"},

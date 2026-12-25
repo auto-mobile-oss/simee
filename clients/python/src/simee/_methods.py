@@ -320,6 +320,12 @@ class Methods:
         params.update(extra)
         return self.call("profile", {k: v for k, v in params.items() if v is not None})
 
+    def device_resources(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, resources: Optional[Dict[str, Any]] = None, restore: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Turn groups of a booted device's background work on or off, to quiet it or to test an app without them, and read them back. resources: {name: true|false}, each group on its own: iOS launchd jobs (widgets, live_activities, wallpaper_rendering, siri_and_app_intents, search_indexing, health_services, ...), Android optional system apps and settings (animations, screensavers, backup, mail_app, maps_app, store_app, google_play_services, ...); a name the platform doesn't have is refused with the ones it has, and with neither resources nor restore the answer is every group. Returns {resources: {name: {state: on|off|mixed|missing, about, parts: {job, package or setting: state}}}, changed}; missing: this runtime or image has none of it. The call fails when the device doesn't read as asked. restore: true puts back what was turned off here: on iOS except jobs that were off before or that an applied `profile` still holds, on Android to the exact value from before the first change; both survive reboots. iOS: jobs are disabled and stopped, or enabled and started, at once; calendar_services is refused on a running device while its job is loaded, since Calendar then spins. Android: apps are disabled for the current user; one in use (in front, the home, browser, dialer, SMS or assistant app, the keyboard, a running accessibility service) is refused before anything changes. backend: native is CoreSimulator's launchctl and simee's guest agent (API 30+), stock `simctl spawn launchctl` and adb. `profile` turns a tuned set off instead Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "resources": resources, "restore": restore, "set": set}
+        params.update(extra)
+        return self.call("device_resources", {k: v for k, v in params.items() if v is not None})
+
     def clone(self, *, device: str, name: str, admission: Optional[Literal["ignore", "refuse"]] = None, created_by: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the first-boot work. iOS: the copy is then relocated (#3278): the template's UDID in its data (the LaunchServices store, symlinks, system databases) becomes the copy's in every file and link outside `var/db/diagnostics`, each SQLite log checkpointed first and each rewritten database checked (integrity_check, REINDEX when it fails); `relocated` says what changed, and a copy that can't be relocated is deleted and the call fails, naming the file, the step and the OS error. `boot_many {clone_from}` relocates its clones the same way. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns the copy with `admission`, as `create` does Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "name": name, "admission": admission, "created_by": created_by, "platform": platform, "set": set}
@@ -2125,6 +2131,7 @@ METHOD_NAMES = (
     "highlight",
     "settle",
     "profile",
+    "device_resources",
     "clone",
     "golden_ensure",
     "golden_list",

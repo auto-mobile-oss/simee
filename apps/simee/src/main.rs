@@ -615,6 +615,23 @@ enum Cmd {
         #[arg(long)]
         undo: bool,
     },
+    /// Turn groups of a booted device's background work off or on: `resources <device> --off widgets,live_activities`.
+    /// With no flag, every group and its state.
+    Resources {
+        device: String,
+        #[arg(long, value_delimiter = ',')]
+        off: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        on: Vec<String>,
+        /// Put back what was turned off here.
+        #[arg(long, conflicts_with_all = ["off", "on"])]
+        restore: bool,
+        /// native, stock or auto (default).
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a device as a copy of a shut-down one (iOS: a simulator; Android: an AVD from a
     /// golden booted once under simee); prints its UDID (an AVD's name).
     Clone {
@@ -4188,6 +4205,22 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             for l in items(&r["kept"]) {
                 writeln!(err, "simee: {} left disabled", text(l))?;
+            }
+        }
+        Cmd::Resources { device, off, on, restore, backend, json } => {
+            let wanted = |names: Vec<String>, on: bool| names.into_iter().map(move |n| (n, json!(on)));
+            let resources: serde_json::Map<String, serde_json::Value> = wanted(off, false).chain(wanted(on, true)).collect();
+            let resources = (!resources.is_empty()).then_some(resources);
+            let r = call(
+                "device_resources",
+                json!({"device": device, "resources": resources, "restore": restore.then_some(true), "backend": backend}),
+            )?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                for (name, group) in r["resources"].as_object().into_iter().flatten() {
+                    writeln!(out, "{:<8}{name}: {}", text(&group["state"]), text(&group["about"]))?;
+                }
             }
         }
         Cmd::Clone { template, name, created_by } => {
@@ -8020,6 +8053,7 @@ mod tests {
             "system",
             "clock",
             "content",
+            "device_resources",
             "ime",
             "app_compat",
             "app_ops",

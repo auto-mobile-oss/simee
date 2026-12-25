@@ -147,6 +147,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore" if method == "device_resources" => Bool,
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
@@ -632,6 +633,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // device_resources (#2519): group name to on or off.
+        "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)

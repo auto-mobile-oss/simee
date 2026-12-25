@@ -56,6 +56,7 @@ mod paste;
 mod privacy;
 mod prototype;
 mod ready;
+mod resources;
 mod rows;
 mod shake;
 mod siri;
@@ -4958,9 +4959,9 @@ fn profile_param(p: &Value) -> Result<Option<&'static Profile>, String> {
     }
 }
 
-/// Each profile's name and labels, as [`sim_core::launchd::Ledger::undo`] takes them.
+/// Each profile's name and labels, `device_resources`' groups among them, as [`sim_core::launchd::Ledger::undo`] takes them.
 fn profile_table() -> Vec<(&'static str, &'static [&'static str])> {
-    PROFILES.iter().map(|p| (p.name, p.disabled)).collect()
+    PROFILES.iter().map(|p| (p.name, p.disabled)).chain(resources::profiles()).collect()
 }
 
 fn profile(name: &str) -> Result<&'static Profile, String> {
@@ -6208,6 +6209,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             out["relocated"] = relocated;
             Ok(out)
         }
+        "device_resources" => resources::call(s, p),
         "rename" => {
             // One rename at a time in this process, so two to one name can't both pass the check.
             // Other processes can still race it: CoreSimulator itself allows duplicate names.

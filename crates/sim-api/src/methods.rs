@@ -667,6 +667,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
     ),
     (
+        "device_resources",
+        "device, resources?, restore?, backend?(auto|native|stock); iOS: set?",
+        "Turn groups of a booted device's background work on or off, to quiet it or to test an app without them, and read them back. \
+         resources: {name: true|false}, each group on its own: iOS launchd jobs (widgets, live_activities, wallpaper_rendering, \
+         siri_and_app_intents, search_indexing, health_services, ...), Android optional system apps and settings (animations, \
+         screensavers, backup, mail_app, maps_app, store_app, google_play_services, ...); a name the platform doesn't have is \
+         refused with the ones it has, and with neither resources nor restore the answer is every group. Returns {resources: \
+         {name: {state: on|off|mixed|missing, about, parts: {job, package or setting: state}}}, changed}; missing: this runtime \
+         or image has none of it. The call fails when the device doesn't read as asked. restore: true puts back what was turned \
+         off here: on iOS except jobs that were off before or that an applied `profile` still holds, on Android to the exact \
+         value from before the first change; both survive reboots. iOS: jobs are disabled and stopped, or enabled and started, at \
+         once; calendar_services is refused on a running device while its job is loaded, since Calendar then spins. Android: apps \
+         are disabled for the current user; one in use (in front, the home, browser, dialer, SMS or assistant app, the \
+         keyboard, a running accessibility service) is refused before anything changes. backend: native is CoreSimulator's launchctl \
+         and simee's guest agent (API 30+), stock `simctl spawn launchctl` and adb. `profile` turns a tuned set off instead",
+    ),
+    (
         "clone",
         "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
         "Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD \
@@ -3945,6 +3962,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Over adb on Android (#159).
     "appearance",
     "screen_awake",
+    // Background work in groups (#2519): launchd jobs on iOS, optional apps and settings on Android.
+    "device_resources",
     "privacy",
     "content_size",
     // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
@@ -10299,6 +10318,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "device_resources",
+            "every parameter is optional and it reads through the settings agent, which the shared fake adb can't run: android_resources.rs runs it on a fake guest",
+        ),
         ("erase", "refuses a running device, and reads no parameters"),
         (
             "build_app",

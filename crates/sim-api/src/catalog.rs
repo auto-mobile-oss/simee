@@ -334,6 +334,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "system" | "clock" => Set,
         // Keep the screen on (#2463): each setting is read back, and repeating it changes nothing more.
         "screen_awake" => Set,
+        // Reads what each group left (#2519); setting it again changes nothing more.
+        "device_resources" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
@@ -574,6 +576,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         return Some(Effect::Read);
     }
     // `screen_awake` without `on` reads (#2463).
+    if method == "device_resources" && !given("resources") && params.get("restore").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Some(Effect::Read);
+    }
     if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
@@ -819,6 +824,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "screen_awake" => Settings,
+        "device_resources" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
         "jobs" | "alarms" => Debug,

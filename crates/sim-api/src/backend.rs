@@ -43,6 +43,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
     ("content", Platform::Android, Support::Since(30), Support::All),
+    // `device_resources` (#2519). iOS: the device's launchctl through CoreSimulator, or `simctl spawn launchctl`.
+    // Android: package, role and settings calls by simee's guest agent (API 30+), or adb's `cmd` and `settings`.
+    ("device_resources", Platform::Ios, Support::All, Support::All),
+    ("device_resources", Platform::Android, Support::Since(30), Support::All),
     // `ime` (#2438, #2770). Native: simee's guest agent (the settings agent, an app_process
     // server): IInputMethodManager's lists and the input_method service's shell command for the
     // changes, as shell, from API 30, the agent's floor. Stock: adb's `ime` and `settings get
@@ -556,7 +560,8 @@ mod tests {
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),
                         include_str!("sdk_events.rs"),
-                        include_str!("system_alert_ios.rs")
+                        include_str!("system_alert_ios.rs"),
+                        include_str!("ios/resources.rs")
                     )
                 }
                 Platform::Android => {
@@ -579,6 +584,7 @@ mod tests {
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
                         include_str!("add_files.rs"),
+                        include_str!("android_resources.rs"),
                         include_str!("android_widgets.rs"),
                         include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),

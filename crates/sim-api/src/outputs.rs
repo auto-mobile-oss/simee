@@ -813,6 +813,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\"}",
     ),
     (
+        "device_resources",
+        r#"{resources: {*: {state: "on"|"off"|"mixed"|"missing", about: string, parts: {*: string}}}, changed: [string],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "screen_awake",
         "{on: boolean, stay_on_while_plugged_in?: number, screen_timeout_ms?: number|null, commands?: [string], \
          prior?: object|null, restored?: [string], changed?: boolean, note?: string, backend_used?: \"native\"|\"stock\", \
