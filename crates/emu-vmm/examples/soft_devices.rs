@@ -201,10 +201,8 @@ fn gpu(
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(w, h, rflags, Some(&features), std::env::var_os("EMU_VERBOSE").is_some(), on_fence)?;
     // Guest-physical to host for the renderer's DMA paths: guest RAM and the address-space area.
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        let hit = |h: &simee_emu_vmm::vfio_user::AreaHandle| h.get().and_then(|m| m.host_range(gpa, 1));
-        hit(&ram).or_else(|| hit(&area)).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator =
+        Box::new(move |gpa| simee_emu_vmm::devices::goldfish_as::dma_addr(ram.get(), area.get(), gpa));
     r.set_dma_translator(Some(translate))?;
     let reader = r.clone();
     store.set_readback(Box::new(move |w, h, buf| reader.read_last_posted_to(w, h, buf).is_ok()));
