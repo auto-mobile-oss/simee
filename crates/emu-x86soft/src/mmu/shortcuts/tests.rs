@@ -90,13 +90,16 @@ fn compare(huge_pages: bool) -> ([u32; 3], u32) {
                 let outcome = walk(&mut &memory, &paging, va, access);
                 let same = before == snapshot(&memory);
                 match (answer, outcome) {
-                    (Some(page), _) => {
-                        assert_eq!((outcome, same), (Outcome::Mapped(page), true), "step {step}: {access:?} to {va:#x} with {paging:?}");
+                    // Each 2 MiB of a page of 1 GiB is kept by itself, so one may not know yet that a write to another set the dirty bit.
+                    (Some(page), Outcome::Mapped(now)) => {
+                        let known = Page { dirty: page.dirty || page.size == Size::Huge && now.dirty, ..page };
+                        assert_eq!((known, true), (now, same), "step {step}: {access:?} to {va:#x} with {paging:?}");
                         found[page.size as usize] += 1;
                     }
+                    (Some(page), _) => panic!("step {step}: {access:?} to {va:#x} with {paging:?} is {outcome:?} and not {page:?}"),
                     // Some bit was missing in the tables, and is there now.
                     (None, Outcome::Mapped(page)) => {
-                        assert!(!same, "step {step}: {access:?} to {va:#x} with {paging:?} is no walk's");
+                        assert!(!same || page.size == Size::Huge, "step {step}: {access:?} to {va:#x} with {paging:?} needs no walk");
                         assert_eq!(shortcuts.find(&memory, &paging, va, access), Some(page), "step {step}");
                         left += 1;
                     }

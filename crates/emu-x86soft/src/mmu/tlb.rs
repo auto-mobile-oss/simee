@@ -1,20 +1,17 @@
 //! The interpreter's TLB.
 
-use std::hint::select_unpredictable;
-
 use emu_x86interp::Flush;
 use emu_x86walk::{Page, Size, offset_mask};
 
 use super::leaf::Leaf;
 
 /// How many pages of each size it holds: one way, by the low bits of the page's number.
-const SMALL: usize = 1024;
-const LARGE: usize = 64;
+pub(super) const SMALL: usize = 1024;
+pub(super) const LARGE: usize = 64;
 const HUGE: usize = 4;
 
 /// Whose a slot is takes the low 12 bits of its tag.
 const SPACES: u16 = 1 << 12;
-const SPACE: u64 = SPACES as u64 - 1;
 
 /// A cached page. Four of them are a cache line.
 #[derive(Clone, Copy)]
@@ -37,9 +34,9 @@ impl<const N: usize> Pages<N> {
     }
 }
 
-struct Slots {
-    small: Pages<SMALL>,
-    large: Pages<LARGE>,
+struct Slots<const S: usize, const L: usize> {
+    small: Pages<S>,
+    large: Pages<L>,
     huge: Pages<HUGE>,
 }
 
@@ -49,8 +46,8 @@ struct Slots {
 ///
 /// Each PCID's entries carry a number that is given out once, so dropping all of them is giving the PCID another number. When the numbers
 /// run out all entries go, and they begin again. What may be answered, and what an instruction drops, are `emu_x86walk::tlb`'s rules.
-pub(crate) struct Tlb {
-    slots: Box<Slots>,
+pub(crate) struct Tlb<const S: usize = SMALL, const L: usize = LARGE> {
+    slots: Box<Slots<S, L>>,
     /// By PCID; one below `floor` is no number any more.
     spaces: Box<[u16; 4096]>,
     floor: u16,
@@ -58,9 +55,9 @@ pub(crate) struct Tlb {
     global: u16,
 }
 
-impl Tlb {
-    pub fn new() -> Tlb {
-        let slots = Slots { small: Pages([EMPTY; SMALL]), large: Pages([EMPTY; LARGE]), huge: Pages([EMPTY; HUGE]) };
+impl<const S: usize, const L: usize> Tlb<S, L> {
+    pub fn new() -> Self {
+        let slots = Slots { small: Pages([EMPTY; S]), large: Pages([EMPTY; L]), huge: Pages([EMPTY; HUGE]) };
         Tlb { slots: Box::new(slots), spaces: Box::new([0; 4096]), floor: 2, newest: 1, global: 1 }
     }
 
@@ -72,40 +69,26 @@ impl Tlb {
     #[cold]
     fn another(&mut self, pcid: u16) -> u16 {
         if self.newest == SPACES - 1 {
-            *self = Tlb::new();
+            *self = Self::new();
         }
         self.newest += 1;
         self.spaces[usize::from(pcid & 0xfff)] = self.newest;
         self.newest
     }
 
-    /// One guess for both of the sizes that come often, and which of them it was is no guess.
-    #[inline]
     pub fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        let (space, global) = (u64::from(self.space(pcid)), u64::from(self.global));
-        let (small, large) = (*self.slots.small.slot(Size::Small, va), *self.slots.large.slot(Size::Large, va));
-        let ours = |slot: Slot, size| {
-            let whose = slot.tag ^ (va & !offset_mask(size));
-            (whose == space) | (whose == global)
-        };
-        let (is_small, is_large) = (ours(small, Size::Small), ours(large, Size::Large));
-        if is_small | is_large {
-            let leaf = select_unpredictable(is_small, small.leaf.0, large.leaf.0);
-            return Some(Leaf(leaf).page(select_unpredictable(is_small, Size::Small, Size::Large)));
-        }
-        let huge = *self.slots.huge.slot(Size::Huge, va);
-        ours(huge, Size::Huge).then(|| huge.leaf.page(Size::Huge))
+        self.leaf(va, pcid).map(|(leaf, size)| leaf.page(size))
     }
 
-    /// One size after the other.
     #[inline]
-    pub fn find_in_turn(&mut self, va: u64, pcid: u16) -> Option<Page> {
+    pub fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
+        // In this order: asking for the space may give the global pages another number.
         let (space, global) = (u64::from(self.space(pcid)), u64::from(self.global));
         for size in [Size::Small, Size::Large, Size::Huge] {
             let slot = self.slot(size, va);
             let whose = slot.tag ^ (va & !offset_mask(size));
             if whose == space || whose == global {
-                return Some(slot.leaf.page(size));
+                return Some((slot.leaf, size));
             }
         }
         None
@@ -135,7 +118,7 @@ impl Tlb {
             Flush::Nothing => {}
             Flush::All => {
                 if self.newest == SPACES - 1 {
-                    *self = Tlb::new();
+                    *self = Self::new();
                     return;
                 }
                 self.newest += 1;

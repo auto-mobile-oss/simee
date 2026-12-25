@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
-use emu_x86walk::{NO_EXECUTE, PAGE_SIZE, PRESENT, USER, WRITABLE};
+use emu_x86walk::{PAGE_SIZE, PRESENT, USER, WRITABLE};
 
 use super::*;
 
@@ -16,7 +16,7 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 enum Asked {
     Look { va: u64, pcid: u16 },
-    Insert { va: u64, pcid: u16, page: Page },
+    Insert { va: u64, page: Page },
     Flush(Flush),
     Find { va: u64, cr3: u64, write: bool },
     Word(u64),
@@ -58,7 +58,7 @@ impl Iterator for Record {
             b'l' => Asked::Look { va: self.word(), pcid: self.word() as u16 },
             b'n' => {
                 let (va, frame, bits) = (self.word(), self.word(), self.word());
-                Asked::Insert { va, pcid: bits as u16, page: page_of(frame, bits) }
+                Asked::Insert { va, page: page_of(frame, bits) }
             }
             b'g' => {
                 let (kind, va) = (self.word(), self.word());
@@ -113,7 +113,7 @@ enum Event {
 #[derive(Clone, Copy)]
 enum Item {
     Look(u64, u16),
-    Insert(u64, u16, Page),
+    Insert(u64, Page),
     Flush(Flush),
     Find { va: u64, cr3: u64, write: bool, read: [u64; 4], levels: usize },
 }
@@ -151,7 +151,7 @@ impl Boot {
         while self.ahead.len() <= n {
             let item = match self.record.next()? {
                 Asked::Look { va, pcid } => Item::Look(va, pcid),
-                Asked::Insert { va, pcid, page } => Item::Insert(va, pcid, page),
+                Asked::Insert { va, page } => Item::Insert(va, page),
                 Asked::Flush(what) => Item::Flush(what),
                 Asked::Word(_) => unreachable!("a find comes first"),
                 Asked::Find { va, cr3, write } => {
@@ -177,7 +177,7 @@ impl Boot {
     }
 
     /// Has the tables lead to `page`, or nowhere. `late`: the walk is to set the accessed bit itself.
-    fn lead(&mut self, read: &[u64], page: Option<Option<Page>>, late: bool) {
+    fn lead(&mut self, read: &[u64], page: Option<Option<Page>>, write: bool, late: bool) {
         for (i, at) in read.iter().enumerate() {
             let Some(next) = read.get(i + 1) else { break };
             self.set(*at, next & !0xfff | PRESENT | WRITABLE | USER | ACCESSED);
@@ -195,11 +195,11 @@ impl Boot {
                 }
             }
             Some(None) => self.set(at, 0),
-            // Some page: which one the record doesn't say.
+            // Some page that lets it: which one the record doesn't say, if it hasn't before.
             None => {
                 let now = self.words.get(&at).map_or(0, |w| w.0);
-                let good = now & (PRESENT | ACCESSED | DIRTY) == PRESENT | ACCESSED | DIRTY && now & NO_EXECUTE == 0;
-                self.set(at, if good { now } else { at << 9 & 0x7fff_f000 | GOOD });
+                let page = if now & PRESENT != 0 { now } else { (at << 9 & 0x7fff_f000) | GOOD };
+                self.set(at, page | ACCESSED | if write { WRITABLE | DIRTY } else { 0 });
             }
         }
     }
@@ -228,7 +228,7 @@ impl Boot {
                         let Some(Item::Look(_, pcid)) = self.ahead.pop_front() else { unreachable!() };
                         self.look(va, pcid, Some((event, read, levels)));
                     } else {
-                        self.lead(&read[..levels], None, false);
+                        self.lead(&read[..levels], None, write, false);
                         self.events.push(event);
                     }
                 }
@@ -244,7 +244,7 @@ impl Boot {
         else {
             let page = self.tlb.find(va, pcid);
             if let Some((event, read, levels)) = area {
-                self.lead(&read[..levels], Some(page), false);
+                self.lead(&read[..levels], Some(page), false, false);
                 self.events.push(event);
             } else {
                 let cr3 = self.roots.get(&pcid).copied().unwrap_or(pcid.into());
@@ -255,13 +255,13 @@ impl Boot {
         self.ahead.pop_front();
         self.roots.insert(cr3 as u16 & 0xfff, cr3);
         let page = match self.peek(0) {
-            Some(Item::Insert(at, _, page)) if at == va => {
+            Some(Item::Insert(at, page)) if at == va => {
                 self.ahead.pop_front();
                 Some(page)
             }
             _ => None,
         };
-        self.lead(&read[..levels], Some(page), area.is_some() && levels == 4);
+        self.lead(&read[..levels], Some(page), write, area.is_some() && levels == 4);
         self.events.push(area.map_or(Event::Page { va, cr3, write, missed: true }, |a| a.0));
         if let Some(page) = page {
             self.tlb.insert(va, pcid, page);
@@ -286,6 +286,9 @@ trait Pages {
     fn find(&mut self, va: u64, pcid: u16) -> Option<Page>;
     fn insert(&mut self, va: u64, pcid: u16, page: Page);
     fn flush(&mut self, what: Flush);
+    fn leaf(&mut self, _va: u64, _pcid: u16) -> Option<(leaf::Leaf, Size)> {
+        unreachable!("only the new one has leaves")
+    }
 }
 
 macro_rules! pages {
@@ -307,22 +310,25 @@ macro_rules! pages {
     };
 }
 pages!(Tlb, find);
-pages!(tlb::Tlb, find);
 
-struct InTurn(tlb::Tlb);
-
-impl InTurn {
+impl<const S: usize, const L: usize> Pages for tlb::Tlb<S, L> {
+    #[inline]
     fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        self.0.find_in_turn(va, pcid)
+        tlb::Tlb::find(self, va, pcid)
     }
+    #[inline]
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-        self.0.insert(va, pcid, page);
+        tlb::Tlb::insert(self, va, pcid, page);
     }
+    #[inline]
     fn flush(&mut self, what: Flush) {
-        self.0.flush(what);
+        tlb::Tlb::flush(self, what);
+    }
+    #[inline]
+    fn leaf(&mut self, va: u64, pcid: u16) -> Option<(leaf::Leaf, Size)> {
+        tlb::Tlb::leaf(self, va, pcid)
     }
 }
-pages!(InTurn, find);
 
 struct NoPages;
 
@@ -424,7 +430,7 @@ impl<const WAY: usize> Scan<WAY> {
                 let global = if global_too { global } else { space };
                 let (large, huge) = (va & !offset_mask(Size::Large), va & !offset_mask(Size::Huge) | 1 << 20);
                 let wanted = [large | space, large | global, huge | space, huge | global];
-                for (words, slots) in self.larger.chunks_exact_mut(8).zip(self.tlb.slots.chunks_exact_mut(8)) {
+                for (words, slots) in self.larger.as_chunks_mut::<8>().0.iter_mut().zip(self.tlb.slots.as_chunks_mut::<8>().0) {
                     let any = if Self::WAY == Way::Lanes { any_of(words, wanted) } else { first_of(words, wanted) };
                     if any {
                         for (word, slot) in words.iter_mut().zip(slots).filter(|(w, _)| wanted.contains(w)) {
@@ -482,15 +488,17 @@ impl Finds<'_> for NoFinds {
     fn forget(&mut self) {}
 }
 
-/// `Bus::page` and `Bus::page_for_area` with these tables.
-struct Desk<'a, T, S> {
+/// `Bus::page` and `Bus::page_for_area` with these tables. `PAGE` is how `page` goes about it: as it was, with what comes after a miss out
+/// of the way, and with one comparison for the rights besides.
+struct Desk<'a, T, S, const PAGE: u8> {
+    misses: u64,
     tlb: T,
     shortcuts: S,
     memory: &'a Memory,
     cpu: Cpu,
 }
 
-impl<'a, T: Pages, S: Finds<'a>> Desk<'a, T, S> {
+impl<'a, T: Pages, S: Finds<'a>, const PAGE: u8> Desk<'a, T, S, PAGE> {
     fn paging(&self, s: &CpuState) -> Paging {
         Paging::new(self.cpu, s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags)
     }
@@ -502,16 +510,32 @@ impl<'a, T: Pages, S: Finds<'a>> Desk<'a, T, S> {
         }
         let paging = self.paging(s);
         let pcid = current_pcid(s.cr3, s.cr4);
-        if let Some(page) = self.tlb.find(va, pcid)
+        if PAGE == 2 {
+            if let Some((leaf, size)) = self.tlb.leaf(va, pcid)
+                && leaf::Needs::of_a_page(&paging, access).met(leaf)
+            {
+                return Some(leaf.page(size));
+            }
+        } else if let Some(page) = self.tlb.find(va, pcid)
             && usable(&paging, page, access)
         {
             return Some(page);
         }
-        let page =
-            self.shortcuts.find(self.memory, &paging, va, access).or_else(|| match walk(&mut &*self.memory, &paging, va, access) {
-                Outcome::Mapped(page) => Some(page),
-                _ => None,
-            })?;
+        if PAGE == 0 { self.missed(&paging, pcid, va, access) } else { self.miss(s, va, access) }
+    }
+
+    #[inline(never)]
+    fn miss(&mut self, s: &CpuState, va: u64, access: Access) -> Option<Page> {
+        self.missed(&self.paging(s), current_pcid(s.cr3, s.cr4), va, access)
+    }
+
+    #[inline]
+    fn missed(&mut self, paging: &Paging, pcid: u16, va: u64, access: Access) -> Option<Page> {
+        self.misses += 1;
+        let page = self.shortcuts.find(self.memory, paging, va, access).or_else(|| match walk(&mut &*self.memory, paging, va, access) {
+            Outcome::Mapped(page) => Some(page),
+            _ => None,
+        })?;
         self.tlb.insert(va, pcid, page);
         Some(page)
     }
@@ -526,6 +550,8 @@ impl<'a, T: Pages, S: Finds<'a>> Desk<'a, T, S> {
         self.page(s, va, access)
     }
 }
+
+type Cut<'a, const N: usize, const LARGE: bool, const D: usize> = shortcuts::Shortcuts<'a, N, LARGE, D>;
 
 /// Which of a window's events an arm gets.
 #[derive(Clone, Copy, PartialEq)]
@@ -548,6 +574,7 @@ struct Arm<'a> {
     /// Hot, and with others' work in between.
     took: [Duration; 2],
     flushes: std::rc::Rc<std::cell::Cell<Duration>>,
+    misses: std::rc::Rc<std::cell::Cell<u64>>,
     log: Vec<u64>,
     hits: u64,
     other: u64,
@@ -555,9 +582,21 @@ struct Arm<'a> {
 }
 
 fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a>(name: &'static str, part: Part, tlb: T, shortcuts: S, memory: &'a Memory) -> Arm<'a> {
+    arm_of::<T, S, 0>(name, part, tlb, shortcuts, memory)
+}
+
+fn arm_of<'a, T: Pages + 'a, S: Finds<'a> + 'a, const PAGE: u8>(
+    name: &'static str,
+    part: Part,
+    tlb: T,
+    shortcuts: S,
+    memory: &'a Memory,
+) -> Arm<'a> {
     let flushes = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
     let clock = flushes.clone();
-    let mut bus = Desk { tlb, shortcuts, memory, cpu: Cpu { physical_bits: 40, huge_pages: true } };
+    let misses = std::rc::Rc::new(std::cell::Cell::new(0));
+    let missed = misses.clone();
+    let mut bus = Desk::<T, S, PAGE> { misses: 0, tlb, shortcuts, memory, cpu: Cpu { physical_bits: 40, huge_pages: true } };
     let mut s = super::tests::kernel();
     s.cr4 |= emu_x86cpu::cr4::PCIDE;
     if name == "nothing" {
@@ -565,9 +604,11 @@ fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a>(name: &'static str, part: Part, tlb
     }
     let run = move |events: &[Event], log: &mut Vec<u64>, mut others: Option<&mut Others>| {
         let mut flushes = Duration::ZERO;
+        // Not for the compiler to know.
+        let by = black_box(By::Supervisor);
         let begin = Instant::now();
         for event in events {
-            let access = |write| Access { kind: if write { Operation::Write } else { Operation::Read }, by: By::Supervisor };
+            let access = |write| Access { kind: if write { Operation::Write } else { Operation::Read }, by };
             let (va, page) = match *event {
                 Event::Page { va, cr3, write, missed } => {
                     if part == Part::Finds && !missed {
@@ -632,9 +673,10 @@ fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a>(name: &'static str, part: Part, tlb
             log.push(page.map_or(0, |page| physical(page, va) | 1));
         }
         clock.set(clock.get() + flushes);
+        missed.set(bus.misses);
         begin.elapsed() - flushes
     };
-    Arm { name, part, run: Box::new(run), memory, took: [Duration::ZERO; 2], flushes, log: Vec::new(), hits: 0, other: 0, none: 0 }
+    Arm { name, part, run: Box::new(run), memory, took: [Duration::ZERO; 2], flushes, misses, log: Vec::new(), hits: 0, other: 0, none: 0 }
 }
 
 #[test]
@@ -642,34 +684,38 @@ fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a>(name: &'static str, part: Part, tlb
 fn simd_speed_of_a_boots_questions() {
     const WINDOW: usize = 1 << 18;
     let Some(mut boot) = Boot::open() else { return };
-    let memories: Vec<Memory> = (0..16).map(|_| Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")))).collect();
+    let memories: Vec<Memory> = (0..20).map(|_| Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")))).collect();
     let mut left = memories.iter();
     let mut memory = || left.next().expect("enough of them");
     let small = memory();
+    let huge = Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM"));
+    println!("huge pages: {:?}", huge.advise(emu_hvf::RamAdvice { hugepage: true, mergeable: false }));
+    let huge = Memory::new(huge);
     let mut arms = vec![
         arm("nothing", Part::All, NoPages, NoFinds, memory()),
         arm("as it is", Part::All, Tlb::new(), Shortcuts::new(), memory()),
-        arm("both new", Part::All, tlb::Tlb::new(), <shortcuts::Shortcuts>::new(), memory()),
-        arm("both new, one size after the other", Part::All, InTurn(tlb::Tlb::new()), <shortcuts::Shortcuts>::new(), memory()),
-        arm("new TLB, old shortcuts", Part::All, tlb::Tlb::new(), Shortcuts::new(), memory()),
-        arm("old TLB, new shortcuts", Part::All, Tlb::new(), <shortcuts::Shortcuts>::new(), memory()),
+        arm("both new", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 0>::new(), memory()),
+        arm("both new, 16 directories", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 16>::new(), memory()),
+        arm("both new, 64 pieces", Part::All, <tlb::Tlb>::new(), Cut::<64, true, 0>::new(), memory()),
+        arm("both new, no large pieces", Part::All, <tlb::Tlb>::new(), Cut::<64, false, 0>::new(), memory()),
+        arm_of::<_, _, 1>("both new, misses apart", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 0>::new(), memory()),
+        arm_of::<_, _, 2>("and one comparison", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 0>::new(), memory()),
+        arm_of::<_, _, 2>("and 256 large pages", Part::All, tlb::Tlb::<1024, 256>::new(), Cut::<256, true, 0>::new(), memory()),
+        arm_of::<_, _, 2>("and 512 small ones", Part::All, tlb::Tlb::<512, 64>::new(), Cut::<256, true, 0>::new(), memory()),
+        arm_of::<_, _, 2>("and 4096 small ones", Part::All, tlb::Tlb::<4096, 64>::new(), Cut::<256, true, 0>::new(), memory()),
         arm("nothing", Part::Finds, NoPages, NoFinds, memory()),
         arm("as it is", Part::Finds, NoPages, Shortcuts::new(), memory()),
-        arm("one comparison, 64 tables", Part::Finds, NoPages, shortcuts::Shortcuts::<64, false, 0>::new(), memory()),
-        arm("one comparison, 256 tables", Part::Finds, NoPages, shortcuts::Shortcuts::<256, false, 0>::new(), memory()),
-        arm("and 16 directories", Part::Finds, NoPages, shortcuts::Shortcuts::<256, false, 16>::new(), memory()),
-        arm("and large pages, no directories", Part::Finds, NoPages, shortcuts::Shortcuts::<256, true, 0>::new(), memory()),
-        arm("large pages, 16 directories, 64 pieces", Part::Finds, NoPages, shortcuts::Shortcuts::<64, true, 16>::new(), memory()),
-        arm("large pages, 16 directories, 256 pieces", Part::Finds, NoPages, shortcuts::Shortcuts::<256, true, 16>::new(), memory()),
-        arm("large pages, 16 directories, 1024 pieces", Part::Finds, NoPages, shortcuts::Shortcuts::<1024, true, 16>::new(), memory()),
+        arm("one comparison, 64 tables", Part::Finds, NoPages, Cut::<64, false, 0>::new(), memory()),
+        arm("large pages too, 64 pieces", Part::Finds, NoPages, Cut::<64, true, 0>::new(), memory()),
+        arm("large pages too, 256 pieces", Part::Finds, NoPages, Cut::<256, true, 0>::new(), memory()),
+        arm("the same on the host's huge pages", Part::Finds, NoPages, Cut::<256, true, 0>::new(), &huge),
         arm("nothing", Part::Tlb, NoPages, NoFinds, small),
         arm("as it is", Part::Tlb, Tlb::new(), NoFinds, small),
         arm("half of the slots", Part::Tlb, Scan::<0>::new(), NoFinds, small),
         arm("4096 counts", Part::Tlb, Scan::<1>::new(), NoFinds, small),
         arm("words", Part::Tlb, Scan::<2>::new(), NoFinds, small),
         arm("words, without branches", Part::Tlb, Scan::<3>::new(), NoFinds, small),
-        arm("a table for each size", Part::Tlb, tlb::Tlb::new(), NoFinds, small),
-        arm("a table for each size, in turn", Part::Tlb, InTurn(tlb::Tlb::new()), NoFinds, small),
+        arm("a table for each size", Part::Tlb, <tlb::Tlb>::new(), NoFinds, small),
     ];
     let mut others = Others(vec![1; 1 << 18], 0);
     // What the parts are asked, hot and with others' work, and how many flushes of a page.
@@ -719,7 +765,7 @@ fn simd_speed_of_a_boots_questions() {
                 let flush = (arm.flushes.get().as_secs_f64() - clock.as_secs_f64()) / flushes as f64 * 1e9;
                 print!(", a flush {flush:.1} ns, {:.3} s a boot", flush * flushes as f64 / 1e9);
             }
-            println!("; answers {}, others {}, only one of the two {}", arm.hits, arm.other, arm.none);
+            println!("; answers {}, others {}, only one of the two {}, TLB misses {}", arm.hits, arm.other, arm.none, arm.misses.get());
         }
     }
 }
