@@ -1313,7 +1313,8 @@ impl BootPlan {
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
             gpu_driver: avd.is_x86_64().then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose()).flatten(),
-            timeout_multiplier: 1,
+            // tmp: any board takes it from the environment, for x86-crash's arms.
+            timeout_multiplier: std::env::var("EMU_TIMEOUT_MULTIPLIER").ok().and_then(|v| v.parse().ok()).unwrap_or(1),
         };
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
             // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
