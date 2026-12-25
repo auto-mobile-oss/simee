@@ -137,6 +137,7 @@ impl<'a> Vcpu<'a> {
         };
         self.inner.alarm.set(self.cpu, NEVER);
         self.publish_counters();
+        crate::stats::print("end");
         end
     }
 
@@ -319,6 +320,7 @@ impl<'a> Vcpu<'a> {
     /// The same for one that is decoded, with no trap after it.
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Shutdown> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
+        crate::stats::ran(known.insn.form());
         self.bus.counters.interpreted += 1;
         let s = self.regs.get_mut();
         match step(s, &mut self.bus, &known.insn) {

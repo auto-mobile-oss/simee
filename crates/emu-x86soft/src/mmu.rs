@@ -175,6 +175,7 @@ struct Here {
 /// Everything a vCPU's instructions reach outside its registers.
 pub(crate) struct Bus<'a> {
     pub cpu: usize,
+    pub ram: std::ops::Range<u64>,
     pub board: &'a dyn Board,
     pub memory: &'a Memory,
     pub model: &'a CpuModel,
@@ -211,6 +212,7 @@ impl<'a> Bus<'a> {
         let model = &inner.model;
         Bus {
             cpu,
+            ram: 0..inner.ram_end,
             board,
             memory: &inner.memory,
             model,
@@ -366,7 +368,13 @@ impl<'a> Bus<'a> {
             return;
         }
         let mut done = false;
+        let marks = self.code.map_or(0, |c| c.translator.cache.watched(at & !0xfff));
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
+        crate::stats::count(match done {
+            false => 9,
+            _ if !self.ram.contains(&at) => 8,
+            _ => 6 + usize::from(marks != 0),
+        });
         if done {
             return;
         }

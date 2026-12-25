@@ -12,7 +12,7 @@ for n in 1 2; do
   start=$(date +%s%3N)
   target/dist/emu -avd seam -port 5554 -cores 1 -no-audio -verbose -show-kernel -logcat-output "out/boot$n.logcat" >"$log" 2>&1 &
   pid=$!
-  [ $n != 1 ] || perf record -q -F 199 -e cpu-clock -g -p $pid -o out/perf.data -- sleep 240 >/dev/null 2>&1 &
+  [ $n != 2 ] || perf record -q -F 499 -e cpu-clock -p $pid -o out/perf.data -- sleep 100 >/dev/null 2>&1 &
   zygote=
   for _ in $(seq 1 2400); do
     kill -0 $pid 2>/dev/null || break
@@ -38,12 +38,15 @@ for n in 1 2; do
   cp "$ANDROID_AVD_HOME/seam.avd/simee/console.log" "out/console$n.log"
   scripts/x86-boot-stage.sh "out/console$n.log"
   grep -a "simee's own\|vcpu0\|stopped after\|vCPUs started" "$log" | tail -8
-  echo "== the console's end"
-  tail -n 60 "out/console$n.log"
+  grep -a 'renderer asked\|unsupported\|panicked' "$log" | head -5
+  grep -a 'seam end' "$log"
+  grep -aE 'Kernel panic|BUG:|Oops|rcu.*stall' "out/console$n.log" | head
+  grep -acE 'F DEBUG|FATAL EXCEPTION' "out/boot$n.logcat"
   [ $ok = $n ] || break
 done
 wait
-echo "== profile of the first 240 s"
-perf report -i out/perf.data --no-children -g none --percent-limit 0.4 --stdio 2>/dev/null | head -70
+echo "== profile of the second boot's first 100 s"
+perf report -i out/perf.data --sort comm,dso --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^#' | head -30
+perf report -i out/perf.data --comm vcpu0 --sort sym -w 90 --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^#' | cut -c1-130 | head -80
 rm -f out/perf.data
 [ $ok = 2 ]

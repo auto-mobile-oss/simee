@@ -79,7 +79,7 @@ impl Hypervisor {
             ram: ram.clone(),
             model: host_model(PHYSICAL_BITS),
             engine: self.engine,
-            code_cache: CODE_CACHE,
+            code_cache: std::env::var("SEAM_CODE_MB").ok().and_then(|n| n.parse::<u32>().ok()).map_or(CODE_CACHE, |mb| mb << 20),
             clock: Arc::new(HostTime),
         })?;
         // Weak: the machine has the RAM.

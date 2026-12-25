@@ -140,7 +140,11 @@ impl Blocks for Found<'_, '_> {
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         if writable {
-            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
+            if *MAPPED && !bus.ram.contains(&frame) {
+                area.insert(va, entry, memory, true);
+            } else {
+                writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
+            }
         }
         if !writable {
             area.insert(va, entry, memory, false);
@@ -152,6 +156,9 @@ impl Blocks for Found<'_, '_> {
         }
         let filled = writable || access.kind != Operation::Write;
         bus.counters.entries += u64::from(filled);
+        if filled {
+            crate::stats::count(11);
+        }
         filled
     }
 }
@@ -208,16 +215,21 @@ impl Vcpu<'_> {
         let first = std::mem::take(&mut self.ahead.interpreted);
         if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             self.ahead.interpreted = true;
+            why(0);
             return self.plain(plain);
         }
         let Some(place) = self.place() else { return self.interpret() };
         let block = match self.find(code, &place, !first) {
             Ok(block) => block,
             Err(Some(plain)) => {
+                why(0);
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
                 return self.plain(plain);
             }
-            Err(None) => return self.interpret(),
+            Err(None) => {
+                why(3);
+                return self.interpret();
+            }
         };
         if code.translator.check != 0 {
             return self.checked(code, block);
@@ -231,7 +243,17 @@ impl Vcpu<'_> {
         if let Some((from, exit)) = self.ahead.from.take() {
             code.translator.cache.link(from, exit, block.id, &code);
         }
-        match self.start(code, block) {
+        let left = self.start(code, block);
+        crate::stats::count(match &left {
+            Left::Interpret => 0,
+            Left::Miss { .. } => 1,
+            Left::NoBlock { from: Some(_) } => 2,
+            Left::NoBlock { from: None } => 3,
+            Left::Request => 4,
+            Left::Exception(_) => 5,
+        });
+        why(if matches!(left, Left::Interpret) { 1 } else { 2 });
+        match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
@@ -336,6 +358,12 @@ impl Vcpu<'_> {
         let len = SOURCE.min((PAGE - from) as usize);
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
+        if !self.bus.ram.contains(&key.frame) {
+            crate::stats::count(10);
+            if *MAPPED {
+                return Made::Never;
+            }
+        }
         let ahead = &mut self.ahead;
         let page = cache.page(key);
         let number = page.map(|id| id.0);
@@ -377,6 +405,13 @@ impl Vcpu<'_> {
         self.instruction()
     }
 }
+
+fn why(n: usize) {
+    crate::stats::NOW.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether pages past RAM never hold code (the measured variant).
+pub(crate) static MAPPED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("SEAM_MAPPED").is_some());
 
 /// Lets linked blocks and indirect jumps go to `block`.
 fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {

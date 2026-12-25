@@ -82,6 +82,15 @@ jobs:
           grep '^x86_boot:\|^emu:' soft.log
           tail -5 soft.log
   android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: base, env: 'A=1' }
+          - { name: cache, env: 'SEAM_CODE_MB=1024' }
+          - { name: mapped, env: 'SEAM_MAPPED=1' }
+          - { name: both, env: 'SEAM_MAPPED=1 SEAM_CODE_MB=1024' }
+    name: android ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -115,11 +124,11 @@ jobs:
       - run: target/dist/emu -provision-renderer
       - name: Boots
         timeout-minutes: 25
-        run: bash .github/x86-seam-boot.sh
+        run: env ${{ matrix.env }} bash .github/x86-seam-boot.sh
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: x86-seam-android
+          name: x86-seam-android-${{ matrix.name }}
           path: |
             out/
           if-no-files-found: ignore

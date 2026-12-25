@@ -13,6 +13,7 @@ mod mailbox;
 mod mmu;
 mod smc;
 mod smp;
+mod stats;
 mod time;
 mod translate;
 mod vcpu;
@@ -108,6 +109,7 @@ pub struct Machine {
 
 /// What the vCPUs, the alarm's thread and the callers share.
 struct Inner {
+    ram_end: u64,
     memory: Arc<Memory>,
     model: CpuModel,
     /// The instructions that `model` has.
@@ -153,6 +155,7 @@ impl Inner {
     fn new(cpus: usize, ram: Arc<GuestRam>, model: CpuModel, clock: Arc<dyn Clock>) -> Inner {
         let source = Source::new(clock, &model);
         Inner {
+            ram_end: ram.regions().map(|(at, len)| at + len).max().unwrap_or(0),
             memory: Arc::new(Memory::new(ram)),
             decodes: if model.sha_aes { &Model::ANDROID_SHA_AES } else { &Model::ANDROID },
             model,
@@ -206,6 +209,12 @@ impl Machine {
             inner.translator = Some(translator);
         }
         let inner = Arc::new(inner);
+        std::thread::spawn(|| {
+            for n in 1.. {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                stats::print(&format!("{} s", n * 30));
+            }
+        });
         // CPUID would tell the guest a rate that its clock doesn't keep.
         if inner.source.error() > 1000 {
             return Err(unavailable("the CPU model's TSC doesn't go at the host's rate: see tsc_hz()"));
