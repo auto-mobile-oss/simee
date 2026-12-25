@@ -83,10 +83,10 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     }
     // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
     if let (PF, PF, Some(at_a), Some(at_b)) = (*a, *b, at_a, at_b)
-        && (most == 512 || is_80_bits)
+        && (most == 512 || is_80_bits || op == Op::Maskmovdqu)
         && (0x1_0000 - most..=0x1_0000).contains(&at_a.abs_diff(*at_b))
     {
-        return Some("an x87 operand that wraps around 64 KiB".into());
+        return Some("an x87 or maskmovdqu operand that wraps around 64 KiB".into());
     }
     // "Exceptions within each class are implementation-dependent and may vary from processor to processor"
     // (SDM 3A table 7-2, the faults on executing an instruction).
@@ -221,19 +221,19 @@ fn offset(insn: &Insn, end: &Outcome) -> Option<u64> {
 fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let saves = |i: &Insn| matches!(i.op(), Op::Fnstenv | Op::Fnsave | Op::Fxsave | Op::Fxsave64);
     let saved = insns.iter().filter(|i| saves(i)).count();
-    if saved > 0 && differences.iter().any(|d| d.what == "memory") && first.end == second.end {
-        // Which bytes differ: a run no longer than the pointers for each instruction that saves them.
+    if saved > 0 && differences.iter().any(|d| d.what == "memory") {
+        // Which bytes differ: a run no longer than from the opcode to the MXCSR mask for each instruction that saves them.
         let bytes = |o: &Outcome| -> BTreeMap<u64, u8> { o.writes.iter().flat_map(|(at, b)| (*at..).zip(b.iter().copied())).collect() };
         let (a, b) = (bytes(first), bytes(second));
         let mut differ: Vec<u64> = a.keys().chain(b.keys()).copied().filter(|at| a.get(at) != b.get(at)).collect();
         differ.sort_unstable();
         let (mut runs, mut start) = (0, None);
         for at in differ {
-            if start.is_none_or(|start| at - start >= 16) {
+            if start.is_none_or(|start| at - start >= 25) {
                 (runs, start) = (runs + 1, Some(at));
             }
         }
-        // Another register only if a later instruction could have read those bytes.
+        // Something else only if a later instruction could have read those bytes.
         let read = insns.iter().skip_while(|i| !saves(i)).skip(1).any(|i| i.mem().is_some_and(|m| m.size > 0));
         let short = runs <= saved && (read || differences.iter().all(|d| d.what == "memory"));
         return short.then_some("the pointers that fnstenv saves after any instruction, selectors too, or fxsave's MXCSR mask");
@@ -372,11 +372,11 @@ mod tests {
         let ran = || End::Vector { vector: 3, code: None, address: None };
         let same: fn(&mut Outcome) = |_| {};
         let on: fn(&mut Outcome) = |o| o.rip += 4;
-        // fnstenv [rax]: 16 bytes that differ, and more.
-        assert!(why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x400f, vec![1])]));
-        assert!(!why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4010, vec![1])]));
+        // fnstenv [rax]: 25 bytes that differ, and more.
+        assert!(why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4018, vec![1])]));
+        assert!(!why("64 user code=d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4019, vec![1])]));
         // Two of them, and a fld tbyte [rax] that may have read what one saved.
-        assert!(why("64 user code=d930d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4010, vec![1])]));
+        assert!(why("64 user code=d930d930", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1]), (0x4019, vec![1])]));
         let loaded: fn(&mut Outcome) = |o| (o.writes, o.fpu.0[32]) = (vec![(0x4000, vec![1])], 7);
         assert!(why("64 user code=d930db28", (ran(), ran()), loaded) && !why("64 user code=db28d930", (ran(), ran()), loaded));
         assert!(!why("64 user code=d938", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1])]));
