@@ -534,9 +534,10 @@ impl Area {
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
             fault::guarded(&self.here, || {
-                // SAFETY: GS base is this area's current view, which `ready` set up for this code; `at` is a block the
-                // cache published or one of the stubs. The entry keeps the ABI's registers. Translated code reaches
-                // only the area, the return stack and host pages a `HostPage` named, as its generator promises.
+                // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
+                // rest nothing here checks, and is the promise of whoever wrote the code (`CodeMemory::write`) and named the
+                // block: that `at` is a block's entry (or one of the stubs, which are ours), and that translated code reaches only
+                // the area, the return stack and host pages a `HostPage` named, whose owner is still there (`Memory::unmap`).
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;

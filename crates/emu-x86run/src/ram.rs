@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use emu_hvf::{GuestRam, HostRange};
+use emu_hvf::{GuestRam, HostMemory, HostRange};
 
 use crate::Error;
 
@@ -21,10 +21,10 @@ pub struct Memory {
     stamp: AtomicU64,
 }
 
-#[derive(Clone, Copy)]
 struct Mapped {
     at: u64,
     range: HostRange,
+    owner: Arc<dyn HostMemory>,
 }
 
 /// A page of guest memory's place in the host; only [`Memory`] makes one.
@@ -57,8 +57,10 @@ impl Memory {
         Memory { ram, mapped: RwLock::default(), stamp: AtomicU64::new(new_stamp()) }
     }
 
-    /// Makes `range` guest memory at `at`. Whole pages, where there is no memory yet.
-    pub fn map(&self, range: HostRange, at: u64) -> Result<(), Error> {
+    /// Makes `owner`'s range guest memory at `at`. Whole pages, where there is no memory yet. The owner is kept until
+    /// [`Memory::unmap`].
+    pub fn map(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error> {
+        let range = owner.range();
         let len = range.len() as u64;
         if len == 0 || !len.is_multiple_of(PAGE) || !at.is_multiple_of(PAGE) || !(range.as_ptr() as u64).is_multiple_of(PAGE) {
             return Err(invalid("mapping host memory that isn't whole pages"));
@@ -69,26 +71,26 @@ impl Memory {
         if taken.into_iter().any(|(start, n)| start < end && at < start + n) {
             return Err(invalid("mapping host memory over other guest memory"));
         }
-        mapped.push(Mapped { at, range });
+        mapped.push(Mapped { at, range, owner });
         Ok(())
     }
 
-    /// Takes away the mapping that is exactly `len` bytes at `at`.
+    /// Takes away the mapping that is exactly `len` bytes at `at`, and answers its owner.
     ///
     /// No access of [`Memory`]'s own is under way when this returns, and no area enters translated code with an
     /// entry for it from now on. One that is in translated code
-    /// may still use it: the caller frees the memory only once every vCPU has been outside, or has
+    /// may still use it: the caller keeps the owner until every vCPU has been outside, or has
     /// polled and gone in again through [`Area::run`](crate::Area::run).
-    pub fn unmap(&self, at: u64, len: u64) -> Result<(), Error> {
+    pub fn unmap(&self, at: u64, len: u64) -> Result<Arc<dyn HostMemory>, Error> {
         let mut mapped = self.mapped.write().unwrap_or_else(PoisonError::into_inner);
         let i = mapped
             .iter()
             .position(|m| m.at == at && m.range.len() as u64 == len)
             .ok_or_else(|| invalid("unmapping host memory that isn't mapped"))?;
-        mapped.swap_remove(i);
+        let gone = mapped.swap_remove(i);
         // After the mapping is gone from the list, so that no page made from it has the new stamp.
         self.stamp.store(new_stamp(), Ordering::SeqCst);
-        Ok(())
+        Ok(gone.owner)
     }
 
     /// The host's page behind the guest's at `frame`, or `None` where there is no memory.
@@ -274,13 +276,23 @@ fn exchange(to: *mut u8, size: usize, old: u128, new: u128) -> Option<Result<(),
 mod tests {
     use super::*;
 
+    /// Memory that is never freed.
+    struct Leaked(HostRange);
+
+    // SAFETY: as it says; only `host` makes one.
+    unsafe impl HostMemory for Leaked {
+        fn range(&self) -> HostRange {
+            self.0
+        }
+    }
+
     /// Host pages for a mapping, aligned and never freed.
-    fn host(pages: usize) -> HostRange {
+    fn host(pages: usize) -> Arc<Leaked> {
         #[repr(align(16384))]
         struct Aligned(#[allow(dead_code)] [u8; 16384]);
         let memory: &'static mut [Aligned] = Box::leak((0..pages.div_ceil(4)).map(|_| Aligned([0; 16384])).collect());
         // SAFETY: leaked, so it stays valid.
-        unsafe { HostRange::from_raw(memory.as_mut_ptr().cast(), pages * 4096) }
+        Arc::new(Leaked(unsafe { HostRange::from_raw(memory.as_mut_ptr().cast(), pages * 4096) }))
     }
 
     fn memory() -> Memory {
@@ -339,13 +351,33 @@ mod tests {
         assert_eq!(m.compare_exchange(0xfffc, 8, 0, 0), None);
     }
 
+    #[test]
+    fn a_mapping_keeps_its_owner() {
+        let m = memory();
+        let ram = Arc::new(GuestRam::new(0, 0x10000).expect("RAM"));
+        let gone = Arc::downgrade(&ram);
+        assert!(emu_hvf::RamRange::new(ram.clone(), 0xf000, 0x2000).is_none(), "not all RAM");
+        let part = emu_hvf::RamRange::new(ram.clone(), 0x4000, 0x4000).expect("in it");
+        ram.write(0x4010, &[7; 8]).expect("in it");
+        m.map(Arc::new(part), 0x8000_0000).expect("mapped");
+        drop(ram);
+        let mut read = [0; 8];
+        assert!(m.read(0x8000_0010, &mut read));
+        assert_eq!(read, [7; 8]);
+        let owner = m.unmap(0x8000_0000, 0x4000).expect("unmapped");
+        assert!(gone.upgrade().is_some(), "for the vCPUs that may still use it");
+        drop(owner);
+        assert!(gone.upgrade().is_none());
+    }
+
     /// Whoever owns a mapping may free it once `unmap` returns.
     #[test]
     fn unmapping_waits_for_a_copy_that_is_under_way() {
         const LEN: usize = 4 << 20;
         const AT: u64 = 0x8000_0000;
         let m = Arc::new(memory());
-        let range = host(LEN / 4096);
+        let owner = host(LEN / 4096);
+        let range = owner.0;
         let fill = |byte: u8| {
             // SAFETY: LEN leaked bytes, which nobody else uses unless `unmap` returned too early.
             unsafe { std::ptr::write_bytes(range.as_ptr(), byte, LEN) }
@@ -355,8 +387,7 @@ mod tests {
             unsafe { std::slice::from_raw_parts(range.as_ptr(), LEN) }.iter().all(|b| *b == expect)
         };
         let copy = |write: bool| {
-            // SAFETY: the same bytes again.
-            m.map(unsafe { HostRange::from_raw(range.as_ptr(), LEN) }, AT).expect("mapped");
+            m.map(owner.clone(), AT).expect("mapped");
             let started = Arc::new(std::sync::Barrier::new(2));
             let other = std::thread::spawn({
                 let (m, started) = (m.clone(), started.clone());
