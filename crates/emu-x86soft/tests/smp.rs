@@ -795,13 +795,14 @@ impl Forget {
     }
 }
 
-/// After the others have answered, nobody reads the page that was there. As a kernel frees one. Each has read by the next round: a vCPU
-/// that goes from one interrupt to the next would show nothing.
+/// After the others have answered, nobody reads the page that was there. As a kernel frees one. Each has read many times by the next
+/// round: a vCPU that goes from one interrupt to the next hardly gets to its translated code, and would show nothing about it.
 #[test]
 fn after_a_shootdown_nobody_uses_the_old_page() {
     const CPUS: usize = 4;
     const VA: u64 = 0x1e_0000;
     const FRAMES: u64 = 0x20_0000;
+    const READS: i32 = 64;
     let rounds = meetings(10_000);
     let (round, answers, quit, wrong, seen) = (word(0), word(1), word(2), word(3), word(5));
     for (mode, how) in modes().into_iter().flat_map(|m| [Forget::Invlpg, Forget::Cr3, Forget::Global, Forget::Invpcid].map(|d| (m, d))) {
@@ -859,7 +860,7 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.mov(dword_ptr(quit), 1)?;
             finish(a, CPUS)?;
 
-            let (mut bad, mut read, mut again) = (a.create_label(), a.create_label(), a.create_label());
+            let (mut bad, mut read, mut same, mut again) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
             a.set_label(&mut bad)?;
             a.mov(qword_ptr(wrong + 8), rax)?;
             a.mov(qword_ptr(wrong + 16), r10)?;
@@ -869,10 +870,14 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.set_label(&mut read)?;
             a.mov(r10, r11)?;
             a.mov(rax, qword_ptr(VA))?;
-            // The first time in this round.
+            // r13: how many are left in this round.
             a.cmp(r12, r10)?;
-            a.je(again)?;
+            a.je(same)?;
             a.mov(r12, r10)?;
+            a.mov(r13d, READS)?;
+            a.set_label(&mut same)?;
+            a.dec(r13d)?;
+            a.jnz(again)?;
             a.lock().inc(dword_ptr(seen))?;
             a.set_label(&mut again)?;
             a.cmp(rax, -1)?;
