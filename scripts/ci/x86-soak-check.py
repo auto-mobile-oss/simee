@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""Reads the logs of `.github/workflows/x86-soak.yml` and says, by named rules, whether Android was well on simee's own
+x86-64 CPU (#4841), beside the same on KVM:
+
+  x86-soak-check.py soak [--runs <the plan's jobs, JSON>] <dir>...     what scripts/ci/x86-soak.py wrote, a directory a shard
+  x86-soak-check.py images [--runs <JSON>] <dir>...                    what scripts/ci/x86-image-boots.sh wrote
+
+Prints Markdown. Exits 0 if everything passes, 1 if not, 2 if there was nothing to read. A job, an arm or a log that is
+missing fails; a rule with too little to go by says so and is counted under the table.
+
+A failure is known by its rule, its process and its cause (an abort message, a Java exception, the function on top),
+without numbers and addresses. One that KVM has too is the image's own: listed, but not the translator's.
+"""
+
+import gzip
+import json
+import re
+import statistics
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+# --- Failures ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Event:
+    rule: str
+    who: str  # the process, step or file
+    why: str  # the cause, without numbers
+    line: str  # as the log has it
+    when: str = ""
+    boot: object = "-"
+    pid: int = 0
+    at: float = 0.0  # guest time in seconds, to tell one crash that several logs have
+    vague: bool = False  # only a signal is known, not its cause
+    arm: str = ""
+    shard: str = ""
+
+
+def plain(text, most=160):
+    """What stays the same when it happens again."""
+    text = re.sub(r"\{[^{}]*\}", "{}", text)
+    text = re.sub(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-f]{8,}\b", "#", text)
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip()[:most]
+
+
+def base(process):
+    """`/system/bin/surfaceflinger` and `surfaceflinger -x` are one process."""
+    return (process.split() or ["?"])[0].rsplit("/", 1)[-1]
+
+
+def same_process(a, b):
+    """The kernel keeps 15 characters of a name: the first of a program's, the last of an app's."""
+    a, b = base(a), base(b)
+    if len(a) > len(b):
+        a, b = b, a
+    return a == b or (len(a) == 15 and (b.startswith(a) or b.endswith(a)))
+
+
+def same(a, b):
+    return a.rule == b.rule and a.why == b.why and same_process(a.who, b.who)
+
+
+def once(events):
+    """One crash is in logcat, a tombstone and the dropbox, which every later boot has again: the one that says most."""
+    out = []
+    for e in sorted(events, key=lambda e: e.vague):
+        twin = next((o for o in out if e.pid and (o.rule, o.pid) == (e.rule, e.pid) and abs(o.at - e.at) < 300), None)
+        if twin is None:
+            out.append(e)
+        elif isinstance(e.boot, int) and isinstance(twin.boot, int):
+            twin.boot = min(twin.boot, e.boot)
+    return sorted(out, key=lambda e: e.at)
+
+
+# --- Logs -------------------------------------------------------------------------------------------------------------
+
+LOGCAT = re.compile(r"(\d\d-\d\d \d\d:\d\d:\d\d\.\d+) +(\d+) +(\d+) ([VDIWEF]) (.*?) *: (.*)")
+FATAL = re.compile(r"Fatal signal \d+ \((\w+)\).* in tid \d+ \(.*?\), pid (\d+) \((.*?)\)")
+SERVER = "Entered the Android system server!"
+# What takes zygote, and so system_server, with it when it dies.
+CORE = ("zygote", "zygote_secondary", "surfaceflinger", "servicemanager", "hwservicemanager", "netd")
+KERNEL = re.compile(r"\[ *(\d+\.\d+)\](?:\[ *[TC]\d+\])? (.*)")
+# Each at the start of a message: a mitigation's notice has "WARNING:" further in on a healthy boot, and every
+# "installed" has a "stall".
+FAULT = re.compile(
+    r"Kernel panic|kernel BUG at|BUG: (?!workqueue lockup|soft lockup)|Oops\b|general protection fault"
+    r"|Unable to handle kernel|double fault|invalid opcode: |divide error: |stack segment: "
+)
+WARNING = re.compile(
+    r"WARNING: |(rcu: )?INFO: \S+ .*(detected stall|detected expedited stall)|INFO: task .* blocked for more than"
+    r"|(watchdog: )?BUG: soft lockup|watchdog: Watchdog detected hard LOCKUP|BUG: workqueue lockup"
+    r"|clocksource: .*[Mm]arking clocksource .* unstable"
+)
+# A program that a signal ended, and that had no handler to say so itself.
+TRAP = re.compile(r"(?:traps: )?(\S+)\[(\d+)\]:? (segfault at|trap \D+|general protection)")
+EMU = re.compile(r"emu: guest fault: .*|thread '.*' (\(\d+\) )?panicked at .*")
+DROPBOX = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) \((.*)\)$")
+
+
+def read(path):
+    data = path.read_bytes()
+    return (gzip.decompress(data) if path.suffix == ".gz" else data).decode("utf-8", "replace").replace("\r", "")
+
+
+def seconds(text):
+    """Of `12-25 05:58:35.860` or `2026-12-25 05:58:35.86`, in some year or other: only differences count."""
+    text = re.sub(r"^\d{4}-", "", text)
+    try:
+        return datetime.strptime("2024-" + text[:14], "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return 0.0
+
+
+# Frames that every abort has on top.
+ABORTING = re.compile(
+    r"abort\b|__fortify_fatal|__android_log|__cxa_|std::terminate|(android::base|google)::\S*Log|art::Runtime::Abort|syscall|tgkill"
+)
+
+
+def frame(lines):
+    """The function that a native backtrace is about."""
+    found = []
+    for line in lines:
+        if m := re.search(r"#\d+ pc [0-9a-f]+ +(\S+)(?: \((.*)\))?", line):
+            name = "" if (m[2] or "").startswith("BuildId") else (m[2] or "").split(") (BuildId")[0]
+            name = re.sub(r"( \(\.__uniq[\d.]*\))?(\+\d+)?$", "", name)
+            found.append(name or base(m[1]))
+        elif found:
+            break
+    return next((f for f in found if not ABORTING.match(f)), found[0] if found else "")
+
+
+def tombstone(lines, when="", boot="-"):
+    """A crash as debuggerd writes it, to logcat, a tombstone or the dropbox alike."""
+    text = "\n".join(lines)
+    who = re.search(r"pid: (\d+),.*>>> (.*?) <<<", text)
+    if not who:
+        return None
+    stamp = re.search(r"Timestamp: (\S+ [\d:.]+)", text)
+    abort = re.search(r"Abort message: '?(.*?)'?$", text, re.M)
+    signal = re.search(r"signal \d+ \((\w+)\)", text)
+    why = plain(abort[1]) if abort else f"{signal[1] if signal else 'crash'} in {plain(frame(lines)) or '?'}"
+    when = when or (stamp[1][5:19] if stamp else "")
+    said = f"{who[2]}: {abort[1] if abort else why}"
+    return Event("native-crash", who[2], why, said, when, boot, int(who[1]), seconds(stamp[1] if stamp else when))
+
+
+def exception(lines):
+    """A Java exception and the first of its frames, without the message: that has names and numbers of the moment."""
+    kind = next((m[1] for line in lines if (m := re.match(r"\s*([\w$]+(?:\.[\w$]+)+)(?::|$)", line)) and not line.startswith("Process:")), "?")
+    top = next((m[1] for line in lines if (m := re.match(r"\s*at ([\w$.<>]+)", line))), "?")
+    return f"{kind} at {top}"
+
+
+def logcat(text, boot="-"):
+    """(what failed, whether the start is lost)"""
+    out, dumps, said, java, anr = [], {}, {}, {}, {}
+    server = cause = None
+    lines = text.splitlines()
+    for line in lines:
+        m = LOGCAT.match(line)
+        if not m:
+            continue
+        when, pid, tid, level, tag, message = m[1], int(m[2]), int(m[3]), m[4], m[5], m[6]
+        if tag == "DEBUG" and level == "F":
+            if message.startswith("*** ***"):
+                dumps[pid, when] = dumps[pid] = []
+            dumps.setdefault(pid, []).append(message)
+        elif f := FATAL.search(message) if tag == "libc" else None:
+            told = said.get(tid)
+            why = plain(told[1]) if told and seconds(when) - told[0] < 10 else f"{f[1]}, cause unknown"
+            line = f"{told[1]}; {message}" if told else message
+            out.append(Event("native-crash", f[3], why, line, when, boot, int(f[2]), seconds(when), vague=True))
+        elif level == "F":
+            # What a thread says before it aborts.
+            said[tid] = (seconds(when), message)
+        elif tag == "AndroidRuntime" and "FATAL EXCEPTION" in message:
+            java[pid, tid] = [when, message]
+        elif tag == "AndroidRuntime" and (pid, tid) in java and level == "E":
+            java[pid, tid].append(message)
+            java[pid, tid, java[pid, tid][0]] = java[pid, tid]
+        elif tag == "ActivityManager" and message.startswith("ANR in "):
+            anr[tid] = Event("anr", message[7:].split()[0], "?", message, when, boot, 0, seconds(when))
+            out.append(anr[tid])
+        elif tag == "ActivityManager" and tid in anr:
+            if message.startswith("PID: ") and message[5:].strip().isdigit():
+                anr[tid].pid = int(message[5:])
+            elif message.startswith("Reason: "):
+                e = anr.pop(tid)
+                e.why, e.line = plain(message[8:]), f"{e.line}: {message[8:]}"
+        if "WATCHDOG KILLING SYSTEM PROCESS" in message:
+            cause = "watchdog: " + plain(message.split("PROCESS", 1)[1].strip(" :"))
+        elif m := re.match(r"Service '(\w+)' \(pid \d+\) (received signal \d+|exited with status \d+)", message) if tag == "init" else None:
+            if m[1] in CORE and server and not cause:
+                cause = f"{m[1]} {m[2]}"
+        elif pid == 0 and message.startswith("Linux version"):
+            server = cause = None
+        elif tag == "SystemServer" and message.startswith(SERVER):
+            if server:
+                why = cause or "no reason found"
+                out.append(Event("system-server", "system_server", why, f"started again: {why}", when, boot, pid, seconds(when)))
+            server, cause = pid, None
+    for key, block in dumps.items():
+        if isinstance(key, tuple) and (e := tombstone(block, key[1], boot)):
+            out.append(e)
+    for key, block in java.items():
+        if len(key) == 3:
+            when, title, *rest = block
+            process = next((m[1] for r in rest if (m := re.match(r"Process: ([^,]+)", r))), "system_server")
+            why = exception(rest)
+            line = f"{process}: {next((r for r in rest if why.split()[0] in r), title)}"
+            out.append(Event("java-crash", process, why, line, when, boot, key[0], seconds(when)))
+    return out, bool(lines) and "Linux version" not in text
+
+
+def dropbox(text, boot="-"):
+    """(what failed, entries, entries the text says it has)"""
+    out, entries = [], []
+    for line in text.splitlines():
+        if m := DROPBOX.match(line):
+            entries.append((m[1], m[2], []))
+        elif entries:
+            entries[-1][2].append(line)
+    for stamp, tag, body in entries:
+        when, whole = stamp[5:], "\n".join(body)
+        process = re.search(r"(?m)^Process: (\S+)", whole)
+        pid = re.search(r"(?m)^PID: (\d+)", whole)
+        who, pid = process[1] if process else "system_server", int(pid[1]) if pid else 0
+        if tag == "SYSTEM_TOMBSTONE" or tag.endswith("native_crash"):
+            if e := tombstone(body, boot=boot):
+                e.when = e.when or when
+                e.at = e.at or seconds(when)
+                out.append(e)
+        elif tag.endswith(("_app_crash", "system_server_crash")):
+            why = exception(body)
+            line = next((b for b in body if why.split()[0] in b), whole[:200])
+            out.append(Event("java-crash", who, why, f"{who}: {line}", when, boot, pid, seconds(when)))
+        elif tag.endswith("_anr"):
+            subject = re.search(r"(?m)^Subject: (.*)", whole)
+            said = subject[1] if subject else "?"
+            out.append(Event("anr", who, plain(said), f"ANR in {who}: {said}", when, boot, pid, seconds(when), vague=not subject))
+        elif tag == "system_server_watchdog":
+            subject = re.search(r"(?m)^Subject: (.*)", whole)
+            said = subject[1] if subject else "?"
+            out.append(Event("watchdog", "system_server", plain(said), f"watchdog: {said}", when, boot, pid, seconds(when)))
+    counted = re.search(r"(?m)^Drop box contents: (\d+) entries", text)
+    return out, len(entries), int(counted[1]) if counted else 0
+
+
+def anr_file(text, boot):
+    m = re.search(r"-{5} pid (\d+) at (\S+ [\d:.]+)", text)
+    if not m:
+        return None
+    who = re.search(r"(?m)^Cmd ?line: (\S+)", text)
+    subject = re.search(r"(?m)^Subject: (.*)", text)
+    who, said = who[1] if who else "?", subject[1] if subject else "stack traces only"
+    return Event("anr", who, plain(said), f"ANR in {who}: {said}", m[2][5:19], boot, int(m[1]), seconds(m[2]), vague=not subject)
+
+
+def console(text, boot="-"):
+    """What the guest's kernel and emu complained of: (what failed, how often the guest reset)"""
+    out, last = [], {}
+    lines = [(float(m[1]), m[2]) for line in text.splitlines() if (m := KERNEL.search(line))]
+    for i, (up, message) in enumerate(lines):
+        rule = "kernel-warning" if WARNING.match(message) else "kernel-fault" if FAULT.match(message) else ""
+        if not rule:
+            if m := TRAP.match(message):
+                out.append(Event("kernel-trap", m[1], plain(m[3]), message, f"up {up:.0f} s", boot))
+            continue
+        # An oops is several such lines, and a panic follows it.
+        if -1 < up - last.get(rule, -10) < 5:
+            last[rule] = up
+            continue
+        last[rule] = up
+        at = re.search(r"([\w.]+)\+0x[0-9a-f]+/0x", message)
+        near = " ".join(m for _, m in lines[i : i + 40])
+        at = at or re.search(r"RIP: \w+:([\w.]+)\+0x", near) if rule == "kernel-fault" or message.startswith("WARNING") else None
+        why = plain(re.sub(r" (at|PID:|CPU:).*", "", message)) + (f" in {at[1]}" if at else "")
+        out.append(Event(rule, "kernel", why, message, f"up {up:.0f} s", boot))
+    for line in text.splitlines():
+        if m := EMU.search(line):
+            out.append(Event("emu-fault", "emu", plain(m[0]), m[0], "", boot))
+    return out, len(re.findall(r"emu: stopped after [\d.]+s: Reset", text))
+
+
+# --- Markdown ---------------------------------------------------------------------------------------------------------
+
+
+def cell(text, most=0):
+    """A log's text as a table's: it can't end the cell, the row or the code around it."""
+    text = "".join(c if c.isprintable() else " " for c in str(text))
+    text = text[:most] + "…" if most and len(text) > most else text
+    return text.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def code(text, most=200):
+    text = cell(text, most).replace("`", "'").replace("\\\\", "\\").strip()
+    return f"`{text}`" if text else ""
+
+
+def table(rows):
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    return [lines[0], "|---" * len(rows[0]) + "|", *lines[1:]]
+
+
+# --- A soak -----------------------------------------------------------------------------------------------------------
+
+STEPS = ("launch", "rotate", "install", "uninstall", "webview", "sound", "camera", "files")
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", **{s: s for s in STEPS}}
+# The rules in the table's order, and what each means.
+RULES = {
+    "complete": "every job ran to its end and left its logs",
+    "boot": "emu reaches `sys.boot_completed`",
+    "reboot": "`adb reboot` does too",
+    "stop": "emu ends on SIGINT",
+    "answers": "adb answers and emu runs on",
+    "guest-reset": "no reset that nobody asked for",
+    **{s: f"step: {s}" for s in STEPS},
+    "native-crash": "no process ends by a fatal signal",
+    "java-crash": "no app or service ends by an exception",
+    "anr": "none that doesn't respond",
+    "watchdog": "system_server's watchdog is quiet",
+    "system-server": "system_server isn't started again",
+    "kernel-fault": "no panic, BUG or oops",
+    "kernel-warning": "no WARNING, stall, lockup or hung task",
+    "kernel-trap": "no program without a handler gets a fatal signal",
+    "emu-fault": "no guest fault and no panic in emu",
+    "memory": "emu's memory beside the guest's RAM doesn't grow",
+    "threads": "nor its threads",
+    "held-files": "nor its open files",
+}
+ORDER = list(RULES)
+# As scripts/ci/x86-native-soak.sh allows. The translator's code cache takes up to 256 MiB more, as it fills
+# (CODE_CACHE in crates/emu-vmm/src/hv/soft_x86.rs).
+SLACK = {"memory": ("other_mib", 64, " MiB"), "threads": ("threads", 8, ""), "held-files": ("files", 25, "")}
+CODE_CACHE = 256
+LEAST_NOTES, LEAST_SECONDS = 20, 600
+
+
+def is_kvm(arm):
+    return arm.partition("@")[0] == "kvm"
+
+
+@dataclass
+class Shard:
+    name: str
+    arm: str = "?"
+    run: dict = field(default_factory=dict)
+    steps: list = field(default_factory=list)
+    samples: list = field(default_factory=list)
+    events: list = field(default_factory=list)
+    notes: list = field(default_factory=list)
+
+    def bad(self, what, line):
+        self.events.append(Event("complete", what, plain(line), line))
+
+
+def shard(path):
+    s = Shard(path.name)
+    try:
+        s.run = json.loads(read(path / "run.json"))
+        s.arm = s.run["arm"]
+        asked = s.run["asked"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        s.bad("run.json", f"{path.name}: no usable run.json: {type(e).__name__} {e}")
+        return s
+    began, ended = s.run.get("began") or 0, s.run.get("ended")
+    if not ended:
+        s.bad("end", f"{path.name}: cut off: the script never wrote its end")
+    elif "minutes" in asked and ended - began < 54 * asked["minutes"]:
+        s.bad("much", f"{path.name}: {(ended - began) / 60:.0f} of {asked['minutes']} minutes")
+    if "boots" in asked and (s.run.get("boots") or 0) < asked["boots"]:
+        s.bad("much", f"{path.name}: {s.run.get('boots') or 0} of {asked['boots']} boots")
+    if "minutes" in asked and not s.run.get("rounds"):
+        s.bad("much", f"{path.name}: not one round")
+    try:
+        for n, line in enumerate(read(path / "events.jsonl").splitlines(), 1):
+            try:
+                e = json.loads(line)
+                s.steps.append({"t": 0, "boot": None, "took": None, "note": "", **e, "what": e["what"], "ok": e["ok"]})
+            except (ValueError, KeyError, TypeError):
+                s.bad("events.jsonl", f"{path.name}: events.jsonl line {n} can't be read: {line[:80]}")
+    except OSError:
+        s.bad("events.jsonl", f"{path.name}: no events.jsonl")
+    for e in s.steps:
+        rule = WHATS.get(e["what"])
+        if rule is None:
+            s.bad("events.jsonl", f"{path.name}: an event this script doesn't know: {e['what']}")
+        elif e["ok"] is False:
+            note = str(e["note"] or "failed")
+            s.events.append(Event(rule, e["what"], plain(note), note, f"{e['t']:.0f} s", e["boot"]))
+    samples(path, s)
+    logs(path, s)
+    for e in s.events:
+        e.arm, e.shard = s.arm, path.name
+    return s
+
+
+def samples(path, s):
+    try:
+        head, *rows = [line.split("\t") for line in read(path / "samples.tsv").splitlines()]
+        s.samples = [{k: float(v) for k, v in zip(head, r, strict=True)} for r in rows]
+        if missing := {"t", "boot", *(c for c, _, _ in SLACK.values())} - set(head):
+            raise ValueError(f"no column {', '.join(sorted(missing))}")
+    except (OSError, ValueError) as e:
+        s.samples = []
+        s.bad("samples.tsv", f"{path.name}: samples.tsv can't be read: {e}")
+
+
+def logs(path, s):
+    crashes = []
+    booted = {e["boot"] for e in s.steps if e["what"] == "boot" and e["ok"]}
+    for boot in sorted({e["boot"] for e in s.steps if e["what"] == "boot" and e["boot"] is not None}):
+        # emu keeps 4 MiB of logcat and the 4 before, as .1.
+        parts = [p for p in (path / f"boot-{boot}.logcat{n}" for n in (".2", ".1", "")) if p.is_file()]
+        text = "\n".join(read(p) for p in parts)
+        found, lost = logcat(text, boot)
+        crashes += found
+        if lost:
+            s.notes.append(f"{path.name}: the start of boot-{boot}.logcat was overwritten; only tombstones and the dropbox tell what crashed then")
+        if boot in booted and not text.strip():
+            s.bad("logcat", f"{path.name}: boot {boot} completed, and has no logcat")
+        try:
+            found, resets = console(read(path / f"boot-{boot}.log"), boot)
+        except OSError:
+            s.bad("log", f"{path.name}: no boot-{boot}.log")
+            continue
+        s.events += found
+        asked = sum(e["what"] == "reboot" and e["boot"] == boot for e in s.steps)
+        if resets > asked:
+            line = f"the guest reset {resets} times, and was asked to {asked} times"
+            s.events.append(Event("guest-reset", "guest", "reset", line, "", boot))
+    for file in sorted(path.glob("boot-*.dropbox")):
+        n = re.fullmatch(r"boot-(\d+)", file.stem)
+        found, entries, said = dropbox(read(file), int(n[1]) if n else "-")
+        crashes += found
+        if said and not entries:
+            s.bad("dropbox", f"{path.name}: {file.name} says it has {said} entries, and none can be read")
+    for file in sorted((path / "tombstones").glob("*")) + sorted((path / "anr").glob("*")):
+        n = re.match(r"(\d+)-", file.name)
+        boot = int(n[1]) if n else "-"
+        text = read(file)
+        e = tombstone(text.splitlines(), boot=boot) if file.parent.name == "tombstones" else anr_file(text, boot)
+        if e:
+            crashes.append(e)
+        elif file.suffix != ".pb":
+            s.bad(file.parent.name, f"{path.name}: {file.parent.name}/{file.name} can't be read")
+    s.events += once(crashes)
+
+
+def held(shards, column, slack, unit):
+    """(what the cell says, whether it grew, None if there is too little to tell), over the longest run of one emu a shard."""
+    told = []
+    for s in shards:
+        count = Counter(r["boot"] for r in s.samples)
+        rows = [r for r in s.samples if count and r["boot"] == count.most_common(1)[0][0]]
+        if len(rows) < LEAST_NOTES or rows[-1]["t"] - rows[0]["t"] < LEAST_SECONDS:
+            continue
+        # The first tenth warms emu up; the median of the next is compared with the last's.
+        n = max(len(rows) // 10, 1)
+        early, late = (statistics.median(r[column] for r in part) for part in (rows[n : 2 * n], rows[-n:]))
+        told.append((late - early, f"{early:.0f} to {late:.0f}{unit}"))
+    if not told:
+        return "", None
+    most, said = max(told)
+    return said + (f", the most of {len(told)} jobs" if len(told) > 1 else ""), most > slack
+
+
+def soak(paths, runs):
+    shards = [shard(p) for p in paths]
+    missing = []
+    for name in [r["name"] for r in runs]:
+        if not any(s.name in (name, f"logs-{name}") for s in shards):
+            missing.append(Event("complete", "job", f"{plain(name)} left nothing", f"the job {name} left no logs"))
+            missing[-1].arm, missing[-1].shard = next(r["arm"] for r in runs if r["name"] == name), name
+    arms = sorted({s.arm for s in shards} | {e.arm for e in missing}, key=lambda a: (is_kvm(a), a))
+    planned = {r["arm"] for r in runs}
+    for wanted, there in (("the translator", any(not is_kvm(a) and a != "?" for a in arms)), ("KVM", any(map(is_kvm, arms)))):
+        if not there and not planned:
+            missing.append(Event("complete", "arm", f"no {wanted}", f"no logs of {wanted}", arm="?"))
+    arms += ["?"] if "?" not in arms and any(e.arm == "?" for e in missing) else []
+    events = [e for s in shards for e in s.events] + missing
+    of = {a: [s for s in shards if s.arm == a] for a in arms}
+    cells, unsure = {}, []
+
+    for arm in arms:
+        for rule, (column, slack, unit) in SLACK.items():
+            allowed = slack + (CODE_CACHE if rule == "memory" and not is_kvm(arm) else 0)
+            said, grew = held(of[arm], column, allowed, unit)
+            if grew is None:
+                cells[rule, arm] = "too short to tell"
+                unsure.append(f"{rule} on {arm}")
+            else:
+                cells[rule, arm] = said
+                if grew:
+                    events.append(Event(rule, "emu", "grew", f"{said}, and {allowed}{unit} are allowed", arm=arm, shard=arm))
+
+    kvm = [e for e in events if is_kvm(e.arm)]
+
+    def twins(e):
+        return [k for k in kvm if same(e, k)]
+
+    def fails(e):
+        return e.rule == "complete" or (not is_kvm(e.arm) and not twins(e))
+
+    rows = [["rule", *(cell(a) for a in arms)]]
+    for rule in ORDER:
+        row = [f"**{rule}**: {RULES[rule]}"]
+        for arm in arms:
+            mine = [e for e in events if (e.rule, e.arm) == (rule, arm)]
+            steps = [e for s in of[arm] for e in s.steps if WHATS.get(e["what"]) == rule]
+            tried = [e for e in steps if e["ok"] is not None]
+            said = cells.get((rule, arm), "")
+            if tried:
+                good = [e["took"] for e in tried if e["ok"] and e["took"] is not None]
+                said = f"{sum(e['ok'] for e in tried)} of {len(tried)}" + (f", median {statistics.median(good):.1f} s" if good else "")
+            elif rule in WHATS.values() and rule != "answers" and not mine:
+                note = next((str(e["note"]) for e in steps), "")
+                said = f"can't: {cell(note, 60)}" if note else "not tried"
+                others = any(e["ok"] is not None for a in arms if a != arm for s in of[a] for e in s.steps if WHATS.get(e["what"]) == rule)
+                if others:
+                    unsure.append(f"{rule} on {arm}")
+            elif rule == "complete":
+                whole = [s for s in of[arm] if not any(e.shard == s.name for e in mine)]
+                said = f"{len(whole)} of {len(of[arm]) + sum(e.who == 'job' for e in mine)}"
+            elif not said:
+                said = str(len(mine))
+            if any(map(fails, mine)):
+                said += " **FAIL**"
+            elif mine and not is_kvm(arm):
+                said += ", the image's own"
+            elif not mine and said not in ("too short to tell", "not tried") and not said.startswith("can't"):
+                said += " ok"
+            row.append(said)
+        rows.append(row)
+
+    failed = [e for e in events if fails(e)]
+    first = next((s.run for s in shards if s.run), {})
+    out = [f"## Android's soak on simee's own CPU: {'FAIL' if failed else 'pass'}", ""]
+    for s in shards:
+        asked = " ".join(f"{v} {k}" for k, v in (s.run.get("asked") or {}).items())
+        facts = [asked, f"{s.run.get('boots', '?')} boots", f"{s.run.get('rounds', '?')} rounds", s.run.get("host_cpu", "?")]
+        out.append(f"- {cell(s.name)}: {cell(', '.join(map(str, facts)))}")
+    out += [f"- {cell(first.get('image', '?'))}, {cell(first.get('cores', '?'))} vCPU, emu at {code(first.get('emu', '?'), 80)}", ""]
+    out += table(rows)
+    if unsure:
+        out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]
+    # Each once, the translator's own first.
+    groups = []
+    for e in sorted(events, key=lambda e: (not fails(e), is_kvm(e.arm), ORDER.index(e.rule))):
+        for g in groups:
+            if g[0].arm == e.arm and same(g[0], e):
+                g.append(e)
+                break
+        else:
+            groups.append([e])
+    if groups:
+        rows = [["", "rule", "arm", "times", "first: job, boot, time", "what the log says", "KVM has it too"]]
+        for g in groups:
+            e, on = g[0], Counter(k.arm for k in twins(g[0]))
+            too = "" if is_kvm(e.arm) or e.rule == "complete" else ", ".join(f"{cell(a)} x{n}" for a, n in on.items()) or "no"
+            if too == "no" and (others := sorted({base(k.who) for k in kvm if (k.rule, k.why) == (e.rule, e.why)})):
+                too = f"no, but for the same reason in {cell(', '.join(others))}"
+            where = " ".join(str(x) for x in (e.shard, "" if e.boot in ("-", None) else f"boot {e.boot}", e.when) if x)
+            rows.append(["**FAIL**" if fails(e) else "seen", e.rule, cell(e.arm), str(len(g)), cell(where), code(e.line), too])
+        out += ["", "### What went wrong", "", *table(rows)]
+    if notes := [n for s in shards for n in s.notes]:
+        out += ["", *(f"- {cell(n)}" for n in notes[:20])]
+    return out, bool(failed)
+
+
+# --- One boot of each image -------------------------------------------------------------------------------------------
+
+# emu turns these down itself, before there is a CPU (#2239, #2270).
+REFUSED = "this image draws with the host's GL"
+FAR = [
+    ("Android drew its boot animation", r"starting service 'bootanim'"),
+    ("system_server ran", r"Entered the Android system server!"),
+    ("zygote ran", r"starting service 'zygote'"),
+    ("Android's init ran", r"init: init second stage started"),
+    ("the first init ran", r"init: init first stage started"),
+    ("the kernel ran", r"Linux version"),
+]
+
+
+def image_logs(folder):
+    """(what failed in one boot, how far it got, whether there is a logcat: images without a debuggable build give none)"""
+    found, whole = [], ""
+    for name in ("logcat.1", "logcat.1.gz", "logcat", "logcat.gz"):
+        if (folder / name).is_file():
+            whole += read(folder / name)
+    crashed, there = logcat(whole)[0], bool(whole.strip())
+    for name in ("log", "log.gz"):
+        if (folder / name).is_file():
+            text = read(folder / name)
+            found += console(text)[0]
+            whole += text
+    return found + once(crashed), next((what for what, line in FAR if re.search(line, whole)), "nothing ran"), there
+
+
+def images(paths, runs):
+    boots, broken = {}, []
+    for path in paths:
+        try:
+            head, *rows = [line.split("\t") for line in read(path / "boots.tsv").splitlines()]
+            head = [h.lower().replace(" ", "_") for h in head]
+            for r in rows:
+                row = dict(zip(head, r))
+                row["events"], row["far"], row["logcat"] = image_logs(path / f"{row['image'].replace(':', '-')}-{row['shape']}" / row["board"])
+                if not row["boot_ms"].isdigit() and row["boot_ms"] != "-":
+                    raise ValueError(f"boot ms {row['boot_ms']!r}")
+                boots.setdefault((row["image"], row["shape"]), {})[row["board"]] = row
+            if not rows:
+                broken.append(f"{path.name}: boots.tsv has no boot")
+        except (OSError, ValueError, KeyError) as e:
+            broken.append(f"{path.name}: boots.tsv can't be read: {type(e).__name__} {e}")
+    for run in runs:
+        for image in run["images"]:
+            if not any(i == image for i, _ in boots):
+                broken.append(f"{image}: the job {run['name']} left no boot of it")
+    slow = sorted({b for row in boots.values() for b in row} - {"native", "qemu"}) or ["soft"]
+    head = ["image", "shape", "arm", "KVM boot, s", "translator boot, s", "drawn: KVM, translator"]
+    rows = [[*head, "crashes only on the translator", "verdict", "first failure"]]
+    failed = 0
+
+    def time(row):
+        return "-" if not row else f"{int(row['boot_ms']) / 1000:.0f}" if row["boot_ms"] != "-" else "never"
+
+    for (image, shape), row in boots.items():
+        kvm = row.get("native")
+        for arm in slow:
+            mine, only, first = row.get(arm), [], ""
+            if mine:
+                only = [e for e in mine["events"] if not any(same(e, k) for k in (kvm or {}).get("events", []))]
+                note = mine.get("note", "")
+                if mine["boot_ms"] == "-":
+                    first = f"{note or 'no boot'}; {mine['far']}"
+            # The earliest: what comes after a crash is often its doing.
+            if only:
+                first = f"{only[0].rule}: {only[0].line}" + (f"; {first}" if first else "")
+            refused = [REFUSED in (r or {}).get("note", "") for r in (kvm, mine)]
+            if not mine:
+                verdict, first = "**FAIL**", first or f"not booted on {arm}"
+            elif refused[1] and (refused[0] or not kvm):
+                verdict, first = "not supported", REFUSED
+            elif mine["boot_ms"] == "-" and kvm and kvm["boot_ms"] == "-":
+                verdict = "the image's own"
+            elif mine["boot_ms"] == "-" or only:
+                verdict = "**FAIL**"
+            elif mine.get("drawn") != "yes" and (not kvm or kvm.get("drawn") == "yes"):
+                verdict, first = "**FAIL**", "booted and drew nothing"
+            else:
+                verdict = "ok" if kvm else "ok, without KVM's"
+            failed += verdict == "**FAIL**"
+            if mine and mine["boot_ms"] != "-" and not mine["logcat"]:
+                crashes = "unknown: no logcat"
+            else:
+                crashes = ", ".join(f"{n} x {cell(k, 80)}" for k, n in Counter(f"{base(e.who)} ({e.rule})" for e in only).items())
+            drawn = f"{(kvm or {}).get('drawn', '-')}, {(mine or {}).get('drawn', '-')}"
+            rows.append([cell(image), cell(shape), cell(arm), time(kvm), time(mine), cell(drawn), crashes or "none", verdict, code(first)])
+    good = Counter(r[-2] for r in rows[1:])
+    out = [f"## Android's images on simee's own CPU: {'FAIL' if failed or broken else 'pass'}", ""]
+    out += [", ".join(f"{n} {k.strip('*')}" for k, n in good.items()), "", *table(rows)]
+    if broken:
+        out += ["", "### Missing or unreadable", "", *(f"- {cell(b, 200)}" for b in broken)]
+    return out, bool(failed or broken)
+
+
+def main(args):
+    runs = []
+    if args[1:2] == ["--runs"] and len(args) > 2:
+        try:
+            runs = json.loads(args[2])
+            assert all(r["name"] and (r.get("arm") or r["images"]) for r in runs)
+        except (ValueError, KeyError, TypeError, AssertionError):
+            print("--runs: not the plan's jobs", file=sys.stderr)
+            return 2
+        del args[1:3]
+    if len(args) < 2 or args[0] not in ("soak", "images"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    paths = [Path(a) for a in args[1:]]
+    if not any(p.is_dir() and any(p.iterdir()) for p in paths):
+        print(f"nothing to read in {' '.join(args[1:])}", file=sys.stderr)
+        return 2
+    out, failed = (soak if args[0] == "soak" else images)(paths, runs)
+    print("\n".join(out))
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

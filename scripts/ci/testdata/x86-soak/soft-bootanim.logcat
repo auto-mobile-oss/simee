@@ -1,0 +1,7 @@
+12-25 05:23:22.720     0     0 I         : Linux version 6.6.66-android15-8-gb66429556fb8-ab13070261 (kleaf@build-host) (Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5), LLD 18.0.0) #1 SMP PREEMPT Fri Feb 14 22:29:59 UTC 2025
+12-25 05:24:53.814   610   610 I SystemServer: Entered the Android system server!
+12-25 05:26:39.224   549   601 D BootAnimation: BootAnimationStopTiming start time: 196504ms
+12-25 05:26:41.782   549  1125 F libc    : FORTIFY: pthread_mutex_lock called on a destroyed mutex (0x7bb683eca04c)
+12-25 05:26:41.909   549  1125 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 1125 (BootAnimation), pid 549 (bootanimation)
+12-25 05:26:42.728     0     0 I init    : Service 'bootanim' (pid 549) exited with status 0 oneshot service took 130.328003 seconds in background
+12-25 05:26:49.930   977  1145 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 1145 (bt_stack_manage), pid 977 (droid.bluetooth)

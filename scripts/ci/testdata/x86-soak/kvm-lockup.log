@@ -1,0 +1,3 @@
+[11036.219080] BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=0 stuck for 337s!
+[14411.235288] BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=0 stuck for 337s!
+[28586.297896] BUG: workqueue lockup - pool cpus=2 node=0 flags=0x0 nice=0 stuck for 337s!

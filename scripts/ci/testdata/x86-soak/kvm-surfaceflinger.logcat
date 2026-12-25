@@ -1,0 +1,57 @@
+12-25 05:58:28.831     0     0 I         : Linux version 6.12.81-android16-6-g4f69fc7b210c-ab16167562 (kleaf@build-host) (Android (14043575, +pgo, +bolt, +lto, +mlgo, based on r536225) clang version 19.0.1 (https://android.googlesource.com/toolchain/llvm-project b3a530ec6537146650e42be89f1089e9a3588460), LLD 19.0.1) #1 SMP PREEMPT Tue Aug 25 07:36:40 UTC 2026
+12-25 05:58:35.731   507   531 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 531 (surfaceflinger), pid 507 (surfaceflinger)
+12-25 05:58:35.800   543   543 F libc    : Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 543 (android.hardwar), pid 543 (android.hardwar)
+12-25 05:58:35.860   536   536 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-25 05:58:35.860   536   536 F DEBUG   : Build fingerprint: 'Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys'
+12-25 05:58:35.860   536   536 F DEBUG   : Kernel Release: '6.12.81-android16-6-g4f69fc7b210c-ab16167562'
+12-25 05:58:35.860   536   536 F DEBUG   : Revision: '0'
+12-25 05:58:35.860   536   536 F DEBUG   : ABI: 'x86_64'
+12-25 05:58:35.860   536   536 F DEBUG   : Timestamp: 2026-12-25 05:58:35.777785463+0000
+12-25 05:58:35.860   536   536 F DEBUG   : Process uptime: 1s
+12-25 05:58:35.860   536   536 F DEBUG   : Executable: /system/bin/surfaceflinger
+12-25 05:58:35.860   536   536 F DEBUG   : Cmdline: /system/bin/surfaceflinger
+12-25 05:58:35.860   536   536 F DEBUG   : pid: 507, ppid: 1, tid: 531, name: surfaceflinger  >>> /system/bin/surfaceflinger <<<
+12-25 05:58:35.860   536   536 F DEBUG   : uid: 1000
+12-25 05:58:35.860   536   536 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-25 05:58:35.860   536   536 F DEBUG   : Abort message: 'Could not initialize Vulkan RenderEngine!'
+12-25 05:58:35.860   536   536 F DEBUG   : 13 total frames
+12-25 05:58:35.860   536   536 F DEBUG   : backtrace:
+12-25 05:58:35.860   536   536 F DEBUG   :       #00 pc 0000000000059add  /apex/com.android.runtime/lib64/bionic/libc.so (abort+189) (BuildId: aa76614279c09bc4bbbbbec6ba4a811e)
+12-25 05:58:35.860   536   536 F DEBUG   :       #01 pc 000000000000cb7d  /system/lib64/liblog.so (__android_log_default_aborter+13) (BuildId: 90d6577c9d21ddf3d77ab53737981c66)
+12-25 05:58:35.860   536   536 F DEBUG   :       #02 pc 000000000000ce8b  /system/lib64/liblog.so (__android_log_assert+315) (BuildId: 90d6577c9d21ddf3d77ab53737981c66)
+12-25 05:58:35.860   536   536 F DEBUG   :       #03 pc 0000000000599aaf  /system/bin/surfaceflinger (android::renderengine::sSetupVulkanInterface() (.__uniq.200077887699631329212495205778403683498)+127) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #04 pc 0000000000599944  /system/bin/surfaceflinger (android::renderengine::skia::SkiaVkRenderEngine::createContexts()+36) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #05 pc 000000000058f533  /system/bin/surfaceflinger (android::renderengine::skia::SkiaRenderEngine::ensureContextsCreated()+83) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #06 pc 000000000058c351  /system/bin/surfaceflinger (android::renderengine::skia::GaneshVkRenderEngine::create(android::renderengine::RenderEngineCreationArgs const&)+65) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #07 pc 0000000000580650  /system/bin/surfaceflinger (std::__1::__function::__func<android::renderengine::RenderEngine::create(android::renderengine::RenderEngineCreationArgs const&)::$_1, std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>::operator()() (.__uniq.168491058817890268359270899140672846441.330a9094020cc080445cd5f34f455378)+32) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #08 pc 0000000000323786  /system/bin/surfaceflinger (android::renderengine::threaded::RenderEngineThreaded::threadMain(std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>)+198) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #09 pc 0000000000582676  /system/bin/surfaceflinger (decltype(__builtin_invoke(std::declval<void (android::renderengine::threaded::RenderEngineThreaded::*)(std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>)>(), std::declval<android::renderengine::threaded::RenderEngineThreaded*>(), std::declval<std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>>())) std::__1::__invoke[abi:nn220000]<void (android::renderengine::threaded::RenderEngineThreaded::*)(std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>), android::renderengine::threaded::RenderEngineThreaded*, std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>>(void (android::renderengine::threaded::RenderEngineThreaded::*&&)(std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>), android::renderengine::threaded::RenderEngineThreaded*&&, std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>&&)+86) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #10 pc 00000000005825ab  /system/bin/surfaceflinger (void* std::__1::__thread_proxy[abi:nn220000]<std::__1::tuple<std::__1::unique_ptr<std::__1::__thread_struct, std::__1::default_delete<std::__1::__thread_struct>>, void (android::renderengine::threaded::RenderEngineThreaded::*)(std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>), android::renderengine::threaded::RenderEngineThreaded*, std::__1::function<std::__1::unique_ptr<android::renderengine::RenderEngine, std::__1::default_delete<android::renderengine::RenderEngine>> ()>>>(void*)+75) (BuildId: 25d13f27c4a5b6e198dbf71cb2b70894)
+12-25 05:58:35.860   536   536 F DEBUG   :       #11 pc 000000000008c7af  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+63) (BuildId: aa76614279c09bc4bbbbbec6ba4a811e)
+12-25 05:58:35.860   536   536 F DEBUG   :       #12 pc 000000000008670d  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+45) (BuildId: aa76614279c09bc4bbbbbec6ba4a811e)
+12-25 05:58:35.860   536   536 F DEBUG   : Note: To display stack pointer information, use the pbtombstone tool:
+12-25 05:58:35.860   536   536 F DEBUG   :         pbtombstone --display-sp tombstone_XX.pb
+12-25 05:58:35.862   355   355 E tombstoned: Tombstone written to: tombstone_00
+12-25 05:58:35.888   547   547 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-25 05:58:35.888   547   547 F DEBUG   : Build fingerprint: 'Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys'
+12-25 05:58:35.888   547   547 F DEBUG   : Kernel Release: '6.12.81-android16-6-g4f69fc7b210c-ab16167562'
+12-25 05:58:35.888   547   547 F DEBUG   : Revision: '0'
+12-25 05:58:35.888   547   547 F DEBUG   : ABI: 'x86_64'
+12-25 05:58:35.888   547   547 F DEBUG   : Timestamp: 2026-12-25 05:58:35.865727436+0000
+12-25 05:58:35.888   547   547 F DEBUG   : Process uptime: 0s
+12-25 05:58:35.888   547   547 F DEBUG   : Executable: /vendor/bin/hw/android.hardware.graphics.allocator-service.ranchu
+12-25 05:58:35.888   547   547 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.graphics.allocator-service.ranchu
+12-25 05:58:35.888   547   547 F DEBUG   : pid: 543, ppid: 1, tid: 543, name: android.hardwar  >>> /vendor/bin/hw/android.hardware.graphics.allocator-service.ranchu <<<
+12-25 05:58:35.888   547   547 F DEBUG   : uid: 1000
+12-25 05:58:35.888   547   547 F DEBUG   : signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0000000000000000 (read)
+12-25 05:58:35.888   547   547 F DEBUG   : Cause: null pointer dereference
+12-25 05:58:35.888   547   547 F DEBUG   : 4 total frames
+12-25 05:58:35.888   547   547 F DEBUG   : backtrace:
+12-25 05:58:35.888   547   547 F DEBUG   :       #00 pc 000000000003c66a  /vendor/lib64/libOpenglSystemCommon.so (HostConnection::connect(VirtGpuCapset)+1066) (BuildId: 5962c2be312f7d10a767a7f93f96cd86)
+12-25 05:58:35.888   547   547 F DEBUG   :       #01 pc 000000000003ccbd  /vendor/lib64/libOpenglSystemCommon.so (HostConnection::createUnique(VirtGpuCapset)+13) (BuildId: 5962c2be312f7d10a767a7f93f96cd86)
+12-25 05:58:35.888   547   547 F DEBUG   :       #02 pc 00000000000081fb  /vendor/bin/hw/android.hardware.graphics.allocator-service.ranchu (main+139) (BuildId: fb24b417704bcf09d1917b94974cbd94)
+12-25 05:58:35.888   547   547 F DEBUG   :       #03 pc 00000000000cbca7  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+103) (BuildId: aa76614279c09bc4bbbbbec6ba4a811e)
+12-25 05:58:35.888   547   547 F DEBUG   : Note: To display stack pointer information, use the pbtombstone tool:
+12-25 05:58:35.888   547   547 F DEBUG   :         pbtombstone --display-sp tombstone_XX.pb
+12-25 05:58:35.891   355   355 E tombstoned: Tombstone written to: tombstone_01
+12-25 05:58:36.939   654   654 I SystemServer: Entered the Android system server!

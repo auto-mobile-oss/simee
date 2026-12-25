@@ -1,0 +1,15 @@
+image	shape	board	boot ms	drawn	crashes	kernel faults	MiB	note
+34:default	4x4096	native	-	no	none	0	-	emu exited: emu: error: this image draws with the host's GL, which simee has none of on Linux (#2239), and Android stops short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, as 
+34:default	4x4096	qemu	-	no	none	0	-	emu exited: emu: error: this image draws with the host's GL, which simee has none of on Linux (#2239), and Android stops short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, as 
+35:default	4x4096	native	18042	yes	none	0	3738	
+35:default	4x4096	qemu	-	no	/system/bin/surfaceflinger x34	0	173	no boot in 180 s
+36:default	2x2048	native	20851	yes	none	0	2386	
+36:default	2x2048	qemu	29818	yes	none	0	413	
+37.0:default	4x4096	native	23155	yes	/system/bin/surfaceflinger x1, /vendor/bin/hw/android.hardware.graphics.allocator-service.ranchu x1	0	3390	
+37.0:default	4x4096	qemu	-	no	/vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu x11	0	194	no boot in 180 s
+37.2:default	4x4096	native	20354	yes	none	0	3377	
+37.2:default	4x4096	qemu	-	no	/vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu x7	0	197	no boot in 180 s
+36:google_apis_ps16k	4x4096	native	-	no	/system/bin/surfaceflinger x12	0	2121	no boot in 180 s
+36:google_apis_ps16k	4x4096	qemu	-	no	/system/bin/surfaceflinger x11	0	121	no boot in 180 s
+37.2:google_apis_ps16k	4x4096	native	40965	yes	none	0	4513	
+37.2:google_apis_ps16k	4x4096	qemu	-	no	/vendor/bin/hw/android.hardware.graphics.composer3-service.ranchu x33	0	192	no boot in 180 s

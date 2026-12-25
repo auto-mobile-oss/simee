@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""Tests of x86-soak-check.py, run by test-x86-soak-check.sh.
+
+What `real()` reads is cut from logs of this repository's own runs (testdata/x86-soak/provenance.jsonc). What stands here
+under the name MADE_UP is written after the format of such logs, for failures that no kept log has.
+"""
+
+import gzip
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+START = """\
+12-25 05:00:00.000     0     0 I         : Linux version 6.6.66
+12-25 05:00:09.000   600   600 I SystemServer: Entered the Android system server!
+"""
+
+MADE_UP_JAVA = """\
+12-25 05:01:00.000  2000  2000 E AndroidRuntime: FATAL EXCEPTION: main
+12-25 05:01:00.000  2000  2000 E AndroidRuntime: Process: com.android.settings, PID: 2000
+12-25 05:01:00.000  2000  2000 E AndroidRuntime: java.lang.IllegalStateException: row 17 of 20
+12-25 05:01:00.000  2000  2000 E AndroidRuntime: \tat com.android.settings.Rows.at(Rows.java:12)
+12-25 05:01:00.000  2000  2000 E AndroidRuntime: \tat android.os.Handler.dispatchMessage(Handler.java:99)
+"""
+MADE_UP_WATCHDOG = """\
+12-25 05:03:00.000   600   620 W Watchdog: *** WATCHDOG KILLING SYSTEM PROCESS: Blocked in handler on foreground thread (android.fg)
+12-25 05:03:01.000     0     0 I init    : Service 'zygote' (pid 500) received signal 9
+12-25 05:03:09.000   900   900 I SystemServer: Entered the Android system server!
+"""
+MADE_UP_DROPBOX = """\
+Drop box contents: 4 entries
+Max entries: 1000
+
+========================================
+2026-12-25 05:00:01 SYSTEM_BOOT (text, 20 bytes)
+isPrevious: false
+
+========================================
+2026-12-25 05:01:02 system_app_crash (text, 300 bytes)
+Process: com.android.settings
+PID: 2000
+Flags: 0x3ac8be45
+Package: com.android.settings v36 (16)
+
+java.lang.IllegalStateException: row 17 of 20
+\tat com.android.settings.Rows.at(Rows.java:12)
+
+========================================
+2026-12-25 05:02:00 data_app_anr (text, 300 bytes)
+Process: dev.simee.soak
+PID: 2100
+Subject: Input dispatching timed out (5001ms)
+
+========================================
+2026-12-25 05:03:00 system_server_watchdog (text, 300 bytes)
+Process: system_server
+PID: 600
+Subject: Blocked in handler on foreground thread (android.fg)
+"""
+MADE_UP_ANR_FILE = """\
+Subject: Input dispatching timed out (5001ms)
+----- pid 2100 at 2026-12-25 05:01:58.123456789+0000 -----
+Cmd line: dev.simee.soak
+"""
+MADE_UP_OOPS = """\
+[   60.100000] BUG: unable to handle page fault for address: ffffb0a1c0de0000
+[   60.100001] #PF: supervisor read access in kernel mode
+[   60.100002] Oops: 0000 [#1] PREEMPT SMP NOPTI
+[   60.100003] RIP: 0010:virtqueue_get_buf_ctx+0x5a/0x1b0
+[   60.200000] Kernel panic - not syncing: Fatal exception
+"""
+MADE_UP_WARNING = "[   61.000000] WARNING: CPU: 0 PID: 77 at kernel/time/timer.c:1700 run_timer_softirq+0x2a/0x90\n"
+MADE_UP_HUNG = "[  300.000000] INFO: task kworker/0:1:12 blocked for more than 120 seconds.\n"
+MADE_UP_TRAP = "[   62.000000] traps: toybox[1234] trap invalid opcode ip:7f12 sp:7ffd error:0 in toybox[5000+1000]\n"
+MADE_UP_GUEST_FAULT = "emu: guest fault: vCPU 0: triple fault at 0xffffffff81000000\n"
+MADE_UP_PANIC = "thread 'virtio-net' panicked at crates/emu-vmm/src/virtio/net.rs:120:9:\n"
+
+
+def real(name):
+    return (HERE / "testdata/x86-soak" / name).read_text()
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="x86-soak-check."))
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def check(self, what, *paths, runs=None):
+        args = ["--runs", json.dumps(runs)] if runs is not None else []
+        cmd = [sys.executable, "-I", HERE / "x86-soak-check.py", what, *args, *(paths or sorted(self.dir.iterdir()))]
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotIn("Traceback", done.stderr)
+        return done.returncode, done.stdout
+
+    def row(self, out, start):
+        rows = [line for line in out.splitlines() if line.startswith(f"| {start}")]
+        self.assertEqual(len(rows), 1, f"{start}:\n{out}")
+        return rows[0]
+
+
+class Soak(Case):
+    def shard(self, arm="soft", n=1, log="", logcat="", events=(), files=(), samples=61, step=20, grow=lambda i: (300, 60, 200), **run):
+        """A shard in which all is well, but for what is given."""
+        d = self.dir / f"logs-{arm.replace('@', '-')}-{n}"
+        d.mkdir()
+        steps = [("boot", True), ("launch", True), ("webview", True), ("stop", True)]
+        steps = [{"t": i, "boot": 1, "round": 1, "what": w, "ok": ok, "took": 2.5, "note": ""} for i, (w, ok) in enumerate(steps)]
+        steps += [{"t": 9, "boot": 1, "round": 1, "ok": False, "took": 1, "note": "", **e} for e in events]
+        (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in steps))
+        rows = ["t\tboot\tround\tram_mib\tother_mib\tthreads\tfiles\tcpu_s"]
+        rows += ["\t".join(map(str, (i * step, 1, 1, 2000, *grow(i), i))) for i in range(samples)]
+        (d / "samples.tsv").write_text("\n".join(rows) + "\n")
+        (d / "boot-1.log").write_text("emu: boot completed in 9.0s\n" + log)
+        (d / "boot-1.logcat").write_text(logcat or START)
+        for name, text in dict(files).items():
+            (d / name).parent.mkdir(exist_ok=True)
+            (d / name).write_text(text)
+        whole = {"kind": "soak", "arm": arm, "image": "36:default", "cores": 1, "shard": n, "asked": {"minutes": 20}, "host_cpu": "A | B"}
+        whole |= {"emu": "abc", "began": 1000, "ended": 2210, "rounds": 4, "boots": 1, **run}
+        (d / "run.json").write_text(json.dumps(whole))
+        return d
+
+    def fails(self, rule, says="", **soft):
+        """The rule fails with it on the translator, and passes without it."""
+        self.shard("kvm")
+        self.shard("soft", **soft)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("**FAIL**", self.row(out, f"**{rule}**"))
+        listed = [line for line in out.splitlines() if line.startswith(f"| **FAIL** | {rule} | soft |")]
+        self.assertEqual(len(listed), 1, out)
+        self.assertIn(says, listed[0])
+        self.assertTrue(listed[0].endswith("| no |") or rule == "complete", listed[0])
+        others = [line for line in out.splitlines() if line.startswith("| **") and "**FAIL**" in line]
+        self.assertEqual({line.split("**")[1] for line in others} - {"FAIL"}, {rule}, "no other rule fails")
+        return out
+
+    def test_all_is_well(self):
+        self.shard("soft")
+        self.shard("kvm")
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertNotIn("What went wrong", out)
+        self.assertIn("1 of 1, median 2.5 s ok | 1 of 1, median 2.5 s ok", self.row(out, "**boot**"))
+        self.assertIn("300 to 300 MiB ok", self.row(out, "**memory**"))
+
+    # Real logs.
+
+    def test_the_known_crash(self):
+        # Without the other crash of that boot, which has a test of its own.
+        logcat = "".join(line for line in real("soft-bootanim.logcat").splitlines(True) if "droid.bluetooth" not in line)
+        out = self.fails("native-crash", "pthread_mutex_lock called on a destroyed mutex", logcat=logcat, log=real("soft-bootanim.log"))
+        self.assertIn("(bootanimation)", out)
+
+    def test_the_known_crash_as_logged_has_two(self):
+        self.shard("kvm")
+        self.shard("soft", logcat=real("soft-bootanim.logcat"), log=real("soft-bootanim.log"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("| 2 **FAIL** | 0 ok |", self.row(out, "**native-crash**"))
+        self.assertIn("droid.bluetooth", out)
+
+    def test_the_same_cause_in_another_process_on_kvm_is_told_but_no_excuse(self):
+        self.shard("kvm", logcat=real("kvm-screencap.logcat"))
+        self.shard("soft", logcat=real("soft-bootanim.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("no, but for the same reason in screencap", out)
+
+    def test_a_crash_that_kvm_has_too_is_the_images_own(self):
+        self.shard("kvm", logcat=real("kvm-surfaceflinger.logcat"))
+        # The same on another day: other pids and addresses.
+        self.shard("soft", logcat=real("kvm-surfaceflinger.logcat").replace("507", "1911").replace("543", "1922").replace("12-25", "12-26"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 2, the image's own | 2 |", self.row(out, "**native-crash**"))
+        self.assertIn("| kvm x1 |", out)
+        self.assertIn("SIGSEGV in HostConnection::connect(VirtGpuCapset)", out)
+
+    def test_a_crash_on_kvm_alone_fails_nothing(self):
+        self.shard("kvm", logcat=real("kvm-surfaceflinger.logcat"))
+        self.shard("soft")
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| seen | native-crash | kvm |", out)
+
+    def test_a_program_that_crashes_again_and_again(self):
+        self.shard("kvm")
+        self.shard("soft", logcat=real("kvm-ps16k.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("| 3 **FAIL** |", self.row(out, "**native-crash**"))
+        self.assertIn("| 1 **FAIL** |", self.row(out, "**system-server**"))
+        self.assertIn("started again: surfaceflinger received signal 6", out)
+
+    def test_anr(self):
+        self.shard("kvm")
+        self.shard("kvm@12", logcat=real("soft-anr.logcat").replace("com.android.phone", "com.example"))
+        self.shard("soft", logcat=real("soft-anr.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("| 2 **FAIL** |", self.row(out, "**anr**"))
+        self.assertIn("| seen | anr | soft | 1 |", out, "slowed KVM has systemui's")
+        self.assertIn("ANR in com.android.phone: Process ProcessRecord", out)
+        self.assertIn("| kvm@12 x1 |", out)
+
+    def test_a_reboot_that_was_asked_for(self):
+        self.shard("kvm")
+        self.shard("soft", logcat=real("kvm-reboot.logcat"), log=real("kvm-reboot.log"), events=[{"what": "reboot", "ok": True}])
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+
+    def test_a_reboot_that_was_not(self):
+        self.fails("guest-reset", "reset 1 times, and was asked to 0", logcat=real("kvm-reboot.logcat"), log=real("kvm-reboot.log"))
+
+    def test_kernel_stall(self):
+        self.fails("kernel-warning", "rcu_preempt self-detected stall on CPU", log=real("kvm-stall.log"))
+
+    def test_kernel_lockup(self):
+        self.fails("kernel-warning", "BUG: workqueue lockup", log=real("kvm-lockup.log"))
+
+    def test_notices_of_a_healthy_kernel_are_no_failure(self):
+        self.assertIn("WARNING: ", real("kvm-notices.log"))
+        self.shard("kvm")
+        self.shard("soft", log=real("kvm-notices.log"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+
+    # Lines that are made up.
+
+    def test_made_up_java_crash_counts_once_in_logcat_and_dropbox(self):
+        box = MADE_UP_DROPBOX.split("=" * 40 + "\n2026-12-25 05:02")[0]
+        out = self.fails("java-crash", "IllegalStateException: row 17 of 20", logcat=START + MADE_UP_JAVA, files={"boot-1.dropbox": box})
+        self.assertIn("| 1 **FAIL** |", self.row(out, "**java-crash**"))
+
+    def test_made_up_dropbox_alone(self):
+        self.shard("kvm")
+        self.shard("soft", files={"boot-1.dropbox": MADE_UP_DROPBOX, "anr/1-anr_2026": MADE_UP_ANR_FILE})
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        for rule in ("java-crash", "anr", "watchdog"):
+            self.assertIn("| 1 **FAIL** | 0 ok |", self.row(out, f"**{rule}**"))
+
+    def test_made_up_dropbox_that_cannot_be_read(self):
+        self.fails("complete", "says it has 4 entries", files={"boot-1.dropbox": MADE_UP_DROPBOX.replace("2026-12-25", "25 Dec")})
+
+    def test_made_up_watchdog(self):
+        self.fails("system-server", "started again: watchdog: Blocked in handler", logcat=START + MADE_UP_WATCHDOG)
+
+    def test_tombstone_and_logcat_are_one_crash(self):
+        # A tombstone's text is what debuggerd logs: made from the real crash's lines, which process 536 wrote.
+        lines = [line for line in real("kvm-surfaceflinger.logcat").splitlines() if "  536   536 F DEBUG" in line or "pid 507" in line]
+        tombstone = "\n".join(line.split("F DEBUG   : ")[1] for line in lines if "F DEBUG   : " in line)
+        files = {"tombstones/1-tombstone_00": tombstone}
+        out = self.fails("native-crash", "Could not initialize Vulkan RenderEngine!", logcat=START + "\n".join(lines), files=files)
+        self.assertIn("| 1 **FAIL** |", self.row(out, "**native-crash**"))
+
+    def test_made_up_oops_is_one_fault(self):
+        out = self.fails("kernel-fault", "BUG: unable to handle page fault", log=MADE_UP_OOPS)
+        self.assertIn("| 1 **FAIL** |", self.row(out, "**kernel-fault**"))
+
+    def test_made_up_warning(self):
+        self.fails("kernel-warning", "WARNING: CPU: 0 PID: 77", log=MADE_UP_WARNING)
+
+    def test_made_up_warning_with_a_caller(self):
+        self.fails("kernel-warning", "WARNING: CPU: 0 PID: 77", log=MADE_UP_WARNING.replace("] ", "][    C0] ", 1))
+
+    def test_made_up_warning_on_both_is_known_by_its_function(self):
+        self.shard("kvm", log=MADE_UP_WARNING.replace("61.", "99.").replace("PID: 77", "PID: 5"))
+        self.shard("soft", log=MADE_UP_WARNING)
+        self.assertEqual(self.check("soak")[0], 0)
+
+    def test_made_up_warning_elsewhere_on_kvm(self):
+        self.shard("kvm", log=MADE_UP_WARNING.replace("run_timer_softirq", "tick_nohz_idle_enter"))
+        self.shard("soft", log=MADE_UP_WARNING)
+        self.assertEqual(self.check("soak")[0], 1)
+
+    def test_made_up_hung_task(self):
+        self.fails("kernel-warning", "blocked for more than 120 seconds", log=MADE_UP_HUNG)
+
+    def test_made_up_trap(self):
+        self.fails("kernel-trap", "trap invalid opcode", log=MADE_UP_TRAP)
+
+    def test_made_up_guest_fault(self):
+        self.fails("emu-fault", "triple fault", log=MADE_UP_GUEST_FAULT)
+
+    def test_made_up_panic_in_a_thread_of_emu(self):
+        self.fails("emu-fault", "virtio/net.rs", log=MADE_UP_PANIC)
+
+    # What the driver noted.
+
+    def test_steps(self):
+        steps = {w: w for w in ("boot", "reboot", "stop", "webview", "camera", "files")}
+        for what, rule in {**steps, "shell": "answers", "emu": "answers"}.items():
+            with self.subTest(what):
+                self.fails(rule, "no such luck", events=[{"what": what, "note": "no such luck"}])
+                for d in self.dir.iterdir():
+                    shutil.rmtree(d)
+
+    def test_a_step_that_fails_on_kvm_too(self):
+        self.shard("kvm", events=[{"what": "camera", "note": "no picture in 60 s"}])
+        self.shard("soft", events=[{"what": "camera", "note": "no picture in 360 s"}])
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 of 1, the image's own", self.row(out, "**camera**"))
+
+    def test_a_step_only_kvm_got_to_has_not_passed(self):
+        self.shard("kvm", events=[{"what": "camera", "ok": True}])
+        self.shard("soft", events=[{"what": "camera", "ok": None, "note": "cut off"}])
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| can't: cut off |", self.row(out, "**camera**"))
+        self.assertIn("Neither passed nor failed, for want of something to go by: camera on soft.", out)
+
+    # What emu holds.
+
+    def test_memory_grows(self):
+        self.fails("memory", "MiB are allowed", grow=lambda i: (300 + 10 * i, 60, 200))
+
+    def test_the_code_cache_filling_is_no_leak(self):
+        self.shard("kvm")
+        self.shard("soft", grow=lambda i: (300 + min(5 * i, 250), 60, 200))
+        self.assertEqual(self.check("soak")[0], 0)
+
+    def test_threads_grow(self):
+        self.fails("threads", "10 to", grow=lambda i: (300, i + 1, 200))
+
+    def test_files_grow(self):
+        self.fails("held-files", "are allowed", grow=lambda i: (300, 60, 200 + i))
+
+    def test_too_short_to_tell_whether_it_grows(self):
+        self.shard("kvm")
+        self.shard("soft", samples=10, grow=lambda i: (300 + 500 * i, 60, 200))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| too short to tell | 300 to 300 MiB ok |", self.row(out, "**memory**"))
+        self.assertIn("for want of something to go by: memory on soft", out)
+
+    # Runs that aren't whole.
+
+    def test_cut_off(self):
+        self.fails("complete", "cut off", ended=None)
+
+    def test_too_few_minutes(self):
+        self.fails("complete", "5 of 20 minutes", ended=1300)
+
+    def test_too_few_boots(self):
+        self.fails("complete", "1 of 40 boots", asked={"boots": 40})
+
+    def test_no_round(self):
+        self.fails("complete", "not one round", rounds=0)
+
+    def test_an_empty_directory_beside_others(self):
+        self.shard("kvm")
+        self.shard("soft")
+        (self.dir / "logs-soft-2").mkdir()
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("logs-soft-2: no usable run.json", out)
+
+    def test_nothing_to_read(self):
+        empty = self.dir / "logs-soft-1"
+        empty.mkdir()
+        self.assertEqual(self.check("soak", empty), (2, ""))
+        self.assertEqual(self.check("images", self.dir / "none"), (2, ""))
+        self.assertEqual(self.check("nonsense", empty), (2, ""))
+
+    def test_an_arm_is_missing(self):
+        self.shard("soft")
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("no logs of KVM", out)
+
+    def test_a_job_of_the_plan_is_missing(self):
+        self.shard("soft")
+        self.shard("kvm")
+        plan = [{"name": n, "arm": n.split("-")[0]} for n in ("soft-1", "kvm-1", "soft-2")]
+        code, out = self.check("soak", runs=plan)
+        self.assertEqual(code, 1)
+        self.assertIn("the job soft-2 left no logs", out)
+        self.assertEqual(self.check("soak", runs=plan[:2])[0], 0)
+
+    def test_files_that_are_missing(self):
+        missing = {"boot-1.logcat": "no logcat", "boot-1.log": "no boot-1.log", "events.jsonl": "no events.jsonl", "samples.tsv": "samples.tsv"}
+        for name, says in missing.items():
+            with self.subTest(name):
+                self.shard("kvm")
+                (self.shard("soft") / name).unlink()
+                code, out = self.check("soak")
+                self.assertEqual(code, 1)
+                self.assertIn(says, out)
+                for d in self.dir.iterdir():
+                    shutil.rmtree(d)
+
+    def test_an_event_that_cannot_be_read(self):
+        self.shard("kvm")
+        with (self.shard("soft") / "events.jsonl").open("a") as f:
+            f.write('{"t": 12, "what')
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("events.jsonl line 5", out)
+
+    def test_a_log_cannot_leave_its_cell(self):
+        note = "a | b ` c <img src=x>\n| **FAIL** | made up |"
+        self.shard("kvm")
+        self.shard("soft", events=[{"what": "webview", "note": note}])
+        out = self.check("soak")[1]
+        line = next(line for line in out.splitlines() if "| webview |" in line)
+        self.assertIn(r"`a \| b ' c <img src=x> \| **FAIL** \| made up \|`", line)
+        self.assertEqual(out.count("made up"), 1)
+        self.assertIn(r"A \| B", out)
+
+    def test_overwritten_logcat_is_told(self):
+        self.shard("kvm")
+        self.shard("soft", logcat=START.splitlines()[1] + "\n")
+        code, out = self.check("soak")
+        self.assertEqual(code, 0)
+        self.assertIn("the start of boot-1.logcat was overwritten", out)
+
+
+class Images(Case):
+    HEAD = "image\tshape\tboard\tboot ms\tdrawn\tcrashes\tkernel faults\tMiB\tnote\n"
+
+    def boots(self, soft):
+        """The real rows of KVM, and made-up ones of the translator: {image: (boot ms, drawn, note, logcat)}"""
+        d = self.dir / "logs-a"
+        d.mkdir()
+        rows = [r for r in real("kvm-boots.tsv").splitlines(True)[1:] if r.split("\t")[0] in soft]
+        out = [r for r in rows if r.split("\t")[2] == "native"]
+        for image, (ms, drawn, note, logcat) in soft.items():
+            shape = next(r.split("\t")[1] for r in rows if r.startswith(image))
+            out.append(f"{image}\t{shape}\tsoft\t{ms}\t{drawn}\tnone\t0\t2000\t{note}\n")
+            where = d / f"{image.replace(':', '-')}-{shape}"
+            for board, text in (("soft", logcat), ("native", real("kvm-surfaceflinger.logcat") if image == "37.0:default" else START)):
+                (where / board).mkdir(parents=True)
+                (where / board / "logcat.gz").write_bytes(gzip.compress(text.encode()))
+        (d / "boots.tsv").write_text(self.HEAD + "".join(out))
+
+    def test_each_verdict(self):
+        gl = "emu exited: emu: error: this image draws with the host's GL, which simee has none of on Linux (#2239)"
+        self.boots(
+            {
+                "34:default": ("-", "no", gl, ""),
+                "35:default": ("151000", "yes", "", START),
+                "36:default": ("-", "no", "no boot in 1200 s", START.splitlines()[0] + "\n"),
+                "37.0:default": ("190000", "yes", "", real("kvm-surfaceflinger.logcat")),
+                "37.2:default": ("201000", "yes", "", real("soft-bootanim.logcat")),
+                "36:google_apis_ps16k": ("-", "no", "no boot in 1200 s", START),
+            }
+        )
+        code, out = self.check("images")
+        self.assertEqual(code, 1)
+        self.assertIn("| not supported |", self.row(out, "34:default"))
+        self.assertIn("| 18 | 151 | yes, yes | none | ok |", self.row(out, "35:default"))
+        self.assertIn("| 21 | never | yes, no | none | **FAIL** | `no boot in 1200 s; the kernel ran`", self.row(out, "36:default"))
+        self.assertIn("| none | ok |", self.row(out, "37.0:default"), "KVM has the same two crashes")
+        self.assertIn("1 x bootanimation (native-crash)", self.row(out, "37.2:default"))
+        self.assertIn("the image's own", self.row(out, "36:google_apis_ps16k"))
+
+    def test_pass(self):
+        self.boots({"35:default": ("151000", "yes", "", START), "34:default": ("-", "no", "this image draws with the host's GL", "")})
+        code, out = self.check("images")
+        self.assertEqual(code, 0, out)
+
+    def test_a_boot_without_a_logcat_says_so(self):
+        self.boots({"35:default": ("151000", "yes", "", "")})
+        self.assertIn("unknown: no logcat", self.row(self.check("images")[1], "35:default"))
+
+    def test_drew_nothing(self):
+        self.boots({"35:default": ("151000", "no", "", START)})
+        code, out = self.check("images")
+        self.assertEqual(code, 1)
+        self.assertIn("booted and drew nothing", out)
+
+    def test_an_image_the_translator_never_got_to(self):
+        (self.dir / "logs-a").mkdir()
+        rows = [r for r in real("kvm-boots.tsv").splitlines(True) if r.startswith("35:default")]
+        (self.dir / "logs-a/boots.tsv").write_text(self.HEAD + rows[0])
+        code, out = self.check("images")
+        self.assertEqual(code, 1)
+        self.assertIn("not booted on soft", out)
+
+    def test_a_job_without_a_table(self):
+        self.boots({"35:default": ("151000", "yes", "", START)})
+        plan = [{"name": "35-default", "images": ["35:default"], "arms": ["soft"]}, {"name": "x", "images": ["36:default"], "arms": ["soft"]}]
+        code, out = self.check("images", runs=plan)
+        self.assertEqual(code, 1)
+        self.assertIn("36:default: the job x left no boot of it", out)
+        (self.dir / "logs-b").mkdir()
+        (self.dir / "logs-b/provision.log").write_text("x")
+        self.assertIn("logs-b: boots.tsv can't be read", self.check("images")[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

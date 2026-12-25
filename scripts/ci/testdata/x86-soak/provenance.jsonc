@@ -1,0 +1,20 @@
+{
+  "provenance": "derived",
+  "summary": "Excerpts of emu's log, the guest kernel's console and logcat from boots of Google's x86_64 images on simee's own x86 board, on KVM and on simee's own x86-64 CPU, for scripts/ci/x86-soak-check.py (#4841)",
+  "source": "logs of this repository's own GitHub Actions runs on ubuntu-24.04 runners (x86-64), 2026-12-25; no person's data is in them: fresh AVDs, no account",
+  "files": {
+    // On the translator (EMU_X86_CPU=soft), one vCPU, API 36 default. Run 51729331461 of x86-seam.yml, commit 1ca50e2453f8, boot2: the known crash, bootanimation's.
+    "soft-bootanim.logcat, soft-bootanim.log": "run 51729331461, commit 1ca50e2453f82accbf835b648158ebeac34d61e9, artifact x86-seam-android-base",
+    "soft-anr.logcat": "run 51726445579 of x86-seam.yml, commit 578a93d13123e1e22e307ba195c43dba4b1c5103, boot1, on the translator, API 36 default",
+    // On KVM (EMU_X86_BOARD=native). Run 51730929362 of x86-images.yml on main, commit 869ef24ee047.
+    "kvm-surfaceflinger.logcat": "run 51730929362, commit 869ef24ee0474f69727e29742b47ce0259f8f966, 37.0:default, 4 vCPUs; the boot completed",
+    "kvm-ps16k.logcat": "the same run, 36:google_apis_ps16k, which never completes a boot (#4968)",
+    "kvm-screencap.logcat": "the same run, 35-ext15:android-automotive",
+    "kvm-boots.tsv": "the same run, boots.tsv of the jobs 2 and 6",
+    "kvm-notices.log": "the same run, 36:android-wear-signed and 37.0:default: lines of healthy boots that look like trouble",
+    "kvm-reboot.logcat, kvm-reboot.log": "run 51750207085 of x86-seam.yml, commit 29997999d711, scripts/ci/x86-native-graphics.sh's first boot and `adb reboot`, on KVM, API 36",
+    "kvm-stall.log, kvm-lockup.log": "the same run, scripts/ci/x86-native-clock.sh, which moves the guest's clock by hours: the kernel complains of what isn't a fault there",
+  },
+  "edits": "whole lines were picked, by pattern, and none was changed but for carriage returns and trailing blanks; the first line of a boot, system_server's start and what surrounds each failure are kept, register dumps and everything else are dropped",
+  "date": "2026-12-25",
+}

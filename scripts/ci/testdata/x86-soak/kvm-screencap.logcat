@@ -1,0 +1,4 @@
+12-25 05:50:26.059     0     0 I         : Linux version 6.6.30-android15-8-g02f25b80c91c-ab12341571 (kleaf@build-host) (Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5), LLD 18.0.0) #1 SMP PREEMPT Mon Sep  9 17:38:49 UTC 2024
+12-25 05:50:34.694   673   673 I SystemServer: Entered the Android system server!
+12-25 05:51:07.511  4163  4164 F libc    : FORTIFY: pthread_mutex_lock called on a destroyed mutex (0x7e4aae7d10c8)
+12-25 05:51:07.511  4163  4164 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 4164 (binder:4163_1), pid 4163 (screencap)

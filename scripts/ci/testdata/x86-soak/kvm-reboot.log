@@ -1,0 +1,10 @@
+emu: guest CPU on KVM, on simee's own x86 board (EMU_X86_BOARD=native)
+emu: guest wrote unmapped port 0xcfb
+emu: guest read unmapped port 0x87
+emu: boot completed in 14.8s
+emu: reboot: 192 MiB of freed memory given back to the host in 17 ms
+emu: stopped after 50.6s: Reset
+emu: guest wrote unmapped port 0xcfb
+emu: guest read unmapped port 0x87
+emu: boot completed in 5.9s
+emu: stopped after 12.6s: Requested

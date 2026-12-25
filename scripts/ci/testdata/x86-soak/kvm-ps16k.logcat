@@ -1,0 +1,30 @@
+12-25 05:53:35.029     0     0 I         : Linux version 6.6.66-android15-8-gd0c43a640eab-ab13812146 (kleaf@build-host) (Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5), LLD 18.0.0) #1 SMP PREEMPT Mon Jul 21 17:41:13 UTC 2025
+12-25 05:53:59.253   687   706 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 706 (surfaceflinger), pid 687 (surfaceflinger)
+12-25 05:53:59.264   614   614 D AndroidRuntime: >>>>>> START com.android.internal.os.ZygoteInit uid 0 <<<<<<
+12-25 05:53:59.330   718   718 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-25 05:53:59.330   718   718 F DEBUG   : Timestamp: 2026-12-25 05:53:59.277289656+0000
+12-25 05:53:59.330   718   718 F DEBUG   : pid: 687, tid: 706, name: surfaceflinger  >>> /system/bin/surfaceflinger <<<
+12-25 05:53:59.330   718   718 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-25 05:53:59.330   718   718 F DEBUG   : Abort message: 'Could not initialize Vulkan RenderEngine!'
+12-25 05:53:59.512     0     0 I init    : Service 'surfaceflinger' (pid 687) received signal 6
+12-25 05:53:59.523     0     0 I init    : Service 'zygote' (pid 614) received signal 9
+12-25 05:53:59.634   748   748 D AndroidRuntime: >>>>>> START com.android.internal.os.ZygoteInit uid 0 <<<<<<
+12-25 05:54:00.274   800   800 I SystemServer: Entered the Android system server!
+12-25 05:54:04.167   862   867 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 867 (surfaceflinger), pid 862 (surfaceflinger)
+12-25 05:54:04.219   874   874 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-25 05:54:04.219   874   874 F DEBUG   : Timestamp: 2026-12-25 05:54:04.181907944+0000
+12-25 05:54:04.219   874   874 F DEBUG   : pid: 862, tid: 867, name: surfaceflinger  >>> /system/bin/surfaceflinger <<<
+12-25 05:54:04.219   874   874 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-25 05:54:04.219   874   874 F DEBUG   : Abort message: 'Could not initialize Vulkan RenderEngine!'
+12-25 05:54:04.401     0     0 I init    : Service 'surfaceflinger' (pid 862) received signal 6
+12-25 05:54:04.414     0     0 I init    : Service 'zygote' (pid 748) received signal 9
+12-25 05:54:04.607   908   908 D AndroidRuntime: >>>>>> START com.android.internal.os.ZygoteInit uid 0 <<<<<<
+12-25 05:54:05.083   934   934 I SystemServer: Entered the Android system server!
+12-25 05:54:09.171   996  1001 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 1001 (surfaceflinger), pid 996 (surfaceflinger)
+12-25 05:54:09.220  1007  1007 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-25 05:54:09.220  1007  1007 F DEBUG   : Timestamp: 2026-12-25 05:54:09.182679231+0000
+12-25 05:54:09.220  1007  1007 F DEBUG   : pid: 996, tid: 1001, name: surfaceflinger  >>> /system/bin/surfaceflinger <<<
+12-25 05:54:09.220  1007  1007 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+12-25 05:54:09.220  1007  1007 F DEBUG   : Abort message: 'Could not initialize Vulkan RenderEngine!'
+12-25 05:54:09.402     0     0 I init    : Service 'surfaceflinger' (pid 996) received signal 6
+12-25 05:54:09.416     0     0 I init    : Service 'zygote' (pid 908) received signal 9
