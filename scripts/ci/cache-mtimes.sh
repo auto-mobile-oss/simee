@@ -101,6 +101,8 @@ else
 fi
 
 cargo=${CARGO:-cargo}
+# The first line of every CACHEDIR.TAG (https://bford.info/cachedir/).
+cachedir_tag="Signature: 8a477f597d28d172789f06886806bc55"
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 # Target dirs are taken relative to the checkout's root, where the workflow names them.
@@ -135,6 +137,13 @@ purge() {
     if [[ ${#packages[@]} -eq 0 ]]; then
       echo "cache-mtimes: cargo metadata named no packages" >&2
       exit 1
+    fi
+    # cargo makes this marker only when it makes the directory, and `clean` refuses a directory
+    # without it. A restored entry that lost it would lose its dependencies below on every run, and
+    # be saved without it again. The directory is a target dir: the workflow names it.
+    if ! grep -qs "^$cachedir_tag" "$dir/CACHEDIR.TAG"; then
+      echo "cache-mtimes: $dir has no CACHEDIR.TAG, which cargo clean needs: writing it"
+      echo "$cachedir_tag" >"$dir/CACHEDIR.TAG"
     fi
     # Not --offline: when Cargo.lock changed, `clean` resolves crates the restored registry may
     # not hold yet. If it still fails, the whole profile goes: a full build, never a stale one.

@@ -2427,16 +2427,22 @@ mod tests {
         assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");
     }
 
+    /// The sockets that hold a probed port: its TCP one and, when asked for, its UDP one.
+    type Held = (TcpListener, Option<std::net::UdpSocket>);
+
     /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
-    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken).
-    fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), String> {
+    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken:
+    /// then the error, and the TCP socket to hold on to).
+    fn probe_port(udp: bool) -> Result<(u16, Held), (String, TcpListener)> {
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = tcp.local_addr().expect("addr").port();
-        let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
-        if udp {
-            held.push(Box::new(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("udp:{port} probe: {e}"))?));
+        if !udp {
+            return Ok((port, (tcp, None)));
         }
-        Ok((port, held))
+        match std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(udp) => Ok((port, (tcp, Some(udp)))),
+            Err(e) => Err((format!("udp:{port} probe: {e}"), tcp)),
+        }
     }
 
     /// A loopback port nobody holds now.
@@ -2449,19 +2455,23 @@ mod tests {
     /// protocol in `adds`. It can still be taken before the add binds it (Windows hands a
     /// just-released port out again quickly), so on the bind KO the adds so far are undone and
     /// another port is tried. A refused port stays held until the end, so the OS can't hand the
-    /// same one out again and the tries are all different ports.
+    /// same one out again and the tries are all different ports. Windows refuses UDP (10013) on
+    /// blocks of neighboring ports and hands out neighboring ports, so the tries are many enough
+    /// to walk out of such a block, as in emu-vmm's `free_port`.
     fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
+        const TRIES: usize = 1024;
         let cant = "KO: can't setup redirection, port probably used by another program on host";
         let udp = adds.iter().any(|(proto, _)| *proto == "udp");
         let mut refused = Vec::new();
         // Why each port was passed over, for the panic: a flake on a host this can't be run on
         // says what the OS answered.
         let mut why = Vec::new();
-        'ports: for _ in 0..50 {
+        'ports: for _ in 0..TRIES {
             let (port, held) = match probe_port(udp) {
                 Ok(probed) => probed,
-                Err(e) => {
+                Err((e, tcp)) => {
                     why.push(e);
+                    refused.push(tcp);
                     continue;
                 }
             };
@@ -2488,7 +2498,8 @@ mod tests {
             }
             return port;
         }
-        panic!("no host port could be redirected in 50 tries:\n{}", why.join("\n"));
+        why.truncate(50);
+        panic!("no host port could be redirected in {TRIES} tries, the first of them:\n{}", why.join("\n"));
     }
 
     /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the
