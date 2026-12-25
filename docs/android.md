@@ -1842,8 +1842,8 @@ the focus that many rows, `press: down` and `up` went to the navigation bar and 
 
 Sound plays through the car's audio HAL (`caremu`) on card 0 (2026-12-25, #5142): a 1000 Hz and a 440 Hz tone, played with `AudioTrack` as
 media and as navigation guidance, came back in `audio_capture_start`'s file at 999.98 and 440.05 Hz and at the level they were written
-(peak 0.25), and neither the HAL nor `audioserver` restarted. It isn't clean yet: on a busy Mac, 9 of 14 runs of 5 s had 1 to 8 slips of
-about 15 ms, and a phone image had none in 4 (#5168). The card's mixer has only the two channel maps.
+(peak 0.25), and neither the HAL nor `audioserver` restarted. On a busy Mac it slips by about 15 ms now and then, as it does on the stock
+emulator (4 of 6 tones there), because that HAL drops what its buffer has no room for; a phone image had none in 4 (#5168). The card's mixer has only the two channel maps.
 
 **Not checked:** the microphone in a car. EVS and the cluster display aren't modeled.
 

@@ -3851,6 +3851,7 @@ dependencies = [
  "simee-emu-x86interp",
  "simee-emu-x86run",
  "simee-emu-x86walk",
+ "vmm-sys-util",
 ]
 
 [[package]]

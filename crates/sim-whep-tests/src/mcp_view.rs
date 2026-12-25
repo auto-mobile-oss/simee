@@ -23,7 +23,7 @@ use sim_mcp::rpc::{META_CLIENT_CAPS, META_VERSION, MODERN};
 
 use crate::chrome::{Chrome, Page};
 use crate::publish::host_encoder;
-use crate::{Artifacts, SERIAL, chrome, skip};
+use crate::{Artifacts, REQUIRE_CHROME, SERIAL, chrome, skip};
 use sim_android::synthetic_display::{BLUE, FakeDisplay};
 
 /// A 1×1 PNG: the fake host's answer to `screenshot`.
@@ -99,11 +99,14 @@ impl ViewRig {
     /// Chromium. The device is `size` at `fps`, showing [`BLUE`].
     pub fn start(artifacts: &str, test: &str, size: (u32, u32), fps: u32) -> Option<ViewRig> {
         if !sim_encode::available() {
-            skip("no H.264 encoder in this build (Linux needs --features openh264)");
+            skip(&[REQUIRE_CHROME], "no H.264 encoder in this build (Linux needs --features openh264)");
             return None;
         }
         let Some(chrome_bin) = chrome::find() else {
-            skip("no Chromium (set CHROME_BIN, or put chrome or chromium on PATH; scripts/chrome-fetch.sh fetches the pinned build)");
+            skip(
+                &[REQUIRE_CHROME],
+                "no Chromium (set CHROME_BIN, or put chrome or chromium on PATH; scripts/chrome-fetch.sh fetches the pinned build)",
+            );
             return None;
         };
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
