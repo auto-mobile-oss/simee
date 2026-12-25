@@ -159,6 +159,68 @@ class SimeePlanBackendTest {
     assertEquals(1, once.calls.size)
   }
 
+  /** #5126: a container's test JVM gets the same pid each time, and simee keeps every record. */
+  @Test
+  fun `a run's name has a part no other process has`() {
+    val api = FakeSimee("plan_run" to passed)
+    backend(api, "d").execute(plan, emptyMap(), AutoMobilePlanExecutionOptions())
+    val run = (api.params("plan_run").single()["run"] as JsonPrimitive).content
+    val pid = ProcessHandle.current().pid()
+    assertTrue(run, Regex("junit_${pid}_[0-9a-f]{8}_[0-9]+").matches(run))
+  }
+
+  /** #5127: a server that goes away mid-run is waited for, and the plan starts again on it. */
+  @Test
+  fun `a run whose server went away is retried once it is back`() {
+    val gone = SimeeUnavailableException("the server closed the connection", sent = true)
+    val refused = SimeeUnavailableException("connection refused")
+    val interrupted = """{"status": "interrupted", "steps": []}"""
+    fun server() =
+      FakeSimee(
+        "session_open" to opened,
+        "plan_run" to gone,
+        "plan_run" to passed,
+        "plan_status" to refused,
+        "plan_status" to refused,
+        "plan_status" to interrupted,
+        "session_close" to "{}",
+      )
+    val api = server()
+    val options = AutoMobilePlanExecutionOptions(maxRetries = 1)
+    val result = backend(api).execute(plan, emptyMap(), options)
+    assertTrue(result.errorMessage, result.success)
+    assertEquals(
+      listOf("session_open", "plan_run", "plan_status", "plan_status", "plan_status", "plan_run", "session_close"),
+      api.methods(),
+    )
+    val runs = api.params("plan_run").map { it["run"] }
+    assertEquals(2, runs.toSet().size)
+    assertEquals(runs[0], api.params("plan_status").first()["run"])
+    assertEquals("the lease lasts for both runs", JsonPrimitive(1320L), api.params("session_open").single()["ttl_s"])
+    // Without retries it asks once what became of the run, and says what broke.
+    val once = server()
+    val failed = backend(once).execute(plan, emptyMap(), AutoMobilePlanExecutionOptions())
+    assertTrue(failed.errorMessage, "closed the connection" in failed.errorMessage)
+    assertEquals(listOf("session_open", "plan_run", "plan_status", "session_close"), once.methods())
+  }
+
+  @Test
+  fun `a run that outlived its connection keeps its own result`() {
+    val gone = SimeeUnavailableException("reset", sent = true)
+    val running = """{"status": "running"}"""
+    val failed = """{"status": "failed", "error": "step 1: no element", "steps": []}"""
+    val api =
+      FakeSimee("plan_run" to gone, "plan_status" to running, "plan_status" to failed)
+    val options = AutoMobilePlanExecutionOptions(maxRetries = 3)
+    val result = backend(api, "d").execute(plan, emptyMap(), options)
+    assertTrue(result.errorMessage, "step 1: no element" in result.errorMessage)
+    assertEquals(listOf("plan_run", "plan_status", "plan_status"), api.methods())
+    // A server that isn't there to begin with is not a lost run.
+    val none = FakeSimee("plan_run" to SimeeUnavailableException("no simee server answered"))
+    assertFalse(backend(none, "d").execute(plan, emptyMap(), options).success)
+    assertEquals(listOf("plan_run"), none.methods())
+  }
+
   @Test
   fun `a plan past its time limit is canceled before its session closes`() {
     val api =
