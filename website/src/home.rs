@@ -83,7 +83,7 @@ pub const FEATURES: [(&str, &str, &str, &str); 6] = [
     (
         "drop-in",
         "A drop-in for the stock tools",
-        "Each device looks like the stock one: `adb`, `adb emu`, `simctl` and your test harnesses drive it unchanged. Android boots unmodified SDK system images, with no Android Studio and no Java.",
+        "Each device looks like the stock one: `adb`, `adb emu`, `simctl` and your test harnesses drive it unchanged. Android boots the SDK's own system images, with no Android Studio and no Java.",
         "/docs/comparison/",
     ),
     (

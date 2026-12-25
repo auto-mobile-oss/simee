@@ -2,7 +2,8 @@ name: x86 images
 
 # Google's x86_64 images, API 30 to 37.2 and every form factor, booted on simee's own x86 board on KVM
 # and on QEMU (scripts/ci/x86-image-boots.sh), and that board for a long time: 200 warm boots, and one
-# device in use for five hours (scripts/ci/x86-native-soak.sh, #4823).
+# device in use for five hours (scripts/ci/x86-native-soak.sh, #4823). Both scripts name the board
+# they boot (EMU_X86_BOARD), and the images job fails when QEMU never ran an image's kernel.
 #
 # Weekly: too much for each pull request. Dispatch it on a branch that changes the board.
 

@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use emu_hvf::{GuestRam, RamRange};
-use emu_x86cpu::CpuState;
+use emu_x86cpu::{CpuModel, CpuState};
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::{Clock, End, Engine, Message, tsc_hz};
+use simee_emu_x86soft::{Clock, End, Engine, Message, host_model, tsc_hz};
 
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
@@ -152,25 +152,38 @@ fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instructi
     assert_eq!(ran.said, expect.collect::<Vec<u32>>());
 }
 
+/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the tenth
+/// handler returns, IF is on until `cli`. So the guest counts its halts, and says how many interrupts there were and when each halt
+/// ended. No delay brings the tenth interrupt before ten periods are over, or an eleventh before eleven.
 #[test]
 fn a_periodic_timer_ends_every_halt() {
-    let begin = Instant::now();
-    let ran = run(|a| {
-        let mut handler = a.create_label();
+    const HALTS: u32 = 10;
+    /// Of the crystal's 1 MHz: 2 ms.
+    const PERIOD: u32 = 2000;
+    let code = assemble(64, CODE, |a| {
+        // The TSC without its low bits, so that 32 of them last for minutes.
+        let say_when = |a: &mut CodeAssembler| {
+            now(a)?;
+            a.shr(rax, 10)?;
+            say(a, eax)
+        };
+        let (mut handler, mut again) = (a.create_label(), a.create_label());
         gate(a, 0x40, handler, 0)?;
         apic_on(a)?;
-        // Divide by 1, periodic, every 2 ms of the crystal's.
+        // Divide by 1, periodic.
         a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
         a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
-        a.mov(dword_ptr(rsi + 0x380), 2000)?;
         a.xor(edi, edi)?;
-        let mut again = a.create_label();
+        a.mov(ebx, HALTS)?;
+        say_when(a)?;
+        a.mov(dword_ptr(rsi + 0x380), PERIOD)?;
         a.set_label(&mut again)?;
         a.sti()?;
         a.hlt()?;
         a.cli()?;
-        a.cmp(edi, 10)?;
-        a.jb(again)?;
+        say_when(a)?;
+        a.dec(ebx)?;
+        a.jnz(again)?;
         say(a, edi)?;
         exit(a)?;
         a.set_label(&mut handler)?;
@@ -178,8 +191,27 @@ fn a_periodic_timer_ends_every_halt() {
         a.mov(dword_ptr(rsi + 0xb0), 0)?;
         a.iretq()
     });
-    assert_eq!(ran.said, [10]);
-    assert!(begin.elapsed() >= Duration::from_millis(18), "ten periods took {:?}", begin.elapsed());
+    let period = (tsc_hz() * u64::from(PERIOD) / 1_000_000) >> 10;
+    for engine in engines() {
+        // Whether the period is too long shows only when the host is in time. That is asked of one halt in all the runs, and a longer
+        // period can't look like a shorter one: a halt that ends late never makes the time since the start less.
+        let in_time = (0..20).any(|_| {
+            let begin = Instant::now();
+            let ran = Guest::new(engine, &code).run();
+            let took = begin.elapsed();
+            assert_eq!((&ran.end, ran.said.len()), (&End::Stopped, HALTS as usize + 2), "{engine:?}: {ran:?}");
+            let (ticks, times) = ran.said.split_last().expect("what it said");
+            let since: Vec<u64> = times[1..].iter().map(|t| t.wrapping_sub(times[0]).into()).collect();
+            assert!(*ticks >= HALTS, "{engine:?}: {ticks} interrupts ended {HALTS} halts");
+            // By the guest's clock but for what is rounded, and by the host's but for its rate, which was measured.
+            let last = (u64::from(*ticks), &since[HALTS as usize - 1]);
+            let early = (1..).zip(&since).chain([last]).find(|(n, t)| *t * 100 < n * period * 99);
+            assert_eq!(early, None, "{engine:?}: so many periods of {period} weren't over then, {ticks} at the end: {since:?}");
+            assert!(took >= Duration::from_micros(u64::from(PERIOD)) * *ticks * 9 / 10, "{engine:?}: {ticks} periods took {took:?}");
+            (1..).zip(&since).any(|(n, t)| *t < 2 * n * period)
+        });
+        assert!(in_time, "{engine:?}: no halt ended before two periods were over");
+    }
 }
 
 /// Nothing in the loop leaves the guest, so the interrupt has to come to it.
@@ -1104,5 +1136,93 @@ fn a_pop_to_the_farthest_address_from_the_stack() {
             assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x18_0000]), "{engine:?}");
             assert_eq!(g.peek(0x18_0000 + 8 + d as u64 - 0x8000_0000 + 0x20_0000), 0x1122_3344_5566_7788, "{engine:?}: {d:#x}");
         }
+    }
+}
+
+/// Each random number instruction that CPUID offers here gives other numbers each time, in every size, with CF alone set. Code
+/// before and after it is translated where that engine runs, and has its registers and flags from it.
+#[test]
+fn random_numbers_are_there_where_cpuid_says_so() {
+    let model = host_model(40);
+    for (offered, name, last) in [(model.rdrand, "rdrand", 0xf0u8), (model.rdseed, "rdseed", 0xf8)] {
+        if !offered {
+            eprintln!("this host has no {name}");
+            continue;
+        }
+        let ran = run(|a| {
+            // Of 32, 16 and 64 bits, into rbx. Until there is one: a loop, as programs have it.
+            for prefix in [&[][..], &[0x66], &[0x48]] {
+                for _ in 0..2 {
+                    a.mov(rbp, rbx)?;
+                    let mut again = a.create_label();
+                    a.set_label(&mut again)?;
+                    a.mov(rbx, -1i64)?;
+                    a.push(0x8d7)?;
+                    a.popfq()?;
+                    a.db(&[prefix, &[0x0f, 0xc7, last | 3]].concat())?;
+                    a.pushfq()?;
+                    a.pop(rcx)?;
+                    a.jnc(again)?;
+                }
+                a.and(ecx, 0x8d5)?;
+                say(a, ecx)?;
+                // Not the one before it.
+                a.xor(eax, eax)?;
+                a.cmp(rbx, rbp)?;
+                a.setne(al)?;
+                say(a, eax)?;
+                // What is above it: nothing after 32 bits, what was there after 16.
+                a.mov(rcx, rbx)?;
+                a.shr(rcx, if prefix == [0x66] { 16 } else { 32 })?;
+                if prefix != [0x48] {
+                    say(a, ecx)?;
+                }
+            }
+            exit(a)
+        });
+        // Two numbers of 16 bits are the same once in 65,536 runs, which is why nothing is said of those.
+        let [flags32, differs32, above32, flags16, _, above16, flags64, differs64] = ran.said[..] else { panic!("{name}: {ran:x?}") };
+        assert_eq!((flags32, flags16, flags64), (1, 1, 1), "{name}: CF, and no other");
+        assert_eq!((differs32, differs64), (1, 1), "{name}: the same number twice");
+        assert_eq!((above32, above16), (0, 0xffff_ffff), "{name}: the rest of the register");
+    }
+}
+
+/// A CPU without them says so in CPUID and raises #UD, whatever the host has.
+#[test]
+fn a_guest_without_random_numbers_gets_ud() {
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        gate(a, 6, handler, 0)?;
+        a.mov(eax, 1)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ecx, 30)?;
+        a.and(ecx, 1)?;
+        say(a, ecx)?;
+        a.mov(eax, 7)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ebx, 18)?;
+        a.and(ebx, 1)?;
+        say(a, ebx)?;
+        a.mov(ebx, 0x1234)?;
+        a.db(&[0x0f, 0xc7, 0xf3, 0x0f, 0xc7, 0xfb])?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rdx)?;
+        a.mov(eax, 6)?;
+        say(a, eax)?;
+        a.pop(rdx)?;
+        a.pop(rax)?;
+        a.add(qword_ptr(rsp), 3)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let model = CpuModel::android(40, Some(tsc_hz()));
+        let ran = Guest::with_model(engine, Size::default(), &code, Arc::new(Hosts), model).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0, 0, 6, 6, 0x1234]), "{engine:?}");
     }
 }

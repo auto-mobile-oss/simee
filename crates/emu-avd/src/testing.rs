@@ -173,3 +173,25 @@ pub fn ramdisk(load: &str, dep: &str) -> Vec<u8> {
         ("lib/modules/virtio_mmio.ko", b"mmio"),
     ]))
 }
+
+/// A call of the made-up [`waiting_init`]'s wait at `at`, followed by `jump`.
+pub(crate) fn wait_call(init: &mut [u8], at: usize, jump: &[u8]) {
+    use crate::init_wait::{TEST, WAIT};
+    const TARGET: i32 = 0x900;
+    let code = [&WAIT[..], &(TARGET - (at as i32 + 12)).to_le_bytes(), &TEST, jump].concat();
+    init[at..at + code.len()].copy_from_slice(&code);
+}
+
+/// An x86_64 `/init` with the two waits of 1 s [`crate::init_wait`] looks for, and as in API 36's one of the same length that isn't
+/// followed by a test of its answer.
+pub fn waiting_init() -> Vec<u8> {
+    use crate::init_wait::{MESSAGE, WAIT};
+    let mut init = vec![0x90; 0xa00];
+    init[..4].copy_from_slice(b"\x7fELF");
+    init[18..20].copy_from_slice(&[62, 0]);
+    init[0x80..0x80 + MESSAGE.len()].copy_from_slice(MESSAGE);
+    init[0x100..0x105].copy_from_slice(&WAIT[..5]);
+    wait_call(&mut init, 0x200, &[0x0f, 0x85]);
+    wait_call(&mut init, 0x589, &[0x74, 0x1a]);
+    init
+}

@@ -329,7 +329,7 @@ fn run(mode: Mode, rounds: u32) -> (Guest, Counters) {
 #[test]
 fn mappings_change_while_others_use_them() {
     for mode in modes() {
-        run(mode, times(50_000));
+        run(mode, meetings(50_000));
     }
 }
 

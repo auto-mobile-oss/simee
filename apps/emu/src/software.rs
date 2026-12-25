@@ -1,57 +1,134 @@
-//! Software mode (#55): booting an x86_64 AVD on a Linux host. The guest's CPU runs in QEMU on
-//! stock's x86 board, on the host's KVM when `/dev/kvm` is usable and in QEMU's multi-threaded TCG
-//! otherwise (`-accel`, as stock's); emu serves everything else (`emu_vmm::soft`), and the console
-//! port, `display.sock` and adb work as on a Mac.
+//! Software mode (#55): booting an x86_64 AVD on a Linux host. Where `/dev/kvm` is usable the guest
+//! runs on simee's own x86 board, in this process (`emu_vmm::x86::android`, #4791). Without KVM (and
+//! with `-accel off`) its CPU runs in QEMU's multi-threaded TCG on stock's x86 board, and emu serves
+//! everything else (`emu_vmm::soft`). The console port, `display.sock` and adb work as on a Mac.
 //!
-//! `EMU_X86_BOARD=native` runs the guest on simee's own x86 board on KVM instead
-//! (`emu_vmm::x86::android`, #4804): no QEMU is looked for, and a host without KVM is refused, not
-//! moved to QEMU.
+//! `EMU_X86_BOARD=native` or `qemu` names the board; `qemu` on KVM is kept for one release (#4826).
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use emu_vmm::soft::Accel;
 
 use crate::{args, console, display_server, instance};
 
-/// Picks the board: `native`, or `qemu` (the default until #4826).
+/// Names the board, `native` or `qemu`; unset, KVM decides.
 const BOARD_VAR: &str = "EMU_X86_BOARD";
 
-/// Whether [`BOARD_VAR`]'s value `var` asks for simee's own x86 board.
-fn native_board(var: Option<&str>) -> std::result::Result<bool, String> {
+/// What runs the guest: simee's own x86 board on KVM, or QEMU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Native,
+    Qemu,
+}
+
+/// The board that [`BOARD_VAR`]'s value `var` names, if it names one.
+fn named_board(var: Option<&str>) -> std::result::Result<Option<Kind>, String> {
     match var.map(str::trim) {
-        None | Some("" | "qemu") => Ok(false),
-        Some("native") => Ok(true),
+        None | Some("") => Ok(None),
+        Some("native") => Ok(Some(Kind::Native)),
+        Some("qemu") => Ok(Some(Kind::Qemu)),
         Some(other) => Err(format!("{BOARD_VAR}={other}: use native or qemu")),
     }
 }
 
-/// Why the native board can't boot with these options on this host, if it can't: never a reason to
-/// use QEMU instead.
-fn native_refusal(opts: &args::Opts, kvm: impl FnOnce() -> std::result::Result<(), String>) -> Option<String> {
-    if opts.accel == Some(false) {
-        return Some(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use QEMU's TCG"));
-    }
-    kvm().err().map(|why| format!("{BOARD_VAR}=native: {why}"))
+/// Why the guest runs in QEMU and not on simee's own board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WhyQemu {
+    /// `-accel off`.
+    AccelOff,
+    /// [`BOARD_VAR`]`=qemu`.
+    Named,
+    /// [`BOARD_VAR`]`=qemu` with `-accel off`: either one alone keeps the guest in QEMU.
+    NamedAccelOff,
+    /// KVM isn't usable: why, and how to fix it.
+    NoKvm(String),
 }
 
-/// What runs the guest.
+/// The board picked for a guest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pick {
+    Native,
+    Qemu(WhyQemu),
+}
+
+/// The board for `-accel` (`accel`: None is auto) and the one named: simee's own wherever KVM is
+/// usable. One asked for by name never turns into the other, and `-accel on` never into TCG.
+fn pick_board(
+    named: Option<Kind>,
+    accel: Option<bool>,
+    kvm: impl FnOnce() -> std::result::Result<(), String>,
+) -> std::result::Result<Pick, String> {
+    match (named, accel) {
+        (Some(Kind::Native), Some(false)) => {
+            Err(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use QEMU's TCG"))
+        }
+        (Some(Kind::Native), _) => kvm().map(|()| Pick::Native).map_err(|why| format!("{BOARD_VAR}=native: {why}")),
+        (Some(Kind::Qemu), Some(false)) => Ok(Pick::Qemu(WhyQemu::NamedAccelOff)),
+        (None, Some(false)) => Ok(Pick::Qemu(WhyQemu::AccelOff)),
+        (Some(Kind::Qemu), _) => Ok(Pick::Qemu(WhyQemu::Named)),
+        (None, Some(true)) => kvm().map(|()| Pick::Native).map_err(|why| format!("-accel on: {why}")),
+        (None, None) => Ok(kvm().map_or_else(|why| Pick::Qemu(WhyQemu::NoKvm(why)), |()| Pick::Native)),
+    }
+}
+
+/// [`pick_board`] for this host and environment.
+fn board_here(accel: Option<bool>) -> std::result::Result<Pick, String> {
+    pick_board(named_board(std::env::var(BOARD_VAR).ok().as_deref())?, accel, kvm_device)
+}
+
+/// Says that the QEMU board lacks `what`, and how to get simee's own board, which has it.
+fn not_on_qemu(what: &str, why: &WhyQemu) -> String {
+    let own = match why {
+        WhyQemu::NoKvm(kvm) => format!("which needs KVM: {kvm}"),
+        WhyQemu::AccelOff => "which runs on KVM: drop -accel off".into(),
+        WhyQemu::Named => format!("which runs on KVM: unset {BOARD_VAR}"),
+        WhyQemu::NamedAccelOff => format!("which runs on KVM: drop -accel off and unset {BOARD_VAR}"),
+    };
+    format!("{what} isn't available on the QEMU board, only on simee's own x86 board, {own}")
+}
+
+/// Whether guests here run in QEMU, so that provisioning has to fetch one.
+pub fn needs_qemu(accel: Option<bool>) -> bool {
+    board_here(accel) != Ok(Pick::Native)
+}
+
+/// What a boot with `-accel` would put the guest on, for `-dry-run`, and what that boot still needs:
+/// a QEMU that isn't there yet doesn't end a dry run. The error is the boot's own.
+pub fn x86_board(accel: Option<bool>) -> std::result::Result<(instance::X86Board, Option<String>), String> {
+    let Pick::Qemu(why) = board_here(accel)? else { return Ok((instance::X86Board::Native, None)) };
+    let qemu = usable_qemu(&why);
+    let usable = match &qemu {
+        _ if accel == Some(false) => Ok(()),
+        Ok((path, _)) => kvm(path),
+        Err(_) => kvm_device(),
+    };
+    let (cpu, _) = pick_accel(accel, usable).map_err(|e| e.to_string())?;
+    Ok((instance::X86Board::Qemu { kvm: cpu == Accel::Kvm }, qemu.err()))
+}
+
+/// What runs the guest, ready to start.
 enum Board {
-    Qemu(std::path::PathBuf, Accel),
+    Qemu(std::path::PathBuf, Accel, WhyQemu),
     Native,
 }
 
-fn board(opts: &args::Opts) -> Result<Board> {
-    if native_board(std::env::var(BOARD_VAR).ok().as_deref()).map_err(anyhow::Error::msg)? {
-        if let Some(why) = native_refusal(opts, kvm_device) {
-            anyhow::bail!(why);
+/// Finds what the picked board needs.
+fn board(opts: &args::Opts, pick: Pick) -> Result<Board> {
+    let why = match pick {
+        Pick::Native => {
+            if opts.verbose {
+                eprintln!("emu: guest CPU on KVM, on simee's own x86 board");
+            }
+            if let Some(notice) = unused_qemu(std::env::var("EMU_QEMU").ok().as_deref()) {
+                eprintln!("{notice}");
+            }
+            return Ok(Board::Native);
         }
-        eprintln!("emu: guest CPU on KVM, on simee's own x86 board ({BOARD_VAR}=native)");
-        return Ok(Board::Native);
-    }
-    let qemu = find_qemu().context(NEED_QEMU)?;
-    let (major, minor) = emu_vmm::soft::check_qemu(&qemu)?;
+        Pick::Qemu(why) => why,
+    };
+    let (qemu, (major, minor)) = usable_qemu(&why).map_err(anyhow::Error::msg)?;
     let (accel, why_tcg) = pick_accel(opts.accel, if opts.accel == Some(false) { Ok(()) } else { kvm(&qemu) })?;
     if opts.verbose {
         let on = match (accel, why_tcg) {
@@ -60,40 +137,119 @@ fn board(opts: &args::Opts) -> Result<Board> {
         };
         eprintln!("emu: software mode: QEMU {major}.{minor} at {}, guest CPU on {on}", qemu.display());
     }
-    Ok(Board::Qemu(qemu, accel))
+    Ok(Board::Qemu(qemu, accel, why))
+}
+
+/// What a boot on simee's own board says about an `EMU_QEMU` (its value is `env_qemu`) it leaves alone.
+fn unused_qemu(env_qemu: Option<&str>) -> Option<String> {
+    env_qemu.filter(|q| !q.is_empty())?;
+    Some(format!("emu: EMU_QEMU is set but not used: the guest runs on simee's own x86 board; {BOARD_VAR}=qemu runs it in QEMU"))
+}
+
+/// Whether a failed native boot is KVM's doing: the VM or a vCPU couldn't be made or set up. A
+/// missing disk or a renderer that won't start isn't, and would fail in QEMU too.
+fn is_kvms(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.is::<emu_kvm::Error>()) || e.to_string().starts_with("this host's KVM ")
+}
+
+/// Whether a stopped guest's fault is KVM's (it couldn't enter or run the guest) and not the
+/// guest's own, such as a triple fault.
+fn is_kvms_fault(fault: &str) -> bool {
+    fault.contains("KVM") || fault.contains("entry failed (reason ")
+}
+
+/// A guest's fault as it is printed: with the way to QEMU when it is KVM's.
+fn fault_text(fault: String) -> String {
+    if is_kvms_fault(&fault) { with_qemu_hint(&fault, std::env::var(BOARD_VAR).ok().as_deref()) } else { fault }
+}
+
+/// `failure`, one of KVM's, with the way to QEMU. `named` is [`BOARD_VAR`]'s value: `native` refuses
+/// `-accel off`.
+fn with_qemu_hint(failure: &str, named: Option<&str>) -> String {
+    let unset = if named_board(named) == Ok(Some(Kind::Native)) { format!(", with {BOARD_VAR} unset,") } else { String::new() };
+    format!("{}; -accel off{unset} runs the guest in QEMU, without KVM", failure.trim_end_matches('.'))
 }
 
 /// Runs the guest on the native board until it powers off, faults or is stopped, booting it again
 /// when it resets; the exit code.
 fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time::Instant, stop: &Arc<AtomicBool>) -> Result<i32> {
     let mut cfg = inst.machine_config(opts, launched)?;
+    if opts.quit_after_boot.is_some() {
+        let stopping = stop.clone();
+        crate::quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
+    }
     // Beside kernel load and VM setup, and once: a guest reboot finds the renderer up. Nothing
     // fallible runs between here and `run`, which claims it.
     inst.start_native_renderer(opts)?;
+    let named = std::env::var(BOARD_VAR).ok();
     loop {
-        let out = emu_vmm::x86::android::run(cfg, stop.clone())?;
+        let out = emu_vmm::x86::android::run(cfg, stop.clone())
+            .map_err(|e| if is_kvms(&e) { anyhow::Error::msg(with_qemu_hint(&format!("{e:#}"), named.as_deref())) } else { e })?;
+        if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
+            // Not on a reset: a capture goes on through a guest reboot. Writes out what is queued and
+            // finishes a WAV's sizes.
+            inst.audio_tap.stop();
+        }
         if opts.verbose {
             crate::print_stopped(&out, inst.logcat.as_ref());
         }
         match out.reason {
             emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {
                 emu_vmm::teardown_step(None, opts.verbose);
+                // The guest boots again in its natural orientation, and logs a rotation only
+                // when it next makes one.
+                if let Some(display) = &inst.display {
+                    display.set_rotation(sim_core::rotation::Rotation::Deg0);
+                }
+                inst.booted.store(false, Ordering::Release);
                 cfg = inst.machine_config(opts, launched)?;
             }
             emu_vmm::StopReason::Fault(msg) => {
-                eprintln!("emu: guest fault: {msg}");
+                eprintln!("emu: guest fault: {}", fault_text(msg));
                 return Ok(1);
             }
             _ => {
                 emu_vmm::teardown_step(Some(crate::EXITING), opts.verbose);
-                return Ok(crate::on_signal::stopped_code());
+                // `-quit-after-boot`'s code when it stopped it, else 130 or 143 when a signal did.
+                return Ok(crate::quit_after_boot::code().unwrap_or_else(crate::on_signal::stopped_code));
             }
         }
     }
 }
 
-/// What to tell someone without a usable QEMU.
-const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or fetch a prebuilt, patched one with `emu -provision 36` (SHA-256 checked, installed beside the SDK; needs glibc 2.35 or newer), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
+/// What to tell someone without a usable QEMU: why the guest needs one (KVM's own problem and its
+/// fix first, where that is why), what is wrong with the one `found`, and how to get one. When
+/// `EMU_QEMU` named that one (`explicit`), another is used only once the variable changes.
+fn need_qemu(why: &WhyQemu, found: Option<&str>, explicit: bool) -> String {
+    let lead = match why {
+        WhyQemu::NoKvm(kvm) => format!("{}. Without KVM the guest's CPU runs in QEMU 11.1 or newer", kvm.trim_end_matches('.')),
+        WhyQemu::AccelOff => "-accel off runs the guest's CPU in QEMU 11.1 or newer".into(),
+        WhyQemu::Named => format!("{BOARD_VAR}=qemu runs the guest in QEMU 11.1 or newer"),
+        WhyQemu::NamedAccelOff => format!("-accel off and {BOARD_VAR}=qemu run the guest's CPU in QEMU 11.1 or newer"),
+    };
+    let found = found.map_or_else(|| "and none was found".to_owned(), |problem| format!("but {problem}"));
+    format!("{lead}, {found}. {}", if explicit { FIX_EMU_QEMU } else { GET_QEMU })
+}
+
+/// What to do about an `EMU_QEMU` that can't run the guest: it wins over every other QEMU, so
+/// fetching one changes nothing while it is set.
+const FIX_EMU_QEMU: &str = "EMU_QEMU names that one, and no other is tried while it is set: point it at a qemu-system-x86_64 that is 11.1 or newer, or unset it and fetch a prebuilt one with `emu -provision 36 -accel off` (docs/install.md, \"Linux: Android in software mode\")";
+
+/// How to get a QEMU. `-accel off` has `-provision` fetch it on every host: one with a usable KVM
+/// needs none otherwise ([`needs_qemu`]).
+const GET_QEMU: &str = "Distro packages don't ship one: fetch a prebuilt, patched one with `emu -provision 36 -accel off` (SHA-256 checked, installed beside the SDK; needs glibc 2.35 or newer), or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
+
+/// The QEMU for a guest that runs in one because of `why`, checked, with its version.
+fn usable_qemu(why: &WhyQemu) -> std::result::Result<(std::path::PathBuf, (u32, u32)), String> {
+    let qemu = find_qemu().ok_or_else(|| need_qemu(why, None, false))?;
+    let version = emu_vmm::soft::check_qemu(&qemu).map_err(|e| need_qemu(why, Some(&e.to_string()), env_qemu_set()))?;
+    Ok((qemu, version))
+}
+
+/// Whether `EMU_QEMU` names the QEMU, and so is the only one tried.
+pub fn env_qemu_set() -> bool {
+    std::env::var("EMU_QEMU").is_ok_and(|q| !q.is_empty())
+}
 
 /// The QEMU to run: `EMU_QEMU`, else the one on `PATH` when it is new enough, else the prebuilt
 /// one `emu -provision` installed under the SDK (`emu_sdk::qemu`), else whatever is on `PATH`
@@ -112,9 +268,7 @@ pub fn find_qemu() -> Option<std::path::PathBuf> {
             }
         }
     };
-    choose_qemu(emu_vmm::soft::find_qemu(env_qemu.as_deref(), &path), env_qemu.is_some_and(|q| !q.is_empty()), installed, |q| {
-        emu_vmm::soft::check_qemu(q).is_ok()
-    })
+    choose_qemu(emu_vmm::soft::find_qemu(env_qemu.as_deref(), &path), env_qemu_set(), installed, |q| emu_vmm::soft::check_qemu(q).is_ok())
 }
 
 /// [`find_qemu`]'s choice: `found` (`EMU_QEMU` or `PATH`; `explicit` when it is `EMU_QEMU`, which
@@ -131,37 +285,38 @@ fn choose_qemu(
     }
 }
 
-/// `-accel-check` in software mode: usable when a new enough QEMU is there, with what runs the
-/// guest, as stock prints its accelerator.
+/// `-accel-check` on x86_64 Linux: usable when KVM is, or a new enough QEMU is there, with what
+/// runs the guest, as stock prints its accelerator.
 pub fn accel_check() -> (bool, String) {
-    match native_board(std::env::var(BOARD_VAR).ok().as_deref()) {
-        Ok(true) => return native_line(kvm_device()),
-        Ok(false) => {}
+    let why = match board_here(None) {
+        Ok(Pick::Native) => return (true, NATIVE_USABLE.into()),
+        Ok(Pick::Qemu(why)) => why,
         Err(why) => return (false, why),
-    }
-    let qemu = find_qemu()
-        .ok_or_else(|| NEED_QEMU.to_string())
-        .and_then(|q| emu_vmm::soft::check_qemu(&q).map(|v| (q, v)).map_err(|e| e.to_string()));
-    let kvm = match &qemu {
-        Ok((q, _)) => kvm(q),
-        Err(_) => kvm_device(),
     };
-    accel_line(qemu, kvm)
+    match usable_qemu(&why) {
+        Ok((qemu, version)) => (true, accel_line(&qemu, version, kvm(&qemu))),
+        Err(why) => (false, why),
+    }
 }
 
-/// [`accel_check`]'s verdict for the native board.
-fn native_line(kvm: std::result::Result<(), String>) -> (bool, String) {
-    match kvm {
-        Ok(()) => (true, format!("KVM is usable; simee's own x86 board runs the guest, without QEMU ({BOARD_VAR}=native)")),
-        Err(why) => (false, format!("{BOARD_VAR}=native: {why}")),
-    }
-}
+/// [`accel_check`]'s line for the native board.
+const NATIVE_USABLE: &str = "KVM is usable; simee's own x86 board runs the guest, without QEMU";
 
 /// Whether this process can run guests on KVM: `/dev/kvm` opens, has what QEMU needs, and makes
 /// a VM (which fails with EBUSY while another hypervisor holds VT-x on kernels before 6.12). The
 /// error says why not and how to fix it.
 fn kvm_device() -> std::result::Result<(), String> {
-    emu_kvm::open().and_then(|k| k.create_vm(0)).map(drop).map_err(|e| e.to_string())
+    emu_kvm::open().and_then(|k| k.create_vm(0)).map(drop).map_err(|e| kvm_problem(&e))
+}
+
+/// `e` with its fix: [`emu_kvm::open`]'s errors carry theirs, a busy KVM's is added here.
+fn kvm_problem(e: &emu_kvm::Error) -> String {
+    match e {
+        emu_kvm::Error::Kvm { err, .. } if err.kind() == std::io::ErrorKind::ResourceBusy => {
+            format!("KVM is busy ({e}): stop the other hypervisor on this host (VirtualBox or VMware, say), or run Linux 6.12 or newer")
+        }
+        _ => e.to_string(),
+    }
 }
 
 /// [`kvm_device`], and `qemu` was built with KVM (`-accel help` lists it).
@@ -180,20 +335,14 @@ fn lists_kvm(help: &str) -> bool {
     help.lines().skip(1).any(|l| l.trim() == "kvm")
 }
 
-/// [`accel_check`]'s verdict from what it found.
-fn accel_line(qemu: std::result::Result<(std::path::PathBuf, (u32, u32)), String>, kvm: std::result::Result<(), String>) -> (bool, String) {
-    match qemu {
-        Ok((path, (major, minor))) => (
-            true,
-            match kvm {
-                Ok(()) => format!("software mode: QEMU {major}.{minor} on KVM at {} with emu's devices", path.display()),
-                Err(why) => format!(
-                    "software mode: QEMU {major}.{minor} TCG at {} with emu's devices (no hardware acceleration: {why})",
-                    path.display()
-                ),
-            },
-        ),
-        Err(why) => (false, why),
+/// [`accel_check`]'s line for a guest in the QEMU at `path`, given whether that can use KVM.
+fn accel_line(path: &std::path::Path, (major, minor): (u32, u32), kvm: std::result::Result<(), String>) -> String {
+    let path = path.display();
+    match kvm {
+        Ok(()) => format!("software mode: QEMU {major}.{minor} on KVM at {path} with emu's devices"),
+        Err(why) => {
+            format!("software mode: QEMU {major}.{minor} TCG at {path} with emu's devices (no hardware acceleration: {why})")
+        }
     }
 }
 
@@ -227,19 +376,25 @@ pub fn boot(
         anyhow::bail!(why);
     }
     instance::refuse_without_renderer(&avd, opts)?;
-    if opts.net_segment.is_some() {
-        anyhow::bail!("-net-segment isn't available in software mode yet (a second NIC would need QEMU's vhost-user net; #539)");
+    let pick = board_here(opts.accel).map_err(anyhow::Error::msg)?;
+    if let Pick::Qemu(why) = &pick {
+        if opts.net_segment.is_some() {
+            anyhow::bail!(not_on_qemu("-net-segment (#539)", why));
+        }
+        let quit = opts.quit_after_boot.map(|_| not_on_qemu("-quit-after-boot", why));
+        crate::quit_after_boot::on_qemu_board(quit.as_deref(), opts.strict_flags).map_err(anyhow::Error::msg)?;
     }
-    crate::quit_after_boot::in_software_mode(opts.quit_after_boot.is_some(), opts.strict_flags).map_err(anyhow::Error::msg)?;
-    let board = board(opts)?;
+    let board = board(opts, pick)?;
     opts.warn_ignored();
     if opts.shell {
         // The console's output is shown; neither board's serial port is fed from stdin yet.
-        eprintln!("emu: -shell: software mode shows the guest console but doesn't send it stdin");
+        eprintln!("emu: -shell: on x86_64 Linux the guest console is shown, but stdin isn't sent to it");
     }
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
+    // The native board's; QEMU has a limit of its own.
+    crate::limit_stops(&held, opts.verbose, fault_text);
     {
         let stop = stop.clone();
         let held = held.clone();
@@ -304,8 +459,8 @@ pub fn boot(
             ble: inst.ble.clone(),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
-            // Always `None` here (software mode has no balloon): `memory` reports the host's side,
-            // and `memory target` says software mode has no balloon device.
+            // Always `None` here (neither x86 board has a balloon): `memory` reports the host's side,
+            // and `memory target` says there is no balloon device.
             balloon: inst.balloon.clone(),
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: true,
@@ -324,13 +479,13 @@ pub fn boot(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
-    let grpc_lines = match board {
+    let grpc_lines = match &board {
         Board::Native => crate::start_grpc(&inst, opts),
-        Board::Qemu(..) => {
+        Board::Qemu(_, _, why) => {
             // No sound device there, so audio calls would hang or record nothing.
             let asked = crate::grpc::wanted(opts.grpc, std::env::var(crate::grpc::GRPC_VAR).ok().as_deref());
             if !matches!(asked, Ok(None)) {
-                eprintln!("emu: gRPC not started: the QEMU board doesn't have it; {BOARD_VAR}=native does");
+                eprintln!("emu: gRPC not started: {}", not_on_qemu("it", why));
             }
             String::new()
         }
@@ -342,7 +497,7 @@ pub fn boot(
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
     let code = match board {
         Board::Native => run_native(&inst, opts, launched, &stop)?,
-        Board::Qemu(qemu, accel) => match emu_vmm::soft::run(inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?, stop)? {
+        Board::Qemu(qemu, accel, _) => match emu_vmm::soft::run(inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?, stop)? {
             // 130 or 143 when a signal stopped it.
             emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
             emu_vmm::soft::Exit::Failed(why) => {
@@ -392,35 +547,36 @@ mod tests {
 
     #[test]
     fn accel_check_says_what_runs_the_guest_or_what_is_missing() {
-        let found = Ok((std::path::PathBuf::from("/q/qemu-system-x86_64"), (11, 1)));
-        let (ok, line) = accel_line(found.clone(), Err("/dev/kvm doesn't exist".into()));
-        assert!(ok);
+        let qemu = std::path::Path::new("/q/qemu-system-x86_64");
         assert_eq!(
-            line,
+            accel_line(qemu, (11, 1), Err("/dev/kvm doesn't exist".into())),
             "software mode: QEMU 11.1 TCG at /q/qemu-system-x86_64 with emu's devices (no hardware acceleration: /dev/kvm doesn't exist)"
         );
-        assert_eq!(accel_line(found, Ok(())), (true, "software mode: QEMU 11.1 on KVM at /q/qemu-system-x86_64 with emu's devices".into()));
-        let (ok, line) = accel_line(Err(NEED_QEMU.to_string()), Ok(()));
-        assert!(!ok && line.contains("QEMU 11.1 or newer"), "{line}");
+        assert_eq!(accel_line(qemu, (11, 1), Ok(())), "software mode: QEMU 11.1 on KVM at /q/qemu-system-x86_64 with emu's devices");
     }
 
     #[test]
-    fn the_native_board_is_asked_for_by_name_and_never_falls_back() {
-        for (var, native) in [(None, false), (Some(""), false), (Some("qemu"), false), (Some(" native "), true)] {
-            assert_eq!(native_board(var), Ok(native), "{var:?}");
+    fn kvm_picks_the_board_unless_one_is_named_and_a_named_one_never_falls_back() {
+        use WhyQemu::{AccelOff, Named, NamedAccelOff, NoKvm};
+        for (var, named) in [(None, None), (Some(""), None), (Some("qemu"), Some(Kind::Qemu)), (Some(" native "), Some(Kind::Native))] {
+            assert_eq!(named_board(var), Ok(named), "{var:?}");
         }
-        assert_eq!(native_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native or qemu".into()));
-        let ok = || Ok(());
-        let opts = |words: &str| args::parse(words.split_whitespace().map(String::from)).expect("opts");
-        for words in ["-avd a", "-avd a -no-renderer", "-avd a -accel on"] {
-            assert_eq!(native_refusal(&opts(words), ok), None, "{words}");
+        assert_eq!(named_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native or qemu".into()));
+        let pick = |named, accel, kvm: bool| pick_board(named, accel, || if kvm { Ok(()) } else { Err("no /dev/kvm".into()) });
+        for (named, accel, with_kvm, without) in [
+            (None, None, Ok(Pick::Native), Ok(Pick::Qemu(NoKvm("no /dev/kvm".into())))),
+            (None, Some(true), Ok(Pick::Native), Err("-accel on: no /dev/kvm")),
+            (None, Some(false), Ok(Pick::Qemu(AccelOff)), Ok(Pick::Qemu(AccelOff))),
+            (Some(Kind::Qemu), None, Ok(Pick::Qemu(Named)), Ok(Pick::Qemu(Named))),
+            (Some(Kind::Qemu), Some(false), Ok(Pick::Qemu(NamedAccelOff)), Ok(Pick::Qemu(NamedAccelOff))),
+            (Some(Kind::Native), None, Ok(Pick::Native), Err("EMU_X86_BOARD=native: no /dev/kvm")),
+            (Some(Kind::Native), Some(true), Ok(Pick::Native), Err("EMU_X86_BOARD=native: no /dev/kvm")),
+        ] {
+            assert_eq!(pick(named, accel, true), with_kvm.map_err(str::to_owned), "{named:?} {accel:?} with KVM");
+            assert_eq!(pick(named, accel, false), without.map_err(str::to_owned), "{named:?} {accel:?} without");
         }
-        let why = native_refusal(&opts("-avd a -accel off"), ok).expect("no KVM asked");
+        let why = pick(Some(Kind::Native), Some(false), true).expect_err("no KVM asked");
         assert!(why.contains("drop -accel off"), "{why}");
-        let why = native_refusal(&opts("-avd a"), || Err("/dev/kvm doesn't exist".into()));
-        assert_eq!(why.as_deref(), Some("EMU_X86_BOARD=native: /dev/kvm doesn't exist"));
-        assert_eq!(native_line(Err("/dev/kvm doesn't exist".into())), (false, "EMU_X86_BOARD=native: /dev/kvm doesn't exist".into()));
-        assert!(native_line(Ok(())).0);
     }
 
     #[test]
@@ -441,9 +597,28 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_qemu_names_the_build_script_and_the_docs() {
+    fn a_missing_qemu_leads_with_why_one_is_needed_and_names_a_command_that_fetches_it() {
+        let denied = "/dev/kvm exists but this user can't open it. Add yourself to the `kvm` group.";
+        let no_kvm = need_qemu(&WhyQemu::NoKvm(denied.into()), None, false);
+        assert!(
+            no_kvm.starts_with(
+                "/dev/kvm exists but this user can't open it. Add yourself to the `kvm` group. Without KVM the guest's CPU runs in QEMU 11.1 or newer, and none was found. "
+            ),
+            "{no_kvm}"
+        );
+        // Where KVM may well be usable, nothing says it isn't.
+        for (why, lead) in [
+            (WhyQemu::AccelOff, "-accel off runs"),
+            (WhyQemu::Named, "EMU_X86_BOARD=qemu runs"),
+            (WhyQemu::NamedAccelOff, "-accel off and EMU_X86_BOARD=qemu run"),
+        ] {
+            let line = need_qemu(&why, None, false);
+            assert!(line.starts_with(lead) && !line.contains("/dev/kvm") && line.ends_with(GET_QEMU), "{line}");
+        }
+        let old = need_qemu(&WhyQemu::NoKvm(denied.into()), Some("/usr/bin/q is QEMU 6.2"), false);
+        assert!(old.starts_with("/dev/kvm exists") && old.contains(", but /usr/bin/q is QEMU 6.2. "), "{old}");
         for want in [
-            "emu -provision 36",
+            "`emu -provision 36 -accel off`",
             "11.1 or newer",
             "scripts/qemu-build.sh",
             "scripts/qemu-deps.sh",
@@ -453,11 +628,67 @@ mod tests {
             "EMU_QEMU",
             "docs/install.md",
         ] {
-            assert!(NEED_QEMU.contains(want), "{want} missing from: {NEED_QEMU}");
+            assert!(no_kvm.contains(want), "{want} missing from: {no_kvm}");
         }
-        assert!(!NEED_QEMU.contains("install it"), "distro packages are older than 11.1");
-        let (ok, line) = accel_line(Err(NEED_QEMU.to_string()), Err("/dev/kvm doesn't exist".into()));
-        assert!(!ok && line.contains("scripts/qemu-build.sh"), "{line}");
+        assert!(!GET_QEMU.contains("install it"), "distro packages are older than 11.1");
+    }
+
+    #[test]
+    fn a_bad_emu_qemu_is_to_be_unset_or_corrected_since_it_wins_over_a_fetched_one() {
+        let line = need_qemu(&WhyQemu::AccelOff, Some("running /gone/q: No such file or directory"), true);
+        assert!(line.starts_with("-accel off runs the guest's CPU in QEMU 11.1 or newer, but running /gone/q: No such file"), "{line}");
+        let unset = line.find("unset it").expect("says to unset it");
+        assert!(line.contains("point it at a qemu-system-x86_64") && line.contains("no other is tried while it is set"), "{line}");
+        assert!(line.find("emu -provision").is_some_and(|fetch| unset < fetch), "fetching alone changes nothing: {line}");
+    }
+
+    #[test]
+    fn what_only_simees_own_board_has_says_how_to_get_that_board() {
+        let line = |why| not_on_qemu("-net-segment", &why);
+        let denied = line(WhyQemu::NoKvm("/dev/kvm doesn't exist".into()));
+        assert_eq!(
+            denied,
+            "-net-segment isn't available on the QEMU board, only on simee's own x86 board, which needs KVM: /dev/kvm doesn't exist"
+        );
+        assert!(line(WhyQemu::AccelOff).ends_with("drop -accel off"));
+        assert!(line(WhyQemu::Named).ends_with(": unset EMU_X86_BOARD"));
+        // Either one alone would still pick QEMU.
+        assert!(line(WhyQemu::NamedAccelOff).ends_with("drop -accel off and unset EMU_X86_BOARD"));
+    }
+
+    #[test]
+    fn an_emu_qemu_left_alone_is_said_once_with_the_way_to_use_it() {
+        assert_eq!(unused_qemu(None), None);
+        assert_eq!(unused_qemu(Some("")), None);
+        let line = unused_qemu(Some("/opt/q")).expect("a notice");
+        assert!(line.contains("EMU_QEMU is set but not used") && line.contains("EMU_X86_BOARD=qemu") && !line.contains('\n'), "{line}");
+    }
+
+    #[test]
+    fn a_failure_of_kvms_own_names_the_way_to_qemu_and_no_other_does() {
+        let kvm = || emu_kvm::Error::Kvm { call: "KVM_CREATE_VCPU", err: std::io::Error::other("no") };
+        assert!(is_kvms(&kvm().into()));
+        assert!(is_kvms(&anyhow::Error::new(kvm()).context("creating vCPU 0")));
+        assert!(is_kvms(&anyhow::anyhow!("this host's KVM allows 4 vCPUs per VM; the machine asks for 8")));
+        assert!(!is_kvms(&anyhow::anyhow!("no such file").context("opening /avd/KVM/system.img")));
+        assert!(is_kvms_fault("vcpu0: entry failed (reason 0x80000021, cpu 3) (rip 0x0)"));
+        assert!(is_kvms_fault("vcpu0: KVM internal error 1: it couldn't emulate an instruction"));
+        assert!(!is_kvms_fault("vcpu0: triple fault (rip 0x0)"));
+        assert_eq!(with_qemu_hint("it broke.", None), "it broke; -accel off runs the guest in QEMU, without KVM");
+        // `-accel off` is refused beside EMU_X86_BOARD=native.
+        assert_eq!(
+            with_qemu_hint("it broke", Some("native")),
+            "it broke; -accel off, with EMU_X86_BOARD unset, runs the guest in QEMU, without KVM"
+        );
+    }
+
+    #[test]
+    fn a_busy_kvm_says_what_holds_it() {
+        let busy = emu_kvm::Error::Kvm { call: "KVM_CREATE_VM", err: std::io::ErrorKind::ResourceBusy.into() };
+        let line = kvm_problem(&busy);
+        assert!(line.contains("KVM_CREATE_VM") && line.contains("stop the other hypervisor"), "{line}");
+        let other = emu_kvm::Error::Unsupported("irqfd");
+        assert_eq!(kvm_problem(&other), other.to_string());
     }
 
     #[cfg(unix)]
