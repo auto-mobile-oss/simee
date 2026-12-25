@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
-use emu_x86dec::Model;
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
+use emu_x86gen::{Beyond, HostCpu, Key, Point, Unit, generate, generate_across};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
@@ -518,6 +518,7 @@ impl Vcpu<'_> {
         let len = SOURCE.min((PAGE - from) as usize);
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
+        let beyond = self.beyond(code, key, len);
         let ahead = &mut self.ahead;
         let page = cache.page(key);
         let number = page.map(|id| id.0);
@@ -529,7 +530,15 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
+                let (host_cpu, own) = (code.translator.cpu, &bytes[..len]);
+                let made = generate(host_cpu, code.inner.decodes, key, number, own, &mut ahead.unit);
+                let made = match &beyond {
+                    Some((page, host, next)) if made.is_err() => {
+                        let beyond = Beyond { number: page.0, host: *host, bytes: next };
+                        generate_across(host_cpu, code.inner.decodes, key, number, own, beyond, &mut ahead.unit)
+                    }
+                    _ => made,
+                };
                 if made.is_err() {
                     return Made::Never;
                 }
@@ -551,6 +560,25 @@ impl Vcpu<'_> {
             }
             Made::Block
         })
+    }
+
+    /// For an instruction at RIP that goes on in the next page: that page's number, where it is in the host, and its first bytes. `None` for
+    /// another one, and where the fetch fails or isn't from RAM: that is the interpreter's.
+    fn beyond(&mut self, code: Code<'_>, key: &Key, len: usize) -> Option<(PageId, u64, [u8; MAX_LEN])> {
+        let mut bytes = [0; MAX_LEN];
+        let first = bytes.get_mut(..len).filter(|_| len < MAX_LEN)?;
+        // The guest's CPU fetches from the next page only if it has to, and so does this. The bytes are read again once they are watched.
+        if !self.bus.memory.read(key.frame + (key.pc & (PAGE - 1)), first)
+            || !matches!(emu_x86dec::decode(code.inner.decodes, Mode::Bits64, first, key.pc), Err(Fault::NeedMore))
+        {
+            return None;
+        }
+        let next = key.pc.wrapping_add(len as u64);
+        let page = self.bus.code_page(self.regs.get(), next)?;
+        let frame = physical(page, next) & !(PAGE - 1);
+        let host = self.bus.memory.words(frame)?.as_ptr().addr() as u64;
+        self.bus.memory.read(frame, &mut bytes).then_some(())?;
+        Some((code.translator.cache.page(&Key { pc: next, frame, mode: key.mode })?, host, bytes))
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
@@ -666,6 +694,65 @@ mod tests {
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
+    }
+
+    /// Nobody tells its block when the second page changes, so it looks each time.
+    #[test]
+    fn an_instruction_across_two_pages_is_translated_and_always_the_one_that_is_there() {
+        const SECOND: u64 = 0x8_1000;
+        const OTHER: u64 = 0x8_5000;
+        const FLUSH: u64 = 0x8_8000;
+        const PAGE_TABLE: u64 = 0x4000;
+        const LOOP: u64 = SECOND - 3;
+        const END: u64 = LOOP + 11;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // add rax, 0x01020304, whose constant's last three bytes are in the next page; dec rcx; jnz back to it; hlt
+        let code = [0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5, 0xf4];
+        assert!(r.inner.memory.write(LOOP, &code));
+        assert!(r.inner.memory.write(OTHER, &code[3..]) && r.inner.memory.write(OTHER, &[5]));
+        // invlpg [rdx]
+        assert!(r.inner.memory.write(FLUSH, &[0x0f, 0x01, 0x3a]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let translator = r.inner.code().expect("a translator");
+        let turns = |cpu: &mut Vcpu<'_>, n: u64| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[1]) = (LOOP, 0, n);
+            let before = cpu.bus.counters.interpreted;
+            while cpu.regs.get().rip != END {
+                cpu.translated(translator).ok()?;
+            }
+            Some((cpu.regs.get().gpr[0], cpu.bus.counters.interpreted - before))
+        };
+        let map_second = |cpu: &mut Vcpu<'_>, entry: u64| {
+            assert!(r.inner.memory.write(PAGE_TABLE + (SECOND >> 12) * 8, &entry.to_le_bytes()));
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[2]) = (FLUSH, SECOND);
+            assert!(cpu.instruction().is_ok());
+        };
+
+        let (sum, interpreted) = turns(&mut cpu, 1000).expect("no fault");
+        assert_eq!(sum, 1000 * 0x0102_0304);
+        assert!(interpreted < 20, "{interpreted} of 1000 interpreted");
+        assert_eq!(turns(&mut cpu, 1000), Some((1000 * 0x0102_0304, 0)));
+
+        // A store that tells nobody, as if another vCPU's were on its way.
+        assert!(r.inner.memory.write(SECOND, &[7]));
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0704);
+        assert!(r.inner.memory.write(SECOND, &[3]));
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0304);
+
+        // Another page there, then the first one again, which has lost nothing.
+        map_second(&mut cpu, OTHER | 7);
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0504);
+        map_second(&mut cpu, SECOND | 7);
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0304);
+
+        // It may not be executed any more: a page fault, and without a table of handlers the vCPU stops.
+        map_second(&mut cpu, SECOND | 7 | 1 << 63);
+        assert_eq!(turns(&mut cpu, 10), None);
+        assert_eq!(cpu.regs.get().gpr[0], 0);
     }
 
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.
