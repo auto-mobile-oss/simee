@@ -178,7 +178,7 @@ pub(crate) fn mjpeg_to_bgra(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     if w == 0 || h == 0 || rgb.len() != w as usize * h as usize * 3 {
         return Err(bad(format!("{} bytes for {w}x{h} RGB", rgb.len())));
     }
-    Ok((w, h, rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 0xff]).collect()))
+    Ok((w, h, crate::synth::rgb_to_bgra(&rgb)))
 }
 
 #[cfg(test)]
@@ -275,6 +275,30 @@ pub(crate) mod tests {
         let [b, g, r, a] = [full.2[0], full.2[1], full.2[2], full.2[3]];
         assert!(r > 230 && g < 30 && b < 30 && a == 255, "red: {r},{g},{b},{a}");
         assert_eq!(to_bgra(Pixel::Mjpeg, 1, 1, 0, &jpeg).map(|f| (f.0, f.1)), Ok((16, 16)), "the frame's own size");
+    }
+
+    /// The decoder has NEON, AVX2 and plain code. They must agree, so the hash is the same on every
+    /// host: a picture of noise, edges and flat color, at a size off the block grid.
+    #[test]
+    fn a_jpeg_decodes_to_the_same_pixels_on_every_cpu() {
+        let (w, h) = (211usize, 133usize);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let n = (i.wrapping_mul(2_654_435_761) >> 13) as u8;
+                if (x / 23 + y / 19) % 3 == 0 { [250, 10, 90] } else { [(x as u8).wrapping_add(n % 32), (y * 2) as u8, n] }
+            })
+            .collect();
+        let hash = |bytes: &[u8]| bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        for (quality, file, pixels) in [(80, 0, 0), (95, 0, 0)] {
+            let mut jpeg = Vec::new();
+            let encoder = jpeg_encoder::Encoder::new(&mut jpeg, quality);
+            encoder.encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).expect("encode");
+            assert_eq!(hash(&jpeg), file, "quality {quality}: the file itself: {:#x}", hash(&jpeg));
+            let (dw, dh, bgra) = mjpeg_to_bgra(&jpeg).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!((dw as usize, dh as usize), (w, h));
+            assert_eq!(hash(&bgra), pixels, "quality {quality}: the pixels: {:#x}", hash(&bgra));
+        }
     }
 
     #[test]

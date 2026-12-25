@@ -102,7 +102,9 @@ jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 # Camera sources (sim-camera): `image:<path>` JPEG decoding (pure Rust, the decoder the desktop's
 # image stack already uses), `qr:<text>` encoding (Nayuki's reference encoder, no dependencies) and
 # the 8x8 bitmap font the test card and `text:<text>` draw with (public domain, data only).
-zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+# `neon` and `x86` are zune-jpeg's vector code (#5156), picked at runtime: every Motion JPEG camera
+# frame is decoded here. They bring `unsafe` into the crate, which forbids it without them.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "neon", "x86"] }
 qrcodegen = { version = "1", default-features = false }
 font8x8 = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
