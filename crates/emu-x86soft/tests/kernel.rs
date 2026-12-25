@@ -166,9 +166,10 @@ fn boot(engine: Engine, expect: &[&str], patience: Duration) -> Vec<Duration> {
             }
         }
         machine.stop();
-        let end = vcpu.join().expect("the vCPU's thread");
+        let end = vcpu.join();
+        // First: the scope waits for its thread too when this one panics.
         timers.stop();
-        (end, machine.counters(0))
+        (end.expect("the vCPU's thread"), machine.counters(0))
     });
     let took = begin.elapsed();
     for (_, line) in console.try_iter() {
