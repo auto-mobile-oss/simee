@@ -545,8 +545,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `dumpsys dropbox --print <tag>` (features/crashReports/AndroidDropboxCrashReportFinder.ts:39) | crash reports, ANRs | `crash_reports` | covered | |
 | `getevent` touch track (features/record/android/DualTrackRecorder.ts:187) | recordDeviceGestures | `none` | gap | #2521 |
 | `input tap` then `dumpsys gfxinfo` timing (features/performance/TouchLatencyTracker.ts:211) | touch-to-pixel latency | `touch_latency` | covered | #2521 |
-| `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `getprop` (stock and native: simee's own adb client), `integrity` (the 11 signals), `exec` | partial: no typed `setprop` | #2474 |
-| `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `getprop`, `setprop` (stock and native: simee's own adb client) | covered | |
+| `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `getprop`, `setprop` (stock and native: simee's own adb client), `integrity` (the 11 signals) | covered | |
 | `adb shell <argv>` arbitrary command, with timeout (features/deviceCondition/injectorSupport.ts:13) | any in-device program | `exec` | covered | |
 | `su`, `setenforce`, planted files for root-state faults (features/deviceCondition/rootStateInjector.ts:25) | rootState fault | `integrity` (planted `su` and `Superuser.apk` as apps see them), `fault` (`selinux_permissive`) | partial: build tags and bootloader state are the image's own | #2514 |
 | `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back), `content` | covered (native and stock) | #2476, #2775 |
