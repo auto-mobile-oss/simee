@@ -177,10 +177,16 @@ conflict. Don't put tables, headings or text that depends on order here.
   (its load sits at 1.9 to 2.2 on 4 CPUs after the settle step against the gate's 0.5 per CPU), so
   the workflow runs with `--no-quiet-gate` and `summarize.py check` calls every run not
   publishable. The latest run (2026-11-30, AMD EPYC 7763 runner, 5 rounds, run 46449233445) is an
-  artifact and a regression signal only, labeled "GitHub runner": 34.6 s cold and 18.1 s warm to
+  artifact and a regression signal only, labeled "GitHub runner", with emu on its QEMU board: 34.6 s cold and 18.1 s warm to
   `sys.boot_completed`, 2204 MB PSS, 5.8% of one core idle. For a comparison against the stock
   emulator that does enter a table, see "Android: software mode on KVM". The nightly history is on
   the `bench-data` branch (docs/research/linux-kvm-bench.md).
+
+- emu on simee's own x86 board, its default on x86_64 Linux with KVM (#4826), against the SDK emulator
+  and emu's QEMU board: cold and warm boot, memory per device, idle host CPU and frame pacing, on a
+  quiet x86_64 Linux host with KVM: `scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5`,
+  then `python3 -I scripts/bench/summarize.py check` on the result. Only hosted-runner runs exist
+  (docs/research/linux-kvm-bench.md), so the README and docs/comparison.md give no number for it.
 
 - `mem_heap {retained: true}` on a real app's dump (#700): wall time and peak RSS against the dump's
   size and object count, under the quiet-host protocol. Only a synthetic smoke run exists, which is
@@ -222,9 +228,11 @@ conflict. Don't put tables, headings or text that depends on order here.
   pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
   3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
-- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
-  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
-  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+- Agent-sized screenshots (#200, #5152): bytes and end-to-end time of `screenshot` with `scale: 0.5`
+  and `format: "jpeg"` against today's full-size PNG, on a home screen of each platform:
+  `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh`, 3 or more rounds under the
+  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows). `max_size: 1024` has no
+  script yet. The goal is a half-scale JPEG at
   least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
   (`cargo test -p simee-core --lib screenshot`), which is not a device number.
 

@@ -668,6 +668,42 @@ mod tests {
         assert!(cpu.ahead.checks.report().contains("past what only the machine can do"), "{}", cpu.ahead.checks.report());
     }
 
+    /// Runs each of `all`, then a `ret`, checked, on 100 elements at `to`: zeros, but for a 1 in RAX to look for. Answers the counts left.
+    fn checked_strings(all: [&[u8]; 4], to: u64) -> [u64; 4] {
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let mut at = 0x8_0000;
+        all.map(|own| {
+            at += 16;
+            assert!(r.inner.memory.write(at, &[own, &[0xc3]].concat()));
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[1], s.gpr[4]) = (at, 1, 100, 0x9_0800);
+            (s.gpr[6], s.gpr[7]) = (0x9_4000, to);
+            assert!(cpu.translated(code).is_ok());
+            cpu.regs.get_mut().gpr[1]
+        })
+    }
+
+    /// Generated code leaves an element across a page's end to the interpreter, whose trace goes on to the end.
+    #[test]
+    fn a_repeated_instruction_may_stop_before_the_interpreter_does() {
+        // repe cmpsw, repne scasw, rep movsw and rep stosw, which leaves no zeros
+        let left = checked_strings([&[0xf3, 0x66, 0xa7], &[0xf2, 0x66, 0xaf], &[0xf3, 0x66, 0xa5], &[0xf3, 0x66, 0xab]], 0x9_1fe1);
+        assert!(left.iter().all(|&n| n < 85), "{left:?}");
+    }
+
+    /// There is no RAM after 16 bytes, so both stop there: in the middle, with those done.
+    #[test]
+    fn a_repeated_instruction_may_fail_in_the_middle() {
+        // repe cmpsb, repne scasb, rep movsb and rep stosb, which leaves no zeros
+        let left = checked_strings([&[0xf3, 0xa6], &[0xf2, 0xae], &[0xf3, 0xa4], &[0xf3, 0xaa]], (1 << 20) - 16);
+        assert!(left.iter().all(|&n| n < 85), "{left:?}");
+    }
+
     /// It would count among those that are worth a stop of every CPU.
     #[test]
     fn a_link_that_another_vcpu_made_possible_waits_no_longer() {
