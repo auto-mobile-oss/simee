@@ -1,6 +1,9 @@
 //! With `EMU_X86_CHECK=1` every block runs twice: first interpreted, on a copy of the registers and with its stores kept
 //! aside, and then as it was generated. Where the generated code stops, the two have to agree.
 //!
+//! `EMU_X86_CHECK=100` does so for the first 100 runs of each block. A kernel boots in minutes that way; with every run
+//! checked its clock ticks faster than it gets on.
+//!
 //! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
 //! like a mistake, so this is for finding one, not for tests that have to pass.
 

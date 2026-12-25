@@ -5,6 +5,7 @@
 //! faults itself, so an exception is worked out in one place.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
@@ -42,14 +43,18 @@ pub(crate) struct Translator {
     /// By vCPU.
     areas: Box<[Slot]>,
     cpu: HostCpu,
-    /// `EMU_X86_CHECK=1`.
-    pub check: bool,
+    /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
+    pub check: u32,
 }
 
 impl Translator {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
-        let check = std::env::var_os("EMU_X86_CHECK").is_some_and(|v| v == "1");
+        let check = match std::env::var("EMU_X86_CHECK").as_deref() {
+            Ok("1") => u32::MAX,
+            Ok(n) => n.parse().map_err(|_| Error::Unavailable("EMU_X86_CHECK isn't a number".into()))?,
+            Err(_) => 0,
+        };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
         let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator { cache, code, areas: (0..cpus).map(area).collect::<Result<_, _>>()?, cpu: HostCpu::default(), check })
@@ -151,6 +156,8 @@ pub(crate) struct Ahead {
     interpreted: bool,
     unit: Unit,
     made: u64,
+    /// How often each block ran, while they are checked.
+    checked: HashMap<u32, u32>,
     /// Whose view the area has.
     pcid: Option<u16>,
 }
@@ -201,7 +208,7 @@ impl Vcpu<'_> {
             }
             Err(None) => return self.interpret(),
         };
-        if code.translator.check {
+        if code.translator.check != 0 {
             return self.checked(code, block);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
@@ -238,9 +245,11 @@ impl Vcpu<'_> {
     fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Shutdown> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
-        let trace = Trace::new(area.state(), &mut self.bus);
+        let runs = self.ahead.checked.entry(block.id.0).or_default();
+        let trace = (*runs < code.translator.check).then(|| Trace::new(area.state(), &mut self.bus));
+        *runs = runs.saturating_add(1);
         let left = self.start(code, block);
-        if let Some(wrong) = trace.wrong(self.regs.all(), self.bus.memory, &left) {
+        if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.all(), self.bus.memory, &left)) {
             panic!("{wrong}");
         }
         match left {

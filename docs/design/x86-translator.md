@@ -338,8 +338,9 @@ result: whether an API 30 or 36 image uses them when offered. 32-bit code runs w
 - **Three answers**: `emu-x86diff` makes a state and up to 8 instructions, and runs them in the interpreter, in generated
   code, and on the CPU through `emu-kvm`. It compares registers, memory, faults and the flags the manual defines, and
   shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked.
-- In a debug build, `EMU_X86_CHECK=1` runs every block twice, generated and interpreted, on a copy of the state, with stores
-  recorded and compared. It finds what random states don't reach.
+- `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
+  and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
+  build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
 
 ## 8. The crates
 

@@ -42,7 +42,7 @@ jobs:
           - name: interpreter
             env: SIMEE_X86_ENGINE=interpret
           - name: both ways
-            env: EMU_X86_CHECK=1
+            env: EMU_X86_CHECK=100
     name: kernel, ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
