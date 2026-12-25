@@ -1016,7 +1016,8 @@ fn mix(name: &'static str, blocks: usize, branches: bool, seed: u64) -> Program 
     p
 }
 
-fn programs() -> Vec<Program> {
+/// What is measured. The mixes are another program for each seed.
+fn programs(seed: u64) -> Vec<Program> {
     vec![
         relative("load [rip+x]", 0x8b),
         relative("lea [rip+x]", 0x8d),
@@ -1025,12 +1026,12 @@ fn programs() -> Vec<Program> {
         ring("jump to another page", false),
         ring("taken branch to another page", true),
         indirect(),
-        mix("mix of 60 blocks", 60, true, 1),
-        mix("mix of 250 blocks", 250, true, 2),
-        mix("mix of 1000 blocks", 1000, true, 3),
-        mix("mix of 60 blocks, no branches away", 60, false, 4),
-        mix("mix of 250 blocks, no branches away", 250, false, 5),
-        mix("mix of 1000 blocks, no branches away", 1000, false, 6),
+        mix("mix of 60 blocks", 60, true, seed),
+        mix("mix of 250 blocks", 250, true, seed),
+        mix("mix of 1000 blocks", 1000, true, seed),
+        mix("mix of 60 blocks, no branches away", 60, false, seed),
+        mix("mix of 250 blocks, no branches away", 250, false, seed),
+        mix("mix of 1000 blocks, no branches away", 1000, false, seed),
     ]
 }
 
@@ -1080,17 +1081,25 @@ impl Bench {
         self.rig.area.registers().gpr[0]
     }
 
-    /// Translates a program for `base`, `shift` times 16 bytes further on than it would be, and links it.
-    fn place(&mut self, p: &Program, form: Form, base: u64, shift: usize) -> Placed {
-        if shift != 0 {
-            self.rig.block(key(PC, USER), &vec![0xcc; 16 * shift], vec![]);
+    /// Room for `lines` times 16 bytes that nothing runs.
+    fn skip(&mut self, lines: u64) {
+        if lines != 0 {
+            self.rig.block(key(PC, USER), &vec![0xcc; 16 * lines as usize], vec![]);
         }
+    }
+
+    /// Translates a program for `base` and links it. With `gaps`, up to 48 bytes are between two blocks, so that no form has the luck of
+    /// one alignment.
+    fn place(&mut self, p: &Program, form: Form, base: u64, mut gaps: Option<&mut Random>) -> Placed {
         let host = HostCpu { bmi2: true, tsc: true, count: false };
         let leas: HashSet<u64> = p.leas.iter().map(|l| l + base).collect();
         let mut blocks = HashMap::new();
         let mut exits = Vec::new();
         let mut unit = Unit::default();
         for &pc in &p.order {
+            if let Some(r) = &mut gaps {
+                self.skip(r.below(4));
+            }
             let page = pc >> 12;
             let key = Key { pc: base + pc, frame: (CODE_FRAME + page) << 12, mode: USER };
             let number = NUMBER + page as u32;
@@ -1202,16 +1211,16 @@ fn real() -> impl Iterator<Item = (&'static str, Shared)> {
 /// Every program in every form, at the address it was translated for and, without translating it again, at another.
 #[test]
 fn every_form_computes_the_same() {
-    for p in programs() {
+    for p in (1..6).flat_map(|seed| programs(seed).into_iter().skip(if seed == 1 { 0 } else { 7 })) {
         let mut b = Bench::new();
-        let today = [BASE, BASE + AWAY].map(|base| b.place(&p, Form::Today, base, 0));
+        let today = [BASE, BASE + AWAY].map(|base| b.place(&p, Form::Today, base, None));
         let expected = [0, 1].map(|n| b.whole(&p, &today[n], BASE + AWAY * n as u64, 3, 0));
         for (n, (end, _)) in expected.iter().enumerate() {
             assert_eq!((end.left, end.rip), (Left::Interpret, BASE + AWAY * n as u64 + p.end), "{}", p.name);
         }
         assert_eq!(expected[0].0.gpr[5], 0, "all turns");
         for (name, form) in forms().skip(2) {
-            let placed = b.place(&p, form, BASE, 0);
+            let placed = b.place(&p, form, BASE, None);
             for n in [0, 1, 0] {
                 let base = BASE + AWAY * n as u64;
                 let got = b.whole(&p, &placed, base, 3, 0);
@@ -1282,9 +1291,9 @@ fn every_form_keeps_all_flags() {
     for name in ["jump", "branch", "call", "indirect", "load", "lea"] {
         let p = one(name);
         let mut b = Bench::new();
-        let today = b.place(&p, Form::Today, BASE, 0);
+        let today = b.place(&p, Form::Today, BASE, None);
         for (form_name, form) in forms().skip(2) {
-            let placed = b.place(&p, form, BASE, 0);
+            let placed = b.place(&p, form, BASE, None);
             for flags in all_flags() {
                 let expected = b.whole(&p, &today, BASE, 1, flags);
                 assert_eq!((expected.0.flags, expected.0.left), (flags, Left::Interpret), "{name} today");
@@ -1302,7 +1311,7 @@ fn the_entry_refuses_a_wrong_page_and_a_wrong_number() {
     let page = target & !0xfff;
     for (name, how) in real() {
         let mut b = Bench::new();
-        let placed = b.place(&p, Form::Shared(how), BASE, 0);
+        let placed = b.place(&p, Form::Shared(how), BASE, None);
         let run = |b: &mut Bench, base: u64, word: u64, flags: u64| {
             b.activate(&p, &placed, base);
             b.poke(slot_at(how.slot, base + 0x2000, number), word);
@@ -1346,7 +1355,7 @@ fn a_return_to_another_address_is_refused() {
         let next = BASE + 0x128;
         let mut b = Bench::new();
         for (name, form) in forms().skip(1) {
-            let placed = b.place(&p, form, BASE, 0);
+            let placed = b.place(&p, form, BASE, None);
             let (got, _) = b.whole(&p, &placed, BASE, 1, 0);
             assert_eq!(
                 (got.left, got.rip),
@@ -1386,13 +1395,13 @@ fn what_is_not_there_is_asked_for_by_its_address() {
             for kind in ["jump", "call", "branch"] {
                 let mut p = one(kind);
                 p.order.truncate(1);
-                let placed = b.place(&p, form, BASE, 0);
+                let placed = b.place(&p, form, BASE, None);
                 let (got, _) = b.whole(&p, &placed, base, 1, rflags::CF);
                 assert!(matches!(got.left, Left::NoBlock { from: Some(_) }));
                 assert_eq!((got.rip, got.flags), (base + 0x2456, rflags::CF), "{kind} as {name}");
             }
             let p = one("load");
-            let placed = b.place(&p, form, BASE, 0);
+            let placed = b.place(&p, form, BASE, None);
             b.activate(&p, &placed, base);
             let va = base + DATA + NEAR * 4096 + 0x208;
             b.rig.area.flush(emu_x86walk::tlb::Flush::Page { va, pcid: 0 });
@@ -1424,34 +1433,62 @@ fn cycle() -> f64 {
     start.elapsed().as_nanos() as f64 / 1_000_000.0
 }
 
-/// The middle, the least and the most.
-fn spread_of(mut all: Vec<f64>) -> [f64; 3] {
+fn sorted(mut all: Vec<f64>) -> Vec<f64> {
     all.sort_by(f64::total_cmp);
-    [all[all.len() / 2], all[0], all[all.len() - 1]]
+    all
 }
 
-const PLACEMENTS: usize = 5;
-const ROUNDS: usize = 15;
+fn median(all: Vec<f64>) -> f64 {
+    let all = sorted(all);
+    all[all.len() / 2]
+}
+
+/// Where the code is matters more than anything else that is random here, so each form is measured in many places, a few times in each.
+const PLACEMENTS: usize = 31;
+const ROUNDS: usize = 3;
+
+/// What a form costs more than today's: the median and the mean over the placements.
+#[derive(Clone, Copy, Debug)]
+struct More {
+    median: f64,
+    mean: f64,
+}
 
 #[test]
 #[ignore = "a measurement"]
 fn speed_of_forms() {
     let forms: Vec<(&str, Form)> = forms().collect();
     println!("FORMS\tCPU\t{}\t{:.3} ns a cycle", cpu_name(), cycle());
-    println!("FORMS\tcycles for each unit; {PLACEMENTS} placements of {ROUNDS} rounds; difference: of samples taken in the same round");
-    // What each form costs more than today's, by program.
-    let mut more: HashMap<(&str, &str), f64> = HashMap::new();
-    for p in &programs() {
+    println!("FORMS\tcycles for each unit; {PLACEMENTS} placements of {ROUNDS} rounds, each with another program for the mixes");
+    println!("FORMS\tdifference: of samples taken in the same round, their median in each placement");
+    let programs: Vec<Vec<Program>> = (1..=PLACEMENTS as u64).map(programs).collect();
+    let mut more: HashMap<(&str, &str), More> = HashMap::new();
+    for which in 0..programs[0].len() {
         let mut b = Bench::new();
-        let placed: Vec<Vec<Placed>> = (0..PLACEMENTS)
-            .map(|k| forms.iter().enumerate().map(|(n, (_, f))| b.place(p, *f, BASE, 1 + k * 5 + n % 3)).collect())
-            .collect();
-        let turns = (300_000.0 / p.units) as u64;
-        let mut samples = vec![vec![[0f64; PLACEMENTS]; ROUNDS]; forms.len()];
-        for (k, placed) in placed.iter().enumerate() {
+        let mut r = Random(which as u64);
+        // By form.
+        let mut samples = vec![vec![]; forms.len()];
+        let mut differences = vec![vec![]; forms.len()];
+        let mut size = vec![0f64; forms.len()];
+        for p in programs.iter().map(|p| &p[which]) {
+            let mix = p.counts.blocks != 0;
+            let placed: Vec<Placed> = forms
+                .iter()
+                .enumerate()
+                .map(|(n, (_, f))| {
+                    let shift = r.below(256);
+                    b.skip(shift);
+                    let before = b.rig.code_len();
+                    let placed = b.place(p, *f, BASE, if mix { None } else { Some(&mut r) });
+                    size[n] += f64::from(b.rig.code_len() - before) / PLACEMENTS as f64 / p.units;
+                    placed
+                })
+                .collect();
+            let turns = (200_000.0 / p.units) as u64;
+            let mut here = vec![vec![]; forms.len()];
             for round in 0..=ROUNDS {
                 for n in 0..forms.len() {
-                    let n = (n + round) % forms.len();
+                    let n = (n + round * 5) % forms.len();
                     b.activate(p, &placed[n], BASE);
                     b.registers(p, BASE, turns / 10 + 1, 0);
                     assert_eq!(b.go(&placed[n]), Left::Interpret);
@@ -1463,63 +1500,70 @@ fn speed_of_forms() {
                     let cycle = (before + cycle()) / 2.0;
                     assert_eq!(left, Left::Interpret);
                     if round > 0 {
-                        samples[n][round - 1][k] = time / cycle / (turns as f64 * p.units);
+                        here[n].push(time / cycle / (turns as f64 * p.units));
                     }
                 }
             }
+            for n in 0..forms.len() {
+                differences[n].push(median(here[n].iter().zip(&here[0]).map(|(a, b)| a - b).collect()));
+                samples[n].extend(&here[n]);
+            }
         }
-        println!("FORMS\n FORMS\t{}\t{:?}", p.name, p.counts);
-        println!("FORMS\tform\tmedian\tmin\tmax\tdifference\tmin and max of the placements' medians\tbytes of host code");
-        for (n, (name, form)) in forms.iter().enumerate() {
-            let [median, least, most] = spread_of(samples[n].concat_all());
-            let paired: Vec<Vec<f64>> =
-                (0..PLACEMENTS).map(|k| (0..ROUNDS).map(|r| samples[n][r][k] - samples[0][r][k]).collect()).collect();
-            let [difference, ..] = spread_of(paired.concat());
-            let [_, low, high] = spread_of(paired.into_iter().map(|d| spread_of(d)[0]).collect());
-            more.insert((p.name, name), difference);
-            let size = {
-                let before = b.rig.code_len();
-                b.place(p, *form, BASE, 0);
-                b.rig.code_len() - before
-            };
-            println!("FORMS\t{name}\t{median:.2}\t{least:.2}\t{most:.2}\t{difference:+.2}\t{low:+.2}\t{high:+.2}\t{size}");
+        let name = programs[0][which].name;
+        println!("FORMS\t");
+        println!("FORMS\t{name}");
+        println!("FORMS\tform\tmedian\tmin\tmax\tdifference: median\tquartiles\t\tmean\tits standard error\thost bytes a unit");
+        for (n, (form, _)) in forms.iter().enumerate() {
+            let (all, d) = (sorted(samples[n].clone()), sorted(differences[n].clone()));
+            let count = d.len() as f64;
+            let mean = d.iter().sum::<f64>() / count;
+            let error = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (count - 1.0) / count).sqrt();
+            let this = More { median: d[d.len() / 2], mean };
+            println!(
+                "FORMS\t{form}\t{:.2}\t{:.2}\t{:.2}\t{:+.2}\t{:+.2}\t{:+.2}\t{mean:+.2}\t{error:.2}\t{:.0}",
+                all[all.len() / 2],
+                all[0],
+                all[all.len() - 1],
+                this.median,
+                d[d.len() / 4],
+                d[d.len() * 3 / 4],
+                size[n]
+            );
+            more.insert((name, *form), this);
         }
     }
-    println!("FORMS\n FORMS\tfor each user block, from the pairs: near + lea + calls + indirect + other = none, + branches = most");
-    for (name, _) in &forms[1..] {
-        let d = |program: &'static str| more[&(program, *name)];
-        let terms = [
-            RATE_NEAR * d("load [rip+x]"),
-            RATE_LEA * d("lea [rip+x]"),
-            RATE_CALL * d("call and return"),
-            RATE_INDIRECT * d("indirect"),
-            RATE_OTHER * d("jump to another page"),
-        ];
-        let (none, branches) = (terms.iter().sum::<f64>(), RATE_BRANCH * d("taken branch to another page"));
-        println!("FORMS\t{name}\t{terms:.3?}\t= {none:.3}\t+ {branches:.3}\t= {:.3}", none + branches);
-    }
-    println!("FORMS\n FORMS\tfor each block of a mix: measured, and what the pairs say for its own counts");
-    for p in programs().iter().filter(|p| p.counts.blocks != 0) {
+    for (what, of) in [("medians", (|m: More| m.median) as fn(More) -> f64), ("means", |m: More| m.mean)] {
+        println!("FORMS\t");
+        println!("FORMS\tfor each user block, from the pairs' {what}: near, lea, call and return, indirect, other: sum, + branches = most");
         for (name, _) in &forms[1..] {
-            let d = |program: &'static str| more[&(program, *name)];
-            let c = p.counts;
-            let sum = f64::from(c.near) * d("load [rip+x]")
-                + f64::from(c.lea) * d("lea [rip+x]")
-                + f64::from(c.calls) * d("call and return")
-                + f64::from(c.indirect) * d("indirect")
-                + f64::from(c.other) * d("jump to another page")
-                + f64::from(c.branches) * d("taken branch to another page");
-            println!("FORMS\t{}\t{name}\t{:+.3}\t{:+.3}", p.name, d(p.name), sum / f64::from(c.blocks));
+            let d = |program: &'static str| of(more[&(program, *name)]);
+            let terms = [
+                RATE_NEAR * d("load [rip+x]"),
+                RATE_LEA * d("lea [rip+x]"),
+                RATE_CALL * d("call and return"),
+                RATE_INDIRECT * d("indirect"),
+                RATE_OTHER * d("jump to another page"),
+            ];
+            let (none, branches) = (terms.iter().sum::<f64>(), RATE_BRANCH * d("taken branch to another page"));
+            println!("FORMS\t{name}\t{terms:.3?}\t{none:.3}\t{branches:+.3}\t{:.3}", none + branches);
         }
     }
-}
-
-trait Flat {
-    fn concat_all(&self) -> Vec<f64>;
-}
-
-impl Flat for Vec<[f64; PLACEMENTS]> {
-    fn concat_all(&self) -> Vec<f64> {
-        self.iter().flatten().copied().collect()
+    println!("FORMS\t");
+    println!("FORMS\tfor each block of a mix: measured, median and mean, and what the pairs' say for its own counts");
+    for which in 7..programs[0].len() {
+        let count = |f: fn(&Counts) -> u32| {
+            programs.iter().map(|p| f64::from(f(&p[which].counts)) / f64::from(p[which].counts.blocks)).sum::<f64>() / PLACEMENTS as f64
+        };
+        let counts =
+            [count(|c| c.near), count(|c| c.lea), count(|c| c.calls), count(|c| c.indirect), count(|c| c.other), count(|c| c.branches)];
+        let name = programs[0][which].name;
+        println!("FORMS\t{name}: {counts:.4?}");
+        for (form, _) in &forms[1..] {
+            let pairs =
+                ["load [rip+x]", "lea [rip+x]", "call and return", "indirect", "jump to another page", "taken branch to another page"];
+            let sum = |of: fn(More) -> f64| pairs.iter().zip(counts).map(|(p, c)| c * of(more[&(*p, *form)])).sum::<f64>();
+            let m = more[&(name, *form)];
+            println!("FORMS\t{name}\t{form}\t{:+.3}\t{:+.3}\t{:+.3}\t{:+.3}", m.median, m.mean, sum(|m| m.median), sum(|m| m.mean));
+        }
     }
 }
