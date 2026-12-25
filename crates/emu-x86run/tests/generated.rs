@@ -419,12 +419,19 @@ impl Cpu {
                 Some(End { state: CpuState { fpu: s.fpu, ..before }, fault: Some(e) })
             }
             Ok(_) => {
-                assert!(matches!(left, None | Some(Left::Interpret)), "{left:?} for {insn:?}, which doesn't fault");
+                let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
+                assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
                 *self.area.state() = s;
                 None
             }
         }
     }
+}
+
+/// Whether an x87 store has just been held back by an exception: it touched no memory (SDM 1, 8.5.1), where generated
+/// code looked for its page first.
+fn held_back(s: &CpuState, insn: &Insn) -> bool {
+    matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
 /// An instruction the generator takes.
@@ -857,8 +864,7 @@ fn speed_of_generated_code() {
     native!("fadd st, st(1)");
     // movups and addps xmm2, [rsi+rbx+8n]
     for (what, opcode) in [("eight movups loads", 0x10), ("eight movups stores", 0x11), ("eight dependent addps from memory", 0x58)] {
-        let at = if opcode == 0x58 { 16 } else { 8 };
-        let one: Vec<u8> = (0..8).flat_map(|n| [0x0f, opcode, 0x54, 0x1e, n * at]).chain(on).collect();
+        let one: Vec<u8> = (0..8).flat_map(|n| [0x0f, opcode, 0x54, 0x1e, n * 16]).chain(on).collect();
         looped(what, &one, 8, "each");
     }
     // call the ret behind the jump over it

@@ -369,8 +369,8 @@ fn the_x87_works_and_its_exceptions_wait() {
     let pi_1 = [0x1a, 0x61, 0xb4, 0x10, 0x51, 0xed, 0x87, 0x84, 0x01, 0x40];
     assert_eq!(st0(&s), pi_1);
     assert_eq!((word(&s, 2) >> 11 & 7, s.fpu.0[4]), (7, 0x80));
-    // The pointers are the guest's: the last instruction, DE C1.
-    assert_eq!((word(&s, 6), u64::from_le_bytes(s.fpu.0[8..16].try_into().expect("8 bytes"))), (0x6c1, 0x1004));
+    // The pointer is the guest's: the last instruction, whose opcode isn't kept without an exception.
+    assert_eq!((word(&s, 6), u64::from_le_bytes(s.fpu.0[8..16].try_into().expect("8 bytes"))), (0, 0x1004));
     // fstp tword [rbx]; fld tword [rbx] again; fistp qword [rbx]
     let value = st0(&s);
     guest.ok(&mut s, &[0xdb, 0x3b]);

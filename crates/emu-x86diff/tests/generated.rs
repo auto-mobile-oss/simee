@@ -164,6 +164,12 @@ impl Blocks for Table {
     }
 }
 
+/// Whether an x87 store has just been held back by an exception: it touched no memory (SDM 1, 8.5.1), where generated
+/// code looked for its page first.
+fn held_back(s: &CpuState, insn: &Insn) -> bool {
+    matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
+}
+
 /// Room for one case's blocks, which are translated for it alone.
 const CODE: u32 = 1 << 20;
 
@@ -271,7 +277,7 @@ impl Generated {
                     assert!(!matches!(left, Left::Exception(own) if own != e), "{left:?}, not {e:?}");
                     return vectored(e);
                 }
-                assert!(left == Left::Interpret, "{left:?} for {insn:?}, which doesn't fault");
+                assert!(left == Left::Interpret || held_back(self.area.state(), &insn), "{left:?} for {insn:?}, which doesn't fault");
             }
         }
         End::Hang
