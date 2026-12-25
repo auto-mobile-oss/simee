@@ -269,7 +269,8 @@ impl Seen<'_> {
     /// An IRET that loads RFLAGS.AC from a misaligned frame, from CPL 3 to CPL 3. The manual doesn't say whether the new
     /// AC holds for the rest of the frame. On a Xeon 8370C, 8573C and 6973P-C it does, and a 6975P-C never gets past it.
     fn of_a_loaded_ac(&self) -> Option<&'static str> {
-        let begins = Outcome { gpr: self.case.gpr, ..self.ours.clone() };
+        let selectors = self.case.state(0).seg.map(|s| s.selector);
+        let begins = Outcome { gpr: self.case.gpr, selectors, ..self.ours.clone() };
         let (insn, at) = match self.real.end {
             End::Hang => (self.insns.first()?, &begins),
             End::Vector { vector: AC, .. } => (self.at(self.real)?, self.real),
@@ -437,9 +438,10 @@ impl Seen<'_> {
         let (slots, needed) = if insn.op() == Op::Retf { (4, 2) } else { (5, 3) };
         // What `retf n` leaves out is between the two halves.
         let more = if let Some(Operand::Imm(n)) = insn.operand(0) { n & 0xffff } else { 0 };
-        let mask = match (self.case.mode, self.case.stack_selector() & !3) {
-            (Mode::Bits64, _) => u64::MAX,
-            (_, 0x58 | 0x60) => 0xffff,
+        // A case may have loaded another stack segment.
+        let mask = match self.case.mode {
+            Mode::Bits64 => u64::MAX,
+            _ if crate::layout::segment(o.selectors[2]).attrs & 1 << 14 == 0 => 0xffff,
             _ => 0xffff_ffff,
         };
         let slot = |n: usize| {
@@ -730,6 +732,10 @@ mod tests {
             format!("64 kernel code=48cf rsp=5000 mem=5000:80110000{upper}0800000000000000020200000000000000580000000000000700000000000000")
         };
         assert!(amd(&ldt("00008000"), ends(fault(GP))) && !amd(&ldt("00000000"), ends(fault(GP))));
+        // lss edi, [bp+si-0bfh] with a 32-bit stack, then retf 0ffffh in 16-bit code: the outer stack is above 64 KiB.
+        let above = "16 user code=660fb2ba41ffcaffff rbp=50d2 rsi=15 mem=5028:000000802b00";
+        let outer = |at: u64| move |o: &mut Outcome| o.end = page(4, at);
+        assert!(amd(above, outer(0x14805)) && !amd(above, outer(0x4805)));
         // retf 0ffffh in 16-bit code: a carry, and any other difference
         let carry = "16 kernel code=66caffff rsp=54c8 mem=54c8:4f10000008000000";
         assert!(amd(carry, |o| o.gpr[4] ^= 0x1_0000) && !amd(carry, |o| o.gpr[4] ^= 0x2_0000));
