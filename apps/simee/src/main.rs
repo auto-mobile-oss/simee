@@ -1025,6 +1025,18 @@ enum Cmd {
         /// How long to look for it, in milliseconds (default 0: once).
         #[arg(long, requires = "on")]
         search_ms: Option<u64>,
+        /// Android: keys, paste, auto (default), or ime: committed by CtrlProxy's input method, as a soft keyboard does (ime_keys: as its key events).
+        #[arg(long)]
+        mode: Option<String>,
+        /// With --mode ime: the keyboard to type like for this call (see keyboard-profiles).
+        #[arg(long)]
+        keyboard_profile: Option<String>,
+    },
+    /// Android: how CtrlProxy's input method types, as JSON; --set makes one profile active.
+    KeyboardProfiles {
+        device: String,
+        #[arg(long)]
+        set: Option<String>,
     },
     /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
     /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
@@ -4574,9 +4586,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("button", json!({"device": device, "button": button, "hold_ms": hold}))?;
             input = true;
         }
-        Cmd::Type { device, text, on, search_ms } => {
+        Cmd::KeyboardProfiles { device, set } => {
+            let r = call("keyboard_profiles", json!({"device": device, "set": set}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
             let mut params = json!({"device": device, "text": text});
-            put(&mut params, [("selector", json!(on)), ("search_ms", json!(search_ms))]);
+            put(
+                &mut params,
+                [
+                    ("selector", json!(on)),
+                    ("search_ms", json!(search_ms)),
+                    ("mode", json!(mode)),
+                    ("keyboard_profile", json!(keyboard_profile)),
+                ],
+            );
             let said = text_out::summary("type", &params);
             call("type", params)?;
             if let Some(said) = said {

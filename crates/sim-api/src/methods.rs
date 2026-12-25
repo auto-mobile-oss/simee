@@ -1633,10 +1633,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
-         stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
+         stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
          hardware keyboard for the call, and `hardware_keyboard` says so",
     ),
     (
@@ -2150,6 +2150,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
          since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
          binary. Not on iOS yet (#2948's in-process shim)",
+    ),
+    (
+        "keyboard_profiles",
+        "device, set?, backend?(auto|native|stock)",
+        "How CtrlProxy's input method types on Android (#2516): {active, profiles: [{id, name, version, evidence, note, behavior}]}. Each imitates a \
+         keyboard (direct, gboard, samsung) in how it composes words, deletes and sends Return; `evidence` says how far that was checked against \
+         the real one. set makes one active until it is changed again, and answers previous; `type`'s keyboard_profile uses one for a single call. \
+         Needs CtrlProxy on the device (`ctrlproxy`); there is no stock path",
     ),
     (
         "ble_peripheral",
@@ -4366,6 +4374,7 @@ const ANDROID_ONLY: &[&str] = &[
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
     // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
+    "keyboard_profiles",
     "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
@@ -8282,7 +8291,7 @@ pub(crate) mod tests {
         assert!(refused.contains("character 3 has no key on the US layout"), "{refused}");
         // What the caller typed is a password to the log: the refusal says where, not what.
         assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !refused.contains(leak)), "the refusal repeats typed text");
-        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
+        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "nope"})).contains("keys, paste or auto"));
         // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
         for (method, params) in
             [("type", json!({"device": FOLD, "text": "a", "backend": "stock"})), ("select", json!({"device": FOLD, "backend": "native"}))]
@@ -10537,6 +10546,10 @@ pub(crate) mod tests {
              android_wake_unlock.rs runs it on a fake guest",
         ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "keyboard_profiles",
+            "its path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: ime_typing_tests.rs runs it on a fake CtrlProxy",
+        ),
         (
             "prototype",
             "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: android_prototype/tests.rs runs it on a fake CtrlProxy",

@@ -152,6 +152,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `prototype` (#3330). Native: CtrlProxy's WebSocket (`show_prototype`, `patch_prototype`,
     // `dismiss_prototype`, `inspect_prototypes`) over an `adb forward`. Stock: none; adb has no
     // command that shows or patches a prototype, so `backend: stock` answers `unsupported`.
+    // `keyboard_profiles` (#2516): CtrlProxy's input method, so native only.
+    ("keyboard_profiles", Platform::Android, Support::All, Support::Missing),
     ("prototype", Platform::Android, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
