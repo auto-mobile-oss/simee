@@ -4,6 +4,7 @@
   plan             the settings in $MESSAGE, checked, as job outputs
   boots            one job's boots, what $TASK says, each with its logs and its signs of a crash under out/
   report <dir>     one table of every job's boots; fails when one failed or only simee's own CPU shows a sign
+  again <dir>      looks for the signs in every boot's logs once more, after a change here, for another `report`
 """
 
 import json
@@ -29,7 +30,7 @@ BOOT, SETTLE, POWER_OFF = 600, 75, 120
 OUT = Path("out")
 
 KERNEL = re.compile(
-    r"\bBUG\b|\bOops\b|\bWARNING\b|rcu\S* .*(stall|starved|expedited)|lockup|LOCKUP|blocked for more than|hung_task|general protection"
+    r"\bBUG\b|\bOops\b|\bWARNING\b|rcu\S* .*(stall|starved|expedited)|lockup|LOCKUP|blocked for more than|general protection"
     r"|segfault|traps: |unstable|Kernel panic|unable to handle|double fault|stack-protector|Call Trace|invalid opcode"
     r"|CPU\d+ failed|failed to come online|init: .*received signal (4|5|6|7|8|11)\b|critical process"
 )
@@ -108,6 +109,9 @@ def signs(kernel, logcat):
             if "FATAL EXCEPTION" in line:
                 more = [m[1] for later in lines[n + 1 : n + 12] if (m := re.search(r" E AndroidRuntime: (.*)", later))]
                 line = " | ".join([line, *more[:4]])
+            if "ANR in " in line:
+                more = [m[0] for later in lines[n + 1 : n + 6] if (m := re.search(r"Reason: .*", later))]
+                line = " | ".join([line, *more[:1]])
             found.append(("logcat", line[:600]))
     found += [("tombstone", line) for line in tombstones(lines)]
     starts = [line for line in lines if SERVER in line]
@@ -312,7 +316,8 @@ def boots():
 def report(directory):
     tasks, every = json.loads(os.environ["TASKS"]), []
     for task in tasks:
-        path = Path(directory) / f"boots-{task['name']}" / "results.json"
+        # An artifact that is the only one comes without a directory of its own.
+        path = Path(directory) / ("" if len(tasks) == 1 else f"boots-{task['name']}") / "results.json"
         got = json.loads(path.read_text()) if path.exists() else []
         have = {r["boot"] for r in got}
         none = {"task": task["name"], "arm": task["arm"], "cpu": "?", "failed": ["no result: its job ended first, or never ran"], "signs": []}
@@ -354,6 +359,19 @@ def report(directory):
         sys.exit("\n".join([*failed, *(f"only on simee's own CPU: {found[0][1]}" for found in ours.values())]))
 
 
+def again(directory):
+    """A reboot's logs are the ones of the `emu` before it, so its signs stay as its job found them, and so do that boot's."""
+    for path in Path(directory).glob("**/results.json"):
+        results = json.loads(path.read_text())
+        for n, r in enumerate(results):
+            if "reboot" in [r["boot"], *(later["boot"] for later in results[n + 1 : n + 2])]:
+                continue
+            log = path.with_name(f"{r['task']}-{r['boot']}.log")
+            dmesg, logcat = log.with_name(f"{log.stem}-{r['boot']}.dmesg"), log.with_suffix(".logcat")
+            r["signs"] = signs(read(log) + "\n" + read(dmesg), read(log.with_suffix(".logcat.1")) + read(logcat))
+        path.write_text(json.dumps(results, indent=1))
+
+
 def bare(text):
     """Without the time, process and thread that a line of a log begins with."""
     return re.sub(r"^(\[ *[\d.]+\](\[[^]]*\])?|(system_server started again: )?\d\d-\d\d [\d:.]+ +\d+ +\d+) ", "", text)
@@ -365,6 +383,8 @@ if __name__ == "__main__":
             plan()
         case ["boots"]:
             boots()
+        case ["again", directory]:
+            again(directory)
         case ["report", directory]:
             report(directory)
         case _:

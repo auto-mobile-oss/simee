@@ -63,8 +63,8 @@ def settings(message):
     cores = found["cores"].split()
     if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?", c) for c in cores):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
-    if found["counts"] not in ("yes", "no", "profile"):
-        sys.exit("counts: yes, no or profile")
+    if found["counts"] not in ("yes", "no", "profile", "waits"):
+        sys.exit("counts: yes, no, profile or waits")
     return found
 
 
@@ -157,11 +157,13 @@ def count(tree):
 
 # A symbol's group is the first whose pattern it matches.
 GROUPS = [
+    ("a lock that another thread has", r"lock_contended|Mutex.*::(lock|wake)"),
     ("waiting for the other vCPUs", r"Grace>::(wait|exclusive|start)|Exclusive|Waiting|Claim|Settling|spin_loop"),
     ("interrupts between vCPUs", r"Mail>|Bell>|Doorbell|Remote>|Irq>|irq::|smp::|Lapic"),
     ("evicting blocks", r"used_lines|collect|Books>::(remove|clear)|evict|retire"),
     ("translating", r"x86gen|iced|x86dec|encode_point|publish|patch|::watch|x86cache::host"),
     ("finding blocks", r"Cache>::(point|block_at|still_has|page|find|link)|next_point|Table>::find|set_page|set_jump"),
+    ("a miss of the first TLB or the jump cache", r"simee_x86run_(miss|indirect)|Shortcuts"),
     ("the interpreter", r"interp|Decoded|instruction|::plain|Vector"),
     ("entering, leaving, the loop", r"Area>::|Grace>|Inside|start|Machine>::run|Vcpu>"),
     ("TLB, walks, memory", r"Bus|Tlb|walk|Memory>|Found"),
@@ -198,12 +200,30 @@ def zygote_after_init(log, logcat):
     return round(1000 * ((at["zygote"] - at["both"]).total_seconds() - float(up["init"][1]) + float(up["both"][1])))
 
 
+# Where vCPUs' threads sleep. A halt is a plain FUTEX_WAIT (0) of `emu-x86run`; std's locks and condition variables wait with
+# FUTEX_WAIT_BITSET (9).
+WAITS = """
+tracepoint:syscalls:sys_enter_futex /strncmp(comm, "vcpu", 4) == 0/ { @at[tid] = nsecs; @op[tid] = (uint64)(args->op & 127); }
+tracepoint:syscalls:sys_exit_futex /@at[tid]/ {
+  @ns[comm, @op[tid]] = sum(nsecs - @at[tid]); @n[comm, @op[tid]] = count(); delete(@at[tid]); delete(@op[tid]);
+}
+tracepoint:syscalls:sys_enter_membarrier /strncmp(comm, "vcpu", 4) == 0/ { @mb[tid] = nsecs; }
+tracepoint:syscalls:sys_exit_membarrier /@mb[tid]/ {
+  @ns[comm, (uint64)1000] = sum(nsecs - @mb[tid]); @n[comm, (uint64)1000] = count(); delete(@mb[tid]);
+}
+END { clear(@at); clear(@op); clear(@mb); }
+"""
+SLEEPS = {"0": "halted", "9": "slept for a lock or a condition", "1": "woke another", "1000": "membarrier"}
+
+
 def vcpus(n):
     return "one vCPU" if n == "1" else f"{n} vCPUs"
 
 
 class Bench:
     def __init__(self):
+        self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
+        self.idle, self.why = {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -243,6 +263,7 @@ class Bench:
         with log.open("wb") as to:
             began = time.monotonic()
             run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
+        self.pid = run.pid
         took = {}
         while time.monotonic() - began < TIMEOUT and run.poll() is None:
             for what, file, words in (("init", log, INIT), ("zygote", logcat, ZYGOTE), ("completed", log, COMPLETED)):
@@ -251,6 +272,16 @@ class Bench:
             if until in took:
                 break
             time.sleep(0.05)
+        if until == "completed" and until in took:
+            ask = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", "emulator-5554", "shell"]
+            try:
+                # The guest's own count of its CPUs' time since it started, in hundredths of a second (proc_stat(5)).
+                said = subprocess.run([*ask, "getprop ro.hw_timeout_multiplier; head -1 /proc/stat"], capture_output=True, text=True, timeout=30).stdout
+                stretched, _, stat = said.strip().partition("cpu ")
+                self.stretched[name] = stretched.strip() or "unset"
+                self.idle[name] = [int(n) / 100 for n in stat.split()[:7]]
+            except subprocess.TimeoutExpired:
+                self.stretched[name] = "no answer"
         if settle and until in took:
             settle()
         emu = run.pid
@@ -268,6 +299,17 @@ class Bench:
         later = zygote_after_init(text, logcat.read_text(errors="replace") if logcat.exists() else "")
         if "zygote" in took:
             took["zygote"] = took["init"] + later if later is not None and "init" in took else None
+        said = logcat.read_text(errors="replace") if logcat.exists() else ""
+        self.anrs[name] = re.findall(r"ActivityManager: ANR in (\S+)", said)
+        self.odd[name] = [line.strip()[:160] for line in text.splitlines() if re.search(r"unstable|soft lockup|rcu.*stall|Oops", line)]
+        # From a branch that measures more: "why: <what>: <ms> ms, <n> times".
+        self.why[name] = {what: f"{float(ms) / 1000:.2f} ({n})" for what, ms, n in re.findall(r"why: (.+): ([\d.]+) ms, (\d+) times", text)}
+        # Milliseconds and times of all vCPUs.
+        self.spent[name] = {}
+        for ms, what, n in re.findall(r"([\d.]+) ([a-z]+) \((\d+)\)", " ".join(re.findall(r"spent: ([^}]*)", text))):
+            was = self.spent[name].get(what, (0, 0))
+            self.spent[name][what] = (was[0] + float(ms), was[1] + int(n))
+        print(f"{name}: spent {self.spent[name]} timeouts {self.stretched.get(name)} ANRs {self.anrs[name]}", flush=True)
         print(f"{name}: {took} {' '.join(f'{k}={v}' for k, v in env.items())} {' '.join(args)}", flush=True)
         if until not in took:
             self.failed.append(name)
@@ -295,7 +337,7 @@ class Bench:
         text = subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
         (self.out / f"{name}.profile").write_text(text)
         data.unlink(missing_ok=True)
-        groups, busy, top = {}, {}, []
+        groups, busy, top = {}, {}, Counter()
         for line in text.splitlines():
             parts = [p.strip() for p in line.split("~", 3)]
             if line.startswith("#") or len(parts) != 4 or not parts[0].isdigit():
@@ -305,8 +347,47 @@ class Bench:
             groups[what] = groups.get(what, 0) + n
             if comm.startswith("vcpu"):
                 busy[comm] = busy.get(comm, 0) + n
-            top.append((n, what, dso, symbol))
-        return groups, sorted(top, reverse=True)[:40], busy
+            # Of all vCPUs together.
+            top[what, symbol] += n
+        return groups, [(n, *at) for at, n in top.most_common(40)], busy
+
+    def waits(self, arm, until):
+        """Seconds and times, of all vCPUs, for each thing their threads did in the kernel or waited for; and the boot's seconds."""
+        name = f"{arm}-waits"
+        out, script, found = self.out / f"{name}.json", self.out / "waits.bt", {}
+        script.write_text(WAITS)
+        with out.open("wb") as to:
+            tracer = subprocess.Popen(["sudo", "bpftrace", "-f", "json", str(script)], stdout=to, stderr=subprocess.STDOUT)
+        began = time.monotonic()
+        while b"attached_probes" not in out.read_bytes() and tracer.poll() is None and time.monotonic() - began < 60:
+            time.sleep(0.2)
+
+        def settle():
+            for task in Path(f"/proc/{self.pid}/task").iterdir():
+                if (task / "comm").read_text().startswith("vcpu"):
+                    for what, ns in zip(("ran", "waited for a host CPU"), (task / "schedstat").read_text().split()):
+                        seconds, _ = found.get(what, (0, None))
+                        found[what] = (seconds + int(ns) / 1e9, None)
+            subprocess.run(["sudo", "pkill", "-INT", "-x", "bpftrace"], check=False)
+            tracer.wait(60)
+
+        took = self.boot(name, arm, until, settle=settle)[0].get(until)
+        if tracer.poll() is None:
+            subprocess.run(["sudo", "pkill", "-KILL", "-x", "bpftrace"], check=False)
+        maps = {}
+        for line in out.read_text(errors="replace").splitlines():
+            try:
+                got = json.loads(line)
+            except ValueError:
+                print(f"{name}: bpftrace: {line[:300]}", flush=True)
+                continue
+            if got.get("type") in ("map", "stats"):
+                maps.update(got["data"])
+        for key, ns in maps.get("@ns", {}).items():
+            op = key.rpartition(",")[2]
+            seconds, times = found.get(SLEEPS.get(op, f"futex {op}"), (0, 0))
+            found[SLEEPS.get(op, f"futex {op}")] = (seconds + ns / 1e9, times + maps.get("@n", {}).get(key, 0))
+        return found, took
 
     def run(self):
         until, rounds = self.set["until"], int(self.set["rounds"])
@@ -319,20 +400,24 @@ class Bench:
                 self.restore()
                 took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until)
                 times[arm].append(took)
-        profiles, counted = {}, {}
+        profiles, counted, waits = {}, {}, {}
         if self.set["cpu"] == "soft" and self.set["counts"] != "no":
             for arm in names:
+                self.restore()
+                waits[arm] = self.waits(arm, until)
+                if self.set["counts"] == "waits":
+                    continue
                 self.restore()
                 took = self.boot(f"{arm}-profile", arm, until, profile=True)[0]
                 profiles[arm] = *self.profile(f"{arm}-profile"), took.get(until)
                 if self.set["counts"] == "yes":
                     self.restore()
                     counted[arm] = self.boot(f"{arm}-counted", arm, until, kind="counted")[1]
-        self.table(order, names, times, logs, profiles, counted)
+        self.table(order, names, times, logs, profiles, counted, waits)
         if self.failed:
             sys.exit(f"did not get to {until}: {', '.join(self.failed)}")
 
-    def table(self, order, names, times, logs, profiles, counted):
+    def table(self, order, names, times, logs, profiles, counted, waits):
         until = self.set["until"]
         cpu = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
         model = re.search(r"Model name:\s*(.*)", cpu)
@@ -346,6 +431,20 @@ class Bench:
             if any(got.values()):
                 row(f"{NAMES[what]}, median s", lambda a, got=got: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
                 row(f"{NAMES[what]}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
+        rounds = range(1, 1 + int(self.set["rounds"]))
+        row("ro.hw_timeout_multiplier in the guest", lambda a: " ".join(self.stretched.get(f"{a}-{n}", "?") for n in rounds))
+        guest = lambda a: [t for n in rounds if len(t := self.idle.get(f"{a}-{n}", [])) == 7]
+        row("the guest's own count at completed, s of all vCPUs: busy", lambda a: " ".join(f"{sum(t) - t[3] - t[4]:.1f}" for t in guest(a)))
+        row("the guest's own count at completed, s of all vCPUs: idle", lambda a: " ".join(f"{t[3]:.1f}" for t in guest(a)))
+        row("the guest's own count at completed, s of all vCPUs: idle with I/O under way", lambda a: " ".join(f"{t[4]:.1f}" for t in guest(a)))
+        for what in dict.fromkeys(k for a in names for n in rounds for k in self.why.get(f"{a}-{n}", {})):
+            row(f"all vCPUs, why: {what}, s (times), each", lambda a, what=what: " ".join(self.why.get(f"{a}-{n}", {}).get(what, "-") for n in rounds), names)
+        for what in dict.fromkeys(k for a in names for n in rounds for k in self.spent.get(f"{a}-{n}", {})):
+            each = lambda a, what=what: [self.spent.get(f"{a}-{n}", {}).get(what, (0, 0)) for n in rounds]
+            row(f"all vCPUs: {what}, s (times), each", lambda a, each=each: " ".join(f"{ms / 1000:.2f} ({n})" for ms, n in each(a)), names)
+        row("ANRs, each", lambda a: " ".join(str(len(self.anrs.get(f"{a}-{n}", []))) for n in rounds))
+        row("ANRs, whose", lambda a: " ".join(sorted({w for n in rounds for w in self.anrs.get(f"{a}-{n}", [])})) or "nobody's")
+        row("unstable clock, lockups, stalls", lambda a: "; ".join(dict.fromkeys(o for n in rounds for o in self.odd.get(f"{a}-{n}", []))) or "none")
         # Of each vCPU, in their order.
         own = {a: [dict(re.findall(r"(\w+): (\d+)", c)) for c in re.findall(r"vcpu\d+ Counters \{(.*?)\}", logs[a])] for a in names}
 
@@ -369,6 +468,15 @@ class Bench:
             most = sorted({f for c in ran.values() for f in c}, key=lambda f: -max(c.get(f, 0) for c in ran.values()))
             for form in most[:30]:
                 row(f"interpreted: {form}", lambda a, form=form: str(ran[a].get(form, 0)), names)
+        if waits:
+            row(f"traced boot: {NAMES[until]}, s", lambda a: f"{waits[a][1] / 1000:.1f}" if waits[a][1] else "never", names)
+
+            def waited(a, what):
+                seconds, times = waits[a][0].get(what, (0, None))
+                return f"{seconds:.1f}" + (f" ({times} times)" if times is not None else "")
+
+            for what in dict.fromkeys(k for found, _ in waits.values() for k in found):
+                row(f"traced boot, s of all vCPUs: {what}", lambda a, what=what: waited(a, what), names)
         if profiles:
             row(f"profile: {NAMES[until]}, s", lambda a: f"{profiles[a][3] / 1000:.1f}" if profiles[a][3] else "never", names)
             row("profile: each vCPU ran, s", lambda a: " ".join(f"{n / HERTZ:.1f}" for _, n in sorted(profiles[a][2].items())), names)
@@ -388,7 +496,7 @@ class Bench:
         text += ["| " + " | ".join(r) + " |" for r in rows[1:]]
         for a, (_, top, *_) in profiles.items():
             text += ["", f"Most time in {a}:", "", "```"]
-            text += [f"{n / HERTZ:6.2f} s  {what:28} {symbol[:110]}" for n, what, _, symbol in top] + ["```"]
+            text += [f"{n / HERTZ:6.2f} s  {what:41} {symbol[:110]}" for n, what, symbol in top] + ["```"]
         for a in names:
             lines = re.findall(r"(?m)^bench: (\d+)\| (.*)", counted.get(a, ""))
             for cpu in dict.fromkeys(cpu for cpu, _ in lines):

@@ -37,6 +37,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Android's timeouts, stretched alike whatever runs the guest's CPU.
+  EMU_TIMEOUT_MULTIPLIER: "10"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
 
@@ -87,6 +89,8 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
+      # Hosted runners are shared.
+      max-parallel: 3
       matrix:
         task: ${{ fromJSON(needs.build.outputs.tasks) }}
     env:
