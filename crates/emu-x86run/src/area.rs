@@ -656,7 +656,8 @@ impl Area {
         self.put(at, page);
         self.put(at + 8, if writable { page } else { empty_tag(offset / emu_x86math::ENTRY) });
         self.put(at + 16, host);
-        // Not a user page that the kernel reached with AC set: it would stay within its reach after `clac`.
+        // As in the stub, the entry is that of the page's kind, so what the kernel reached with AC set is never kept for the kernel. Nor does
+        // it take the place of the user's stack.
         if access & area::ACCESS_KEPT != 0 && writable && !(slot.has(flag::USER) && access & area::ACCESS_KERNEL != 0) {
             let at = area::STACK_ENTRY[usize::from(slot.has(flag::USER))];
             self.put(at, page);

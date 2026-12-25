@@ -323,6 +323,9 @@ fn a_filled_miss_keeps_the_stack_for_code_of_its_own_kind_alone() {
             assert_eq!((rig.area.misses(), rig.ram.read_u64((50 << 12) + 0xff8)), (misses, Ok(0x1234)));
         } else {
             assert!(matches!(rig.run(kernel), Left::Miss { .. }), "a user page isn't kept for the kernel");
+            let misses = rig.area.misses();
+            assert_eq!(rig.run(user), Left::Interpret);
+            assert_eq!(rig.area.misses(), misses + 1, "nor for the user, whose own stack it would displace");
         }
         rig.area.flush(Flush::Page { va: VA, pcid: 0 });
         assert!(matches!(rig.run(block), Left::Miss { .. }));
