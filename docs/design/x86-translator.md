@@ -218,7 +218,8 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   executes an invalidation, which ends its block.
 - **The jump cache** is 1,024 entries of (guest address, host address) in each view, and one for the kernel.
 - **Returns.** A guest call pushes the guest's return address on the guest's stack and runs a host `call`. A return
-  reads the guest's, runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
+  reads the guest's, checks that it is canonical (a guest `ret` to another address is #GP before RIP changes; the same check goes with an
+  indirect `jmp` and `call`), runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
   cache. The host stack is 64 KiB for each vCPU with a guard page; running off either end resets it.
 - **Patching.** A link's 32-bit displacement is aligned to 4 bytes (blocks start at multiples of 16, so an offset in the block is enough) and stored in one write through the writable mapping.
   Before a link is *removed* counts as done, `membarrier(SYNC_CORE)` makes every running thread serialize: 1.8 to 3.3 µs
@@ -241,7 +242,7 @@ With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `
 - **Two mappings** of one `memfd`: writable, and executable. No page is ever both. If `vm.memfd_noexec` forbids it, emu
   says so and names the setting.
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
-  (software-mode-profile.md section 4). At an estimated 200 bytes a block, 256 MiB holds 1.3 million.
+  (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
   a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
@@ -547,7 +548,7 @@ pub use emu_x86math::{FlagsAt, Point, Term};
 pub struct Interpret;
 
 /// Translates from `key.pc`, whose bytes up to the end of the page are `source`.
-pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
+pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
     pub const STATE: usize = 0;
@@ -859,7 +860,7 @@ the address space device need the same call when a command completes. KVM and WH
 
 Riskiest first.
 
-1. **Code size.** An estimated 200 bytes a block against roughly 40 of guest code. The lab's loops fit in the
+1. **Code size.** 266 bytes a block, 66 for each guest instruction, measured over a libc; 33 of the 66 are in line, the rest is slow paths. The lab's loops fit in the
    instruction cache; Android's million blocks don't. Piece 11 measures front-end stalls in a boot.
 2. **How often flags need saving** at a check, poll or link. Piece 5 counts it over #4832's corpus.
 3. **How many device paths write RAM** without going through a queue. A missed one runs stale code. In a debug build, each block

@@ -445,6 +445,10 @@ impl Shared {
             if recheck == 0 || stamp != *mtime {
                 *mtime = stamp;
                 *profile = Arc::new(std::fs::read_to_string(&self.profile_path).map(|t| Profile::from_conf(&t)).unwrap_or_default());
+                // One app's profile is the injected shaper's: a proxy can't tell apps apart.
+                if profile.bundle_id.is_some() {
+                    *profile = Arc::default();
+                }
             }
         }
         profile.clone()

@@ -14,14 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use sim_audio::stream::{Buffer, Item};
+use sim_audio::stream::{Buffer, Item, Status};
 use sim_core::platform::Platform;
 use sim_recording::recording::audio::{Summary, Writer};
 
 /// One running audio source of a device.
 pub struct AudioSource {
-    /// The next buffer or rebuild mark (an iOS tap's, #3144: a recording passes over it); `None`
-    /// at the end of the source. Blocks until one comes.
+    /// The next buffer, or an iOS tap's rebuild mark (#3144: a recording passes over it) or status
+    /// (#4103: a recording warns of it); `None` at the end of the source. Blocks until one comes.
     pub next: Box<dyn FnMut() -> Result<Option<Item>, String> + Send>,
     /// Ends the source, so that `next` ends.
     pub stop: Box<dyn FnOnce() + Send>,
@@ -110,6 +110,9 @@ pub(super) struct Ended {
     pub track: Option<(u32, Summary)>,
     /// Why it ended early.
     pub error: Option<String>,
+    /// What went wrong while it went on: dropped audio, a tap that couldn't be rebuilt, silence that
+    /// looks like a missing permission (#4103).
+    pub warnings: Vec<String>,
 }
 
 /// A source being read into `audio/`.
@@ -142,7 +145,7 @@ impl AudioTap {
         }
         let thread = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take();
         thread.map_or_else(Ended::default, |t| {
-            t.join().unwrap_or_else(|_| Ended { track: None, error: Some("the audio thread panicked".into()) })
+            t.join().unwrap_or_else(|_| Ended { error: Some("the audio thread panicked".into()), ..Ended::default() })
         })
     }
 }
@@ -157,15 +160,36 @@ fn read(
     // The manifest's rate is the first; the index says each segment's.
     let mut first_rate = 0;
     let mut first = Some(first);
+    let mut warnings = Vec::new();
+    // A suspected missing permission, until a sample other than zero proves it wrong.
+    let mut silent = None;
+    let mut dropped = 0u32;
     let error = loop {
         let buffer = match next() {
             Ok(Some(Item::Buffer(b))) => b,
             // A rebuild mark has no samples: the rebuilt tap's first buffer is the discontinuity
             // the writer needs.
             Ok(Some(Item::RebuildBegan { .. })) => continue,
+            // Many short drops are one warning with their sum.
+            Ok(Some(Item::Status { status: Status::Dropped { frames }, .. })) => {
+                dropped = dropped.saturating_add(frames);
+                continue;
+            }
+            Ok(Some(Item::Status { status, .. })) => {
+                let message = status.message(crate::audio_permission::app().as_deref());
+                if matches!(status, Status::SilentWhilePlaying { .. }) {
+                    silent = Some(message);
+                } else {
+                    warnings.push(message);
+                }
+                continue;
+            }
             Ok(None) => break None,
             Err(e) => break Some(e),
         };
+        if silent.is_some() && buffer.pcm.iter().any(|&v| v != 0) {
+            silent = None;
+        }
         let w = match writer.as_mut() {
             Some(w) => w,
             None => match Writer::create(take_dir, origin_mono_ns, buffer.sample_rate) {
@@ -184,8 +208,12 @@ fn read(
             break Some(format!("audio/: {e}"));
         }
     };
+    warnings.extend(silent);
+    if dropped > 0 {
+        warnings.push(Status::Dropped { frames: dropped }.message(None));
+    }
     // An error still closes what was written: the index then names every whole segment.
-    let mut ended = Ended { track: None, error };
+    let mut ended = Ended { track: None, error, warnings };
     if let Some(w) = writer {
         let rate = first_rate;
         match w.finish() {

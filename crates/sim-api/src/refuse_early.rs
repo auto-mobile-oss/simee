@@ -36,11 +36,17 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     if method == "wait_for" {
         return crate::wait_for::Request::parse(p).map(drop);
     }
+    if crate::navigation::is_method(method) {
+        return crate::navigation::Request::parse(method, p).map(drop);
+    }
     if method == "share_sheet" {
         return crate::share_sheet::Request::parse(p).map(drop);
     }
     if method == "set_ui_state" {
         return crate::ui_state::Request::parse(p).map(drop);
+    }
+    if method == "notification" {
+        return crate::notification::Request::parse(p).map(drop);
     }
     // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
     let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
@@ -56,7 +62,7 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 /// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
-    if matches!(method, "wait_for" | "set_ui_state" | "share_sheet") {
+    if matches!(method, "wait_for" | "set_ui_state" | "notification" | "share_sheet") || crate::navigation::is_method(method) {
         return true;
     }
     match platform {
@@ -67,7 +73,10 @@ pub(crate) fn covered(platform: Platform, method: &str) -> bool {
 
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 const IOS: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
         crate::backend::refuse_on_bypass("tap", p, "on iOS")?;

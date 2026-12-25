@@ -56,6 +56,11 @@ fn answer(look: Look, pressed: Option<(&Button, &str)>) -> Value {
     out
 }
 
+const STOCK_TAP: &str = "input tap";
+
+/// How a chooser's app is pressed on the native path: [`call`] taps it after the run.
+const TAP: &str = "tap";
+
 /// What a path does with its look: refuses, reads, or presses.
 fn finish(look: Look, via: &str, press: impl FnOnce(&Button) -> Result<sim_a11y::act::Acted, String>) -> Result<Value, String> {
     match &look.chosen {
@@ -63,6 +68,9 @@ fn finish(look: Look, via: &str, press: impl FnOnce(&Button) -> Result<sim_a11y:
         Some(Err(why)) => Err(why.clone()),
         Some(Ok(button)) => {
             let button = button.clone();
+            if via != STOCK_TAP && look.alert.as_ref().is_some_and(|a| alerts::chooser_row(a, &button).is_some()) {
+                return Ok(answer(look, Some((&button, TAP))));
+            }
             let acted = press(&button)?;
             if !acted.accepted {
                 return Err(format!("the alert's `{}` button didn't accept the press", button.label.as_deref().unwrap_or(&button.key)));
@@ -85,8 +93,11 @@ fn press_arg(p: &Value) -> Result<Option<Press>, String> {
     }
 }
 
+/// Sends another method on the session: the dispatcher.
+type Send = fn(&mut crate::Session, &str, &Value) -> Result<Value, String>;
+
 /// Runs `system_alert` or `system_alert_policy` on the device `udid` (resolved by the dispatcher).
-pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
+pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, method: &str, p: &Value, send: Send) -> Result<Value, String> {
     if method == "system_alert_policy" {
         return crate::system_alert_policy::call(udid, p);
     }
@@ -95,7 +106,16 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, metho
         return crate::system_alert_ios::call(s, udid, p, press.as_ref());
     }
     let reader = s.observe.reader(platform);
-    run(&mut *reader, platform, udid, p, press.as_ref())
+    let out = run(&mut *reader, platform, udid, p, press.as_ref())?;
+    if out["via"] == TAP {
+        let at = |k: &str, size: &str| {
+            let b = &out["pressed"]["bounds"];
+            b[k].as_i64().unwrap_or_default() + b[size].as_i64().unwrap_or_default() / 2
+        };
+        let tap = json!({"device": udid, "platform": platform, "x": at("x", "width"), "y": at("y", "height")});
+        send(s, "tap", &tap)?;
+    }
+    Ok(out)
 }
 
 /// Both paths over a reader: the tests give it a fake one.
@@ -108,7 +128,7 @@ fn run(reader: &mut dyn Reader, platform: Platform, udid: &str, p: &Value, press
         &mut reader,
         |_| None,
         (|r| look(&r.observe(udid, Automation::Off)?, press), |r, found| finish(found, "act click", |b| r.act(udid, &click(b)?))),
-        (|r| look(&r.observe_stock(udid)?, press), |r, found| finish(found, "input tap", |b| r.act_stock(udid, &click(b)?))),
+        (|r| look(&r.observe_stock(udid)?, press), |r, found| finish(found, STOCK_TAP, |b| r.act_stock(udid, &click(b)?))),
     )
 }
 

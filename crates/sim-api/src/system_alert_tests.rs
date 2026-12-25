@@ -222,3 +222,19 @@ fn recorded_native_and_stock_reads_of_one_prompt_agree() {
         assert!(diffs.is_empty(), "{press:?}: {diffs:?}\nnative {}\nstock {}", answers[0], answers[1]);
     }
 }
+
+#[test]
+fn a_chooser_s_app_is_tapped_on_the_native_path_and_its_button_clicked() {
+    let frame: Value = serde_json::from_str(include_str!("../../sim-core/testdata/observe-resolver-api36.json")).expect("json");
+    let mut f = Fake::new(frame);
+    let r = call(&mut f, json!({"device": "pixel", "press": "chrome", "backend": "native"})).expect("an app");
+    assert_eq!(
+        (r["alert"]["kind"].as_str(), r["via"].as_str(), r["pressed"]["label"].as_str()),
+        (Some("chooser"), Some("tap"), Some("Chrome"))
+    );
+    assert!(sent(&f).is_empty(), "the caller taps it: {:?}", f.sent);
+    let r = call(&mut f, json!({"device": "pixel", "press": "chrome", "backend": "stock"})).expect("stock");
+    assert_eq!((r["via"].as_str(), sent(&f).len()), (Some("input tap"), 1), "{:?}", f.sent);
+    let e = call(&mut f, json!({"device": "pixel", "press": "accept", "backend": "native"})).expect_err("no app chosen yet");
+    assert!(e.contains("Chrome"), "{e}");
+}

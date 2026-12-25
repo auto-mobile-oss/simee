@@ -275,8 +275,9 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `app_ops` | missing (AppOpsManager from an `app_process` server) | `adb shell appops get\|set`, read back; its zero-exit failures are read from the output | n/a | n/a |
 | `notification_policy` | missing (NotificationManager from an `app_process` server) | `adb shell cmd notification allow_listener\|allow_dnd`, `pm grant\|revoke` POST_NOTIFICATIONS (API 33+; the POST_NOTIFICATION op below it, where `enabled: true` sets `default`), read back from `dumpsys package`, `settings get secure` and `dumpsys notification` | n/a | n/a |
 | `privacy` | missing (the guest agent's PackageManager calls) | `adb shell pm grant\|revoke`, `pm set\|clear-permission-flags`, `dumpsys package` and `appops`, read back | CoreSimulator's `setPrivacyAccessForService:` and `resetPrivacyAccessForService:`, read back from TCC.db and locationd's `clients.plist` | `simctl privacy grant\|revoke\|reset` (deny is revoke; the services simctl takes; a change needs a booted device), read back the same way |
-| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | n/a | n/a |
-| `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag | `adb shell cmd notification post [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
+| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
+| `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
+| `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
 | `set_ui_state` | `observe`, `act` and `tap` | the same, by `uiautomator dump` and `input`: about 40 s a field | `observe`'s helper and simee's HID | missing (simctl reads no elements) |
@@ -483,6 +484,56 @@ simee type booted "Ada" --on "Name"
 simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
 ```
+
+## Notifications (`notification`)
+
+`notification` does what AutoMobile's `systemTray` does (#2471): it waits for one notification, acts on it, checks that it worked where the
+device can say so, and leaves the shade or Notification Center as it was.
+
+```bash
+simee notification-post Pixel "Lunch at noon?" --title Ada --tag chat --picture lunch.png
+simee notification Pixel find --title Ada --timeout-ms 10000
+simee notification Pixel tap --bundle-id com.example.chat --contains lunch --button "Mark as read"
+simee notification Pixel reply --title Ada --reply "See you there"
+simee notification booted dismiss --title Ada
+simee notification booted clear_all
+```
+
+- `key`, `bundle_id`, `title`, `text` and `contains` narrow the match together. `title` and `text` ignore case and match whole first, then in part.
+- Android's list is the notification service's, so `find` opens nothing. Every other action goes through the shade, since the shell can't act on another
+  app's notification. A closed group is opened for its child. A dismissal is read back from the service.
+- iOS has no list but Notification Center: `bundle_id` is matched by the name the device shows for the app, a stack is opened for what is under
+  its top, and a dismissal is read back from the rows. A locked device is an error.
+- `clear_all` leaves what an app keeps there (Android's ongoing notifications, counted in `kept`).
+- `notification_post` can't choose a channel or add action buttons: `cmd notification post` has no option for either. A notification with
+  buttons has to come from an app.
+
+## An app's screens (`nav_graph`, `navigate_to`, `explore`)
+
+simee learns an app's screens from the accessibility tree, with no code in the app, on Android and iOS:
+
+```bash
+simee explore emulator-5554 com.example.app --max-interactions 30   # press through the app
+simee nav-graph emulator-5554                                       # what was found, as JSON
+simee navigate-to emulator-5554 "Notifications"                     # go to one of its screens
+simee explore emulator-5554 com.example.app --mode validate         # do the known ways still hold?
+```
+
+- **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
+  first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
+  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+- **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
+  `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
+- **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
+  the device's language, not the app's own route. Two screens with one title on one activity count as one.
+- **A tap is kept as a selector** (`{"text": "Sound"}`), so the graph of one device works on another of another
+  size. Typed text and what follows a link's `?` aren't written down; such a transition is listed with
+  `replayable: false`.
+- **`navigate_to` reads where each step ended.** One that ended elsewhere gets a failure in the graph and the way is
+  planned again from there. Besides recorded calls it may go back the way a tap came, or start the app again.
+
+Graphs are kept per platform and app under `<state dir>/nav/screens/`. An Apple TV or Android TV app, which moves by
+focus, isn't explored: use `focus_navigate`.
 
 ## Filling in a form (`set_ui_state`)
 
@@ -881,7 +932,8 @@ The mappings live in `crates/sim-core/src/accessibility.rs`.
 | `invert` | `secure accessibility_display_inversion_enabled` | `defaults write com.apple.Accessibility InvertColorsEnabled -bool`: the framebuffer inverts at once |
 | `magnification` | `secure accessibility_display_magnification_enabled` | unavailable |
 | `extra_dim` | `secure reduce_bright_colors_activated` (API 31+) | none |
-| `voiceover` | none: Android's screen reader is TalkBack | `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; reads `true` while that service runs (#4753) |
+| `voiceover` | none: `talkback` | `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; reads `true` while that service runs (#4753) |
+| `talkback` | TalkBack's service added to (or taken out of) `secure enabled_accessibility_services`, the others left as they are, and `accessibility_enabled`; `pm enable` first where a slim profile disabled it. Reads `true` while `dumpsys accessibility` has it bound and touch exploration on (#673) | none: `voiceover` |
 
 `rendered_in_captures` says whether the change shows in a captured frame. On the emulator the
 system applies `invert`, `color_filter` and `extra_dim` (SurfaceFlinger holds the color matrix), but
@@ -894,9 +946,16 @@ and Settings' Motion switch follows while open (iOS 27.2, #473). `reduce_motion`
 `rendered_in_captures` is `null`: a still frame looks the same, a transition doesn't.
 Turning `voiceover` on for the first time shows iOS's "VoiceOver Gestures" sheet, which stays, VoiceOver on or
 off, until OK is pressed; with VoiceOver on a tap selects and a double tap presses.
+Turning `talkback` on for the first time (API 33+) raises Android's "Allow Android Accessibility Suite to send you
+notifications?" over the app. The answer names it as `blocking_prompt: {package, activity}` when it comes within 4 s, and
+nothing is tapped: it stays, TalkBack on or off, until `tap {selector}` or `act` presses one of its buttons.
+With either reader on, drive it as its user does: `swipe` right or left moves the reader's focus to the next or previous
+element, a `tap` moves it to what is under the finger, and two quick taps press what has it. `observe`'s `a11y_focus` is the
+element TalkBack is on, and `act` works on a node whatever the reader does: `accessibility_focus` moves TalkBack there, `click`
+presses. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the
-Android settings above (API-gated ones only where the API has them) and writes
+Android settings above (API-gated ones only where the API has them), takes TalkBack out of the services and writes
 `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` false on iOS, posting the last two's
 notifications.
 
@@ -2207,6 +2266,48 @@ and the manifest's `summary.trace_file` its name; it counts toward the record's 
 with the record (`perf_record_delete`, retention). When it can't be moved there, `trace_file` is null
 and `limits` says why.
 
+## System traces (`trace`, `trace_start`, `trace_stop`, `traces`)
+
+`trace_start` starts a system trace and answers once it records, `trace_stop {trace_id}` ends it and
+answers its record, and `trace {duration_s}` does both in one call (#668). `traces` lists the ones
+under way in this process.
+
+```text
+→ {"method": "trace_start", "params": {"device": "Pixel_9", "template": "cpu", "bundle_id": "com.example.app"}}
+← {"id":null,"ok":true,"result":{"trace_id":"trace-…","state":"recording","template":"cpu","max_s":30.0,"buffer_mb":64,"backend_used":"native",…}}
+→ {"method": "trace_stop", "params": {"trace_id": "trace-…"}}
+← {"id":null,"ok":true,"result":{"id":"trace-…","kind":"trace","tool":"perfetto","bytes":…,"summary":{"ended":"stopped","functions":[…]},…}}
+```
+
+| `template` | Android (`perfetto`) | iOS simulator (`xcrun xctrace`) | summary |
+| --- | --- | --- | --- |
+| `system` (default) | scheduling, CPU frequency, gfx, view, am, wm and binder sections | Time Profiler and System Trace, at most 5 s | functions; Android with `bundle_id`: frames |
+| `app_launch` | launches the app | App Launch, launches the app, at most 6 s | launch time or phases |
+| `frames` | the app's `Choreographer#doFrame` slices | refused: Animation Hitches doesn't support a simulator, so use the `frames` method | frames |
+| `cpu` | callstack samples, 100 Hz | Time Profiler, at most 51 s | the busiest functions |
+| `allocations` | heapprofd | Allocations, at most 32 s | none: open the trace |
+
+- **Android's `categories`** (`sched`, `gfx`, `view`, `am`, `wm`, `binder_driver`, `memory`, `app`)
+  record without a template; `app` needs `bundle_id`. simee's emulator records no FrameTimeline
+  events, so frames are read from the app's own slices.
+- **There is no `hangs` template**: Xcode 27.2's Instruments has none. Record `cpu` and ask
+  `perf_record_query {query: "hangs"}`.
+- **Lengths.** `max_s` is 30 by default (less where iOS's cap is lower) and at most 300. It is in
+  perfetto's config and `xctrace`'s `--time-limit` too, so a trace whose server was killed ends by
+  itself. One that reaches it is saved as if stopped, with `summary.ended: "time_limit"`.
+- **The record** is in the [performance store](#performance-store-perf_), `kind: "trace"`, under the
+  trace's id. Its `summary` holds what was asked and what was found, or `no_summary` with why there is
+  nothing; `summary.limits` says what the numbers leave out. `perf_record_open` opens it in Perfetto or
+  Instruments and `perf_record_query` asks it more. `trace_processor_shell` is not needed.
+- **Whose trace it is.** It lives in the process that started it, one per device. Canceling a `trace`
+  or a `trace_start` that hasn't answered, closing the device's session, and stopping the server
+  discard it and leave no `perfetto` on the device and no `xctrace` on the host.
+- **Backends.** Android records by simee's adb client (`native`) or the `adb` binary (`stock`). iOS
+  has only `xctrace` (`stock`), which sees only the default device set and needs a full Xcode.
+
+`simee trace record <device> --seconds 5 --template cpu --app com.example.app --open` records and
+opens one. `simee trace start`, `stop` and `list` go to a running `simee serve`.
+
 ## Method trace (`method_trace`)
 
 `method_trace {device, app, duration_s?, top?}` (Android) traces a running app with ART's instrumentation
@@ -2905,7 +3006,7 @@ sample. A record bigger than `records_gb` is refused when it is added, not added
 (its artifact stays in its directory for the caller to keep or delete). A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
 up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
 dumps and traces). What a crash can lose is in the research page. The samplers that write
-the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
+the series (#665, #666) and other captures that add records (#669) come in their own changes:
 until then the store answers empty. The format, and what it costs, is
 [research/perf-store.md](research/perf-store.md).
 

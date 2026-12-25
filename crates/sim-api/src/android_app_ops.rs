@@ -11,6 +11,8 @@
 //! every caller value reaches the stock shell single quoted.
 
 use std::cell::{Cell, RefCell};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -178,9 +180,14 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             |_| api,
             (
                 |_: &mut ()| native_check(d, android, post_request(p)),
-                |_: &mut (), (req, agent): (PostRequest, DeviceAgent)| run_native(&agent, |g| post_run(g, &req)),
+                |_: &mut (), (req, agent): (PostRequest, DeviceAgent)| {
+                    with_picture(&agent.adb, &req, || run_native(&agent, |g| post_run(g, &req)))
+                },
             ),
-            (|_: &mut ()| Ok((post_request(p)?, d.adb_stock(android)?)), |_: &mut (), (req, adb): (PostRequest, Adb)| post_run(&adb, &req)),
+            (
+                |_: &mut ()| Ok((post_request(p)?, d.adb_stock(android)?)),
+                |_: &mut (), (req, adb): (PostRequest, Adb)| with_picture(&adb, &req, || post_run(&adb, &req)),
+            ),
         ),
         other => Err(format!("{other} isn't an app ops method")),
     }
@@ -436,6 +443,34 @@ mod tests {
         assert!(e.contains("lists no notification tagged ci with its text"), "{e}");
     }
 
+    /// A picture is checked on the host, named to `cmd` by its place on the device, and has to be in the notification listed.
+    #[test]
+    fn a_picture_is_posted_from_the_device_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("simee-notification-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (png, text) = (dir.join("a.bin"), dir.join("b.png"));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").expect("png");
+        std::fs::write(&text, b"hello").expect("text");
+        let ask = |path: &Path| post_request(&json!({"text": "t", "tag": "ci", "picture": path}));
+        assert!(ask(&text).expect_err("no picture").contains("PNG, JPEG"));
+        assert!(ask(&dir.join("none")).expect_err("no file").starts_with("`picture`: "));
+        let req = ask(&png).expect("req");
+        let dump = |extra: &str| {
+            format!(
+                "  Notification List:\n    NotificationRecord(0x1: pkg=com.android.shell id=2020 tag=ci key=k: Notification(channel=shell_cmd flags=0x0))\n      extras={{\n        android.text=String (t)\n{extra}      }}\n"
+            )
+        };
+        let agent = Scripted::new(vec![out(""), out(&dump("")), out(&dump("        android.picture=Bitmap (64x64)\n"))]);
+        let got = run_native(&agent, |g| post_run(g, &req)).expect("posted");
+        assert_eq!(got["notification"]["picture"], true, "{got}");
+        let args = agent.asked.borrow()[0]["args"].to_string();
+        assert!(
+            args.contains("\"bigpicture\",\"--picture\",\"file:///data/local/tmp/simee-notification-") && args.contains(".png\""),
+            "{args}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn only_a_security_exception_before_any_change_is_a_refusal() {
         let set = ops_request(&json!({"bundle_id": "com.example.app", "op": "WRITE_SETTINGS", "mode": "allow"})).expect("ok");
@@ -570,32 +605,65 @@ pub(crate) struct PostRequest {
     tag: String,
     title: Option<String>,
     text: String,
+    /// The host's file, and where it is on the device while the post reads it.
+    picture: Option<(PathBuf, String)>,
 }
 
 pub(crate) fn post_request(p: &Value) -> Result<PostRequest, String> {
     let text = str_param(p, "text").ok_or("missing `text` (the notification's text)")?;
     let (tag, title, text) = notes::post_args(str_param(p, "tag"), str_param(p, "title"), text)?;
-    Ok(PostRequest { tag, title, text })
+    let picture = str_param(p, "picture").map(|path| picture(Path::new(path))).transpose()?;
+    Ok(PostRequest { tag, title, text, picture })
+}
+
+fn picture(path: &Path) -> Result<(PathBuf, String), String> {
+    let failed = |e| format!("`picture`: {}: {e}", path.display());
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    if file.metadata().map_err(failed)?.len() > notes::MAX_PICTURE {
+        return Err(format!("`picture` is at most {} MiB", notes::MAX_PICTURE >> 20));
+    }
+    let mut head = Vec::new();
+    file.by_ref().take(16).read_to_end(&mut head).map_err(failed)?;
+    let ext = notes::picture_ext(&head)?;
+    Ok((path.to_owned(), format!("/data/local/tmp/simee-notification-{}.{ext}", std::process::id())))
+}
+
+/// Runs `post` with the request's picture on the device, where the notification service (another
+/// user than the shell's) can read it. It loads the picture as it posts, so the file goes after.
+fn with_picture(adb: &Adb, req: &PostRequest, post: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    let Some((local, remote)) = &req.picture else { return post() };
+    adb.push_file(local, remote, LIMIT)?;
+    adb.shell_output(&format!("chmod 644 {remote}"), LIMIT)?;
+    let posted = post();
+    let _ = adb.shell_output(&format!("rm -f {remote}"), LIMIT);
+    posted
 }
 
 /// `notification_post` on either path (#2471): `cmd notification post` (the shell's own, as the
 /// `com.android.shell` package), then the notification read back from the dump by its tag. `cmd`
 /// exits 0 on failure, so a post that isn't listed afterward is the error.
 pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, String> {
-    let post = Command::Post { tag: req.tag.clone(), title: req.title.clone(), text: req.text.clone() };
+    let post = Command::Post {
+        tag: req.tag.clone(),
+        title: req.title.clone(),
+        text: req.text.clone(),
+        picture: req.picture.as_ref().map(|(_, on)| on.clone()),
+    };
     run(g, &post, np::refusal)?;
     // The service files the post a moment after `cmd` returns: read the dump until it lists this
     // one, not the one it replaced under the same tag (#4183).
     for tries_left in (0..POST_READS).rev() {
         let active = active(g)?;
-        if let Some(n) = notes::posted(&active, &req.tag, req.title.as_deref(), &req.text) {
+        let posted = notes::posted(&active, &req.tag, req.title.as_deref(), &req.text);
+        if let Some(n) = posted.filter(|n| n.picture || req.picture.is_none()) {
             return Ok(json!({"tag": req.tag, "notification": n.to_json()}));
         }
         if tries_left > 0 {
             std::thread::sleep(POST_WAIT);
         }
     }
-    Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {} with its text", post.shell_line(), req.tag))
+    let with = if req.picture.is_some() { "text and picture" } else { "text" };
+    Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {} with its {with}", post.shell_line(), req.tag))
 }
 
 /// How many times `notification_post` reads the dump for its post, and the wait between reads.
