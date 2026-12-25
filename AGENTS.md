@@ -276,7 +276,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-sparse` — hole punching (`punch_hole`, `is_unsupported`) and `zero_runs`/`compact` (finding and punching an image's zero runs, for `tooling_cleanup`) for `emu-sdk`'s sparse
   unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
-  `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
+  `elf.rs` list what to preload; `ui_thread.rs` the UI thread GL composition posts on);
+  `examples/renderer_caps.rs` checks a renderer.
 - `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, and `read.rs` (one file
   out of an ext4 image: extents, hashed directories, bounds-checked). `crates/emu-fdt` — the
   device tree writer.

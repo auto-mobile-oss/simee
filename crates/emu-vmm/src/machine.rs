@@ -202,6 +202,34 @@ fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra
     features
 }
 
+/// Which compositor draws the host frame from the guest's layers (host composition).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum Composition {
+    /// gfxstream's GL compositor, posted by its GL post worker on the UI thread emu gives it
+    /// (`emu_gfxstream`'s `serve_ui_thread`): what the stock emulator runs on every image
+    /// (`useVulkanComposition: false` in its `-verbose` log, API 30, 33 and 36 alike).
+    Gl,
+    /// The Vulkan compositor (`flags::VULKAN_NATIVE_SWAPCHAIN`).
+    Vulkan,
+}
+
+/// The compositor for a guest: Vulkan for a guest on ANGLE (`vulkan_only`, [`GpuSpec::vulkan_only`]),
+/// whose renderer runs without GL and whose buffers are Vulkan images; GL, as stock, for the
+/// rest (the GLES-encoder images, API 29 to 33). Their decoded video lives in a YUV color
+/// buffer's GL textures, which the Vulkan compositor never sees: it drew played video as solid
+/// green (#1542). `EMU_GL_COMPOSITION` (`gl_env`) asks for GL anyway, `EMU_VULKAN_COMPOSITION`
+/// (`vulkan_env`) for Vulkan.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn composition(vulkan_only: bool, gl_env: bool, vulkan_env: bool) -> Composition {
+    match (gl_env, vulkan_env) {
+        (true, _) => Composition::Gl,
+        (false, true) => Composition::Vulkan,
+        (false, false) if vulkan_only => Composition::Vulkan,
+        (false, false) => Composition::Gl,
+    }
+}
+
 /// Whether the environment asks for a renderer with GL even for a guest on ANGLE: GL
 /// composition (`EMU_GL_COMPOSITION`) or `EMU_RENDERER_GL=1`.
 #[cfg(target_os = "macos")]
@@ -226,7 +254,11 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
 #[cfg(target_os = "macos")]
 fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let r = emu_gfxstream::Renderer::load(&spec.lib64).context("loading the gfxstream renderer")?;
-    let gl_composition = std::env::var_os("EMU_GL_COMPOSITION").is_some();
+    let gl_composition = composition(
+        spec.vulkan_only,
+        std::env::var_os("EMU_GL_COMPOSITION").is_some(),
+        std::env::var_os("EMU_VULKAN_COMPOSITION").is_some(),
+    ) == Composition::Gl;
     // With a GL backend, every color buffer has a GL texture beside its Vulkan image, and each
     // guest queue submit copies the image into it on the CPU (a Vulkan readback, then
     // glTexSubImage2D, which Apple's driver retiles on the CPU): two full-frame copies per frame,
@@ -240,7 +272,9 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     if !vulkan_only {
         flags |= emu_gfxstream::flags::USE_GLES;
     }
-    if !gl_composition {
+    if gl_composition {
+        r.serve_ui_thread().context("giving the renderer a UI thread for GL composition")?;
+    } else {
         flags |= emu_gfxstream::flags::VULKAN_NATIVE_SWAPCHAIN;
     }
     // What the ranchu gralloc expects of the host:
@@ -294,7 +328,10 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     if direct {
         display.set_readback(Box::new(|w, h, buf| RENDERER.get().is_some_and(|r| r.read_last_posted_to(w, h, buf).is_ok())));
     }
-    if spec.metal_present {
+    if spec.metal_present && gl_composition {
+        // The posted buffer is drawn in GL: its Metal-backed Vulkan image stays blank.
+        eprintln!("emu: -gpu metal: this image's frames are composed in GL, not on Metal; frames are read back");
+    } else if spec.metal_present {
         // Decided before any frame: a GPU that can't alias the renderer's heaps (a VM's
         // paravirtual one) never runs the copy.
         match (direct && r.can_present_metal(), emu_gfxstream::metal::system_gate()) {
@@ -1096,6 +1133,20 @@ mod tests {
         assert_eq!(what, RETURNING_STEP);
         teardown_step(None, false);
         assert!(teardown_status().is_none());
+    }
+
+    #[test]
+    fn guests_on_gles_get_gl_composition_as_stock_and_angle_guests_keep_vulkan() {
+        use Composition::{Gl, Vulkan};
+        // API 29-33 (the GLES encoder): GL, as stock, so played video's YUV buffers show (#1542).
+        assert_eq!(composition(false, false, false), Gl);
+        // ANGLE guests run the renderer without GL: Vulkan, as before.
+        assert_eq!(composition(true, false, false), Vulkan);
+        // The environment overrides either way; asking for both, GL wins.
+        assert_eq!(composition(true, true, false), Gl);
+        assert_eq!(composition(false, false, true), Vulkan);
+        assert_eq!(composition(false, true, true), Gl);
+        assert_eq!(composition(true, true, true), Gl);
     }
 
     #[cfg(target_os = "macos")]

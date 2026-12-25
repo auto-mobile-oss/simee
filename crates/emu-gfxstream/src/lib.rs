@@ -16,6 +16,7 @@ mod elf;
 #[cfg(target_os = "macos")]
 mod macho;
 pub mod metal;
+mod ui_thread;
 
 #[cfg(target_os = "macos")]
 pub use channel::{ChannelRead, ChannelWrite, RenderChannel};
@@ -129,8 +130,9 @@ pub mod flags {
     pub const USE_EXTERNAL_BLOB: u64 = 1 << 6;
     /// Host-visible blobs from system memory (shm) rather than the Vulkan driver.
     pub const USE_SYSTEM_BLOB: u64 = 1 << 7;
-    /// Vulkan composition and posting. On macOS the GL post worker hands work to an
-    /// emulator-UI-thread hook that standalone hosts don't service (compose never completes).
+    /// Vulkan composition and posting. Without it composition runs in GL, whose post worker on
+    /// macOS hands its work to the emulator's UI thread: give it one first
+    /// ([`Renderer::serve_ui_thread`]), or the first compose never completes.
     pub const VULKAN_NATIVE_SWAPCHAIN: u64 = 1 << 8;
 }
 
@@ -453,6 +455,10 @@ pub struct Renderer {
     /// buffers are Vulkan images only and every GL path (the exported readback, the post
     /// callback's readback) aborts in the renderer, so they're never taken.
     gl: AtomicBool,
+    /// Composition runs in GL (initialized with GL and without
+    /// [`flags::VULKAN_NATIVE_SWAPCHAIN`]): the posted buffers are drawn in their GL textures
+    /// and their Vulkan images stay blank, so they're read from GL as they are.
+    gl_composed: AtomicBool,
     /// Iovec arrays the renderer may still point at.
     iovs: Mutex<IovStore>,
     /// The Metal present path ([`Renderer::last_posted_surface`]), set up on first use; `None`
@@ -566,6 +572,7 @@ impl Renderer {
             vk: std::sync::OnceLock::new(),
             vk_trust: AtomicU8::new(VkTrust::Unchecked as u8),
             gl: AtomicBool::new(true),
+            gl_composed: AtomicBool::new(false),
             iovs: Mutex::new(IovStore::default()),
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
@@ -596,6 +603,7 @@ impl Renderer {
         let _ = FENCE_HANDLER.set(on_fence);
         let gl = renderer_flags & flags::USE_GLES != 0;
         self.gl.store(gl, Ordering::Relaxed);
+        self.gl_composed.store(gl && renderer_flags & flags::VULKAN_NATIVE_SWAPCHAIN == 0, Ordering::Relaxed);
         if !gl {
             // Nothing to check the direct readback against, and nothing else to read with.
             self.vk_trust.store(VkTrust::Trusted as u8, Ordering::Relaxed);
@@ -1086,6 +1094,22 @@ type PostFn = extern "C" fn(*mut c_void, u32, c_int, c_int, c_int, c_int, c_int,
 type GetFb = unsafe extern "C" fn() -> *mut c_void;
 type SetPostCallback = unsafe extern "C" fn(*mut c_void, Option<PostFn>, *mut c_void, u32, bool);
 
+type SetWindowOps = unsafe extern "C" fn(*const ui_thread::WindowOps);
+
+impl Renderer {
+    /// Gives the renderer a UI thread of its own for GL composition (see `ui_thread`): without
+    /// one, the GL post worker hands its first compose to a no-op and the guest's composer waits
+    /// forever. Call before [`Renderer::init`]; harmless under Vulkan composition, which never
+    /// asks for it.
+    pub fn serve_ui_thread(&self) -> Result<()> {
+        let set: SetWindowOps = sym!(self.handle, "_ZN9gfxstream4host31set_gfxstream_window_operationsERK20gfxstream_window_ops");
+        // SAFETY: the setter copies the struct (a const reference, five function pointers whose
+        // prototypes `WindowOps` matches); the functions are 'static.
+        unsafe { set(ui_thread::ops()) };
+        Ok(())
+    }
+}
+
 impl Renderer {
     /// Receives every frame the renderer posts to displays 0–3 (host composition), read back
     /// asynchronously as BGRA. This is how the stock emulator streams its screen. Uses the
@@ -1207,6 +1231,12 @@ impl Renderer {
         self.can_read_last_posted() && (cfg!(target_os = "linux") || VkRead::symbols(self.handle, &self.backend).is_some())
     }
 
+    /// Composition runs in GL (see `gl_composed`): posted frames are read through GL alone, and
+    /// there's no Metal present path for them.
+    pub fn gl_composed(&self) -> bool {
+        self.gl_composed.load(Ordering::Relaxed)
+    }
+
     /// The renderer has a GL backend: [`Renderer::set_post_callback`] works only then.
     pub fn has_gl(&self) -> bool {
         self.gl.load(Ordering::Relaxed)
@@ -1281,6 +1311,10 @@ impl Renderer {
         };
         if cb == 0 {
             return Err(Error::Call("FrameBuffer::getLastPostedColorBuffer", 0));
+        }
+        if self.gl_composed() {
+            // The GL texture is the frame; a flush from Vulkan would overwrite it with nothing.
+            return Self::read_exported(&f, fb, cb, width, height, px);
         }
         let vk = self.vk.get_or_init(|| VkRead::resolve(self.handle, &self.backend, fb));
         match (vk, VkTrust::from(self.vk_trust.load(Ordering::Relaxed))) {
