@@ -1,6 +1,7 @@
 //! SSE, MMX and x87 instructions: the guest's own, on the same XMM, MM and ST registers, which are the host's
 //! while a block runs. A memory operand goes through the check; whether it is aligned, and what else the CPU
-//! has against the operation, is left to the host's fault, at a [`Point`](crate::Point).
+//! has against the operation, is left to the host's fault, at a [`Point`](crate::Point). The first of a block that uses the x87 or MMX
+//! registers has the runtime load them, unless they are there ([`stub::X87`](crate::area::stub::X87)).
 //!
 //! Left to the interpreter: `fxsave`, `fxrstor`, `fnsave`, `frstor`, `fnstenv` and `fldenv`, because the CPU's
 //! pointers to its last x87 instruction and operand are host addresses, which a guest must not see; the masked
@@ -45,6 +46,7 @@ pub(crate) fn shape(mode: CodeMode, insn: &Insn, raw: &Raw) -> Option<Shape> {
         imm: 0,
         implicit: 0,
         traps: false,
+        x87: false,
         flags: Effect::None,
         reads_flags: false,
     };
@@ -79,6 +81,7 @@ impl Shape {
         self.opcode = Opcode::sized(raw.opcode.byte, 4);
         (self.reg, self.rm) = (raw.modrm >> 3 & 7, raw.modrm & 7);
         // All others raise what an earlier one left pending (SDM 1, 8.6).
+        self.x87 = true;
         self.traps = !matches!(insn.op(), Op::Fninit | Op::Fnclex | Op::Fnstcw | Op::Fnstsw);
         match insn.op() {
             Op::Fnstenv | Op::Fldenv | Op::Fnsave | Op::Frstor => return None,
@@ -125,6 +128,7 @@ impl Shape {
             _ => {}
         }
         self.imm = u8::from(opcode.map == 3 || opcode.map == 1 && matches!(opcode.byte, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6));
+        self.x87 = mmx;
         // An MMX instruction raises what an x87 one left pending (SDM 1, 9.5).
         self.traps = mmx || calculates(raw) || insn.mem().is_some_and(|m| m.size == 16) && must_align(insn.op());
         Some(insn.op() != Op::Ldmxcsr && matches!(insn.operand(0), Some(Of::Mem(_))))

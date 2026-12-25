@@ -88,8 +88,7 @@ pub trait Blocks {
     /// it: the access is made again, at a fraction of what leaving and [`Area::resume`] cost. Otherwise, or when it misses
     /// again right away, [`Area::run`] answers [`Left::Miss`].
     ///
-    /// `area`'s RIP, arithmetic flags and x87 registers aren't exact here; what a page walk asks for is. The guest's x87
-    /// registers are in the CPU: this may not use them, or raise an x87 exception that is pending. The vCPU stays in translated code as
+    /// `area`'s RIP and arithmetic flags aren't exact here; what a page walk asks for is. The vCPU stays in translated code as
     /// far as `emu_x86cache::Grace` is concerned.
     fn fill(&self, _area: &mut Area, _va: u64, _access: Access) -> bool {
         false

@@ -34,7 +34,6 @@ pub(crate) mod reason {
 unsafe extern "C" {
     fn simee_x86run_enter();
     fn simee_x86run_reenter();
-    fn simee_x86run_x87_store();
     static simee_x86run_miss: u8;
     static simee_x86run_poll: u8;
     static simee_x86run_interpret: u8;
@@ -42,6 +41,8 @@ unsafe extern "C" {
     static simee_x86run_indirect: u8;
     static simee_x86run_underflow: u8;
     static simee_x86run_landing: u8;
+    static simee_x86run_x87: u8;
+    static simee_x86run_x87_here: u8;
 }
 
 /// The addresses that go in the area, and where.
@@ -53,6 +54,11 @@ pub(crate) fn stubs() -> [(usize, usize); 5] {
         (area::stub::EXIT, (&raw const simee_x86run_exit).addr()),
         (area::stub::INDIRECT, (&raw const simee_x86run_indirect).addr()),
     ]
+}
+
+/// What a block calls before it uses the x87 registers, when the CPU has the guest's and when not.
+fn x87_stub(here: bool) -> usize {
+    if here { (&raw const simee_x86run_x87_here).addr() } else { (&raw const simee_x86run_x87).addr() }
 }
 
 /// What the bottom of the return stack returns to.
@@ -69,7 +75,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,x87_store,miss,poll,interpret,exit,indirect,underflow,landing",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     ".endr",
@@ -84,28 +90,13 @@ std::arch::global_asm!(
     "push r15",
     "stmxcsr gs:[{HOST_MXCSR}]",
     "mov gs:[{HOST_RSP}], rsp",
-    // The x87 registers, which are MMX's too. Outside they are the host's: the control word as it was, and nothing in
-    // use, as a function finds them (SysV x86-64 3.2.1). Loading and storing them is slow, so it is done only for a guest whose
-    // aren't in their initial state. The CPU knows that of its own: XGETBV with ECX = 1 (SDM volume 1, 13.6).
-    // After a miss that was filled they are the guest's still, and HOST_CW is known.
-    "cmp dword ptr gs:[{X87}], {X87_STAYED}",
-    "je 17f",
-    "fnstcw gs:[{HOST_CW}]",
+    // Back into a block that had the x87 registers: with SSE's in one.
     "cmp dword ptr gs:[{X87}], 0",
-    "jne 15f",
-    "mov ecx, 1",
-    "xgetbv",
-    "test al, 1",
-    "jz 17f",
-    // The host's aren't, and the guest's have to be. RFBM is x87 alone, so MXCSR and XMM stay.
-    "mov eax, 1",
-    "xor edx, edx",
-    "xrstor64 gs:[{X87_INITIAL}]",
+    "je 15f",
+    "fnstcw gs:[{HOST_CW}]",
+    "fxrstor64 gs:[{FPU}]",
     "jmp 17f",
     "15:",
-    "fxrstor64 gs:[{X87_IMAGE}]",
-    "ldmxcsr gs:[{HOST_MXCSR}]",
-    "17:",
     // Loading MXCSR is slow, so only one that isn't there already.
     "mov eax, gs:[{HOST_MXCSR}]",
     "cmp eax, gs:[{FPU} + 24]",
@@ -115,6 +106,7 @@ std::arch::global_asm!(
     ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
     "movaps xmm\\n, gs:[{FPU} + 160 + 16 * \\n]",
     ".endr",
+    "17:",
     "mov rsp, gs:[{RETURN_SP}]",
     "mov rcx, gs:[{GPR} + 8 * 1]",
     "mov rdx, gs:[{GPR} + 8 * 2]",
@@ -271,6 +263,25 @@ std::arch::global_asm!(
     "ret",
     "83:",
     "jmp 95f",
+    // Called by a block before its first x87 or MMX instruction. `Area::go` has this in the area for a guest whose registers aren't
+    // in the CPU, and the `ret` after it otherwise. FXRSTOR loads SSE's too, so the image has to have them first. Keeps every
+    // register and the flags.
+    ".p2align 4",
+    "simee_x86run_x87:",
+    ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+    "movaps gs:[{FPU} + 160 + 16 * \\n], xmm\\n",
+    ".endr",
+    "stmxcsr gs:[{FPU} + 24]",
+    "fnstcw gs:[{HOST_CW}]",
+    "fxrstor64 gs:[{FPU}]",
+    "mov gs:[{R10}], r10",
+    "lea r10, [rip + simee_x86run_x87_here]",
+    "mov gs:[{X87_STUB}], r10",
+    "mov r10, gs:[{R10}]",
+    "mov dword ptr gs:[{X87}], 1",
+    ".p2align 4",
+    "simee_x86run_x87_here:",
+    "ret",
     // Called; never return to the block, but for poll's, through `Area::go`.
     "simee_x86run_poll:",
     "mov dword ptr gs:[{REASON}], {POLL}",
@@ -323,45 +334,34 @@ std::arch::global_asm!(
     "jz 96f",
     "ldmxcsr gs:[{HOST_MXCSR}]",
     "96:",
-    "mov gs:[{RETURN_SP}], rsp",
-    "mov rsp, gs:[{HOST_RSP}]",
-    // Most misses are filled, and the vCPU goes straight back: the x87 registers stay where they are until it is known.
-    "cmp dword ptr gs:[{REASON}], {MISS}",
-    "je 24f",
-    "call simee_x86run_x87_store",
-    "24:",
-    "pop r15",
-    "pop r14",
-    "pop r13",
-    "pop r12",
-    "pop rbx",
-    "pop rbp",
-    "ret",
-    // extern "C" fn(), once after the guest was left, before anything that uses the x87 registers.
-    ".p2align 4",
-    "simee_x86run_x87_store:",
-    // The x87 registers: stored, unless they are in their initial state, and put in it. None of this raises an exception that
-    // is pending in them.
+    // The x87 registers, which are MMX's too, if a block had them loaded. Outside they are the host's: the control word as it was,
+    // and nothing in use, as a function finds them (SysV x86-64 3.2.1). None of this raises an exception that is pending in them.
+    "cmp dword ptr gs:[{X87}], 0",
+    "je 22f",
+    "fxsave64 gs:[{X87_IMAGE}]",
     "cmp dword ptr gs:[{X87_TRACKED}], 0",
     "je 18f",
-    "mov ecx, 1",
-    "xgetbv",
-    "and eax, 1",
-    "mov gs:[{X87}], eax",
-    "jz 19f",
-    "fxsave64 gs:[{X87_IMAGE}]",
+    // In their initial state for the CPU too, which then needs no time to switch threads (XINUSE: SDM volume 1, 13.6). RFBM is
+    // x87 alone, so MXCSR and XMM stay.
+    "mov eax, 1",
     "xor edx, edx",
     "xrstor64 gs:[{X87_INITIAL}]",
     "jmp 19f",
     "18:",
-    "mov dword ptr gs:[{X87}], 1",
-    "fxsave64 gs:[{X87_IMAGE}]",
     "fninit",
     "19:",
     "cmp word ptr gs:[{HOST_CW}], 0x37f",
     "je 22f",
     "fldcw gs:[{HOST_CW}]",
     "22:",
+    "mov gs:[{RETURN_SP}], rsp",
+    "mov rsp, gs:[{HOST_RSP}]",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
     "ret",
     // A `ret` with no call left, r10 and r11 as for the next. Puts rsp back, so that the next one gets here too.
     ".p2align 4",
@@ -423,7 +423,7 @@ std::arch::global_asm!(
     SAVE = const own::SAVE,
     ENTER_AT = const own::ENTER_AT,
     X87 = const own::X87,
-    X87_STAYED = const X87_STAYED,
+    X87_STUB = const area::stub::X87,
     X87_TRACKED = const own::X87_TRACKED,
     X87_IMAGE = const own::X87_IMAGE,
     X87_INITIAL = const own::X87_INITIAL,
@@ -489,25 +489,11 @@ pub(crate) fn set_gs(view: *mut u8) {
     }
 }
 
-/// `own::X87` on the way in when the guest's x87 registers are in the CPU still.
-const X87_STAYED: u32 = 2;
-
 /// The FXSAVE image's x87 part: the bytes before MXCSR, and the registers (SDM volume 1, table 10-2).
 const X87_HEAD: std::ops::Range<usize> = 0..24;
 const X87_REGISTERS: std::ops::Range<usize> = 32..160;
 /// The last instruction's opcode and addresses, in the head.
 const X87_POINTERS: std::ops::Range<usize> = 6..24;
-
-/// Control word 37Fh, status 0, every tag empty.
-const INITIAL_HEAD: [u8; 6] = [0x7f, 3, 0, 0, 0, 0];
-
-/// Whether an FXSAVE image has the x87 state FNINIT and an initializing XRSTOR leave, all of the registers zero
-/// (SDM volume 1, 13.6).
-fn is_initial(image: &[u8; 512]) -> bool {
-    let word = |i: usize| u64::from_ne_bytes(std::array::from_fn(|b| image[8 * i + b]));
-    // FCW 37Fh, and the rest 0: in this form of the tags that is "empty".
-    word(0) == 0x37f && word(1) | word(2) == 0 && (4..20).fold(0, |all, i| all | word(i)) == 0
-}
 
 impl Area {
     /// Runs from `at` until generated code needs something. The state is exact when it returns, and every register is the host's
@@ -521,7 +507,7 @@ impl Area {
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
         self.obey(memory);
-        self.go(code, memory, blocks, code.address(at.entry), simee_x86run_enter)
+        self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
     }
 
     /// Goes on after [`Left::Miss`] where the block was: the access is made if [`Area::insert`] has allowed it by now,
@@ -541,14 +527,24 @@ impl Area {
         self.obey(memory);
         // Through the stub, as if the block had called it again: r10 and r11 are still in the area.
         self.push_return(resume.site);
-        Some(self.go(code, memory, blocks, stubs()[0].1, simee_x86run_reenter))
+        Some(self.go(code, memory, blocks, stubs()[0].1, resume.x87, simee_x86run_reenter))
     }
 
-    fn go(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, mut at: usize, mut enter: unsafe extern "C" fn()) -> Left {
+    /// `x87`: `at` is in a block that expects its x87 registers in the CPU.
+    fn go(
+        &mut self,
+        code: &CodeMemory,
+        memory: &Memory,
+        blocks: &dyn Blocks,
+        mut at: usize,
+        mut x87: bool,
+        mut enter: unsafe extern "C" fn(),
+    ) -> Left {
         self.ready();
         let mut last = None;
-        let mut loaded = self.x87_in();
         loop {
+            self.put32(own::X87, x87.into());
+            self.put(area::stub::X87, x87_stub(x87) as u64);
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
             fault::guarded(&self.here, || {
@@ -560,30 +556,24 @@ impl Area {
             });
             enter = simee_x86run_enter;
             code.left(&self.pages);
-            if self.get32(own::REASON) == reason::MISS {
-                // The guest's x87 registers are in the CPU meanwhile. Compiled Rust for x86-64 has no use for them, and the
-                // kernel keeps them with the thread. `Blocks::fill` says that it may not either.
-                if self.filled(blocks, &mut last) {
-                    self.obey(memory);
-                    self.push_return(self.get(own::SITE));
-                    self.put32(own::X87, X87_STAYED);
-                    at = stubs()[0].1;
-                    enter = simee_x86run_reenter;
-                    continue;
-                }
-                // SAFETY: GS base is the area's view still, and the way out of a miss has left this to do.
-                unsafe { simee_x86run_x87_store() };
+            x87 = self.used_x87();
+            if x87 {
+                self.x87_out();
             }
-            self.x87_out(loaded);
             match self.get32(own::REASON) {
                 reason::POLL if !self.obey(memory) => {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+                reason::MISS if self.filled(blocks, &mut last) => {
+                    self.obey(memory);
+                    self.push_return(self.get(own::SITE));
+                    at = stubs()[0].1;
+                    enter = simee_x86run_reenter;
+                }
                 why => return self.left(code, blocks, why),
             }
-            loaded = self.x87_in();
         }
     }
 
@@ -634,12 +624,13 @@ impl Area {
         let offset = code.offset(at).unwrap_or_else(|| panic!("left translated code from {at:#x}, which isn't any"));
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
         let saved = self.get_flags(area::SAVED_FLAGS);
+        let x87 = self.used_x87();
         let s = self.registers_mut();
         s.rip = key.pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
         match why {
             reason::MISS => {
-                self.resume = Some(Resume { site: site as u64, begun: code.begun(offset) });
+                self.resume = Some(Resume { site: site as u64, begun: code.begun(offset), x87 });
                 let (va, access) = self.missed();
                 Left::Miss { va, access }
             }
@@ -673,43 +664,18 @@ impl Area {
         }
     }
 
-    /// Has the entry load the guest's x87 registers, unless they are in their initial state. True when it does.
-    fn x87_in(&mut self) -> bool {
-        let from = &self.registers().fpu.0;
-        let load = self.get32(own::X87_TRACKED) == 0 || !is_initial(from);
-        if load {
-            let from = *from;
-            let to = self.x87_image();
-            to[X87_HEAD].copy_from_slice(&from[X87_HEAD]);
-            to[X87_REGISTERS].copy_from_slice(&from[X87_REGISTERS]);
-            // The entry puts the right one back. A bit that doesn't exist would fault.
-            to[24..32].copy_from_slice(&[0x80, 0x1f, 0, 0, 0, 0, 0, 0]);
-        }
-        self.put32(own::X87, load.into());
-        load
+    /// Whether the last run left with the guest's x87 registers in the CPU. They are in the state by now.
+    fn used_x87(&self) -> bool {
+        self.get32(own::X87) != 0
     }
 
     /// Takes the guest's x87 registers from where the way out left them.
-    fn x87_out(&mut self, loaded: bool) {
-        let stored = self.get32(own::X87) != 0;
-        if !stored && !loaded {
-            // In their initial state, as they went in.
-            return;
-        }
+    fn x87_out(&mut self) {
         let image = *self.x87_image();
         // SAFETY: the state, as in `registers_mut`, which would drop where a miss was.
         let to = unsafe { &mut (*self.base().add(area::STATE).cast::<CpuState>()).fpu.0 };
         // The pointers to the last instruction stay when translated code ran none. When it did they are the host's addresses, and the
         // guest gets zeros, as it does from CPUs that store them only with an exception pending.
-        if !stored {
-            // They came to it, by FNINIT for one. Only the pointers may differ still, which not every CPU counts.
-            if to[..X87_POINTERS.start] != INITIAL_HEAD || to[X87_REGISTERS].iter().any(|b| *b != 0) {
-                to[X87_HEAD].fill(0);
-                to[..X87_POINTERS.start].copy_from_slice(&INITIAL_HEAD);
-                to[X87_REGISTERS].fill(0);
-            }
-            return;
-        }
         let same = to[8..16] == image[8..16];
         to[X87_HEAD.start..X87_POINTERS.start].copy_from_slice(&image[X87_HEAD.start..X87_POINTERS.start]);
         if !same {
@@ -737,9 +703,6 @@ mod tests {
         code.write(0, &block);
         area.adopt_code(&code);
         area.ready();
-        area.registers_mut().fpu.0[..INITIAL_HEAD.len()].copy_from_slice(&INITIAL_HEAD);
-        area.registers_mut().fpu.0[X87_REGISTERS].fill(0);
-        assert!(!area.x87_in() || area.get32(own::X87_TRACKED) == 0);
         area.put(own::ENTER_AT, code.address(0) as u64);
         let mut rounds: Vec<f64> = (0..15)
             .map(|_| {

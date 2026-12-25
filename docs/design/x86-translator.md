@@ -69,12 +69,10 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX registers are the host's while translated code runs, and never between: a control word or an exception that is
-  pending would reach host code. The way in and the way out load and store them only when they aren't in their initial state,
-  which XGETBV with ECX = 1 tells (16 to 47 cycles), and drop the last-instruction pointers, which are host addresses. The one
-  exception is a miss that `Blocks::fill` answers: no host code there uses x87, so they stay in the CPU. Storing them made a miss
-  with a walk 319 ns instead of 178 on an EPYC 7763.
-  `fxsave`, `fnstenv` and their kind run in the interpreter.
+- x87 and MMX state is in the host's x87 registers from a block's first instruction that uses it, which calls a stub to load it, until
+  the code leaves for Rust. Loading and storing cost over 100 cycles, and most runs need neither. The CPU's pointers to the last x87
+  instruction and its operand are host addresses then, and the guest never sees them: they read as 0 after translated code,
+  and as the guest's own after the interpreter. `fxsave`, `fnstenv` and their kind run in the interpreter.
 - `CR0.TS`, `CR0.EM` and `CR4.OSFXSR` are part of the block's mode: where they forbid an instruction, a block ends before it, and
   the interpreter raises #NM or #UD.
 
