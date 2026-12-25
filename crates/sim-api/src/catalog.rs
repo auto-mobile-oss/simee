@@ -336,7 +336,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
         // Scheduled work (#2513): `jobs` lists, or with `run` starts one job now (`call_effect` reads the list); `alarms` lists.
-        "jobs" => Act,
+        "jobs" | "media_session" => Act,
         "alarms" => Read,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
@@ -492,6 +492,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // to another assert and is put back when the reader stops: a read, which Android's is.
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
+    }
+    // `media_session` reads unless it sends a key (#2520).
+    if method == "media_session" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("get")) {
+        return Some(Effect::Read);
     }
     // `jobs` runs a job only with `run` (#2513).
     if method == "jobs" && params.get("run").is_none_or(serde_json::Value::is_null) {
@@ -815,6 +819,7 @@ pub fn group(method: &str) -> Option<Group> {
         "certs" | "cert_install" | "cert_remove" | "inspect_ca" => Network,
         "audio_state"
         | "audio_volume"
+        | "media_session"
         | "audio_route"
         | "audio_capture_start"
         | "audio_capture_stop"
