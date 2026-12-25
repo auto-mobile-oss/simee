@@ -740,6 +740,8 @@ enum Layout {
     Now,
     Wide,
     Line,
+    /// One of its own: the stub moves entries.
+    Swapped,
     Partial32,
     Partial16,
 }
@@ -784,6 +786,7 @@ struct Tables {
     now: *mut u8,
     wide: *mut u8,
     line: *mut u8,
+    swapped: *mut u8,
     partial32: *mut u8,
     partial16: *mut u8,
 }
@@ -796,6 +799,7 @@ impl Tables {
             now: page_aligned(128 << 10),
             wide: page_aligned(128 << 10),
             line: page_aligned(64 << 10),
+            swapped: page_aligned(64 << 10),
             partial32: page_aligned(16 << 10),
             partial16: page_aligned(8 << 10),
         };
@@ -818,8 +822,10 @@ impl Tables {
             let upper = page >> 63 != 0;
             // A page of the kernel's that isn't global is left out: it has no tag here, and Rust would answer for it.
             let tag = if s[2] == 0 { 0 } else if upper && s[2] & GLOBAL != 0 { page | 0x7ff } else { page | space };
-            put(self.line, 8 * set + way, tag);
-            put(self.line, 8 * set + 4 + way, s[2]);
+            for table in [self.line, self.swapped] {
+                put(table, 8 * set + way, tag);
+                put(table, 8 * set + 4 + way, s[2]);
+            }
             let p32 = (tag >> 22) as u32 ^ (self.space << 21) as u32;
             let p16 = (tag >> 22) as u16 ^ (self.space << 5) as u16;
             unsafe {
@@ -833,6 +839,7 @@ impl Tables {
         let second = match layout {
             Layout::Now => self.now,
             Layout::Wide => self.wide,
+            Layout::Swapped => self.swapped,
             _ => self.line,
         };
         area.put(SECOND, second as u64);
@@ -889,7 +896,7 @@ fn miss_stubs() -> Vec<Stub> {
         Stub { runs: vl, ..s("tags side by side, ymm16 vptestnmq", &raw const ways_avx512, Layout::Wide) },
         s("64 bytes a set, way after way", &raw const ways_line, Layout::Line),
         s("  and without lahf", &raw const ways_line_noflags, Layout::Line),
-        s("  and the hit goes to way 0", &raw const ways_line_swap, Layout::Line),
+        s("  and the hit goes to way 0", &raw const ways_line_swap, Layout::Swapped),
         s("  SSE4.1 pcmpeqq, without lahf", &raw const ways_line_sse41, Layout::Line),
         Stub { runs: avx2, ..s("  AVX2 vpcmpeqq, without lahf", &raw const ways_line_avx2, Layout::Line) },
         Stub { runs: vl, ..s("  ymm16 vpcmpeqq, without lahf", &raw const ways_line_avx512, Layout::Line) },
