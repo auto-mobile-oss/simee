@@ -1,7 +1,9 @@
 //! What the cache costs: `cargo test --release -- --ignored --nocapture speed`.
 
 use std::hint::black_box;
-use std::time::Instant;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::{Duration, Instant};
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
@@ -107,17 +109,43 @@ fn speed_host_offsets() {
     let entries: Vec<u32> = (0..1_000_000).map(|n| cache.find(&inside, &key(n)).expect("it is there").entry).collect();
     // A few places come again and again; others only once.
     for blocks in [1_000, 1_000_000] {
-        let ask = |what: &str, f: &dyn Fn(u32) -> bool| {
-            let (mut x, started) = (Mixer(0), Instant::now());
-            for _ in 0..N {
-                assert!(f(entries[x.below(blocks) as usize] + 90));
-            }
-            per(&format!("{what} of one of {blocks} blocks"), N, started);
-        };
-        ask("nothing", &|host| black_box(host) != 0);
-        ask("the guest instruction", &|host| cache.point(&inside, host).is_some());
-        ask("the number", &|host| cache.block_at(&inside, host).is_some());
-        ask("whether it is there", &|host| cache.still_has(&inside, host));
+        for threads in [1, 4] {
+            let ask = |what: &str, f: &(dyn Fn(u32) -> bool + Sync)| {
+                let started = Instant::now();
+                std::thread::scope(|s| {
+                    for t in 0..threads {
+                        let entries = &entries;
+                        s.spawn(move || {
+                            let mut x = Mixer(t);
+                            (0..N).for_each(|_| assert!(f(entries[x.below(blocks) as usize])));
+                        });
+                    }
+                });
+                per(&format!("{what} of one of {blocks} blocks, {threads} threads, each"), N, started);
+            };
+            ask("nothing", &|entry| black_box(entry) != 1);
+            ask("the guest instruction", &|entry| cache.point(&inside, entry + 90).is_some());
+            ask("the number", &|entry| cache.block_at(&inside, entry + 90).is_some());
+            ask("whether it is there", &|entry| cache.still_has(&inside, entry + 90));
+        }
+        // The number of a block's page, for who just found the block.
+        for threads in [1, 4] {
+            let started = Instant::now();
+            std::thread::scope(|s| {
+                for t in 0..threads {
+                    let (cache, inside) = (&cache, &inside);
+                    s.spawn(move || {
+                        let mut x = Mixer(t);
+                        for _ in 0..N {
+                            let k = key(x.below(blocks));
+                            let block = cache.find(inside, &k).expect("it is there");
+                            assert!(cache.page_of(inside, block).is_some());
+                        }
+                    });
+                }
+            });
+            per(&format!("finding one of {blocks} blocks and its page's number, {threads} threads, each"), N, started);
+        }
     }
 }
 
@@ -127,12 +155,12 @@ fn speed_host_offsets() {
 fn speed_lookup_beside_a_writer() {
     let grace = Grace::new(4);
     let (cache, ..) = filled(200_000, &grace);
-    let over = std::sync::atomic::AtomicBool::new(false);
+    let over = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
             let (u, mut room) = (unit(1), Room::default());
             let mut n = 0;
-            while !over.load(std::sync::atomic::Ordering::Relaxed) {
+            while !over.load(Relaxed) {
                 let k = key(200_000 + n % 1000);
                 if let Err(Refused::Full(_)) = publish(&cache, &grace, 3, &mut room, 200_000 + n % 1000, &u) {
                     break;
@@ -158,7 +186,7 @@ fn speed_lookup_beside_a_writer() {
         for r in readers {
             r.join().expect("a reader");
         }
-        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        over.store(true, Relaxed);
     });
 }
 
@@ -215,5 +243,231 @@ fn speed_link_invalidate_evict() {
         cache.evict(&grace, None, cache.evictions(), &Nowhere).expect("nobody else does");
         // The first was retired.
         println!("evicting a region of 16 MiB (80,000 blocks): {:.2} ms", started.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
+/// Code goes to memory, as much as there is of it, and a vCPU hears what it is asked.
+struct Memory {
+    code: Vec<AtomicU64>,
+    asked: [AtomicBool; VCPUS],
+}
+
+impl Host for Memory {
+    fn write(&self, at: u32, code: &[u8]) {
+        for (word, bytes) in self.code[at as usize / 8..].iter().zip(code.as_chunks().0) {
+            word.store(u64::from_le_bytes(*bytes), Relaxed);
+        }
+    }
+    fn stored(&self, _: BlockId) {}
+    fn close(&self, _: u32) {}
+    fn patch(&self, p: Patch) {
+        self.code[p.at as usize / 8].fetch_xor(p.to.into(), Relaxed);
+    }
+    fn serialize(&self) {}
+    fn forget(&self, cpu: usize) {
+        self.asked[cpu].store(true, Relaxed);
+    }
+    fn clear_write_tags(&self, _: usize, _: u64) {}
+    fn poke(&self, cpu: usize) {
+        self.asked[cpu].store(true, Relaxed);
+    }
+}
+
+const VCPUS: usize = 4;
+const SIZE: u32 = 256 << 20;
+
+/// What the vCPUs waited for the cache's lock, in ns.
+#[derive(Clone, Copy, Default)]
+struct Locked {
+    sum: u64,
+    times: u64,
+    longest: u64,
+}
+
+impl Locked {
+    /// Adds what the thread has waited since `before`, which was a wait or two.
+    fn note(&mut self, before: &mut Took) {
+        let now = waited()[Wait::Lock as usize];
+        let ns = now.ns - before.ns;
+        (self.sum, self.times, self.longest) = (self.sum + ns, self.times + now.times - before.times, self.longest.max(ns));
+        *before = now;
+    }
+
+    fn add(&mut self, other: &Locked) {
+        (self.sum, self.times, self.longest) = (self.sum + other.sum, self.times + other.times, self.longest.max(other.longest));
+    }
+
+    fn print(&self, what: &str, blocks: u64) {
+        let mean = self.sum as f64 / self.times.max(1) as f64 / 1e3;
+        let (each, longest) = (self.sum as f64 / blocks as f64, self.longest as f64 / 1e3);
+        println!("{what}: {} waits for the lock, {mean:.2} us each, {longest:.0} us the longest; {each:.0} ns a block", self.times);
+    }
+}
+
+/// What one vCPU of [`speed_four_vcpus`] did.
+#[derive(Clone, Copy, Default)]
+struct Did {
+    blocks: u64,
+    /// In `retire`, and in everything else.
+    retiring: Locked,
+    others: Locked,
+    retires: u64,
+    retire_ns: u64,
+    longest_retire: u64,
+}
+
+/// A vCPU's work beside running code: for each block that it makes a few lookups, what the block before it asked for, a link, and now and then
+/// a retirement and a store to code. `every` is the time from one block to the next, none for no pause.
+fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU64, every: Option<Duration>, lasts: Duration) -> Did {
+    let enter = || loop {
+        let Some(inside) = grace.enter(cpu) else {
+            grace.park(cpu);
+            continue;
+        };
+        let mut stays = true;
+        while stays && host.asked[cpu].swap(false, Relaxed) {
+            stays = inside.point() == Polled::GoOn;
+        }
+        if stays {
+            return inside;
+        }
+    };
+    let (mut did, mut x, mut before) = (Did::default(), Mixer(cpu as u64), waited()[Wait::Lock as usize]);
+    let mut u = Unit { code: vec![0; 368], ..unit(1) };
+    (u.code[8], u.code[16]) = (100, 100);
+    let mut room = Room::default();
+    let mut recent = [(key(0), 0); 64];
+    let mut later = Vec::new();
+    let (mut n, mut left) = (0, 0);
+    let mut from = None;
+    let started = Instant::now();
+    while started.elapsed() < lasts {
+        // A page of code at a time.
+        if left == 0 {
+            (n, left) = (next.fetch_add(20, Relaxed), 20);
+        }
+        (n, left) = (n + 1, left - 1);
+        let k = key(n - 1);
+        u.exits[0] = Exit { at: 8, kind: if n.is_multiple_of(20) { ExitKind::OtherPage } else { ExitKind::SamePage }, target: key(n).pc };
+
+        let inside = enter();
+        for _ in 0..5 {
+            black_box(cache.find(&inside, &recent[x.below(64) as usize].0));
+        }
+        assert!(cache.find(&inside, &k).is_none());
+        // Accesses that miss, in the blocks it is in, and the exit it leaves through at last.
+        for _ in 0..3 {
+            let (_, entry) = recent[x.below(did.blocks.clamp(1, 64)) as usize];
+            black_box(cache.point(&inside, entry + 60));
+            did.others.note(&mut before);
+        }
+        if let Some(entry) = from.take() {
+            from = cache.block_at(&inside, entry + 12).map(|b| b.0);
+            did.others.note(&mut before);
+        }
+        drop(inside);
+
+        let page = cache.page(&k);
+        did.others.note(&mut before);
+        loop {
+            let source = cache.watch(k.frame, !0).clear(cache, grace, Some(cpu), host).wait(cache, host);
+            did.others.note(&mut before);
+            let inside = enter();
+            let made = cache.publish(&inside, &mut room, &source, &Made { key: &k, page, unit: &u }, host);
+            drop(inside);
+            did.others.note(&mut before);
+            match made {
+                Err(Refused::Full(seen)) => {
+                    let _ = cache.evict(grace, Some(cpu), seen, host);
+                    did.others.note(&mut before);
+                }
+                made => {
+                    // Another vCPU's store may have been in the way.
+                    assert!(made != Err(Refused::Broken));
+                    break;
+                }
+            }
+        }
+        did.blocks += 1;
+        if did.blocks.is_multiple_of(250) {
+            let started = Instant::now();
+            cache.retire(500, grace, host);
+            let ns = started.elapsed().as_nanos() as u64;
+            did.retiring.note(&mut before);
+            (did.retires, did.retire_ns, did.longest_retire) = (did.retires + 1, did.retire_ns + ns, did.longest_retire.max(ns));
+        }
+
+        let inside = enter();
+        let Some(block) = cache.find(&inside, &k) else {
+            from = None;
+            continue;
+        };
+        black_box(cache.page_of(&inside, block));
+        did.others.note(&mut before);
+        if let Some(from) = from {
+            let link = Link { from: BlockId(from), exit: 0, to: block.id };
+            if cache.link(link, host) == Linked::Later {
+                later.push(link);
+            }
+            did.others.note(&mut before);
+            if later.len() == 64 {
+                cache.link_all(&later, host);
+                later.clear();
+                did.others.note(&mut before);
+            }
+        }
+        drop(inside);
+        recent[did.blocks as usize % 64] = (k, block.entry);
+        from = Some(block.entry);
+        if did.blocks.is_multiple_of(500) {
+            let (k, _) = recent[x.below(64) as usize];
+            let _ = cache.store(k.frame + k.pc % 4096, 8, host, || ());
+            did.others.note(&mut before);
+        }
+        if let Some(every) = every {
+            while started.elapsed() < every * did.blocks as u32 {
+                std::hint::spin_loop();
+            }
+        }
+    }
+    did
+}
+
+/// The lock under what four vCPUs do to it, once every region has been filled: as many blocks as Android's boot makes, and as many as can be.
+#[test]
+#[ignore = "a measurement"]
+fn speed_four_vcpus() {
+    let grace = Grace::new(VCPUS);
+    let cache = Cache::new(SIZE, PAGES as usize, VCPUS).expect("room");
+    let code = (0..SIZE / 8).map(|_| AtomicU64::new(0)).collect();
+    let host = Memory { code, asked: [const { AtomicBool::new(false) }; VCPUS] };
+    let next = AtomicU64::new(0);
+    let round = |every, lasts| {
+        let all: Vec<Did> = std::thread::scope(|s| {
+            let (cache, grace, host, next) = (&cache, &grace, &host, &next);
+            let all: Vec<_> = (0..VCPUS).map(|c| s.spawn(move || vcpu(c, cache, grace, host, next, every, lasts))).collect();
+            all.into_iter().map(|t| t.join().expect("a vCPU")).collect()
+        });
+        let mut sum = Did::default();
+        for d in &all {
+            sum.retiring.add(&d.retiring);
+            sum.others.add(&d.others);
+            (sum.blocks, sum.retires, sum.retire_ns) = (sum.blocks + d.blocks, sum.retires + d.retires, sum.retire_ns + d.retire_ns);
+            sum.longest_retire = sum.longest_retire.max(d.longest_retire);
+        }
+        sum
+    };
+    // Until it is full.
+    while next.load(Relaxed) < u64::from(SIZE / 368) {
+        round(None, Duration::from_millis(200));
+    }
+    let paced = Some(Duration::from_secs(1) / 15_000);
+    for (what, every, lasts) in [("15,000 blocks a second each", paced, 8), ("flat out", None, 4)] {
+        let did = round(every, Duration::from_secs(lasts));
+        println!("{what}: {:.0} blocks a second", did.blocks as f64 / lasts as f64);
+        did.others.print("  all but retiring", did.blocks);
+        did.retiring.print("  retiring", did.blocks);
+        let (each, longest) = (did.retire_ns as f64 / did.retires as f64 / 1e3, did.longest_retire as f64 / 1e3);
+        println!("  {} retirements: {each:.1} us each, {longest:.0} us the longest", did.retires);
     }
 }
