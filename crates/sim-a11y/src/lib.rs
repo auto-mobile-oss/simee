@@ -28,6 +28,7 @@ pub mod ios_ax;
 pub mod ios_dupes;
 pub mod ios_identity;
 pub mod ios_owner;
+pub mod ios_press;
 mod ios_windows;
 pub mod ios_wire;
 pub mod keyboard;

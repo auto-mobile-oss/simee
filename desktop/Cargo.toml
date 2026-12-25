@@ -189,6 +189,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-blockmath]
 opt-level = 0
+[profile.ci.package.simee-emu-erofsmath]
+opt-level = 0
 [profile.ci.package.simee-emu-proto]
 opt-level = 0
 [profile.ci.package.simee-emu-rammap]

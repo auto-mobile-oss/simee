@@ -1,15 +1,20 @@
 //! One vCPU's loop: requests, the timer, interrupts, `hlt`, and an instruction or a block at a time in between.
 
 use std::fmt::Write;
+use std::sync::PoisonError;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeMode, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
-use crate::irq::{Irq, Start, request};
+use crate::count::{Count, Why};
+use crate::idle::Spin;
+use crate::irq::Irq;
+use crate::mailbox::request;
 use crate::mmu::Bus;
+use crate::spent::Part;
 use crate::time::NEVER;
 use crate::translate::Ahead;
 use crate::{Board, End, Inner, Registers};
@@ -105,6 +110,8 @@ pub(crate) struct Vcpu<'a> {
     pub bus: Bus<'a>,
     pub decoded: Decoded,
     pub ahead: Ahead,
+    spin: Spin,
+    pub count: Option<Box<Count>>,
     /// The timer as `deadline` was worked out from it: what the APIC said, and the TSC's offset.
     timer: (Option<Wake>, u64),
     /// The counter's value when it is due.
@@ -125,10 +132,24 @@ impl<'a> Vcpu<'a> {
             }
             None => Registers::Own(Box::new(s)),
         };
-        Vcpu { inner, cpu, regs, bus, decoded: Decoded::new(), ahead: Ahead::default(), timer: (None, 0), deadline: NEVER, armed: NEVER }
+        Vcpu {
+            inner,
+            cpu,
+            regs,
+            bus,
+            decoded: Decoded::new(),
+            ahead: Ahead::default(),
+            spin: Spin::default(),
+            count: Count::new(),
+            timer: (None, 0),
+            deadline: NEVER,
+            armed: NEVER,
+        }
     }
 
     pub fn run(mut self) -> End {
+        self.bus.counters.spent.start(self.count.is_some());
+        self.publish_counters();
         self.bus.enter();
         let end = loop {
             if let Some(end) = self.once() {
@@ -136,11 +157,18 @@ impl<'a> Vcpu<'a> {
             }
         };
         self.inner.alarm.set(self.cpu, NEVER);
+        self.bus.counters.spent.end();
         self.publish_counters();
+        let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
+        if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
+            profile += &self.ahead.checks.report();
+        }
+        *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = profile;
         end
     }
 
-    fn publish_counters(&self) {
+    fn publish_counters(&mut self) {
+        self.bus.counters.spent.collect();
         *self.inner.counters(self.cpu) = self.bus.counters;
     }
 
@@ -218,35 +246,14 @@ impl<'a> Vcpu<'a> {
             self.forget_timer();
         }
         if bits & request::MAIL != 0 {
-            match self.bus.irq.collect(mail) {
-                Some(Start::Init) => self.init(),
-                // Only a CPU that waits for it takes one (SDM 10.4.4.1).
-                Some(Start::At(page)) if self.regs.get().activity == Activity::WaitForSipi => {
-                    let s = self.regs.get_mut();
-                    let cs = &mut s.seg[seg::CS];
-                    cs.selector = u16::from(page) << 8;
-                    cs.base = u64::from(page) << 12;
-                    s.rip = 0;
-                    s.activity = Activity::Running;
-                }
-                _ => {}
+            let orders = self.bus.irq.collect(mail);
+            self.bus.end_refused();
+            let s = self.regs.get_mut();
+            if orders.apply(s, self.cpu == 0) {
+                self.bus.flush(s, Flush::All);
             }
         }
         None
-    }
-
-    /// INIT: as after a reset, but for what SDM table 11-1 says it keeps.
-    fn init(&mut self) {
-        let old = self.regs.get_mut();
-        let mut s = CpuState::reset(self.cpu == 0);
-        s.fpu = old.fpu.clone();
-        // CD and NW stay as they were.
-        const CACHES: u64 = 3 << 29;
-        s.cr0 = s.cr0 & !CACHES | old.cr0 & CACHES;
-        // The MSRs stay, but for EFER.
-        s.msr = emu_x86cpu::Msrs { efer: s.msr.efer, ..old.msr };
-        *old = s;
-        self.bus.flush(old, Flush::All);
     }
 
     /// Brings the local APIC's timer up to now.
@@ -294,6 +301,8 @@ impl<'a> Vcpu<'a> {
 
     /// Sleeps until there may be something to do: a request, or the timer.
     fn wait(&mut self) {
+        let halted = self.regs.get().activity != Activity::WaitForSipi;
+        let before = self.bus.counters.spent.turn_to(if halted { Part::Halted } else { Part::Unstarted });
         self.publish_counters();
         // This thread keeps the time itself, which saves waking the other one.
         self.arm(NEVER);
@@ -303,15 +312,26 @@ impl<'a> Vcpu<'a> {
             Registers::Own(_) => self.inner.mail[self.cpu].bell.wait(until),
             Registers::Area(area) => area.wait(until),
         }
+        self.bus.counters.spent.back_to(before);
         self.bus.enter();
         if self.inner.source.now() >= self.deadline {
             self.expire();
+            // A request does that itself.
+            self.publish_counters();
         }
         self.forget_timer();
     }
 
+    /// Notes for [`Count`] why the next instruction is the interpreter's.
+    pub fn because(&mut self, why: Why) {
+        if let Some(count) = &mut self.count {
+            count.why = why;
+        }
+    }
+
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
     pub fn instruction(&mut self) -> Result<(), Stop> {
+        self.bus.counters.spent.enter(Part::Interpreting);
         let s = self.regs.get();
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
@@ -321,19 +341,46 @@ impl<'a> Vcpu<'a> {
             return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
-        turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ())
+        if let Some(count) = &mut self.count {
+            count.interprets(None);
+        }
+        let done = turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ());
+        self.bus.counters.spent.leave(Part::Rest);
+        done
     }
 
     /// The same for one that is decoded, with no trap after it.
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Stop> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
-        let s = self.regs.get_mut();
-        match step(s, &mut self.bus, &known.insn) {
-            Ok(Step::Unsupported) => Err(Stop::Unsupported),
-            Ok(_) => Ok(()),
-            Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+        if let Some(count) = &mut self.count {
+            count.interprets(Some(&known.insn));
+            self.bus.counters.spent.enter(Part::Interpreting);
+            if known.insn.op() == Op::Pause {
+                self.bus.counters.spent.pause(&mut count.paused, known.pc, self.bus.counters.interpreted);
+            }
         }
+        let s = self.regs.get_mut();
+        if known.insn.op() == Op::Pause && self.spin.round(s.rip) {
+            self.bus.counters.yields += 1;
+            self.bus.outside(|b| {
+                let before = b.counters.spent.turn_to(Part::Spinning);
+                std::thread::yield_now();
+                b.counters.spent.back_to(before);
+            });
+        }
+        // Unlike a POPF or an IRET, one that turns TF on has its trap at once.
+        let done = if matches!(known.insn.op(), Op::Sysret | Op::Sysretq) && s.gpr[11] & rflags::TF != 0 {
+            turn(s, &mut self.bus, self.inner.decodes).map(|_| ())
+        } else {
+            match step(s, &mut self.bus, &known.insn) {
+                Ok(Step::Unsupported) => Err(Stop::Unsupported),
+                Ok(_) => Ok(()),
+                Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+            }
+        };
+        self.bus.counters.spent.leave(Part::Rest);
+        done
     }
 
     fn stopped(&self, stop: Stop) -> End {
@@ -360,5 +407,59 @@ impl<'a> Vcpu<'a> {
             s.gdt.base, s.gdt.limit, s.idt.base, s.idt.limit, s.tr.selector, s.tr.base
         );
         End::Shutdown(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use emu_lapic::Delivery;
+    use emu_x86interp::By;
+
+    use super::*;
+    use crate::mmu::tests::{Rig, kernel};
+
+    /// The way up from an INIT turns paging on, which empties the TLB as well. So this looks at the TLB before that.
+    #[test]
+    fn after_an_init_the_tlb_is_empty() {
+        const AT: u64 = 0x9_0000;
+        // 16 KiB on, by the page table that `Rig` has: present, writable, for users, and global.
+        const ENTRY: u64 = 0x4000 + (AT >> 12) * 8;
+        let r = Rig::new(2);
+        let put = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
+        for global in [0, 0x100] {
+            let mut cpu = Vcpu::new(&r.inner, 1, &r.devices, kernel());
+            cpu.bus.enter();
+            let word = |cpu: &mut Vcpu<'_>| {
+                let mut word = [0; 8];
+                cpu.bus.read(&kernel(), AT, By::Supervisor, &mut word).map(|()| u64::from_le_bytes(word))
+            };
+            put(AT, 1);
+            put(AT + 0x4000, 2);
+            put(ENTRY, AT | 7 | global);
+            assert_eq!(word(&mut cpu), Ok(1));
+            put(ENTRY, (AT + 0x4000) | 7 | global);
+            assert_eq!(word(&mut cpu), Ok(1), "from the TLB");
+            r.inner.mail[1].post(Delivery::Init, 0, false);
+            assert!(cpu.requests().is_none());
+            assert_eq!(cpu.regs.get().activity, Activity::WaitForSipi);
+            assert_eq!(word(&mut cpu), Ok(2), "from the page table");
+        }
+    }
+
+    /// The same for the TLB of translated code, which hears of it before the vCPU's next block.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn after_an_init_the_areas_tlb_is_to_be_emptied() {
+        use crate::translate::Translator;
+
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let mut cpu = Vcpu::new(&r.inner, 1, &r.devices, kernel());
+        cpu.bus.enter();
+        cpu.request(request::MAIL);
+        assert_eq!(cpu.bus.flushes, []);
+        assert!(r.inner.mail[1].leave(Delivery::Init, 0, false));
+        cpu.request(request::MAIL);
+        assert_eq!(cpu.bus.flushes, [Flush::All]);
     }
 }
