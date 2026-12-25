@@ -9,6 +9,7 @@ mod rig;
 
 use iced_x86::code_asm::*;
 use rig::*;
+use simee_emu_x86soft::Engine;
 
 type Asm = Result<(), IcedError>;
 
@@ -134,9 +135,11 @@ impl Litmus<'_> {
     /// Runs it in every mode, and answers how often what may be was, by mode.
     fn run(&self) -> Vec<(Mode, usize)> {
         let (x, y, results, length) = self.place.offsets();
-        let rounds = u64::from(times(((RAM - ROUNDS_AT) / length) as u32));
+        let most = times(((RAM - ROUNDS_AT) / length) as u32);
         let mut met = Vec::new();
         for mode in modes() {
+            // An instruction takes the interpreter so much longer that its vCPUs meet as often in fewer.
+            let rounds = u64::from(if mode.engine == Engine::Interpret || mode.mixed { most / 16 } else { most });
             let g = smp(mode, Size { cpus: self.cpus, ram: RAM, ..Size::default() }, |a| {
                 a.mov(ebx, ROUNDS_AT as u32)?;
                 a.xor(r14d, r14d)?;

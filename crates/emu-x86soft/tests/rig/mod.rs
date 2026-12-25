@@ -116,6 +116,8 @@ pub struct Guest {
     pub ports: Arc<Ports>,
     pub machine: Arc<Machine>,
     cpus: usize,
+    /// How long it may take.
+    pub patience: Duration,
 }
 
 /// How large a guest is.
@@ -189,7 +191,7 @@ impl Guest {
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
-        let g = Guest { ram, ports, machine, cpus: size.cpus };
+        let g = Guest { ram, ports, machine, cpus: size.cpus, patience: Duration::from_secs(60) };
         g.ram.write(CODE, code).expect("in RAM");
         for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);
@@ -299,7 +301,7 @@ impl Guest {
         u64::from_le_bytes(word)
     }
 
-    /// Runs it to its end. One that takes over a minute is stopped, and fails the test.
+    /// Runs it to its end. One that takes over [`Guest::patience`] is stopped, and fails the test.
     pub fn run(&self) -> Ran {
         self.run_beside(|| ())
     }
@@ -309,7 +311,7 @@ impl Guest {
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
             let watchdog = scope.spawn(move || {
-                let late = wait.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                let late = wait.recv_timeout(self.patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
                 if late {
                     self.machine.stop();
                 }
@@ -525,4 +527,18 @@ pub fn now(a: &mut CodeAssembler) -> Result<(), IcedError> {
 /// Fewer rounds without optimization, so that a test takes seconds.
 pub fn times(rounds: u32) -> u32 {
     if cfg!(debug_assertions) { rounds / 10 } else { rounds }
+}
+
+/// The CPU time this process has used, to a hundredth of a second.
+#[cfg(target_os = "linux")]
+pub fn cpu_time() -> Duration {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("procfs");
+    // After the name, which may have spaces: the state is the third field, and the ticks the 14th and 15th.
+    let ticks = stat.rsplit(')').next().expect("a name").split_whitespace().skip(11).take(2);
+    Duration::from_millis(10 * ticks.map(|t| t.parse::<u64>().expect("ticks")).sum::<u64>())
+}
+
+/// Words that the vCPUs share, each in a line of its own.
+pub const fn word(n: u64) -> u64 {
+    SHARED + 64 * n
 }

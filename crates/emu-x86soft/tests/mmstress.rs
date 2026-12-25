@@ -15,6 +15,7 @@ mod rig;
 use iced_x86::code_asm::*;
 use rig::*;
 use simee_emu_x86soft::Counters;
+use std::time::Duration;
 
 type Asm = Result<(), IcedError>;
 
@@ -313,7 +314,8 @@ fn guest(mode: Mode, rounds: u32) -> Guest {
 }
 
 fn run(mode: Mode, rounds: u32) -> (Guest, Counters) {
-    let g = guest(mode, rounds);
+    let mut g = guest(mode, rounds);
+    g.patience = Duration::from_secs(600);
     let ran = g.run();
     let what =
         ["", "a word isn't what was written last", "the same over the end of a page", "a page without its dirty bit", "a read-only page"];

@@ -14,11 +14,6 @@ type Asm = Result<(), IcedError>;
 const FIXED: u8 = 0x41;
 const FLUSH: u8 = 0x51;
 
-/// Words that the vCPUs share, each in a line of its own.
-const fn word(n: u64) -> u64 {
-    SHARED + 64 * n
-}
-
 /// With real mode's own registers, and the state a startup IPI leaves (SDM 10.4.4.1, table 11-1).
 #[test]
 fn a_startup_ipi_starts_real_mode_code_at_its_page() {
