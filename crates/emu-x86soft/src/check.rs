@@ -88,6 +88,8 @@ pub(crate) struct Trace {
     writes: Vec<(u64, u8)>,
     /// Why it ends before the block may.
     cut: Option<Short>,
+    /// The last access that the interpreter got no page for.
+    fault: Option<(u64, Exception)>,
 }
 
 struct At {
@@ -122,12 +124,13 @@ struct Aside<'a, 'b> {
     cut: bool,
     /// The page that the block is in: its linear address by 4 KiB, and its frame.
     code: Option<(u64, u64)>,
+    fault: Option<(u64, Exception)>,
 }
 
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, code: None };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, code: None, fault: None };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
@@ -171,7 +174,11 @@ impl Trace {
         }
         // Generated code may be further in a long `rep` than this.
         let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut }
+        Trace { states, path, images, writes: aside.writes, cut, fault: aside.fault }
+    }
+
+    pub fn fault(&self) -> Option<(u64, Exception)> {
+        self.fault
     }
 
     /// Whether generated code that stopped with `s` has done the same.
@@ -243,6 +250,10 @@ fn repeats_a_string(insn: &Insn) -> bool {
 const NOTHING: Exception = Exception::protection(0);
 
 impl Aside<'_, '_> {
+    fn translate(&mut self, s: &CpuState, at: u64, access: Access) -> Result<u64, Exception> {
+        self.bus.translate(s, at, access).inspect_err(|e| self.fault = Some((at, *e)))
+    }
+
     /// Reads the bytes at `at` and answers where each is.
     fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
         let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
@@ -252,7 +263,7 @@ impl Aside<'_, '_> {
             if part.is_empty() {
                 continue;
             }
-            let place = self.bus.translate(s, at, access)?;
+            let place = self.translate(s, at, access)?;
             if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
                 return Err(NOTHING);
@@ -287,7 +298,7 @@ impl Env for Aside<'_, '_> {
         let (number, offset) = (at >> 12, at & 0xfff);
         let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
         if self.code.is_none() {
-            self.code = Some((number, self.bus.translate(s, at, Access { kind: Operation::Fetch, by })? & !0xfff));
+            self.code = Some((number, self.translate(s, at, Access { kind: Operation::Fetch, by })? & !0xfff));
         }
         let len = into.len().min(0x1000 - offset as usize);
         match self.code {

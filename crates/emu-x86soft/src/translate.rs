@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
-use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
+use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{MAX_LEN, Model};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
@@ -462,9 +462,31 @@ impl Vcpu<'_> {
         if self.bus.has_unsettled() {
             return None;
         }
+        let pc = self.regs.get().rip;
         let left = self.start_inside(code, inside, block);
-        let verdict = trace.map(|t| t.compare(self.regs.get(), self.bus.memory, &left));
+        let verdict = trace.map(|t| match t.compare(self.regs.get(), self.bus.memory, &left) {
+            Verdict::Wrong(wrong) => Verdict::Wrong(format!("{wrong}\n{}", self.shown(code, inside, block, pc, t.fault()))),
+            verdict => verdict,
+        });
         Some((left, verdict))
+    }
+
+    /// What tells a stale TLB entry from a block that is at the wrong address, for a report. `pc` is where the vCPU was as `block` began,
+    /// and `fault` the access that stopped the interpreter.
+    fn shown(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, pc: u64, fault: Option<(u64, Exception)>) -> String {
+        let Registers::Area(area) = &self.regs else { unreachable!("a translator has areas") };
+        let s = area.registers();
+        let mut text = match code.translator.cache.point(inside, block.entry) {
+            Some((key, _)) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
+            None => format!("block {} at {:x} isn't there", block.id.0, block.entry),
+        };
+        text += &format!("\nthe interpreter's fault: {fault:x?}\nthe last invalidation: {:x?}", self.bus.last_dropped());
+        for (what, va) in [("the block", Some(pc)), ("the fault", fault.map(|f| f.0))] {
+            if let Some(va) = va {
+                text += &format!("\n{what}'s page, {va:x}: {}; generated code's TLB: {}", self.bus.shown(s, va), area.shown(va));
+            }
+        }
+        text
     }
 
     /// Does to the area's TLB what instructions and exceptions did to the interpreter's.
@@ -724,7 +746,12 @@ mod tests {
         cpu.pass_on();
         let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = missed.expect_err("nothing is mapped there");
-        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
+        let said = said.downcast_ref::<String>().expect("a report");
+        for part in
+            ["went where the interpreter didn't", "is of Key { pc: 91000", "the block's page, 91000", "known: nothing", "Page { va: 91000"]
+        {
+            assert!(said.contains(part), "{part} isn't in: {said}");
+        }
     }
 
     /// The same for the block's own page, which the store in the block is the first to find changed.
