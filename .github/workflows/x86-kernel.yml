@@ -32,3 +32,7 @@ jobs:
         run: |
           lscpu | grep 'Model name'
           SIMEE_X86_ENGINE=interpret SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_says
+      - name: Translated code
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_says
