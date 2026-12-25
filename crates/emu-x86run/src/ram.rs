@@ -187,34 +187,45 @@ pub fn aligned_pieces(at: usize, len: usize) -> impl Iterator<Item = (usize, usi
     })
 }
 
+/// Whether an access is one of [`aligned_pieces`] by itself, as nearly all are.
+#[inline]
+fn is_whole(at: usize, len: usize) -> bool {
+    matches!(len, 1 | 2 | 4 | 8) && at.is_multiple_of(len)
+}
+
 /// Copies what is at `from` to `into`, in [`aligned_pieces`].
 ///
 /// # Safety
 ///
 /// `from` has as many bytes, mapped, which everybody else uses atomically or through a guest.
+#[inline]
 unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
-    const O: Ordering = Ordering::Acquire;
-    if let Ok(word) = <&mut [u8; 8]>::try_from(&mut *into)
-        && from.addr().is_multiple_of(8)
-    {
-        // Most of a walk's, and many others.
-        // SAFETY: as below.
-        *word = unsafe { AtomicU64::from_ptr(from.cast()) }.load(O).to_ne_bytes();
-        return;
-    }
-    for (i, size) in aligned_pieces(from.addr(), into.len()) {
-        let to = &mut into[i..i + size];
+    if is_whole(from.addr(), into.len()) {
         // SAFETY: the caller's, and it is aligned.
-        unsafe {
-            let from = from.add(i);
-            match size {
-                1 => to[0] = AtomicU8::from_ptr(from).load(O),
-                2 => to.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(O).to_ne_bytes()),
-                4 => to.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(O).to_ne_bytes()),
-                _ => to.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(O).to_ne_bytes()),
-            }
-        }
+        return unsafe { load(from, into) };
     }
+    let (head, words) = middle(from.addr(), into.len());
+    let (first, rest) = into.split_at_mut(head);
+    let (words, last) = rest.split_at_mut(words);
+    for (i, size) in aligned_pieces(from.addr(), first.len()) {
+        // SAFETY: as above.
+        unsafe { load(from.add(i), &mut first[i..i + size]) };
+    }
+    let end = head + words.len();
+    for (i, word) in words.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        // SAFETY: as above.
+        *word = unsafe { AtomicU64::from_ptr(from.add(head + 8 * i).cast()) }.load(Ordering::Acquire).to_ne_bytes();
+    }
+    for (i, size) in aligned_pieces(0, last.len()) {
+        // SAFETY: as above, and `from + end` is a multiple of 8 when there is any left.
+        unsafe { load(from.add(end + i), &mut last[i..i + size]) };
+    }
+}
+
+/// How many bytes of `len` at address `at` come before the first whole word, and how many whole words' bytes follow.
+fn middle(at: usize, len: usize) -> (usize, usize) {
+    let head = (at.wrapping_neg() % 8).min(len);
+    (head, (len - head) & !7)
 }
 
 /// Copies `from` to `to`, as [`copy_out`].
@@ -222,28 +233,67 @@ unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
 /// # Safety
 ///
 /// As for [`copy_out`].
+#[inline]
 unsafe fn copy_in(to: *mut u8, from: &[u8]) {
-    const O: Ordering = Ordering::Release;
-    if let Ok(word) = from.try_into()
-        && to.addr().is_multiple_of(8)
-    {
-        // SAFETY: as below.
-        return unsafe { AtomicU64::from_ptr(to.cast()) }.store(u64::from_ne_bytes(word), O);
-    }
-    for (i, size) in aligned_pieces(to.addr(), from.len()) {
-        // The low `size` bytes, on a host of either order.
-        let mut word = [0; 8];
-        word[..size].copy_from_slice(&from[i..i + size]);
-        let word = u64::from_le_bytes(word);
+    if is_whole(to.addr(), from.len()) {
         // SAFETY: the caller's, and it is aligned.
-        unsafe {
-            let to = to.add(i);
-            match size {
-                1 => AtomicU8::from_ptr(to).store(word as u8, O),
-                2 => AtomicU16::from_ptr(to.cast()).store((word as u16).to_le(), O),
-                4 => AtomicU32::from_ptr(to.cast()).store((word as u32).to_le(), O),
-                _ => AtomicU64::from_ptr(to.cast()).store(word.to_le(), O),
-            }
+        return unsafe { store(to, from) };
+    }
+    let (head, words) = middle(to.addr(), from.len());
+    let (first, rest) = from.split_at(head);
+    let (words, last) = rest.split_at(words);
+    for (i, size) in aligned_pieces(to.addr(), first.len()) {
+        // SAFETY: as above.
+        unsafe { store(to.add(i), &first[i..i + size]) };
+    }
+    let end = head + words.len();
+    for (i, word) in words.as_chunks::<8>().0.iter().enumerate() {
+        // SAFETY: as above.
+        unsafe { AtomicU64::from_ptr(to.add(head + 8 * i).cast()) }.store(u64::from_ne_bytes(*word), Ordering::Release);
+    }
+    for (i, size) in aligned_pieces(0, last.len()) {
+        // SAFETY: as in `copy_out`.
+        unsafe { store(to.add(end + i), &last[i..i + size]) };
+    }
+}
+
+/// One load of 1, 2, 4 or 8 bytes.
+///
+/// # Safety
+///
+/// As for [`copy_out`], and `from` is a multiple of the length.
+#[inline]
+unsafe fn load(from: *mut u8, to: &mut [u8]) {
+    const O: Ordering = Ordering::Acquire;
+    // SAFETY: the caller's.
+    unsafe {
+        match to.len() {
+            1 => to[0] = AtomicU8::from_ptr(from).load(O),
+            2 => to.copy_from_slice(&AtomicU16::from_ptr(from.cast()).load(O).to_ne_bytes()),
+            4 => to.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(O).to_ne_bytes()),
+            _ => to.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(O).to_ne_bytes()),
+        }
+    }
+}
+
+/// One store, as [`load`].
+///
+/// # Safety
+///
+/// As for [`load`].
+#[inline]
+unsafe fn store(to: *mut u8, from: &[u8]) {
+    const O: Ordering = Ordering::Release;
+    fn word<const N: usize>(from: &[u8]) -> [u8; N] {
+        from.try_into().expect("as many bytes")
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        match from.len() {
+            1 => AtomicU8::from_ptr(to).store(from[0], O),
+            2 => AtomicU16::from_ptr(to.cast()).store(u16::from_ne_bytes(word(from)), O),
+            4 => AtomicU32::from_ptr(to.cast()).store(u32::from_ne_bytes(word(from)), O),
+            _ => AtomicU64::from_ptr(to.cast()).store(u64::from_ne_bytes(word(from)), O),
         }
     }
 }
