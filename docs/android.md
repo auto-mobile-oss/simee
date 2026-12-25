@@ -2485,6 +2485,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   lowest load (18) still posted 328 frames with 15% janky. SurfaceFlinger kept one PID through every
   Vulkan run with nothing in the crash buffer. The glasses streaming repro can't run on r7 or
   r8: neither carries the `ai_glasses_compatible` tag nor the Glasses apps.
+- **The NAT acknowledges a guest's data at once.** smoltcp's default waits 10 ms before it
+  acknowledges less than a full segment. A guest socket with Nagle on holds its next small write
+  until then, so a request sent as headers and then a small body took 10 ms more. Two one-byte
+  writes 2 ms or so apart from the guest's `nc` reached the host 12.1 ms apart before and 3.4 ms
+  after (medians of 120, API 36, M3 Max, not a quiet host, 2026-12-25). Bulk transfers are as fast:
+  200 MB up at 793 and 812 MB/s, down at 2.79 and 2.80 GB/s, medians of 24 before and after (#3936).
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is
