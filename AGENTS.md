@@ -3,8 +3,9 @@
 iOS simulator and Android emulator devices from one Rust core. The iOS backend drives the host's
 simulator service directly (device lifecycle, apps, framebuffer, HID input) with no stock simulator
 app; the Android backend is `emu`, simee's own Android emulator on Hypervisor.framework that boots
-unmodified SDK system images and matches the stock emulator's board, ports and console. The goal
-for both is to match the stock tools exactly and then exceed them.
+the SDK's own system images (what it changes in memory: docs/android.md) and matches the stock
+emulator's board, ports and console. The goal for both is to match the stock tools exactly and then
+exceed them.
 
 ## Working rules
 
