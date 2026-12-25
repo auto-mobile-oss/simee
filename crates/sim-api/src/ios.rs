@@ -7941,6 +7941,8 @@ mod tests {
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
                 }
                 "navigate_to" => p["screen"] = json!("Home"),
+                "nav_graph" => p["action"] = json!("read"),
+                "explore" => p["mode"] = json!("hybrid"),
                 "set_ui_state" => {
                     p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
                     p["direction"] = json!("down");

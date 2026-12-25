@@ -196,7 +196,7 @@ fn a_way_that_leads_elsewhere_now_is_reported_and_counted_against() {
     assert!(!broken.is_empty() && broken.iter().all(|t| t["to"] == "About" || t["from"] == "About"), "{checked}");
     let g = r.call("nav_graph", json!({})).expect("graph");
     let failures = g["transitions"].as_array().expect("t").iter().find(|t| t["id"] == about).map(|t| t["failures"].clone());
-    assert_eq!(failures, Some(json!(2)));
+    assert_eq!(failures, Some(json!(3)), "asked for, checked, and on the way to check what leaves About");
 }
 
 #[test]

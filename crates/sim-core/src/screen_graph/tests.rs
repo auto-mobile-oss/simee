@@ -101,7 +101,7 @@ fn a_point_becomes_the_element_there() {
 
 #[test]
 fn a_permission_prompt_over_an_ios_app_is_not_one_of_its_screens() {
-    let text = |t: &str, class: &str| json!({"key": t, "role": "text", "label": t, "native": {"class": class}, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "children": []});
+    let text = |t: &str, class: &str| json!({"key": t, "role": if class == "UIView" { "heading" } else { "text" }, "label": t, "native": {"class": class}, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "children": []});
     let window = |id: i64, kind: &str, app: &str, says: &str| {
         json!({"id": id, "kind": kind, "app": app, "display": 0, "layer": id, "focused": kind == "app", "active": kind == "app", "pip": false,
             "hash": "", "bounds": {"x": 0, "y": 0, "width": 400, "height": 1000}, "root": text(says, if kind == "alert" { "UIAlertController" } else { "UIView" })})

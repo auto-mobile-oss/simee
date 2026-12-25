@@ -609,13 +609,14 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
         None if seen.at.is_some() => seen.app().to_owned(),
         None => return Err("no app is in front: give `bundle_id`, the app to explore".into()),
     };
+    // Read before the launch, which may find a screen of its own.
+    let before = nav.store.read(nav.platform, &app)?;
     if seen.app() != app && !e.dry_run {
         seen = nav.launch(&app)?.0;
     }
     if e.dry_run {
         return dry_run(nav, e, &app, &seen);
     }
-    let before = nav.store.read(nav.platform, &app)?;
     if e.mode == Mode::Validate {
         return validate(nav, e, &app, &before, start);
     }
