@@ -32,24 +32,28 @@ HERTZ = 499
 # How each arm is started, whether it may open /dev/kvm, and the line in which emu says what runs the guest's CPU.
 ARMS = {
     "qemu": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
-    "soft": ({"EMU_X86_BOARD": "soft"}, [], False, r"guest CPU in simee's own x86-64 CPU"),
+    "soft": ({"EMU_X86_BOARD": "soft"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU"),
     "kvm": ({"EMU_X86_BOARD": "native"}, [], True, r"guest CPU on KVM"),
     # QEMU, its CPU without what simee's own doesn't offer the guest.
     "qemu-plain": ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"], False, r"guest CPU on TCG"),
     # Counts why blocks were left and what was interpreted, and is slower for it.
-    "soft-count": ({"EMU_X86_BOARD": "soft", "EMU_X86_COUNT": "1"}, [], False, r"guest CPU in simee's own x86-64 CPU"),
+    "soft-count": ({"EMU_X86_BOARD": "soft", "EMU_X86_COUNT": "1"}, [], False, r"guest CPU i[ns] simee's own x86-64 CPU"),
 }
 HIDDEN = "avx avx2 fma f16c bmi1 bmi2 movbe abm rdrand rdseed adx vaes pclmulqdq sse4a xsave xsaveopt".split()
 
 
 def arm_of(arm):
-    """How `arm` is started, and its emu. `soft-NAME` is the emu that the setting `emus` built from another branch."""
+    """How `arm` is started, and its emu. `soft-NAME` is the emu that the setting `emus` built from another branch,
+    and `soft-NAME+N` the same with `EMU_X86_SHARED=N`."""
+    arm, _, runs = arm.partition("+")
     emu = BIN / f"emu-{arm.removeprefix('soft-')}"
     if arm in ARMS and not (arm == "soft-count" and emu.exists()):
         return *ARMS[arm], BIN / "emu"
     env = {"EMU_X86_BOARD": Path(f"{emu}.board").read_text().strip(), "EMU_X86_CPU": "soft"}
     if arm == "soft-count":
         env["EMU_X86_COUNT"] = "1"
+    if runs:
+        env["EMU_X86_SHARED"] = runs
     return env, [], False, ARMS["soft"][3], emu
 
 

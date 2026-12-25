@@ -16,7 +16,8 @@ name: x86 use
 #   arms: qemu soft kvm     in this order in odd rounds and the other way round in even ones
 #   rounds: 3
 #   bins: RUN               programs that an earlier run built, instead of building them
-#   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME; `bins` is about the rest
+#   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME, or soft-NAME+N with EMU_X86_SHARED=N; `bins` is about
+#                           the rest
 #   tests: PACKAGE ...      whose tests have to pass on each of those branches
 #   speed: NAME             a measurement of crates/emu-x86run/tests/speed.rs, `rounds` times on each of those branches in turns
 #   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
@@ -148,7 +149,8 @@ jobs:
             if [ -n "$ONLY_TESTS" ]; then continue; fi
             cargo build --locked --profile dist -p simee-emu
             cp target/dist/emu "more/emu-$name"
-            if grep -q '"EMU_X86_BOARD=qemu runs"' apps/emu/src/software.rs; then echo soft; else echo native; fi > "more/emu-$name.board"
+            if grep -q 'Pick::Soft' apps/emu/src/software.rs; then echo native
+            elif grep -q '"EMU_X86_BOARD=qemu runs"' apps/emu/src/software.rs; then echo soft; else echo native; fi > "more/emu-$name.board"
           done
           if [ -n "$SPEED" ]; then
             for round in $(seq "$ROUNDS"); do
