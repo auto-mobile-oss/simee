@@ -326,6 +326,87 @@ fn code_that_changes_itself() {
     assert_eq!(ran.said, [5050]);
 }
 
+/// What generated code was allowed to do goes when CR0.WP or CR4.SMAP is turned on, which flushes no TLB entry.
+#[test]
+fn write_protection_and_smap_count_from_the_next_instruction() {
+    const READ_ONLY: u64 = 0x18_0000;
+    const USER: u64 = 0x18_1000;
+    const WP: i32 = 1 << 16;
+    const SMAP: i32 = 1 << 21;
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        let (mut store, mut load) = (a.create_label(), a.create_label());
+        // Calls `function`, which faults, and goes on behind the call.
+        let faults = |a: &mut CodeAssembler, function| {
+            let mut after = a.create_label();
+            a.lea(r12, qword_ptr(after))?;
+            a.call(function)?;
+            a.set_label(&mut after)
+        };
+        let often = |a: &mut CodeAssembler, function| {
+            let mut again = a.create_label();
+            a.mov(ecx, 20)?;
+            a.set_label(&mut again)?;
+            a.call(function)?;
+            a.dec(ecx)?;
+            a.jnz(again)
+        };
+        gate(a, 14, handler, 0)?;
+        a.mov(rbp, rsp)?;
+
+        a.mov(rbx, cr0)?;
+        a.and(ebx, !WP)?;
+        a.mov(cr0, rbx)?;
+        a.mov(edi, READ_ONLY as u32 + 8)?;
+        often(a, store)?;
+        a.or(ebx, WP)?;
+        a.mov(cr0, rbx)?;
+        a.mov(ecx, 99)?;
+        faults(a, store)?;
+        a.call(load)?;
+        say(a, eax)?;
+
+        a.mov(edi, USER as u32)?;
+        often(a, load)?;
+        often(a, store)?;
+        a.mov(rbx, cr4)?;
+        a.or(ebx, SMAP)?;
+        a.mov(cr4, rbx)?;
+        faults(a, load)?;
+        faults(a, store)?;
+        a.stac()?;
+        often(a, load)?;
+        say(a, eax)?;
+        a.clac()?;
+        faults(a, load)?;
+        exit(a)?;
+
+        a.set_label(&mut store)?;
+        a.mov(dword_ptr(rdi), ecx)?;
+        a.ret()?;
+        a.set_label(&mut load)?;
+        a.mov(eax, dword_ptr(rdi))?;
+        a.ret()?;
+        a.set_label(&mut handler)?;
+        a.pop(rax)?;
+        say(a, eax)?;
+        a.mov(rsp, rbp)?;
+        a.jmp(r12)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        // The stack and the tables are the kernel's.
+        for page in 0..512 {
+            g.word(TABLE + 8 * page, page << 12 | 3);
+        }
+        g.word(TABLE + 8 * (READ_ONLY >> 12), READ_ONLY | 1);
+        g.word(TABLE + 8 * (USER >> 12), USER | 7);
+        let ran = g.run();
+        // Error codes: a write to a page that is there is 3, a read 1.
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![3, 1, 1, 3, 1, 1]), "{engine:?}");
+    }
+}
+
 /// `lock add` and `xchg` to a function's own bytes: over the end of a cache line, of a page, and in one line.
 #[test]
 fn a_locked_store_over_a_line_or_a_page_changes_code() {
