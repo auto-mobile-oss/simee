@@ -49,7 +49,11 @@ boot() {
   if [ "$took" != - ]; then
     sleep 20
     for _ in 1 2 3 4 5; do
-      if adb exec-out screencap -p >"$dir/screen.png" 2>/dev/null && python3 -I "$here/png-drawn.py" "$dir/screen.png" 10000 >/dev/null 2>&1; then
+      # In the guest: exec-out would put screencap's warning about a second display before the PNG.
+      adb exec-out 'screencap -p 2>/dev/null' >"$dir/screen.png" 2>/dev/null || true
+      # An XR headset's screencap gives nothing: the console's picture is what emu shows on its screen.
+      [ -s "$dir/screen.png" ] || adb emu screenshot "$(realpath "$dir")/screen.png" >/dev/null 2>&1 || true
+      if python3 -I "$here/png-drawn.py" "$dir/screen.png" 10000 >/dev/null 2>&1; then
         drawn=yes
         break
       fi
@@ -58,7 +62,7 @@ boot() {
   else
     adb shell 'getprop; ps -A; dmesg | tail -200' >"$dir/stuck.txt" 2>&1
   fi
-  crashes=$(grep -a 'F DEBUG *:.*>>>' "$dir/logcat" 2>/dev/null | sed 's/.*>>> \(.*\) <<<.*/\1/' | sort | uniq -c | awk '{ printf "%s%s x%s", s, $2, $1; s = ", " }')
+  crashes=$(grep -aoE '>>> [^ ]+ <<<' "$dir/logcat" 2>/dev/null | cut -d' ' -f2 | sort | uniq -c | awk '{ printf "%s%s x%s", s, $2, $1; s = ", " }')
   faults=$(grep -acE 'Kernel panic|BUG:|Oops|soft lockup|rcu.*stall' "$dir/log")
   mib=$(awk '/^VmRSS/ { print int($2 / 1024) }' "/proc/$pid/status" 2>/dev/null)
   if kill -INT "$pid" 2>/dev/null; then
@@ -75,6 +79,16 @@ boot() {
   [ "$took" != - ] && [ "$drawn" = yes ] && [ "$faults" = 0 ]
 }
 
+# provision <api> <tag> <avd> <shape>: the image and an AVD of it; a preview image if it has no stable one.
+provision() {
+  local channel
+  for channel in stable canary; do
+    "$emu" -provision "$1" -tag "$2" -abi x86_64 -channel "$channel" -create-avd "$3" -no-golden -cores "${4%x*}" -memory "${4#*x}" \
+      >"$out/provision.log" 2>&1 && return
+    grep -q 'no stable archive' "$out/provision.log" || return
+  done
+}
+
 "$emu" -version | head -1
 for spec in "$@"; do
   IFS=: read -r api tag shape <<<"$spec"
@@ -82,7 +96,7 @@ for spec in "$@"; do
   echo "::group::$spec"
   for board in native qemu; do
     avd=$board-$RANDOM ok=0
-    if "$emu" -provision "$api" -tag "$tag" -abi x86_64 -create-avd "$avd" -no-golden -cores "${shape%x*}" -memory "${shape#*x}" >"$out/provision.log" 2>&1; then
+    if provision "$api" "$tag" "$avd" "$shape"; then
       "$adb_bin" start-server >/dev/null 2>&1
       row=$(boot "$board" "$avd" "$out/$api-$tag-$shape/$board") || ok=1
     else
