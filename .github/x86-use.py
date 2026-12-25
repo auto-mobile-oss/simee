@@ -785,6 +785,32 @@ class Use:
         for _ in range(100):
             shell("echo hi")
 
+    def window_getprop(self, arm):
+        for _ in range(100):
+            shell("getprop")
+
+    def window_true(self, arm):
+        """A program that does nothing, started by a shell that is there already."""
+        shell("i=0; while [ $i -lt 200 ]; do /system/bin/true; i=$((i+1)); done")
+
+    def window_compares(self, arm):
+        """Which of the image's compiled code has repeated comparisons, by their bytes, and what is before a `repe cmpsq`."""
+        found = shell("find /apex/com.android.art /system/framework /system/lib64 /apex/com.android.runtime /system_ext /system/priv-app "
+                      "-type f \\( -name '*.oat' -o -name '*.odex' -o -name 'libart.so' -o -name 'libc.so' -o -name 'libhwui.so' \\) 2>/dev/null; true")
+        kinds = {"cmpsq": b"\xf3\x48\xa7", "cmpsw": b"\x66\xf3\xa7", "cmpsw'": b"\xf3\x66\xa7", "cmpsd": b"\xf3\xa7", "cmpsb": b"\xf3\xa6", "jecxz": b"\x67\xe3"}
+        kept = Path(os.environ["RUNNER_TEMP"]) / "code"
+        for path in found.split():
+            if "/x86/" in path or subprocess.run([ADB, "-s", SERIAL, "pull", path, str(kept)], capture_output=True).returncode:
+                continue
+            data = kept.read_bytes()
+            counts = {k: data.count(v) for k, v in kinds.items()}
+            if any(counts.values()):
+                say(f"compares in {path} ({len(data)} bytes): {counts}")
+            at, shown = data.find(kinds["cmpsq"]), 0
+            while at >= 0 and shown < 2:
+                say(f"  at {at:#x}: {data[max(0, at - 40):at + 12].hex(' ')}")
+                at, shown = data.find(kinds["cmpsq"], at + 1), shown + 1
+
     def window_push(self, arm):
         data = Path(os.environ["RUNNER_TEMP"]) / "64m"
         data.write_bytes(os.urandom(64 << 20))
