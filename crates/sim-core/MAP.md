@@ -120,6 +120,7 @@
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `error_detail.rs` (typed errors, #4279: the published table of error codes with class, retry and same-device hints, and `classify`, which reads a code prefix or a backend's phrase off the error text; `error_detail` rides beside `error` on the socket and in MCP's `structuredContent`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
+- `explore.rs` (which element an exploring run presses next, #4035: the elements of a frame that may lead on, AutoMobile's scores and strategies, and what was tried on each screen);
 - `failure_feed.rs` (`failures_watch`'s cursor, #2469: DropBox crashes after a time-and-count cursor, oldest first, no state on the host)
 - `failure_group.rs` (failure groups, #3344: signatures for DropBox crashes, ANRs, tombstones and iOS `.ips` reports, normalized so one bug on many devices is one group; an unparsable report groups by its first line)
 - `fault.rs` (Android fault injection, #165: the conditions `fault` puts a device in and takes it out of as adb shell commands, and `fault_state`'s reading of what is active; no I/O)
@@ -250,6 +251,7 @@
 - `safe_area.rs` (a device's safe area as the running OS reports it, #190: the insets a full-screen app keeps clear of, the cutout and where the numbers came from, for `safe_area` and the desktop's overlay)
 - `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
+- `screen_graph.rs` (an app's screens and the calls between them, learned from the accessibility tree, #4035: matching a frame to a known screen, transitions as selectors with typed text left out, the cheapest path; `nav_graph.rs` is the SDK's);
 - `screen_lock.rs` (Android's screen lock credential, #2473: `locksettings set-pin|set-password|clear` commands, a request that never prints or logs its credential, and the reading of output that exits 0 on failure)
 - `screen_spec.rs` (a device screen as plain data, mm: display, face, pixels, density, outline and cutout; below the 3D body table, which builds on it, so the device model never names the body module; `tests/layers.rs` fails if it does; #2637)
 - `screenshot.rs` (a screenshot's size and format as a caller asks for it, #200: full-size PNG by default, else scaled (a factor or a cap on the longest side) and encoded as PNG or JPEG)

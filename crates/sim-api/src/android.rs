@@ -2972,6 +2972,7 @@ mod tests {
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
             "wait_for" => json!({"for": "stable"}),
+            "navigate_to" => json!({"screen": "Home"}),
             "share_sheet" => json!({"action": "list"}),
             "set_ui_state" => json!({"fields": [{"selector": {"text": "Name"}, "value": "Ada"}]}),
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
@@ -3245,7 +3246,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "share_sheet")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "share_sheet")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -3793,6 +3794,36 @@ mod tests {
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
         let e = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": "7"})).expect_err("not an id");
         assert!(e.contains("whole number"), "{e}");
+        // An app's WorkManager answers through the log; its job is run in its namespace.
+        std::fs::write(
+            tools.join("dumpsys.jobscheduler"),
+            "  Registered 1 jobs:\n  JOB androidx.work.systemjobscheduler:u0a123/7: 9404f21 @androidx.work.systemjobscheduler@com.example.app/androidx.work.impl.background.systemjob.SystemJobService\n    Source: uid=u0a123 user=0 pkg=com.example.app\n",
+        )
+        .expect("jobs dump");
+        std::fs::write(
+            tools.join("logcat.work"),
+            "I/WM-DiagnosticsWrkr(10123: 70): a6f58c17-cc65-4c13-87c1-b9dab378dca6\t com.example.SyncWorker\t 7\t ENQUEUED\t null\t sync\t\n",
+        )
+        .expect("log");
+        let named = run(&mut s, "jobs", json!({"bundle_id": "com.example.app"})).expect("list");
+        assert_eq!(named["jobs"][0]["worker_class"], "com.example.SyncWorker", "{named}");
+        let workers = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "workers": true})).expect("workers");
+        assert_eq!((&workers["count"], &workers["workers"][0]["job_id"]), (&json!(1), &json!(7)), "{workers}");
+        let ran =
+            run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run_worker": "SyncWorker", "force": true})).expect("run worker");
+        assert_eq!((&ran["job_id"], &ran["worker"]["state"], &ran["forced"]), (&json!(7), &json!("ENQUEUED"), &json!(true)), "{ran}");
+        let calls = adb.calls();
+        let want = "shell cmd jobscheduler run -f -n 'androidx.work.systemjobscheduler' com.example.app 7";
+        assert!(calls.iter().any(|c| c == want), "{calls:?}");
+        for (p, says) in [
+            (json!({"workers": true}), "bundle_id"),
+            (json!({"bundle_id": "com.example.app", "run": 7, "run_worker": "a"}), "not both"),
+            (json!({"bundle_id": "com.example.app", "namespace": "a"}), "go with"),
+            (json!({"bundle_id": "com.example.app", "run_worker": "Nope"}), "no WorkManager work named"),
+        ] {
+            let e = run(&mut s, "jobs", p).expect_err(says);
+            assert!(e.contains(says), "{e}");
+        }
         let e = run(&mut s, "alarms", json!({"fire": true})).expect_err("no fire");
         assert!(e.contains("can't be fired"), "{e}");
         for method in ["jobs", "alarms"] {
