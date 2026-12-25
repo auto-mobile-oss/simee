@@ -137,7 +137,16 @@ for _ in $(seq 1 25); do
 done
 check "a timer an hour ahead fired" "$fired" 1 1
 
-complaints() { adb shell dmesg | grep -ciE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' || true; }
+# How many the kernel's log holds now. The lines are kept: a later step's messages push them out of that log.
+complaints() {
+  adb shell dmesg >"$out/dmesg-now.txt"
+  grep -iE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' "$out/dmesg-now.txt" >"$out/complaints-now.txt" || true
+  if [ -s "$out/complaints-now.txt" ]; then
+    tee -a "$out/complaints.txt" <"$out/complaints-now.txt" >&2
+    cp "$out/dmesg-now.txt" "$out/dmesg-complaint.txt"
+  fi
+  grep -c . "$out/complaints-now.txt" || true
+}
 check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
 # Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
 # Five times: a CPU caught in its timer interrupt, about to arm its next timer, is a matter of luck.
