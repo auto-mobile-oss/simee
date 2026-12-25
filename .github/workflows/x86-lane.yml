@@ -3,7 +3,7 @@ name: x86 lane
 # Lane branches only: builds and tests the translator's crates off the Mac. Dropped before a pull request.
 on:
   push:
-    branches: [work/x86-*]
+    branches: [work/x86-*, "!work/x86-links", "!work/x86-links-*"]
 
 permissions:
   contents: read
