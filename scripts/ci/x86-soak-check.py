@@ -806,7 +806,7 @@ def soak(paths, runs):
             if tried:
                 good = [e["took"] for e in tried if e["ok"] and e["took"] is not None]
                 said = f"{sum(e['ok'] for e in tried)} of {len(tried)}" + (f", median {statistics.median(good):.1f} s" if good else "")
-            elif rule in WHATS.values() and rule != "answers" and not mine:
+            elif rule in WHATS.values() and rule not in ("answers", "complete") and not mine:
                 note = next((str(e["note"]) for e in steps), "")
                 said = f"can't: {cell(note, 60)}" if note else "not tried"
                 others = any(e["ok"] is not None for a in arms if a != arm for s in of[a] for e in s.steps if WHATS.get(e["what"]) == rule)
