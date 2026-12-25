@@ -146,7 +146,12 @@ fn what_cant_be_pressed_or_named_is_left_out() {
     let mut disabled = control(json!({"text": "Save"}), 0);
     disabled["enabled"] = json!(false);
     let nameless = control(json!({}), 50);
-    let backdrop = node("android.view.View", json!({"flags": ["visible_to_user", "clickable"], "resource-id": "app:id/scrim"}), [0, 0, 1000, 1000], vec![]);
+    let backdrop = node(
+        "android.view.View",
+        json!({"flags": ["visible_to_user", "clickable"], "resource-id": "app:id/scrim"}),
+        [0, 0, 1000, 1000],
+        vec![],
+    );
     let plain = button(json!({"text": "Only a text"}), 100);
     assert_eq!(suggest(&android(vec![disabled, nameless, backdrop, plain]), MAX), Vec::<Value>::new());
 }
@@ -160,6 +165,11 @@ fn the_second_of_two_equal_texts_is_named_by_its_place() {
 
 #[test]
 fn a_sideways_list_is_swiped_sideways() {
-    let row = node("android.widget.HorizontalScrollView", json!({"flags": ["visible_to_user", "scrollable"], "resource-id": "app:id/row"}), [0, 0, 1000, 200], vec![]);
+    let row = node(
+        "android.widget.HorizontalScrollView",
+        json!({"flags": ["visible_to_user", "scrollable"], "resource-id": "app:id/row"}),
+        [0, 0, 1000, 200],
+        vec![],
+    );
     assert_eq!(suggest(&android(vec![row]), MAX)[0]["params"], json!({"direction": "left", "container": {"elementId": "app:id/row"}}));
 }

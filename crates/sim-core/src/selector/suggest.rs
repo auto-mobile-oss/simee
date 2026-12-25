@@ -255,9 +255,10 @@ fn call(frame: &ObserveFrame, c: &Candidate<'_>, owner: &Node, ios: bool) -> Opt
     let selector = if own.as_ref().is_none_or(by_class) {
         // A text says more than a class and a place. It need not be the only such text: `fits` says
         // the resolver takes this one.
-        let texts = c.names.iter().take(NAMES).flat_map(|n| {
-            [for_node(frame, n).filter(|s| !by_class(s)), said(n, ios).map(|t| Selector::plain(Field::Text(t.to_owned())))]
-        });
+        let texts =
+            c.names.iter().take(NAMES).flat_map(|n| {
+                [for_node(frame, n).filter(|s| !by_class(s)), said(n, ios).map(|t| Selector::plain(Field::Text(t.to_owned())))]
+            });
         texts.flatten().find(fits).or(own)?
     } else {
         own?

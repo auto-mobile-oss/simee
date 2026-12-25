@@ -431,7 +431,10 @@ pub(crate) fn status_bar_values(p: &Value, held: &StatusBarValues) -> Result<Sta
         sim_core::input_check::status_time(time)?;
     }
     if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
-        return Err("`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)".into());
+        return Err(
+            "`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)"
+                .into(),
+        );
     }
     let operator = str_param(p, "operator").map(str::to_owned);
     // Full bars are 3 for Wi-Fi and 4 for cellular, and a radio with no name given is "Carrier", as `simctl` has them.

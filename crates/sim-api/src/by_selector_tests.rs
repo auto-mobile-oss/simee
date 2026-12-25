@@ -165,7 +165,10 @@ fn type_focuses_the_field_first_and_types_nothing_without_the_focus() {
 fn the_tap_that_focuses_a_field_answers_alerts_as_the_typing_does() {
     let mut f = Fake::showing([field(false), field(true)]);
     let r = f.call("type", json!({"device": "d", "text": "hi", "selector": {"text": "Name"}, "system_alerts": "deny"})).expect("typed");
-    assert_eq!(f.sent.iter().map(|(m, p)| (m.as_str(), &p["system_alerts"])).collect::<Vec<_>>(), [("tap", &json!("deny")), ("type", &json!("deny"))]);
+    assert_eq!(
+        f.sent.iter().map(|(m, p)| (m.as_str(), &p["system_alerts"])).collect::<Vec<_>>(),
+        [("tap", &json!("deny")), ("type", &json!("deny"))]
+    );
     assert_eq!((&r["system_alerts"], &r["focus_system_alerts"]), (&json!({"mode": "deny"}), &json!({"mode": "deny"})));
 }
 

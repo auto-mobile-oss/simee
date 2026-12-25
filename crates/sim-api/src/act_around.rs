@@ -67,8 +67,7 @@ use crate::params::str_param;
 /// The methods that take the parameters.
 /// `system_alerts` is on all of them, as AutoMobile's gate is around every tool that touches the
 /// screen (#4785); the rest are on the ones each names, and a method's row says which it takes.
-pub(crate) const METHODS: &[&str] =
-    &["act", "tap", "swipe", "type", "key", "button", "drag_and_drop", "drag_path", "pinch", "multi_touch"];
+pub(crate) const METHODS: &[&str] = &["act", "tap", "swipe", "type", "key", "button", "drag_and_drop", "drag_path", "pinch", "multi_touch"];
 /// The parameters.
 pub(crate) const PARAMS: [&str; 4] = ["wait_settled", "retry_if_no_change", "system_alerts", "frame"];
 

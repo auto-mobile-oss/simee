@@ -726,7 +726,8 @@ pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), S
         let points: Vec<(i32, i32)> = points.iter().map(|q| (q.x.round() as i32, q.y.round() as i32)).collect();
         return Ok(stroke(&points));
     }
-    let (x, y) = (at("x")?, at("y")?);
+    let x = at("x")?;
+    let y = coord("y")?.ok_or("`x` goes with a `y`")?;
     match (coord("to_x")?, coord("to_y")?) {
         (Some(tx), Some(ty)) => Ok(stroke(&[(x, y), (tx, ty)])),
         (None, None) => {
