@@ -33,7 +33,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use emu_x86cache::{
-    BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, PageId, Patch, Polled, Refused, Settling, Source, Waiting,
+    BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused, Settling,
+    Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
@@ -231,7 +232,7 @@ impl Memory {
 }
 
 impl Code for Memory {
-    fn write(&self, at: u32, code: &[u8]) {
+    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
         let len = code.len() as u32;
         let mut images = self.images.borrow();
         let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
@@ -377,7 +378,10 @@ impl Machine {
             && target == line
         {
             self.memory.keep.set(self.planted(LATE_PATCH));
-            self.cache.link(from, 0, to, &*self.memory);
+            let link = Link { from, exit: 0, to };
+            if self.cache.link(link, &*self.memory) == Linked::Later {
+                self.cache.link_all(&[link], &*self.memory);
+            }
             self.memory.keep.set(false);
             self.cpus[v].late = self.memory.kept.take();
         }

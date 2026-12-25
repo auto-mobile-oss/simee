@@ -303,19 +303,22 @@ mod tests {
     fn what_holds_a_translation_up_is_not_translating() {
         use std::sync::mpsc;
 
-        use emu_x86cache::{Host, Patch};
+        use emu_x86cache::{BlockId, Host, Patch};
 
         /// Is asked with the lock held.
         struct Slow(mpsc::Sender<()>);
 
         impl Host for Slow {
-            fn write(&self, _: u32, _: &[u8]) {}
+            fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
             fn patch(&self, _: Patch) {}
-            fn serialize(&self) {
+            fn serialize(&self) {}
+            fn forget(&self, cpu: usize) {
+                if cpu != 0 {
+                    return;
+                }
                 self.0.send(()).expect("it listens");
                 std::thread::sleep(FOR);
             }
-            fn forget(&self, _: usize) {}
             fn clear_write_tags(&self, _: usize, _: u64) {}
             fn poke(&self, _: usize) {}
         }

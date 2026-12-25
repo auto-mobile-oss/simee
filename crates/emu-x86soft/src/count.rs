@@ -61,6 +61,10 @@ impl Count {
                 let _ = writeln!(text, "{:>14} {}", area.tally(what), what.name());
             }
             let _ = writeln!(text, "{:>14} first TLB's misses", area.misses());
+            let s = area.serialized();
+            for (n, why) in [(s.wanted, "a new block or a forgotten one"), (s.all, "links"), (s.moved, "a move to another CPU")] {
+                let _ = writeln!(text, "{n:>14} serialized on the way in: {why}");
+            }
         }
         let mut left: Vec<_> = self.left.iter().collect();
         left.sort_by_key(|(how, n)| (std::cmp::Reverse(**n), **how));

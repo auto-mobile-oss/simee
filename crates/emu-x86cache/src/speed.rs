@@ -12,7 +12,7 @@ use super::*;
 /// Code goes nowhere: what is measured is the bookkeeping.
 struct Nowhere;
 impl Host for Nowhere {
-    fn write(&self, _: u32, _: &[u8]) {}
+    fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
     fn patch(&self, p: Patch) {
         black_box(p);
     }
@@ -163,11 +163,9 @@ fn speed_link_invalidate_evict() {
     let grace = Grace::new(4);
     let (cache, ids) = filled(1_000_000, &grace);
     // Only the first thousand have the right targets; go through them again and again.
-    let mut linked = 0;
+    let links: Vec<_> = (0..999).map(|n| Link { from: ids[n], exit: 0, to: ids[n + 1] }).collect();
     let started = Instant::now();
-    for n in 0..999 {
-        linked += u64::from(cache.link(ids[n], 0, ids[n + 1], &Nowhere));
-    }
+    let linked = cache.link_all(&links, &Nowhere);
     per(&format!("link ({linked} of 999)"), 999, started);
 
     let started = Instant::now();

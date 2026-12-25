@@ -16,7 +16,7 @@ use emu_x86gen::{ExitKind, Key};
 use emu_x86math::{REGIONS, Regions, line_mask};
 
 use crate::table::{Packed, Table, Writer};
-use crate::{BlockId, Host, PageId, Patch};
+use crate::{BlockId, Host, Link, Linked, PageId, Patch};
 
 /// A block or an exit: its region in the top 4 bits, its index there below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +108,6 @@ struct Region {
     points: Vec<u8>,
     /// For each [`PIECE`] of the region, up to the last block's entry, the first block that begins in it or after it.
     starts: Vec<u32>,
-    /// It held other code before.
-    reused: bool,
 }
 
 /// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
@@ -149,6 +147,8 @@ pub struct Books {
     /// Counts the changes to marked lines, so that a translator can tell whether its bytes may be old.
     pub changes: u64,
     next_block: u32,
+    /// Blocks from before this one may be linked to: [`Books::may_be_linked`].
+    linkable: BlockId,
     /// 0 when they ran out.
     next_page: u32,
     pub evictions: u32,
@@ -220,6 +220,7 @@ impl Books {
             most_pages: PAGES,
             changes: 0,
             next_block: 0,
+            linkable: BlockId(0),
             next_page: 1,
             evictions: 0,
             sweeps: 0,
@@ -338,25 +339,32 @@ impl Books {
         self.pages.get_mut(&key.page()).expect("a page keeps its number as long as it has such a block")
     }
 
-    /// Whether other code was at `entry` before.
-    pub fn is_reused(&self, entry: u32) -> bool {
-        self.region[self.regions.region_of(entry) as usize].reused
+    /// The number that the next block gets: the code of all before it is stored.
+    pub fn newest(&self) -> BlockId {
+        BlockId(self.next_block)
+    }
+
+    /// Every CPU has serialized since the code of the blocks before `stored` was.
+    pub fn may_be_linked(&mut self, stored: BlockId) {
+        if stored.is_after(self.linkable) {
+            self.linkable = stored;
+        }
     }
 
     pub fn publish(&mut self, table: &Table, key: Packed, id: BlockId, entry: u32) {
         table.insert(&mut self.writer, key, crate::Block { id, entry });
     }
 
-    /// Links an exit, if it can go to `to`. True when it goes there now.
-    pub fn link(&mut self, from: BlockId, exit: u16, to: BlockId, host: &dyn Host) -> bool {
-        let (Some((f, from)), Some((t, to))) = (self.living(from), self.living(to)) else { return false };
+    /// Links an exit, if it can go to `to`.
+    pub fn link(&mut self, Link { from, exit, to: target }: Link, host: &dyn Host) -> Linked {
+        let (Some((f, from)), Some((t, to))) = (self.living(from), self.living(target)) else { return Linked::Never };
         if exit >= from.exits {
-            return false;
+            return Linked::Never;
         }
         let e = At::new(f.region(), from.exits_at as usize + usize::from(exit));
         let was = *self.exit(e);
         if was.to != NONE {
-            return was.to == t;
+            return if was.to == t { Linked::Done } else { Linked::Never };
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
@@ -366,8 +374,11 @@ impl Books {
             _ => None,
         };
         let Some(arrives) = arrives.filter(|&a| was.target == to.key.pc && emu_x86math::patch(was.at.into(), a.into()).is_some()) else {
-            return false;
+            return Linked::Never;
         };
+        if !self.linkable.is_after(target) {
+            return Linked::Later;
+        }
         if let Some(n) = to.incoming.get() {
             self.exit(n).prev = e;
         }
@@ -375,7 +386,7 @@ impl Books {
         (exit.to, exit.next, exit.prev) = (t, to.incoming, NONE);
         self.block(t).incoming = e;
         host.patch(Patch { at: was.at, to: arrives });
-        true
+        Linked::Done
     }
 
     /// Takes an exit out of its target's list. Its displacement stays as it is.
@@ -497,7 +508,6 @@ impl Books {
         region.exits.clear();
         region.points.clear();
         region.starts.clear();
-        region.reused = true;
         self.cleared = 0;
         self.sweep_pages();
         self.evictions = self.evictions.wrapping_add(1);
@@ -570,7 +580,7 @@ mod tests {
 
     struct Nobody;
     impl Host for Nobody {
-        fn write(&self, _: u32, _: &[u8]) {}
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
         fn patch(&self, _: Patch) {}
         fn serialize(&self) {}
         fn forget(&self, _: usize) {}

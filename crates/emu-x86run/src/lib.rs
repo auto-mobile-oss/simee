@@ -63,6 +63,17 @@ pub enum Error {
     Os(&'static str, std::io::Error),
 }
 
+/// How often a vCPU's CPU serialized on its way into translated code, by the first reason there was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Serialized {
+    /// A block it found is newer than the last time, or it was told to forget some.
+    pub wanted: u64,
+    /// Every CPU had to, for links.
+    pub all: u64,
+    /// It is on another CPU, or on one that can't be told.
+    pub moved: u64,
+}
+
 /// Why generated code stopped. RIP is the instruction to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
