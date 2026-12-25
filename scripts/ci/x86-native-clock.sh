@@ -140,10 +140,13 @@ check "a timer an hour ahead fired" "$fired" 1 1
 complaints() { adb shell dmesg | grep -ciE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' || true; }
 check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
 # Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
-from=$(host_ms)
-clock step 24h
-check "host ms a day's step took" $(($(host_ms) - from)) 0 12000
-check "complaints from the guest's kernel after a day's step" "$(complaints)" 0 0
+# Five times: a CPU caught in its timer interrupt, about to arm its next timer, is a matter of luck.
+for day in 1 2 3 4 5; do
+  from=$(host_ms)
+  clock step 24h
+  check "host ms day $day's step took" $(($(host_ms) - from)) 0 12000
+  check "complaints from the guest's kernel after day $day's step" "$(complaints)" 0 0
+done
 
 clock rate 10
 from=$(host_ms)

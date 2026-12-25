@@ -428,9 +428,29 @@ fn a_vcpu_stopped_in_its_timer_interrupt_is_unarmed_even_after_it_settled() {
     gate.publish(0, Some(90));
     assert!(gate.settled(60) && !gate.unarmed(60));
     assert!(gate.settled(60) && gate.unarmed(95), "fired, and not taken yet");
-    gate.lock().deadlines[0] = None;
-    assert!(gate.settled(60) && gate.unarmed(60));
-    // At a WFI with its timer off it has none to come.
+    // Held there: having nothing armed is not the same as having said so at a halt.
+    let hold = |gate: &Gate, seen: &mut Seen| {
+        std::thread::scope(|s| {
+            s.spawn(|| gate.pass(0, seen, || None));
+            gate.hold(|| {}, Duration::from_secs(5)).expect("hold");
+            let unarmed = gate.unarmed(60);
+            gate.release(None);
+            unarmed
+        })
+    };
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(hold(&gate, &mut seen));
+    // At a WFI with its timer off it has none to come, and still hasn't when it is held there.
     gate.publish(0, None);
     assert!(gate.settled(60) && !gate.unarmed(60));
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(!hold(&gate, &mut seen));
+    // It woke and ran on, so what it said there no longer holds.
+    gate.publish(0, None);
+    gate.pass(0, &mut seen, || None);
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(hold(&gate, &mut seen));
 }
