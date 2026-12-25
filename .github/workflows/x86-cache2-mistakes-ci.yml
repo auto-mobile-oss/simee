@@ -28,7 +28,15 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: |
           lscpu | grep 'Model name'
-          cargo test --locked --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 copies
-          cargo test --locked --release -p simee-emu-x86soft --lib -- --nocapture two_pages
+          scripts/x86-coherence-mistakes.sh --check
+      - env:
+          SIMEE_X86_FULL: 1
+        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence --test litmus --test mmstress --test smp --test unmap -- --nocapture --test-threads=1
       - if: ${{ !cancelled() }}
-        run: scripts/x86-coherence-mistakes.sh $(cd crates/emu-x86soft/tests/mistakes && ls copy-*.patch | sed 's/\.patch$//')
+        env:
+          SIMEE_X86_FULL: 1
+          SIMEE_X86_CPUS: 8
+          SIMEE_X86_ROUNDS: 100
+        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 --ignored long_
+      - if: ${{ !cancelled() }}
+        run: scripts/x86-coherence-mistakes.sh

@@ -85,12 +85,6 @@ fn is_eip_relative(i: &Insn) -> bool {
 }
 
 impl Moves {
-    /// The block can't be moved.
-    pub(crate) fn pin(&mut self) {
-        self.spots.clear();
-        self.pinned = true;
-    }
-
     /// `unknown`: the block ends before an instruction of `source` that has no translation, at this address.
     pub(crate) fn begin(&mut self, model: &Model, key: &Key, page: Option<u32>, block: &[Decoded], unknown: bool, source: &[u8]) {
         self.spots.clear();
