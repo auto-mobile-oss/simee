@@ -5,13 +5,13 @@
 //! The guest's flags are in the host's at every exit, so what is compared here is compared with `lea` and
 //! `jrcxz`, which leave them alone.
 
-use emu_x86math::{align_padding, page_tag};
+use emu_x86math::{PAGE, align_padding, page_tag};
 
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
-use crate::{Exit, ExitKind, Gen, Tally, area};
+use crate::{Beyond, Exit, ExitKind, Gen, Tally, area};
 
 /// How an exit leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +134,37 @@ impl Gen<'_> {
         self.tally_with(RCX, Tally::Returned, 1);
         self.asm.load(RCX, rcx, 8);
         self.exit(Go::Returned, next);
+    }
+
+    /// Goes on only if the next page is the one that `beyond` says and begins with the same `len` bytes. Before anything else in the block.
+    pub fn goes_on(&mut self, beyond: &Beyond<'_>, len: usize) {
+        self.flags.clobber(false, &mut self.asm, self.counts);
+        let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
+        let next = self.key.pc.wrapping_add(PAGE);
+        self.asm.alu_imm(Alu::Cmp, Rm::area(table + area::page_offset(next)), beyond.number as i32, 4);
+        self.interpret_if_not_equal();
+        self.asm.constant(SCRATCH, beyond.host);
+        let mut at = 0;
+        while at < len {
+            // The largest piece that is left, up to 8 bytes.
+            let size = 1 << (len - at).min(8).ilog2();
+            let (from, bytes) = (Rm::at(SCRATCH, at as i32), &beyond.bytes[at..at + size]);
+            match size {
+                8 => {
+                    self.asm.constant(SCRATCH2, bytes.iter().rev().fold(0, |all, b| all << 8 | u64::from(*b)));
+                    self.asm.alu(Alu::Cmp, SCRATCH2, from, 8);
+                }
+                1 => self.asm.modrm(Opcode::sized(0x80, 1), Alu::Cmp as u8, from, Bytes::None, bytes),
+                _ => self.asm.modrm(Opcode::sized(0x81, size as u8), Alu::Cmp as u8, from, Bytes::None, bytes),
+            }
+            self.interpret_if_not_equal();
+            at += size;
+        }
+    }
+
+    fn interpret_if_not_equal(&mut self) {
+        let at = self.asm.jcc(NE);
+        self.out_of_line(Cold::Interpret(at));
     }
 
     /// The entry for links from other pages: goes on to the block if its page, `number`, is the one this process

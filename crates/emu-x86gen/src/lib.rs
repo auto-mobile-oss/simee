@@ -292,6 +292,33 @@ pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, sour
     generate_counting(host, model, key, page, source, out, &mut Counts::default())
 }
 
+/// The next page, for an instruction that goes on there.
+#[derive(Clone, Copy, Debug)]
+pub struct Beyond<'a> {
+    /// The page's number, for the block's own mode.
+    pub number: u32,
+    /// Where the page is in the host, as long as any block runs.
+    pub host: u64,
+    /// Its first bytes.
+    pub bytes: &'a [u8],
+}
+
+/// Translates the one instruction at `key.pc`, whose first bytes, up to the end of the page, are `source`, and which goes on in the next.
+///
+/// Nobody watches the second page for this block, so the block looks each time it runs: the page has to have its number, which it loses with
+/// its mapping, and the instruction's bytes there have to be these. If not, the instruction is the interpreter's this time.
+pub fn generate_across(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    beyond: Beyond<'_>,
+    out: &mut Unit,
+) -> Result<(), Interpret> {
+    generate_any(host, model, key, page, source, Some(beyond), out, &mut Counts::default())
+}
+
 /// [`generate`], adding to `counts` how it kept the guest's flags.
 pub fn generate_counting(
     host: HostCpu,
@@ -302,11 +329,28 @@ pub fn generate_counting(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
+    generate_any(host, model, key, page, source, None, out, counts)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_any(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    beyond: Option<Beyond<'_>>,
+    out: &mut Unit,
+    counts: &mut Counts,
+) -> Result<(), Interpret> {
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
-    let (block, unknown) = decode(host, model, key, source);
-    if block.is_empty() {
+    let (block, unknown) = match beyond {
+        None => decode(host, model, key, source, MAX_INSTRUCTIONS),
+        Some(b) => decode(host, model, key, &[source, b.bytes].concat(), 1),
+    };
+    if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
         return Err(Interpret);
     }
     out.code.clear();
@@ -330,6 +374,9 @@ pub fn generate_counting(
         cold: Vec::with_capacity(16),
     };
     g.tally_block(&block);
+    if let Some(b) = beyond {
+        g.goes_on(&b, block[0].insn.len() - source.len());
+    }
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
         if let Kind::Flow(flow) = d.shape.kind {
@@ -343,7 +390,8 @@ pub fn generate_counting(
         }
         g.guest += d.insn.len() as u16;
     }
-    out.source_len = g.guest;
+    // Of its own page.
+    out.source_len = g.guest.min(source.len() as u16);
     // What an `sti` holds back waits for the next instruction, which isn't here.
     if unknown || g.held {
         g.tally(Tally::Interpret, 1);
@@ -359,14 +407,20 @@ pub fn generate_counting(
     Ok(())
 }
 
-/// The block's instructions, and whether it ends before one that is the interpreter's.
-fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
+/// The block's instructions, `most` at the most, and whether it ends before one that is the interpreter's. One that goes on in the next page
+/// has a block of its own.
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize) -> (Vec<Decoded>, bool) {
     let mut block: Vec<Decoded> = Vec::with_capacity(16);
     let mut at = 0;
     let mut unknown = false;
-    while at < source.len() && block.len() < MAX_INSTRUCTIONS {
+    while at < source.len() && block.len() < most {
         let bytes = &source[at..];
-        let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
+        let insn = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64));
+        if matches!(insn, Err(emu_x86dec::Fault::NeedMore)) && (key.pc.wrapping_add(source.len() as u64)).is_multiple_of(emu_x86math::PAGE)
+        {
+            break;
+        }
+        let decoded = insn.ok().and_then(|insn| {
             let raw = Raw::new(&bytes[..insn.len()]);
             let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
             let counts = matches!(shape.kind, Kind::Counter { .. });
