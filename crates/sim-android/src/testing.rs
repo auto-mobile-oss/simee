@@ -753,6 +753,7 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     write_script(&shims.join("cmd"), FAKE_CMD);
     // `svc power stayon true|false` writes the row `settings get` reads back.
     write_script(&shims.join("svc"), "case \"$*\" in 'power stayon true') v=15;; *) v=0;; esac\necho $v > \"${0%/*}/../stay_on\"\n");
+    write_script(&shims.join("settings"), FAKE_SETTINGS);
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -764,6 +765,17 @@ case "$*" in
   "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
+/// The guest's `settings` as an exec line runs it: `font_scale`, kept beside it (`null` until one
+/// is put, as a guest whose size was never changed answers); anything else fails loudly.
+const FAKE_SETTINGS: &str = r#"f="${0%/*}/font_scale"
+case "$*" in
+  "get system font_scale") cat "$f" 2>/dev/null || echo null;;
+  "put system font_scale "*) echo "$4" > "$f";;
+  "delete system font_scale") rm -f "$f"; echo "Deleted 1 rows";;
+  *) echo "fake settings: unhandled: $*" >&2; exit 127;;
 esac
 "#;
 
@@ -2809,7 +2821,6 @@ case "$2" in
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
-    "settings get system font_scale"|"settings get system 'font_scale'") echo null;;
     # sim_api's `screen_awake` (#2463): the stay-on (the `svc` shim sets it too) and the timeout, a
     # file each beside the script.
     "settings get global "*stay_on_while_plugged_in*) cat "$d/stay_on" 2>/dev/null || echo null;;
