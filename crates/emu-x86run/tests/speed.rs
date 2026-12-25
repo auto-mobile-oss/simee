@@ -786,6 +786,14 @@ macro_rules! function {
     (work) => {
         "add rax, rdx\n add rsi, rdx\n add rdi, rdx\n add r8, rdx\n add rax, rdx\n add rsi, rdx\n add rdi, rdx\n add r8, rdx\n cmp edx, 1\n jne 8f"
     };
+    // mov r8, [rsp + 8]
+    (load) => {
+        "lea r10, [r13 + 8]\n xor r10, gs:[{STACK}]\n cmp r10, 0xff8\n ja 8f\n add r10, gs:[{STACK} + 16]\n mov r8, [r10]"
+    };
+    // The two pops and the return's load behind one check.
+    (pop_all) => {
+        "mov r10, r13\n xor r10, gs:[{STACK}]\n cmp r10, 0xfe8\n ja 8f\n add r10, gs:[{STACK} + 16]\n mov r12, [r10]\n mov rbp, [r10 + 8]\n mov r11, [r10 + 16]\n lea r13, [r13 + 16]"
+    };
     (pop) => {
         concat!(piece!(up), "\n mov r12, [r10]\n lea r13, [r13 + 8]\n", piece!(up), "\n mov rbp, [r10]\n lea r13, [r13 + 8]")
     };
@@ -799,18 +807,20 @@ macro_rules! waits {
 }
 
 /// One way to call and return in every surrounding there is a number for. `$again` brings the flags back for what reads them where the call
-/// came back; `$entered` saves them for the function's first push.
+/// came back, `$landed` saves them there for a load, and `$entered` for the function's first push.
 macro_rules! ways {
-    ($what:literal, [$($call:expr),*], $go:expr, [$($land:expr),*], $again:expr, [$($behind:expr),*], [$($arrive:expr),*], $entered:expr, $save:expr, [$($leave:expr),*], [$($outer:expr),*]) => {
+    ($what:literal, [$($call:expr),*], $go:expr, [$($land:expr),*], $again:expr, $landed:expr, [$($behind:expr),*], [$($arrive:expr),*], $entered:expr, $save:expr, [$($leave:expr),*], [$($outer:expr),*]) => {
         [
             Way::new($what, "alone", turn!("", [$($call),*], $go, [$($land),*], "", [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
             Way::new($what, "function", turn!("", [$($call),*], $go, [$($land),*], "", [$($behind),*], [$($arrive),*],
                 [$entered, function!(push), function!(work)], [$save, function!(pop), $($leave),*], [$($outer),*])),
-            Way::new($what, "beside 40", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rdi, [rdi + 1]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
-            Way::new($what, "40 and rax", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rax, [rax + 1]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
-            Way::new($what, "40 and rcx", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rcx, [rcx + 1]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
-            Way::new($what, "40 and rsp", turn!("", [$($call),*], $go, [$($land),*], waits!("lea r13, [r13 + 0]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
-            Way::new($what, "40 and flags", turn!("add rdi, 1", [$($call),*], $go, [$($land,)* $again], concat!("adc rdi, 0\n", waits!("lea rdi, [rdi + 1]")), [$($behind),*],
+            Way::new($what, "function, a load", turn!("", [$($call),*], $go, [$($land,)* $landed], function!(load), [$($behind),*], [$($arrive),*],
+                [$entered, function!(push), function!(work)], [$save, function!(pop), $($leave),*], [$($outer),*])),
+            Way::new($what, "beside 40", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rdi, [rdi + rdx]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rax", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rax, [rax + rdx]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rcx", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rcx, [rcx + rdx]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rsp", turn!("", [$($call),*], $go, [$($land),*], waits!("lea r13, [r13 + r9]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and flags", turn!("add rdi, rdx", [$($call),*], $go, [$($land,)* $again], concat!("adc rdi, 0\n", waits!("lea rdi, [rdi + rdx]")), [$($behind),*],
                 [$($arrive),*], ["lea rsi, [rsi + rdx]"], [$save, $($leave),*], [$($outer),*])),
         ]
     };
@@ -867,23 +877,34 @@ fn speed_of_ways_to_return() {
     const TURNS: u64 = 10_000;
     macro_rules! now {
         ($what:literal, [$($call:expr),*], $go:expr, [$($land:expr),*], [$($leave:expr),*]) => {
-            ways!($what, [$($call),*], $go, [$($land),*], "", [piece!(outer_61)], [], piece!(save), piece!(save), [$($leave),*], [piece!(outer_62)])
+            ways!($what, [$($call),*], $go, [$($land),*], "", piece!(save), [piece!(outer_61)], [], piece!(save), piece!(save), [$($leave),*], [piece!(outer_62)])
         };
     }
     /// The call as it is now, and the flags in the area where the return lands.
     macro_rules! saved {
         ($what:literal, [$($land:expr),*], [$($leave:expr),*]) => {
-            ways!($what, [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)], "call 562f", [$($land),*], piece!(back_r11), [], [],
+            ways!($what, [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)], "call 562f", [$($land),*], piece!(back_r11), "", [], [],
                 piece!(save), piece!(save), [$($leave),*], [piece!(outer_62)])
         };
     }
     /// The flags in the area at the function's entry too.
     macro_rules! both_saved {
         ($what:literal, [$($call:expr),*], [$($land:expr),*], [$($arrive:expr),*], [$($leave:expr),*]) => {
-            ways!($what, [$($call),*], "call 562f", [$($land),*], piece!(back_r11), [], [$($arrive),*], "", piece!(save), [$($leave),*], [])
+            ways!($what, [$($call),*], "call 562f", [$($land),*], piece!(back_r11), "", [], [$($arrive),*], "", piece!(save), [$($leave),*], [])
         };
     }
-    let ways: Vec<Way> = [
+    /// With one check for the function's pops and the return's load.
+    macro_rules! grouped {
+        ($what:literal, [$($call:expr),*], [$($land:expr),*], $landed:expr, [$($behind:expr),*], [$($arrive:expr),*], $entered:expr, [$($leave:expr),*], [$($outer:expr),*]) => {
+            [
+                Way::new($what, "function", turn!("", [$($call),*], "call 562f", [$($land),*], "", [$($behind),*], [$($arrive),*],
+                    [$entered, function!(push), function!(work)], [piece!(save), $($leave),*], [$($outer),*])),
+                Way::new($what, "function, a load", turn!("", [$($call),*], "call 562f", [$($land,)* $landed], function!(load), [$($behind),*], [$($arrive),*],
+                    [$entered, function!(push), function!(work)], [piece!(save), $($leave),*], [$($outer),*])),
+            ]
+        };
+    }
+    let mut ways: Vec<Way> = [
         now!(
             "as generated",
             [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
@@ -947,6 +968,7 @@ fn speed_of_ways_to_return() {
             "call 562f",
             [piece!(landing), piece!(to_outer)],
             "",
+            piece!(save),
             [piece!(outer_61)],
             [],
             piece!(save),
@@ -995,6 +1017,7 @@ fn speed_of_ways_to_return() {
             "call 662f",
             [piece!(landing), piece!(to_outer)],
             "",
+            piece!(save),
             [piece!(outer_61)],
             [],
             piece!(save),
@@ -1022,6 +1045,7 @@ fn speed_of_ways_to_return() {
             "call 662f",
             [],
             "",
+            "",
             [],
             [],
             "",
@@ -1043,6 +1067,7 @@ fn speed_of_ways_to_return() {
             "call 562f",
             [],
             "",
+            piece!(save),
             [],
             [],
             piece!(save),
@@ -1115,21 +1140,58 @@ fn speed_of_ways_to_return() {
     .into_iter()
     .flatten()
     .collect();
+    ways.extend(grouped!(
+        "as generated, one check for pops and return",
+        [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+        [piece!(landing), piece!(to_outer)],
+        piece!(save),
+        [piece!(outer_61)],
+        [],
+        piece!(save),
+        [piece!(poll), function!(pop_all), piece!(canonical), piece!(back_r10), piece!(leave)],
+        [piece!(outer_62)]
+    ));
+    ways.extend(grouped!(
+        "saved: compares, and on, one check for pops and return",
+        [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+        [piece!(is_next), piece!(is_mode), piece!(is_page)],
+        "",
+        [],
+        [],
+        piece!(save),
+        [piece!(poll), function!(pop_all), piece!(canonical), piece!(leave)],
+        [piece!(outer_62)]
+    ));
+    ways.extend(grouped!(
+        "saved both ways, one check for pops and return",
+        [piece!(save), piece!(poll), piece!(down), piece!(store)],
+        [piece!(is_next), piece!(is_mode), piece!(is_page)],
+        "",
+        [],
+        [piece!(enter_free)],
+        "",
+        [piece!(poll), function!(pop_all), piece!(canonical), piece!(leave)],
+        []
+    ));
 
     // The same loops as guest code, for the CPU and for the generator.
-    let lea = |modrm: u8| [0x48, 0x8d, modrm, 1].repeat(40);
-    let same_rsp = [0x48, 0x8d, 0x64, 0x24, 0].repeat(40);
+    // lea r, [r + rdx], which no CPU does ahead of time as it may a sum with a constant.
+    let lea = |modrm: u8, sib: u8| [0x48, 0x8d, modrm, sib].repeat(40);
+    // lea rsp, [rsp + r9]
+    let same_rsp = [0x4a, 0x8d, 0x24, 0x0c].repeat(40);
     let sum = &[0x48, 0x01, 0xd6][..];
     let sums = [ADD, sum, &[0x48, 0x01, 0xd7], &[0x49, 0x01, 0xd0]].concat();
     let function = [&[0x55, 0x41, 0x54], &*sums, &sums, &[0x83, 0xfa, 1, 0x0f, 0x85, 0x40, 0, 0, 0, 0x41, 0x5c, 0x5d]].concat();
-    let guests: [(&str, u64, &[u8], Vec<u8>, &[u8]); 7] = [
+    let guests: [(&str, u64, &[u8], Vec<u8>, &[u8]); 8] = [
         ("alone", 1, &[], vec![], sum),
         ("function", 2, &[], vec![], &function),
-        ("beside 40", 1, &[], lea(0x7f), sum),
-        ("40 and rax", 1, &[], lea(0x40), sum),
-        ("40 and rcx", 1, &[], lea(0x49), sum),
+        // mov r8, [rsp + 8]
+        ("function, a load", 2, &[], vec![0x4c, 0x8b, 0x44, 0x24, 8], &function),
+        ("beside 40", 1, &[], lea(0x3c, 0x17), sum),
+        ("40 and rax", 1, &[], lea(0x04, 0x10), sum),
+        ("40 and rcx", 1, &[], lea(0x0c, 0x11), sum),
         ("40 and rsp", 1, &[], same_rsp, sum),
-        ("40 and flags", 1, &[0x48, 0x83, 0xc7, 1], [&[0x48, 0x83, 0xd7, 0][..], &lea(0x7f)].concat(), &[0x48, 0x8d, 0x34, 0x16]),
+        ("40 and flags", 1, &[0x48, 0x01, 0xd7], [&[0x48, 0x83, 0xd7, 0][..], &lea(0x3c, 0x17)].concat(), &[0x48, 0x8d, 0x34, 0x16]),
     ];
     let mut arms = Vec::new();
     let mut native = Vec::new();
