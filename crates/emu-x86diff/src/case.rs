@@ -157,8 +157,12 @@ impl Case {
 
     /// The instructions in order, as the guest's CPU model decodes them; it ends at bytes that are none.
     pub fn instructions(&self) -> Vec<Insn> {
+        self.instructions_from(0)
+    }
+
+    /// The same from the byte `at` on, which may be inside one of them.
+    pub fn instructions_from(&self, mut at: usize) -> Vec<Insn> {
         let mut out = Vec::new();
-        let mut at = 0;
         while at < self.code.len() {
             // Past the end is `int3`, as in memory: an incomplete instruction goes on into it.
             let mut bytes = [layout::FILL; 15];
