@@ -6882,7 +6882,10 @@
         "properties": {
           "android_keycode": {
             "description": "give one of `usage`, `android_keycode`",
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "backend": {
             "description": "auto prefers native; Android only",
@@ -7103,7 +7106,10 @@
           },
           "user": {
             "description": "Android only",
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           }
         },
         "required": [
@@ -7740,7 +7746,7 @@
     },
     {
       "deprecated": null,
-      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}",
+      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
       "input_schema": {
         "properties": {
           "device": {
@@ -7751,6 +7757,7 @@
             "type": "boolean"
           },
           "mode": {
+            "description": "auto: Android",
             "enum": [
               "light",
               "dark",
@@ -7776,7 +7783,7 @@
         "type": "object"
       },
       "name": "appearance",
-      "parameters": "device, mode?(light|dark|auto) | follow_host?; iOS: set?",
+      "parameters": "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8630,7 +8637,10 @@
             "type": "string"
           },
           "user": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "value": {}
         },
@@ -8704,7 +8714,10 @@
             "type": "string"
           },
           "user": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "values": {
             "type": "object"
@@ -10371,16 +10384,9 @@
             "type": "string"
           },
           "state": {
-            "examples": [
-              [
-                "frames.fps p50 >= 55 error",
-                "cpu.pct mean <= 80"
-              ]
-            ],
             "type": [
               "string",
-              "object",
-              "array"
+              "integer"
             ]
           },
           "user": {
@@ -10685,7 +10691,10 @@
             "type": "string"
           },
           "signal": {
-            "type": "integer"
+            "type": [
+              "string",
+              "integer"
+            ]
           }
         },
         "required": [
@@ -11646,14 +11655,22 @@
     },
     {
       "deprecated": null,
-      "description": "Empty a container (an app's data) without deleting it (Android: or a directory in one. pm_clear: true clears an app's whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, wipes its external dir and resets its runtime permissions)",
+      "description": "Empty a container (an app's data) without deleting it. `path` names it; on an iOS simulator `bundle_id` in its place stops that app and empties its data container, and the app stays installed with its permissions (Android: or a directory in one. pm_clear: true clears an app's whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, wipes its external dir and resets its runtime permissions)",
       "input_schema": {
         "properties": {
+          "bundle_id": {
+            "description": "give one of `path`, `bundle_id`; Android: or `package`",
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "package": {
+            "type": "string"
+          },
           "path": {
+            "description": "give one of `path`, `bundle_id`",
             "type": "string"
           },
           "platform": {
@@ -11677,13 +11694,12 @@
           }
         },
         "required": [
-          "device",
-          "path"
+          "device"
         ],
         "type": "object"
       },
       "name": "clear_container",
-      "parameters": "device, path; iOS: set?; Android: root?, pm_clear?",
+      "parameters": "device, path | bundle_id; iOS: set?; Android: root?, pm_clear?",
       "platforms": [
         "Android",
         "iOS"
