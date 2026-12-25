@@ -4,7 +4,7 @@ name: x86 lock3
 # shared. Dropped before a pull request.
 on:
   push:
-    branches: [work/x86-lock3, work/x86-lock3-wip]
+    branches: [work/x86-lock3, work/x86-lock3-wip, work/x86-lock3-wip4]
 
 permissions:
   contents: read
@@ -98,7 +98,7 @@ jobs:
           done
           exit "${rc:-0}"
         env:
-          TESTS: x86-early-number x86-old-chunk x86-closed-chunk x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp
+          TESTS: x86-evict x86-evict-notes x86-early-number x86-old-chunk x86-closed-chunk x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp
       - if: ${{ !cancelled() }}
         run: |
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
