@@ -4453,8 +4453,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if !signing_sha256.is_empty() {
                 p["signing_sha256"] = json!(signing_sha256);
             }
-            call("uninstall", p)?;
-            writeln!(out, "uninstalled {bundle_id} from {device}")?;
+            let r = call("uninstall", p)?;
+            if r["already"] == true {
+                writeln!(out, "{bundle_id} wasn't installed on {device}")?;
+            } else {
+                writeln!(out, "uninstalled {bundle_id} from {device}")?;
+            }
         }
         Cmd::Launch {
             device,
