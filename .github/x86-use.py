@@ -614,10 +614,10 @@ class Use:
             self.add(arm, what, took)
             # What dex2oat itself says of each file it compiled.
             say(f"{arm} {package}: {' '.join(said.split())[:900]}")
-            if "Success" not in said:
+            if "Final Status: PERFORMED" not in said:
                 raise RuntimeError(said.strip()[-200:])
 
-        self.trying(arm, "dex2oat", lambda: compile("dex2oat: an app with 11 MB of dex to `speed`, s", "speed", FIXTURE))
+        self.trying(arm, "dex2oat", lambda: compile("dex2oat: an app with 11 MB of dex (debuggable, so ART only verifies it), s", "speed", FIXTURE))
         self.trying(arm, "dex2oat", lambda: compile("dex2oat: the launcher to `speed`, s", "speed", "com.android.launcher3"))
 
     # Where the time goes.

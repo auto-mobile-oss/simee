@@ -121,6 +121,52 @@ neg: b = -b; NEXT;
 out:
   sink += a + b;
 }
+// The same with each operation in a 32 byte line of its own.
+KEEP static void bytecode_apart(uint64_t n) {
+  static const uint8_t code[32] = {0, 1, 2, 3, 4, 5, 6, 7, 1, 3, 5, 7, 0, 2, 4, 6, 7, 6, 5, 4, 3, 2, 1, 0, 2, 5, 1, 7, 3, 0, 6, 4};
+  // The compiler may not merge or move what has the address of a label in it, so the operations are in assembly.
+  uint64_t a = 1, b = 3, m[16] = {0}, pc = 0, t;
+  __asm__ volatile(
+      "jmp 90f\n"
+#define OP(k, what) ".p2align 5\n" #k ": " what "\n jmp 90f\n"
+      OP(10, "add %[b], %[a]")
+      OP(11, "lea (%[b],%[b]), %[t]\n xor %[t], %[a]")
+      OP(12, "rol $3, %[a]")
+      OP(13, "mov %[a], %[t]\n shr $5, %[t]\n add %[t], %[b]")
+      OP(14, "imul $7, %[a], %[a]")
+      OP(15, "mov %k[a], %k[t]\n and $15, %k[t]\n mov (%[m],%[t],8), %[b]")
+      OP(16, "mov %k[b], %k[t]\n and $15, %k[t]\n mov %[a], (%[m],%[t],8)")
+      OP(17, "neg %[b]")
+      ".p2align 5\n"
+      "90: sub $1, %[n]\n jb 99f\n mov %k[pc], %k[t]\n and $31, %k[t]\n movzbl (%[code],%[t]), %k[t]\n inc %[pc]\n"
+      "shl $5, %[t]\n lea 10b(%%rip), %%r11\n add %[t], %%r11\n jmp *%%r11\n"
+      "99:\n"
+      : [a] "+r"(a), [b] "+r"(b), [pc] "+r"(pc), [n] "+r"(n), [t] "=&r"(t)
+      : [m] "r"(m), [code] "r"(code)
+      : "r11", "memory", "cc");
+  sink += a + b;
+}
+// What ART's String.compareTo and String.equals are made of: 16 characters, all the same.
+KEEP static void rep_cmps(uint64_t n) {
+  static uint16_t a[16], b[16];
+  while (n--) {
+    const void *x = a, *y = b;
+    uint64_t c = 16;
+    __asm__ volatile("repe cmpsw" : "+S"(x), "+D"(y), "+c"(c) : : "memory", "cc");
+    sink += c;
+  }
+}
+// The same in a loop.
+KEEP static void loop_cmps(uint64_t n) {
+  static uint16_t a[16], b[16];
+  while (n--) {
+    const void *x = a, *y = b;
+    uint64_t c = 16, t;
+    __asm__ volatile("1: movzwl (%0), %k3\n cmpw (%1), %w3\n jne 2f\n add $2, %0\n add $2, %1\n dec %2\n jnz 1b\n2:"
+                     : "+r"(x), "+r"(y), "+r"(c), "=&r"(t) : : "memory", "cc");
+    sink += c;
+  }
+}
 KEEP static void sha256ish(uint64_t n) {
   uint32_t h[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 #define R(x, k) (x >> k | x << (32 - k))
@@ -332,6 +378,9 @@ static const struct load loads[] = {
     {"integer: a call and return", calls, 21891, 1},
     {"integer: a call through a table", indirect, 1024, 1},
     {"integer: a bytecode interpreter's step", bytecode, 1024, 1},
+    {"integer: a bytecode step, operations 32 bytes apart", bytecode_apart, 1024, 1},
+    {"strings: repe cmpsw of 16 characters", rep_cmps, 64, 1},
+    {"strings: the same in a loop", loop_cmps, 64, 1},
     {"integer: a SHA-256 round in C", sha256ish, 1024, 1},
     {"floating point: scalar, a step of an orbit", fp_scalar, 1024, 1},
     {"floating point: SSE matrix product, a multiply-add", fp_vector, 262144, 1},
