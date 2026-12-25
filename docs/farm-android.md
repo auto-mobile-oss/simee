@@ -90,10 +90,10 @@ every later AVD of that image from a clone of it (#226).
 - **Failure.** If the build can't boot the AVD, doesn't reach `boot completed` in 30 minutes, the
   guest doesn't settle, or emu can't be stopped, `-create-avd` still creates the AVD, removes its half-settled disks (it first-boots
   fresh) and warns; the log of the build is `<avd>/simee/golden-build.log`. Hosts that can't boot
-  the image (an arm64 image on x86_64 Linux, any image on a host with no emulator backend, no QEMU
-  in software mode) skip the golden and say so. So do hosts with no gfxstream renderer in the SDK,
+  the image (an arm64 image on x86_64 Linux, any image on a host with no emulator backend, neither KVM
+  nor QEMU on x86_64 Linux) skip the golden and say so. So do hosts with no gfxstream renderer in the SDK,
   where Android doesn't reach `boot completed` (#2270; the message names `emu -provision-renderer`
-  and `-no-golden`), and KVM hosts, where no full Android boot has been verified yet (#2239): the
+  and `-no-golden`), and arm64 KVM hosts, where no full Android boot has been verified yet (#2239): the
   build refuses at once instead of waiting 30 minutes. While it waits, it prints a progress line every 30 s.
 - **Opt out.** `-no-golden` neither builds nor uses a golden: a pristine first boot, as stock's
   AVDs have. `scripts/farm-bench-android.sh`'s `MODE=fresh` passes it.
@@ -334,7 +334,7 @@ device was listed, gone right after the server restarted, and listed again withi
   and total memory from the balloon's stats queue (asked for fresh on each call), and the
   balloon's size and target; `memory target <MiB>` inflates it (0 deflates), up to the guest's
   RAM less 256 MiB or a tenth, whichever is more (bounded from boot, before the guest's driver
-  reports `MemTotal`). Without `-balloon`, or in software mode, it reports the host RSS only.
+  reports `MemTotal`). Without `-balloon`, or on x86_64 Linux (which has no balloon, with KVM or without), it reports the host RSS only.
 - Snapshots (save RAM + vCPU + GIC + devices, restore as `MAP_PRIVATE` of the RAM file, which
   would also share clean guest pages between instances) need the renderer's state: the SDK's
   gfxstream refuses `stream_renderer_snapshot` (`docs/roadmap-android.md`). Golden userdata clones

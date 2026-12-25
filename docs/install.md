@@ -162,8 +162,9 @@ feature is off the plan has exactly one elevated step,
 behind one UAC prompt that you approve (simee never elevates silently; declining stops the run
 and changes nothing). The downloads (platform-tools and the x86_64 system image, API 36
 google_apis unless `--api` and `--tag` say otherwise) run right after it, without waiting for the
-restart. The run then stops with `needs_restart`: simee never restarts the machine. After you
-restart, run the same command (or `tooling_setup` with the same `plan_token`): what is left runs
+restart. They need the Android SDK license: add `--accept-android-sdk-license` once you have
+[read it](https://developer.android.com/studio/terms), or the run stops with `needs_license`. After the
+downloads the run stops with `needs_restart`: simee never restarts the machine. After you restart, run the same command (or `tooling_setup` with the same `plan_token`): what is left runs
 and what ran reads `already_done`.
 
 Booting an Android guest on Windows isn't supported yet
@@ -171,12 +172,61 @@ Booting an Android guest on Windows isn't supported yet
 the boot follows. On arm64 Windows setup provisions nothing and says why: simee ships no arm64
 Windows build of `emu` yet.
 
+## Linux: Android with KVM
+
+On an x86_64 host whose `/dev/kvm` your user can open, `emu` runs x86_64 Android images on its own
+x86 board and **needs no QEMU**: `emu -provision` doesn't fetch one, and `EMU_QEMU` isn't used. This is
+from the release after v0.5.1, which still needs QEMU here, so until then install from main, as
+below. On Ubuntu 24.04:
+
+```sh
+sudo apt install build-essential curl \
+  libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1      # a compiler, then what the renderer links to
+sudo usermod -aG kvm $USER                                       # opens /dev/kvm to you; log out and in again after it
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust; open a new shell after it
+cargo install --locked --git https://github.com/auto-mobile-oss/simee simee simee-emu
+emu -accel-check                                                 # says that KVM is usable, or what to fix
+simee tooling setup --platform android --accept-android-sdk-license   # asks once: platform-tools, API 36 google_apis, the renderer
+simee create Pixel --platform android --system-image 36
+simee boot Pixel
+export PATH=$HOME/Android/Sdk/platform-tools:$PATH               # setup doesn't put adb on the PATH
+adb -s emulator-5554 shell
+```
+
+`--accept-android-sdk-license` accepts the
+[Android Software Development Kit License](https://developer.android.com/studio/terms) for what setup
+downloads, so read it first. On an SDK where nobody has accepted it, setup without the flag stops at the
+first download and names the license.
+
+The `user` job of `.github/workflows/linux-x86-boot.yml` runs these `simee` commands on an Ubuntu 24.04
+runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
+`SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` in place of the flag; its other jobs use `emu -provision` and
+`emu -create-avd`. This exact list hasn't been timed on a fresh host.
+
+- No `/dev/kvm` at all: turn on virtualization (VT-x or AMD-V) in the firmware and load the module
+  (`sudo modprobe kvm_intel` or `kvm_amd`); a VM needs nested virtualization on its host. Where that
+  isn't possible, use [software mode](#linux-android-in-software-mode).
+- `emu` moves to software mode by itself when it can't use KVM, and then asks for QEMU. `-accel on`
+  makes that an error instead. `-accel off` runs QEMU's software translation even with KVM
+  (`emu -provision 36 -accel off` fetches a QEMU for it).
+- `EMU_X86_BOARD=qemu` runs the guest in QEMU on KVM, as v0.5.1 did. It stays for one release.
+- Frames are drawn on the CPU by simee's lavapipe. If `emu` says a library for it is missing it uses
+  SwiftShader, which is slower; the packages are in
+  [android.md](android.md#rendering-modes).
+- With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
+  `emu -avd NAME -profile full` keeps the AVD's own screen.
+- Images need API 34 or newer, and an API 34 image must list `GuestAngle`. arm64 images are refused.
+- arm64 Linux with KVM is a different board that no Android image has been booted on yet
+  ([android.md](android.md#linux-hosts-with-kvm)).
+
 ## Linux: Android in software mode
 
-On Linux, `emu` runs x86_64 Android images: in QEMU on KVM where `/dev/kvm` is usable, in QEMU's
-software translation (TCG) where it isn't. **Booting needs no KVM**: a cloud VM or CI machine with
-no `/dev/kvm` and no GPU works, only slowly (below). arm64 AVDs are refused in software mode, and
-`emu -provision` picks `x86_64` on its own there. This needs **QEMU 11.1 or newer** as
+This is for x86_64 hosts without a usable `/dev/kvm`; with one, follow
+[the section above](#linux-android-with-kvm). arm64 AVDs are refused on x86_64, and `emu -provision`
+picks `x86_64` on its own there.
+
+**Booting needs no KVM**: a cloud VM or CI machine with no `/dev/kvm` and no GPU works, only slowly
+(below), in QEMU's software translation (TCG). This needs **QEMU 11.1 or newer** as
 `qemu-system-x86_64`. Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
 guest), so build one with the script in the simee source tree: it downloads the pinned release
 (SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
@@ -211,12 +261,13 @@ export PATH=$HOME/Android/Sdk/platform-tools:$PATH     # provisioning doesn't pu
 adb -s emulator-5554 shell
 ```
 
-- Build from source on Ubuntu 24.04: the release archive's `simee` needs glibc 2.43 and stops
+- Build from source on Ubuntu 24.04: v0.5.1's archive has a `simee` that needs glibc 2.43 and stops
   with ``version `GLIBC_2.43' not found`` there
-  ([#4258](https://github.com/auto-mobile-oss/simee/issues/4258)); its `emu` runs. `unzip` is
-  needed by `emu -provision`, and `curl` by it and by `qemu-build.sh`.
-- Keep `EMU_QEMU` exported in the shell that runs `simee boot`: `simee` starts `emu`, and `emu`
-  reads it. Without it `emu` looks for `qemu-system-x86_64` on the `PATH`.
+  ([#4258](https://github.com/auto-mobile-oss/simee/issues/4258)); its `emu` runs. `emu -provision`
+  needs `curl` and `tar`, and in v0.5.1 `unzip`; `qemu-build.sh` needs `curl`.
+- If you built QEMU, keep `EMU_QEMU` exported in the shell that runs `simee boot`: `simee` starts `emu`,
+  and `emu` reads it. Without it `emu` takes a new enough `qemu-system-x86_64` on the `PATH`, then the one
+  `emu -provision` installed. With KVM neither is used.
 - Disk after the run above: `~/Android` 3.8 GB (image and renderer), the AVD in `~/.android` 1.0 GB, QEMU 0.5 GB, Rust
   1 GB: about 6.5 GB, and the QEMU build itself needs a few GB more while it runs.
 

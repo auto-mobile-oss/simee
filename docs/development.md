@@ -1372,7 +1372,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | push to main, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
-| `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `software-mode.yml` | `boot (kvm)`, `boot (tcg)`: QEMU on KVM (`EMU_X86_BOARD=qemu`) and on TCG; simee's own board is `linux-x86-boot.yml`, which pull requests run | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |

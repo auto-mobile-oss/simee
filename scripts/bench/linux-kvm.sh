@@ -31,7 +31,7 @@
 # profile (lscpu, memory, /dev/kvm, load) is recorded before anything is measured and merged into
 # the result JSON under "runner". Also written beside it: linux-kvm-summary.md, the table.
 #
-# Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU; `native`, emu on
+# Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU (EMU_X86_BOARD=qemu); `native`, emu on
 # its own x86 board, no QEMU (EMU_X86_BOARD=native; column `emu-native`, #4812); and `stock`, the SDK
 # emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`). With several, each round runs every
 # arm in turn, the order alternating from round to round (emu, stock; stock, emu; ...), so drift on
@@ -315,7 +315,7 @@ boot() {
       ;;
     # A QEMU that can't run: this arm must not start one.
     native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent" ;;
-    *) how="emu${EMU_QEMU:+:EMU_QEMU=$EMU_QEMU}" ;;
+    *) how="emu:EMU_X86_BOARD=qemu${EMU_QEMU:+,EMU_QEMU=$EMU_QEMU}" ;;
   esac
   log="$BENCH_WORK/$phase-$BENCH_ROUND-$arm.log"
   if ! android_boot "$how" "$avd" "$port" "$log" -accel on ${gpu_args[@]+"${gpu_args[@]}"} ${extra[@]+"${extra[@]}"}; then

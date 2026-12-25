@@ -173,7 +173,7 @@ fn run_step(v: &AndroidSetupView, s: &Step) -> (Value, Option<(&'static str, Str
                         Some((
                             "needs_license",
                             format!(
-                                "{}: read the license, then repeat this call with the same `plan_token` and `accept_android_sdk_license: true` (or set SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 where simee runs); simee never accepts it for you",
+                                "{}: read the license, then repeat this call with the same `plan_token` and `accept_android_sdk_license: true` (on the command line, `--accept-android-sdk-license`; or set SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 where simee runs); simee never accepts it for you",
                                 i["reason"].as_str().unwrap_or("the download's license isn't accepted")
                             ),
                         ))
