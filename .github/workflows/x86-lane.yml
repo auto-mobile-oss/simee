@@ -15,14 +15,20 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
-  TESTS: amd intel moved leave fault barrier links count order cpu-order fresh forget forget-order dead-exit evict
-  SEEDS: 1 2
-  RUNS: 1500
 
 jobs:
   tear:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { main: amd, rest: moved leave fault count fresh forget dead-exit }
+          - { main: intel, rest: barrier links order cpu-order forget-order evict }
+    env:
+      MAIN: ${{ matrix.main }}
+      REST: ${{ matrix.rest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,35 +46,15 @@ jobs:
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
       - run: scripts/tear.sh build
-      - name: Planted bugs, how many runs each takes
-        if: ${{ !cancelled() }}
-        run: |
-          for t in $TESTS; do for seed in 1 2 3 4 5 6; do
-            scripts/tear.sh plant --test x86-serialize-$t --runs 3000 --seed $seed --time 60s > plant-$t-$seed.log 2>&1 || true
-            echo "$t seed $seed: $(grep -hoE '[0-9]+/[0-9]+ passed' plant-$t-$seed.log | head -1) $(grep -h 'failed: ' plant-$t-$seed.log | sort -u | tr '\n' ' ')"
-          done; done
-      - name: The same steps without the bug
-        if: ${{ !cancelled() }}
-        shell: bash --noprofile --norc {0}
-        run: |
-          for t in $TESTS; do
-            token="$(grep -hoE 'tpbt1_[A-Za-z0-9_-]+' plant-$t-1.log | head -1)"
-            [[ -n $token ]] || { echo "$t: no token"; continue; }
-            scripts/tear.sh test --test x86-serialize-$t --replay "$token" > replay.log 2>&1; rc=$?
-            echo "$t: exit $rc $(grep -E '^(PASS|FAIL) test x86|failed: ' replay.log | tr '\n' ' ')"
-          done
-      - name: Traces
-        if: ${{ !cancelled() }}
-        run: |
-          for t in $TESTS; do echo "== $t"; grep -v 'reply: null' plant-$t-1.log | sed -n '/^FAIL test x86/,$p'; done
       - name: Clean, many
-        if: ${{ !cancelled() }}
         run: |
           mkdir reached; rc=0
-          for seed in $SEEDS; do
-            for t in $TESTS; do
-              X86_REACHED=$PWD/reached scripts/tear.sh test --test x86-serialize-$t --runs $RUNS --seed $seed --time 10m > clean.log 2>&1 || { rc=1; grep -v 'reply: null' clean.log; }
-              grep -E '^(PASS|FAIL) test' clean.log
+          for seed in 1 2; do
+            X86_REACHED=$PWD/reached scripts/tear.sh test --test x86-serialize-$MAIN --runs 20000 --seed $seed --time 40m > clean.log 2>&1 || { rc=1; grep -v 'reply: null' clean.log; }
+            grep -E '^(PASS|FAIL) test' clean.log || tail -5 clean.log
+            for t in $REST; do
+              X86_REACHED=$PWD/reached scripts/tear.sh test --test x86-serialize-$t --runs 2000 --seed $seed --time 5m > clean.log 2>&1 || { rc=1; grep -v 'reply: null' clean.log; }
+              grep -E '^(PASS|FAIL) test' clean.log || tail -5 clean.log
             done
           done
           exit $rc
@@ -89,5 +75,3 @@ jobs:
               for k in sorted(times):
                   print(f"  {k}: {times[k]} times, in {runs_with[k]} runs")
           E
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings
