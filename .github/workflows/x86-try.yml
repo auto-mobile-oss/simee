@@ -1,0 +1,25 @@
+name: x86 try
+on:
+  push:
+    branches: [work/x86-diff-fix]
+permissions:
+  contents: read
+concurrency:
+  group: x86-try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo build --locked --release -p simee-emu-x86diff
+      - run: bash .github/try.sh
