@@ -151,13 +151,10 @@ impl Second {
         (s.host != 0).then_some(s)
     }
 
-    /// The slot in `set` for a new entry: a free one, or each in turn.
+    /// The slot in a full `set` for a new entry: each in turn.
     pub fn victim(&mut self, set: usize) -> usize {
-        let first = set * WAYS;
-        (first..first + WAYS).find(|i| self.get(*i).is_none()).unwrap_or_else(|| {
-            self.turn = (self.turn + 1) % WAYS;
-            first + self.turn
-        })
+        self.turn = (self.turn + 1) % WAYS;
+        set * WAYS + self.turn
     }
 
     /// Fills slot `i`, which is empty.

@@ -812,9 +812,14 @@ impl Area {
                     Filled::No => return self.left(code, blocks, reason::MISS),
                     Filled::Entry => {
                         self.obey(memory);
-                        self.push_return(self.get(own::SITE));
-                        at = stubs()[0].1;
-                        enter = simee_x86run_reenter;
+                        if self.hand_over() {
+                            // As after a poll: the stub's call is done.
+                            at = self.get(own::SITE) as usize;
+                        } else {
+                            self.push_return(self.get(own::SITE));
+                            at = stubs()[0].1;
+                            enter = simee_x86run_reenter;
+                        }
                     }
                     // What the stub returns with. It has taken its return address off the stack already.
                     Filled::Once(page) => {

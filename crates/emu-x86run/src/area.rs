@@ -268,6 +268,8 @@ pub(crate) struct Resume {
 pub struct Area {
     pub(crate) pages: Arc<Pages>,
     second: Second,
+    /// The slot of the second table that [`Area::insert`] filled last.
+    newest: usize,
     /// The return stack with its guard pages: `here` has the addresses.
     _returns: Mapping,
     views: [View; VIEWS],
@@ -333,6 +335,7 @@ impl Area {
         let mut area = Area {
             pages,
             second,
+            newest: 0,
             _returns: returns,
             views: std::array::from_fn(view),
             view: 0,
@@ -575,23 +578,72 @@ impl Area {
         self.adopt(host.stamp);
         let space = self.space(entry.pcid);
         let set = set_of(va, space);
-        // Any that would answer for the same address goes: two would leave the choice to chance.
+        let mut free = None;
         for i in set * WAYS..(set + 1) * WAYS {
-            if self
-                .second
-                .get(i)
-                .is_some_and(|s| s.va() == va & PAGE_MASK && (entry.page.global || s.has(flag::GLOBAL) || s.space() == space))
-            {
-                self.drop_second(i);
+            match self.second.get(i) {
+                None => free = free.or(Some(i)),
+                // Any that would answer for the same address goes: two would leave the choice to chance.
+                Some(s) if s.va() == va & PAGE_MASK && (entry.page.global || s.has(flag::GLOBAL) || s.space() == space) => {
+                    self.drop_second(i);
+                    free = free.or(Some(i));
+                }
+                Some(_) => {}
             }
         }
-        let slot = self.second.victim(set);
-        self.drop_second(slot);
+        let slot = free.unwrap_or_else(|| {
+            let slot = self.second.victim(set);
+            self.drop_second(slot);
+            slot
+        });
         let mut flags = flags_of(entry);
         if writable {
             flags |= flag::WRITABLE;
         }
         self.second.put(slot, va, space, host.address as u64, flags, physical(entry.page, va));
+        self.newest = slot;
+    }
+
+    /// Does for the access that missed what the miss stub does when it finds an entry: copies it to the first table, or keeps it for
+    /// the stack, and leaves the offset in the page and the host's page where the way in takes r10 and r11 from. So the block goes on
+    /// right behind its call.
+    ///
+    /// It looks at the entry that [`Area::insert`] added last, and after [`Area::obey`], which may have taken its write tag. False when that
+    /// one doesn't allow the access: then the stub has to look for another.
+    pub(crate) fn hand_over(&mut self) -> bool {
+        // The stub has found that the access ends in the page it begins in.
+        let (va, access) = (self.get(own::R10), self.get(own::R11) as u32);
+        let Some(slot) = self.second.get(self.newest) else { return false };
+        let answers = slot.va() == va & PAGE_MASK && (slot.has(flag::GLOBAL) || u64::from(slot.space()) == self.get(own::SPACE));
+        // The flags for whose page it is are where these are, 16 bits down.
+        let by = access & (area::ACCESS_KERNEL | area::ACCESS_USER);
+        let writable = slot.has(flag::WRITABLE);
+        if !answers || !slot.has(u64::from(by >> 16)) || access & area::ACCESS_WRITE != 0 && !writable {
+            return false;
+        }
+        let table = match by {
+            area::ACCESS_KERNEL => area::KERNEL_TLB,
+            area::ACCESS_USER => area::USER_TLB,
+            _ => {
+                self.both |= 1 << self.view;
+                area::BOTH_TLB
+            }
+        };
+        let offset = tlb_offset(va, TLB_MASK);
+        let (at, page, host) = (table + offset as usize, slot.va(), slot.host & PAGE_MASK);
+        self.put(at, page);
+        self.put(at + 8, if writable { page } else { empty_tag(offset / emu_x86math::ENTRY) });
+        self.put(at + 16, host);
+        // As in the stub, the entry is that of the page's kind, so what the kernel reached with AC set is never kept for the kernel. Nor does
+        // it take the place of the user's stack.
+        if access & area::ACCESS_KEPT != 0 && writable && !(slot.has(flag::USER) && access & area::ACCESS_KERNEL != 0) {
+            let at = area::STACK_ENTRY[usize::from(slot.has(flag::USER))];
+            self.put(at, page);
+            self.put(at + 8, page);
+            self.put(at + 16, host);
+        }
+        self.put(own::R10, va & !PAGE_MASK);
+        self.put(own::R11, host);
+        true
     }
 
     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
