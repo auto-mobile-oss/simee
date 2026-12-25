@@ -180,7 +180,7 @@ fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&G
     g
 }
 
-/// Blocks have made stores beside code themselves, where the lead runs any.
+/// Blocks were let make stores beside code themselves, where the lead runs any.
 fn was_let_through(g: &Guest, how: &How) {
     let stores: u64 = (0..how.cpus).map(|cpu| g.machine.counters(cpu).let_through).sum();
     assert!(matches!(how.name(), "interpreted" | "mixed-interpreted-lead") || stores > 0, "{how:?}");

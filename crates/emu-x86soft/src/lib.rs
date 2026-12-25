@@ -346,7 +346,7 @@ pub struct Counters {
     pub watched_writes: u64,
     /// Stores to a page that holds code, but not to a line that does.
     pub beside_code: u64,
-    /// Those of them that translated code made itself.
+    /// How often translated code was let make one itself. Then it did, unless its own block was gone meanwhile.
     pub let_through: u64,
     pub return_misses: u64,
     pub evictions: u64,
