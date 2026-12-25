@@ -192,7 +192,7 @@ impl Cache {
     ///
     /// A vCPU may use a tag only between [`Grace::enter`] and its next [`Inside::point`] or the end of [`Inside`]: the check and the
     /// store that relies on it are both in there. That is all [`Settling::wait`] waits for. After a `point` the tag has to be checked again.
-    /// Every other store goes through [`Cache::store`], those that the vCPU's own thread makes outside included.
+    /// Every other store goes through [`Cache::store`], those that the vCPU's own thread makes outside included, or [`Cache::allow_store`].
     ///
     /// After it got a tag, a vCPU may go on in the block it is in only if [`Cache::find`] still has that block: see [`Cache::store`].
     #[must_use = "false: take the tag away again"]
