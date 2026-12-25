@@ -5,7 +5,7 @@ use emu_hvf::GuestRam;
 use emu_lapic::{BASE_ADDRESS, BASE_BSP, BASE_ENABLE, BASE_X2APIC, Lapic};
 use emu_x86cpu::{Segment, cr4, efer, seg};
 use emu_x86walk::tlb::{self, answers, entry};
-use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, USER, WRITABLE};
+use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, Size, USER, WRITABLE, offset_mask};
 
 use super::*;
 use crate::{Clock, Message};

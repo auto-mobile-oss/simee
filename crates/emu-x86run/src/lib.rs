@@ -29,6 +29,8 @@ mod enter;
 mod fault;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod flags;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod held;
 mod link;
 mod ram;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
