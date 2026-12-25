@@ -34,8 +34,8 @@ DEFAULTS = {
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A reference, and its vCPUs: one without a number.
 # After the number, where the whole of `emu` may run: `o` on one core's two threads, `s` on the first thread of each core.
-# `h`: with large pages wherever the host can, which it is told as its administrator.
-REFERENCE = re.compile(r"(qemu|kvm)([1-9]\d?[os]?h?)?")
+# `h`: with large pages wherever the host can, which it is told as its administrator. `n`: with `-thp off`.
+REFERENCE = re.compile(r"(qemu|kvm)([1-9]\d?[os]?[hn]?)?")
 INIT = b"init: starting service 'zygote'..."
 ZYGOTE = b"START com.android.internal.os.ZygoteInit"
 # A line that init writes to the kernel's log, and logcat's stream with the wall clock.
@@ -65,7 +65,7 @@ def settings(message):
     if found["references"] != "none" and not all(REFERENCE.fullmatch(r) for r in found["references"].split()):
         sys.exit("references: qemu or kvm, each with a number of vCPUs or none for one, as in qemu4; or none")
     cores = found["cores"].split()
-    if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?[os]?h?", c) for c in cores):
+    if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?[os]?[hn]?", c) for c in cores):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
     if not re.fullmatch(r"[1-9]", found["details"]):
         sys.exit("details: 1 to 9")
@@ -254,9 +254,11 @@ def large_pages(settings):
 
 
 def mapped(pid):
-    """MiB of the process in large pages, and of all it has."""
-    text = subprocess.run(["sudo", "cat", f"/proc/{pid}/smaps_rollup"], capture_output=True, text=True).stdout
-    return {k: int(n) // 1024 for k, n in re.findall(r"^(Rss|AnonHugePages|ShmemPmdMapped):\s+(\d+) kB", text, re.M)}
+    """MiB of the process in large pages, and of all it has. `VmHWM` is the most `Rss` ever was: where the two are close, `Pss` is
+    the most there was, too. A page of the code cache counts twice in `Rss`, which has two mappings of it, and once in `Pss`."""
+    text = subprocess.run(["sudo", "cat", f"/proc/{pid}/smaps_rollup", f"/proc/{pid}/status"], capture_output=True, text=True).stdout
+    names = "Rss|Pss|Pss_Anon|Pss_File|Pss_Shmem|AnonHugePages|ShmemPmdMapped|VmHWM"
+    return {k: int(n) // 1024 for k, n in re.findall(rf"^({names}):\s+(\d+) kB", text, re.M)}
 
 
 # What the host's CPUs count, where the runner's machine lets it: user and kernel mode apart for the first two.
@@ -304,6 +306,8 @@ def jit():
 
 
 def vcpus(n):
+    if n[-1] == "n":
+        return f"{vcpus(n[:-1])}, -thp off"
     if n[-1] == "h":
         return f"{vcpus(n[:-1])}, large pages forced on for the host"
     if n[-1] in "os":
@@ -375,7 +379,7 @@ def threads(pid):
 
 class Bench:
     def __init__(self):
-        self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
+        self.anrs, self.odd, self.stretched, self.spent, self.memory = {}, {}, {}, {}, {}
         self.idle, self.why, self.guest, self.hardware, self.jit, self.threads = {}, {}, {}, {}, {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
@@ -412,8 +416,8 @@ class Bench:
         named = args.index("-cores") + 1
         spec = args[named]
         was = large_pages({"enabled": "always", "shmem_enabled": "always"}) if spec.endswith("h") else {}
-        cores, cpus = pinned(spec.removesuffix("h"))
-        args = [*args[:named], cores, *args[named + 1 :]]
+        cores, cpus = pinned(spec.rstrip("hn"))
+        args = [*args[:named], cores, *args[named + 1 :], *(["-thp", "off"] if spec.endswith("n") else [])]
         cmd = ["taskset", "-c", cpus] if cpus else []
         cmd += [binary, "-avd", "bench", "-port", "5554", *args, "-no-audio", "-verbose", "-show-kernel"]
         cmd += ["-logcat-output", str(logcat)]
@@ -476,7 +480,10 @@ class Bench:
             emu = int(Path(f"/proc/{run.pid}/task/{run.pid}/children").read_text().split()[0])
         children = Path(f"/proc/{run.pid}/task/{run.pid}/children")
         for pid in [run.pid, *(children.read_text().split() if children.exists() else [])]:
-            print(f"{name}: memory of {pid} {mapped(pid)}", flush=True)
+            found = mapped(pid)
+            print(f"{name}: memory of {pid} {found}", flush=True)
+            total = self.memory.setdefault(name, Counter())
+            total.update(found)
         large_pages(was)
         for sig in (signal.SIGINT, signal.SIGKILL):
             if run.poll() is None:
@@ -649,6 +656,8 @@ class Bench:
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.spent.get(f"{a}-{n}", {})):
             each = lambda a, what=what: [self.spent.get(f"{a}-{n}", {}).get(what, (0, 0)) for n in rounds]
             row(f"all vCPUs: {what}, s (times), each", lambda a, each=each: " ".join(f"{ms / 1000:.2f} ({n})" for ms, n in each(a)), names)
+        for what in dict.fromkeys(k for a in order for n in rounds for k in self.memory.get(f"{a}-{n}", {})):
+            row(f"emu's memory at {until}, MiB: {what}, each", lambda a, what=what: " ".join(str(self.memory.get(f"{a}-{n}", {}).get(what, "-")) for n in rounds))
         row("ANRs, each", lambda a: " ".join(str(len(self.anrs.get(f"{a}-{n}", []))) for n in rounds))
         row("ANRs, whose", lambda a: " ".join(sorted({w for n in rounds for w in self.anrs.get(f"{a}-{n}", [])})) or "nobody's")
         row("unstable clock, lockups, stalls", lambda a: "; ".join(dict.fromkeys(o for n in rounds for o in self.odd.get(f"{a}-{n}", []))) or "none")
