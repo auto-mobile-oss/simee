@@ -1,0 +1,214 @@
+//! What the manuals leave to each CPU beyond an instruction's own undefined results ([`crate::undefined`]):
+//! differences here are neither engine's mistake. Each rule names its case narrowly, so that nothing else
+//! hides behind it, and the report counts how often each was used.
+
+use emu_x86cpu::vector::{AC, BR, DB, GP, NP, PF, SS, TS};
+use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
+
+use crate::case::{Case, NAMES};
+use crate::compare::Difference;
+use crate::forms::{Group, group};
+use crate::outcome::{End, Outcome};
+
+/// Why these differences between two correct CPUs are possible, if they are.
+pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
+    let (End::Vector { vector: a, address: at_a, .. }, End::Vector { vector: b, address: at_b, .. }) = (&first.end, &second.end) else {
+        return None;
+    };
+    if first.rip != second.rip {
+        return None;
+    }
+    let insns = case.instructions();
+    let op = insns.iter().find(|i| i.pc() == first.rip)?.op();
+    let only = |names: &[&str]| differences.iter().all(|d| names.contains(&d.what.as_str()));
+    if !only(&["end"]) {
+        // Neither manual says what is left behind by a fault halfway: the instruction starts over from the
+        // registers it doesn't change until the end, RSP and RBP for ENTER and RSP for POPA.
+        return match op {
+            Op::Enter | Op::Pusha | Op::Pushad if a == b && *a != 3 && only(&["memory"]) => {
+                Some("what a push of many left below the stack before it faulted".into())
+            }
+            Op::Popa | Op::Popad
+                if a == b && *a != 3 && differences.iter().all(|d| d.what != "rsp" && NAMES.contains(&d.what.as_str())) =>
+            {
+                Some("the registers a popa loaded before it faulted".into())
+            }
+            _ => None,
+        };
+    }
+    // "When the effective limit is FFFFFFFFH (4 GBytes), these accesses may or may not cause the indicated
+    // exceptions. Behavior is implementation-specific" (SDM 3A 6.3).
+    let wraps = |at: &Option<u64>| at.is_some_and(|at| !(0x10..0xffff_fff0).contains(&at));
+    let limit = |v: &u8| [SS, GP].contains(v);
+    if case.mode != Mode::Bits64 && (*a == PF && wraps(at_a) && limit(b) || *b == PF && wraps(at_b) && limit(a)) {
+        return Some("an access that wraps around a 4 GiB segment".into());
+    }
+    // "Exceptions within each class are implementation-dependent and may vary from processor to processor"
+    // (SDM 3A table 7-2, the faults on executing an instruction).
+    let one_class = [BR, TS, NP, SS, GP, PF, AC];
+    if !one_class.contains(a) || !one_class.contains(b) {
+        return None;
+    }
+    if (*a == AC) != (*b == AC) {
+        return Some("whether the alignment check or another fault of the same access comes first".into());
+    }
+    let two_reads = matches!(op, Op::Cmpsb | Op::Cmpsw | Op::Cmpsd | Op::Cmpsq | Op::Bound);
+    two_reads.then(|| "which of an instruction's two reads faults first".into())
+}
+
+/// The same where the real CPU is AMD's: the model is an Intel CPU, and these are not like one. Each was seen on an
+/// EPYC 9V74 or 9V45 and not on a Xeon 6975P-C.
+pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
+    leeway(case, first, second, differences).or_else(|| {
+        let insns = case.instructions();
+        let why = insns.iter().find_map(|insn| amd_differs(case, insn));
+        let why = why.or_else(|| {
+            let last = insns.iter().find(|i| i.pc() == first.rip)?;
+            amd_faults_differently(case, last, first, second, differences)
+        });
+        why.map(|why| format!("AMD: {why}"))
+    })
+}
+
+/// Instructions that do something else on an AMD CPU.
+fn amd_differs(case: &Case, insn: &Insn) -> Option<&'static str> {
+    let bytes = case.code.get((insn.pc() - case.at) as usize..).unwrap_or_default();
+    let is_prefix = |b: &&u8| matches!(**b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
+    let prefixes = bytes.iter().take_while(is_prefix).count();
+    let (prefixes, rest) = bytes.split_at(prefixes);
+    let rex = rest.first().copied().filter(|b| case.mode == Mode::Bits64 && b & 0xf0 == 0x40);
+    let opcode = &rest[usize::from(rex.is_some())..];
+    match insn.op() {
+        // Intel forces near branches to 64 bits; AMD honors 66H and truncates RIP to 16.
+        _ if case.mode == Mode::Bits64 && prefixes.contains(&0x66) && insn.ends_block() && group(insn) == Group::Integer => {
+            Some("a near branch with a 66 prefix in 64-bit mode")
+        }
+        // PREFETCH and PREFETCHW take memory only; a reserved NOP to Intel.
+        Op::Reservednop if opcode.starts_with(&[0x0f, 0x0d]) => Some("0F 0D with a register is #UD"),
+        // NOP is XCHG with rAX, which REX.B makes another register's.
+        Op::Pause if rex.is_some_and(|b| b & 1 != 0) => Some("F3 90 with REX.B exchanges"),
+        Op::Loope | Op::Loopne if prefixes.iter().any(|p| matches!(p, 0xf2 | 0xf3)) => Some("LOOPE and LOOPNE with a repeat prefix"),
+        // With a 16-bit operand size it still reads 32 bits.
+        Op::Movsxd if matches!(insn.operand(0), Some(Operand::Reg(r)) if r.size() == 2) => Some("MOVSXD to 16 bits reads 32"),
+        // They decode no ModRM byte or don't look at it: #UD before any fault of the operand.
+        Op::Ud0 | Op::Ud1 => Some("UD0 and UD1 before their operand's faults"),
+        _ => None,
+    }
+}
+
+/// Faults of the instruction that both engines stopped at.
+fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
+    if first.rip != second.rip {
+        return None;
+    }
+    // A trap between two iterations (TF) shows them as a fault does.
+    let between = |v: &u8| [DB, SS, GP, PF].contains(v);
+    let only = |what: &str| differences.iter().all(|d| d.what == what);
+    match insn.op() {
+        // Intel restores EFLAGS (SDM 2B, REP); AMD leaves those of the last iteration done.
+        Op::Cmpsb | Op::Cmpsw | Op::Cmpsd | Op::Cmpsq | Op::Scasb | Op::Scasw | Op::Scasd | Op::Scasq if between(a) && only("flags") => {
+            Some("the flags halfway through a repeated compare")
+        }
+        _ if [a, b].iter().any(|v| ![SS, GP, PF].contains(v)) => None,
+        Op::Call if only("end") => Some("which of a call's faults comes first"),
+        Op::Cmpxchg16b if only("end") => Some("which of cmpxchg16b's faults comes first"),
+        // An offset that isn't canonical is #GP before the base is added, which may make it so.
+        _ if only("end") && *a == GP && case.mode == Mode::Bits64 => {
+            let based = insn.mem().filter(|m| matches!(m.seg, Reg::FS | Reg::GS))?;
+            let offset = based.offset(|r| {
+                let whole = if r.is_gpr() { first.gpr[r.full_register().number()] } else { 0 };
+                if r.size() == 4 { whole & 0xffff_ffff } else { whole }
+            });
+            // A bit test's register operand moves it by whole operands, up or down.
+            let offset = match (insn.op(), insn.operand(1)) {
+                (Op::Bt | Op::Bts | Op::Btr | Op::Btc, Some(Operand::Reg(r))) => {
+                    let unused = 64 - 8 * r.size() as u32;
+                    let bit = (first.gpr[r.full_register().number()] << unused) as i64 >> unused;
+                    offset.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64)
+                }
+                _ => offset,
+            };
+            let last = offset.wrapping_add(u64::from(based.size.max(1)) - 1);
+            let canonical = |at| emu_x86walk::is_canonical(at, false);
+            (!canonical(offset) || !canonical(last)).then_some("an offset in FS or GS that isn't canonical itself")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compare::compare;
+
+    fn why(case: &str, a: End, b: End, change: impl Fn(&mut Outcome)) -> Option<String> {
+        let case: Case = case.parse().expect("a case");
+        let first = Outcome { rip: case.at, ..Outcome::only(a) };
+        let mut second = Outcome { rip: case.at, ..Outcome::only(b) };
+        change(&mut second);
+        leeway(&case, &first, &second, &compare(&case, &first, &second))
+    }
+
+    fn fault(vector: u8, address: u64) -> End {
+        End::Vector { vector, code: Some(0), address: (vector == PF).then_some(address) }
+    }
+
+    #[test]
+    fn only_what_the_manual_names_is_let_through() {
+        let same = |_: &mut Outcome| {};
+        // mov eax, [ffffffff]: only outside 64-bit mode, and only at the end of the 4 GiB.
+        assert!(why("32 user code=a1ffffffff", fault(PF, 0xffff_ffff), fault(GP, 0), same).is_some());
+        assert!(why("32 user code=a100000100", fault(PF, 0x10000), fault(GP, 0), same).is_none());
+        assert!(why("64 user code=8b00", fault(PF, 0), fault(GP, 0), same).is_none());
+        // cmpsd reads two operands; mov eax, [rax] one, whose fault has one address.
+        assert!(why("64 user code=a7", fault(PF, 0), fault(PF, 1), same).is_some());
+        assert!(why("64 user code=8b00", fault(PF, 0), fault(PF, 1), same).is_none());
+        assert!(why("64 user code=8b00", fault(AC, 0), fault(PF, 1), same).is_some());
+        // Not a fault against none.
+        let ran = End::Vector { vector: 3, code: None, address: None };
+        assert!(why("64 user code=a7", ran.clone(), fault(PF, 1), same).is_none());
+        // enter; popa
+        let wrote = |o: &mut Outcome| o.writes = vec![(0x47f0, vec![1])];
+        assert!(why("64 user code=c8000001", fault(PF, 0), fault(PF, 0), wrote).is_some());
+        assert!(why("64 user code=8900", fault(PF, 0), fault(PF, 0), wrote).is_none());
+        assert!(why("32 user code=61", fault(PF, 0), fault(PF, 0), |o| o.gpr[7] = 1).is_some());
+        assert!(why("32 user code=61", fault(PF, 0), fault(PF, 0), |o| o.gpr[4] = 1).is_none());
+        assert!(why("32 user code=61", ran.clone(), ran, |o| o.gpr[7] = 1).is_none());
+    }
+
+    #[test]
+    fn amds_own_ways_are_let_through_only_on_amd() {
+        let why = |case: &str, vectors: (u8, u8), change: fn(&mut Outcome)| {
+            let case: Case = case.parse().expect("a case");
+            let end = |vector| End::Vector { vector, code: None, address: None };
+            let first = Outcome { rip: case.at, gpr: case.gpr, ..Outcome::only(end(vectors.0)) };
+            let mut second = Outcome { end: end(vectors.1), ..first.clone() };
+            change(&mut second);
+            let differences = compare(&case, &first, &second);
+            assert!(!differences.is_empty());
+            assert!(leeway(&case, &first, &second, &differences).is_none());
+            on_amd(&case, &first, &second, &differences).is_some()
+        };
+        let rsp: fn(&mut Outcome) = |o| o.gpr[4] += 1;
+        let flags: fn(&mut Outcome) = |o| o.rflags |= 1;
+        let same: fn(&mut Outcome) = |_| {};
+        // ret, with 66 and without, and in 32-bit code
+        assert!(why("64 user code=66c3", (14, 14), rsp) && !why("64 user code=c3", (14, 14), rsp));
+        assert!(!why("32 user code=66c3", (14, 14), rsp));
+        assert!(why("64 user code=480f0dc1", (6, 3), same));
+        assert!(why("64 user code=0f0dc1", (6, 3), same) && !why("64 user code=0f1ec1", (6, 3), same));
+        assert!(why("64 user code=f34190", (3, 3), rsp) && !why("64 user code=f390", (3, 3), rsp));
+        assert!(why("64 user code=f3e010", (3, 3), rsp) && !why("64 user code=e010", (3, 3), rsp));
+        // repne scasb that faulted, and one that ran
+        assert!(why("64 user code=f2ae", (14, 14), flags) && !why("64 user code=f2ae", (3, 3), flags));
+        assert!(why("64 user code=f2ae", (1, 1), flags) && !why("64 user code=f2ae", (14, 14), rsp));
+        // mov al, fs:[rax] and ds:[rax]
+        assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 14), same));
+        assert!(!why("64 user code=8a00 rax=7ffffffffffffff", (13, 14), same));
+        assert!(!why("64 user code=648a00 rax=7fff", (13, 14), same));
+        // btc fs:[rdi+0x1c], rdi, whose bit offset reaches below the upper half
+        assert!(why("64 kernel code=64480fbb7f1c rdi=ffff800000000000", (13, 14), same));
+        assert!(!why("64 kernel code=64480fbb7f1c rdi=4000", (13, 14), same));
+    }
+}
