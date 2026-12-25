@@ -10,16 +10,23 @@ concurrency:
 jobs:
   try:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5]
+        n: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
       - run: cargo build --locked --release -p simee-emu-x86diff
-      - run: bash .github/try.sh
+      - run: target/release/x86-diff run --with interpreter --groups integer --cases 4000 --seed "$GITHUB_RUN_NUMBER${{ matrix.n }}"
+      - if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with kvm --cases 60 --seed "$GITHUB_RUN_NUMBER${{ matrix.n }}"
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --release -p simee-emu-x86diff --test kvm -- --nocapture
+        env:
+          EMU_X86DIFF_NEEDS_KVM: 1
