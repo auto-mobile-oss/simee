@@ -109,7 +109,7 @@
 //! - When there is no translation, the runtime leaves the block with the state before the instruction.
 //!   Once there is one, `MISS` returns as if nothing had happened.
 //! - **An instruction is never skipped inside a block.** One that the interpreter runs instead (MMIO, an
-//!   access that crosses a page, a write beside code) is followed by the block for the next RIP, found
+//!   access that crosses a page, a write to code) is followed by the block for the next RIP, found
 //!   or translated.
 //!
 //! ## The kept stack entry
