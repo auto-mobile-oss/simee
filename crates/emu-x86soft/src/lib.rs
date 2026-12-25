@@ -195,6 +195,15 @@ fn unavailable(what: &str) -> Error {
     Error::Unavailable(what.into())
 }
 
+/// Stops every vCPU when it is dropped.
+struct Ends<'a>(&'a Machine);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error> {
         let Config { cpus, ram, model, engine, code_cache, clock } = config;
@@ -247,9 +256,11 @@ impl Machine {
         } else {
             CpuState { activity: Activity::WaitForSipi, ..CpuState::reset(false) }
         };
+        // Also when it panics: whoever joins the others' threads first would wait for ever.
+        let ends = Ends(self);
         let end = Vcpu::new(inner, cpu, board, state).run();
-        if matches!(end, End::Shutdown(_)) {
-            self.stop();
+        if !matches!(end, End::Shutdown(_)) {
+            std::mem::forget(ends);
         }
         Ok(end)
     }
@@ -330,4 +341,7 @@ pub struct Counters {
     pub split_locks: u64,
     /// How often a loop of `pause`s gave up the CPU.
     pub yields: u64,
+    /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
+    /// runs had the memory to themselves, and agreed.
+    pub rechecked: u64,
 }

@@ -159,6 +159,17 @@ impl Blocks for Found<'_, '_> {
     }
 }
 
+/// How a checked block did so far.
+#[derive(Clone, Copy, Default)]
+struct Runs {
+    count: u32,
+    /// How many of its next runs have the guest's memory to themselves.
+    alone: u32,
+}
+
+/// So many follow one that another vCPU may have spoilt.
+const ALONE: u32 = 16;
+
 /// What a vCPU keeps for translated code.
 #[derive(Default)]
 pub(crate) struct Ahead {
@@ -170,8 +181,8 @@ pub(crate) struct Ahead {
     interpreted: bool,
     unit: Unit,
     made: u64,
-    /// How often each block ran, while they are checked.
-    checked: HashMap<u32, u32>,
+    /// The blocks that ran while they are checked.
+    checked: HashMap<u32, Runs>,
     /// Whose view the area has.
     pcid: Option<u16>,
 }
@@ -223,7 +234,7 @@ impl Vcpu<'_> {
             Err(None) => return self.interpret(),
         };
         if code.translator.check != 0 {
-            return self.checked(code, block);
+            return self.checked(code, block, &place.key);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if std::mem::take(&mut self.ahead.missed)
@@ -246,40 +257,75 @@ impl Vcpu<'_> {
     }
 
     fn start(&mut self, code: Code<'_>, block: Block) -> Left {
-        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        self.bus.counters.entries += 1;
         let inside = self.bus.inside.take().expect("the loop goes in");
-        let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus) };
-        let left = area.run(&code.translator.code, &code.inner.memory, &found, block);
+        let left = self.start_inside(code, &inside, block);
         self.bus.inside = Some(inside);
         self.bus.settle();
         left
     }
 
+    fn start_inside(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block) -> Left {
+        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
+        self.bus.counters.entries += 1;
+        let found = Found { code, inside, bus: RefCell::new(&mut self.bus) };
+        area.run(&code.translator.code, &code.inner.memory, &found, block)
+    }
+
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
+    ///
+    /// Another vCPU's store between the two looks like a mistake. So with several, one that differs is only counted, and the block's
+    /// next runs keep the others out: they have to agree.
     #[cold]
-    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Stop> {
+    fn checked(&mut self, code: Code<'_>, block: Block, key: &Key) -> Result<(), Stop> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         let runs = self.ahead.checked.entry(block.id.0).or_default();
-        // It stays inside, or `block` might not be there afterwards.
-        let inside = self.bus.inside.take();
-        let trace = (*runs < code.translator.check).then(|| Trace::new(area.state(), &mut self.bus));
-        self.bus.inside = inside;
-        *runs = runs.saturating_add(1);
-        if self.bus.has_unsettled() {
-            self.bus.settle();
-            return Ok(());
-        }
-        let left = self.start(code, block);
-        if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left)) {
-            panic!("{wrong}");
+        let check = runs.count < code.translator.check;
+        let alone = check && runs.alone != 0;
+        runs.count = runs.count.saturating_add(1);
+        runs.alone -= u32::from(alone);
+        // It is out of the bus's hands meanwhile: it stays inside, or `block` might not be there afterwards.
+        let inside = self.bus.inside.take().expect("the loop goes in");
+        let ran = if alone {
+            drop(inside);
+            let mut stopped = code.inner.grace.exclusive(Some(self.bus.cpu), &|c| code.poke(c));
+            let inside = stopped.enter().expect("a vCPU's step");
+            // Unless it went away before the others stopped.
+            let block = code.translator.cache.find(&inside, key);
+            let ran = block.and_then(|block| self.compared(code, &inside, block, true));
+            drop(inside);
+            drop(stopped);
+            self.bus.enter();
+            ran
+        } else {
+            let ran = self.compared(code, &inside, block, check);
+            self.bus.inside = Some(inside);
+            ran
+        };
+        self.bus.settle();
+        let Some((left, wrong)) = ran else { return Ok(()) };
+        if let Some(wrong) = wrong {
+            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
+            self.bus.counters.rechecked += 1;
+            self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
         }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
             Left::NoBlock { .. } | Left::Request => Ok(()),
         }
+    }
+
+    /// Runs `block`, and says what it did otherwise than the interpreter, if that is to be checked. `None` when it wasn't run, as it may
+    /// be gone.
+    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<String>)> {
+        let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
+        if self.bus.has_unsettled() {
+            return None;
+        }
+        let left = self.start_inside(code, inside, block);
+        let wrong = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left));
+        Some((left, wrong))
     }
 
     /// Does to the area's TLB what instructions and exceptions did to the interpreter's.
@@ -393,6 +439,33 @@ mod tests {
 
     use super::*;
     use crate::mmu::tests::{Rig, kernel};
+
+    /// The interpreter reads other bytes than the block was made from, as if that were wrong.
+    #[test]
+    fn a_wrong_block_is_found_with_several_vcpus() {
+        const AT: u64 = 0x8_0000;
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator { check: u32::MAX, ..Translator::new(1 << 20, 256, 2).expect("a translator") });
+        // mov eax, 1; ret
+        assert!(r.inner.memory.write(AT, &[0xb8, 1, 0, 0, 0, 0xc3]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[4]) = (AT, 0x9_0800);
+            assert!(cpu.translated(code).is_ok());
+            cpu.bus.counters.rechecked
+        };
+        // The first miss is the interpreter's.
+        assert_eq!((0..4).map(|_| run(&mut cpu)).max(), Some(0));
+        // Behind the cache's back.
+        assert!(r.inner.memory.write(AT + 1, &[2]));
+        assert_eq!(run(&mut cpu), 1, "another vCPU may have done that");
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
+        let said = again.expect_err("nobody else ran");
+        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
 
     /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.
     #[test]

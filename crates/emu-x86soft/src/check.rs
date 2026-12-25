@@ -5,7 +5,8 @@
 //! checked its clock ticks faster than it gets on.
 //!
 //! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
-//! like a mistake, so this is for finding one, not for tests that have to pass.
+//! like a mistake, so this is for finding one, not for tests that have to pass. Another vCPU's stores are dealt with
+//! (`Counters::rechecked`).
 
 use std::collections::BTreeMap;
 

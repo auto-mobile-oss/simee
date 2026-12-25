@@ -54,6 +54,8 @@ jobs:
         include:
           - { name: litmus, times: 5, args: --test litmus }
           - { name: guests, times: 15, args: --test smp }
+          # Every block against the interpreter.
+          - { name: checked, times: 1, args: --test smp, check: 1 }
           - { name: mapping changes, times: 1, args: --test mmstress -- --ignored --nocapture }
     name: smp, ${{ matrix.name }}
     steps:
@@ -64,6 +66,7 @@ jobs:
       - env:
           TIMES: ${{ matrix.times }}
           ARGS: ${{ matrix.args }}
+          EMU_X86_CHECK: ${{ matrix.check || 0 }}
         run: |
           lscpu | grep 'Model name'
           read -ra args <<< "$ARGS"
