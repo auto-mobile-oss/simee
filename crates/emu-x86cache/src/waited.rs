@@ -26,11 +26,17 @@ impl Wait {
 /// Some time, in so many pieces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Took {
-    pub time: Duration,
+    pub ns: u64,
     pub times: u64,
 }
 
-const NOTHING: Took = Took { time: Duration::ZERO, times: 0 };
+impl Took {
+    pub fn time(&self) -> Duration {
+        Duration::from_nanos(self.ns)
+    }
+}
+
+const NOTHING: Took = Took { ns: 0, times: 0 };
 
 thread_local! {
     static WAITED: Cell<[Took; Wait::ALL.len()]> = const { Cell::new([NOTHING; Wait::ALL.len()]) };
@@ -72,7 +78,7 @@ impl Drop for Timed {
         let Some(since) = self.since else { return };
         let mut all = WAITED.get();
         let took = &mut all[self.what as usize];
-        took.time += since.elapsed();
+        took.ns += since.elapsed().as_nanos() as u64;
         took.times += 1;
         WAITED.set(all);
     }
@@ -98,9 +104,9 @@ mod tests {
         f();
         let took = begin.elapsed();
         for ((kind, before), now) in Wait::ALL.into_iter().zip(before).zip(waited()) {
-            let one = Took { time: now.time - before.time, times: now.times - before.times };
+            let one = Took { ns: now.ns - before.ns, times: now.times - before.times };
             if kind == what {
-                assert!(one.times == 1 && one.time > HELD / 2 && one.time <= took, "{kind:?}: {one:?} of {took:?}");
+                assert!(one.times == 1 && one.time() > HELD / 2 && one.time() <= took, "{kind:?}: {one:?} of {took:?}");
             } else {
                 assert_eq!(one, NOTHING, "{kind:?}");
             }

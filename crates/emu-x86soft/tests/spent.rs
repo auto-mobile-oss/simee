@@ -2,6 +2,7 @@
 
 mod rig;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,13 @@ fn a_halt_is_as_long_as_the_guest_and_the_test_find_it() {
         a.sti()?;
         a.hlt()?;
         leave_since(a, r13, halt)?;
+        say(a, eax)?;
+        let mut wait = a.create_label();
+        a.set_label(&mut wait)?;
+        a.mov(edx, TOLD)?;
+        a.in_(al, dx)?;
+        a.test(al, al)?;
+        a.jz(wait)?;
         leave_since(a, r12, all)?;
         exit(a)
     });
@@ -66,19 +74,29 @@ fn a_halt_is_as_long_as_the_guest_and_the_test_find_it() {
         let begin = Instant::now();
         g.run_beside(|| {
             while halted().times == 0 {
+                assert!(begin.elapsed() < g.patience, "it never halts");
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let (before, from) = (halted().time, Instant::now());
+            let (before, from) = (halted().time(), Instant::now());
             std::thread::sleep(HELD);
             slept = from.elapsed();
-            assert!(halted().time - before >= slept, "it is still in there");
+            assert!(halted().time() - before >= slept, "it is still in there");
             let message = Message { vector: VECTOR, dest: 0, logical: false, delivery: 0, level: false };
             assert!(g.machine.interrupt(message));
+            while g.ports.said.lock().expect("no panic").is_empty() {
+                assert!(begin.elapsed() < g.patience, "it never wakes");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let (before, rest) = (halted(), g.machine.counters(0).spent.on(Part::Rest));
+            std::thread::sleep(HELD / 4);
+            assert_eq!(halted(), before, "it runs");
+            assert!(g.machine.counters(0).spent.on(Part::Rest).time() - rest.time() >= HELD / 4);
+            g.ports.told.store(1, Ordering::SeqCst);
         });
         let outside = begin.elapsed();
         let spent = g.machine.counters(0).spent;
         println!("{engine:?}: {spent}, of {outside:?}");
-        let halted = spent.on(Part::Halted).time;
+        let halted = spent.on(Part::Halted).time();
         assert!(slept <= halted && halted <= at_most(time(&g, halt)), "{engine:?}: {slept:?}, {:?}, {spent}", time(&g, halt));
         assert!(time(&g, all) <= at_most(spent.all()) && spent.all() <= outside, "{engine:?}: {:?}, {outside:?}, {spent}", time(&g, all));
         assert_eq!(g.machine.counters(0).spent.all(), spent.all(), "it is over");
@@ -97,8 +115,8 @@ fn a_vcpu_that_nobody_starts_is_not_in_hlt() {
         let [first, other] = [0, 1].map(|cpu| g.machine.counters(cpu).spent);
         println!("{engine:?}: {first}; {other}");
         // The thread may begin a little after the first one's.
-        assert!(other.on(Part::Unstarted).time >= HELD / 2 && other.on(Part::Halted).times == 0, "{engine:?}: {other}");
-        assert!(other.on(Part::Rest).time < HELD / 2, "{engine:?}: {other}");
+        assert!(other.on(Part::Unstarted).time() >= HELD / 2 && other.on(Part::Halted).times == 0, "{engine:?}: {other}");
+        assert!(other.on(Part::Rest).time() < HELD / 2, "{engine:?}: {other}");
         assert!(first.on(Part::Spinning).times > 0 && first.on(Part::Unstarted).times == 0, "{engine:?}: {first}");
     }
 }
@@ -179,14 +197,17 @@ fn a_vcpu_that_holds_up_another_shows_in_what_that_one_waited_for() {
         println!("{engine:?}, {part:?}: {first}; {other}");
         let (waited, wait, all) = (first.on(part), time(&g, wait), time(&g, all));
         assert!(wait >= HELD / 2, "{engine:?}: the first came too late to wait: {wait:?}");
-        assert!(waited.times > 0 && waited.time >= wait / 2, "{engine:?}, {part:?}: {wait:?}, {first}");
+        assert!(waited.times > 0 && waited.time() >= wait / 2, "{engine:?}, {part:?}: {wait:?}, {first}");
         // The rest of its time it did other things.
-        assert!(waited.time <= at_most(all) - HELD / 2, "{engine:?}, {part:?}: {all:?}, {first}");
+        assert!(waited.time() <= at_most(all) - HELD / 2, "{engine:?}, {part:?}: {all:?}, {first}");
         for not in [Part::Grace, Part::Exclusive, Part::Parked, Part::Lock, Part::Serialize].into_iter().filter(|p| *p != part) {
-            assert!(first.on(not).time < wait / 2, "{engine:?}: {not:?} for {part:?}: {first}");
+            assert!(first.on(not).time() < wait / 2, "{engine:?}: {not:?} for {part:?}: {first}");
         }
         assert!(all <= at_most(first.all()) && first.all() <= outside, "{engine:?}: {all:?}, {outside:?}, {first}");
         let slept = *clock.slept.lock().expect("no panic");
-        assert!(slept >= HELD && other.on(Part::Rest).time + other.on(Part::Interpreting).time >= slept, "{engine:?}: {slept:?}, {other}");
+        assert!(
+            slept >= HELD && other.on(Part::Rest).time() + other.on(Part::Interpreting).time() >= slept,
+            "{engine:?}: {slept:?}, {other}"
+        );
     }
 }

@@ -327,52 +327,50 @@ impl<'a> Vcpu<'a> {
 
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
     pub fn instruction(&mut self) -> Result<(), Stop> {
-        let before = self.bus.counters.spent.enter(Part::Interpreting);
+        self.bus.counters.spent.enter(Part::Interpreting);
         let s = self.regs.get();
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
             && s.dr[7] & DR7_ENABLED == 0
             && let Some(plain) = self.decoded.next(s, &mut self.bus)
         {
-            let done = self.plain(plain);
-            self.bus.counters.spent.leave(before);
-            return done;
+            return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
         if let Some(count) = &mut self.count {
             count.interprets(None);
         }
         let done = turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ());
-        self.bus.counters.spent.leave(before);
+        self.bus.counters.spent.leave(Part::Rest);
         done
     }
 
     /// The same for one that is decoded, with no trap after it.
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Stop> {
-        let before = self.bus.counters.spent.enter(Part::Interpreting);
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
         if let Some(count) = &mut self.count {
             count.interprets(Some(&known.insn));
+            self.bus.counters.spent.enter(Part::Interpreting);
+            if known.insn.op() == Op::Pause {
+                self.bus.counters.spent.pause(&mut count.paused, known.pc, self.bus.counters.interpreted);
+            }
         }
         let s = self.regs.get_mut();
-        if known.insn.op() == Op::Pause {
-            self.bus.counters.spent.pause(s.rip, self.bus.counters.interpreted);
-            if self.spin.round(s.rip) {
-                self.bus.counters.yields += 1;
-                self.bus.outside(|b| {
-                    let before = b.counters.spent.turn_to(Part::Spinning);
-                    std::thread::yield_now();
-                    b.counters.spent.back_to(before);
-                });
-            }
+        if known.insn.op() == Op::Pause && self.spin.round(s.rip) {
+            self.bus.counters.yields += 1;
+            self.bus.outside(|b| {
+                let before = b.counters.spent.turn_to(Part::Spinning);
+                std::thread::yield_now();
+                b.counters.spent.back_to(before);
+            });
         }
         let done = match step(s, &mut self.bus, &known.insn) {
             Ok(Step::Unsupported) => Err(Stop::Unsupported),
             Ok(_) => Ok(()),
             Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
         };
-        self.bus.counters.spent.leave(before);
+        self.bus.counters.spent.leave(Part::Rest);
         done
     }
 

@@ -8,7 +8,7 @@
 //! code and each interpreted instruction only with `EMU_X86_COUNT=1`.
 
 use std::fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use emu_x86cache::{Took, Wait, waited};
 
@@ -82,8 +82,14 @@ pub struct Spent {
     asked: bool,
     /// What its thread had waited when that was last taken over.
     waited: [Took; Wait::ALL.len()],
-    /// The last `pause`: where, how many instructions had been interpreted, and [`LOOP`]'s parts then.
-    pause: (u64, u64, [Took; LOOP.len()]),
+}
+
+/// A vCPU's last `pause`: where, how many instructions had been interpreted, and [`LOOP`]'s parts then.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Paused {
+    rip: u64,
+    interpreted: u64,
+    parts: [Took; LOOP.len()],
 }
 
 impl Spent {
@@ -92,8 +98,8 @@ impl Spent {
     }
 
     /// The time since it began, or from there to its end: all parts together.
-    pub fn all(&self) -> std::time::Duration {
-        self.parts.iter().map(|p| p.time).sum()
+    pub fn all(&self) -> Duration {
+        self.parts.iter().map(Took::time).sum()
     }
 
     /// On the vCPU's thread, as is everything below but [`Spent::until`].
@@ -117,20 +123,24 @@ impl Spent {
     pub(crate) fn collect(&mut self) {
         let Some(since) = &mut self.since else { return };
         let waited = waited();
+        // As most often.
+        if waited == self.waited {
+            return;
+        }
         for ((wait, now), before) in Wait::ALL.into_iter().zip(waited).zip(self.waited) {
-            let time = now.time - before.time;
+            let ns = now.ns - before.ns;
             let part = &mut self.parts[Part::of(wait) as usize];
-            part.time += time;
+            part.ns += ns;
             part.times += now.times - before.times;
             // Each was after `since`, so this leaves the time around them.
-            *since += time;
+            *since += Duration::from_nanos(ns);
         }
         self.waited = waited;
     }
 
     fn close(&mut self, now: Instant) {
         if let Some(since) = &mut self.since {
-            self.parts[self.now as usize].time += now.saturating_duration_since(*since);
+            self.parts[self.now as usize].ns += now.saturating_duration_since(*since).as_nanos() as u64;
             *since = now;
         }
     }
@@ -168,33 +178,25 @@ impl Spent {
         }
     }
 
-    /// A `pause` at `rip`, the `interpreted`th instruction of the interpreter's. Few of those since the last one there: it was a turn of a loop
-    /// that waits, and all its time goes to [`Part::Spinning`].
-    #[inline]
-    pub(crate) fn pause(&mut self, rip: u64, interpreted: u64) {
-        if self.asked {
-            self.turn_of_a_loop(rip, interpreted);
-        }
-    }
-
-    fn turn_of_a_loop(&mut self, rip: u64, interpreted: u64) {
-        let (last, had, before) = self.pause;
-        if rip == last && interpreted - had <= SHORT {
-            for (part, before) in LOOP.into_iter().zip(before) {
+    /// A `pause` at `rip`, the `interpreted`th instruction of the interpreter's. With few of those since the last one there, it was a turn of a
+    /// loop that waits, and all its time goes to [`Part::Spinning`].
+    pub(crate) fn pause(&mut self, last: &mut Paused, rip: u64, interpreted: u64) {
+        if rip == last.rip && interpreted - last.interpreted <= SHORT {
+            for (part, before) in LOOP.into_iter().zip(last.parts) {
                 let part = &mut self.parts[part as usize];
-                let time = part.time - before.time;
+                let ns = part.ns - before.ns;
                 *part = before;
-                self.parts[Part::Spinning as usize].time += time;
+                self.parts[Part::Spinning as usize].ns += ns;
             }
         }
-        self.pause = (rip, interpreted, LOOP.map(|part| self.on(part)));
+        *last = Paused { rip, interpreted, parts: LOOP.map(|part| self.on(part)) };
     }
 }
 
 /// Milliseconds, and how many times in brackets: `512.0 ms: 0.8 translating (52), 0.1 grace (3), 400.2 halted (17), 110.9 not accounted for`.
 impl fmt::Display for Spent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ms = |part| 1e3 * self.on(part).time.as_secs_f64();
+        let ms = |part| 1e3 * self.on(part).time().as_secs_f64();
         write!(f, "{:.1} ms: ", 1e3 * self.all().as_secs_f64())?;
         for part in Part::ALL {
             let times = self.on(part).times;
@@ -215,8 +217,6 @@ impl fmt::Debug for Spent {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::count::Count;
     use crate::mailbox::request;
@@ -265,11 +265,11 @@ mod tests {
             let (part, not) = if translate { (Part::Running, Part::Interpreting) } else { (Part::Interpreting, Part::Running) };
             // Of the interpreter's each instruction is timed, and reading the clock is about half of that.
             let share = if translate { 0.8 } else { 0.2 };
-            assert!(busy.on(part).time > busy.all().mul_f64(share), "{busy}");
-            assert!(busy.on(not).time < busy.all().mul_f64(0.1) && busy.on(Part::Spinning).time.is_zero(), "{busy}");
+            assert!(busy.on(part).time() > busy.all().mul_f64(share), "{busy}");
+            assert!(busy.on(not).time() < busy.all().mul_f64(0.1) && busy.on(Part::Spinning).ns == 0, "{busy}");
             // pause; jmp back to it
             let waits = run(translate, &[0xf3, 0x90, 0xeb, 0xfc]);
-            assert!(waits.on(Part::Spinning).time > waits.all().mul_f64(0.8), "{waits}");
+            assert!(waits.on(Part::Spinning).time() > waits.all().mul_f64(0.8), "{waits}");
         }
     }
 
@@ -280,8 +280,6 @@ mod tests {
         spent.start(false);
         let before = spent.since;
         let was = spent.enter(Part::Running);
-        spent.pause(1, 1);
-        spent.pause(1, 2);
         spent.leave(was);
         assert_eq!((spent.since, spent.on(Part::Running)), (before, Took::default()));
         spent.start(true);
@@ -291,7 +289,7 @@ mod tests {
         spent.leave(nested);
         spent.leave(was);
         let took = spent.on(Part::Interpreting);
-        assert!(took.times == 1 && took.time >= Duration::from_millis(2), "{spent}");
+        assert!(took.times == 1 && took.time() >= Duration::from_millis(2), "{spent}");
         let text = spent.to_string();
         assert!(text.contains(" interpreting (1), ") && text.ends_with(" not accounted for"), "{text}");
     }
@@ -362,7 +360,7 @@ mod tests {
             });
             println!("{spent}, of {outside:?}");
             let waited = spent.on(part);
-            assert!(waited.times == 1 && waited.time > FOR / 2, "{part:?}: {spent}");
+            assert!(waited.times == 1 && waited.time() > FOR / 2, "{part:?}: {spent}");
             assert_eq!(spent.on(Part::Translating).times, 1, "{spent}");
             // Which it would be over if the wait were in two parts.
             assert!(spent.all() <= outside, "{spent}, of {outside:?}");
