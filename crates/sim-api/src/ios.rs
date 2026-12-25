@@ -15,7 +15,6 @@ use sim_core::device::DeviceState;
 use sim_core::device_stuck::BootStart;
 use sim_core::duo;
 use sim_core::form_factor::FormFactor;
-use sim_core::frame::encode_png;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::{Sample, ScreenEdge, pace, pace_samples};
 use sim_core::hid::{Button, KeyEvent};
@@ -23,6 +22,7 @@ use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, Mover, PointerAction, Press};
 use sim_core::reuse::{BootKey, Reuse};
 use sim_core::rotation::{Epoch, Rotation};
+use sim_core::screenshot::{Format, Shape};
 use sim_core::scroll::WheelStopped;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
@@ -31,9 +31,9 @@ use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientat
 
 use crate::ios_logs::{LogPipe, LogSource, LogStreams};
 use crate::params::{
-    PointerRequest, button, crown_delta, display, err, need_bool, need_str, opt_bool, opt_edge, opt_form_factor, opt_orientation, opt_u64,
-    pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape, str_param,
-    strings, swipe_samples, tap_samples, touch_sample,
+    PointerRequest, button, crown_delta, display, err, image_result, need_bool, need_str, opt_bool, opt_edge, opt_form_factor,
+    opt_orientation, opt_u64, pairs, pencil_samples, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape,
+    str_param, strings, swipe_samples, tap_samples, touch_sample,
 };
 use crate::pointer_mark::{self, PointerMark};
 use crate::refuse_early::{
@@ -1410,9 +1410,9 @@ struct Screens {
     shots: Shots,
 }
 
-/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the format, and the turn
-/// that shows it upright (a kept image is of the screen as it faced then).
-type ShotKey = (usize, &'static str, Rotation);
+/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the size and format, and the
+/// turn that shows it upright (a kept image is of the screen as it faced then).
+type ShotKey = (usize, Shape, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
 /// A framebuffer size (width, height) and the [`Epoch`] it was read at.
@@ -1477,11 +1477,11 @@ impl Screens {
         })
     }
 
-    /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
+    /// The screenshot of `display` at `shape`, one of these, turned upright by `turn`: the kept one while
     /// its surface still shows it, else the frame to encode (as stored, before the turn), with the
     /// cache to store the encoded bytes in.
-    fn shot(&self, display: &Display, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
-        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png", turn);
+    fn shot(&self, display: &Display, shape: Shape, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
+        let key = (usize::from(!std::ptr::eq(display, &self.main)), shape, turn);
         let turns = TURNS.load(Ordering::Acquire);
         let found = self.shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lookup(key, turns, &mut Surfaced(display))?;
         Ok((found, self.shots.clone()))
@@ -2321,36 +2321,35 @@ fn remember_interface(udid: &str, o: Orientation) {
 /// `screenshot`, upright ([`upright_turn`]). A built-in screen is looked up in its worker's cache (#114): an unchanged surface
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
-/// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
-/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture. So is
-/// one whose pixels another method wants ([`crate::params::shot_frame`]).
+/// call, as before. A scaled or JPEG screenshot (#200) is kept the same way (#5152), beside the
+/// full-size PNG. Raw rows, which cost no encoding and are as big as the screen, are not, nor is one
+/// whose pixels another method wants ([`crate::params::shot_frame`]).
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let which = display(p)?;
-    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() || crate::params::frame_wanted(p) {
+    let (which, shape) = (display(p)?, shot_shape(p)?);
+    if which == duo::Display::CarPlay || shape.format == Format::Raw || crate::params::frame_wanted(p) {
         return screenshot_result(&capture(s, p)?, p);
     }
-    let looked = on_display(s, p, which, |screens, d, device| {
+    let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
         let turn = upright_turn(device, d, screens.size(d)?);
-        Ok((screens.shot(d, turn)?, turn))
+        Ok((screens.shot(d, shape, turn)?, turn))
     })?;
     let shot = match looked {
-        ((Lookup::Hit(shot), _), _) => shot,
-        ((Lookup::Miss(frame, ticket), shots), turn) => {
+        (Lookup::Hit(shot), _) => shot,
+        (Lookup::Miss(frame, ticket), shots) => {
             // Turned here, off the worker, like the encode.
             let frame = sim_core::overlay::upright(frame, turn);
-            let png = encode_png(&frame)?;
-            // One image per screen and format: the screen at another turn is gone for good.
-            let same_screen = |a: &ShotKey, b: &ShotKey| (a.0, a.1) == (b.0, b.1);
-            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_replacing(
-                ticket,
-                frame.width,
-                frame.height,
-                png,
-                same_screen,
-            )
+            let (width, height, bytes) = shape.render(&frame)?;
+            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_replacing(ticket, width, height, bytes, replaces_shot)
         }
     };
-    png_result(shot.width, shot.height, shot.bytes.as_slice(), p)
+    let screen = turn.turned(shot.surface);
+    image_result(screen.0, screen.1, (shot.width, shot.height), shape.format, shot.bytes.as_slice(), p)
+}
+
+/// Whether the kept screenshot `kept` goes when `new` is kept: one full-size PNG and one picture of
+/// any other shape stay per screen. The screen at another turn is gone for good.
+fn replaces_shot(kept: &ShotKey, new: &ShotKey) -> bool {
+    (kept.0, kept.1.is_default()) == (new.0, new.1.is_default())
 }
 
 /// How long `simctl io screenshot` may take, as Android's `screencap` (#2428).
@@ -7628,6 +7627,20 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// #5152: agents ask for all kinds of sizes, and each kept picture is memory: a screen keeps its
+    /// full-size PNG and the last picture of any other shape.
+    #[test]
+    fn a_screen_keeps_its_png_and_one_other_picture() {
+        use sim_core::rotation::Rotation::{Deg0, Deg90};
+        use sim_core::screenshot::Shape;
+        let (png, half) = (Shape::default(), Shape::new(Some(0.5), None, Some("jpeg"), None).expect("half"));
+        let small = Shape::new(None, Some(1024), None, None).expect("small");
+        assert!(super::replaces_shot(&(0, half, Deg0), &(0, small, Deg0)));
+        assert!(super::replaces_shot(&(0, png, Deg0), &(0, png, Deg90)), "another turn");
+        assert!(!super::replaces_shot(&(0, png, Deg0), &(0, half, Deg0)));
+        assert!(!super::replaces_shot(&(1, half, Deg0), &(0, half, Deg0)), "the other screen's");
+    }
+
     #[test]
     fn shutting_down_a_device_that_is_off_runs_the_hinge_camera_and_vision_cleanups() {
         use sim_core::already::StoppedCleanup::{Camera, Hinge, Vision};

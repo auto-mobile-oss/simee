@@ -1538,6 +1538,33 @@ pub struct Rotated {
     pub note: Option<String>,
 }
 
+/// A file emu writes a screenshot to, removed on every path out, a panic included.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A new name each time: calls can run at once on one device.
+    fn new(udid: &str, extension: &str) -> Self {
+        static SHOTS: AtomicU64 = AtomicU64::new(0);
+        let n = SHOTS.fetch_add(1, Ordering::Relaxed);
+        Self(std::env::temp_dir().join(format!("sim-android-{}-{udid}-{n}.{extension}", std::process::id())))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The screen's size and the picture's in emu's reply to a shaped `screenshot`:
+/// `<path> (1080x2400, frame 7, image 540x1200)`.
+fn shot_sizes(reply: &str) -> Option<((u32, u32), (u32, u32))> {
+    let size = |s: &str| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+    let (_, facts) = reply.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    let mut facts = facts.split(", ");
+    Some((size(facts.next()?)?, size(facts.nth(1)?.strip_prefix("image ")?)?))
+}
+
 /// A running device's screen, for a screenshot ([`Device::screenshot_for`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Capture {
@@ -1547,6 +1574,17 @@ pub struct Capture {
     pub screen: (u32, u32),
     /// What is left to do to `frame`.
     pub shape: Shape,
+}
+
+/// A screenshot emu resized and encoded ([`Device::screenshot_encoded`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoded {
+    /// The screen's own width and height.
+    pub screen: (u32, u32),
+    /// The picture's.
+    pub image: (u32, u32),
+    /// The file, in the shape's format.
+    pub bytes: Vec<u8>,
 }
 
 /// One AVD, running or not.
@@ -2198,6 +2236,21 @@ impl Device {
         Ok(Capture { frame, screen, shape: *shape })
     }
 
+    /// The current screen at `shape`, resized and encoded by simee's emu from the frame it holds
+    /// already, so no pixels leave it (#5152). `None` when somebody else has to do that: the stock
+    /// emulator, an emu from before it could, or a shape it doesn't make ([`Shape::to_words`]).
+    pub fn screenshot_encoded(&self, shape: &Shape) -> Option<Encoded> {
+        self.running.as_ref().filter(|r| r.simee)?;
+        let words = shape.to_words()?;
+        let scratch = Scratch::new(&self.info.udid, shape.format.name());
+        // The console splits its line at spaces.
+        let path = scratch.0.to_str().filter(|p| !p.contains(char::is_whitespace))?;
+        let reply = self.console(&[format!("screenshot {path} {words}")]).ok()?;
+        // An older emu ignores the words and writes a full-size PNG: its reply names no image.
+        let (screen, image) = shot_sizes(reply.first()?)?;
+        Some(Encoded { screen, image, bytes: std::fs::read(&scratch.0).ok()? })
+    }
+
     /// The newest frame off the display socket, shrunk by emu for `max_width` as `hello` asks.
     /// `None` on a device that isn't running under simee's emu.
     fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Capture, String>> {
@@ -2218,17 +2271,7 @@ impl Device {
     /// The current screen as the emulator encodes it: width, height and PNG bytes, with no
     /// decode and re-encode on the way.
     pub fn screenshot_png(&self) -> Result<(u32, u32, Vec<u8>), String> {
-        // Removes the file on every path out, a panic included.
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        // Unique per call: calls can run at once on one device.
-        static SHOTS: AtomicU64 = AtomicU64::new(0);
-        let n = SHOTS.fetch_add(1, Ordering::Relaxed);
-        let scratch = Scratch(std::env::temp_dir().join(format!("sim-android-{}-{}-{n}.png", std::process::id(), self.info.udid)));
+        let scratch = Scratch::new(&self.info.udid, "png");
         let size = self.screenshot_png_to(&scratch.0);
         let png = std::fs::read(&scratch.0).map_err(|e| format!("{}: {e}", scratch.0.display()));
         let (w, h) = size?;
@@ -4714,6 +4757,33 @@ mod tests {
         // No whole factor of the LCD: the whole frame from the start.
         assert_eq!(shot(scaled(0.3)), (4, 2, scaled(0.3)));
         assert_eq!(wait_for(&fake.display, 5), ["hello 360", "hello 90", "hello 180", "hello 4294967295", "hello 4294967295"]);
+    }
+
+    /// #5152: emu makes the whole picture where it can, and whoever asks is told where it can't.
+    #[test]
+    fn a_shaped_screenshot_is_encoded_by_emu() {
+        let f = fixture("encoded");
+        f.android.create("encoded", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let fake = fake_emulator(&f.android, "encoded");
+        let d = f.android.device("encoded").expect("running");
+        let half = Shape::new(Some(0.5), None, Some("jpeg"), None).expect("shape");
+        let shot = d.screenshot_encoded(&half).expect("encoded");
+        assert_eq!((shot.screen, shot.image), ((2, 1), (1, 1)));
+        assert!(shot.bytes.starts_with(&[0xff, 0xd8]), "a JPEG");
+        let line = wait_for(&fake.console, 1).into_iter().find(|l| l.starts_with("screenshot ")).expect("asked");
+        assert!(line.ends_with(".jpeg jpeg scale=0.5 80"), "{line}");
+        let file = line.split(' ').nth(1).expect("path");
+        assert!(!Path::new(file).exists(), "the scratch file is gone");
+        let raw = Shape::new(None, None, Some("raw"), None).expect("raw");
+        assert_eq!(d.screenshot_encoded(&raw), None, "raw rows come off the socket");
+        // An emu from before this writes its PNG and names no image.
+        assert_eq!(shot_sizes("/tmp/a.jpeg (1080x2400, frame 7)"), None);
+        assert_eq!(shot_sizes("/tmp/a (b)/c.jpeg (1080x2400, frame 7, image 540x1200)"), Some(((1080, 2400), (540, 1200))));
+
+        let s = fixture("encodedstock");
+        s.android.create("encodedstock", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let _stock = fake_stock_emulator(&s.android, "encodedstock");
+        assert_eq!(s.android.device("encodedstock").expect("running").screenshot_encoded(&half), None);
     }
 
     /// A fake `adb` whose `dumpsys window displays` answers `before` the first time and `after`
