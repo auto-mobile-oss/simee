@@ -117,7 +117,7 @@ def boot(name, arm, after, then=None):
     except subprocess.TimeoutExpired:
         emu.kill()
         emu.wait()
-    text = (logcat.read_text(errors="replace") if logcat.exists() else "") + log.read_text(errors="replace")
+    text = "".join(p.read_text(errors="replace") for p in (Path(f"{logcat}.1"), logcat, log) if p.exists())
     seen = {
         "destroyed mutex": len(re.findall(r"pthread_mutex_lock called on a destroyed mutex", text)),
         "fatal signals": [m[:160] for m in re.findall(r"F libc +: (Fatal signal .*)", text)],
@@ -130,9 +130,13 @@ def boot(name, arm, after, then=None):
 
 
 def lines_after(logcat, at):
+    # emu starts a new file at 4 MB and keeps the last one.
+    old, data = Path(f"{logcat}.1"), b""
+    if logcat.stat().st_size < at and old.exists():
+        data, at = old.read_bytes()[at:], 0
     with logcat.open("rb") as f:
         f.seek(at)
-        return f.read().decode(errors="replace").splitlines()
+        return (data + f.read()).decode(errors="replace").splitlines()
 
 
 def await_line(logcat, at, pattern, seconds):
@@ -156,21 +160,19 @@ def cycle(logcat, setting, look=False):
     Times are the guest's, in seconds from the property that ends it."""
     at = logcat.stat().st_size
     adb("shell", "setprop service.bootanim.exit 0; setprop ctl.start bootanim")
-    shown = await_line(logcat, at, r" (\d+) +\d+ D BootAnimation: BootAnimationShownTiming", 120)
+    shown = await_line(logcat, at, r" (\d+) +\d+ D BootAnimation: BootAnimationShownTiming", 300)
     if not shown:
         print(f"CYCLE {json.dumps({**setting, 'failed': 'never shown'})}", flush=True)
         adb("shell", "setprop service.bootanim.exit 1")
         time.sleep(10)
         return None
     pid = shown[1]
-    # Longer than the 4 s of a save that starting the animation may have set off.
-    time.sleep(8)
+    # Longer than the 4 s of a save that the animation's first frames may have set off.
+    time.sleep(25)
     maps = adb("shell", f"grep -A1 -E 'libEGL|libGLES|bootanimation' /proc/{pid}/maps")
-    adb("shell", "log -t CRASH ending; setprop service.bootanim.exit 1")
-    if look:
-        with (OUT / f"stacks-{pid}.txt").open("wb") as to:
-            to.write(maps.encode())
-            adb("shell", f"sleep 1; debuggerd -b {pid}", to=to, seconds=120)
+    # The threads it has as it ends, without a process of the sampler's own for each look but its sleep.
+    sample = f"while [ -d /proc/{pid} ]; do read u _ < /proc/uptime; echo $u /proc/{pid}/task/*; sleep 0.2; done"
+    adb("shell", f"log -t CRASH ending; setprop service.bootanim.exit 1" + (f"; {sample}" if look else ""), to=None if not look else (OUT / f"threads-{pid}.txt").open("wb"), seconds=120)
     await_line(logcat, at, rf"Service 'bootanim' \(pid {pid}\) (exited|received)", 180)
     time.sleep(1)
     seen, began = {}, None
@@ -210,7 +212,7 @@ def cycles(emu, kind, logcat):
     """Ends of the boot animation at several speeds, then at the one that aborts most, with and without libEGL's delayed save."""
     adb("pull", "/system/lib64/libEGL.so", str(OUT / "libEGL.so"))
     print("  " + adb("shell", "getprop ro.build.fingerprint; getprop ro.egl.blobcache.multifile").strip(), flush=True)
-    settings = [(p, h) for p in ((100, 12, 8, 5) if kind == "kvm" else (100,)) for h in ((0, 4) if kind == "kvm" else (0, 2, 4, 8))]
+    settings = [(p, h) for p in ((5, 3) if kind == "kvm" else (100,)) for h in ((4, 8, 16) if kind == "kvm" else (8, 16, 24) if kind == "soft" else (16, 32, 48))]
     aborts = {}
 
     def at(percent, load):
@@ -226,10 +228,12 @@ def cycles(emu, kind, logcat):
         at(percent, load)
         for n in range(6):
             got = cycle(logcat, {"arm": kind, "percent": percent, "hogs": load}, look=n == 5)
+            time.sleep(2)
             aborts[percent, load] = aborts.get((percent, load), 0) + bool(got)
     percent, load = max(aborts, key=aborts.get)
     at(percent, load)
-    for n in range(20):
+    print(f"  most aborts at {percent}% with {load}: {aborts}", flush=True)
+    for n in range(24 if aborts[percent, load] else 0):
         multifile = "true" if n % 2 else ""
         adb("shell", f"setprop debug.egl.blobcache.multifile '{multifile}'")
         cycle(logcat, {"arm": kind, "percent": percent, "hogs": load, "multifile": bool(multifile)})
