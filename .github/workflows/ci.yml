@@ -1124,19 +1124,18 @@ jobs:
           shared-key: windows
           save-if: false
           cache-bin: false
-      # The workspace with the dev-dependencies' `testing` features off (no test targets), which
-      # every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
+      # The first lint is the workspace with the dev-dependencies' `testing` features off (no test targets),
+      # which every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
       # "testing"))]` item fails here. `windows` built this before its checks until 2026-12-11.
-      - run: cargo check --workspace --locked
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
+      # The lints run beside the tests (scripts/ci/lint-beside-tests.sh), and each command runs even when
+      # another failed, so an unrelated red does not hide this one.
+      - name: Check, clippy and tests with OpenH264
+        shell: bash
+        run: >-
+          scripts/ci/lint-beside-tests.sh
+          'cargo check --workspace --locked'
+          'cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings'
+          -- cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 
@@ -1665,7 +1664,7 @@ jobs:
   # only the previous run's, and each key kept two entries between runs (#1977).
   # cache-prune.yml does the same after
   # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
-  # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.
+  # is this job's, `cache-prune-early`'s and cache-prune.yml's alone, and it runs only on main's pushes.
   cache-usage:
     needs: [linux, linux-lint, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1686,6 +1685,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-usage.sh
+
+  # `cache-usage`'s prune, once before the longest jobs save: main's jobs each save a new entry beside the
+  # old one, about 2.4 GB in all, and at the cap GitHub evicts entries that later runs restore (#1977). The
+  # jobs named here finish minutes before `linux`, whose entry is the largest, so their old ones go first.
+  cache-prune-early:
+    needs: [linux-lint, linux-tls-off, kvm-arm64-smoke, mac-cross-lint, windows-cross-lint]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # deletes caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/cache-prune.sh
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was

@@ -13,7 +13,10 @@
     @MainActor
     final class UIDeviceBatterySource: NSObject, PrototypeDeviceStatusSource {
         private var update: (@MainActor @Sendable ([String: JSONValue]) -> Void)?
-        private let monitoring = BatteryMonitoringScope(control: UIDeviceBatteryMonitoringControl())
+        /// Shared: an embedded view's registry and the agent's each have a source, and the first to
+        /// stop must not turn monitoring off for the other.
+        private static let owner = BatteryMonitoringOwner(control: UIDeviceBatteryMonitoringControl())
+        private let monitoring = BatteryMonitoringScope(owner: owner)
 
         func start(_ update: @escaping @MainActor @Sendable ([String: JSONValue]) -> Void) {
             guard self.update == nil else { return }

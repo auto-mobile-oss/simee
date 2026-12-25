@@ -15,13 +15,16 @@
 //!
 //! An iOS tap rebuild (the device's audio clients changed) is unknown time, not silence: the
 //! helper marks where it began (`sim_audio::stream::Item::RebuildBegan`, #3144), which stops the
-//! detector's idle accounting until the rebuilt tap's first buffer.
+//! detector's idle accounting until the rebuilt tap's first buffer. The old tap runs until then
+//! (#4103) without the new clients' audio, so what it hears can be a sound or a tone but not
+//! silence. A status the tap sends (dropped audio, a tap that can't be rebuilt, silence that looks
+//! like a missing permission) is the answer's `warning`.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_audio::stream::Item;
+use sim_audio::stream::{Item, Status};
 use sim_core::platform::Platform;
 use sim_core::vad::{Config, Detector, Until, arrival_start_ns};
 
@@ -143,6 +146,11 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
     let deadline = started + request.timeout;
     let mut detector = Detector::new(request.config, clock());
     let mut failed = None;
+    // The tap doesn't cover every client of the device now.
+    let mut partial = false;
+    let mut warning = None;
+    // A suspected missing permission, until a sample other than zero proves it wrong.
+    let mut silent = None;
     while detector.matched().is_none() {
         let now = Instant::now();
         if now >= deadline {
@@ -155,8 +163,18 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
                     Stamps::Arrival => clock(),
                 };
                 detector.rebuild_began(t);
+                partial = true;
             }
+            Ok(Ok(Some(Item::Status { status, .. }))) => {
+                let message = Some(status.message(crate::audio_permission::app().as_deref()));
+                if matches!(status, Status::SilentWhilePlaying { .. }) { silent = message } else { warning = message }
+            }
+            // `feed` would resume the idle accounting: this buffer doesn't end the unknown time.
+            Ok(Ok(Some(Item::Buffer(b)))) if partial && !b.discontinuity && request.config.until == Until::Silence => {}
             Ok(Ok(Some(Item::Buffer(b)))) => {
+                if silent.is_some() && b.pcm.iter().any(|&v| v != 0) {
+                    silent = None;
+                }
                 if let Err(e) = detector.check_rate(b.sample_rate) {
                     failed = Some(e);
                     break;
@@ -167,6 +185,7 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
                     Stamps::Arrival => arrival_start_ns(clock(), b.pcm.len() / channels, b.sample_rate, detector.cursor_ns()),
                 };
                 if b.discontinuity {
+                    partial = false;
                     detector.rebuilt(t);
                 }
                 detector.feed(t, b.sample_rate, channels, &b.pcm);
@@ -216,6 +235,7 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
         "peak_hz": level.peak_hz.map(|hz| (hz * 10.0).round() / 10.0),
         "threshold_dbfs": request.config.threshold_dbfs,
         "min_ms": request.config.min_ms,
+        "warning": warning.or(silent),
     }))
 }
 
@@ -427,6 +447,72 @@ mod tests {
         // The tone after the rebuild ends 2.3 s in; the gap at 0.3-1.3 s is not the silence.
         assert!(out["at_ms"].as_u64().expect("at") >= 2_200, "{out}");
         assert!(stopped.load(Ordering::Acquire));
+    }
+
+    /// #4103: while a rebuild is pending the old tap still sends buffers, without the new clients'
+    /// audio: quiet ones aren't the device's silence, a tone in one is a sound, and what the tap says
+    /// went wrong is the answer's warning.
+    #[test]
+    fn a_tap_that_covers_part_of_the_device_proves_sound_but_not_silence() {
+        let partial = |level: i16| {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (flag, mut n) = (stopped.clone(), 0u64);
+            let mut t0 = None;
+            let next = move || {
+                let t0 = *t0.get_or_insert_with(sim_hostclock::mono_ns);
+                n += 1;
+                match n {
+                    1 => return Ok(Some(Item::RebuildBegan { t_mono_ns: t0 })),
+                    2 => return Ok(Some(Item::Status { t_mono_ns: t0, status: Status::Degraded { failures: 6 } })),
+                    _ => {}
+                }
+                let due = t0 + (n - 3) * 10_000_000;
+                while sim_hostclock::mono_ns() < due {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if flag.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                Ok(Some(Buffer { t_mono_ns: due, sample_rate: 48_000, pcm: vec![level; 960], discontinuity: false }.into()))
+            };
+            AudioSource { next: Box::new(next), stop: Box::new(move || stopped.store(true, Ordering::Release)) }
+        };
+        let req = request(json!({"until": "silence", "min_ms": 200, "timeout_ms": 2000}));
+        let out = run(partial(0), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert_eq!(out["matched"], false, "{out}");
+        assert!(out["warning"].as_str().is_some_and(|w| w.contains("couldn't be rebuilt")), "{out}");
+        let req = request(json!({"until": "sound", "timeout_ms": 5000}));
+        let out = run(partial(10_000), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert_eq!(out["matched"], true, "{out}");
+    }
+
+    /// #4103: digital silence from a playing device suggests a missing permission, until a sound
+    /// proves the permission is there.
+    #[test]
+    fn a_sound_withdraws_the_permission_warning() {
+        let suspected = |level: i16| {
+            let mut n = 0u64;
+            let mut t0 = None;
+            let next = move || {
+                let t0 = *t0.get_or_insert_with(sim_hostclock::mono_ns);
+                n += 1;
+                if n == 1 {
+                    return Ok(Some(Item::Status { t_mono_ns: t0, status: Status::SilentWhilePlaying { ms: 1000 } }));
+                }
+                let due = t0 + (n - 2) * 10_000_000;
+                while sim_hostclock::mono_ns() < due {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(Some(Buffer { t_mono_ns: due, sample_rate: 48_000, pcm: vec![level; 960], discontinuity: false }.into()))
+            };
+            AudioSource { next: Box::new(next), stop: Box::new(|| {}) }
+        };
+        let req = request(json!({"until": "sound", "timeout_ms": 5000}));
+        let out = run(suspected(10_000), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert_eq!((&out["matched"], &out["warning"]), (&json!(true), &Value::Null), "{out}");
+        let req = request(json!({"until": "sound", "timeout_ms": 300}));
+        let out = run(suspected(0), req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert!(out["warning"].as_str().is_some_and(|w| w.contains("System Audio Recording")), "{out}");
     }
 
     #[test]

@@ -97,8 +97,8 @@ impl Lifecycle for Guest<'_> {
         let (ok, out) = self.adb.shell_output(&own, self.adb.deadlines.query)?;
         match app::android_signal_outcome(ok, &out) {
             app::Signaled::Sent => return Ok(()),
-            app::Signaled::Reused => return Err(app::reused(self.package, pid)),
-            app::Signaled::NotPermitted(_) | app::Signaled::Failed(_) => {}
+            // `Reused` too: `run-as` is user 0's app, which can't see a secondary user's process.
+            app::Signaled::Reused | app::Signaled::NotPermitted(_) | app::Signaled::Failed(_) => {}
         }
         let root = sim_core::root_access::wrap(sim_core::root_access::Access::Su, &line);
         let (ok, out) = self.adb.shell_output(&root, self.adb.deadlines.query)?;

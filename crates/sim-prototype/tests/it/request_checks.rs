@@ -165,6 +165,27 @@ fn last_generated_needs_an_earlier_generate_in_its_list() {
 }
 
 #[test]
+fn a_platform_callback_does_not_inherit_last_generated() {
+    let set = |value: Value| json!({"type": "setData", "path": "/data/note", "value": value});
+    let copy = |field: &str, actions: Value| {
+        let mut call = json!({"type": "platform", "call": "clipboard.copy", "args": {"text": {"value": "x"}}});
+        call[field] = actions;
+        let mut spec = spec(json!([set(json!({"generate": "id"})), call]));
+        spec["requires"] = json!({"platform": ["clipboard"]});
+        spec
+    };
+    for field in ["onSuccess", "onError"] {
+        assert_eq!(
+            refused(&copy(field, json!([set(json!({"lastGenerated": true}))]))),
+            pair(&format!("root.onTap[1].{field}[0]"), "lastGenerated_unset: no preceding generate in this action list")
+        );
+        // The callback's own generate sets it.
+        let own = copy(field, json!([set(json!({"generate": "id"})), set(json!({"lastGenerated": true}))]));
+        assert!(validate_value(&own, &ValidationOptions::default()).is_ok());
+    }
+}
+
+#[test]
 fn the_automobile_test_tag_namespace_is_reserved() {
     let mut spec = spec(json!([]));
     spec["root"]["testTag"] = json!("automobile-x");
