@@ -69,6 +69,7 @@ mod app_list;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
@@ -246,6 +247,7 @@ mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

@@ -103,29 +103,41 @@ const WITHOUT_AN_INSTRUCTION: &[(u32, usize, u32)] = &[
     (EXT, EDX, 1 << 20 | 1 << 26),
 ];
 
-fn cpuid(leaf: u32) -> [u32; 4] {
-    CpuModel::android(39, None).cpuid(leaf, 0, 0, 1)
+/// What the decoder decodes beside what CPUID says, on a host without the SHA and AES instructions and on one with them.
+fn models() -> [(Model, CpuModel); 2] {
+    let plain = CpuModel::android(39, None);
+    [(Model::ANDROID, plain.clone()), (Model::ANDROID_SHA_AES, plain.with_sha_aes())]
 }
 
 #[test]
 fn an_instruction_is_decoded_when_cpuid_offers_it_and_only_then() {
-    for &(feature, leaf, reg, bit) in BITS {
-        let told = cpuid(leaf)[reg] >> bit & 1 != 0;
-        assert_eq!(Model::ANDROID.has(feature), told, "{feature:?}: CPUID says {told}");
+    for (model, cpu) in models() {
+        for &(feature, leaf, reg, bit) in BITS {
+            let told = cpu.cpuid(leaf, 0, 0, 1)[reg] >> bit & 1 != 0;
+            assert_eq!(model.has(feature), told, "{feature:?}: CPUID says {told}");
+        }
     }
+}
+
+#[test]
+fn sha_and_aes_are_offered_together_or_not_at_all() {
+    let offered = models().map(|(model, _)| [F::SHA, F::AES].map(|f| model.has(f)));
+    assert_eq!(offered, [[false, false], [true, true]]);
 }
 
 #[test]
 fn no_feature_is_in_one_list_alone() {
     let has_bit = |f| BITS.iter().any(|b| b.0 == f);
-    for f in F::values().filter(|f| Model::ANDROID.has(*f)) {
-        assert!(has_bit(f) != WITHOUT_A_BIT.contains(&f), "{f:?} is decoded: name its CPUID bit, or say it has none");
-    }
-    for leaf in [1, 7, EXT] {
-        for (reg, told) in cpuid(leaf).into_iter().enumerate() {
-            let named = BITS.iter().filter(|b| (b.1, b.2) == (leaf, reg)).fold(0, |all, b| all | 1 << b.3);
-            let other = WITHOUT_AN_INSTRUCTION.iter().filter(|w| (w.0, w.1) == (leaf, reg)).fold(0, |all, w| all | w.2);
-            assert_eq!(told & !(named | other), 0, "leaf {leaf:x}, register {reg}: a bit no list has");
+    for (model, cpu) in models() {
+        for f in F::values().filter(|f| model.has(*f)) {
+            assert!(has_bit(f) != WITHOUT_A_BIT.contains(&f), "{f:?} is decoded: name its CPUID bit, or say it has none");
+        }
+        for leaf in [1, 7, EXT] {
+            for (reg, told) in cpu.cpuid(leaf, 0, 0, 1).into_iter().enumerate() {
+                let named = BITS.iter().filter(|b| (b.1, b.2) == (leaf, reg)).fold(0, |all, b| all | 1 << b.3);
+                let other = WITHOUT_AN_INSTRUCTION.iter().filter(|w| (w.0, w.1) == (leaf, reg)).fold(0, |all, w| all | w.2);
+                assert_eq!(told & !(named | other), 0, "leaf {leaf:x}, register {reg}: a bit no list has");
+            }
         }
     }
 }

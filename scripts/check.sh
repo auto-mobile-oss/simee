@@ -274,6 +274,9 @@ installed_target() { rustup target list --installed 2>/dev/null | command grep -
 # macOS code from Linux").
 no_apple_sdk='target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
 no_apple_sdk_x86='target.x86_64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+# The Linux and Windows cross-lints have no C compiler for aws-lc, which sim-aap's tests need too.
+no_cross_c_linux='target.x86_64-unknown-linux-gnu.rustflags=["--cfg","simee_no_cross_c"]'
+no_cross_c_windows='target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]'
 # rusqlite's bundled SQLite is C for the Apple target too: from Linux its build script takes the
 # linked path instead, which compiles nothing (a lint links nothing).
 no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
@@ -325,14 +328,14 @@ if [[ $mode != quick ]]; then
     case $other in
       aarch64-apple-darwin) no_sdk=(--config "$no_apple_sdk" --config "$no_bundled_sqlite") ;;
       x86_64-apple-darwin) no_sdk=(--config "$no_apple_sdk_x86" --config "$no_bundled_sqlite") ;;
-      *) ;;
+      *) no_sdk=(--config "$no_cross_c_linux") ;;
     esac
     if installed_target "$other"; then
       # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
       # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
       # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
       printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
-      if [[ ${#no_sdk[@]} -gt 0 ]]; then
+      if [[ $other == *-apple-darwin ]]; then
         printf 'check: %-40snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
       fi
       # (`${a[@]+...}`: an empty array under `set -u` in macOS's bash 3.2.)
@@ -356,7 +359,7 @@ if [[ $mode != quick ]]; then
     else
       # No default features: aws-lc's C has no cross toolchain here (CI's `windows` job builds it, #714).
       printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($win)"
-      step "clippy ($win)" cargo xwin clippy --workspace --no-default-features --all-targets --target "$win" --quiet -- -D warnings
+      step "clippy ($win)" cargo xwin clippy --workspace --no-default-features --config "$no_cross_c_windows" --all-targets --target "$win" --quiet -- -D warnings
     fi
   fi
 fi

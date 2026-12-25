@@ -8,7 +8,7 @@ their lists from here.
 
 - **Decoder: `iced-x86`** (MIT), behind `crates/emu-x86dec`. Writing one was not worth it: the crate
   decodes everything two booted guests ran, and agrees with a second decoder.
-- **CPU model: x86-64-v2, no AVX.** API 36 boots and runs apps on it. In 440 billion executed
+- **CPU model: x86-64-v2, no AVX, and SHA and AES where the host has them.** API 36 boots and runs apps on it. In 440 billion executed
   instructions there was no AVX instruction, nothing else outside the model, and no SIGILL in the log.
 - **Coverage, executed, API 36:** 758 instruction forms over a first boot and a boot with use.
   70 forms make up 90% of the executions, 197 make up 99%, 367 make up 99.9% and 488 make up 99.99%.
@@ -63,10 +63,19 @@ AVX can be left out of CPUID for the image measured:
   instructions, look like constants between functions: thousands of bytes there decode as nothing.
   A static count can't show that a test guards each use. The executed counts are the evidence.
 
-**SHA and AES are worth measuring next.** The first boot took 178 billion instructions on `v2` and 89
-billion on `max`. The kernel's share fell from 99 to 36 billion, and the forms that shrank most
-(`ror`, `xor`, `add`, `mov` on 32-bit registers) are those of SHA-256 without SHA instructions. `max`
-ran 7 SHA and 6 AES forms, and none of them needs AVX. A model of `v2` with those two features was not booted.
+**SHA and AES halve a first boot.** `v2` was booted again beside two models that add features, API 36, one run of each in one
+workflow run (2026-12-24, instructions in billions):
+
+| Model | First boot | of them kernel | of them user | Second boot and use |
+| --- | --- | --- | --- | --- |
+| v2 | 179.0 | 98.3 | 80.6 | 267.1 |
+| v2 with SHA and AES | 88.2 | 34.8 | 53.3 | 209.4 |
+| the same with PCLMULQDQ, MOVBE, BMI1 and BMI2 | 88.6 | | | 206.3 |
+
+`Sha256rnds2` ran 820 million times in the first boot, a little over half of it in the kernel, and `Aesenc` 571 million times, nearly all in the kernel. Both boots
+had no SIGILL and an empty crash log. So the guest is offered both where the host has them
+(`Model::ANDROID_SHA_AES`, `CpuModel::with_sha_aes`), and not the others. QEMU's software mode in emu already
+offers them: its model is `max`.
 
 ## Decoder
 
