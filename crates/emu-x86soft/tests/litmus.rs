@@ -266,9 +266,10 @@ fn store_buffering_without_a_fence_does_happen() {
     }
 }
 
-/// This doesn't show that the interpreter has its fences: without them the weak outcome stays away too. The load comes a step or two after
-/// the store, 25 to 130 ns, and by then the other vCPU has mostly seen the store. Tried on an Apple silicon Mac, natively and as x86-64
-/// code under Rosetta: none in 30,000 rounds each of 30 programs that hold the store up. Not tried on an x86-64 CPU.
+/// This doesn't show that the interpreter has its fences: without them the weak outcome stays away too. From a guest's store to its load
+/// after an `mfence` the interpreter makes 327 stores of its own, and 419 after a `wbinvd`. No CPU tried keeps that many waiting behind one:
+/// plain host code shows the outcome with up to 96 stores between and not with 112 (Intel Xeon 6975P-C), and with up to 80 and 64 (AMD EPYC
+/// 9V74 and 7763).
 #[test]
 fn store_buffering_with_fences() {
     for between in [Fence::Mfence, Fence::Locked, Fence::Bit, Fence::Unequal] {

@@ -174,6 +174,7 @@ pub mod getevent_pen;
 pub mod getprop;
 pub mod goldfish;
 pub mod gradle_test;
+pub mod guest_flags;
 pub mod hang;
 pub mod haptics;
 pub mod hid;
