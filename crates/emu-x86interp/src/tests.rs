@@ -14,6 +14,7 @@ mod memory;
 mod programs;
 mod results;
 mod strings;
+mod vectors;
 
 /// Memory that is all there, [`Ram::fill`] until written, but for the bytes told to fault.
 #[derive(Clone, Default)]
@@ -37,7 +38,11 @@ pub(crate) struct Ram {
     /// What a port read answers, and what was written to ports.
     pub port: u32,
     pub ports: Vec<(u16, Vec<u8>)>,
+    /// The CPU's part of an SSE, MMX or x87 instruction.
+    pub operation: Option<Operation>,
 }
+
+type Operation = fn(&mut CpuState, Option<&mut [u8]>) -> Result<(), Exception>;
 
 impl PartialEq for Ram {
     fn eq(&self, other: &Ram) -> bool {
@@ -149,8 +154,8 @@ impl Env for Ram {
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }
-    fn vector(&mut self, _: &mut CpuState, _: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unreachable!()
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.operation.unwrap_or_else(|| panic!("{:?} isn't run in plain Rust", insn.form()))(s, memory)
     }
 }
 
@@ -206,7 +211,7 @@ pub(crate) fn mode_of(s: &CpuState) -> Mode {
 }
 
 pub(crate) fn insn(s: &CpuState, bytes: &[u8]) -> Insn {
-    decode(&Model::ANDROID, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
+    decode(&Model::ANDROID_SHA_AES, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
 }
 
 /// Decodes and runs one instruction at RIP.
