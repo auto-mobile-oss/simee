@@ -148,7 +148,13 @@ pub fn check(unit: &Unit, key: &Key) {
                     rule!(!writes(m.access()) || ours, "a store in the area at {:#x}", i.ip());
                 } else {
                     rule!(m.base() == Register::R11 && m.index() == Register::None && !writes(m.access()), "a table at {:#x}", i.ip());
-                    rule!([area::KERNEL_TLB, area::USER_TLB].contains(&(at & !31)), "another table at {:#x}", i.ip());
+                    // A table with pages that the code may not use would let it.
+                    let table = match key.mode {
+                        mode if mode.cpl() == 3 => area::USER_TLB,
+                        mode if mode.has(CodeMode::USER_PAGES) => area::BOTH_TLB,
+                        _ => area::KERNEL_TLB,
+                    };
+                    rule!(at & !31 == table, "another table at {:#x}", i.ip());
                 }
                 continue;
             }

@@ -82,6 +82,8 @@ std::arch::global_asm!(
     ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
+    // So that a profile names them.
+    ".type simee_x86run_\\name, @function",
     ".endr",
     // extern "C" fn(): GS base is a view of the area. Loads the guest and jumps to ENTER_AT. Returns when a stub
     // leaves, with the registers the ABI has a callee keep (SysV x86-64 3.2.1) as they were, MXCSR included.
@@ -211,9 +213,14 @@ std::arch::global_asm!(
     "sbb rcx, rcx",
     "test dl, {WRITABLE}",
     "cmovnz rcx, rsi",
-    "test dl, {USER}",
+    // Which table: by what the code may use, not by the page.
+    "test r11d, {ACCESS_USER}",
     "jz 40f",
     "add eax, {USER_TLB} - {KERNEL_TLB}",
+    "test r11d, {ACCESS_KERNEL}",
+    "jz 40f",
+    "add eax, {BOTH_TLB} - {USER_TLB}",
+    "mov byte ptr gs:[{BOTH}], 1",
     "40:",
     "mov gs:[rax + {KERNEL_TLB}], rsi",
     "mov gs:[rax + {KERNEL_TLB} + 8], rcx",
@@ -502,6 +509,9 @@ std::arch::global_asm!(
     CODE_BASE = const area::CODE_BASE,
     KERNEL_TLB = const area::KERNEL_TLB,
     USER_TLB = const area::USER_TLB,
+    BOTH_TLB = const area::BOTH_TLB,
+    BOTH = const own::BOTH,
+    ACCESS_USER = const area::ACCESS_USER,
     KERNEL_JUMPS = const area::KERNEL_JUMPS,
     USER_JUMPS = const area::USER_JUMPS,
     STACK_KERNEL = const area::STACK_ENTRY[0],

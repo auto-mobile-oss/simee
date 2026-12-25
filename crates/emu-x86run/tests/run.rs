@@ -291,6 +291,40 @@ fn a_page_is_for_the_code_that_may_use_it() {
     }
 }
 
+/// Kernel code that may touch both kinds of pages has a table for them, so that neither misses more than once.
+#[test]
+fn both_kinds_of_pages_hit_after_the_first_miss() {
+    let mut rig = Rig::new();
+    let both = load(&mut rig, KERNEL_BOTH);
+    // A program for the kernel has supervisor pages in the lower half too.
+    let pages = [(VA, 10, USER_PAGE), (0xffff_8880_0000_1000, 11, KERNEL_PAGE), (0x20_2000, 12, Kind { global: false, ..KERNEL_PAGE })];
+    let mut round = |rig: &mut Rig, misses: u64| {
+        let before = rig.area.misses();
+        for (va, frame, _) in pages {
+            rig.area.state().gpr[1] = va;
+            assert_eq!(rig.run(both), Left::Interpret);
+            assert_eq!(rig.area.registers().gpr[0], first_word(frame));
+        }
+        assert_eq!(rig.area.misses() - before, misses);
+    };
+    for pcid in [0, 1] {
+        rig.area.select(pcid);
+        for (va, frame, kind) in pages {
+            rig.insert(va, frame, pcid, kind);
+        }
+        round(&mut rig, 3);
+        round(&mut rig, 0);
+    }
+    // Each process has its own.
+    rig.area.select(0);
+    round(&mut rig, 0);
+    // The write tags of all go, and what was copied with them.
+    for frame in 0..100 {
+        rig.area.remote().clear_write_tags(frame << 12);
+    }
+    round(&mut rig, 3);
+}
+
 #[test]
 fn a_write_needs_a_write_tag() {
     let mut rig = Rig::new();
@@ -720,7 +754,7 @@ fn invalidating_a_large_page_drops_all_its_pieces() {
 #[test]
 fn nothing_an_invalidation_drops_is_found_again() {
     let mut rig = Rig::new();
-    let (user, kernel) = (load(&mut rig, USER), load(&mut rig, KERNEL));
+    let (user, kernel, both) = (load(&mut rig, USER), load(&mut rig, KERNEL), load(&mut rig, KERNEL_BOTH));
     let mut random = 0x1234_5678_9abc_def1u64;
     let mut next = |n: u64| {
         random ^= random << 13;
@@ -747,7 +781,14 @@ fn nothing_an_invalidation_drops_is_found_again() {
             }
             5..11 => {
                 rig.area.state().gpr[1] = va;
-                match rig.run(if supervisor { kernel } else { user }) {
+                let block = if next(2) == 0 {
+                    both
+                } else if supervisor {
+                    kernel
+                } else {
+                    user
+                };
+                match rig.run(block) {
                     Left::Interpret => {
                         let frame = rig.area.registers().gpr[0] >> 16;
                         let found = live.iter().any(|(e, v, f)| *v == va && *f == frame && answers(*e, va, pcid));

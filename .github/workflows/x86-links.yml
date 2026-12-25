@@ -17,7 +17,7 @@ env:
   CARGO_NET_RETRY: 10
   BEFORE: d34c4613debfc13414752f6d714eaa93600a11b0
   # The same with its review's fixes, for what those cost.
-  FIXED: ba0c38d0c256aa3f6d221ecfb63905281f4c701f
+  FIXED: f620038e541e6cdeb6f68e382690b8673344c107
 
 jobs:
   compare:

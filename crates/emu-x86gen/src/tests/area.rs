@@ -9,7 +9,8 @@ fn the_areas_parts_do_not_overlap() {
     assert_eq!(area::KERNEL_TLB + tlb, area::KERNEL_PAGES);
     assert_eq!(area::KERNEL_JUMPS + jumps, area::USER);
     assert_eq!(area::USER_TLB + tlb, area::USER_PAGES);
-    assert_eq!(area::USER_JUMPS + jumps, area::LEN);
+    assert_eq!(area::USER_JUMPS + jumps, area::BOTH_TLB);
+    assert_eq!(area::BOTH_TLB + tlb, area::LEN);
     const { assert!(area::REQUEST + 4 <= area::SAVED_FLAGS && area::SAVED_FLAGS + 2 <= area::SPILL) };
     assert_eq!(area::SPILL + 8 * area::SPILL_WORDS, area::STACK_ENTRY[0]);
     const { assert!(area::STACK_ENTRY[1] + 32 <= area::stub::MISS && area::HELD_FLAGS + 8 <= area::RUNTIME) };

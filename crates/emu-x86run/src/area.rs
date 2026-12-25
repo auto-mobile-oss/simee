@@ -70,7 +70,9 @@ pub(crate) mod own {
     /// The first half of CS and of SS after it, and after a 64-bit SYSRET.
     pub const SYSCALL_CS: usize = RUNTIME + 0xa0;
     pub const SYSRET_CS: usize = RUNTIME + 0xb0;
-    const _: () = assert!(SYSRET_CS + 16 <= X87_IMAGE);
+    /// The miss stub has put something in `area::BOTH_TLB`. A byte, of 4 that are cleared.
+    pub const BOTH: usize = RUNTIME + 0xc0;
+    const _: () = assert!(BOTH + 4 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -270,6 +272,8 @@ pub struct Area {
     next_space: u16,
     pcid: u16,
     kernel: CodePages,
+    /// See [`Area::views_with_both`].
+    both: u32,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
@@ -327,6 +331,7 @@ impl Area {
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
+            both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
             calls: None,
@@ -518,6 +523,8 @@ impl Area {
             }
         };
         self.views[view].used = self.clock;
+        // For the view it is about.
+        self.views_with_both();
         self.view = view;
         enter::set_gs(self.base());
     }
@@ -663,6 +670,11 @@ impl Area {
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
         let va = slot.va();
+        let mut both = self.views_with_both();
+        while both != 0 {
+            self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
+            both &= both - 1;
+        }
         if slot.has(flag::KERNEL) {
             self.drop_first(self.view, area::KERNEL_TLB, va);
         } else {
@@ -698,6 +710,7 @@ impl Area {
         self.clear_tlb(self.view, area::KERNEL_TLB);
         for view in 0..VIEWS {
             self.clear_tlb(view, area::USER_TLB);
+            self.clear_both(view);
         }
         for which in 0..2 {
             self.empty_kept(which);
@@ -741,7 +754,24 @@ impl Area {
 
     fn clear_view(&mut self, view: usize) {
         self.clear_tlb(view, area::USER_TLB);
+        self.clear_both(view);
         self.clear_code(Some(view));
+    }
+
+    /// The views whose [`area::BOTH_TLB`] has entries, a bit each. The miss stub notes only that it filled the current one's.
+    fn views_with_both(&mut self) -> u32 {
+        if self.get32(own::BOTH) != 0 {
+            self.put32(own::BOTH, 0);
+            self.both |= 1 << self.view;
+        }
+        self.both
+    }
+
+    fn clear_both(&mut self, view: usize) {
+        if self.views_with_both() & 1 << view != 0 {
+            self.clear_tlb(view, area::BOTH_TLB);
+            self.both &= !(1 << view);
+        }
     }
 
     fn clear_tlb(&mut self, view: usize, table: usize) {

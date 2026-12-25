@@ -466,7 +466,10 @@ pub mod area {
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
     pub const USER_JUMPS: usize = USER + 0x5000;
-    pub const LEN: usize = USER + 0x9000;
+    /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
+    /// kinds, so no other code may look in it.
+    pub const BOTH_TLB: usize = USER + 0x9000;
+    pub const LEN: usize = USER + 0xd000;
 
     /// How many entries each TLB has.
     pub const TLB_ENTRIES: u32 = 512;

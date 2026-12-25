@@ -326,11 +326,17 @@ impl Gen<'_> {
         }
     }
 
-    /// The table this block's accesses use: user code has only user pages, and kernel code that may touch
-    /// them does so between `stac` and `clac`. `MISS` tries the other one.
+    /// The table this block's accesses use: user code has only user pages, and kernel code only its own, unless it is between `stac` and
+    /// `clac` or SMAP is off.
     fn table(&self) -> usize {
         let mode = self.key.mode;
-        if mode.cpl() == 3 || mode.has(CodeMode::USER_PAGES) { area::USER_TLB } else { area::KERNEL_TLB }
+        if mode.cpl() == 3 {
+            area::USER_TLB
+        } else if mode.has(CodeMode::USER_PAGES) {
+            area::BOTH_TLB
+        } else {
+            area::KERNEL_TLB
+        }
     }
 
     /// The check of an address known now, whose access stays in its page: the tag is a constant, and so
