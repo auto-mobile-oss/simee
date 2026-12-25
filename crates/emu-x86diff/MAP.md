@@ -3,8 +3,10 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The comparison of simee's own CPU translator with a real CPU (#4827, docs/design/x86-translator.md
-section 7). Not published. Everything but `kvm.rs` builds and is tested on every host; `tests/kvm.rs` needs
-x86-64 Linux with `/dev/kvm`.
+section 7). Not published. Everything but `kvm.rs` builds and is tested on every host. x86-64 Linux with
+`/dev/kvm` runs `tests/kvm.rs`, `tests/vector.rs` (every SSE, MMX and x87 form with CR0, CR4, a waiting exception or a
+misaligned operand in its way) and `tests/generated` (generated code; its list of what the generator leaves to the
+interpreter is checked on every host).
 
 - `accesses.rs` (what memory an instruction reaches and which faults each access can raise, for the rules in `leeway.rs`)
 - `campaign.rs` (many cases of every form on two engines, on several threads; the report, and what fails a run)
@@ -27,3 +29,4 @@ x86-64 Linux with `/dev/kvm`.
 - `shrink.rs` (the smallest case that still differs)
 - `undefined.rs` (what each instruction leaves undefined, from Intel's manual)
 - `values.rs` (numbers, floats and addresses at the edges of things)
+- `vectors.rs` (what is left to each CPU of SSE, MMX and x87: large operands that wrap or fault halfway, and AMD's own ways)

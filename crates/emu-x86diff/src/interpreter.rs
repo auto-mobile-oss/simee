@@ -4,14 +4,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86cpu::{Activity, CodeSize, CpuModel, CpuState, Exception, cr0, rflags, seg, vector};
-use emu_x86dec::{Insn, Mode, Model, Op, Operand, decode};
+use emu_x86dec::{Insn, Mode, Op, Operand, decode};
 use emu_x86interp::{By, Env, Flush, Step, Stop, turn};
+use emu_x86run::Vector;
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, is_canonical, physical, walk};
 
 use crate::accesses::prefixes;
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::{NEEDS_A_HOST, NO_TABLES, runs_alone};
+use crate::forms::{NO_TABLES, cpu_model, offered, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
 use crate::monitor::{STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
@@ -33,6 +34,8 @@ struct Machine {
     amd: bool,
     /// The instruction fetched last, as an AMD CPU reads it. Only with `amd`.
     insn: Option<Insn>,
+    /// `Err` where the host isn't x86-64 Linux.
+    vector: Result<Vector, emu_x86run::Error>,
     /// Why the case can't go on, when that isn't the guest's doing.
     unsupported: Option<String>,
 }
@@ -198,10 +201,15 @@ impl Env for Machine {
         self.model.cpuid(leaf, subleaf, 0, 1)
     }
 
-    /// Runs on the host's own CPU, in a crate that may use `unsafe`: not here.
-    fn vector(&mut self, _: &mut CpuState, insn: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        self.unsupported = Some(format!("{:?}{NEEDS_A_HOST}", insn.form()));
-        Ok(())
+    /// Runs on the host's own CPU, in a crate that may use `unsafe`.
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        match &mut self.vector {
+            Ok(vector) => vector.run(s, insn, memory),
+            Err(why) => {
+                self.unsupported = Some(why.to_string());
+                Ok(())
+            }
+        }
     }
 }
 
@@ -246,11 +254,12 @@ impl Interpreter {
     pub fn new(physical_bits: u8) -> Interpreter {
         let machine = Machine {
             memory: Physical(image()),
-            model: CpuModel::android(physical_bits, None),
+            model: cpu_model(physical_bits),
             ports: Vec::new(),
             cr8: 0,
             amd: false,
             insn: None,
+            vector: Vector::new(&offered()),
             unsupported: None,
         };
         Interpreter { machine, slot: Slot::new(0) }
@@ -264,16 +273,22 @@ impl Interpreter {
     }
 
     fn one(&mut self, case: &Case) -> Outcome {
-        let outcome = self.try_one(case);
+        self.run_from(case, |_| {})
+    }
+
+    /// Runs the case with something changed that a case doesn't say.
+    pub fn run_from(&mut self, case: &Case, change: impl FnOnce(&mut CpuState)) -> Outcome {
+        let mut start = case.state(self.slot.at);
+        change(&mut start);
+        let outcome = self.try_one(case, start);
         if outcome.left_its_slot(self.slot.at) {
             (self.machine.memory.0, self.slot) = (image(), Slot::new(0));
         }
         outcome
     }
 
-    fn try_one(&mut self, case: &Case) -> Outcome {
+    fn try_one(&mut self, case: &Case, mut s: CpuState) -> Outcome {
         self.slot.fill(&mut self.machine.memory.0, case);
-        let mut s = case.state(self.slot.at);
         if case.mode == Mode::Bits16 {
             // The monitor's IRET loads only SP, and on AMD's CPUs all the rest stays as the monitor has it.
             s.gpr[4] = s.gpr[4] & 0xffff | if self.machine.amd { layout::FRAME & !0xffff } else { 0 };
@@ -324,7 +339,7 @@ fn system(s: &CpuState, cr8: u8) -> System {
 }
 
 /// Rewrites an instruction that AMD's CPUs read as another, as an EPYC 9V74 did, to that one for Intel's.
-fn as_amd(mode: Mode, bytes: &mut [u8]) {
+pub fn as_amd(mode: Mode, bytes: &mut [u8]) {
     let (before, rex) = prefixes(mode, bytes);
     let repeat = before.iter().rev().copied().find(|b| matches!(b, 0xf2 | 0xf3));
     let (count, at) = (before.len(), before.len() + usize::from(rex.is_some()));
@@ -379,12 +394,12 @@ impl Machine {
     /// One instruction, or one iteration of it.
     fn advance(&mut self, s: &mut CpuState) -> Result<Step, Stop> {
         if !self.amd {
-            return turn(s, self, &Model::ANDROID);
+            return turn(s, self, &offered());
         }
         const REGISTERS: [usize; 3] = [1, 6, 7];
         let (before, wide) = (REGISTERS.map(|n| s.gpr[n]), s.code_size() == CodeSize::Bits64);
         self.insn = None;
-        let done = turn(s, self, &Model::ANDROID);
+        let done = turn(s, self, &offered());
         // A repeated string instruction with 32-bit addresses writes RCX, RSI and RDI as 32-bit registers. On an EPYC
         // 9V74 not when it did nothing: a count of 0, or a fault in its first iteration.
         let repeats = |i: &Insn| (i.rep() || i.repne()) && i.mem().is_some_and(|m| m.addr_size == 4);
@@ -417,7 +432,7 @@ impl Machine {
         }
         as_amd(mode, &mut whole[..have]);
         into[..len].copy_from_slice(&whole[done..done + len]);
-        self.insn = decode(&Model::ANDROID, mode, &whole[..have], s.rip).ok();
+        self.insn = decode(&offered(), mode, &whole[..have], s.rip).ok();
     }
 
     /// How many bytes an AMD CPU moves where one of Intel's moves the 2 of a segment register on the stack, in a push, a

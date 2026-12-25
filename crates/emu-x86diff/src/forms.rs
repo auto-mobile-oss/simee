@@ -4,7 +4,20 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use emu_x86cpu::CpuModel;
 use emu_x86dec::{Feature, Form, Insn, Mode, Model, Op, decode};
+
+/// What the guest is offered here: SHA and AES only on a CPU that has them. Where no guest runs, everything, for the tests.
+pub fn offered() -> Model {
+    let runs = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    if !runs || emu_x86run::sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
+}
+
+/// The CPU model whose CPUID says the same.
+pub fn cpu_model(physical_bits: u8) -> CpuModel {
+    let model = CpuModel::android(physical_bits, None);
+    if offered().has(Feature::SHA) { model.with_sha_aes() } else { model }
+}
 
 /// One way to encode a form: everything up to the ModRM byte, and which ModRM bytes mean this form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +102,7 @@ pub fn decode_alike(mode: Mode, bytes: &[u8], pc: u64) -> Option<Insn> {
     let mut whole = [0; 15];
     let len = bytes.len().min(15);
     whole[..len].copy_from_slice(&bytes[..len]);
-    let insn = decode(&Model::ANDROID, mode, &whole, pc).ok()?;
+    let insn = decode(&offered(), mode, &whole, pc).ok()?;
     let newer = decode(&Model::EVERY, mode, &whole, pc).ok()?;
     (insn.form() == newer.form()).then_some(insn)
 }
@@ -187,7 +200,7 @@ pub fn group(insn: &Insn) -> Group {
         Group::Mmx
     } else if has(F::FPU) || has(F::FPU287) || has(F::FPU387) {
         Group::X87
-    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR].into_iter().any(has) {
+    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR, F::SHA, F::AES].into_iter().any(has) {
         Group::Sse
     } else {
         Group::Integer
@@ -289,8 +302,8 @@ pub fn no_answer(insn: &Insn) -> Option<&'static str> {
     }
 }
 
-/// What the interpreter says after the form of an instruction it leaves to the host's CPU.
-pub const NEEDS_A_HOST: &str = " needs a host CPU";
+/// What an engine of generated code says before the form of an instruction it has no code for.
+pub const NOT_GENERATED: &str = "no generated code for ";
 
 /// What it says when the page tables, or a page they map, are where it has no memory.
 pub const NO_TABLES: &str = "tables outside the guest's memory";
@@ -307,7 +320,7 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     let moves = |i: &Insn| loads(i) || i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
     let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event", NO_TABLES];
     // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
-    let named = why.strip_suffix(NEEDS_A_HOST);
+    let named = why.strip_prefix(NOT_GENERATED);
     let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
     strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
@@ -321,7 +334,7 @@ mod tests {
     fn every_form_of_the_model_has_an_encoding() {
         let all: Vec<Form> = [Mode::Bits16, Mode::Bits32, Mode::Bits64].iter().flat_map(|&m| forms(m).keys().copied()).collect();
         let missing: Vec<Form> = Form::values()
-            .filter(|&form| Model::ANDROID.missing(form).is_none() && !all.contains(&form))
+            .filter(|&form| offered().missing(form).is_none() && !all.contains(&form))
             .filter(|form| {
                 let name = format!("{form:?}");
                 // iced's directives and what it only encodes.
@@ -374,8 +387,8 @@ mod tests {
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), no_idt) && !cannot_run(&insns(&[0x90]), no_idt));
         // lidt [rax], and sidt [rax]
         assert!(cannot_run(&insns(&[0x0f, 0x01, 0x18]), no_idt) && !cannot_run(&insns(&[0x0f, 0x01, 0x08]), no_idt));
-        // jmp 1; then hlt, and an instruction for the host's CPU that isn't in the case.
-        let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("{form}{NEEDS_A_HOST}"));
+        // jmp 1; then hlt, and an instruction without generated code that isn't in the case.
+        let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("{NOT_GENERATED}{form}"));
         assert!(stray(&[0xeb, 1, 0xf4], "Addps_xmm_xmmm128") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xd8]), NO_TABLES) && !cannot_run(&insns(&[0x90]), NO_TABLES));
         assert!(!stray(&[0x90, 0xf4], "Addps_xmm_xmmm128"), "no jump");

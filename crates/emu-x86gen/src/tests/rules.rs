@@ -3,8 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{
+    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register, RflagsBits,
+};
 
+use crate::flags::trace::Trace;
 use crate::*;
 
 /// The access a check has allowed at r10.
@@ -198,4 +201,45 @@ pub fn check(unit: &Unit, key: &Key) {
         }
     }
     rule!(ends, "it runs off its end");
+}
+
+/// Follows the host's flags through the block: wherever the generator relies on them for the guest's, no way there has
+/// an instruction of its own that changed them after something last put the guest's there.
+pub fn check_flags(unit: &Unit, trace: &Trace) {
+    let all: Vec<Instruction> = Decoder::with_ip(64, &unit.code, 0, DecoderOptions::NONE).into_iter().collect();
+    let six = RflagsBits::OF | RflagsBits::SF | RflagsBits::ZF | RflagsBits::AF | RflagsBits::PF | RflagsBits::CF;
+    // Whether they are the guest's: on the way from the instruction before, `None` where that goes elsewhere, and by jumps from
+    // before. An exit's jumps lead to its landing here.
+    let mut before = Some(true);
+    let mut jumps: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut found: BTreeMap<u64, bool> = BTreeMap::new();
+    for i in &all {
+        let at = i.ip();
+        if trace.given.contains(&at) {
+            before = Some(true);
+        }
+        let Some(guests) = [before, jumps.get(&at).copied()].into_iter().flatten().reduce(|a, b| a && b) else { continue };
+        found.insert(at, guests);
+        let listing = || all.iter().map(|i| format!("{:#06x} {i:?}\n", i.ip())).collect::<String>();
+        assert!(guests || !trace.needed.contains(&at), "the flags aren't the guest's at {at:#x}\n{trace:x?}\n{}", listing());
+        let after = guests && i.rflags_modified() & six == 0;
+        if i.is_call_near() || i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
+            let to = i.near_branch64();
+            if to > at {
+                jumps.entry(to).and_modify(|g| *g &= guests).or_insert(guests);
+            } else {
+                let there = found.get(&to).copied().unwrap_or(false) || trace.given.contains(&to);
+                assert!(guests || !there, "a jump from {at:#x} back to {to:#x} loses the flags\n{trace:x?}\n{}", listing());
+            }
+        }
+        before = match i.flow_control() {
+            FlowControl::Next | FlowControl::ConditionalBranch => Some(after),
+            FlowControl::IndirectCall => match area_word(i) {
+                Some(area::stub::MISS) => Some(false),
+                Some(area::stub::POLL | area::stub::X87) => Some(guests),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
 }
