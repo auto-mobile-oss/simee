@@ -3811,6 +3811,7 @@ name = "simee-emu-x86cache"
 version = "0.5.1"
 dependencies = [
  "simee-emu-x86cpu",
+ "simee-emu-x86dec",
  "simee-emu-x86gen",
  "simee-emu-x86math",
 ]

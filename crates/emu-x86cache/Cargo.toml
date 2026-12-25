@@ -20,6 +20,10 @@ emu-x86cpu.workspace = true
 emu-x86gen.workspace = true
 emu-x86math.workspace = true
 
+[dev-dependencies]
+# The CPU that blocks are translated for, in a measurement.
+emu-x86dec.workspace = true
+
 [features]
 # Seams the Tear models (`tear/`) drive: an exclusive step in pieces, and the planted bugs. Nothing else turns it on.
 tear = []

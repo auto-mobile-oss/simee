@@ -53,4 +53,6 @@ pub use waited::{Timed, Took, Wait, waited};
 #[cfg(test)]
 mod speed;
 #[cfg(test)]
+mod stress;
+#[cfg(test)]
 mod tests;

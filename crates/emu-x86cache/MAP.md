@@ -12,6 +12,7 @@ The bookkeeping of simee's own CPU translator (#4827, docs/design/x86-translator
 - `lib.rs` (what is exported, and a vCPU's loop in short)
 - `lines.rs` (which lines of RAM hold code, and which pages may have write tags; read without a lock)
 - `speed.rs` (measurements, ignored)
+- `stress.rs` (what translating costs with 1 to 16 vCPUs at once, ignored)
 - `table.rs` (the hash table lookups read without a lock)
 - `tests.rs` (the cache against a slow model, and real threads over the whole of it)
 - `waited.rs` (`waited`: how long the calling thread has waited for grace periods, exclusive steps and the cache's lock)
