@@ -98,9 +98,9 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 
 | Class | Flags | What emu does |
 |---|---|---|
-| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
+| Implemented | `-avd`/`@name`, `-port`, `-report-console`, `-quit-after-boot`, `-ports`, `-id`, `-android-serialno`, `-delay-adb`, `-shell`, `-shell-serial stdio`, `-cores`, `-memory`, `-read-only`, `-writable-system`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-timezone`, `-change-locale`, `-change-language`, `-change-country`, `-selinux`, `-lowram`, `-append-userspace-opt`, `-bootchart`, `-dalvik-vm-checkjni`, `-feature` (the names below), `-phone-number`, `-no-sim`, `-sysdir`, `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
 | Harmless | `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
-| Unsupported | `-packet-streamer-endpoint`, `-feature`, `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-timezone`, `-snapshot`, `-snapstorage`, `-selinux`, `-radio`, `-cache-size`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-acpi-config`, `-bootchart`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-append-userspace-opt`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-lowram`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-dalvik-vm-checkjni`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
+| Unsupported | `-packet-streamer-endpoint`, `-feature` (the names emu doesn't act on, below), `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-snapshot`, `-snapstorage`, `-radio`, `-cache-size`, `-gsm-modem`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-acpi-config`, `-screen`, `-check-snapshot-loadable`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-snapshot-list`, `-no-passive-gps`, `-webcam-list`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
 | Boot-changing | `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-init-data`, `-fuchsia` | stock boots other images, disks or another OS with them, so ignoring one boots a different device; refused by default, and with `-simee-lenient-flags` a `emu: not implemented, ignored (stock boots something else with it): ...` line |
 | Unknown | any other name | refused as stock refuses it: `unknown option: -name` and `please use -help for a list of valid options` on stderr, exit status 1 |
 
@@ -180,6 +180,59 @@ AVDs (google_apis arm64) on 2026-12-12:
   mode shows the console but doesn't send it stdin, and x86 boards don't read it either.
 - `-shell-serial stdio` is `-shell`; stock's other character devices (`tcp::4444,server,nowait`,
   `fdpair:3:6`) are refused with an error naming `stdio`.
+
+### Guest configuration flags
+
+These flags (#3595) follow stock 37.2.13 as measured on google_apis arm64 AVDs of API 30 and API 36
+on 2026-12-25. "Bootconfig" is `/proc/bootconfig` on API 31 and later; older images get the same
+entries on the kernel command line, under the same name unless one is given. The parsing and the
+names are in `crates/sim-core/src/guest_flags.rs`.
+
+| Flag | What the guest gets |
+|---|---|
+| `-timezone Europe/Paris` | the boot property `qemu.timezone`, which the guest stores in `persist.sys.timezone`, and the zone in the modem's network time, which is where API 30 takes it from on a first boot. A name without a `/` (`CET`, `UTC`) isn't taken: the host's zone is used, as in stock, and emu says so |
+| `-change-locale fr-FR`, `-change-language fr`, `-change-country CA` | `persist.sys.locale` (`fr-FR`; `fr-CA` for the language and country together, `fr` for the language alone), with `persist.sys.language` and `persist.sys.country` for their flags, set through adb once the guest has booted, then a restart of the framework (`ctl.restart zygote`), so the screen goes back to the boot animation once. `-change-country` alone leaves the locale as it was, as in stock |
+| `-selinux permissive` | bootconfig `androidboot.selinux=permissive`; `disabled` is permissive too, with stock's notice. Any other mode is refused |
+| `-lowram` | the AVD's `hw.ramSize` with no memory added to it, `androidboot.dalvik.vm.heapsize` a quarter of it (576 MB at most), and with 512 MB or less the boot property `ro.config.low_ram=true`. The guest has to accept it: under SELinux enforcing the API 30 and 36 images refuse it from `qemu-props`, from stock and emu alike, so `ro.config.low_ram` stays unset there |
+| `-append-userspace-opt K=V` | bootconfig `K=V` as typed, no prefix added (repeatable; it replaces an entry of emu's own) |
+| `-bootchart N` | bootconfig `androidboot.bootchart=N`, 1 to 900 (0 is none). `/data/bootchart` stayed empty in stock's own API 36 boot: init records only when `/data/bootchart/enabled` exists |
+| `-dalvik-vm-checkjni` | bootconfig `androidboot.dalvik.vm.checkjni=1`; `android.checkjni=1` on API 30 and older |
+| `-phone-number 5551234567` | the SIM's own number (`EF_MSISDN`), which the guest shows as `+5551234567`, as in stock. Up to 15 digits |
+| `-no-sim` | no SIM card: `gsm.sim.state` is `ABSENT` and the phone is out of service |
+| `-feature Name`, `-feature -Name` | turns an image feature on or off for this launch, over the image's `advancedFeatures.ini`; several can be joined by commas. `ANDROID_EMULATOR_FEATURES` takes the same list, and the flag wins |
+
+Where emu differs from stock on purpose:
+
+- `-no-sim` works on every image. Stock 37.2.13 ignores it on API 36, whose modem is its modem
+  simulator (`gsm.sim.state` stayed `LOADED`); on API 30 the SIM is `ABSENT` in both. A phone with no
+  SIM has no mobile data, and emu gives images no Wi-Fi by default, so such a guest is offline
+  unless it joins emu's access point (`-feature VirtioWifi`, API 31 and later; then
+  `adb shell cmd wifi connect-network AndroidWifi open` if the guest doesn't by itself).
+- A guest that is already in the locale the flags name isn't restarted: the property persists, so only the first boot pays. Stock
+  restarts the framework on every boot with the flag.
+- A Play Store image has no `su`, so its guest may refuse the locale; emu then prints a warning.
+- `-append-userspace-opt` refuses a key the kernel's bootconfig parser can't read, which would lose
+  every other property.
+
+The `-feature` names emu acts on are `DeviceSkinOverlay`, `DeviceStateOnBoot`, `GuestAngle`,
+`VirtioDualModeMouse`, `VirtioSndCard`, `VirtioWifi`, `VulkanVirtualQueue`, `YUV420888toNV21` and
+`YUVCache`. `GuestAngle` takes effect on API 34 and later: emu draws older guests with the image's
+own GLES driver whatever it says. Every other name is ignored with a warning (`-strict-flags` refuses it), because emu has
+one fixed answer for what it switches:
+
+- the board: `VirtioInput`, `VirtioMouse`, `VirtioTablet`, `VirtioVsockPipe`, `VirtconsoleLogcat`,
+  `ModemSimulator`, `MultiDisplay`, `Uwb`, `CarVHalTable`, `HardwareDecoder`, `VirtioGpuNext`. Each device
+  is there because the image needs it, and emu has no second one to swap in. (Stock with
+  `-ModemSimulator` on API 36 has no working telephony at all);
+- how the guest is booted: `AndroidbootProps`, `AndroidbootProps2`, `DynamicPartition`, `SystemAsRoot`,
+  `EncryptUserData`, `KernelDeviceTreeBlobSupport`. They follow from the image, and another answer
+  doesn't boot it;
+- the renderer: `Vulkan` and the other `Vulkan*` names, `GLDirectMem`, `GLDMA`, `GLAsyncSwap`,
+  `HostComposition`, `RefCountPipe`, `Minigbm`. gfxstream gets its feature list from emu;
+  `EMU_RENDERER_FEATURES` changes it. `ForceSwiftshader`, `ForceLavapipe` and the like are `-gpu`'s modes;
+- the host: `HVF`, `KVM`, `HYPERV`, `WindowsHypervisorPlatform`, the snapshot, window, netsim and
+  camera names. emu has no such part, or one that isn't optional;
+- `Wifi`: older images' `virt_wifi`, which emu doesn't offer.
 
 ## Linux hosts with KVM
 
@@ -878,7 +931,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-8`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-9`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -948,7 +1001,8 @@ yet measured on a guest; they go to `docs/benchmarks-pending.md` until they are.
 Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots API 31 and later with
 `ro.hw_timeout_multiplier=10`, so System UI's services, the phone app and others that start slowly during boot no longer
 time out, which put an "isn't responding" dialog over the screen. Every framework timeout that follows the property stretches with
-them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are (1 to 100).
+them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
+Hypervisor.framework included, where it is 1 otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
 On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
 this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).
@@ -965,6 +1019,15 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
 no QEMU: the devices and the renderer are in emu's process (`emu_vmm::x86::android`, #4791). A host
 without a usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an
 API 36 image this way.
+
+x86_64 has no 16 KB pages, so Google's x86_64 `google_apis_ps16k` images run a 4 KB kernel that emulates them
+(`page_shift=14` in the image's `kernel_cmdline.txt`). `mmap` there asks for whole 16 KB pages, and virtio-gpu
+refuses (`EINVAL`) a mapping longer than the blob, which it rounds to 4 KB. The guest's Mesa sizes its blobs by the
+`blobAlignment` of the renderer's capsets, the host's 4 KB page, and only since September 2025 also by its own page:
+API 36's image never got a connection to the renderer (#4968). For such an image emu raises `blobAlignment` to 16 KB
+(`emu_gfxstream::capset::GuestPages`), on either board. Through API 35 it also clears `deferredMapping`, because Android
+15's Mesa maps a small allocation at the end of its blob, not where the GPU has it (#1133). arm64's 16 KB images have
+real 16 KB pages and need none of this.
 
 A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a
 fix for stale code in a remapped 2 MiB page: what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one
@@ -1512,9 +1575,10 @@ What this shows:
   post worker's own thread (newer gfxstream's default), and reads the composed frame through
   GL alone (`FrameBuffer::readColorBuffer`, without first flushing the stale Vulkan image into
   it). Host frames match the guest's on API 30 and 33. The hook is installed only for renderer
-  revisions whose window-ops table is known to match (37.2.13 and 37.3.10, read from
-  `Pkg.Revision` beside the renderer's `lib64`); with any other renderer emu says why and
-  composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
+  builds whose window-ops table is known to match: Google's 37.2.13 and 37.3.10 (read from
+  `Pkg.Revision` beside the renderer's `lib64`), and simee's fork at the pinned release (known by the
+  `LC_UUID` of the loaded library, `emu_gfxstream::FORK_BUILDS`; a test ties it to the pin). With any
+  other renderer emu says why and composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
   GL composition ([benchmarks](benchmarks-pending.md)).
 - **google-xr 34's abort is in the guest's import of a YV12 buffer.** Its RenderEngine is
   `skiaglthreaded` on ANGLE over the guest's Vulkan (not Skia on Vulkan), and it aborts the first

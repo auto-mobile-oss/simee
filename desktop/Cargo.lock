@@ -4527,7 +4527,6 @@ name = "simee-android"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
- "png 0.18.1",
  "rustix 1.1.6",
  "serde_json",
  "sha2",
@@ -4734,6 +4733,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-png",
  "simee-trace",
  "toml_edit",
  "unicode-segmentation",
@@ -4966,6 +4966,14 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+]
+
+[[package]]
+name = "simee-png"
+version = "0.5.1"
+dependencies = [
+ "crc32fast",
+ "fdeflate",
 ]
 
 [[package]]
