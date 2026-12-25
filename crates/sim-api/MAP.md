@@ -123,6 +123,7 @@ the JSON-lines unix socket API:
 - `last_action.rs` (`logs {since_last_action}`, #4785: when each device's last non-read call began, in this process, and the `since` it stands for)
 - `lease.rs` (`device_lease`, #2461: the process's lease table over `sim_core::device_lease`, and the gate `methods::call` runs before a mutating call on a device: refuse another owner's, then take a turn in `device_queue.rs`)
 - `procgroup.rs` (a child started in its own process group (a Job Object on Windows) so a deadline or shutdown kills it and everything it started)
+- `prototype_export.rs` (`prototype_export`, #2533: a spec as Compose, SwiftUI or an embed envelope with `sim_prototype`'s exporters, on the host)
 - `refuse_early.rs` (what a call is refused for by its parameters alone, read before a parked device is unparked for it (#4541): iOS's table of per-method functions (Android's is `android::EARLY`), the input, app and settings parameter checks the iOS handlers share with it, and the test that sorts every unparking method with parameters into a table or `refuse_early_later.txt`, a baseline that only shrinks)
 - `route.rs` (`location_route` (#191): a GPX or KML route or point list played as timed location updates on both platforms, one player thread per device paced on the monotonic clock)
 - `scene.rs` (`scene_get` and `scene_set` (#156): the process-wide state of the 3D view's scene (rules in `sim_body::scene`), which the desktop draws and writes its own gestures back to through `publish`)
