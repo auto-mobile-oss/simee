@@ -65,7 +65,7 @@ impl Regions {
         }
     }
 
-    /// The number of the chunk that holds offset `at`. Chunks are numbered through all regions, and below [`Regions::chunks`].
+    /// The number of the chunk that holds offset `at`. Chunks are numbered through all regions, [`Regions::chunks_each`] in each.
     pub fn chunk_of(&self, at: u32) -> u32 {
         let size = self.region_size();
         at / size * self.chunks_each() + at % size / CHUNK
