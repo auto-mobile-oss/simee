@@ -204,6 +204,18 @@ fn a_load_of_ss_holds_traps_and_interrupts_for_one_instruction() {
     s.gpr[3] = STACK;
     go(&mut s, &mut ram);
     assert_eq!(trapped(&s, &ram), Some((CODE + 5, BS)));
+    // One iteration of a string instruction ends it.
+    let (mut s, mut ram) = kernel();
+    s.rflags |= rflags::TF;
+    (s.gpr[0], s.gpr[1], s.gpr[7]) = (KDATA.into(), 3, DATA);
+    turns(&mut s, &mut ram, &[0x8e, 0xd0, 0xf3, 0xaa], 2);
+    assert_eq!((trapped(&s, &ram), s.gpr[1]), (Some((CODE + 2, BS)), 2));
+    // mov ss, [rbx] on a breakpoint: it comes after the nop.
+    let (mut s, mut ram) = kernel();
+    (s.dr[0], s.dr[7], s.gpr[3]) = (DATA, enable(0, 3, 1), DATA);
+    ram.poke(DATA, &KDATA.to_le_bytes());
+    turns(&mut s, &mut ram, &[0x8e, 0x13, 0x90, 0x90], 1);
+    assert_eq!(trapped(&s, &ram), Some((CODE + 3, 1)));
 }
 
 #[test]
@@ -238,7 +250,7 @@ fn an_instruction_breakpoint_is_a_fault_and_rf_passes_it() {
 
 #[test]
 fn a_data_breakpoint_traps_after_the_access() {
-    // mov [rbx], eax; mov eax, [rbx]; push rax; lock cmpxchg [rbx], ecx that fails.
+    // mov [rbx], eax; mov eax, [rbx]; push rax; cmpxchg [rbx], ecx that fails, and lock cmpxchg.
     let (write, read) = (&[0x89, 0x03][..], &[0x8b, 0x03][..]);
     for (kind, len, at, code, hits) in [
         (1, 3, DATA, write, true),
@@ -253,9 +265,11 @@ fn a_data_breakpoint_traps_after_the_access() {
         (0, 0, DATA, write, false),
         (2, 3, DATA, write, false),
         (1, 2, STACK - 8, &[0x50], true),
+        (1, 3, DATA, &[0x0f, 0xb1, 0x0b], true),
+        (1, 3, DATA, &[0xf0, 0x0f, 0xb1, 0x0b], true),
     ] {
         let (mut s, mut ram) = kernel();
-        (s.dr[1], s.dr[7], s.gpr[3]) = (at, enable(1, kind, len), DATA);
+        (s.dr[1], s.dr[7], s.gpr[3], s.gpr[0]) = (at, enable(1, kind, len), DATA, 1);
         turns(&mut s, &mut ram, code, 1);
         let expected = hits.then_some((CODE + code.len() as u64, 2));
         assert_eq!(trapped(&s, &ram), expected, "{kind} {len} at {at:x}: {code:x?}");

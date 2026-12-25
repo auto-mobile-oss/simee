@@ -118,9 +118,10 @@ pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, 
         .or_else(|| msr::step(s, env, insn))
         .or_else(|| segment::step(s, env, insn))
         .unwrap_or_else(|| unimplemented!("no interpreter for {:?}", insn.form()))?;
+    // One iteration ends the hold too.
+    s.blocked.after_sti &= !before.after_sti;
+    s.blocked.after_mov_ss &= !before.after_mov_ss;
     if ran != Step::Repeat {
-        s.blocked.after_sti &= !before.after_sti;
-        s.blocked.after_mov_ss &= !before.after_mov_ss;
         // IRET loads RF for the instruction it returns to.
         if s.rflags & rflags::RF != 0 && !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
             s.rflags &= !rflags::RF;
