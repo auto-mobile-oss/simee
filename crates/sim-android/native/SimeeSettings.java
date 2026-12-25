@@ -106,6 +106,9 @@
 // again. Replies {"ok":true,"id":<id>,"bound":<bool>}. A delete is deleteAppWidgetId as that host
 // (the service ignores an id the caller doesn't host); replies {"ok":true}.
 //
+// And what no emulated input device sends (#4785): `pointer`'s mouse hover and `stylus`' tilt, as
+// {"v","op":"motion",..} (the `Motion` class says the fields).
+//
 // And `tasks`' native path (#2483): the activity service's own dump through `svc` (as above,
 // `dumpsys activity activities`, and only that section), which ActivityTaskManagerService prints;
 // the host parses it as it parses the stock command's.
@@ -528,6 +531,9 @@ public final class SimeeSettings {
         }
         if (op.equals("audio_focus")) {
             return AudioFocus.run(req);
+        }
+        if (op.equals("motion")) {
+            return Motion.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -1638,8 +1644,8 @@ public final class SimeeSettings {
         static IBinder binder(String service) throws Exception {
             Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
             IBinder b = (IBinder) get.invoke(null, service);
-            long deadline = android.os.SystemClock.uptimeMillis() + SERVICE_WAIT_MS;
-            while (b == null && !service.equals("appwidget") && android.os.SystemClock.uptimeMillis() < deadline) {
+            long deadline = SystemClock.uptimeMillis() + SERVICE_WAIT_MS;
+            while (b == null && !service.equals("appwidget") && SystemClock.uptimeMillis() < deadline) {
                 Thread.sleep(50);
                 b = (IBinder) get.invoke(null, service);
             }
@@ -2232,6 +2238,61 @@ public final class SimeeSettings {
             }
             out.put("ok", true);
             return out;
+        }
+    }
+
+    /**
+     * `motion` (#4785): a mouse hover or a tilted pen touch, injected as shell through the input
+     * manager, as scrcpy does: {"op":"motion","tool","source","buttons","tilt","events":[{"action",
+     * "x","y","pressure","at_ms"}]}, the display's own pixels. Replies {"ok":true,"sent":<events>}.
+     */
+    static final class Motion {
+        /** InputManager's INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, what `input` uses. */
+        static final int WAIT_FOR_FINISH = 2;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            Object manager;
+            try {
+                manager = Class.forName("android.hardware.input.InputManagerGlobal").getMethod("getInstance").invoke(null);
+            } catch (ClassNotFoundException before34) {
+                manager = Class.forName("android.hardware.input.InputManager").getMethod("getInstance").invoke(null);
+            }
+            Method inject = manager.getClass().getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
+            JSONArray events = req.getJSONArray("events");
+            long down = SystemClock.uptimeMillis();
+            for (int i = 0; i < events.length(); i++) {
+                JSONObject e = events.getJSONObject(i);
+                long wait = down + e.getLong("at_ms") - SystemClock.uptimeMillis();
+                if (wait > 0) {
+                    Thread.sleep(wait);
+                }
+                if (!(Boolean) inject.invoke(manager, event(req, e, down, e.getInt("action")), WAIT_FOR_FINISH)) {
+                    if (i > 0) {
+                        // Nothing stays pressed: the window that had the touch loses it.
+                        inject.invoke(manager, event(req, e, down, android.view.MotionEvent.ACTION_CANCEL), WAIT_FOR_FINISH);
+                    }
+                    return error("failed", "the guest refused motion event " + (i + 1) + " of " + events.length());
+                }
+            }
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sent", events.length());
+            return out;
+        }
+
+        static android.view.MotionEvent event(JSONObject req, JSONObject e, long down, int action) throws Exception {
+            android.view.MotionEvent.PointerProperties pointer = new android.view.MotionEvent.PointerProperties();
+            pointer.id = 0;
+            pointer.toolType = req.getInt("tool");
+            android.view.MotionEvent.PointerCoords at = new android.view.MotionEvent.PointerCoords();
+            at.x = (float) e.getDouble("x");
+            at.y = (float) e.getDouble("y");
+            at.pressure = (float) e.getDouble("pressure");
+            at.size = 1f;
+            at.setAxisValue(android.view.MotionEvent.AXIS_TILT, (float) req.getDouble("tilt"));
+            return android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+                    new android.view.MotionEvent.PointerProperties[] {pointer}, new android.view.MotionEvent.PointerCoords[] {at},
+                    0, req.getInt("buttons"), 1f, 1f, 0, 0, req.getInt("source"), 0);
         }
     }
 }

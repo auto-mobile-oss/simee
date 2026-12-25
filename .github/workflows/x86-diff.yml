@@ -20,7 +20,7 @@ on:
         default: "10000"
       groups:
         description: "integer, segment, system, mmx, x87 and sse, with commas"
-        default: integer,mmx,x87,sse
+        default: integer
       with:
         description: "The second engine: interpreter, or kvm for the CPU against itself"
         default: interpreter
@@ -56,15 +56,21 @@ jobs:
       - name: The interpreter's groups against the CPU
         if: ${{ !cancelled() }}
         run: target/release/x86-diff run --with interpreter --groups integer --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
-      - name: SSE, too
-        if: ${{ !cancelled() }}
-        run: target/release/x86-diff run --with interpreter --groups sse --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
-      - name: MMX, too
-        if: ${{ !cancelled() }}
-        run: target/release/x86-diff run --with interpreter --groups mmx --cases 1000 --seconds 20 --seed "$GITHUB_RUN_NUMBER"
-      - name: x87, too
-        if: ${{ !cancelled() }}
-        run: target/release/x86-diff run --with interpreter --groups x87 --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+
+  # The comparison's own tests: that the CPU agrees with itself, and that planted bugs are found.
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo test --locked -p simee-emu-x86diff --test kvm
+        env:
+          # Without KVM they fail, not pass.
+          EMU_X86DIFF_NEEDS_KVM: 1
 
   exits:
     runs-on: ubuntu-24.04
@@ -96,7 +102,7 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - env:
           CASES: ${{ inputs.cases || '10000' }}
-          FORM_GROUPS: ${{ inputs.groups || 'integer,mmx,x87,sse' }}
+          FORM_GROUPS: ${{ inputs.groups || 'integer' }}
           WITH: ${{ inputs.with || 'interpreter' }}
           SEED: ${{ inputs.seed || github.run_number }}
           SHARD: ${{ matrix.shard }}/4

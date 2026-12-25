@@ -1,11 +1,14 @@
 //! Whether two engines ended a case the same way.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use emu_x86cpu::rflags;
 use emu_x86dec::Mode;
 
+use crate::accesses::{self, Access};
 use crate::case::{Case, FCW, FSW, FTW, MXCSR, NAMES, ST, XMM, hex};
+use crate::layout::home;
 use crate::outcome::{End, Outcome};
 use crate::undefined::{self, Undefined};
 
@@ -23,8 +26,15 @@ impl fmt::Display for Difference {
     }
 }
 
+/// What differs where an engine failed. Nothing excuses it, not even that both did.
+pub const PANIC: &str = "panic";
+
 /// Everything that differs between two outcomes of `case`, but for what the manual leaves undefined.
 pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference> {
+    let panicked = |o: &Outcome| matches!(o.end, End::Panic(_));
+    if panicked(first) || panicked(second) {
+        return vec![Difference { what: PANIC.into(), first: describe(&first.end), second: describe(&second.end) }];
+    }
     // Nearly every case ends here.
     if first == second {
         return Vec::new();
@@ -39,8 +49,7 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     if matches!(first.end, End::Shutdown | End::Hang | End::Unsupported(_)) || first.end != second.end {
         return out;
     }
-    let ran_out = matches!(first.end, End::Vector { vector: 3, .. });
-    let ignore = if first.rip == second.rip { undefined::after(case, first.rip, ran_out) } else { Undefined::default() };
+    let ignore = if first.rip == second.rip { undefined::after(case, first) } else { Undefined::default() };
     let number = |n: u64| format!("{n:x}");
     // Which mode it ended in: a case may change it.
     let wide = case.mode == Mode::Bits64;
@@ -61,7 +70,15 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     add("gsbase", number(first.gs_base), number(second.gs_base));
     fpu(first, second, wide, &mut add);
     let writes = |o: &Outcome| o.writes.iter().map(|(at, b)| format!("{at:x}:{}", hex(b))).collect::<Vec<_>>().join(" ");
-    if !ignore.memory {
+    // The operand is where the registers still say: nothing runs after an instruction that leaves one undefined.
+    let undefined = |at: u64| {
+        ignore.memory.is_some_and(|m| {
+            let a = Access { seg: m.seg, offset: accesses::offset(&m, &first.gpr), size: m.size.into(), write: true };
+            let from = accesses::linear(case, first, &a);
+            (0..a.size).any(|n| home(from.wrapping_add(n) & address) == at)
+        })
+    };
+    if !changed(case, first, second).into_iter().all(undefined) {
         add("memory", writes(first), writes(second));
     }
     add("ports", format!("{:x?}", first.ports), format!("{:x?}", second.ports));
@@ -71,6 +88,20 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
         add("system registers", format!("{a:x?}"), format!("{b:x?}"));
     }
     out
+}
+
+/// The addresses of the bytes two outcomes of `case` leave different, as [`crate::layout::PAGES`] has them.
+pub fn changed(case: &Case, first: &Outcome, second: &Outcome) -> Vec<u64> {
+    if first.writes == second.writes {
+        return Vec::new();
+    }
+    let bytes = |o: &Outcome| -> BTreeMap<u64, u8> {
+        o.writes.iter().flat_map(|(at, run)| run.iter().enumerate().map(move |(n, &b)| (at.wrapping_add(n as u64), b))).collect()
+    };
+    let (a, b) = (bytes(first), bytes(second));
+    let left = |m: &BTreeMap<u64, u8>, at| m.get(&at).copied().or_else(|| case.byte(at));
+    let all: BTreeSet<u64> = a.keys().chain(b.keys()).copied().collect();
+    all.into_iter().filter(|&at| left(&a, at) != left(&b, at)).collect()
 }
 
 /// The x87 and SSE registers. FOP, FIP and FDP aren't compared: AMD's CPUs store them only while an
@@ -133,6 +164,42 @@ mod tests {
         assert_eq!(names(&case, &a, &b), ["flags", "r9", "memory"]);
         b.end = End::Vector { vector: 14, code: Some(2), address: Some(0) };
         assert_eq!(names(&case, &a, &b), ["end"]);
+    }
+
+    #[test]
+    fn a_wrong_index_of_a_bit_scan_is_a_difference() {
+        // bsf eax, ecx: with ZF clear there was a bit to find.
+        let case = Case { code: vec![0x0f, 0xbc, 0xc1], ..Case::new(Mode::Bits64, false) };
+        let a = ended(case.end() + 1);
+        let mut b = a.clone();
+        b.gpr[0] = 1;
+        assert_eq!(names(&case, &a, &b), ["rax"]);
+        let empty = |o: &Outcome| Outcome { rflags: rflags::ZF, ..o.clone() };
+        assert!(compare(&case, &empty(&a), &empty(&b)).is_empty());
+    }
+
+    #[test]
+    fn an_engine_that_panicked_differs_from_any() {
+        let case = Case::new(Mode::Bits64, false);
+        let panicked = Outcome::only(End::Panic("oh".into()));
+        assert_eq!(names(&case, &panicked, &panicked), [PANIC]);
+        assert_eq!(names(&case, &ended(0x1401), &panicked), [PANIC]);
+    }
+
+    #[test]
+    fn a_double_shift_too_far_loses_its_operand_and_no_other_byte() {
+        // shld [rax], cx, 17
+        let case: Case = "64 user code=660fa40811 rax=4000 mem=4000:0000".parse().expect("a case");
+        let a = Outcome { gpr: case.gpr, ..ended(case.end() + 1) };
+        let wrote = |at| Outcome { writes: vec![(at, vec![!case.byte(at).unwrap_or(0)])], ..a.clone() };
+        assert!(compare(&case, &a, &wrote(0x4001)).is_empty());
+        assert_eq!(names(&case, &a, &wrote(0x4002)), ["memory"]);
+        assert_eq!(names(&case, &a, &wrote(0x3fff)), ["memory"]);
+        // The last page, by an address below 4 GiB.
+        let low = Outcome { gpr: [0x1f_f000; 16], ..a.clone() };
+        let wrote = |at| Outcome { writes: vec![(at, vec![!case.byte(at).unwrap_or(0)])], ..low.clone() };
+        assert!(compare(&case, &low, &wrote(0x7fff_ffff_f001)).is_empty());
+        assert_eq!(names(&case, &low, &wrote(0x7fff_ffff_f002)), ["memory"]);
     }
 
     #[test]

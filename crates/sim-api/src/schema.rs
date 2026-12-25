@@ -161,7 +161,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
         "spec" => Doc,
         "patch" => Objects,
-        "base_revision" | "after_sequence" => Int,
+        "base_revision" | "after_sequence" | "advance_time_ms" => Int,
+        "event" | "call" | "icon" if method == "prototype" => Str,
+        "data" | "outcome" if method == "prototype" => Obj,
+        "assets" if method == "prototype" => Objects,
+        "pin" if method == "prototype" => Bool,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -276,8 +280,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mask" if method == "screenshot_compare" => Objects,
         // A named baseline (#4772): `target` is an identifier or a rectangle.
         "mode" if method == "screenshot_compare" => Str,
+        // CtrlProxy's input method (#2516).
+        "keyboard_profile" => Str,
         "target" if method == "screenshot_compare" => Doc,
         "pixel_ratio" => Num,
+        "requires" if method == "manufacturer_profile" => Strings,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
@@ -486,9 +493,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
-        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
-        | "existing" | "model" => Str,
+        | "display" | "coordinate_space" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network"
+        | "wifi_mode" | "cellular_mode" | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern"
+        | "appearance" | "restore" | "to" | "from" | "existing" | "model" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
@@ -642,6 +649,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
         // device_resources (#2519): group name to on or off.
         "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
@@ -874,8 +884,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
 /// form needs.
-const REQUIRED: &[(&str, &[&str])] =
-    &[("touchpad", &["device", "x", "y"]), ("stylus", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
+const REQUIRED: &[(&str, &[&str])] = &[("touchpad", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
 
 /// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
 /// Android dispatcher reads `package` as `bundle_id` and refuses both at once.
@@ -1439,7 +1448,7 @@ mod tests {
         assert_eq!(schema("audio_route")["required"], json!(["device", "scope", "uid"]));
         let rotary = schema("rotary");
         assert_eq!(rotary["required"], json!(["device"]));
-        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`");
+        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`, `press`");
         assert_eq!(one_of("fold"), [["folded", "angle", "posture"]]);
         assert_eq!(one_of("console"), [["command", "commands"]]);
         assert_eq!(one_of("write"), [["text", "base64"]]);
@@ -1479,10 +1488,11 @@ mod tests {
         // required alone; each says it goes with the other.
         assert_eq!(schema("pointer")["required"], json!(["device", "x", "y"]));
         assert_eq!(schema("rotary")["required"], json!(["device"]));
-        assert_eq!(one_of("rotary"), [["ticks", "delta"]]);
-        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`");
+        assert_eq!(one_of("rotary"), [["ticks", "delta", "press"]]);
+        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`, `press`");
         let stylus = schema("stylus");
-        assert_eq!(stylus["required"], json!(["device", "x", "y"]));
+        assert_eq!(stylus["required"], json!(["device"]));
+        assert_eq!(one_of("stylus"), [["x", "points"]]);
         assert_eq!(
             (stylus["properties"]["button"]["type"].clone(), stylus["properties"]["pressure"]["type"].clone()),
             (json!("boolean"), json!("integer"))

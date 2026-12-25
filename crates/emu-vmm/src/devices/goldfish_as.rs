@@ -493,6 +493,7 @@ impl MmioDevice for GoldfishAddressSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ram_reports::Reports;
 
     const RAM: u64 = 0x4000_0000;
     const AREA: u64 = 0x8_0000_0000;
@@ -615,6 +616,26 @@ mod tests {
         fn free(&self, off: u64) -> bool {
             self.call(hma::UNALLOCATE, off, 0).2 == 0
         }
+    }
+
+    #[test]
+    fn a_block_cleared_for_an_allocation_and_the_answer_are_reported() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let area = Arc::new(GuestRam::new(AREA, 4 << 20).expect("area"));
+        let d = GoldfishAddressSpace::build(mem.clone(), area.clone(), false);
+        let s = Slots::open(&d, &mem, RAM + 0x2000);
+        assert_eq!(s.alloc(area.len()), Some((0, area.len())));
+        area.write(AREA, &vec![0xaa; 4 << 20]).expect("w");
+        assert!(s.free(0));
+        mem.write(s.ping + 8, &5000u64.to_le_bytes()).expect("w");
+        mem.write(s.ping + 16, &hma::ALLOCATE.to_le_bytes()).expect("w");
+        let (answer, block) = (Reports::watch(&mem, &[s.ping + 16]), Reports::watch(&area, &[]));
+        wr(&d, REG_PING, s.h);
+        block.wrote(&[AREA, AREA + 0x1ff8]);
+        answer.completed(1, &[s.ping + 8, s.ping + 16]);
+        // The clearing thread's way: pages given back to the host, and the ends zeroed.
+        assert!(clear(&area, 0x20_1000, 0x1f_e000));
+        block.wrote(&[AREA + 0x20_1000, AREA + 0x30_0000, AREA + 0x3f_eff8]);
     }
 
     fn block(d: &GoldfishAddressSpace, size: u64) -> Option<u64> {
