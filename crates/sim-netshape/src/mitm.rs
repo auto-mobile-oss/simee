@@ -231,7 +231,7 @@ pub(crate) fn fail_handshake(ins: &Inspector, client: &mut TcpStream, rest: &[u8
             let _ = client.write_all(&[21, 3, 3, 0, 2, 2, 40]);
         }
     }
-    crate::proxy::end(&client);
+    crate::proxy::end(client);
 }
 
 /// Handshakes with a self-signed certificate until the app gives up on it.
