@@ -50,6 +50,8 @@ enum Fence {
     Mfence,
     /// A locked instruction on the stack.
     Locked,
+    /// A locked instruction on a bit that a register numbers.
+    Bit,
     /// A locked compare that doesn't match. It stores nothing new, and is a barrier all the same.
     Unequal,
     /// The same over the end of a cache line.
@@ -67,6 +69,8 @@ enum Store {
     Xchg,
     /// Around the cache, with an `sfence` after it: without one it isn't in order.
     Movnti,
+    /// One of a string's, with a count of 1.
+    Stos,
 }
 
 fn fence(a: &mut CodeAssembler, fence: Fence) -> Asm {
@@ -74,6 +78,10 @@ fn fence(a: &mut CodeAssembler, fence: Fence) -> Asm {
         Fence::None => Ok(()),
         Fence::Mfence => a.mfence(),
         Fence::Locked => a.lock().or(dword_ptr(rsp - 64), 0),
+        Fence::Bit => {
+            a.mov(ecx, 37)?;
+            a.lock().bts(dword_ptr(rsp - 64), ecx)
+        }
         Fence::Unequal => {
             a.mov(eax, 1)?;
             a.lock().cmpxchg(dword_ptr(rsp - 64), ecx)
@@ -95,7 +103,7 @@ fn fence(a: &mut CodeAssembler, fence: Fence) -> Asm {
     }
 }
 
-/// Stores a value whose bytes are all `byte`. Changes rax.
+/// Stores a value whose bytes are all `byte`. Changes rax, rcx and rdi.
 fn store(a: &mut CodeAssembler, how: Store, at: i32, byte: u8) -> Asm {
     a.mov(rax, u64::from_ne_bytes([byte; 8]))?;
     match how {
@@ -104,6 +112,11 @@ fn store(a: &mut CodeAssembler, how: Store, at: i32, byte: u8) -> Asm {
         Store::Movnti => {
             a.movnti(qword_ptr(rbx + at), rax)?;
             a.sfence()
+        }
+        Store::Stos => {
+            a.lea(rdi, qword_ptr(rbx + at))?;
+            a.mov(ecx, 1)?;
+            a.rep().stosq()
         }
     }
 }
@@ -255,7 +268,7 @@ fn store_buffering_without_a_fence_does_happen() {
 
 #[test]
 fn store_buffering_with_fences() {
-    for between in [Fence::Mfence, Fence::Locked, Fence::Unequal] {
+    for between in [Fence::Mfence, Fence::Locked, Fence::Bit, Fence::Unequal] {
         for place in Place::ALL {
             store_buffering(Store::Mov, between, place);
         }
@@ -304,7 +317,10 @@ fn load_buffering() {
 /// Who sees the flag sees the data. Also with data that went around the cache, and a flag set by a locked instruction.
 #[test]
 fn message_passing() {
-    for (data, flag) in [(Store::Mov, Store::Mov), (Store::Movnti, Store::Mov), (Store::Mov, Store::Xchg), (Store::Xchg, Store::Mov)] {
+    // A string's stores come after older ones and before younger ones.
+    let strings = [(Store::Mov, Store::Stos), (Store::Stos, Store::Mov), (Store::Stos, Store::Stos)];
+    let others = [(Store::Mov, Store::Mov), (Store::Movnti, Store::Mov), (Store::Mov, Store::Xchg), (Store::Xchg, Store::Mov)];
+    for (data, flag) in others.into_iter().chain(strings) {
         for place in Place::ALL {
             let (x, y, ..) = place.offsets();
             Litmus {

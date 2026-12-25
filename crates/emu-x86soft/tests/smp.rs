@@ -474,6 +474,109 @@ fn a_ring_of_interrupts_goes_round() {
     }
 }
 
+/// How a guest lets interrupts in for the time of an instruction.
+#[derive(Clone, Copy, Debug)]
+enum Window {
+    /// `sti` and an instruction that can't fault, that reads memory, or that leaves the block. The interrupt comes after that one (SDM 2B, STI).
+    StiNop,
+    StiLoad,
+    StiJump,
+    StiCall,
+    /// It comes right after this one.
+    Popfq,
+}
+
+/// Interrupts are on for one instruction in each turn of a loop, where one that waits has to come: not before, and not in another turn.
+#[test]
+fn an_interrupt_comes_where_it_may() {
+    let rounds = times(20_000);
+    let (count, wrong) = (word(1), word(2));
+    let windows = [Window::StiNop, Window::StiLoad, Window::StiJump, Window::StiCall, Window::Popfq];
+    for (mode, window) in modes().into_iter().flat_map(|m| windows.map(|w| (m, w))) {
+        let g = smp(mode, Size::cpus(2), |a| {
+            let (mut handler, mut over, mut only) = (a.create_label(), a.create_label(), a.create_label());
+            a.jmp(over)?;
+            a.set_label(&mut handler)?;
+            let mut there = a.create_label();
+            a.cmp(qword_ptr(rsp), r12)?;
+            a.je(there)?;
+            a.inc(dword_ptr(wrong))?;
+            a.set_label(&mut there)?;
+            a.inc(dword_ptr(count))?;
+            eoi(a)?;
+            a.iretq()?;
+            a.set_label(&mut over)?;
+            let (mut again, mut others, mut done) = (a.create_label(), a.create_label(), a.create_label());
+            a.test(r15, r15)?;
+            a.jnz(others)?;
+            gate(a, FIXED, handler, 0)?;
+            a.set_label(&mut others)?;
+            meet(a, word(0), 2)?;
+            a.lea(r12, qword_ptr(only))?;
+            a.xor(r14d, r14d)?;
+            a.test(r15, r15)?;
+            a.jnz(again)?;
+
+            // The first sends the next one at another place in the other's loop each time.
+            let (mut send, mut wait, mut turn) = (a.create_label(), a.create_label(), a.create_label());
+            a.set_label(&mut send)?;
+            a.inc(r14d)?;
+            icr(a, 1 << 24, 0x4000 | u32::from(FIXED))?;
+            a.set_label(&mut wait)?;
+            a.cmp(dword_ptr(count), r14d)?;
+            a.jb(wait)?;
+            a.mov(ecx, r14d)?;
+            a.and(ecx, 31)?;
+            a.set_label(&mut turn)?;
+            a.dec(ecx)?;
+            a.jns(turn)?;
+            a.cmp(r14d, rounds)?;
+            a.jb(send)?;
+            a.jmp(done)?;
+
+            a.set_label(&mut again)?;
+            a.inc(rbx)?;
+            match window {
+                Window::StiNop => {
+                    a.sti()?;
+                    a.nop()?;
+                }
+                Window::StiLoad => {
+                    a.sti()?;
+                    a.mov(rax, qword_ptr(word(3)))?;
+                }
+                Window::StiJump => {
+                    a.sti()?;
+                    a.jmp(only)?;
+                    a.int3()?;
+                }
+                Window::StiCall => {
+                    a.push(rax)?;
+                    a.sti()?;
+                    a.call(only)?;
+                    a.int3()?;
+                }
+                Window::Popfq => {
+                    a.push(0x202)?;
+                    a.popfq()?;
+                }
+            }
+            a.set_label(&mut only)?;
+            a.cli()?;
+            if matches!(window, Window::StiCall) {
+                a.add(rsp, 16)?;
+            }
+            a.cmp(dword_ptr(count), rounds)?;
+            a.jb(again)?;
+            a.set_label(&mut done)?;
+            finish(a, 2)
+        });
+        let ran = g.run();
+        assert_eq!(ran.ends, vec![End::Stopped; 2], "{mode:?}, {window:?}");
+        assert_eq!((g.peek(count), g.peek(wrong)), (rounds.into(), 0), "{mode:?}, {window:?}");
+    }
+}
+
 /// How a guest drops one entry of another vCPU's TLB.
 #[derive(Clone, Copy, Debug)]
 enum Forget {
