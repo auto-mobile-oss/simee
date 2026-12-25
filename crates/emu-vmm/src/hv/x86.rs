@@ -9,7 +9,7 @@ use emu_hvf::GuestRam;
 use emu_hvf::HostMemory;
 
 #[cfg(any(hv_kvm_x86, test))]
-use super::soft_x86::Engine;
+pub use super::soft_x86::Engine;
 use super::{ApicInfo, Eoi};
 use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
@@ -20,13 +20,23 @@ use crate::x86::inject::Inject;
 #[cfg(hv_kvm_x86)]
 const CPU_VAR: &str = "EMU_X86_CPU";
 
-/// What [`CPU_VAR`]'s value `var` asks for: `None` is KVM.
+/// What runs the guest's instructions on x86-64 Linux.
 #[cfg(any(hv_kvm_x86, test))]
-fn chosen(var: Option<&str>) -> Result<Option<Engine>, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cpu {
+    /// The host's CPU, on KVM.
+    Kvm,
+    /// simee's own, which needs no KVM.
+    Soft(Engine),
+}
+
+/// What [`CPU_VAR`]'s value `var` asks for.
+#[cfg(any(hv_kvm_x86, test))]
+fn chosen(var: Option<&str>) -> Result<Cpu, String> {
     match var.map(str::trim) {
-        None | Some("" | "kvm") => Ok(None),
-        Some("soft") => Ok(Some(Engine::Translate)),
-        Some("interpreter") => Ok(Some(Engine::Interpret)),
+        None | Some("" | "kvm") => Ok(Cpu::Kvm),
+        Some("soft") => Ok(Cpu::Soft(Engine::Translate)),
+        Some("interpreter") => Ok(Cpu::Soft(Engine::Interpret)),
         Some(other) => Err(format!("EMU_X86_CPU={other}: use kvm, soft or interpreter")),
     }
 }
@@ -67,15 +77,22 @@ impl Hypervisor {
         Ok(Hypervisor::Whpx(Arc::new(super::whpx::Hypervisor::new(cpus)?)))
     }
 
-    /// KVM, or what [`CPU_VAR`] asks for. Either fails when it can't run here: neither stands in for the other.
+    /// KVM, or what [`CPU_VAR`] asks for.
     #[cfg(hv_kvm_x86)]
     pub fn new(cpus: u32) -> anyhow::Result<Hypervisor> {
-        Ok(match chosen(std::env::var(CPU_VAR).ok().as_deref()).map_err(anyhow::Error::msg)? {
-            None => Hypervisor::Kvm(Arc::new(super::kvm_x86::Hypervisor::new(cpus)?)),
-            Some(engine) => {
-                eprintln!("emu: guest CPU in simee's own x86-64 CPU, not on KVM ({CPU_VAR}, {engine:?})");
-                Hypervisor::Soft(Arc::new(super::soft_x86::Hypervisor::new(cpus, engine)))
-            }
+        let cpu = chosen(std::env::var(CPU_VAR).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        if let Cpu::Soft(engine) = cpu {
+            eprintln!("emu: guest CPU in simee's own x86-64 CPU, not on KVM ({CPU_VAR}, {engine:?})");
+        }
+        Hypervisor::on(cpu, cpus)
+    }
+
+    /// The backend for `cpu`. It fails when that can't run here: neither stands in for the other.
+    #[cfg(hv_kvm_x86)]
+    pub fn on(cpu: Cpu, cpus: u32) -> anyhow::Result<Hypervisor> {
+        Ok(match cpu {
+            Cpu::Kvm => Hypervisor::Kvm(Arc::new(super::kvm_x86::Hypervisor::new(cpus)?)),
+            Cpu::Soft(engine) => Hypervisor::Soft(Arc::new(super::soft_x86::Hypervisor::new(cpus, engine))),
         })
     }
 
@@ -194,10 +211,10 @@ mod tests {
     #[test]
     fn the_cpu_is_kvms_unless_another_is_asked_for_by_name() {
         for var in [None, Some(""), Some("kvm")] {
-            assert_eq!(chosen(var), Ok(None), "{var:?}");
+            assert_eq!(chosen(var), Ok(Cpu::Kvm), "{var:?}");
         }
-        assert_eq!(chosen(Some("soft")), Ok(Some(Engine::Translate)));
-        assert_eq!(chosen(Some("interpreter")), Ok(Some(Engine::Interpret)));
+        assert_eq!(chosen(Some("soft")), Ok(Cpu::Soft(Engine::Translate)));
+        assert_eq!(chosen(Some("interpreter")), Ok(Cpu::Soft(Engine::Interpret)));
         assert_eq!(chosen(Some("tcg")), Err("EMU_X86_CPU=tcg: use kvm, soft or interpreter".into()));
     }
 }

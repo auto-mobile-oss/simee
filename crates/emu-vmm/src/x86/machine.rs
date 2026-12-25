@@ -403,7 +403,7 @@ impl Timers {
 }
 
 #[cfg(hv_kvm_x86)]
-pub(crate) use run::{Host, start_with};
+pub(crate) use run::{Host, start_on};
 #[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
@@ -534,7 +534,7 @@ mod run {
     /// Builds the machine `cfg` describes and starts its vCPUs.
     #[cfg(hv_x86)]
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
-        start_with(cfg, |_, _| Ok(()))
+        start_on(Hypervisor::new(cfg.cpus)?, cfg, |_, _| Ok(()))
     }
 
     /// What a device needs of the machine it joins. On Windows nothing joins one yet.
@@ -546,13 +546,7 @@ mod run {
         pub(crate) high: Option<HighWindow>,
     }
 
-    /// [`start`], with `attach` adding devices to the board before the vCPUs run.
-    #[cfg(hv_x86)]
-    pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Host) -> anyhow::Result<()>) -> anyhow::Result<Running> {
-        start_on(Hypervisor::new(cfg.cpus)?, cfg, attach)
-    }
-
-    /// [`start_with`], on `hv`.
+    /// [`start`] on `hv`, with `attach` adding devices to the board before the vCPUs run.
     pub(crate) fn start_on(
         hv: Hypervisor,
         cfg: X86Config,

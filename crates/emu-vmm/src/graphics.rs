@@ -449,6 +449,7 @@ fn install_dma_translator(
 static DMA_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// How often [`dma_pointer`] refused this boot's renderer.
+#[cfg(any(hv_kvm_x86, test))]
 pub(crate) fn dma_refusals() -> u64 {
     DMA_REFUSED.swap(0, Ordering::Relaxed)
 }
