@@ -64,6 +64,16 @@ fn speed_of_the_runtime() {
         black_box(rig.run(interpret));
     });
 
+    // The least a view switch and an entry can cost.
+    measure("wrgsbase alone", 100_000, || {
+        // SAFETY: writes the value GS has; the runner's kernel allows both, as the runtime's own check found.
+        unsafe { asm!("rdgsbase {0}", "wrgsbase {0}", out(reg) _) };
+    });
+    let mut mxcsr = 0u32;
+    measure("stmxcsr and ldmxcsr", 100_000, || {
+        // SAFETY: loads what was stored.
+        unsafe { asm!("stmxcsr [{0}]", "ldmxcsr [{0}]", in(reg) &mut mxcsr) };
+    });
     for pcid in 0..4 {
         rig.area.select(pcid);
     }

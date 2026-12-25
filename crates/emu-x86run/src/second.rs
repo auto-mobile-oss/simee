@@ -207,7 +207,20 @@ impl Second {
     /// The writable slots for the physical page at `frame`, from slot `from` on.
     pub fn writable(&self, frame: u64, from: usize) -> Option<usize> {
         let frame = (frame >> 12) as u32;
-        (from..SLOTS).find(|i| self.frames[*i] == frame && self.load(*i).has(flag::WRITABLE))
+        const AT_ONCE: usize = 64;
+        let mut at = from;
+        while at < SLOTS {
+            let end = (at + AT_ONCE).min(SLOTS);
+            // No early way out, so that the compiler can compare several at a time.
+            if self.frames[at..end].iter().fold(false, |found, f| found | (*f == frame)) {
+                let found = (at..end).find(|i| self.frames[*i] == frame && self.load(*i).has(flag::WRITABLE));
+                if found.is_some() {
+                    return found;
+                }
+            }
+            at = end;
+        }
+        None
     }
 
     pub fn clear(&mut self) {

@@ -282,6 +282,10 @@ impl Area {
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
         area.reset_returns();
+        // The jump caches hold zeros, which are an address in entry 0.
+        for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
+            area.clear_jump_table(table);
+        }
         area.clear_tables();
         Ok(area)
     }
@@ -773,9 +777,14 @@ impl Area {
 
     /// A table's page numbers and jump cache.
     fn clear_code(&mut self, table: Option<usize>) {
+        if self.code_pages(table).jumps {
+            self.clear_jump_table(table);
+        }
+        if !self.code_pages(table).any {
+            return;
+        }
         let (view, pages, _) = self.code_tables(table);
         self.zero(view, pages, 1024 * 4);
-        self.clear_jump_table(table);
         let code = self.code_pages(table);
         code.page.fill(0);
         (code.any, code.pieces, code.local) = (false, false, false);
