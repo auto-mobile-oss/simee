@@ -224,8 +224,8 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
 #[cfg(soft)]
 fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
     use emu_sdk::qemu;
-    if !crate::software::needs_qemu(opts.accel) {
-        println!("no QEMU needed: KVM is usable, so guests run on simee's own board (add -accel off to fetch one anyway)");
+    if let Some(why) = crate::software::why_no_qemu(opts.accel) {
+        println!("no QEMU needed: {why}");
         return Ok(());
     }
     if let Some(q) = crate::software::find_qemu()
