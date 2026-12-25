@@ -232,10 +232,24 @@ pub mod selector {
     pub const USER_ABSENT: u16 = 0x83;
     pub const USER_EXECUTE_ONLY: u16 = 0x8b;
     pub const CONFORMING_64: u16 = 0x90;
+    /// A 64-bit call gate for CPL 3, to KERNEL_64 at [`super::GATE_TARGET`].
+    pub const CALL_GATE: u16 = 0x98;
+    pub const LDT: u16 = 0xa8;
+    /// The same TSS, not busy: `ltr` takes it once, and then the image is written again.
+    pub const TSS_FREE: u16 = 0xb8;
+    /// Entries of the LDT, for a case that loaded it.
+    pub const LOCAL_DATA: u16 = 0x07;
+    pub const LOCAL_64: u16 = 0x0c;
 }
 
+/// Where the call gate leads: the fill.
+pub const GATE_TARGET: u64 = 0x1180;
+/// The stack for a change to CPL 0 by a call gate, in the supervisor page. The IDT's gates have their own.
+pub const RSP0: u64 = 0x8800;
+const LDT: u64 = GDT + 0x800;
+
 /// Past the last descriptor.
-const GDT_LEN: usize = 0x98;
+const GDT_LEN: usize = 0xc8;
 
 const fn descriptor(base: u32, limit: u32, attrs: u16) -> u64 {
     let (base, limit, attrs) = (base as u64, limit as u64, attrs as u64);
@@ -265,6 +279,11 @@ const fn gdt() -> [u64; GDT_LEN / 8] {
     t[(selector::USER_ABSENT / 8) as usize] = descriptor(0, FLAT, 0xc073);
     t[(selector::USER_EXECUTE_ONLY / 8) as usize] = descriptor(0, FLAT, 0xc0f9);
     t[(selector::CONFORMING_64 / 8) as usize] = descriptor(0, FLAT, 0xa09f);
+    t[(selector::CALL_GATE / 8) as usize] = GATE_TARGET | (selector::KERNEL_64 as u64) << 16 | 0xec << 40;
+    t[(selector::LDT / 8) as usize] = descriptor(LDT as u32, 15, 0x0082);
+    t[(selector::LDT / 8) as usize + 1] = LDT >> 32;
+    t[(selector::TSS_FREE / 8) as usize] = descriptor(monitor::TSS as u32, TSS_LIMIT, 0x0089);
+    t[(selector::TSS_FREE / 8) as usize + 1] = monitor::TSS >> 32;
     t
 }
 
@@ -312,6 +331,9 @@ pub fn build<R: Ram>(ram: &mut R, slots: u64) {
     for (n, d) in gdt().iter().enumerate() {
         ram.set_word(GDT - HIGH + 8 * n as u64, *d);
     }
+    ram.set_word(LDT - HIGH, descriptor(0, 0xf_ffff, 0xc0f3));
+    ram.set_word(LDT - HIGH + 8, descriptor(0, 0xf_ffff, 0xa09b));
+    ram.set_word(monitor::TSS - HIGH + 4, RSP0);
     // No I/O permission map: its offset is past the limit.
     ram.write(monitor::TSS - HIGH + 0x66, &(TSS_LIMIT as u16 + 1).to_le_bytes());
 

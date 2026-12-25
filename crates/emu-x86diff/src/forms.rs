@@ -289,6 +289,12 @@ pub fn no_answer(insn: &Insn) -> Option<&'static str> {
     }
 }
 
+/// What the interpreter says after the form of an instruction it leaves to the host's CPU.
+pub const NEEDS_A_HOST: &str = " needs a host CPU";
+
+/// What it says when the page tables are where there is no memory.
+pub const NO_TABLES: &str = "page tables outside the guest's memory";
+
 /// Whether an engine is known not to run a case with these `insns`, by its own words. Anything else that has no answer
 /// fails a run: it would compare nothing.
 pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
@@ -298,9 +304,9 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     // Once a case has turned paging off or taken other tables it runs what is at that address in physical memory, or
     // outside it, and a fault there finds no IDT.
     let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
-    let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event"];
+    let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event", NO_TABLES];
     // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
-    let named = why.split("no interpreter for ").nth(1);
+    let named = why.strip_suffix(NEEDS_A_HOST);
     let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
     strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
@@ -365,11 +371,12 @@ mod tests {
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), why) && !cannot_run(&insns(&[0x0f, 0x23, 0xc0]), why));
         let no_idt = "KVM internal error 3: an exit while delivering an event";
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), no_idt) && !cannot_run(&insns(&[0x90]), no_idt));
-        // jmp 1; then hlt, which an engine without it names, or an instruction that isn't in the case.
-        let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("not implemented: no interpreter for {form}"));
-        assert!(stray(&[0xeb, 1, 0xf4], "Retfw") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
-        assert!(!stray(&[0x90, 0xf4], "Retfw"), "no jump");
-        assert!(!cannot_run(&insns(&[0x90]), why) && !cannot_run(&insns(&[0x0f, 0x58, 0xc1]), "not implemented: no interpreter"));
+        // jmp 1; then hlt, and an instruction for the host's CPU that isn't in the case.
+        let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("{form}{NEEDS_A_HOST}"));
+        assert!(stray(&[0xeb, 1, 0xf4], "Addps_xmm_xmmm128") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
+        assert!(cannot_run(&insns(&[0x0f, 0x22, 0xd8]), NO_TABLES) && !cannot_run(&insns(&[0x90]), NO_TABLES));
+        assert!(!stray(&[0x90, 0xf4], "Addps_xmm_xmmm128"), "no jump");
+        assert!(!cannot_run(&insns(&[0x90]), why) && !stray(&[0x0f, 0x58, 0xc1], "Addps_xmm_xmmm128"));
     }
 
     #[test]

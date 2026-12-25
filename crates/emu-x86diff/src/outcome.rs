@@ -143,7 +143,11 @@ impl Outcome {
     pub fn left_its_slot(&self, slot: u64) -> bool {
         match &self.end {
             End::Vector { .. } | End::Halt => {
-                self.system.as_ref().is_some_and(|s| (s.cr0, s.cr3, s.cr4) != (crate::case::CR0, layout::cr3(slot), crate::case::CR4))
+                self.system.as_ref().is_some_and(|s| {
+                    // `ltr` marked a descriptor busy.
+                    let table = s.tr.selector != layout::selector::TSS;
+                    table || (s.cr0, s.cr3, s.cr4) != (crate::case::CR0, layout::cr3(slot), crate::case::CR4)
+                })
             }
             _ => true,
         }

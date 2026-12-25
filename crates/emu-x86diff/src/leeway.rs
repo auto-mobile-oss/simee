@@ -11,10 +11,14 @@ use crate::case::{Case, NAMES};
 use crate::compare::{Difference, changed, compare};
 use crate::forms::{Group, group};
 use crate::outcome::{End, Outcome};
+use crate::privileged;
 use crate::undefined::leaves_alone;
 
 /// Why these differences between two correct CPUs are possible, if they are.
 pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
+    if let Some(why) = privileged::leeway(case, first, second, differences) {
+        return Some(why.into());
+    }
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else {
         return None;
     };
@@ -117,6 +121,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     leeway(case, first, second, differences).or_else(|| {
         let insns = case.instructions();
         let why = zen5_copies_old_bytes(case, &insns, first, differences);
+        let why = why.or_else(|| privileged::on_amd(case, first, second, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
             amd_checks_the_offset(case, last, first)

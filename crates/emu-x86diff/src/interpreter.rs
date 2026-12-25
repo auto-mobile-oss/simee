@@ -3,15 +3,15 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Fault, Insn, Mode, Model, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86cpu::{Activity, CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
+use emu_x86dec::{Insn, Mode, Model, Op, Operand, decode};
+use emu_x86interp::{By, Env, Flush, Step, Stop, turn};
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
 use crate::accesses::prefixes;
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::runs_alone;
+use crate::forms::{NEEDS_A_HOST, NO_TABLES, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
 use crate::monitor::{STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
@@ -31,6 +31,8 @@ struct Machine {
     cr8: u8,
     /// It answers as AMD's CPUs do where they read an instruction in their own way.
     amd: bool,
+    /// The instruction fetched last, as an AMD CPU reads it. Only with `amd`.
+    insn: Option<Insn>,
     /// Why the case can't go on, when that isn't the guest's doing.
     unsupported: Option<String>,
 }
@@ -65,7 +67,12 @@ impl Machine {
                 Walk::Mapped(page) => (physical(page, from), part),
                 Walk::NotCanonical => return Err(Exception::protection(0)),
                 Walk::Fault(code) => return Err(Exception::page_fault(code, from)),
-                Walk::NoMemory(_) | Walk::Again => unreachable!("one CPU, and tables inside its memory"),
+                Walk::NoMemory(_) => {
+                    // The case took other tables. It ends here: what is raised is never looked at.
+                    self.unsupported = Some(NO_TABLES.into());
+                    return Err(Exception::protection(0));
+                }
+                Walk::Again => unreachable!("there is one CPU"),
             };
         }
         Ok(out)
@@ -92,24 +99,47 @@ impl Machine {
 
 impl Env for Machine {
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+        let by = current(s);
         let len = ((PAGE - at % PAGE) as usize).min(15);
         self.get(s, at, Access { kind: Operation::Fetch, by }, &mut into[..len])?;
+        if self.amd {
+            self.read_as_amd(s, at, into, len);
+        }
         Ok(len)
     }
 
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
+        if by != By::Implicit
+            && let Some(slot) = self.whole_slot(Op::Pop, s, into.len())
+        {
+            self.pieces(s, at, slot, Access { kind: Operation::Read, by })?;
+        }
         self.get(s, at, Access { kind: Operation::Read, by }, into)
     }
 
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
+        let mut whole = [0; 8];
+        let mut from = from;
+        if by == current(s)
+            && let Some(slot) = self.whole_slot(Op::Push, s, from.len())
+        {
+            whole[..2].copy_from_slice(from);
+            from = &whole[..slot];
+        }
         let pieces = self.pieces(s, at, from.len(), Access { kind: Operation::Write, by })?;
         self.put(pieces, from);
         Ok(())
     }
 
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         let pieces = self.pieces(s, at, size, Access { kind: Operation::Write, by })?;
         let mut bytes = [0; 16];
         let mut done = 0;
@@ -151,6 +181,8 @@ impl Env for Machine {
     /// Nothing is cached.
     fn flush(&mut self, _: &CpuState, _: Flush) {}
 
+    fn set_tsc_offset(&mut self, _: u64) {}
+
     fn tsc(&mut self) -> u64 {
         0
     }
@@ -161,9 +193,14 @@ impl Env for Machine {
 
     /// Runs on the host's own CPU, in a crate that may use `unsafe`: not here.
     fn vector(&mut self, _: &mut CpuState, insn: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        self.unsupported = Some(format!("{:?} needs a host CPU", insn.form()));
+        self.unsupported = Some(format!("{:?}{NEEDS_A_HOST}", insn.form()));
         Ok(())
     }
+}
+
+/// Who the code running now accesses memory as.
+fn current(s: &CpuState) -> By {
+    if s.cpl() == 3 { By::User } else { By::Supervisor }
 }
 
 /// The memory with one slot, and the TSS as the monitor leaves it for that slot.
@@ -183,6 +220,7 @@ impl Interpreter {
             ports: Vec::new(),
             cr8: 0,
             amd: false,
+            insn: None,
             unsupported: None,
         };
         Interpreter { machine, slot: Slot::new(0) }
@@ -209,11 +247,7 @@ impl Interpreter {
         (self.machine.unsupported, self.machine.cr8) = (None, 0);
         let end = catch_unwind(AssertUnwindSafe(|| self.machine.execute(&mut s))).unwrap_or_else(|panic| {
             let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
-            match text {
-                // `step` has no module for the instruction yet.
-                Some(why) if why.starts_with("not implemented: ") => End::Unsupported(why),
-                text => End::Panic(text.unwrap_or_else(|| "with no message".into())),
-            }
+            End::Panic(text.unwrap_or_else(|| "with no message".into()))
         });
         let ports = std::mem::take(&mut self.machine.ports);
         if matches!(end, End::Shutdown | End::Hang | End::Unsupported(_) | End::Panic(_)) {
@@ -255,10 +289,6 @@ fn system(s: &CpuState, cr8: u8) -> System {
     }
 }
 
-fn vectored(e: Exception) -> End {
-    End::Vector { vector: e.vector, code: e.code, address: e.address }
-}
-
 /// Rewrites an instruction that AMD's CPUs read as another, as an EPYC 9V74 did, to that one for Intel's.
 fn as_amd(mode: Mode, bytes: &mut [u8]) {
     let (before, rex) = prefixes(mode, bytes);
@@ -274,84 +304,95 @@ fn as_amd(mode: Mode, bytes: &mut [u8]) {
             // DS means nothing in 64-bit mode.
             bytes[..count].iter_mut().filter(|b| matches!(b, 0xf2 | 0xf3)).for_each(|b| *b = 0x3e);
         }
+        // REX.W doesn't widen a far pointer: LSS, LFS, LGS, and far calls and jumps through memory.
+        ([0x0f, 0xb2 | 0xb4 | 0xb5, ..], _) => narrow(bytes, count, rex),
+        ([0xff, modrm, ..], _) if matches!(modrm >> 3 & 7, 3 | 5) && modrm >> 6 != 3 => narrow(bytes, count, rex),
         _ => {}
     }
 }
 
+/// Takes REX.W off.
+fn narrow(bytes: &mut [u8], at: usize, rex: Option<u8>) {
+    if let Some(rex) = rex {
+        bytes[at] = rex & !8;
+    }
+}
+
 impl Machine {
-    /// Runs until something ends the case, and leaves `s` as the handler would find it in its frame.
+    /// Runs until something ends the case, and leaves `s` as the handler would find it in its frame. Everything
+    /// goes through the image's IDT, as on the real CPU: the frame is part of what is compared.
     fn execute(&mut self, s: &mut CpuState) -> End {
         for _ in 0..LIMIT {
-            let trap = s.rflags & rflags::TF != 0;
-            let insn = match self.next(s) {
-                Ok(insn) => insn,
-                Err(e) => return vectored(e),
-            };
-            if insn.op() == Op::Int3 {
-                s.rip = insn.next_pc();
-                return End::Vector { vector: vector::BP, code: None, address: None };
-            }
-            let done = self.advance(s, &insn);
+            let done = self.advance(s);
             if let Some(why) = self.unsupported.take() {
                 return End::Unsupported(why);
             }
             match done {
-                Err(e) => return vectored(e),
-                Ok(Step::Halt) => return End::Halt,
+                Err(Stop::Shutdown) => return End::Shutdown,
+                Err(Stop::Unsupported) => return End::Unsupported("the interpreter doesn't have it".into()),
+                Ok(Step::Halt) if s.activity == Activity::Halted => return End::Halt,
                 Ok(_) => {}
             }
-            // `int n` went through the IDT by itself, to one of the monitor's stubs.
-            if let Some(vector) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
-                return self.unwind(s, (vector / STUB_LEN) as u8);
-            }
-            // A trap after the instruction that began with TF set (SDM 3A 19.3.1.4).
-            if trap {
-                return vectored(Exception::debug());
+            // One of the monitor's stubs.
+            if let Some(at) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
+                return self.unwind(s, (at / STUB_LEN) as u8);
             }
         }
         End::Hang
     }
 
     /// One instruction, or one iteration of it.
-    fn advance(&mut self, s: &mut CpuState, insn: &Insn) -> Result<Step, Exception> {
+    fn advance(&mut self, s: &mut CpuState) -> Result<Step, Stop> {
+        if !self.amd {
+            return turn(s, self, &Model::ANDROID);
+        }
         const REGISTERS: [usize; 3] = [1, 6, 7];
-        let before = REGISTERS.map(|n| s.gpr[n]);
-        let done = step(s, self, insn);
+        let (before, wide) = (REGISTERS.map(|n| s.gpr[n]), s.code_size() == CodeSize::Bits64);
+        self.insn = None;
+        let done = turn(s, self, &Model::ANDROID);
         // A repeated string instruction with 32-bit addresses writes RCX, RSI and RDI as 32-bit registers. On an EPYC
         // 9V74 not when it did nothing: a count of 0, or a fault in its first iteration.
-        let repeats = (insn.rep() || insn.repne()) && insn.mem().is_some_and(|m| m.addr_size == 4);
-        if self.amd && repeats && s.code_size() == CodeSize::Bits64 && s.gpr[1] as u32 == before[0] as u32 {
+        let repeats = |i: &Insn| (i.rep() || i.repne()) && i.mem().is_some_and(|m| m.addr_size == 4);
+        if wide && self.insn.as_ref().is_some_and(repeats) && s.gpr[1] as u32 == before[0] as u32 {
             REGISTERS.iter().zip(before).for_each(|(&n, value)| s.gpr[n] = value);
         }
         done
     }
 
-    /// Fetches and decodes the instruction at RIP.
-    fn next(&mut self, s: &CpuState) -> Result<Insn, Exception> {
+    /// The bytes at RIP as an AMD CPU reads them, from `at` on, of which there are `len`; and what instruction they are.
+    fn read_as_amd(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15], len: usize) {
         let mode = match s.code_size() {
             CodeSize::Bits16 => Mode::Bits16,
             CodeSize::Bits32 => Mode::Bits32,
             CodeSize::Bits64 => Mode::Bits64,
         };
-        let base = if mode == Mode::Bits64 { 0 } else { s.seg[seg::CS].base };
-        let mut bytes = [0; 15];
-        let mut len = self.fetch(s, base.wrapping_add(s.rip), &mut bytes)?;
-        loop {
-            if self.amd {
-                as_amd(mode, &mut bytes[..len]);
-            }
-            match decode(&Model::ANDROID, mode, &bytes[..len], s.rip) {
-                Ok(insn) => return Ok(insn),
-                Err(Fault::NeedMore) => {
-                    let mut more = [0; 15];
-                    let got = self.fetch(s, base.wrapping_add(s.rip).wrapping_add(len as u64), &mut more)?.min(15 - len);
-                    bytes[len..len + got].copy_from_slice(&more[..got]);
-                    len += got;
-                }
-                Err(Fault::TooLong) => return Err(Exception::protection(0)),
-                Err(Fault::Undefined | Fault::NotOffered(..)) => return Err(Exception::undefined()),
-            }
+        let start = if mode == Mode::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
+        let done = at.wrapping_sub(start) as usize;
+        let mut whole = [0; 30];
+        let access = Access { kind: Operation::Fetch, by: current(s) };
+        // The part of an earlier page was read before.
+        if done >= 15 || done != 0 && self.get(s, start, access, &mut whole[..done]).is_err() {
+            return;
         }
+        whole[done..done + len].copy_from_slice(&into[..len]);
+        let have = (done + len).min(15);
+        as_amd(mode, &mut whole[..have]);
+        into[..len].copy_from_slice(&whole[done..done + len]);
+        self.insn = decode(&Model::ANDROID, mode, &whole[..have], s.rip).ok();
+    }
+
+    /// How many bytes an AMD CPU moves where one of Intel's moves the 2 of a segment register that `op` has on the stack:
+    /// all that RSP moves by.
+    fn whole_slot(&self, op: Op, s: &CpuState, size: usize) -> Option<usize> {
+        let insn = self.insn.as_ref().filter(|i| self.amd && size == 2 && i.op() == op)?;
+        let segment = matches!(insn.operand(0), Some(Operand::Reg(r)) if r.is_segment_register());
+        let (mode, sizes) = match s.code_size() {
+            CodeSize::Bits64 => (Mode::Bits64, [8, 2]),
+            CodeSize::Bits32 => (Mode::Bits32, [4, 2]),
+            CodeSize::Bits16 => (Mode::Bits16, [2, 4]),
+        };
+        let slot = sizes[usize::from(prefixes(mode, insn.bytes()).0.contains(&0x66))];
+        segment.then_some(slot)
     }
 
     /// Takes the frame of a delivery off IST1's stack, back into `s`.

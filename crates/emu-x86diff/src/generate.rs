@@ -412,7 +412,7 @@ fn code_selector(case: &Case, rng: &mut Rng) -> u16 {
     if rng.chance(50) {
         return case.code_selector();
     }
-    let any = [s::KERNEL_64, s::KERNEL_32, s::USER_32, s::USER_64, s::USER_16, s::KERNEL_16, s::CONFORMING_64];
+    let any = [s::KERNEL_64, s::KERNEL_32, s::USER_32, s::USER_64, s::USER_16, s::KERNEL_16, s::CONFORMING_64, s::CALL_GATE | 3];
     if rng.chance(70) { rng.pick(&any) } else { data_selector(rng) }
 }
 
@@ -432,10 +432,15 @@ fn data_selector(rng: &mut Rng) -> u16 {
         s::TSS,
         0,
         3,
-        0x98,
+        s::CALL_GATE,
+        s::LDT,
+        s::TSS_FREE,
+        // Past the end.
+        0xc8,
         0xfff8,
-        // The LDT, which is empty.
-        0x0c,
+        // In the LDT, which is empty until `lldt`.
+        s::LOCAL_DATA,
+        s::LOCAL_64,
     ];
     if rng.chance(90) { rng.pick(&all) ^ if rng.chance(15) { rng.below(4) as u16 } else { 0 } } else { rng.u64() as u16 }
 }
@@ -463,6 +468,9 @@ fn operands(case: &mut Case, insn: &Insn, chosen: &mut Chosen, rng: &mut Rng) {
         let list = [0x174, 0x175, 0x176, 0xc000_0080, 0xc000_0081, 0xc000_0082, 0xc000_0083, 0xc000_0084];
         let more = [0xc000_0100, 0xc000_0101, 0xc000_0102, 0x277, 0x1234_5678];
         case.gpr[1] = if rng.chance(60) { rng.pick(&list) } else { rng.pick(&more) };
+    }
+    if which == Group::System && rng.chance(75) && system_operands(case, insn, rng) {
+        return;
     }
     let near = |o: Option<Operand>| matches!(o, Some(Operand::Reg(_) | Operand::Mem(_)));
     if insn.rep() || insn.repne() {
@@ -599,6 +607,85 @@ fn operands(case: &mut Case, insn: &Insn, chosen: &mut Chosen, rng: &mut Rng) {
             put(case, at, &bytes);
         }
     }
+}
+
+/// Values a system instruction accepts, or nearly: random ones are nearly always refused.
+fn system_operands(case: &mut Case, insn: &Insn, rng: &mut Rng) -> bool {
+    use emu_x86cpu::{cr0, cr4, efer, rflags};
+    let kernel = [0x1180, 0xffff_8000_0000_1000, 0x7fff_ffff_ffff, 1 << 47, u64::MAX];
+    if insn.op() == Op::Wrmsr {
+        let value = match case.gpr[1] as u32 {
+            0xc000_0080 => crate::case::msrs().efer ^ rng.pick(&[0, efer::SCE, efer::NXE, efer::LME, efer::LMA, 1 << 1, 1 << 14]),
+            0xc000_0081 => u64::from(code_selector(case, rng)) << 32 | u64::from(code_selector(case, rng)) << 48,
+            0xc000_0084 => rng.u64() & rflags::DEFINED,
+            0x174 => code_selector(case, rng).into(),
+            0x277 => rng.u64() & 0x0707_0707_0707_0707 ^ rng.pick(&[0, 0, 0, 2, 8 << 32]),
+            _ => rng.pick(&kernel),
+        };
+        (case.gpr[0], case.gpr[2]) = (value & 0xffff_ffff, value >> 32);
+        return true;
+    }
+    if let (Some(Operand::Reg(to)), Some(Operand::Reg(from))) = (insn.operand(0), insn.operand(1)) {
+        let value = if to == Reg::CR0 {
+            crate::case::CR0
+                ^ rng.pick(&[0, cr0::MP, cr0::EM, cr0::TS, cr0::ET, cr0::NE, cr0::WP, cr0::AM, cr0::PG, cr0::PE, 1 << 30, 3 << 29, 1 << 32])
+        } else if to == Reg::CR3 {
+            layout::cr3(layout::slot(0)) ^ rng.pick(&[0, 0x18, 7, 1 << 63, 1 << 52])
+        } else if to == Reg::CR4 {
+            crate::case::CR4
+                ^ rng.pick(&[
+                    0,
+                    1,
+                    2,
+                    4,
+                    8,
+                    0x10,
+                    0x20,
+                    0x40,
+                    0x80,
+                    0x100,
+                    cr4::SMEP,
+                    cr4::SMAP,
+                    cr4::PCIDE,
+                    cr4::FSGSBASE,
+                    1 << 11,
+                    1 << 23,
+                ])
+        } else if to == Reg::DR6 || to == Reg::DR7 {
+            // A breakpoint on an instruction or an access, by one register or more, but not general detect.
+            rng.u64() & 0xffff_dfff
+        } else if to.is_dr() {
+            rng.pick(&[case.at, 0x1000, 0x4000, 0x4800, 1 << 47])
+        } else {
+            return false;
+        };
+        case.gpr[from.full_register().number()] = value;
+        return true;
+    }
+    if matches!(insn.op(), Op::Lidt | Op::Lgdt)
+        && let Some(m) = insn.mem()
+    {
+        let mut table = if insn.op() == Op::Lidt { layout::idtr() } else { layout::gdtr() };
+        table.limit = table.limit.wrapping_add(rng.pick(&[0, 0, 0x100, 0u16.wrapping_sub(0x10), 0u16.wrapping_sub(1)]));
+        let bytes = [&table.limit.to_le_bytes()[..], &table.base.to_le_bytes()].concat();
+        put(case, linear(case, &m), &bytes);
+        return true;
+    }
+    if insn.op() == Op::Invpcid
+        && let (Some(Operand::Reg(kind)), Some(m)) = (insn.operand(0), insn.mem())
+    {
+        case.gpr[kind.full_register().number()] = rng.below(5);
+        let bytes = [rng.pick(&[0u64, 1, 0x1000]).to_le_bytes(), rng.pick(&kernel).to_le_bytes()].concat();
+        put(case, linear(case, &m), &bytes);
+        return true;
+    }
+    if matches!(insn.op(), Op::Sysret | Op::Sysretq | Op::Sysexit | Op::Sysexitq) {
+        case.gpr[1] = code_target(case, rng);
+        case.gpr[2] = code_target(case, rng);
+        case.gpr[11] = rng.u64() & !rflags::TF;
+        return true;
+    }
+    false
 }
 
 /// Points the relative branch at `start` outside the case's own code, so that no case loops.

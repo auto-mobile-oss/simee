@@ -20,7 +20,7 @@ on:
         default: "10000"
       groups:
         description: "integer, segment, system, mmx, x87 and sse, with commas"
-        default: integer
+        default: integer,segment,system
       with:
         description: "The second engine: interpreter, or kvm for the CPU against itself"
         default: interpreter
@@ -55,7 +55,10 @@ jobs:
         run: target/release/x86-diff run --with kvm --cases 60 --seconds 30 --seed "$GITHUB_RUN_NUMBER"
       - name: The interpreter's groups against the CPU
         if: ${{ !cancelled() }}
-        run: target/release/x86-diff run --with interpreter --groups integer --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+        run: target/release/x86-diff run --with interpreter --groups integer,segment,system --cases 1000 --seconds 80 --seed "$GITHUB_RUN_NUMBER"
+      - name: Cases of several system instructions
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff cases crates/emu-x86diff/cases/system.txt
 
   # The comparison's own tests: that the CPU agrees with itself, and that planted bugs are found.
   tests:
@@ -102,7 +105,7 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - env:
           CASES: ${{ inputs.cases || '10000' }}
-          FORM_GROUPS: ${{ inputs.groups || 'integer' }}
+          FORM_GROUPS: ${{ inputs.groups || 'integer,segment,system' }}
           WITH: ${{ inputs.with || 'interpreter' }}
           SEED: ${{ inputs.seed || github.run_number }}
           SHARD: ${{ matrix.shard }}/4
