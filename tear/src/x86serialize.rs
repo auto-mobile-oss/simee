@@ -102,23 +102,66 @@ const fn plan(name: &'static str, kind: Kind, bug: &'static str, focus: Focus, o
     Plan { name, kind, bug, focus, vcpus: 2, opening }
 }
 
-/// vCPU 0 is in block 1, and 1 has come from there and will translate the next.
-const IN_CODE: &[Act] = &[
+/// vCPU 0 is in block 1, and has been moved since it went in. 1 has published block 2 and linked it to that.
+const MOVED: &[Act] = &[
     Act::Enter { v: 0 },
     Act::Find { v: 0, line: 1 },
     Act::Run { v: 0 },
+    Act::Interrupt { v: 0, to: 2 },
     Act::Enter { v: 1 },
     Act::Find { v: 1, line: 1 },
     Act::Run { v: 1 },
     Act::Follow { v: 1, old: 0 },
     Act::Run { v: 1 },
-    Act::Find { v: 1, line: 2 },
     Act::Leave { v: 1 },
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 1, gap: None },
+    Act::Enter { v: 1 },
+    Act::Find { v: 1, line: 2 },
 ];
-/// vCPU 0 has found block 1, and 1 has read the bytes of the next.
-const ON_THE_WAY: &[Act] = &[Act::Enter { v: 0 }, Act::Find { v: 0, line: 1 }, Act::Translate { v: 1, line: 2 }];
-/// vCPU 0 has a link in its list, to block 2. 1 is in that block, and 2 has come from there and will translate the next.
-const IN_NEW_CODE: &[Act] = &[
+/// vCPU 0 has come out of block 1 and sleeps. 1 has published block 2, and is in the middle of `link_all` for the link to it.
+const ASLEEP: &[Act] = &[
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 1 },
+    Act::Run { v: 0 },
+    Act::Poll { v: 0 },
+    Act::Step { v: 0, gap: None },
+    Act::Sleep { v: 0 },
+    Act::Enter { v: 1 },
+    Act::Find { v: 1, line: 1 },
+    Act::Run { v: 1 },
+    Act::Follow { v: 1, old: 0 },
+    Act::Run { v: 1 },
+    Act::Leave { v: 1 },
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 1, gap: None },
+    Act::Enter { v: 1 },
+    Act::Find { v: 1, line: 2 },
+    Act::LinkAll { v: 1 },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
+];
+/// vCPU 0 has found block 1, and is in its entry test. 1 has read the bytes of the next.
+const ON_THE_WAY: &[Act] = &[
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 1 },
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
+];
+/// The same, a step later.
+const FURTHER: &[Act] = &[
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 1 },
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
+];
+/// vCPU 0 is in the middle of `link_all`, for a link to block 2. 1 is in that block. 2 has come from there and has read the bytes of the next.
+const LINKING: &[Act] = &[
     Act::Enter { v: 0 },
     Act::Find { v: 0, line: 1 },
     Act::Run { v: 0 },
@@ -135,30 +178,76 @@ const IN_NEW_CODE: &[Act] = &[
     Act::Run { v: 2 },
     Act::Follow { v: 2, old: 0 },
     Act::Run { v: 2 },
-    Act::Find { v: 2, line: 3 },
     Act::Leave { v: 2 },
+    Act::Translate { v: 2, line: 3 },
+    Act::LinkAll { v: 0 },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
+    Act::Step { v: 0, gap: None },
 ];
-
-/// vCPU 0 has called from block 0, and is in block 1.
-const CALLED: &[Act] =
-    &[Act::Enter { v: 0 }, Act::Find { v: 0, line: 0 }, Act::Run { v: 0 }, Act::Call { v: 0 }, Act::Follow { v: 0, old: 0 }];
+/// vCPU 0 has come out of block 0, which has a link.
+const OUT_OF_CODE: &[Act] =
+    &[Act::Enter { v: 0 }, Act::Find { v: 0, line: 0 }, Act::Run { v: 0 }, Act::Poll { v: 0 }, Act::Step { v: 0, gap: None }];
+/// vCPU 0 was between seeing an order to forget block 2 and taking it, when another came for block 1. It is in block 0, which had a link there.
+const ONE_ORDER: &[Act] = &[
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 1, gap: None },
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 0 },
+    Act::Run { v: 0 },
+    Act::Poll { v: 0 },
+    Act::Step { v: 0, gap: None },
+    Act::Store { v: 1, line: 2, gap: None },
+    Act::Answer { v: 0 },
+    Act::Step { v: 1, gap: None },
+    Act::Find { v: 0, line: 0 },
+    Act::Step { v: 0, gap: None },
+    Act::Store { v: 1, line: 1, gap: None },
+    Act::Run { v: 0 },
+];
+/// vCPU 0 is in block 0 when that is forgotten, and then the one its exit goes to. It calls from there, and comes out.
+const TWO_STORES: &[Act] = &[
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 1, gap: None },
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 0 },
+    Act::Store { v: 1, line: 0, gap: None },
+    Act::Store { v: 2, line: 1, gap: None },
+    Act::Run { v: 0 },
+    Act::Call { v: 0 },
+    Act::Poll { v: 0 },
+    Act::Step { v: 0, gap: None },
+];
+/// vCPU 0 has called from block 0 and is outside. 1 begins an eviction.
+const CALLED: &[Act] = &[
+    Act::Translate { v: 1, line: 2 },
+    Act::Step { v: 1, gap: None },
+    Act::Enter { v: 0 },
+    Act::Find { v: 0, line: 0 },
+    Act::Run { v: 0 },
+    Act::Call { v: 0 },
+    Act::Poll { v: 0 },
+    Act::Step { v: 0, gap: None },
+    Act::Leave { v: 0 },
+    Act::Evict { v: 1 },
+];
 
 const PLANS: [Plan; 15] = [
     plan("amd", Kind::Amd, NO_CPU, Focus::All, &[]),
     plan("intel", Kind::Intel, BACK, Focus::All, &[]),
-    plan("moved", Kind::Amd, UNNOTED, Focus::Links, IN_CODE),
-    plan("leave", Kind::Amd, NOTED_LATE, Focus::Links, IN_CODE),
-    plan("fault", Kind::Amd, FAULT, Focus::Links, IN_CODE),
-    plan("barrier", Kind::Intel, COUNTED_LATE, Focus::Links, IN_CODE),
-    Plan { vcpus: 3, ..plan("links", Kind::Intel, TOO_NEW, Focus::Links, IN_NEW_CODE) },
+    plan("moved", Kind::Amd, UNNOTED, Focus::Links, MOVED),
+    plan("leave", Kind::Amd, NOTED_LATE, Focus::Links, MOVED),
+    plan("fault", Kind::Amd, FAULT, Focus::Links, MOVED),
+    plan("barrier", Kind::Intel, COUNTED_LATE, Focus::Links, ASLEEP),
+    Plan { vcpus: 3, ..plan("links", Kind::Intel, TOO_NEW, Focus::Links, LINKING) },
     plan("count", Kind::Amd, COUNT_FIRST, Focus::Links, ON_THE_WAY),
-    plan("order", Kind::Intel, EARLY, Focus::Links, ON_THE_WAY),
+    plan("order", Kind::Intel, EARLY, Focus::Links, FURTHER),
     plan("cpu-order", Kind::Intel, CPU_FIRST, Focus::Links, ON_THE_WAY),
     plan("fresh", Kind::Amd, FRESH, Focus::Links, ON_THE_WAY),
-    plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, &[]),
-    plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, &[]),
-    plan("dead-exit", Kind::Amd, DEAD_EXIT, Focus::Forget, CALLED),
-    plan("evict", Kind::Intel, KEEPS, Focus::Forget, &[]),
+    plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, OUT_OF_CODE),
+    plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, ONE_ORDER),
+    Plan { vcpus: 3, ..plan("dead-exit", Kind::Amd, DEAD_EXIT, Focus::Forget, TWO_STORES) },
+    plan("evict", Kind::Intel, KEEPS, Focus::Forget, CALLED),
 ];
 
 /// The most vCPUs of a test. There is one more host CPU than it has.
@@ -1309,11 +1398,14 @@ impl Test for SerializeTest {
                 continue;
             };
             let poked = m.poked[v].get();
+            let testing = matches!(vcpu.doing, Doing::Testing(..));
+            // It knows the block that it goes to.
+            let ready = matches!(vcpu.doing, Doing::Runtime(Some(_)));
             if m.may_sleep(&vcpu) {
-                free.iter().for_each(|&to| add(2 + 4 * links, Act::Switch { v, to }));
+                free.iter().for_each(|&to| add(if ready { 2 + 10 * links } else { 2 }, Act::Switch { v, to }));
                 add(2, Act::Sleep { v });
             } else {
-                free.iter().for_each(|&to| add(3 + 5 * links, Act::Interrupt { v, to }));
+                free.iter().for_each(|&to| add(if testing { 3 + 5 * links } else { 3 }, Act::Interrupt { v, to }));
                 add(1, Act::Preempt { v });
             }
             match &vcpu.doing {
@@ -1321,7 +1413,7 @@ impl Test for SerializeTest {
                     add(12, Act::Enter { v });
                     add(away, Act::Evict { v });
                     for line in 0..LINES {
-                        add(if vcpu.wants == Some((line, true)) { 24 } else { 2 }, Act::Translate { v, line });
+                        add(if vcpu.wants == Some((line, true)) { 24 } else { 2 - links }, Act::Translate { v, line });
                         add(2 * away, Act::Store { v, line, gap: None });
                         for w in between(Some(v)) {
                             for after in [After::Patch, After::Forget] {
@@ -1347,12 +1439,12 @@ impl Test for SerializeTest {
                     add(if poked { 20 } else { 0 }, Act::Answer { v });
                     if to.is_some() {
                         add(8, Act::Step { v, gap: None });
-                        add(12, Act::Run { v });
+                        add(12 + 8 * links, Act::Run { v });
                     }
                     let (line, missing) = vcpu.wants.unwrap_or((LINES, false));
                     add(if missing { 20 } else { 3 }, Act::Leave { v });
                     for l in 0..LINES {
-                        add(if l == line && !missing { 16 } else { 2 }, Act::Find { v, line: l });
+                        add(if l == line && !missing && !(ready && links > 0) { 16 } else { 2 - links }, Act::Find { v, line: l });
                         add(if vcpu.jumps[l].is_some() { 2 } else { 0 }, Act::Known { v, line: l });
                     }
                     add(if vcpu.links.is_empty() { 0 } else { 12 }, Act::LinkAll { v });
@@ -1367,7 +1459,7 @@ impl Test for SerializeTest {
                             (0, None) => 14 - 10 * links,
                             (0, _) => 14,
                             (_, None) => 0,
-                            _ => 10,
+                            _ => 10 + 14 * forgets,
                         };
                         add(weight, Act::Follow { v, old });
                     }
@@ -1379,7 +1471,7 @@ impl Test for SerializeTest {
                         continue;
                     }
                     add(if vcpu.returns.is_empty() { 3 } else { 0 }, Act::Call { v });
-                    add(if poked { 20 } else { 6 }, Act::Poll { v });
+                    add(if poked { 20 } else { 6 + 4 * links }, Act::Poll { v });
                     for &to in free.iter().chain([&on]) {
                         add(1, Act::Fault { v, to, full: false });
                         add(1, Act::Fault { v, to, full: true });
@@ -1389,7 +1481,7 @@ impl Test for SerializeTest {
         }
         add(away, Act::Fill);
         // The cache does nothing before its last region is half full.
-        if m.end.get() % REGION == 0 {
+        if m.end.get().is_multiple_of(REGION) {
             add(2 * away, Act::Retire { n: 1, gap: None });
             for w in between(None) {
                 add(away, Act::Retire { n: 2, gap: Some(Gap { after: After::Patch, w, n: 3 }) });
