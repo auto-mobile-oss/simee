@@ -338,7 +338,7 @@ impl Cache {
     /// Finds room for the unit, has `host` write it there and adds the block. The block that got there first if two threads raced.
     ///
     /// The vCPU is inside, so that nobody empties the region it writes in. The code is written without the lock, and the block is known to
-    /// nobody then. It gets its number after that, with the lock: [`Books::newest`] and [`Host::stored`] are about blocks whose code is there.
+    /// nobody then. It gets its number after that, with the lock. So [`Host::stored`] only ever names blocks whose code is there.
     pub fn publish(
         &self,
         inside: &Inside<'_>,
@@ -571,15 +571,15 @@ impl Cache {
     /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
     /// many. When all of them are forgotten, a later call empties the region, or the next vCPU that wants a chunk does. So there is room before
     /// anybody needs it, and nobody waits for that: [`Cache::evict`] is for when this didn't keep up.
-    /// Meant for whoever published a block: say 40 at every 16th. That is one short hold of the lock at a time. Many in a row would keep the
-    /// others out as one long one does: who unlocks and locks again gets there before who has to wake up first. 32 would have the region
+    /// Meant for whoever published a block: say 20 at every 8th. That is one short hold of the lock at a time. Many in a row would keep the
+    /// others out as one long one does: who unlocks and locks again gets there before who has to wake up first. 16 would have the region
     /// cleared out just when it is needed, and the vCPUs have to poll once after that.
     ///
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
     ///
-    /// The vCPUs are told once for [`TELL`] blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
+    /// The vCPUs are told once for 500 blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
     /// itself.
     pub fn retire(&self, most: usize, grace: &Grace, host: &dyn Host) -> usize {
         self.retire_and_tell(most, TELL, grace, host)

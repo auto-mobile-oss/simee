@@ -42,7 +42,7 @@ jobs:
       - name: The test of how many blocks are cleared at a time fails with twice as many as are made
         if: ${{ !cancelled() }}
         run: |
-          sed -i 's/^const RETIRE: usize = 40;/const RETIRE: usize = 32;/' crates/emu-x86soft/src/translate.rs
+          sed -i 's/^const RETIRE: usize = 20;/const RETIRE: usize = 16;/' crates/emu-x86soft/src/translate.rs
           git diff --exit-code --quiet && exit 1
           rc=0; cargo test --locked -p simee-emu-x86soft --lib old_blocks_are_cleared_away > planted.log 2>&1 || rc=$?
           git checkout crates; grep -E 'panicked|block [0-9]+:|error' planted.log

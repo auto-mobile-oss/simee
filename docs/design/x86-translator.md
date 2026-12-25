@@ -276,8 +276,8 @@ entered by the jump cache when that has it.
 
   So eviction costs a boot about 5%. Most blocks that are made are made at any size. Memory grows by more than the code, as each block has records.
 - **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
-  done 40 at a time, after every 16th new block (2.5 times as many as are made, so that a tenth of a region is left for the wait), once the newest region is half full (`Cache::retire`): out of the table, and links to them and
-  from them taken away.
+  done 20 at a time, after every 8th new block, once the newest region is half full (`Cache::retire`): out of the table, and links to them and
+  from them taken away. That is 2.5 times as many as are made, so that a tenth of a region is left for the wait that follows.
   After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. When each of
   them has polled or left once, nobody can be in the region or get there, and it is reused. That is noticed by the next `retire`, or by who wants a chunk;
   a vCPU waits only when the cache is full before that, and it alone. Of several that find the cache full at the same time, the first evicts, and the
@@ -294,9 +294,18 @@ entered by the jump cache when that has it.
   lock isn't held while code is copied; it is taken to publish the block. That chunks never overlap and that a block lies in its owner's is proved
   (`emu-x86math`). What is left of a chunk when the next block doesn't fit is wasted, and a block of over 64 KiB is interpreted. Before the
   oldest region is cleared out it is closed: a vCPU that has a chunk there takes another, and code it was storing there isn't published.
-  Threads that do nothing but translate, into a full cache of 256 MiB on a hosted runner with 4 CPUs (AMD EPYC 9V74, `stress_translators`, medians of
-  5 rounds), made 367, 511 and 459 thousand blocks a second with 1, 2 and 4 of them before chunks and eviction without a stop, and 356, 562
-  and 609 thousand with both. The lock is still what limits them: with 4 it is held for 0.9 µs a block, a third of that to forget old blocks.
+  Threads that do nothing but translate, into a full cache of 256 MiB, on one hosted runner with 4 CPUs (AMD EPYC 7763, 2026-12-25,
+  `stress_translators`, medians of 5 rounds), in thousands of blocks a second. "Before" is one place for everybody's code, and an eviction that stops
+  every vCPU; it cleared 8 blocks after every 4th. 8 and 16 threads share the 4 CPUs, so what as many real ones would do isn't measured:
+
+  | Threads | 1 | 2 | 4 | 8 | 16 |
+  |---|---|---|---|---|---|
+  | Before | 297 | 415 | 280 | 340 | 339 |
+  | Chunks, and eviction without a stop | 294 | 415 | 353 | 387 | 425 |
+  | Longest wait for an eviction, before | 0.3 ms | 0.3 ms | 0.4 ms | 1.4 ms | 6.3 ms |
+
+  With both, no vCPU waited for an eviction in any round. The lock is still what limits them: from 2 threads to 4 they make fewer, not more. A boot makes blocks more slowly (18,000 a
+  second for each of 4 vCPUs on average), and one with both was no faster than one before that could be told from noise.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how

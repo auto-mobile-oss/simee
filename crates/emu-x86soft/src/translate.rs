@@ -32,8 +32,11 @@ const SOURCE: usize = 1024;
 /// are made would clear the oldest one just when its room is needed. After that every vCPU still has to poll once before the region can be
 /// emptied ([`Cache::retire`]), or whoever needs the room waits for them. With 2.5 times as many a tenth of a region is left for that, 1.6 MiB
 /// of the 16. A test asks for half of it.
-const RETIRE_EVERY: u64 = 16;
-const RETIRE: usize = 40;
+///
+/// Each time is one hold of the lock. With 40 after every 16th, four vCPUs that make 30,000 blocks a second each wait 3 to 4 times as long
+/// for it. With 10 after every 4th they wait no less, and hold it more often (`speed_four_vcpus`, `stress_translators`).
+const RETIRE_EVERY: u64 = 8;
+const RETIRE: usize = 20;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;
