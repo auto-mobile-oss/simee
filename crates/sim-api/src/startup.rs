@@ -97,7 +97,10 @@ mod tests {
             assert!(android_setup(&p, Kind::Warm).expect_err(says).contains(says));
         }
         let f = fully_drawn(&[Some(900), None, Some(700)]);
-        assert_eq!((f["median_ms"].as_f64(), f["missing"].as_u64(), f["samples_ms"].clone()), (Some(800.0), Some(1), json!([900, null, 700])));
+        assert_eq!(
+            (f["median_ms"].as_f64(), f["missing"].as_u64(), f["samples_ms"].clone()),
+            (Some(800.0), Some(1), json!([900, null, 700]))
+        );
         assert_eq!(fully_drawn(&[None])["median_ms"], Value::Null);
     }
 

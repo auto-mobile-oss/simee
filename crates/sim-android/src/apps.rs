@@ -550,7 +550,8 @@ impl Adb {
                 return Ok(prefix);
             }
         }
-        Err("`drop_caches` needs a root shell (`adb root`, or `su`), and this device gives neither: use an image without Google Play".into())
+        Err("`drop_caches` needs a root shell (`adb root`, or `su`), and this device gives neither: use an image without Google Play"
+            .into())
     }
 
     /// Compiles `package` with `filter`, and the filter its code then reads as compiled with.
@@ -1270,12 +1271,8 @@ mod tests {
         let f = fixture("setup");
         f.calls.put("start.times", b"500\n400\n");
         f.calls.put("fully.drawn", b"  1798142251.100   568  588 I ActivityTaskManager: Fully drawn com.example.app/.Other: +1s234ms\n");
-        let setup = StartupSetup {
-            activity: Some(".Other"),
-            compilation: Some("speed"),
-            drop_caches: true,
-            fully_drawn: Some(Duration::ZERO),
-        };
+        let setup =
+            StartupSetup { activity: Some(".Other"), compilation: Some("speed"), drop_caches: true, fully_drawn: Some(Duration::ZERO) };
         let timed = f.adb.startup_time("com.example.app", StartKind::Cold, 2, setup).expect("timed");
         assert_eq!((timed.activity.as_str(), timed.compiled.as_deref()), ("com.example.app/.Other", Some("verify")));
         assert_eq!((timed.runs, timed.fully_drawn), (vec![500, 400], vec![Some(1234), Some(1234)]));
