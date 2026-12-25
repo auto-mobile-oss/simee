@@ -968,6 +968,11 @@ pub mod signposts {
 
         /// A fake `log stream`: the fixture's lines re-stamped to end now, so they sit in the window.
         fn stream_of_now() -> Stream {
+            stream_of_now_noting(Arc::new(AtomicBool::new(false)))
+        }
+
+        /// [`stream_of_now`], setting `drained` once the watch has taken in every line.
+        fn stream_of_now_noting(drained: Arc<AtomicBool>) -> Stream {
             let fixture = include_str!("../../sim-core/testdata/hitches-commit-stall-synthetic.ndjson");
             let last = fixture.lines().filter_map(sim_core::hitches::parse).map(|s| s.t_ns).max().expect("commits");
             let shift = unix_ns().saturating_sub(last) as i128;
@@ -978,21 +983,35 @@ pub mod signposts {
                     None => l.to_owned(),
                 })
                 .collect();
-            held(lines.join("\n") + "\n")
+            held(lines.join("\n") + "\n", Arc::new(AtomicBool::new(false)), drained)
         }
 
-        /// A stream that gives `text`, then stays open until stopped (as a device's `log` does).
-        fn held(text: String) -> Stream {
-            held_noting(text, Arc::new(AtomicBool::new(false)))
+        /// `frame_stats` of a fresh [`stream_of_now`] once the watch has taken in all of it. Not a
+        /// warm-up of a fixed length: a loaded host can leave the reader's thread waiting past any.
+        fn stats_of_now(udid: &str, package: &str) -> Result<Value, String> {
+            let drained = Arc::new(AtomicBool::new(false));
+            let flag = drained.clone();
+            // Starts the stream; its answer depends on how far the reader got.
+            let _ = frame_stats_with(udid, 4242, package, 30.0, 60.0, IDLE, Duration::ZERO, move || Ok(stream_of_now_noting(flag)));
+            assert!(wait_for(&drained), "the watch read the whole stream");
+            frame_stats_with(udid, 4242, package, 30.0, 60.0, IDLE, Duration::ZERO, || Err("opened twice".into()))
         }
 
-        /// [`held`], setting `stopped` when it is stopped.
+        /// A stream that gives `text`, then stays open until stopped (as a device's `log` does),
+        /// setting `stopped` when it is.
         fn held_noting(text: String, stopped: Arc<AtomicBool>) -> Stream {
-            struct Held(std::io::Cursor<Vec<u8>>, std::sync::mpsc::Receiver<()>);
+            held(text, stopped, Arc::new(AtomicBool::new(false)))
+        }
+
+        /// [`held_noting`], setting `drained` when its reader comes back after the last line: the
+        /// watch handles each line before it asks for more.
+        fn held(text: String, stopped: Arc<AtomicBool>, drained: Arc<AtomicBool>) -> Stream {
+            struct Held(std::io::Cursor<Vec<u8>>, std::sync::mpsc::Receiver<()>, Arc<AtomicBool>);
             impl Read for Held {
                 fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                     match self.0.read(buf)? {
                         0 => {
+                            self.2.store(true, Ordering::SeqCst);
                             let _ = self.1.recv();
                             Ok(0)
                         }
@@ -1002,7 +1021,7 @@ pub mod signposts {
             }
             let (tx, rx) = std::sync::mpsc::channel();
             Stream {
-                reader: Box::new(Held(std::io::Cursor::new(text.into_bytes()), rx)),
+                reader: Box::new(Held(std::io::Cursor::new(text.into_bytes()), rx, drained)),
                 stop: Box::new(move || {
                     stopped.store(true, Ordering::SeqCst);
                     let _ = tx.send(());
@@ -1035,9 +1054,7 @@ pub mod signposts {
 
         #[test]
         fn a_stream_of_commits_answers_with_androids_fields_and_names_the_rest() {
-            let v =
-                frame_stats_with("udid-a", 4242, "dev.simee.stall", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()))
-                    .expect("stats");
+            let v = stats_of_now("udid-a", "dev.simee.stall").expect("stats");
             assert_eq!(v["package"], "dev.simee.stall");
             assert_eq!(v["platform"], "ios");
             assert_eq!(v["janky_frames"], 4);
@@ -1078,7 +1095,7 @@ pub mod signposts {
             // The fake's output ends at once, as a device that shut down: the watch is dead.
             let _ = frame_stats_with("udid-d", 1, "dev.x", 1.0, 60.0, IDLE, Duration::from_millis(100), open);
             assert!(wait_for(&stopped), "the stream was stopped when its output ended");
-            let again = frame_stats_with("udid-d", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
+            let again = stats_of_now("udid-d", "dev.x");
             assert!(again.is_ok(), "a dead watch is replaced by a new stream");
         }
 
@@ -1099,7 +1116,7 @@ pub mod signposts {
                 Ok(held_noting(String::new(), flag))
             });
             assert!(wait_for(&stopped), "the idle stream was stopped");
-            let again = frame_stats_with("udid-e", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
+            let again = stats_of_now("udid-e", "dev.x");
             assert!(again.is_ok(), "started again by the next call");
         }
 
