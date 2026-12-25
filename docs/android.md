@@ -2747,6 +2747,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   boot `adb get-state` says `device` 113 ms after init starts adbd instead of 210 ms (medians of
   nine boots each, polled every 50 ms, M3 Max under other load, 2026-12-25). `sys.boot_completed`
   doesn't move (#3933).
+  A guest can also take the first request and never answer it: emu sends it as soon as the guest turns its vsock device on.
+  API 34's kernel (6.1) lost it in 9 of 13 boots on KVM, API 31's (5.10) and 36's (6.6) in none of 26, and adb then said
+  `offline` until `adb reconnect offline`. So a request that isn't answered within 250 ms is made again (then after 500 ms,
+  and so on up to 8 s).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
