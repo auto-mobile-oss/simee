@@ -64,6 +64,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    // Named by its id: this process's traces and the store (#668).
+    "trace_stop",
     "stream_status",
     "stream_stop",
     // Recordings named by their id, and the listing of what is on disk (#1040). (`record_stop`

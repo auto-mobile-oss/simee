@@ -7,6 +7,7 @@ use crate::a11y::ios_wire::{self, Read};
 const ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 const IOS_ALERT: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-alert-ios26.5.json");
 const IOS_KEYBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-keyboard-ios27.2.json");
+const RESOLVER: &str = include_str!("../testdata/observe-resolver-api36.json");
 const ANR_PENDING: &str = include_str!("../testdata/dumpsys-window-windows-anr-pending-api36.txt");
 const ANR_FOCUSED: &str = include_str!("../testdata/dumpsys-window-windows-anr-focused-api36.txt");
 
@@ -312,6 +313,40 @@ fn system_alert_an_ios_privacy_prompt_is_read_by_its_button_ids() {
         let keys = (pick(&a, &Press::Accept).expect("accept").key.clone(), pick(&a, &Press::Deny).expect("deny").key.clone());
         assert_eq!((a.kind, keys), (Kind::Permission, ("b1".into(), "b0".into())), "{labels:?}");
     }
+}
+
+#[test]
+fn system_alert_the_app_chooser_lists_its_apps_and_enabled_buttons() {
+    let mut v: Value = serde_json::from_str(RESOLVER).expect("json");
+    let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
+    assert_eq!((a.kind, a.title.as_deref(), a.message.as_deref()), (Kind::Chooser, Some("Share"), None));
+    let labels: Vec<&str> = a.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
+    assert_eq!(labels, ["Save", "Read aloud", "Chrome"], "the rest is under the bar, and Just once waits for an app");
+    assert_eq!(chooser_row(&a, &a.buttons[2]), Some((360, 998)));
+    // Chosen: the two buttons take a press, and accept is the one that changes no default.
+    fn enable(n: &mut Value) {
+        if n["identifier"].as_str().is_some_and(|i| i.starts_with("android:id/button_")) {
+            n["enabled"] = json!(true);
+        }
+        n["children"].as_array_mut().into_iter().flatten().for_each(enable);
+    }
+    enable(&mut v["windows"][0]["root"]);
+    let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
+    let accept = pick(&a, &Press::Accept).expect("Just once");
+    assert_eq!(accept.id.as_deref(), Some("android:id/button_once"));
+    assert_eq!(chooser_row(&a, &accept), None, "a button takes a click");
+    assert!(pick(&a, &Press::Deny).is_err());
+}
+
+#[test]
+fn system_alert_open_in_is_the_last_of_two_springboard_buttons() {
+    let mut a = detect(&ios_alert(&["Abbrechen", "Öffnen"], "In „Form“ öffnen?")).expect("alert");
+    assert!(open_in_button(&a).is_none(), "an app's own alert");
+    a.process = Some("com.apple.springboard".into());
+    a.kind = Kind::Other;
+    assert_eq!(open_in_button(&a).and_then(|b| b.label.as_deref()), Some("Öffnen"));
+    a.kind = Kind::Permission;
+    assert!(open_in_button(&a).is_none());
 }
 
 /// The contacts prompt's second page (iOS 27.2), an app's whole screen (#4854): the last button

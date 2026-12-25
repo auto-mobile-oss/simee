@@ -9,11 +9,12 @@
 //!   Complete: Reset, Set Event Mask (LE Meta is off by default), LE Set Event Mask, LE Set
 //!   Advertising Parameters, LE Set Advertising Data, LE Set Scan Response Data, LE Set Advertising
 //!   Enable. Any other status ends in [`State::Failed`].
-//! - LE Connection Complete as peripheral starts a connection: a fresh GATT table (a CCCD never
-//!   outlives its connection) and an empty L2CAP reassembly buffer.
+//! - LE Connection Complete as peripheral starts a connection: the GATT table without its
+//!   subscriptions (a CCCD never outlives its connection) and an empty L2CAP reassembly buffer.
 //! - ACL data is reassembled into L2CAP frames; CID 0x0004 (ATT) goes to [`Gatt::handle`], and its
 //!   replies and [`Gatt::notification`]s go back as L2CAP in ACL fragments.
 //! - Disconnection Complete for the connection re-enables advertising.
+//! - A link that joined netsimd again starts over: netsimd made a new controller.
 //!
 //! Not modeled: the controller's ACL buffer size and Number of Completed Packets (fragments are
 //! the spec's 27-byte minimum, always accepted), and L2CAP signaling (CID 0x0005), which is dropped.
@@ -21,7 +22,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use sim_core::ble_console::{self, Status};
 use sim_core::ble_peripheral::{Gatt, Peripheral};
+use sim_core::netsim::format_address;
 
 use super::h4::{Kind, Parser};
 use super::hci::{ev, op, status};
@@ -61,14 +64,14 @@ pub enum State {
 pub struct Host {
     peripheral: Peripheral,
     gatt: Gatt,
-    /// Values set while running, kept across the table rebuilt for each connection.
-    values: Vec<(u16, Vec<u8>)>,
     /// Start-up commands still to send, in reverse (the next is last).
     pending: Vec<(u16, Vec<u8>)>,
     in_flight: Option<u16>,
     state: State,
     /// The connection handle, once connected.
     handle: Option<u16>,
+    /// The last connected central's address, as the connection event had it (least significant byte first).
+    central: [u8; 6],
     /// The L2CAP frame being reassembled: its bytes so far.
     l2cap: Vec<u8>,
     parser: Parser,
@@ -110,11 +113,11 @@ impl Host {
         Ok(Host {
             gatt: Gatt::new(p)?,
             peripheral: p.clone(),
-            values: Vec::new(),
             pending: Vec::new(),
             in_flight: None,
             state: State::Idle,
             handle: None,
+            central: [0; 6],
             l2cap: Vec::new(),
             parser: Parser::default(),
         })
@@ -175,12 +178,7 @@ impl Host {
 
     /// Sets a characteristic's value (kept across connections); false for a handle that isn't one.
     pub fn set_value(&mut self, handle: u16, value: &[u8]) -> bool {
-        if !self.gatt.set_value(handle, value) {
-            return false;
-        }
-        self.values.retain(|(h, _)| *h != handle);
-        self.values.push((handle, value.to_vec()));
-        true
+        self.gatt.set_value(handle, value)
     }
 
     /// The handle of the first characteristic with `uuid`.
@@ -229,9 +227,10 @@ impl Host {
                     }
                 }
             }
-            // LE Connection Complete: subevent, status, handle, role, ... (7.7.65.1).
-            ev::LE_META if params.len() >= 5 && params[0] == ev::LE_CONNECTION_COMPLETE => {
+            // LE Connection Complete: subevent, status, handle, role, peer address type, peer address, ... (7.7.65.1).
+            ev::LE_META if params.len() >= 12 && params[0] == ev::LE_CONNECTION_COMPLETE => {
                 if params[1] == status::SUCCESS && params[4] == ROLE_PERIPHERAL && self.handle.is_none() {
+                    self.central.copy_from_slice(&params[6..12]);
                     self.connect(le16(&params[2..]) & 0x0fff);
                 }
                 Vec::new()
@@ -253,11 +252,27 @@ impl Host {
     fn connect(&mut self, handle: u16) {
         self.handle = Some(handle);
         self.l2cap.clear();
-        if let Ok(mut g) = Gatt::new(&self.peripheral) {
-            for (h, v) in &self.values {
-                g.set_value(*h, v);
-            }
-            self.gatt = g;
+        self.gatt.new_connection();
+    }
+
+    /// What it is doing, for the console; the link and the group are its owner's to add.
+    pub fn status(&self) -> Status {
+        let connected = self.connected();
+        let mut central = self.central;
+        central.reverse();
+        Status {
+            state: match self.state {
+                State::Idle | State::Starting => ble_console::State::Starting,
+                State::Ready if connected => ble_console::State::Connected,
+                State::Ready => ble_console::State::Advertising,
+                State::Failed(_) => ble_console::State::Failed,
+            },
+            name: Some(self.peripheral.name.clone()),
+            address: self.peripheral.address.clone(),
+            group: None,
+            central: connected.then(|| format_address(central)),
+            subscribed: if connected { self.gatt.subscribed() } else { Vec::new() },
+            services: self.gatt.services(&self.peripheral),
         }
     }
 
@@ -315,6 +330,7 @@ fn att_frames(handle: u16, pdu: &[u8]) -> Vec<Vec<u8>> {
 
 /// A [`Host`] attached to a netsim [`Link`]: netsimd's packets in, the host's out.
 pub struct Running {
+    link: Arc<Link>,
     host: Mutex<Host>,
     port: Mutex<NetsimPort>,
 }
@@ -324,6 +340,12 @@ impl Sink for Running {
         let out = self.host.lock().unwrap_or_else(|e| e.into_inner()).input(&data);
         self.write(out);
     }
+
+    fn rejoined(&self) {
+        // `start` built these commands once already, so it can't fail now.
+        let first = self.host.lock().unwrap_or_else(|e| e.into_inner()).start().unwrap_or_default();
+        self.write(first);
+    }
 }
 
 impl Running {
@@ -331,7 +353,7 @@ impl Running {
     pub fn start(link: &Arc<Link>, p: &Peripheral) -> Result<Arc<Running>, String> {
         let mut host = Host::new(p)?;
         let first = host.start()?;
-        let running = Arc::new(Running { host: Mutex::new(host), port: Mutex::new(link.port()) });
+        let running = Arc::new(Running { link: link.clone(), host: Mutex::new(host), port: Mutex::new(link.port()) });
         link.attach(running.clone());
         running.write(first);
         Ok(running)
@@ -347,8 +369,28 @@ impl Running {
         ok
     }
 
+    /// The handle of the characteristic with `uuid`.
+    pub fn value_handle(&self, uuid: &str) -> Option<u16> {
+        self.host.lock().unwrap_or_else(|e| e.into_inner()).value_handle(uuid)
+    }
+
     pub fn state(&self) -> State {
         self.host.lock().unwrap_or_else(|e| e.into_inner()).state()
+    }
+
+    /// [`Host::status`], or `rejoining` while netsimd is away (nobody is connected then).
+    pub fn status(&self) -> Status {
+        let mut s = self.host.lock().unwrap_or_else(|e| e.into_inner()).status();
+        if !self.link.connected() {
+            (s.state, s.central) = (ble_console::State::Rejoining, None);
+            s.subscribed.clear();
+        }
+        s
+    }
+
+    /// Leaves netsimd, which deletes the device: a connected central loses it.
+    pub fn stop(&self) {
+        self.link.close();
     }
 
     fn write(&self, packets: Vec<Vec<u8>>) {
@@ -367,6 +409,7 @@ mod tests {
     fn sample() -> Peripheral {
         Peripheral {
             name: "simee".into(),
+            address: Some("F0:F1:F2:F3:F4:F5".into()),
             services: vec![Service {
                 uuid: "180F".into(),
                 characteristics: vec![
@@ -403,6 +446,7 @@ mod tests {
         let mut p = vec![4, ev::LE_META, 19, ev::LE_CONNECTION_COMPLETE, 0];
         p.extend(handle.to_le_bytes());
         p.push(role);
+        // Peer address type and address (least significant byte first), interval, latency, timeout, clock.
         p.extend([0, 1, 2, 3, 4, 5, 6, 0x18, 0, 0, 0, 0x48, 0, 0]);
         p
     }
@@ -522,10 +566,18 @@ mod tests {
         // Enable notifications on the CCCD (handle 4), then one arrives.
         assert_eq!(ask(&mut h, 0x40, &[0x12, 4, 0, 1, 0]), [0x13]);
         assert_eq!(att(&h.notify(handle)), [0x1b, 3, 0, 0x5b]);
+        let s = h.status();
+        assert_eq!((s.state, s.central.as_deref()), (ble_console::State::Connected, Some("06:05:04:03:02:01")));
+        assert_eq!((s.subscribed, s.services[0].characteristics[0].value.as_str()), (vec!["2a19".to_owned()], "5b"));
+        // The central writes the other one, which a status shows.
+        assert_eq!(ask(&mut h, 0x40, &[0x12, 6, 0, 0xab]), [0x13]);
+        assert_eq!(h.status().services[0].characteristics[1].value, "ab");
         // Disconnect: advertising is enabled again, and the table starts over.
         assert_eq!(h.input(&disconnection(0x40)), [[1, 0x0a, 0x20, 1, 1]]);
         assert!(!h.connected());
         assert!(h.notify(handle).is_empty());
+        let s = h.status();
+        assert_eq!((s.state, s.central, s.subscribed.len()), (ble_console::State::Advertising, None, 0));
         h.input(&le_connection(0x41, ROLE_PERIPHERAL));
         assert!(h.notify(handle).is_empty(), "the CCCD did not outlive the connection");
         assert_eq!(ask(&mut h, 0x41, &[0x0a, 3, 0]), [0x0b, 0x5b], "the set value did");
@@ -620,7 +672,8 @@ mod tests {
         peer.write_all(&frame(&central(0x40, &[0x0a, 3, 0]))).expect("test");
         let reply = next(&mut peer);
         assert_eq!(att(&[reply]), [0x0b, 0x5a]);
-        assert_eq!(running.state(), State::Ready);
+        assert_eq!(running.status().state, ble_console::State::Connected);
         link.close();
+        assert_eq!(running.status().state, ble_console::State::Rejoining, "no link, no radio");
     }
 }

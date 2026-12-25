@@ -425,6 +425,9 @@ const NEVER: &[&str] = &[
     "streams",
     "stream_status",
     "stream_stop",
+    // This process's traces and the store (#668).
+    "traces",
+    "trace_stop",
     "audio_capture_stop",
     "link",
     "unlink",
@@ -885,6 +888,8 @@ mod tests {
             "streams",
             "stream_status",
             "stream_stop",
+            "traces",
+            "trace_stop",
             "audio_capture_stop",
             "perf_series",
             "perf_metrics",
