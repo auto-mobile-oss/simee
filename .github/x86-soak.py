@@ -26,6 +26,7 @@ For a soak:
                            or `tries: 30`: the app's WebView page alone, so often on each arm, `each: 15` a job, on one boot
                            each, with `wait: 90` seconds for a page; what a page that hangs waits for is looked into,
                            for the first `looks: 100` of an arm on a boot; `turns: 2` has the arms in turn, twice, each half the tries;
+                           `slow: 30` gives the arms without KVM that percent of the tries;
                            `kvm@10` brakes the vCPUs then, after the boot, and `kvm@10all` all of emu to as much in all
                            or `rounds: 8`: what another emu or renderer costs (`arms: kvm kvm+fork1`), boots, swipes and pages of every
                            arm in every round, one job (scripts/ci/x86-soak-cost.py)
@@ -62,6 +63,7 @@ DEFAULTS = {
     "wait": "90",
     "refs": "",
     "renderers": "",
+    "slow": "100",
     "turns": "1",
     "looks": "100",
     "crash": "0",
@@ -127,6 +129,7 @@ def settings(message):
         number("each", 1, 100)
         number("wait", 10, 900)
         number("turns", 1, 10)
+        number("slow", 1, 100)
         number("looks", 0, 100)
     elif not found["boots"]:
         found["minutes"] = found["minutes"] or "20"
@@ -177,7 +180,9 @@ def runs(found):
         most = 320 // (len(arms) * found["turns"])
         for n, much in enumerate(shares(found["tries"], found["each"]), 1):
             rest = {"most": most, "wait": found["wait"], "looks": found["looks"]}
-            parts = [{"arm": a, "tries": n, "turn": turn, **rest} for turn, n in enumerate(shares(much, -(-much // found["turns"])), 1) for a in arms]
+            parts = []
+            for turn, n in enumerate(shares(much, -(-much // found["turns"])), 1):
+                parts += [{"arm": a, "tries": n if a.startswith("kvm") else max(n * found["slow"] // 100, 1), "turn": turn, **rest} for a in arms]
             shape = {"cores": found["cores"], "memory": found["memory"], "stop": found["stop"], "crash": False}
             out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": images[(n - 1) % len(images)], **shape})
         return out

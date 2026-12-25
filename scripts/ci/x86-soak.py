@@ -729,6 +729,7 @@ class Soak:
                 self.hangs += why == "stuck"
                 if "app" in those:
                     add("stacks of the app", f"debuggerd -b {those['app']}")
+                self.host_stacks(self.path(f"{why}-{self.asked}.host"))
                 return
             counts = "cat /proc/interrupts; cat /proc/softirqs; cat /proc/timer_list"
             if self.is_root and self.args.sleepers:
@@ -1063,7 +1064,7 @@ def main():
     much.add_argument("--boots", type=int)
     much.add_argument("--tries", type=int, help="of the app's page alone, on one boot")
     parse.add_argument("--wait", type=int, default=90, help="seconds that a page of --tries may take")
-    parse.add_argument("--looks", type=int, default=100, help="of the pages that hang on a boot, how many are looked into")
+    parse.add_argument("--looks", type=int, default=100, help="of the pages that hang on a boot, how many are looked into; of the others, only where the app and emu are")
     parse.add_argument("--sleepers", help="sleepers.c, built: looks at a page of --tries that hangs")
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
     parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
