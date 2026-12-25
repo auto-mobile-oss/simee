@@ -3774,7 +3774,7 @@ mod tests {
         let e = run(&mut s, "jobs", json!({"bundle_id": "x; reboot", "run": 1})).expect_err("refused name");
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
         let e = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": "7"})).expect_err("not an id");
-        assert!(e.contains("integer"), "{e}");
+        assert!(e.contains("whole number"), "{e}");
         // An app's WorkManager answers through the log; its job is run in its namespace.
         std::fs::write(
             tools.join("dumpsys.jobscheduler"),
