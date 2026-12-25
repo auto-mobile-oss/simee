@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use emu_x86cpu::vector::{AC, BR, DB, GP, NP, PF, SS, TS};
 use emu_x86dec::{Form, Insn, Mode, Op, Operand, Reg};
 
-use crate::case::{Case, MXCSR, NAMES};
+use crate::case::{Case, MXCSR, NAMES, XMM};
 use crate::compare::Difference;
 use crate::forms::{Group, group};
 use crate::outcome::{End, Outcome};
@@ -233,9 +233,7 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         let of_mmx = insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_mm()));
         let x87 = matches!(insn.op(), Op::Fst | Op::Fstp | Op::Fist | Op::Fistp | Op::Fisttp | Op::Fbstp);
         let size = insn.mem().map_or(0, |m| m.size);
-        let near = |x: Option<u64>, y: Option<u64>| {
-            x.zip(y).is_some_and(|(x, y)| x.wrapping_sub(y).min(y.wrapping_sub(x)) < size.into())
-        };
+        let near = |x: Option<u64>, y: Option<u64>| x.zip(y).is_some_and(|(x, y)| x.wrapping_sub(y).min(y.wrapping_sub(x)) < size.into());
         // The registers themselves, whichever is on top.
         let mm = |o: &Outcome, n: usize| {
             let top = usize::from(o.fpu.0[3] >> 3 & 7);

@@ -236,6 +236,43 @@ fn an_mmx_move_ends_the_x87s_stack() {
     assert_eq!((word(&s, 2), word(&s, 4), &s.fpu.0[32..160]), (0, 0, &registers[..]));
 }
 
+/// As the Intel CPU has it that `emu-x86diff` compared: TOP is 0 and the tags wait for the store.
+#[test]
+fn an_mmx_store_that_faults_has_moved_the_top() {
+    let mut s = ready(Mode::Bits64);
+    set_status(&mut s, 3 << 11);
+    s.fpu.0[4] = 0x18;
+    (0..8).for_each(|i| set_st(&mut s, i, 0x100 + i as u64, 0));
+    let mut ram = Ram::default();
+    ram.no_write.insert(DATA + 7);
+    assert_eq!(run(&mut s, &mut ram, &[0x0f, 0x7f, 0x2b]), Err(Exception::page_fault(2, DATA + 7)));
+    assert_eq!((word(&s, 2), s.fpu.0[4], st(&s, 5).0, s.rip), (0, 0x18, 0x102, super::CODE));
+}
+
+/// Which byte's fault comes first of an operand with several: the last one's where it is on two pages, always for `fxsave`.
+#[test]
+fn the_x87s_whole_state_faults_at_its_last_byte() {
+    let first = |mode, at: u64, bytes: &[u8], absent: &[u64]| {
+        let mut s = ready(mode);
+        s.gpr[3] = at;
+        let ram = Ram { no_write: absent.iter().copied().collect(), ..Ram::default() };
+        fault(&s, &ram, bytes)
+    };
+    let page_fault = |at| Exception::page_fault(2, at);
+    // fnstenv [rbx], 28 bytes
+    let store = |at, absent: &[u64]| first(Mode::Bits64, at, &[0xd9, 0x33], absent);
+    assert_eq!(store(0x5000, &[0x5000, 0x501b]), page_fault(0x5000));
+    assert_eq!(store(0x5ff0, &[0x5ff0, 0x600b]), page_fault(0x600b));
+    assert_eq!(store(0x5ff0, &[0x5ff0]), page_fault(0x5ff0));
+    // In 16-bit code the last byte's offset wraps, before the segment's limit is looked at: fnstenv [bx], 14 bytes.
+    assert_eq!(first(Mode::Bits16, 0xfff8, &[0xd9, 0x37], &[]).vector, vector::GP);
+    assert_eq!(first(Mode::Bits16, 0xfff8, &[0xd9, 0x37], &[0xfff8, 5]), page_fault(5));
+    // fxsave [rbx]
+    let store = |at, absent: &[u64]| first(Mode::Bits64, at, &[0x0f, 0xae, 0x03], absent);
+    assert_eq!(store(0x5000, &[0x5000, 0x51ff]), page_fault(0x51ff));
+    assert_eq!(store(0x5000, &[0x5000]), page_fault(0x5000));
+}
+
 #[test]
 fn a_masked_store_writes_the_chosen_bytes() {
     let mut s = ready(Mode::Bits64);
