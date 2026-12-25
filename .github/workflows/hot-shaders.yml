@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: masks without stalls, and icons on the fast path, each against the blur build
-  BUILDS: blur=51796829306 masks=51807363304 icons=51807849424
+  # The first is what the others are compared with: small solid blocks a row at a time, against the blur build
+  BUILDS: blur=51796829306 blocks=51810626677
   MODE: ""
   ROUNDS: "3"
 
