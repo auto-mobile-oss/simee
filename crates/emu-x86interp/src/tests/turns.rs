@@ -214,8 +214,13 @@ fn a_load_of_ss_holds_traps_and_interrupts_for_one_instruction() {
     let (mut s, mut ram) = kernel();
     (s.dr[0], s.dr[7], s.gpr[3]) = (DATA, enable(0, 3, 1), DATA);
     ram.poke(DATA, &KDATA.to_le_bytes());
+    let start = (s.clone(), ram.clone());
     turns(&mut s, &mut ram, &[0x8e, 0x13, 0x90, 0x90], 1);
     assert_eq!(trapped(&s, &ram), Some((CODE + 3, 1)));
+    // Not after an int3.
+    let (mut s, mut ram) = start;
+    turns(&mut s, &mut ram, &[0x8e, 0x13, 0xcc], 1);
+    assert_eq!((s.rip, s.dr[6] & 0xf), (handler(3), 0));
 }
 
 #[test]
@@ -267,6 +272,9 @@ fn a_data_breakpoint_traps_after_the_access() {
         (1, 2, STACK - 8, &[0x50], true),
         (1, 3, DATA, &[0x0f, 0xb1, 0x0b], true),
         (1, 3, DATA, &[0xf0, 0x0f, 0xb1, 0x0b], true),
+        // enter 32, 0, which pushes RBP and checks the new top; and by that push.
+        (1, 2, STACK - 40, &[0xc8, 0x20, 0, 0], false),
+        (1, 2, STACK - 8, &[0xc8, 0x20, 0, 0], true),
     ] {
         let (mut s, mut ram) = kernel();
         (s.dr[1], s.dr[7], s.gpr[3], s.gpr[0]) = (at, enable(1, kind, len), DATA, 1);

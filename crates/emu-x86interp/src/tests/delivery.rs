@@ -79,6 +79,7 @@ fn rf_in_the_pushed_flags() {
     for (event, before, pushed) in [
         (gp, false, true),
         (Event::Exception(UD), false, true),
+        (Event::Exception(Exception::double_fault()), false, true),
         (debug, false, false),
         (debug, true, true),
         (Event::Interrupt(0x20), false, false),
@@ -89,7 +90,7 @@ fn rf_in_the_pushed_flags() {
         let (mut s, mut ram) = kernel();
         s.rflags |= if before { rflags::RF } else { 0 };
         deliver(&mut s, &mut ram, event).expect("a good table");
-        let code = if event == gp { 8 } else { 0 };
+        let code = if matches!(event, Event::Exception(e) if e.code.is_some()) { 8 } else { 0 };
         assert_eq!(ram.peek(s.gpr[4] + code + 16, 8) & rflags::RF != 0, pushed, "{event:?} {before}");
         assert_eq!(s.rflags & rflags::RF, 0);
     }
