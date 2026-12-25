@@ -31,6 +31,7 @@ const RULES: &[(&str, Rule)] = &[
     ("wait_idle", wait_idle),
     ("wait_for_app_state", wait_for_app_state),
     ("wait_for", wait_for),
+    ("media_session", media_session),
     ("set_ui_state", set_ui_state),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
@@ -82,6 +83,10 @@ fn wait_for_app_state(p: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| {
         format!("{} wasn't {} within {} ms (it is {})", text(&p["bundle_id"]), text(&p["state"]), r["waited_ms"], text(&r["state"]))
     })
+}
+
+fn media_session(p: &Value, r: &Value) -> Option<String> {
+    (r["matched"] == json!(false)).then(|| format!("no media session was {} within {} ms", text(&p["state"]), r["waited_ms"]))
 }
 
 fn wait_for(_: &Value, r: &Value) -> Option<String> {

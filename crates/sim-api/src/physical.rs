@@ -267,6 +267,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "connectivity",
     "jobs",
     "alarms",
+    "media_session",
     "push_file",
     "pull_file",
     "display_profile",
