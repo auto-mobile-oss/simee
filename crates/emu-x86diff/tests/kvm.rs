@@ -145,7 +145,7 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
 fn a_case_may_leave_any_cr0_and_cr4() {
     let Some(mut kvm) = kvm() else { return };
     let mut interpreter = Interpreter::new(kvm.physical_bits).on_amd(is_amd());
-    let state = "ftw=81 st0=0100000000000080ff3f xmm0=0102030405060708090a0b0c0d0e0f10 xmm15=1122334455667788 fsbase=4123 gsbase=5123";
+    let state = "ftw=81 st0=0100000000000080ff3f xmm0=0102030405060708090a0b0c0d0e0f10 xmm15=112233445566778899aabbccddeeff00 fsbase=4123 gsbase=5123";
     let (usual, fxsr, bases) = (CR4, cr4::OSFXSR, cr4::FSGSBASE);
     for (cr0, cr4) in [
         (CR0, usual),
@@ -160,7 +160,7 @@ fn a_case_may_leave_any_cr0_and_cr4() {
         // mov cr4, rcx; mov cr0, rax
         let case: Case = format!("64 kernel code=0f22e10f22c0 rax={cr0:x} rcx={cr4:x} {state}").parse().unwrap();
         let (real, ours) = (kvm.run_one(&case), interpreter.run_one(&case));
-        assert_eq!(real.end, vector(3, None, None), "{case}");
+        assert_eq!((&real.end, real.emulated), (&vector(3, None, None), false), "{case}");
         assert_eq!(real.system.as_ref().map(|s| (s.cr0, s.cr4)), Some((cr0, cr4)), "{case}");
         assert_eq!((real.fpu.0[160..176].to_vec(), real.fs_base, real.gs_base), (case.fpu.0[160..176].to_vec(), 0x4123, 0x5123), "{case}");
         assert_eq!(compare(&case, &real, &ours).iter().map(ToString::to_string).collect::<Vec<_>>(), Vec::<String>::new(), "{case}");
