@@ -17,11 +17,13 @@ use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
-use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
+use crate::second::{PAGE_MASK, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
+const _: () = assert!(size_of::<Owners>() == VIEWS * size_of::<u16>());
 /// The host's return stack, between two pages nobody can access.
 const RETURNS: usize = 64 << 10;
 
@@ -100,6 +102,10 @@ pub(crate) struct Pages {
 /// A vCPU that waits or is offline carries out no order, while the others may write code without end. To take one page's tags
 /// is to look at all 4,096 entries of the second table, so from some number on it is cheaper to take every page's, too.
 const MOST_FRAMES: usize = 64;
+
+/// How many supervisor entries that aren't global are taken out of the kernel's first table one by one. For more, as with a guest
+/// that has no global pages, it is emptied.
+const MOST_LOCALS: u32 = 64;
 
 /// What other threads want done to the tables, by the thread that owns them.
 #[derive(Debug, Default)]
@@ -212,30 +218,8 @@ impl Pages {
     }
 }
 
-/// The page numbers in one table, with what an invalidation has to know about each.
-#[derive(Debug)]
-struct CodePages {
-    /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
-    page: Box<[u64; area::PAGES]>,
-    any: bool,
-    /// The size of the largest guest page that some are pieces of.
-    largest: emu_x86walk::Size,
-    /// Some aren't global.
-    local: bool,
-    /// The jump cache has entries.
-    jumps: bool,
-}
-
-impl CodePages {
-    fn new() -> CodePages {
-        CodePages { page: Box::new([0; area::PAGES]), any: false, largest: emu_x86walk::Size::Small, local: false, jumps: false }
-    }
-}
-
 #[derive(Debug)]
 struct View {
-    /// The space whose entries it has; 0 for none.
-    space: u16,
     /// When it was last made current.
     used: u64,
     code: CodePages,
@@ -271,6 +255,7 @@ pub struct Area {
     /// The return stack with its guard pages: `here` has the addresses.
     _returns: Mapping,
     views: [View; VIEWS],
+    owners: Owners,
     view: usize,
     clock: u64,
     /// The space each PCID's entries are cached under; 0 when it has none.
@@ -321,7 +306,7 @@ impl Area {
         returns.guard(0, PAGE)?;
         returns.guard(PAGE + RETURNS, 2 * PAGE)?;
         returns.not_for_children();
-        let view = |_| View { space: 0, used: 0, code: CodePages::new() };
+        let view = |_| View { used: 0, code: CodePages::new() };
         let stack = returns.ptr() as usize + PAGE;
         let here = fault::Here {
             state: pages.view(0),
@@ -335,6 +320,7 @@ impl Area {
             second,
             _returns: returns,
             views: std::array::from_fn(view),
+            owners: Owners::default(),
             view: 0,
             clock: 0,
             spaces: Box::new([0; 4096]),
@@ -520,12 +506,12 @@ impl Area {
         if changed {
             self.hide_local_kernel();
         }
-        let view = match self.views.iter().position(|v| v.space == space) {
-            Some(view) => view,
-            None => {
+        let view = match self.owners.having(space) {
+            own if own != 0 => own.trailing_zeros() as usize,
+            _ => {
                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
                 self.clear_view(oldest);
-                self.views[oldest].space = space;
+                self.owners.0[oldest] = space;
                 oldest
             }
         };
@@ -538,10 +524,19 @@ impl Area {
 
     /// Takes supervisor entries that aren't global out of the kernel's tables, which every view shares.
     fn hide_local_kernel(&mut self) {
-        if self.second.kernel_local != 0 {
-            // They stay in the second table, under their own process's space.
+        // They stay in the second table, under their own process's space.
+        if self.second.local > MOST_LOCALS {
             self.clear_tlb(self.view, area::KERNEL_TLB);
             self.empty_kept(0);
+        } else {
+            let mut from = 0;
+            while let Some(i) = self.second.locals.next(from) {
+                if let Some(slot) = self.second.get(i) {
+                    self.drop_first(self.view, area::KERNEL_TLB, slot.va());
+                    self.drop_kept(slot.va());
+                }
+                from = i + 1;
+            }
         }
         if self.kernel.local {
             self.clear_code(None);
@@ -601,7 +596,7 @@ impl Area {
             Flush::Nothing => {}
             Flush::All => self.clear_tables(),
             Flush::NotGlobal => {
-                self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL));
+                self.drop_locals(|_| true);
                 self.spaces.fill(0);
                 if self.kernel.local {
                     self.clear_code(None);
@@ -611,7 +606,7 @@ impl Area {
             Flush::Pcid(pcid) => {
                 let space = std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]);
                 if space != 0 {
-                    self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL) && s.space() == space);
+                    self.drop_locals(|s| s.space() == space);
                 }
                 if pcid == self.pcid {
                     if self.kernel.local {
@@ -636,7 +631,7 @@ impl Area {
         self.put_space(space);
         self.clear_view(self.view);
         self.clock += 1;
-        self.views[self.view].space = space;
+        self.owners.0[self.view] = space;
         self.views[self.view].used = self.clock;
         self.empty_kept(1);
     }
@@ -652,19 +647,20 @@ impl Area {
         }
         // The page numbers have no space of their own: a view's is its own, and the kernel's are the current one's.
         self.drop_code(None, va, pcid == self.pcid, global);
+        let owners = if space != 0 { self.owners.having(space) } else { 0 };
         for view in 0..VIEWS {
-            self.drop_code(Some(view), va, space != 0 && self.views[view].space == space, global);
+            self.drop_code(Some(view), va, owners >> view & 1 != 0, global);
         }
     }
 
-    fn drop_where(&mut self, goes: impl Fn(&crate::second::Slot) -> bool) {
-        if self.second.kernel_local == 0 {
-            return;
-        }
-        for i in 0..SLOTS {
+    /// Drops the supervisor entries that aren't global and that `goes` says.
+    fn drop_locals(&mut self, goes: impl Fn(&crate::second::Slot) -> bool) {
+        let mut from = 0;
+        while let Some(i) = self.second.locals.next(from) {
             if self.second.get(i).is_some_and(|s| goes(&s)) {
                 self.drop_second(i);
             }
+            from = i + 1;
         }
     }
 
@@ -677,7 +673,9 @@ impl Area {
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
         let va = slot.va();
-        let mut both = self.views_with_both();
+        // A view has nothing of another space than its own but what is global.
+        let mut views = if slot.has(flag::GLOBAL) { (1 << VIEWS) - 1 } else { self.owners.having(slot.space()) };
+        let mut both = self.views_with_both() & views;
         while both != 0 {
             self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
             both &= both - 1;
@@ -685,12 +683,15 @@ impl Area {
         if slot.has(flag::KERNEL) {
             self.drop_first(self.view, area::KERNEL_TLB, va);
         } else {
-            for view in 0..VIEWS {
-                if slot.has(flag::GLOBAL) || self.views[view].space == slot.space() {
-                    self.drop_first(view, area::USER_TLB, va);
-                }
+            while views != 0 {
+                self.drop_first(views.trailing_zeros() as usize, area::USER_TLB, va);
+                views &= views - 1;
             }
         }
+        self.drop_kept(va);
+    }
+
+    fn drop_kept(&mut self, va: u64) {
         for which in 0..2 {
             if self.get(area::STACK_ENTRY[which]) == va {
                 self.empty_kept(which);
@@ -753,9 +754,7 @@ impl Area {
         self.empty_kept(0);
         self.spaces.fill(0);
         self.next_space = 1;
-        for view in &mut self.views {
-            view.space = 0;
-        }
+        self.owners = Owners::default();
         self.renew_view();
     }
 
@@ -829,21 +828,16 @@ impl Area {
         let page = key.pc & PAGE_MASK;
         let slot = area::page_offset(page) / 4;
         let flags = flags_of(entry);
-        let old = self.code_pages(table).page[slot];
-        if old != 0 && (old != page | flags || self.page_number(table, slot) != id.0) {
+        let old = self.code_pages(table).at(slot).page;
+        if old == page | flags && self.page_number(table, slot) == id.0 {
+            return;
+        }
+        if old != 0 {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
-            self.drop_jumps(table, old & PAGE_MASK);
+            self.drop_jumps(table, slot);
         }
-        let code = self.code_pages(table);
-        code.page[slot] = page | flags;
-        code.any = true;
-        code.largest = match (piece_of(flags), code.largest) {
-            (emu_x86walk::Size::Huge, _) | (_, emu_x86walk::Size::Huge) => emu_x86walk::Size::Huge,
-            (emu_x86walk::Size::Large, _) => emu_x86walk::Size::Large,
-            (emu_x86walk::Size::Small, largest) => largest,
-        };
-        code.local |= flags & flag::GLOBAL == 0;
+        self.code_pages(table).put(slot, page | flags);
         self.put_page_number(table, slot, id.0);
     }
 
@@ -871,11 +865,9 @@ impl Area {
         }
         assert!((block.entry as usize) < self.here.code.len(), "a block outside the cache");
         let table = self.table_for(key.mode);
-        let page = self.code_pages(table).page[area::page_offset(key.pc) / 4];
-        if page == 0 || (page ^ key.pc) & PAGE_MASK != 0 {
+        if !self.code_pages(table).note_jump(key.pc) {
             return;
         }
-        self.code_pages(table).jumps = true;
         self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
@@ -900,7 +892,7 @@ impl Area {
         // SAFETY: as in `jump`.
         let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
-        let page = code.page[area::page_offset(va) / 4];
+        let page = code.at(area::page_offset(va) / 4).page;
         if page != 0 && (page ^ va) & PAGE_MASK != 0 {
             "no jump: another page has its page's place"
         } else if tag == va {
@@ -916,57 +908,51 @@ impl Area {
 
     /// Drops the numbers of the pages `va` is in the same guest page as.
     fn drop_code(&mut self, table: Option<usize>, va: u64, mine: bool, global: bool) {
-        let code = self.code_pages(table);
-        if !code.any {
-            return;
-        }
-        // Neighbors are side by side, so the pieces of a page are too.
-        let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
-        let first = (area::page_offset(va) / 4) & !(pieces - 1);
-        let range = first..first + pieces;
-        for slot in range {
-            let entry = self.code_pages(table).page[slot];
+        for slot in self.code_pages(table).candidates(va, mine, global) {
+            let entry = self.code_pages(table).at(slot).page;
             let goes = entry != 0
-                && (entry ^ va) & !emu_x86walk::offset_mask(piece_of(entry)) & PAGE_MASK == 0
+                && (entry ^ va) & !emu_x86walk::offset_mask(page_size(entry)) & PAGE_MASK == 0
                 && if entry & flag::GLOBAL != 0 { global } else { mine };
             if goes {
-                self.code_pages(table).page[slot] = 0;
+                self.drop_jumps(table, slot);
+                self.code_pages(table).remove(slot);
                 self.put_page_number(table, slot, 0);
-                self.drop_jumps(table, entry & PAGE_MASK);
             }
         }
     }
 
-    /// Drops the jumps to addresses in `page`.
-    fn drop_jumps(&mut self, table: Option<usize>, page: u64) {
-        if !self.code_pages(table).jumps {
-            return;
-        }
+    /// Drops the jumps to addresses in the page that is in `slot`.
+    fn drop_jumps(&mut self, table: Option<usize>, slot: usize) {
+        let was = self.code_pages(table).without_jumps(slot);
         let (view, _, jumps) = self.code_tables(table);
-        for line in 0..area::JUMPS_IN_PAGE as u64 {
-            let entry = area::jump_offset(page + 16 * line);
-            let at = jumps + entry;
-            // SAFETY: an entry's address, in a view of the area that only this thread uses.
-            let va = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
-            if (va ^ page) & PAGE_MASK == 0 {
-                self.put_in(view, at, empty_jump(entry / 16));
+        for line in was.lines() {
+            for entry in (line..).step_by(16).take(JUMPS_IN_LINE) {
+                // SAFETY: an entry's address, in a view of the area that only this thread uses.
+                let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
+                if (va ^ was.page) & PAGE_MASK == 0 {
+                    self.put_in(view, jumps + entry, empty_jump(entry / 16));
+                }
             }
         }
     }
 
+    /// Empties a jump cache: the lines that have something.
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
-        self.zero(view, jumps, area::JUMPS * 16);
+        let mut from = 0;
+        while let Some(slot) = self.code_pages(table).next(from) {
+            for line in self.code_pages(table).without_jumps(slot).lines() {
+                self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
+            }
+            from = slot + 1;
+        }
         self.put_in(view, jumps, empty_jump(0));
-        self.code_pages(table).jumps = false;
     }
 
     /// Every jump cache: the kernel's and each view's.
     fn clear_jumps(&mut self) {
         for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
-            if self.code_pages(table).jumps {
-                self.clear_jump_table(table);
-            }
+            self.clear_jump_table(table);
         }
     }
 
@@ -982,17 +968,14 @@ impl Area {
 
     /// A table's page numbers and jump cache.
     fn clear_code(&mut self, table: Option<usize>) {
-        if self.code_pages(table).jumps {
-            self.clear_jump_table(table);
+        self.clear_jump_table(table);
+        let mut from = 0;
+        while let Some(slot) = self.code_pages(table).next(from) {
+            self.code_pages(table).remove(slot);
+            self.put_page_number(table, slot, 0);
+            from = slot + 1;
         }
-        if !self.code_pages(table).any {
-            return;
-        }
-        let (view, pages, _) = self.code_tables(table);
-        self.zero(view, pages, area::PAGES * 4);
-        let code = self.code_pages(table);
-        code.page.fill(0);
-        (code.any, code.largest, code.local) = (false, emu_x86walk::Size::Small, false);
+        self.code_pages(table).emptied();
     }
 
     /// Empties the stack of return addresses: a `ret` then looks its target up.
@@ -1081,17 +1064,6 @@ fn empty_jump(i: usize) -> u64 {
     if i == 0 { ELSEWHERE } else { 0 }
 }
 
-/// The size of the guest page that one of [`CodePages::page`] is a piece of.
-fn piece_of(page: u64) -> emu_x86walk::Size {
-    if page & flag::HUGE != 0 {
-        emu_x86walk::Size::Huge
-    } else if page & flag::LARGE != 0 {
-        emu_x86walk::Size::Large
-    } else {
-        emu_x86walk::Size::Small
-    }
-}
-
 fn flags_of(entry: Entry) -> u64 {
     let page = &entry.page;
     let whose = if page.user { flag::USER } else { flag::KERNEL };
@@ -1105,6 +1077,9 @@ fn flags_of(entry: Entry) -> u64 {
 
 const _: () = assert!(own::X87_INITIAL + own::X87_SIZE <= area::TALLY && area::TALLY + 8 * Tally::ALL.len() <= area::KERNEL_TLB);
 const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
+
+#[cfg(test)]
+mod model;
 
 #[cfg(test)]
 mod tests {
@@ -1190,7 +1165,7 @@ mod tests {
             let space = area.spaces[usize::from(pcid)];
             assert!((1..SPACES).contains(&space));
             assert_eq!(area.get(own::SPACE), space.into());
-            assert_eq!(area.views[area.view].space, space);
+            assert_eq!(area.owners.0[area.view], space);
             let same = area.spaces.iter().filter(|s| **s == space).count();
             assert_eq!(same, 1, "two PCIDs with one space");
         }

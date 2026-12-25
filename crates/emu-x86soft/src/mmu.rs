@@ -4,8 +4,6 @@
 //! The interpreter runs through this alone, on every host. Translated code has a TLB of its own in its area; the vCPU's
 //! loop takes the entries for that from here ([`Bus::translate`]) and passes on what [`Bus::flushes`] collected.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
@@ -13,10 +11,7 @@ use emu_x86dec::{Insn, Model};
 use emu_x86interp::{By, Env, Flush, Random};
 use emu_x86run::{Memory, Vector, aligned_pieces};
 use emu_x86walk::tlb::{current_pcid, usable};
-use emu_x86walk::{
-    ACCESSED, Access, Cpu, Cursor, DIRTY, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, Step, allows,
-    entry_address, fault_code, is_canonical, offset_mask, physical, root, step, walk,
-};
+use emu_x86walk::{Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, fault_code, physical, walk};
 
 use crate::irq::{self, Irq};
 use crate::mailbox::{Mail, request};
@@ -26,8 +21,13 @@ use crate::translate::Code;
 use crate::{Board, Counters, Inner};
 
 mod known;
+mod leaf;
+mod shortcuts;
+mod tlb;
 
 use known::Known;
+use shortcuts::Shortcuts;
+use tlb::Tlb;
 
 const PAGE: usize = 4096;
 /// As the guest's CPUID says, and as every x86-64 host has them.
@@ -36,196 +36,10 @@ const CACHE_LINE: u64 = 64;
 const NOWHERE: u64 = 1;
 /// How many pages [`Known`] holds before all go: a guest that never drops one would fill memory.
 const KNOWN: usize = 1 << 17;
-/// How many 4 KiB pieces the interpreter's TLB holds: one way, by the low bits of the page number.
-const SLOTS: usize = 1024;
 
 // The MSRs that are the local APIC's (SDM 13.4.4 and 13.5.4.1), with 800H to 8FFH in x2APIC mode.
 const IA32_APIC_BASE: u32 = 0x1b;
 const IA32_TSC_DEADLINE: u32 = 0x6e0;
-
-/// A 4 KiB piece of a cached page.
-#[derive(Clone, Copy)]
-struct Slot {
-    /// The linear address by 4 KiB.
-    number: u64,
-    /// Whose it is: a [`Tlb::spaces`] number, [`Tlb::global`], or 0 for nobody's.
-    space: u64,
-    page: Page,
-}
-
-const EMPTY: Slot = Slot {
-    number: 0,
-    space: 0,
-    page: Page { frame: 0, size: Size::Small, writable: false, user: false, no_execute: false, global: false, dirty: false },
-};
-
-/// The interpreter's TLB.
-///
-/// Each PCID's entries carry a number that is given out once, so dropping all of them is giving the PCID another
-/// number. What may be answered, and what an instruction drops, are `emu_x86walk::tlb`'s rules.
-pub(crate) struct Tlb {
-    slots: Box<[Slot]>,
-    /// By PCID; one below `floor` is no number any more.
-    spaces: Box<[u64]>,
-    floor: u64,
-    newest: u64,
-    global: u64,
-    /// The 2 MiB and 1 GiB pages that have pieces here, by a hash of their number: one bit each, and maybe some that have none.
-    large: [u64; 2],
-}
-
-fn large_bit(size: Size, va: u64) -> u64 {
-    let number = va >> (offset_mask(size).count_ones());
-    1 << ((number ^ number >> 6 ^ number >> 12) & 63)
-}
-
-impl Tlb {
-    fn new() -> Tlb {
-        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: [0; 2] }
-    }
-
-    fn space(&mut self, pcid: u16) -> u64 {
-        let space = &mut self.spaces[usize::from(pcid & 0xfff)];
-        if *space < self.floor {
-            self.newest += 1;
-            *space = self.newest;
-        }
-        *space
-    }
-
-    fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        let space = self.space(pcid);
-        let slot = &self.slots[(va >> 12) as usize % SLOTS];
-        (slot.number == va >> 12 && (slot.space == space || slot.space == self.global)).then_some(slot.page)
-    }
-
-    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-        let space = if page.global { self.global } else { self.space(pcid) };
-        match page.size {
-            Size::Small => {}
-            Size::Large => self.large[0] |= large_bit(page.size, va),
-            Size::Huge => self.large[1] |= large_bit(page.size, va),
-        }
-        self.slots[(va >> 12) as usize % SLOTS] = Slot { number: va >> 12, space, page };
-    }
-
-    pub fn flush(&mut self, what: Flush) {
-        match what {
-            Flush::Nothing => {}
-            Flush::All => {
-                self.newest += 1;
-                self.global = self.newest;
-                self.floor = self.newest + 1;
-                self.large = [0; 2];
-            }
-            Flush::NotGlobal => self.floor = self.newest + 1,
-            Flush::Pcid(pcid) => self.spaces[usize::from(pcid & 0xfff)] = 0,
-            Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
-            Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
-        }
-    }
-
-    fn drop_page(&mut self, va: u64, pcid: u16, global_too: bool) {
-        let (space, global) = (self.space(pcid), self.global);
-        let whose = |s: &Slot| s.space == space || global_too && s.space == global;
-        let slot = &mut self.slots[(va >> 12) as usize % SLOTS];
-        if slot.number == va >> 12 && whose(slot) {
-            *slot = EMPTY;
-        }
-        if self.large[0] & large_bit(Size::Large, va) == 0 && self.large[1] & large_bit(Size::Huge, va) == 0 {
-            return;
-        }
-        // Any piece of a larger page over `va` goes, wherever it is.
-        self.large = [0; 2];
-        for slot in self.slots.iter_mut().filter(|s| s.space != 0 && s.page.size != Size::Small) {
-            let at = slot.number << 12;
-            if (at ^ va) & !offset_mask(slot.page.size) == 0 && whose(slot) {
-                *slot = EMPTY;
-            } else {
-                self.large[usize::from(slot.page.size == Size::Huge)] |= large_bit(slot.page.size, at);
-            }
-        }
-    }
-}
-
-/// How many tables of the last level a vCPU has at hand, 2 MiB of addresses each.
-const TABLES: usize = 64;
-
-/// A table of the last level and the way there, as CPUs keep them too (SDM 5.10.3): the walk's upper levels are read again only after a
-/// flush, or another CR3.
-#[derive(Clone, Copy)]
-struct Table<'a> {
-    /// The linear address by 2 MiB.
-    number: u64,
-    /// [`Shortcuts::epoch`] when it was found.
-    epoch: u64,
-    at: Cursor,
-    words: &'a [AtomicU64; 512],
-}
-
-struct Shortcuts<'a> {
-    tables: Box<[Option<Table<'a>>]>,
-    /// Another number after each flush. Any flush drops all: `invlpg` too has to drop those of the whole PCID (SDM 5.10.4.1).
-    epoch: u64,
-    /// CR3, and what else decides which entries are good ones.
-    registers: (u64, bool, bool),
-}
-
-impl<'a> Shortcuts<'a> {
-    fn new() -> Shortcuts<'a> {
-        Shortcuts { tables: vec![None; TABLES].into(), epoch: 0, registers: (0, false, false) }
-    }
-
-    fn forget(&mut self) {
-        self.epoch += 1;
-    }
-
-    /// What `walk` would find, without a write to any table. `None` when it is for that to say: a fault, a bit to set, a large page, or
-    /// tables that aren't in RAM.
-    fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
-        let registers = (paging.cr3, paging.la57, paging.no_execute);
-        if self.registers != registers {
-            self.registers = registers;
-            self.forget();
-        }
-        let (number, epoch) = (va >> 21, self.epoch);
-        let slot = &mut self.tables[number as usize % TABLES];
-        let table = match *slot {
-            Some(t) if t.number == number && t.epoch == epoch => t,
-            _ => {
-                let (at, words) = descend(memory, paging, va)?;
-                *slot.insert(Table { number, epoch, at, words })
-            }
-        };
-        let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
-        let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
-        match step(paging, table.at, entry) {
-            Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
-            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
-            _ => {
-                *slot = None;
-                None
-            }
-        }
-    }
-}
-
-/// The table of the last level for `va`, when every entry on the way has its accessed bit.
-fn descend<'a>(memory: &'a Memory, paging: &Paging, va: u64) -> Option<(Cursor, &'a [AtomicU64; 512])> {
-    if !is_canonical(va, paging.la57) {
-        return None;
-    }
-    let mut at = root(paging);
-    while at.level > 1 {
-        let words = memory.words(at.table)?;
-        let entry = words[entry_address(at.table, at.level, va) as usize / 8 % 512].load(Ordering::Acquire);
-        at = match step(paging, at, entry) {
-            Step::Table(next) if entry & ACCESSED != 0 => next,
-            _ => return None,
-        };
-    }
-    Some((at, memory.words(at.table)?))
-}
 
 /// Memory for a page walk. The accessed and dirty bits it sets may be in a page that holds code, like any other store.
 struct Tables<'a, 'b> {
@@ -257,7 +71,7 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
     }
 }
 
-/// A page that may be fetched from: `linear` by 4 KiB, with everything that [`usable`] and the walk look at.
+/// A page that may be fetched from: `linear` by 4 KiB, with everything that [`Tlb::usable`] and the walk look at.
 struct Here {
     linear: u64,
     registers: [u64; 5],
@@ -373,13 +187,17 @@ impl<'a> Bus<'a> {
         if s.cr0 & cr0::PG == 0 {
             return Ok(None);
         }
-        let paging = self.paging(s);
-        let pcid = current_pcid(s.cr3, s.cr4);
-        if let Some(page) = self.tlb.find(va, pcid)
-            && usable(&paging, page, access)
-        {
+        if let Some(page) = self.tlb.usable(va, current_pcid(s.cr3, s.cr4), &self.paging(s), access) {
             return Ok(Some(page));
         }
+        self.miss(s, va, access)
+    }
+
+    /// [`Bus::page`] where the TLB has no answer. By itself, so that the many times it has one have less to save.
+    #[inline(never)]
+    fn miss(&mut self, s: &CpuState, va: u64, access: Access) -> Result<Option<Page>, Exception> {
+        let paging = self.paging(s);
+        let pcid = current_pcid(s.cr3, s.cr4);
         self.counters.tlb_misses += 1;
         if let Some(page) = self.known.as_ref().and_then(|k| k.find(va, pcid))
             && usable(&paging, page, access)
