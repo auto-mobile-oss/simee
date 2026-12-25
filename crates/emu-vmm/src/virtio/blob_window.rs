@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use emu_hvf::{GuestRam, HostMemory, RamRange};
+use emu_hvf::{GuestRam, HostMemory, HostRange, RamRange};
 
 use super::gpu::ShmWindow;
 
@@ -69,7 +69,8 @@ fn check_size(fd: BorrowedFd<'_>, len: u64) -> Result<(), String> {
 /// Maps host memory, which it may keep, at a guest address.
 type MapHost = dyn Fn(Arc<dyn HostMemory>, u64) -> Result<(), String> + Send + Sync;
 
-/// How the VM maps host memory at a guest address, and unmaps an address and length.
+/// How the VM maps host memory at a guest address, and unmaps an address and length. A VM may keep the memory's owner; the
+/// window keeps the memory in any case until `unmap` has succeeded.
 pub struct Slots {
     pub map: Box<MapHost>,
     pub unmap: Box<dyn Fn(u64, usize) -> Result<(), String> + Send + Sync>,
@@ -100,10 +101,9 @@ impl ShmWindow for BlobWindow {
         false
     }
 
-    fn map(&self, id: u32, _host: Option<Arc<dyn HostMemory>>, offset: u64, len: usize) -> Result<(), String> {
+    fn map(&self, id: u32, _host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String> {
         let at = self.base + offset;
-        let memory = self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?;
-        let memory = Arc::new(memory);
+        let memory = Arc::new(self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?);
         let host = RamRange::new(memory.clone(), at, len).ok_or("no host mapping")?;
         (self.slots.map)(Arc::new(host), at)?;
         held(&self.mapped).insert(offset, memory);
@@ -197,6 +197,28 @@ mod tests {
         refuse.store(false, Ordering::Relaxed);
         w.unmap(0x8000, LEN).expect("unmapped");
         assert_eq!(first_byte(&w, 0x8000), None);
+    }
+
+    /// A VM that keeps the memory's owner lets go of it when it unmaps, and then nobody has it.
+    #[test]
+    fn a_vm_that_keeps_the_memory_is_given_its_owner() {
+        let kept = Arc::new(Mutex::new(None::<Arc<dyn HostMemory>>));
+        let (mut w, _, _) = window();
+        let (at_map, at_unmap) = (kept.clone(), kept.clone());
+        w.slots.map = Box::new(move |host, at| {
+            assert_eq!((at, host.range().len()), (BASE + 0x8000, LEN));
+            *held(&at_map) = Some(host);
+            Ok(())
+        });
+        w.slots.unmap = Box::new(move |_, _| {
+            *held(&at_unmap) = None;
+            Ok(())
+        });
+        w.map(7, None, 0x8000, LEN).expect("mapped");
+        let memory = Arc::downgrade(held(&w.mapped).get(&0x8000).expect("mapped"));
+        assert_eq!(memory.strong_count(), 2, "the window's and the VM's");
+        w.unmap(0x8000, LEN).expect("unmapped");
+        assert_eq!(memory.strong_count(), 0);
     }
 
     #[test]
