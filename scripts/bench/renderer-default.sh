@@ -2,7 +2,7 @@
 # Should emu on Apple silicon load simee's gfxstream build by default (#2102)? One command: Google's
 # SDK prebuilt renderer against the fork's build, same AVDs, host and day, arms interleaved.
 #
-#   scripts/bench/renderer-default.sh --fork PATH [--google LIB64] [--api "30 33 36"] [--burn N]
+#   scripts/bench/renderer-default.sh --fork PATH [--google LIB64] [--api "30 33 35 36"] [--burn N]
 #                                     [--port N] [--dry-run] [--rounds N] [--quick] [--out DIR]
 #
 # --fork PATH     our build: a release's gfxstream-backend-<tag>-macos-arm64.tar.gz, or a directory
@@ -10,6 +10,8 @@
 #                 <sdk>/simee/renderer-fork/<tag>)
 # --google LIB64  Google's (default: the one emu loads by itself, the newer of the SDK's
 #                 emulator/lib64 and <sdk>/simee/renderer/current/lib64)
+# --api LEVELS    default 30, 33 and 36, which the answer needs, and 35, where emu picks KosmicKrisp
+#                 instead of MoltenVK, when its image is installed
 # --rounds N      default 5: few enough for a night, enough that one odd boot doesn't decide
 # --burn N        CPU burners of the loaded pass (default: the CPU count)
 # --dry-run       unpack, lay the fork over Google's lib64, print the versions and every command of
@@ -28,14 +30,16 @@
 # fails on the fork alone. A release without a row there gets a NOTE before anything runs.
 #
 # Needs an Apple silicon Mac, ffmpeg, javac, build-tools and a platform (android-decode-check.sh), and
-# the google_apis arm64-v8a images of every --api: nothing is downloaded, a missing one is refused.
+# the google_apis arm64-v8a images of every --api: nothing is downloaded, a missing one is refused
+# (35 by default: left out, and said). Ctrl-C and `kill <pid>` stop the device and the burners
+# first, then exit (130, 143); the finished rounds are kept.
 # Results: <out>/renderer-default-<time>/. Exit status: 0 the fork holds up, 1 it doesn't, 5 this
 # run can't say, 4 the host never got quiet (the rounds before are kept), 2 or 3 it can't run here.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 fork=""
 google=""
-apis="30 33 36"
+apis=""
 burn=$(ncpu)
 port=5700
 dry=0
@@ -70,6 +74,15 @@ case $BENCH_ROUNDS in '' | *[!0-9]* | 0) bench_die "--rounds $BENCH_ROUNDS: a wh
 backend=libgfxstream_backend.dylib
 [ -f "$fork" ] || [ -f "$fork/lib64/$backend" ] || bench_die "$fork is neither an archive nor a directory with lib64/$backend"
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+image() { echo "$sdk/system-images/android-$1/google_apis/arm64-v8a/system.img"; }
+left_out=""
+if [ -z "$apis" ]; then
+  apis="30 33 35 36"
+  if [ ! -f "$(image 35)" ]; then
+    apis="30 33 36"
+    left_out=" API 35 left out: no image (emu -provision 35 -tag google_apis -no-renderer)."
+  fi
+fi
 
 revision() { # LIB64: Pkg.Revision of the package it came from
   cat "$1/../renderer.properties" "$1/../source.properties" 2>/dev/null | sed -n 's/^Pkg.Revision *= *//p' | head -1
@@ -89,7 +102,7 @@ google=$(cd "$google" && pwd -P)
 # Everything the run would miss hours in, first.
 missing=""
 for v in $apis; do
-  [ -f "$sdk/system-images/android-$v/google_apis/arm64-v8a/system.img" ] ||
+  [ -f "$(image "$v")" ] ||
     missing="$missing
   API $v: emu -provision $v -tag google_apis -no-renderer"
 done
@@ -123,7 +136,7 @@ print(b.get("version", "?"), "commit", str(b.get("commit", "?"))[:12], "upstream
     sed -n 's/^Fork.Release=//p' "$src/fork.properties" 2>/dev/null
 }
 v=$(fork_version)
-versions="Google prebuilt: r$(revision "$google"), sha256 $(sha "$google"); simee fork: ${v:-version unknown}, sha256 $(sha "$fork_lib64"), over the same lib64."
+versions="Google prebuilt: r$(revision "$google"), sha256 $(sha "$google"); simee fork: ${v:-version unknown}, sha256 $(sha "$fork_lib64"), over the same lib64.$left_out"
 [ "$(sha "$google")" != "$(sha "$fork_lib64")" ] || bench_die "both arms are the same library ($(sha "$google"))"
 
 out=$BENCH_OUT/renderer-default-$(date +%Y%m%d-%H%M%S)
@@ -148,8 +161,41 @@ fi
 
 mkdir -p "$out"
 caffeinate -i -s -w $$ &
-BENCH_QUIET_WAIT=${BENCH_QUIET_WAIT:-1800} "$BENCH_DIR/renderers.sh" "${args[@]}" 2>&1 | tee "$out/run.log"
-status=${PIPESTATUS[0]}
+# In the background, so a signal to this script is acted on at once and not when the run is over.
+# renderers.sh gets a process group of its own: stop passes the signal to what it is waiting for too
+# (a sleep, the gate). Python because a background job starts with SIGINT ignored, which bash can't
+# undo. tee ignores both signals: it has to outlive renderers.sh's cleanup, whose output it reads.
+tee=""
+# shellcheck disable=SC2329 # the traps below call it
+stop() { # EXIT_STATUS
+  trap '' INT TERM
+  if [ -n "$tee" ]; then
+    echo "stopping the run, its device and its burners" >&2
+    # $! is renderers.sh, the last job, unless the signal came before it was started.
+    if [ "$!" != "$tee" ]; then
+      kill -INT -- "-$!" 2>/dev/null || kill -TERM "$!" 2>/dev/null
+      wait "$!"
+    else kill -KILL "$tee"; fi
+    wait "$tee"
+  fi
+  exit "$1"
+}
+trap 'stop 130' INT
+trap 'stop 143' TERM
+mkfifo "$work/log"
+(
+  trap '' INT TERM
+  exec tee "$out/run.log"
+) <"$work/log" &
+tee=$!
+BENCH_QUIET_WAIT=${BENCH_QUIET_WAIT:-1800} python3 -I -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.setpgid(0, 0)
+os.execv(sys.argv[1], sys.argv[1:])' "$BENCH_DIR/renderers.sh" "${args[@]}" >"$work/log" 2>&1 &
+wait $!
+status=$?
+wait "$tee"
+tee=""
 results=("$out"/renderers-*.host.json)
 [ -f "${results[0]}" ] || exit "$status"
 echo

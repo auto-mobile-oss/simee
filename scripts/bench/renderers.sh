@@ -29,7 +29,7 @@
 # loader at the manifest ANDROID_EMU_VK_ICD names (VK_LOADER_DEBUG=driver shows which). An arm whose ICD
 # the renderer doesn't ship is skipped, never downloaded.
 #
-# Per API (--api, default "36 30"; 33 and 34 also known, google_apis arm64 images), one AVD
+# Per API (--api, default "36 30"; 33, 34 and 35 also known, google_apis arm64 images), one AVD
 # (emu -create-avd -no-golden, 4 vCPUs, 2 GB, --lcd 1080x2400@420) in a private ANDROID_AVD_HOME
 # under the work directory (~/.android/avd is never touched), deleted at the end. Each round,
 # every arm in turn (order alternating between rounds):
@@ -432,7 +432,7 @@ arm_icd() {
 
 image_for() {
   case $1 in
-    30 | 33 | 34 | 36) echo "system-images/android-$1/google_apis/arm64-v8a" ;;
+    30 | 33 | 34 | 35 | 36) echo "system-images/android-$1/google_apis/arm64-v8a" ;;
     *) echo "" ;;
   esac
 }
@@ -448,7 +448,7 @@ fi
 read -r -a arm_list <<<"$arms"
 read -r -a api_list <<<"$apis"
 for a in "${arm_list[@]}"; do [ -n "$(arm_icd "$a")" ] || bench_die "unknown arm $a (--help lists them)"; done
-for v in "${api_list[@]}"; do [ -n "$(image_for "$v")" ] || bench_die "unknown API $v (30, 33, 34 or 36)"; done
+for v in "${api_list[@]}"; do [ -n "$(image_for "$v")" ] || bench_die "unknown API $v (30, 33, 34, 35 or 36)"; done
 # The device this run drives: refused when its serial or its adb port's is protected, up or not.
 if [ "$cold_only" = 0 ]; then
   bench_refuse_protected_port "$port"

@@ -1952,7 +1952,7 @@ pub struct ForkBuild {
     pub uuid: [u8; 16],
 }
 
-/// The fork's builds whose `gfxstream_window_ops` is [`WindowOps`]. A fork install has no
+/// The fork's builds whose `gfxstream_window_ops` is `WindowOps`. A fork install has no
 /// `Pkg.Revision`, and its marker file says what was installed, not what is loaded, so a build is
 /// known by the id in the library itself.
 ///
@@ -1967,6 +1967,9 @@ pub struct ForkBuild {
 /// otool -tV -p __ZN9gfxstream4host31set_gfxstream_window_operationsERK20gfxstream_window_ops <dylib> | head
 /// otool -l <dylib> | grep -A2 LC_UUID
 /// ```
+///
+/// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
+/// macOS job runs it on the pinned release whenever the pin changes.
 pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
     release: "simee-2026.12.26",
     archive_sha256: "560a21e89bbb3a4d5fbce2627e3f9a765e4d2db463faa8a8c30014bed09f3873",
@@ -2054,6 +2057,19 @@ mod tests {
         assert_eq!(mangled::READ_COLOR_BUFFER.chars().last(), Some(want));
         assert!(mangled::SET_DMA_GET_HOST_ADDR.ends_with(&format!("PFPv{want}E")));
         assert!(mangled::SET_DMA_UNLOCK.ends_with(&format!("PFv{want}E")));
+    }
+
+    /// The one check of a [`FORK_BUILDS`] id against the bytes it names, read and never loaded.
+    /// `SIMEE_FORK_LIB64` is a release's `lib64`, unpacked or installed, whose path has its tag.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs SIMEE_FORK_LIB64, a macos-arm64 release's lib64"]
+    fn fork_build_id_matches_the_real_library() {
+        let lib64 = std::env::var("SIMEE_FORK_LIB64").expect("SIMEE_FORK_LIB64");
+        let b = FORK_BUILDS.iter().find(|b| lib64.contains(b.release)).unwrap_or_else(|| panic!("no FORK_BUILDS row for {lib64}"));
+        let commands = macho::load_commands(&Path::new(&lib64).join("libgfxstream_backend.dylib")).expect("the library");
+        let hex = |u: [u8; 16]| format!("{:032x}", u128::from_be_bytes(u));
+        assert_eq!(macho::image_uuid(&commands).map(hex), Some(hex(b.uuid)), "LC_UUID of {} against its row", b.release);
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
     python3 -I scripts/bench/renderer-default.py RESULT.json...   # *.host.json are skipped
 
-Each RESULT is one of renderers.sh --deep's. The fork holds up when, on every API of the issue (30, 33, 36),
-quiet and under load, no measure is worse than Google's by more than its allowance (RULES: a share
+Each RESULT is one of renderers.sh --deep's. The fork holds up when, on every API of the issue (30, 33, 36)
+and any other that was run, quiet and under load, no measure is worse than Google's by more than its allowance (RULES: a share
 of Google's median or an absolute step, whichever is larger; the step is what a user can't notice
 or the script can't resolve), and no correctness check fails that Google's passes. Per measure:
 
@@ -13,8 +13,15 @@ or the script can't resolve), and no correctness check fails that Google's passe
   unsure  it is past the allowance but the rounds overlap; or an arm's rounds scatter (IQR) by more
           than the allowance and the fork's median isn't better; or an arm has under 3 numbers
   LOOK    a screen differs from Google's by more than Google's own rounds do: open the shots
+  FAILED  a check fails on the fork only, or more of the fork's boots, renderer inits or cold
+          launches failed than Google's
 
-PASS (exit 0): all ok. FAIL (1): any WORSE, or a check or boot that failed only on the fork.
+A round with no number (a word such as `failed`, or no sample) never counts as fine: a measure with
+more of them on the fork than on Google's is unsure at best, however good the numbers left are, and
+its line has both counts. bench-protocol.md keeps such a run and asks for another; it is only a
+defeat where the word says the thing itself failed (LAUNCHES).
+
+PASS (exit 0): all ok; it names the API levels nobody ran. FAIL (1): any WORSE or FAILED.
 INCONCLUSIVE (5): anything else, a missing API or a quiet result that didn't pass the gate. What
 failed on both arms is reported and doesn't count against the fork.
 """
@@ -22,6 +29,13 @@ import json, re, statistics, sys
 
 GOOGLE, FORK = 'Google prebuilt', 'simee fork'
 APIS = ('30', '33', '36')
+LEVELS = range(30, 37)  # the phone images a default reaches; PASS names those that weren't run
+# Where a word instead of a number means the emulator, its renderer or an app didn't come up.
+LAUNCHES = [
+    (r'boot: launch until sys.boot_completed|^guest reboot: until', ('crashed', 'never')),
+    (r'renderer init, ', ('failed',)),
+    (r'cold app launch', ('failed',)),
+]
 # (measure, share of Google's median, absolute step). First match wins; no match: reported only.
 RULES = [
     (r'renderer init, .*, s', 0.10, 0.1),
@@ -49,13 +63,31 @@ def iqr(values):
     return q[2] - q[0]
 
 
-def judge(metric, g, f):
+def missing(metric, values, rounds, reference=False):
+    """How many of `rounds` rounds gave no number: a word in its place, or no sample at all."""
+    n = max(rounds - len(numbers(values)), 0)
+    # Google's screens are compared with its own earlier ones, so its first round has no such number.
+    return max(n - 1, 0) if reference and "the reference arm's" in metric else n
+
+
+def judge(metric, g, f, rounds):
     """('ok'|'WORSE'|'FAILED'|'unsure'|'LOOK'|'both'|None, why) for one measure's rounds (None: not judged)."""
+    state, why = judge_numbers(metric, g, f)
+    gm, fm = missing(metric, g, rounds, reference=True), missing(metric, f, rounds)
+    if fm > gm and state in (None, 'ok', 'both'):
+        state, why = 'unsure', 'the fork has more rounds without a number'
+    if state is not None and (gm or fm):
+        why += ('; ' if why else '') + f'no number in {fm} of {rounds} rounds on the fork, {gm} on Google\'s'
+    return state, why
+
+
+def judge_numbers(metric, g, f):
+    """judge, from the numbers there are and the words that say a launch failed."""
     gn, fn = numbers(g), numbers(f)
-    # A boot that crashed or never finished is a result; any other word is a reading that wasn't made.
-    g_words, f_words = ([v for v in vs if v in ('crashed', 'never')] for vs in (g, f))
+    words = next((ws for pat, ws in LAUNCHES if re.search(pat, metric)), ())
+    g_words, f_words = ([v for v in vs if v in words] for vs in (g, f))
     if metric.endswith('(1 = yes)'):
-        if len(fn) < len(f) or not fn:
+        if not fn:
             return 'unsure', 'the check did not run'
         if min(fn) == 1:
             return 'ok', ''
@@ -109,7 +141,7 @@ def verdict(results):
         lines += ['', f'{name} ({rec["rounds"]} rounds, simee {rec.get("commit")})']
         for metric, arms in series(r).items():
             g, f = arms.get(GOOGLE, []), arms.get(FORK, [])
-            state, note = judge(metric, g, f)
+            state, note = judge(metric, g, f, rec['rounds'])
             if state is None:
                 continue
             med = [f'{statistics.median(numbers(v)):g}' if numbers(v) else 'none' for v in (g, f)]
@@ -118,12 +150,17 @@ def verdict(results):
                 bad.append(f'{name}: {metric}')
             elif state in ('unsure', 'LOOK'):
                 open_.append(f'{name}: {metric} ({note})')
-    for api in APIS:
+    ran = {api for api, _ in seen}
+    for api in sorted({*APIS, *ran}, key=int):
         for loaded in (False, True):
             if (api, loaded) not in seen:
                 open_.append(f'API {api}{" under load" if loaded else ""}: not measured')
     word = 'FAIL' if bad else 'INCONCLUSIVE' if open_ else 'PASS'
-    lines += ['', {'PASS': 'PASS: the fork can become the macOS default, with Google\'s prebuilt as the fallback.',
+    untested = [str(v) + (' (where emu picks KosmicKrisp, not MoltenVK)' if v == 35 else '') for v in LEVELS if str(v) not in ran]
+    passed = f'PASS: the fork holds up on API {", ".join(sorted(ran, key=int))}, and can become the macOS default there.'
+    if untested:
+        passed += f' Not tested: API {", ".join(untested)}.'
+    lines += ['', {'PASS': passed,
                    'FAIL': 'FAIL: keep Google\'s prebuilt as the macOS default.',
                    'INCONCLUSIVE': 'INCONCLUSIVE: keep Google\'s prebuilt until these are settled.'}[word]]
     lines += [f'  worse on the fork: {b}' for b in bad] + [f'  open: {o}' for o in open_]
