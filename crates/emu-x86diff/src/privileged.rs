@@ -59,11 +59,11 @@ fn strings_a_port(insn: &Insn) -> bool {
 }
 
 /// Whether the model has this one of Intel's low MSRs. KVM has more: the P5's, the caches' ranges and types, machine check
-/// banks, its own clock.
+/// banks, its own clock, the local APIC's.
 fn has_msr(n: u32) -> bool {
-    // The time, the APIC's base, speculation control, the microcode's revision and what the CPU isn't open to, SYSENTER's,
-    // what is enabled, PAT, the APIC's deadline and its registers.
-    matches!(n, 0x10 | 0x1b | 0x48 | 0x49 | 0x8b | 0x10a | 0x174..=0x176 | 0x1a0 | 0x277 | 0x6e0 | 0x800..=0x8ff)
+    // The time, speculation control, the microcode's revision and what the CPU isn't open to, SYSENTER's, what is enabled,
+    // and PAT. The local APIC's it leaves to the machine, and this engine's has none.
+    matches!(n, 0x10 | 0x48 | 0x49 | 0x8b | 0x10a | 0x174..=0x176 | 0x1a0 | 0x277)
 }
 
 /// EDX:EAX.
@@ -170,7 +170,8 @@ impl Seen<'_> {
     /// INS and OUTS, which KVM runs in software.
     fn of_an_emulated_string(&self) -> Option<&'static str> {
         let insn = self.at(self.ours).filter(|i| strings_a_port(i) && vector(self.ours) == Some(AC))?;
-        (self.real.emulated && self.real.rip == insn.next_pc()).then_some("KVM doesn't check the alignment of INS and OUTS")
+        let past = (1..=(self.case.code.len() as u64)).contains(&self.real.rip.wrapping_sub(insn.pc()));
+        (self.real.emulated && past).then_some("KVM doesn't check the alignment of INS and OUTS")
     }
 
     /// Instructions KVM runs, or passes over, without the trap that follows them.
@@ -182,7 +183,7 @@ impl Seen<'_> {
         }
         // It ended one instruction later: by that one's own fault, interrupt or trap, or at the fill.
         let on = real.rip.wrapping_sub(ours.rip);
-        let interrupt = self.after(real).is_some_and(|i| i.op() == Op::Int && i.pc() == ours.rip);
+        let interrupt = self.after(real).is_some_and(|i| matches!(i.op(), Op::Int | Op::Into) && i.pc() == ours.rip);
         // KVM delivers an INT1 on AMD's CPUs with RIP before it, as after a step: DR6 is all that says which it was.
         let int1 = self.at(real).is_some_and(|i| i.op() == Op::Int1) && self.only("system registers");
         let later =
@@ -283,11 +284,12 @@ impl Seen<'_> {
         (misaligned && frame[2].size > 2 && flags & rflags::AC != 0).then_some("whether the AC that an IRET loads holds for its own frame")
     }
 
-    /// RDMSR of the time-stamp counter, the last of the case that touches its registers.
+    /// RDMSR of the time-stamp counter or of the microcode's revision, the last of the case that touches its registers.
     fn of_the_time(&self) -> Option<&'static str> {
-        let reads = self.insns.iter().any(|i| i.op() == Op::Rdmsr) && [self.real, self.ours].iter().all(|o| o.gpr[1] as u32 == 0x10);
+        let reads =
+            self.insns.iter().any(|i| i.op() == Op::Rdmsr) && [self.real, self.ours].iter().all(|o| matches!(o.gpr[1] as u32, 0x10 | 0x8b));
         let time = !self.differences.is_empty() && self.differences.iter().all(|d| matches!(d.what.as_str(), "rax" | "rdx"));
-        (reads && time).then_some("the time, from its MSR")
+        (reads && time).then_some("the time or the microcode's revision, from its MSR")
     }
 
     /// Bits 63:32 of a register are undefined after a change of mode (SDM 1 3.4.1.1).
@@ -311,8 +313,9 @@ impl Seen<'_> {
         let (case, real, ours) = (self.case, self.real, self.ours);
         let (a, b) = (vector(real), vector(ours));
         let adds = |i: &Insn| matches!(i.op(), Op::Retf | Op::Iret | Op::Iretd);
+        let small = crate::layout::segment(real.selectors[2]).attrs & 1 << 14 == 0;
         let carried = (real.gpr[4] ^ ours.gpr[4]) as u32 == 0x1_0000;
-        if case.mode == Mode::Bits16 && self.insns.iter().any(adds) && self.only("rsp") && carried {
+        if small && self.insns.iter().any(adds) && self.only("rsp") && carried {
             return Some("what a far return adds to SP carries into the upper half of ESP");
         }
         if self.met_a_breakpoint(real) && !self.met_a_breakpoint(ours) && self.watches_a_whole_slot() {
@@ -577,7 +580,7 @@ mod tests {
         assert!(any("64 kernel code=0f30 rcx=c0000081 rax=1", ran(0x1402)));
         // An MTRR; SYSENTER_EIP and what isn't an address, whatever fault comes after it
         assert!(any("64 kernel code=0f32 rcx=200", ran(0x1402)) && !any("64 kernel code=0f32 rcx=12345678", ran(0x1402)));
-        assert!(any("64 kernel code=0f32 rcx=400", ran(0x1402)) && !any("64 kernel code=0f32 rcx=800", ran(0x1402)));
+        assert!(any("64 kernel code=0f32 rcx=400", ran(0x1402)) && !any("64 kernel code=0f32 rcx=1000", ran(0x1402)));
         assert!(any("64 kernel code=0f30 rcx=176 rdx=1f000000", ran(0x1402)));
         assert!(any("64 kernel code=0f300f0b rcx=176 rdx=1f000000", |o| o.rip = 0x1402));
         assert!(any("64 kernel code=0f32 rcx=1", ran(0x1402)) && !any("64 kernel code=0f32 rcx=c0000085", ran(0x1402)));
@@ -603,6 +606,7 @@ mod tests {
         assert!(any("64 kernel code=0f22c0 rax=80010033 flags=302", ran(0x1403)));
         assert!(!any("64 kernel code=0f22d8 rax=11000 flags=302", ran(0x1403)));
         // rdmsr of the time, and of EFER
+        assert!(any("64 kernel code=0f32 rcx=8b", |o| o.gpr[0] = 0x100_0065));
         let time = |o: &mut Outcome| (o.gpr[0], o.gpr[2]) = (0x1234, 5);
         assert!(any("64 kernel code=0f32 rcx=10", time) && !any("64 kernel code=0f32 rcx=c0000080", time));
         // rdmsr and an int1 on AMD's CPUs
@@ -614,7 +618,10 @@ mod tests {
         };
         let insd = "32 user code=6d0f01ca rdi=4ffd flags=43202";
         assert!(any(insd, past(true)) && !any(insd, past(false)));
-        assert!(any("64 kernel code=0f32 rcx=12", ran(0x1402)) && !any("64 kernel code=0f32 rcx=1b", ran(0x1402)));
+        // rdmsr and an into, whose handler the CPU is in
+        let into = |o: &mut Outcome| (o.end, o.rip) = (End::Vector { vector: 4, code: None, address: None }, 0x1403);
+        assert!(any("32 kernel code=0f32ce rcx=c0000084 flags=b02", into));
+        assert!(any("64 kernel code=0f32 rcx=12", ran(0x1402)) && any("64 kernel code=0f32 rcx=1b", ran(0x1402)));
         // hlt with TF
         assert!(any("64 kernel code=f490 flags=302", ends(End::Halt)));
         // out 80h, al under a breakpoint on the port, and with TF off and none
@@ -727,6 +734,9 @@ mod tests {
         let carry = "16 kernel code=66caffff rsp=54c8 mem=54c8:4f10000008000000";
         assert!(amd(carry, |o| o.gpr[4] ^= 0x1_0000) && !amd(carry, |o| o.gpr[4] ^= 0x2_0000));
         assert!(amd("16 user code=cf rsp=fffa mem=fffa:83113300560a", |o| o.gpr[4] ^= 0x1_0000));
+        // lss ebx, [rdi-51h] and retf 0e000h to 16-bit code, from 64-bit code
+        let small = "64 kernel code=0fb25fafca00e0 rsp=4050 rdi=40b5 mem=4050:c711000048000000 mem=4064:000000005800";
+        assert!(amd(small, |o| o.gpr[4] ^= 0x1_0000));
         assert!(!amd("16 user code=5a rsp=fffe", |o| o.gpr[4] ^= 0x1_0000), "pop dx");
     }
 
