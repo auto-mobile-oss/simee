@@ -92,7 +92,7 @@ macro_rules! with {
     };
 }
 
-/// 0. When `LATE`, the CPU knows it only after about 200 cycles, while it fetches what comes after. A load from an address that
+/// Answers 0. When `LATE`, the CPU knows it only after about 200 cycles, while it fetches what comes after. A load from an address that
 /// depends on it is made that much later than the code behind it was fetched.
 #[inline(always)]
 fn zero<const LATE: bool>() -> usize {
@@ -547,6 +547,31 @@ fn slot(cpu: &Cpu, time: Duration, body: Body, b: Barrier, late: bool, early: bo
         Tally { rewrites: version.into(), ..Tally::default() }
     }));
     race(shared, time, threads)
+}
+
+/// A thread that writes a slot and runs it right away, as a vCPU does with a block that it translated.
+fn own<const B: Barrier, const LATE: bool>(shared: &Shared, code: &Code, body: Body) -> Tally {
+    let (mut t, mut version, mut scratch) = (Tally::default(), 1u32, 0);
+    body.put(code, 0, version, false);
+    while !shared.stopped() {
+        version = version.wrapping_add(1);
+        body.renew(code, 0, version);
+        barrier::<B>();
+        t.count(version, &code.call(0, &mut scratch));
+    }
+    Tally { rewrites: t.runs, first: t.runs, close: t.runs, ..t }
+}
+
+fn written_and_run(cpu: &Cpu, time: Duration, body: Body, b: Barrier) -> Tally {
+    let shared = &Shared::default();
+    let thread = |me| {
+        Box::new(move || {
+            cpu.pin(me);
+            let code = &Code::new(4096);
+            with!(b, false, own(shared, code, body))
+        }) as Thread
+    };
+    race(shared, time, (0..cpu.runners(0)).map(thread).collect())
 }
 
 /// Two slots in turn: all of a slot is written again, in another order, when nobody is in it any more.
@@ -1026,6 +1051,23 @@ fn costs(cpu: &Cpu, n: u32) {
             libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut set);
         }
     });
+    // A late load, a slot, and both: the CPU ran the slot before it had the load if both take as long as the load alone.
+    let (code, mut scratch) = (Code::new(4096), 0);
+    Body::Lines.put(&code, 0, 1, false);
+    cost("lfence, late load", n, || {
+        barrier::<LFENCE>();
+        std::hint::black_box(load(&store, zero::<true>()));
+    });
+    cost("lfence, load, slot of 4 lines", n, || {
+        barrier::<LFENCE>();
+        std::hint::black_box(load(&store, zero::<false>()));
+        code.call(0, &mut scratch);
+    });
+    cost("lfence, late load, slot of 4 lines", n, || {
+        barrier::<LFENCE>();
+        std::hint::black_box(load(&store, zero::<true>()));
+        code.call(0, &mut scratch);
+    });
     if !cpu.sync_core {
         return;
     }
@@ -1082,6 +1124,12 @@ fn everything(time: Duration) {
             wrong.push(format!("{case}, {how}: {} stale, {} old links in {} runs", t.stale, t.old_link, t.runs));
         }
     };
+    for b in cpu.barriers() {
+        for (body, lines) in [(Body::Line, "1 line"), (Body::Lines, "4 lines")] {
+            let must = cpu.serializes(b);
+            row(&format!("0 written and run by one thread, {lines}"), BARRIERS[b], must, must, written_and_run(cpu, time, body, b));
+        }
+    }
     let loads = [(false, ""), (true, ", late load")];
 
     if cpu.numbers.len() > 1 {
