@@ -590,7 +590,9 @@ pub fn apply(sh: &mut impl Exec, platform: Platform, api: u32, req: &Request) ->
     for (field, want) in &req.changes {
         let cmds = match (field, want) {
             // Already as asked: nothing is written, as in AutoMobile.
-            (Field::TalkBack, Want::Flag(on)) if read_field(sh, platform, *field)? == json!(on) => Vec::new(),
+            (Field::TalkBack, Want::Flag(true)) if read_field(sh, platform, *field)? == json!(true) => Vec::new(),
+            // One still starting reads false too, so the setting says whether it is off.
+            (Field::TalkBack, Want::Flag(false)) if !talkback_services(sh)?.iter().any(|s| s.ends_with(TALKBACK_CLASS)) => Vec::new(),
             (Field::TalkBack, Want::Flag(on)) => talkback_set(sh, *on)?,
             _ => set_commands(platform, *field, *want, api),
         };
@@ -920,7 +922,7 @@ mod tests {
         let e = apply(&mut inert, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect_err("inert");
         assert_eq!(e, "voiceover reads false after setting true");
         let e = apply(&mut g, Platform::Android, 36, &req(json!({"voiceover": true}))).expect_err("android");
-        assert!(e.contains("TalkBack"), "{e}");
+        assert!(e.contains("`talkback`"), "{e}");
     }
 
     #[test]
