@@ -2,11 +2,11 @@
 
 use std::fmt;
 
-use emu_x86cpu::rflags;
+use emu_x86cpu::{Segment, rflags};
 use emu_x86dec::Mode;
 
 use crate::case::{Case, FCW, FSW, FTW, MXCSR, NAMES, ST, XMM, hex};
-use crate::outcome::{End, Outcome};
+use crate::outcome::{End, Outcome, System};
 use crate::undefined::{self, Undefined};
 
 /// One thing that differs, in the two engines' own values.
@@ -67,12 +67,22 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
         add("memory", writes(first), writes(second));
     }
     add("ports", format!("{:x?}", first.ports), format!("{:x?}", second.ports));
-    if let (Some(a), Some(b)) = (&first.system, &second.system)
-        && a != b
-    {
-        add("system registers", format!("{a:x?}"), format!("{b:x?}"));
+    if let (Some(a), Some(b)) = (&first.system, &second.system) {
+        add("system registers", format!("{:x?}", known(a)), format!("{:x?}", known(b)));
     }
     out
+}
+
+/// Without what the CPU model doesn't have, or nothing can read: the bits of TSX and of bus lock detection
+/// in DR6 and DR7, and the rest of an LDT that isn't there.
+fn known(system: &System) -> System {
+    let mut s = system.clone();
+    s.dr[4] |= 1 << 16 | 1 << 11;
+    s.dr[5] &= !(1 << 11);
+    if !s.ldt.present() {
+        s.ldt = Segment { selector: s.ldt.selector, ..Segment::default() };
+    }
+    s
 }
 
 /// The x87 and SSE registers. FOP, FIP and FDP aren't compared: AMD's CPUs store them only while an

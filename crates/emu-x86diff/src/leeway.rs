@@ -71,10 +71,37 @@ fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference
     use Op::*;
     let insns = case.instructions();
     let has = |f: &dyn Fn(Op) -> bool| insns.iter().any(|i| f(i.op()));
-    if has(&|op| matches!(op, Insb | Insw | Insd))
-        && (insns.iter().any(|i| i.rep() || i.repne()) || !matches!(real.end, End::Vector { vector: 3, .. }) || case.rflags & 1 << 18 != 0)
+    let (ran, trap) = (matches!(real.end, End::Vector { vector: 3, .. }), case.rflags & 1 << 8 != 0);
+    let refused = |o: &Outcome| matches!(o.end, End::Vector { vector: GP, code: Some(0), .. });
+    // Whether it may use the port at all is the CPU's own answer.
+    if has(&|op| matches!(op, Insb | Insw | Insd | Outsb | Outsw | Outsd))
+        && !(refused(real) && matches!(ours.end, End::Vector { vector: 3, .. }))
+        && (insns.iter().any(|i| i.rep() || i.repne()) || !ran || trap || case.rflags & 1 << 18 != 0)
     {
-        return Some("KVM does INS in software: many at a time, and halfway before a fault");
+        return Some("KVM does INS and OUTS in software: many at a time, and halfway before a fault");
+    }
+    if trap && ran && has(&|op| matches!(op, Wbinvd | In | Out)) {
+        return Some("KVM does it in software, without the single step");
+    }
+    if real.end == End::Hang && has(&|op| matches!(op, Lmsw | Mov)) && insns.iter().any(|i| i.op() == Lmsw || sets_control(i)) {
+        return Some("the monitor can't save the registers with this CR0 or CR4");
+    }
+    // The CPU model has no LA57. A CPU that does asks 57 bits of a table's base and an MSR, whatever CR4 says (SDM 1 3.3.7.1).
+    let wide = |at: u64| !emu_x86walk::is_canonical(at, false) && emu_x86walk::is_canonical(at, true);
+    let written = case.gpr[2] << 32 | case.gpr[0] & 0xffff_ffff;
+    if refused(ours) && !refused(real) {
+        if has(&|op| matches!(op, Lgdt | Lidt)) {
+            return Some("a table's base that is canonical with 57 bits");
+        }
+        if has(&|op| op == Wrmsr) && wide(written) {
+            return Some("an address in an MSR that is canonical with 57 bits");
+        }
+        if ran && has(&|op| matches!(op, Rdmsr | Wrmsr)) && matches!(case.gpr[1] as u32, 0 | 0xc000_0084) {
+            return Some("KVM answers for the P5's MSR 0, and takes any FMASK");
+        }
+    }
+    if only_a_stale_address(&insns, real, ours, differences) {
+        return Some("CR2 after an int 14 is what an earlier case left");
     }
     let debug = insns.iter().any(|i| i.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_dr())));
     if debug && has(&|op| matches!(op, In | Out)) {
@@ -95,6 +122,16 @@ fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference
     None
 }
 
+fn sets_control(insn: &Insn) -> bool {
+    insn.op() == Op::Mov && matches!(insn.operand(0), Some(Operand::Reg(r)) if r.is_cr())
+}
+
+fn only_a_stale_address(insns: &[Insn], real: &Outcome, ours: &Outcome, differences: &[Difference]) -> bool {
+    let vector = |o: &Outcome| if let End::Vector { vector, .. } = o.end { Some(vector) } else { None };
+    let int = insns.iter().any(|i| i.op() == Op::Int && i.pc().wrapping_add(i.len() as u64) == real.rip);
+    int && real.rip == ours.rip && vector(real) == Some(PF) && vector(ours) == Some(PF) && differences.iter().all(|d| d.what == "end")
+}
+
 /// System and segment instructions on AMD's CPUs, by what an EPYC 9V74 did.
 fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
@@ -106,7 +143,23 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
     if form.ends_with("m1664") && matches!(insn.op(), Op::Lfs | Op::Lgs | Op::Lss | Op::Call | Op::Jmp) {
         return Some("REX.W doesn't widen a far pointer");
     }
-    if matches!(insn.operand(0), Some(Operand::Reg(Reg::FS | Reg::GS))) && insn.op() == Op::Pop {
+    let to_segment = matches!(insn.operand(0), Some(Operand::Reg(Reg::ES | Reg::SS | Reg::DS | Reg::FS | Reg::GS)));
+    if form.starts_with("Pushd_") && to_segment {
+        return Some("a 32-bit PUSH of a segment writes all four bytes");
+    }
+    if insn.op() == Op::Sysenter && *a == 6 {
+        return Some("no SYSENTER in long mode");
+    }
+    if insn.op() == Op::Sysretq && *b == GP && first.rip == case.gpr[1] {
+        return Some("SYSRET leaves an address that isn't canonical to the next fetch");
+    }
+    if insn.op() == Op::Lmsw {
+        return Some("KVM does LMSW in software");
+    }
+    if insn.op() == Op::Retf && *a == PF && matches!(*b, GP | SS) {
+        return Some("RETF reads the outer stack before it looks at the selectors");
+    }
+    if to_segment && insn.op() == Op::Pop {
         return Some("POP of a segment reads as many bytes as it moves the stack by");
     }
     if *a == DB && *b == DB && matches!(insn.operand(0), Some(Operand::Reg(Reg::SS))) {
@@ -119,7 +172,7 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
     if case.kernel && null_stack && *b == GP && matches!(second.end, End::Vector { code: Some(0), .. }) && *a != GP {
         return Some("a null SS may have any RPL");
     }
-    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq | Op::Retf) && *a == PF && *b == PF {
+    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) && *a == PF && *b == PF {
         return Some("the order IRET reads its frame in");
     }
     None
@@ -193,7 +246,13 @@ fn amd_keeps_upper_halves(
 }
 
 /// Faults of the instruction that both engines stopped at.
-fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn amd_faults_differently(
+    _case: &Case,
+    insn: &Insn,
+    first: &Outcome,
+    second: &Outcome,
+    differences: &[Difference],
+) -> Option<&'static str> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     if first.rip != second.rip {
         return None;
