@@ -43,14 +43,15 @@ pub fn check(unit: &Unit, key: &Key) {
     for (n, exit) in unit.exits.iter().enumerate() {
         rule!(exit.at % 4 == 0, "exit {n} can't be patched");
         let jump = all.iter().find(|i| i.next_ip() == u64::from(exit.at) + 4);
-        rule!(jump.is_some_and(|i| i.is_jmp_near() || i.is_jcc_near()), "exit {n} isn't a jump's displacement");
+        rule!(jump.is_some_and(|i| i.is_jmp_near() || i.is_jcc_near() || i.is_call_near()), "exit {n} isn't a jump's displacement");
         let landing = jump.and_then(|i| starts.get(&i.near_branch64())).copied().unwrap_or(usize::MAX);
         rule!(landing + 2 < all.len(), "exit {n} has no landing");
         let (target, number, call) = (&all[landing], &all[landing + 1], &all[landing + 2]);
         rule!(target.op0_register().full_register() == Register::R11 && target.immediate(1) == exit.target, "exit {n}'s target");
         rule!(number.op0_register() == Register::R10D && number.immediate(1) == n as u64, "exit {n}'s number");
         rule!(call.mnemonic() == Mnemonic::Call && area_word(call) == Some(area::stub::EXIT), "exit {n}'s call");
-        rule!(exit.target & !4095 == key.pc & !4095 && exit.kind == ExitKind::SamePage, "exit {n} leaves the page");
+        let same = exit.target & !4095 == key.pc & !4095;
+        rule!(same || exit.kind == ExitKind::OtherPage, "exit {n} leaves the page");
     }
 
     // Points, in order.
@@ -65,8 +66,8 @@ pub fn check(unit: &Unit, key: &Key) {
     let own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
     let mut ends = false;
     for i in &all {
-        ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch);
-        if i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
+        ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return);
+        if i.is_call_near() || i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
             let to = i.near_branch64();
             rule!(starts.contains_key(&to), "a jump into the middle of something at {:#x}", i.ip());
         }
@@ -92,7 +93,15 @@ pub fn check(unit: &Unit, key: &Key) {
                 rule!(area_word(i) == Some(area::stub::INDIRECT), "a jump to something else at {:#x}", i.ip());
                 continue;
             }
-            FlowControl::Return | FlowControl::Call => rule!(false, "a call or return at {:#x}", i.ip()),
+            FlowControl::Return => {
+                rule!(i.mnemonic() == Mnemonic::Ret && i.op_count() == 0, "a return at {:#x}", i.ip());
+                continue;
+            }
+            // What the check found is gone once a callee ran.
+            FlowControl::Call => {
+                allowed = None;
+                continue;
+            }
             FlowControl::Exception | FlowControl::Interrupt => rule!(false, "a trap at {:#x}", i.ip()),
             _ => {}
         }

@@ -204,6 +204,11 @@ impl Flags {
     /// At a block's entry.
     pub const HOST: Flags = Flags { host: true, saved: false, source: None };
 
+    /// Whether the host's flags are the only place.
+    pub fn only_host(self) -> bool {
+        self.host && !self.saved && self.source.is_none()
+    }
+
     /// For a point on the way out, when host flags are lost: `None` when they have to be recomputed first.
     pub fn record(self) -> Option<FlagsAt> {
         if self.host {

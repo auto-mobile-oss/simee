@@ -26,7 +26,7 @@ pub fn kernel() -> Key {
 /// A block's host code, checked by the rules.
 pub fn block(key: &Key, source: &[u8]) -> Option<(Unit, Counts)> {
     let (mut unit, mut counts) = (Unit::default(), Counts::default());
-    generate_counting(HostCpu::default(), &Model::ANDROID, key, source, &mut unit, &mut counts).ok()?;
+    generate_counting(HostCpu::default(), &Model::ANDROID, key, Some(7), source, &mut unit, &mut counts).ok()?;
     rules::check(&unit, key);
     Some((unit, counts))
 }

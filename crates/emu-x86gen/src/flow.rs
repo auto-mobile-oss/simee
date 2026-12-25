@@ -2,14 +2,14 @@
 //! keeps out of line.
 
 use emu_x86dec::{Insn, Op, Operand};
-use emu_x86math::{align_padding, page_tag};
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
-use crate::emit::{Alu, Asm, Bytes, NE, Opcode, Rm};
+use crate::emit::{Bytes, Opcode, Rm};
 use crate::flags::Flags;
+use crate::link::Go;
 use crate::mem::{Miss, Place};
 use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
-use crate::{Exit, ExitKind, Gen, area};
+use crate::{Gen, area};
 
 /// Where a block goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,11 +65,8 @@ pub(crate) enum Cold {
     },
     /// Asks for the exit's link.
     Landing(u16),
-    /// To a known address in another page.
-    Away {
-        at: u32,
-        target: u64,
-    },
+    /// Where the `call` whose displacement is at this offset goes, for an address in [`SCRATCH2`].
+    Indirect(u32),
 }
 
 /// A [`Cold`] path with what holds where it leaves the block's own code.
@@ -112,9 +109,8 @@ impl Gen<'_> {
                     self.asm.constant(SCRATCH, number.into());
                     self.call(area::stub::EXIT);
                 }
-                Cold::Away { at, target } => {
+                Cold::Indirect(at) => {
                     self.asm.land(at);
-                    self.asm.constant(SCRATCH2, target);
                     self.indirect();
                 }
             }
@@ -134,71 +130,14 @@ impl Gen<'_> {
         self.asm.modrm(Opcode::sized(0xff, 4), 2, Rm::area(stub), Bytes::None, &[]);
     }
 
-    /// Leaves for the address in [`SCRATCH2`], with the guest's flags in the host's.
-    fn indirect(&mut self) {
-        self.asm.constant(SCRATCH, self.key.mode.0.into());
-        self.asm.modrm(Opcode::sized(0xff, 4), 4, Rm::area(area::stub::INDIRECT), Bytes::None, &[]);
-    }
-
     /// The instruction at the point is the interpreter's.
     pub fn interpret(&mut self) {
         self.recorded_point();
         self.call(area::stub::INTERPRET);
     }
 
-    fn bring_back(&mut self) {
+    pub fn bring_back(&mut self) {
         self.flags.bring_back(&mut self.asm, self.counts);
-    }
-
-    /// Leaves for `target` when `condition` holds, or always. The guest's flags are in the host's.
-    pub fn exit(&mut self, condition: Option<u8>, target: u64) {
-        if page_tag(target) == page_tag(self.key.pc) {
-            let opcode: &[u8] = match condition {
-                Some(c) => &[0x0f, 0x80 | c],
-                None => &[0xe9],
-            };
-            pad(&mut self.asm, opcode.len() as u32);
-            self.asm.bytes(opcode);
-            let number = self.exits.len() as u16;
-            self.exits.push(Exit { at: self.asm.here(), kind: ExitKind::SamePage, target });
-            self.asm.bytes(&[0; 4]);
-            self.out_of_line(Cold::Landing(number));
-        } else if let Some(c) = condition {
-            let at = self.asm.jcc(c);
-            self.out_of_line(Cold::Away { at, target });
-        } else {
-            self.asm.constant(SCRATCH2, target);
-            self.indirect();
-        }
-    }
-
-    /// A jump back into the page asks whether somebody wants the vCPU. One that leaves it goes through a
-    /// stub that does.
-    fn poll_before(&mut self, target: u64) {
-        if page_tag(target) == page_tag(self.key.pc) && target <= self.key.pc.wrapping_add(self.guest.into()) {
-            self.poll();
-        }
-    }
-
-    fn poll(&mut self) {
-        let request = Rm::area(area::REQUEST);
-        if self.flags.host && !self.flags.saved && self.flags.source.is_none() {
-            // Without the flags, which are nowhere else: `jrcxz` looks at rcx only.
-            self.counts.flagless += 1;
-            self.asm.mov(SCRATCH2, RCX);
-            self.asm.load(RCX, request, 4);
-            self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
-            let at = self.asm.here() - 4;
-            self.asm.mov(RCX, SCRATCH2);
-            let on = self.asm.here();
-            self.out_of_line(Cold::Poll { at, on, spared: true });
-        } else {
-            self.flags.clobber(false, &mut self.asm, self.counts);
-            self.asm.alu_imm(Alu::Cmp, request, 0, 4);
-            let at = self.asm.jcc(NE);
-            let on = self.asm.here();
-            self.out_of_line(Cold::Poll { at, on, spared: false });
-        }
     }
 
     /// Emits the branch that ends the block.
@@ -207,37 +146,48 @@ impl Gen<'_> {
         let next = d.insn.next_pc();
         match flow {
             Flow::Jump(target) => {
-                self.poll_before(target);
+                if self.polls(target) {
+                    self.poll(false);
+                }
                 self.bring_back();
-                self.exit(None, target);
+                self.exit(Go::Jump, target);
             }
             Flow::Branch(condition, target) => {
-                self.poll_before(target);
+                if self.polls(target) || self.polls(next) {
+                    self.poll(false);
+                }
                 self.bring_back();
-                self.exit(Some(condition), target);
-                self.exit(None, next);
+                self.exit(Go::If(condition), target);
+                self.exit(Go::Jump, next);
             }
             Flow::CountZero(target) => {
-                self.poll_before(target);
+                if self.polls(target) || self.polls(next) {
+                    self.poll(false);
+                }
                 self.bring_back();
                 self.asm.bytes(&[0xe3, 0]);
                 let taken = self.asm.here() - 1;
-                self.exit(None, next);
+                self.exit(Go::Jump, next);
                 self.asm.land_short(taken);
-                self.exit(None, target);
+                self.exit(Go::Jump, target);
             }
             Flow::Call(target) => {
-                self.poll_before(target);
+                if self.polls(target) {
+                    self.poll(true);
+                }
                 self.push_return(next);
-                self.exit(None, target);
+                self.exit(Go::Call, target);
+                self.returned(next);
             }
             Flow::Return(drop) => {
+                self.poll(true);
                 let from = self.check(Place::Stack(0), READ);
                 self.bring_back();
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
                 self.move_stack(8 + i32::from(drop));
-                self.indirect();
+                self.constant_mode();
+                self.asm.bytes(&[0xc3]);
             }
             Flow::Indirect { call } => {
                 if let Some((place, access)) = d.shape.memory {
@@ -263,7 +213,14 @@ impl Gen<'_> {
                         Home::Area(m) => self.asm.load(SCRATCH2, m, 8),
                     }
                 }
-                self.indirect();
+                if call {
+                    // A `call` for the host's stack, whatever the guest calls.
+                    self.asm.bytes(&[0xe8, 0, 0, 0, 0]);
+                    self.out_of_line(Cold::Indirect(self.asm.here() - 4));
+                    self.returned(next);
+                } else {
+                    self.indirect();
+                }
             }
         }
     }
@@ -285,18 +242,10 @@ impl Gen<'_> {
 
     /// Goes on at `next`, where nothing branched.
     pub fn fall_through(&mut self, next: u64) {
+        if self.polls(next) {
+            self.poll(false);
+        }
         self.bring_back();
-        self.exit(None, next);
+        self.exit(Go::Jump, next);
     }
-}
-
-/// Makes the displacement of a jump with `opcode` bytes of opcode a multiple of 4.
-fn pad(asm: &mut Asm, opcode: u32) {
-    let nops: &[u8] = match align_padding(asm.here(), opcode) {
-        0 => &[],
-        1 => &[0x90],
-        2 => &[0x66, 0x90],
-        _ => &[0x0f, 0x1f, 0x00],
-    };
-    asm.bytes(nops);
 }

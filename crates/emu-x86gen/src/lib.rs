@@ -4,9 +4,8 @@
 //! it builds and is tested on every host.
 //!
 //! [`generate`] translates 64-bit integer code. A block ends before an instruction it doesn't know, with a call
-//! of [`area::stub::INTERPRET`]. Not built yet: vector and x87 instructions (`vector.rs`), one check for several
-//! accesses (`group.rs`), and what `link.rs` is for: links to other pages and returns through the
-//! host's `call` and `ret`. Until then calls are jumps, and whatever leaves the page goes through [`area::stub::INDIRECT`].
+//! of [`area::stub::INTERPRET`]. Not built yet: vector and x87 instructions (`vector.rs`), and one check for
+//! several accesses (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -234,9 +233,10 @@ pub struct Interpret;
 /// The most guest instructions in a block.
 pub const MAX_INSTRUCTIONS: usize = 64;
 
-/// Translates from `key.pc`, whose bytes up to the end of the page are `source`.
-pub fn generate(host: HostCpu, model: &Model, key: &Key, source: &[u8], out: &mut Unit) -> Result<(), Interpret> {
-    generate_counting(host, model, key, source, out, &mut Counts::default())
+/// Translates from `key.pc`, whose bytes up to the end of the page are `source`. `page` is the number of
+/// its page, for [`Unit::outer`].
+pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret> {
+    generate_counting(host, model, key, page, source, out, &mut Counts::default())
 }
 
 /// [`generate`], adding to `counts` how it kept the guest's flags.
@@ -244,6 +244,7 @@ pub fn generate_counting(
     _: HostCpu,
     model: &Model,
     key: &Key,
+    page: Option<u32>,
     source: &[u8],
     out: &mut Unit,
     counts: &mut Counts,
@@ -287,7 +288,9 @@ pub fn generate_counting(
     } else if !ended {
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
+    let outer = page.map(|number| g.outer(number));
     g.finish();
+    out.outer = outer;
     Ok(())
 }
 

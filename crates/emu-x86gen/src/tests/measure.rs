@@ -37,7 +37,7 @@ fn speed_translate() {
     // What a block can't start with is passed over by its length, or by a byte.
     let past = |key: &Key, page: &[u8]| decode(&Model::EVERY, Mode::Bits64, page, key.pc).map_or(1, |i| i.len());
     blocks(code, |key, page| {
-        if generate_counting(HostCpu::default(), &Model::ANDROID, key, page, &mut unit, &mut counts).is_err() {
+        if generate_counting(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit, &mut counts).is_err() {
             skipped += 1;
             return past(key, page);
         }
@@ -71,7 +71,7 @@ fn speed_translate() {
         let start = Instant::now();
         let mut count = 0u64;
         blocks(code, |key, page| {
-            let done = generate(HostCpu::default(), &Model::ANDROID, key, page, &mut unit);
+            let done = generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit);
             count += 1;
             if done.is_ok() { unit.source_len.into() } else { past(key, page) }
         });
