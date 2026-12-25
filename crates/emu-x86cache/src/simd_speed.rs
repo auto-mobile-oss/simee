@@ -294,15 +294,12 @@ const GROUPS: usize = 1 << 16;
 const EMPTY: u8 = 0;
 const GONE: u8 = 1;
 
-#[cfg(target_arch = "x86_64")]
+/// A bit for each tag that is `tag`. 16 comparisons that the compiler makes one of: a crate without `unsafe` can't call the
+/// intrinsics, those of SSE2 included.
 fn equal_simd(words: [u64; 2], tag: u8) -> u32 {
-    use std::arch::x86_64::{_mm_cmpeq_epi8, _mm_movemask_epi8, _mm_set_epi64x, _mm_set1_epi8};
-    let all = _mm_set_epi64x(words[1] as i64, words[0] as i64);
-    _mm_movemask_epi8(_mm_cmpeq_epi8(all, _mm_set1_epi8(tag as i8))) as u32
-}
-#[cfg(not(target_arch = "x86_64"))]
-fn equal_simd(words: [u64; 2], tag: u8) -> u32 {
-    equal_words(words, tag)
+    let bytes = (u128::from(words[0]) | u128::from(words[1]) << 64).to_le_bytes();
+    let hits: [u8; 16] = std::array::from_fn(|i| if bytes[i] == tag { 0xff } else { 0 });
+    (0..16).fold(0, |all, i| all | u32::from(hits[i] >> 7) << i)
 }
 
 /// The same, 8 at a time. Exact.

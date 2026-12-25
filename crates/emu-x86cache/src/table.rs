@@ -112,6 +112,7 @@ pub struct Writer {
 }
 
 impl Writer {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.blocks
     }
@@ -242,12 +243,14 @@ impl Table {
         w.blocks -= gone;
     }
 
+    #[cfg(test)]
     /// Puts `block` in the place of the key's. A lookup finds one or the other.
     pub fn replace(&self, w: &mut Writer, key: Packed, block: Block) {
         let i = Self::index(key.hash(), self.buckets.load(Relaxed));
         self.change(w, i, |all| all.iter_mut().filter(|(k, _)| *k == key).for_each(|(_, b)| *b = block));
     }
 
+    #[cfg(test)]
     /// Takes out all that `keep` is false for.
     pub fn retain(&self, w: &mut Writer, keep: impl Fn(Block) -> bool) {
         for i in 0..self.buckets.load(Relaxed) as usize {

@@ -33,6 +33,7 @@
 
 mod books;
 mod cache;
+#[cfg(test)]
 mod finder;
 mod grace;
 mod host;
