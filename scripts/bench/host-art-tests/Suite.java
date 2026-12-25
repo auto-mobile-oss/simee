@@ -7,7 +7,9 @@
 //                     "suite tests=N passed=P failed=F ms=X" (X: the tests alone, in-process)
 //
 // The tests stay inside what host ART runs today with layoutlib's natives (docs/research/host-art.md
-// section 9): no text measuring, no SQLite, no Binder.
+// section 9): no Binder.
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -22,6 +24,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
 import android.text.SpannableStringBuilder;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.StyleSpan;
 import android.util.ArrayMap;
@@ -141,6 +145,36 @@ public class Suite {
       check(Patterns.WEB_URL.matcher("https://example.com/x").matches(), "url");
       eq("aGVsbG8gc2ltZWU=", Base64.encodeToString("hello simee".getBytes(), Base64.NO_WRAP));
     }
+
+    // Sizes depend on the fonts, which differ between the two arms: only what holds for any.
+    public void testMeasureAndWrap() {
+      TextPaint p = new TextPaint();
+      p.setTextSize(20);
+      float one = p.measureText("hello world");
+      check(one > 20 && p.measureText("hello world hello world") > 2 * one, "one line measures " + one);
+      String text = "hello world hello world";
+      StaticLayout l = StaticLayout.Builder.obtain(text, 0, text.length(), p, (int) Math.ceil(one)).build();
+      eq(2, l.getLineCount());
+      eq(12, l.getLineStart(1));
+      check(l.getHeight() > 20, "height " + l.getHeight());
+    }
+  }
+
+  public static class DatabaseTests {
+    public void testInMemory() {
+      SQLiteDatabase db = SQLiteDatabase.create(null);
+      db.execSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+      db.beginTransaction();
+      for (int i = 0; i < 200; i++) db.execSQL("INSERT INTO t (name) VALUES (?)", new Object[] {"n" + i});
+      db.setTransactionSuccessful();
+      db.endTransaction();
+      try (Cursor c = db.rawQuery("SELECT id, name FROM t WHERE name = ?", new String[] {"n41"})) {
+        check(c.moveToFirst(), "a row");
+        eq(42, c.getInt(0));
+        eq("n41", c.getString(1));
+      }
+      db.close();
+    }
   }
 
   public static class CollectionTests {
@@ -238,8 +272,8 @@ public class Suite {
   }
 
   static final Class<?>[] CLASSES = {
-    UriTests.class, ParcelTests.class, JsonTests.class, TextTests.class, CollectionTests.class,
-    GraphicsTests.class, LooperTests.class,
+    UriTests.class, ParcelTests.class, JsonTests.class, TextTests.class, DatabaseTests.class,
+    CollectionTests.class, GraphicsTests.class, LooperTests.class,
   };
 
   public static void main(String[] args) throws Exception {

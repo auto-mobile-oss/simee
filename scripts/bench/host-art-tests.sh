@@ -6,9 +6,10 @@
 #                                   [--port N] [--cores N] [--ram MB] [--cache DIR]
 #                                   [--rounds N] [--quick] [--out DIR] [--no-quiet-gate]
 #
-# The tests: scripts/bench/host-art-tests/Suite.java, 16 tests of plain framework code (Uri,
-# Parcel and Bundle, JSON, text spans and patterns, ArrayMap and sparse arrays, Matrix, Path,
-# drawing into a Bitmap, a Looper and Handler), one dex that runs unchanged on both arms.
+# The tests: scripts/bench/host-art-tests/Suite.java, 18 tests of plain framework code (Uri,
+# Parcel and Bundle, JSON, text spans, patterns and layout, SQLite, ArrayMap and sparse arrays,
+# Matrix, Path, drawing into a Bitmap, a Looper and Handler), one dex that runs unchanged on both
+# arms.
 #
 #   host-art  R8's host ART 15 with the image's boot jars and layoutlib 15.0.1's libandroid_runtime
 #             (scripts/host-art/lib.sh, pinned and sha1-checked, cached under --cache); each run is
@@ -216,4 +217,4 @@ for BENCH_ROUND in $(seq 1 "$([ "$BENCH_QUICK" = 1 ] && echo 1 || echo "$BENCH_R
   done
   bench_checkpoint "host ART,emu"
 done
-bench_finish "host ART,emu" "Image: $IMAGE_DIR (${build:-unknown}); the same 16-test dex (scripts/bench/host-art-tests/Suite.java) on R8's host ART 15 with layoutlib 15.0.1 and on emu ($cores vCPUs, $ram MB, warm boots after an unmeasured first boot, app_process). $runs fresh processes per arm and round."
+bench_finish "host ART,emu" "Image: $IMAGE_DIR (${build:-unknown}); the same 18-test dex (scripts/bench/host-art-tests/Suite.java) on R8's host ART 15 with layoutlib 15.0.1 and on emu ($cores vCPUs, $ram MB, warm boots after an unmeasured first boot, app_process). $runs fresh processes per arm and round."
