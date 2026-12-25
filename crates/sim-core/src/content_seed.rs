@@ -457,9 +457,7 @@ pub fn photo_scripts(photo: &[u8], id: i64) -> Vec<String> {
         .enumerate()
         .map(|(i, piece)| format!("printf %s {} | xxd -r -p {} {PHOTO_FILE}", hex(piece), if i == 0 { ">" } else { ">>" }))
         .collect();
-    let row = format!(
-        "raw_contact_id={id} AND mimetype_id=(SELECT _id FROM mimetypes WHERE mimetype='vnd.android.cursor.item/photo')"
-    );
+    let row = format!("raw_contact_id={id} AND mimetype_id=(SELECT _id FROM mimetypes WHERE mimetype='vnd.android.cursor.item/photo')");
     let update = sqlite(
         CONTACTS_DB,
         &format!(
@@ -541,7 +539,10 @@ mod tests {
         assert_eq!(plan(json!({"reset": true})).reset, Kind::ALL);
         let one = plan(json!({"reset": true, "call_log": []}));
         assert_eq!(one.reset, [Kind::CallLog]);
-        assert_eq!(one.remove(Kind::CallLog).argv().join(" "), "content delete --uri content://call_log/calls --where subscription_component_name='simee.seed'");
+        assert_eq!(
+            one.remove(Kind::CallLog).argv().join(" "),
+            "content delete --uri content://call_log/calls --where subscription_component_name='simee.seed'"
+        );
     }
 
     #[test]

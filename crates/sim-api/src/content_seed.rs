@@ -381,7 +381,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let bad = dir.join("a.gif");
         std::fs::write(&bad, b"GIF89a").unwrap();
-        for (path, says) in [(bad.to_str().unwrap(), "PNG or JPEG"), ("a.png", "absolute path"), ("/nope/a.png", "contacts[0].photo_path")] {
+        for (path, says) in [(bad.to_str().unwrap(), "PNG or JPEG"), ("a.png", "absolute path"), ("/nope/a.png", "contacts[0].photo_path")]
+        {
             let e = seeded(&Phone::default(), &json!({"contacts": [{"name": "A", "photo_path": path}]})).expect_err("refused");
             assert!(e.contains(says), "{e}");
         }
