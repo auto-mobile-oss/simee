@@ -5348,6 +5348,51 @@
     },
     {
       "deprecated": null,
+      "description": "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "begin",
+              "status",
+              "end"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "record_calls",
+      "parameters": "device, action(begin|status|end), name?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. Needs no device",
       "input_schema": {
         "properties": {
@@ -5529,6 +5574,72 @@
       },
       "name": "demo_render",
       "parameters": "clip, out, quality?, overwrite?, dry_run?, benchmarks?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Builds a project's app with its own build tool and answers the artifact, for `install` (#4784): {status: built|failed|timeout|no_artifact, built, tool, target_os, artifact, artifacts: [path], errors: [line], exit_code, duration_ms, command, output (its end), output_truncated}. A build that fails answers normally with `built: false`, `errors` (its first error lines, else its last lines) and the envelope's `failure`. `project` is the project's directory, or its .xcodeproj or .xcworkspace. The tool is the one `tool` names, else the one an option belongs to, else the only one the directory shows. Xcode (macOS) builds `scheme` unsigned for `target_os`'s (ios) simulator, any or the one whose UDID is `simulator`, in `configuration` (Debug), with derived data in `derived_data` (`build/SimeeDerivedData` beside the project). Gradle runs `<module>:assemble<Variant>` (module `app`, variant `debug`) with the project's wrapper and answers that variant's APKs, newest first (`debug` answers every flavor's; an unsigned one can't be installed and isn't answered). Bazel builds the label `target` with `--config=<configuration>` (default: `android` where the workspace defines it), and gives a `.app` when `target_os` is an Apple one. One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
+      "input_schema": {
+        "properties": {
+          "configuration": {
+            "type": "string"
+          },
+          "derived_data": {
+            "type": "string"
+          },
+          "module": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "scheme": {
+            "type": "string"
+          },
+          "simulator": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "target_os": {
+            "enum": [
+              "ios",
+              "tvos",
+              "watchos",
+              "visionos",
+              "android"
+            ],
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 1200,
+            "description": "seconds",
+            "type": "integer"
+          },
+          "tool": {
+            "enum": [
+              "auto",
+              "xcode",
+              "gradle",
+              "bazel"
+            ],
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "type": "object"
+      },
+      "name": "build_app",
+      "parameters": "project, tool?(auto|xcode|gradle|bazel), target_os?(ios|tvos|watchos|visionos|android), configuration?, timeout_s?(1200), scheme?, simulator?, derived_data?, module?, variant?, target?",
       "platforms": [
         "Android",
         "iOS"
@@ -6036,7 +6147,10 @@
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused; Android only",
-            "type": "string"
+            "type": [
+              "string",
+              "object"
+            ]
           },
           "hold_ms": {
             "description": "milliseconds",
@@ -6161,7 +6275,10 @@
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused; Android only",
-            "type": "string"
+            "type": [
+              "string",
+              "object"
+            ]
           },
           "inset": {
             "type": "number"
@@ -8166,7 +8283,7 @@
     },
     {
       "deprecated": null,
-      "description": "Dynamic Type size (name or 0-11). Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back",
+      "description": "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back",
       "input_schema": {
         "properties": {
           "device": {
@@ -8187,13 +8304,12 @@
           "size": {}
         },
         "required": [
-          "device",
-          "size"
+          "device"
         ],
         "type": "object"
       },
       "name": "content_size",
-      "parameters": "device, size; iOS: set?",
+      "parameters": "device, size?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8288,7 +8404,10 @@
             "type": "string"
           },
           "bounds": {
-            "type": "object"
+            "type": [
+              "object",
+              "array"
+            ]
           },
           "bundle_id": {
             "description": "give one of `task`, `bundle_id`; Android: or `package`",
@@ -8328,7 +8447,10 @@
           },
           "task": {
             "description": "give one of `task`, `bundle_id`",
-            "type": "integer"
+            "type": [
+              "integer",
+              "string"
+            ]
           }
         },
         "required": [
@@ -8768,9 +8890,14 @@
               "off",
               "priority",
               "alarms",
-              "none"
+              "none",
+              true,
+              false
             ],
-            "type": "string"
+            "type": [
+              "string",
+              "boolean"
+            ]
           },
           "platform": {
             "enum": [
@@ -9383,7 +9510,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before anything is sent. Returns {id, revision, device_revision}. A device's own conflict answer comes back as its error text. dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or {event: null, timed_out: true}. One connection per device, kept between calls; a broken one is reported and dropped, never replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
+      "description": "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before anything is sent. Returns {id, revision, device_revision}. A /state patch is refused when the user changed any value since, with what changed and the revision to rebuild on. dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or {event: null, timed_out: true}. One connection per device, kept between calls; a broken one is reported and dropped, never replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
       "input_schema": {
         "properties": {
           "action": {
@@ -9805,16 +9932,9 @@
             "type": "string"
           },
           "text_size": {
-            "examples": [
-              [
-                "frames.fps p50 >= 55 error",
-                "cpu.pct mean <= 80"
-              ]
-            ],
             "type": [
               "string",
-              "object",
-              "array"
+              "integer"
             ]
           },
           "voiceover": {
@@ -12614,15 +12734,23 @@
     },
     {
       "deprecated": null,
-      "description": "The screens of an app that simee has seen and the calls that led from one to the next, for the app in front or bundle_id. Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab, window or activity), not the app's own route. explore learns by itself; record starts learning from every tap, swipe, button, key, link and launch sent to this device by any caller, each taking two or three screen reads longer, until stop. clear forgets the app. Answers {app, current (the screen in front, null when it isn't known), start, recording, screens: [{id, source, activity, visits, first_seen_ms, last_seen_ms}], transitions: [{id, from, to, method, params, replayable, count, failures, last_seen_ms}]}. A tap at pixels is kept as the element's selector. Typed text and a link's query aren't kept, and such a transition isn't replayable. Kept per app under `<state dir>/nav/screens/`, for every device of the platform",
+      "description": "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
       "input_schema": {
         "properties": {
           "action": {
             "enum": [
-              "read",
-              "record",
-              "stop",
-              "clear"
+              "list",
+              "select",
+              "dismiss"
+            ],
+            "type": "string"
+          },
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
             ],
             "type": "string"
           },
@@ -12632,6 +12760,9 @@
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "label": {
             "type": "string"
           },
           "package": {
@@ -12650,138 +12781,13 @@
           }
         },
         "required": [
-          "device"
+          "device",
+          "action"
         ],
         "type": "object"
       },
-      "name": "nav_graph",
-      "parameters": "device, action?(read|record|stop|clear), bundle_id?; iOS: set?",
-      "platforms": [
-        "Android",
-        "iOS"
-      ]
-    },
-    {
-      "deprecated": null,
-      "description": "Goes to a screen nav_graph knows by replaying the calls that led there: the cheapest known way, which may go back the way a tap came or start the app again. Each step's screen is read; one that ends elsewhere is counted against that transition and the way is planned again from there. An element off the screen is scrolled to. via: a transition's id, to go to where it starts and through it alone. The app (bundle_id, else the one in front) is launched when it isn't in front. Answers {reached, screen, current, path: the screens passed, steps, duration_ms, error? when it wasn't reached}",
-      "input_schema": {
-        "properties": {
-          "bundle_id": {
-            "description": "Android: or `package`",
-            "type": "string"
-          },
-          "device": {
-            "description": "UDID, name or `booted`",
-            "type": "string"
-          },
-          "package": {
-            "type": "string"
-          },
-          "platform": {
-            "enum": [
-              "ios",
-              "android"
-            ],
-            "type": "string"
-          },
-          "screen": {
-            "description": "give one of `screen`, `via`",
-            "type": "string"
-          },
-          "set": {
-            "description": "iOS only",
-            "type": "string"
-          },
-          "timeout_ms": {
-            "description": "milliseconds; 30000, at most 300000",
-            "type": "integer"
-          },
-          "via": {
-            "description": "give one of `screen`, `via`",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "device"
-        ],
-        "type": "object"
-      },
-      "name": "navigate_to",
-      "parameters": "device, screen | via, bundle_id?, timeout_ms?(30000, at most 300000); iOS: set?",
-      "platforms": [
-        "Android",
-        "iOS"
-      ]
-    },
-    {
-      "deprecated": null,
-      "description": "Presses its way through an app and keeps the screens it finds for nav_graph and navigate_to. It really presses: a button that sends, buys or deletes does so. It leaves text fields and switches alone, answers permission prompts with accept, goes back from a screen with nothing left to press, and starts the app again when it leaves it. strategy: weighted (score, novelty and coverage), breadth-first (the best score) or depth-first (what was never pressed first). mode discover favors what is new; validate replays each known transition instead and says which still hold. reset starts the app again every reset_every interactions. dry_run sends nothing and answers what it would press first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]}",
-      "input_schema": {
-        "properties": {
-          "bundle_id": {
-            "description": "Android: or `package`",
-            "type": "string"
-          },
-          "device": {
-            "description": "UDID, name or `booted`",
-            "type": "string"
-          },
-          "dry_run": {
-            "type": "boolean"
-          },
-          "max_interactions": {
-            "description": "50, at most 1000",
-            "type": "integer"
-          },
-          "mode": {
-            "enum": [
-              "hybrid",
-              "discover",
-              "validate"
-            ],
-            "type": "string"
-          },
-          "package": {
-            "type": "string"
-          },
-          "platform": {
-            "enum": [
-              "ios",
-              "android"
-            ],
-            "type": "string"
-          },
-          "reset": {
-            "type": "boolean"
-          },
-          "reset_every": {
-            "default": 15,
-            "type": "integer"
-          },
-          "set": {
-            "description": "iOS only",
-            "type": "string"
-          },
-          "strategy": {
-            "enum": [
-              "weighted",
-              "breadth-first",
-              "depth-first"
-            ],
-            "type": "string"
-          },
-          "timeout_ms": {
-            "description": "milliseconds; 300000, at most 3600000",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "device"
-        ],
-        "type": "object"
-      },
-      "name": "explore",
-      "parameters": "device, bundle_id?, max_interactions?(50, at most 1000), timeout_ms?(300000, at most 3600000), strategy?(weighted|breadth-first|depth-first), mode?(hybrid|discover|validate), reset?, reset_every?(15), dry_run?; iOS: set?",
+      "name": "share_sheet",
+      "parameters": "device, action(list|select|dismiss), label?, bundle_id?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
