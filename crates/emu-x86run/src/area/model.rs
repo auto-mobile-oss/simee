@@ -8,7 +8,7 @@ use emu_x86cache::BlockId;
 use emu_x86walk::{Page, Size, offset_mask};
 
 use super::*;
-use crate::second::{SLOTS, Slot};
+use crate::second::{SETS, SLOTS, Slot};
 
 /// Reproducible, and good enough (Knuth's MMIX).
 struct Random(u64);
@@ -399,5 +399,26 @@ fn another_process_finds_nothing_of_the_kernels_that_is_not_global() {
         let left = (0..area::TLB_ENTRIES as usize).filter(|i| area.get(area::KERNEL_TLB + 32 * i) == KERNEL | (*i as u64) << 12).count();
         assert_eq!(left, usize::from(pages == 1 + u64::from(MOST_LOCALS)), "{pages}");
         assert_eq!(area.get(area::STACK_ENTRY[0]), area::KEPT_EMPTY);
+    }
+}
+
+/// The random addresses hardly fill a set with small pages alone, where only that set is looked at.
+#[test]
+fn a_page_goes_from_whichever_way_it_is_in() {
+    for way in 0..WAYS as u64 {
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
+        area.select(1);
+        let address = |i: u64| KERNEL | (i * SETS as u64 * 4096);
+        for i in 0..WAYS as u64 {
+            let page =
+                Page { frame: i << 12, size: Size::Small, writable: true, user: false, no_execute: false, global: true, dirty: true };
+            area.insert(address(i), Entry { base: address(i), pcid: 1, page }, HostPage { address: 1 << 40, stamp: 1 }, true);
+        }
+        let all = tables(&area).second;
+        let first = set_of(address(0), 1) * WAYS;
+        assert!(all[first..first + WAYS].iter().all(Option::is_some), "one set has them all");
+        area.flush(Flush::Page { va: address(way), pcid: 1 });
+        let left: Vec<u64> = tables(&area).second.iter().flatten().map(Slot::va).collect();
+        assert_eq!(left, (0..WAYS as u64).filter(|i| *i != way).map(address).collect::<Vec<_>>());
     }
 }

@@ -66,7 +66,8 @@ check "this run's own jobs don't count" "linux_pool=fly ns_jobs=,kvm-arm64-smoke
 
 # A running Namespace job counts as free when its usual run ends within the soon window (25 s).
 now="$(date +%s)"
-stamp() { date -u -d "@$((now - $1))" +%Y-%m-%dT%H:%M:%SZ; }
+# jq, since BSD and GNU `date` take a time in different flags.
+stamp() { jq -nr --argjson t "$((now - $1))" '$t | todate'; }
 namejobs() { # id, then one "status label name age" per job (age: seconds since it started)
   local id=$1 out="" sep=""
   shift
