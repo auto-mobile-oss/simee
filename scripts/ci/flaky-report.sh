@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The tests that passed only on nextest's retry, from the JUnit report one nextest run wrote
-# (#3943): a ::warning:: annotation each and a list in the job summary. Warns only: always exits 0.
+# The tests that passed only on nextest's retry (#3943) and those that failed every try (#4324), from
+# the JUnit report one nextest run wrote: a ::warning:: or an ::error title=failed test:: annotation
+# each and a list in the job summary. Reports only: always exits 0 (nextest failed the job already).
 #
 #   scripts/ci/flaky-report.sh [report]      # default target/nextest/ci/junit.xml
 #
@@ -24,7 +25,7 @@ if [ "$rc" != 0 ]; then
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   # The annotations are for the log; the summary gets the Markdown only.
-  grep -v '^::warning' <<<"$out" >>"$GITHUB_STEP_SUMMARY"
+  grep -vE '^::(warning|error) ' <<<"$out" >>"$GITHUB_STEP_SUMMARY"
   echo >>"$GITHUB_STEP_SUMMARY"
 fi
 exit 0

@@ -1048,7 +1048,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
          native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \
          app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, \
-         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Within 500 ms of an \
+         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Frames only the system's bars draw (a \
+         download's icon in the status bar) don't keep native waiting: from 600 ms on it asks the guest which windows draw, and answers \
+         the bars in ignored; a wait that times out names what was drawing. Within 500 ms of an \
          input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the \
          input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false \
          skips that. criterion jank (Android, stock only; #4477, native: #4556) swaps that for AutoMobile's reading of the app's \
@@ -1465,14 +1467,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          code: 0|-2|-1|-3|-4 (`am instrument`'s status codes), current, duration_ms, stack?}], notes?, backend_used}. A run whose tests fail answers normally with `passed: false`; \
          a test that calls `System.exit`, hangs past `timeout_s` or takes the runtime down is reported as that (`exit`, `timeout`, `crash`, with the test it was in) and never as a pass. \
          A class the process died before, one that can't load and one D8 refused are each an error naming the class (`test` is `<class>`). \
-         Two backends: native is host ART, Android's runtime as a process on this host (Linux x86_64 only; any other host answers `unsupported` and says why). Give it `project` and `module` and it \
+         Two backends: native is host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac; any other host answers `unsupported` and says why). Give it `project` and `module` and it \
          builds the module's tests and dexes them itself (`prepare_ms`, `prepared_with`: `bazel`, its `:tests_dex` target, for a module whose Bazel package has `:tests`; else `gradle`, or with a `task`, which also takes python3, a JDK, the SDK's build tools and `platforms;android-35`), with `framework` on for an Android module; or give it `tests`, the dex, \
          jar or APK files holding the test classes (`scripts/host-art/test-dex.py` makes them), and `classpath` the dex the tests need (the app, its libraries, JUnit; a zip of \
          Java class files is refused with the D8 command), `filter` `Class`, `Class#method` or `pkg.*` (`*` any run of characters), `jobs` how many processes share the classes (default: the host's physical cores, 1 for a filter that names one class, and never more than there are classes; \
          above 1, one process lists the classes, then each shard runs side by side with its own deadline), `cwd` where the tests run (a module's own directory, as Gradle runs them). \
-         JUnit 3, JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts the `api` (35) system image's android.* on the boot \
-         classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, \
-         about 92 MB of a 979 MB archive) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. \
+         JUnit 3, JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts a system image's android.* on the boot \
+         classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`; an `api` other than the host's one is refused) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, \
+         about 92 MB of a 979 MB archive; on a Mac simee's own build of Android 16's) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. \
          Stock is the project's own build tool: `project` (its directory) and `module` (`:protocol`, `:playground:demos`). A module whose directory is a Bazel package runs `bazel test` on its `:tests` target, on a plain JVM \
          with Robolectric (`bazel`: {command, target, test_ms}; `jobs` forces that many shards, else the target's own). Any other module, or a call with a `task`, runs its Gradle unit test task (`gradle`: {command, task, reports}; `task` is by default `testDebugUnitTest` for an Android module, else `test`): it runs \
          `clean<Task>` and the task with the build cache off, and reads the JUnit XML reports it writes (an assumption failure is `ignored` there). `auto` runs native when the host and runtime allow it, \
@@ -2169,7 +2171,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          through), amplitude (0-1, null for the default), effect? (click, tick...; primitives joined by commas), pattern? (a \
          waveform's steps), repeat?, played_ms? (how long it ran), status? (finished, cancelled_by_user, ignored_background...), \
          usage?, package?, uid?, reason?}. Read from the vibrator service's history (`dumpsys vibrator_manager`, API 30: \
-         `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
+         `dumpsys vibrator`), which is bounded: a long recording loses its oldest events. Returns {recording, \
          since?, count?, collapsed?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. From API 35 the service keeps only a \
          number for the middle of a run of one repeated vibration: it is collapsed_before on the event that ends the run, collapsed is their \
          sum, and neither is in count. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \

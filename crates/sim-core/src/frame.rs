@@ -67,33 +67,12 @@ pub fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
 /// [`encode_png`] for RGBA rows held elsewhere (a capture shared with the display stream), with no
 /// copy into a [`Frame`] first.
 ///
-/// `Fastest` is fdeflate with the `Up` filter alone. `Fast` also filters each row five ways and
-/// keeps the smallest, which on a 1206x2622 home screen costs 1.3x the time for a file half the
+/// [`sim_png`] compresses strips of the picture on up to four threads, with fdeflate and the `Up`
+/// filter alone, as the `png` crate's `Fastest` does on one. `Fast` also filters each row five ways
+/// and keeps the smallest, which on a 1206x2622 home screen costs 1.3x the time for a file half the
 /// size (`examples/frame_bench.rs`); a screenshot goes to a local file or a socket, so time wins.
 pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    // One pass drops alpha and ANDs the alpha bytes together (0xff only if all are); a frame with
-    // real alpha throws the RGB copy away, which is rare.
-    // A zeroed Vec this size comes straight from the allocator's zeroed pages: no fill pass.
-    let mut rgb = vec![0u8; rgba.len() / 4 * 3];
-    let mut alpha = 0xffu8;
-    for (d, p) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
-        *d = [p[0], p[1], p[2]];
-        alpha &= p[3];
-    }
-    let (color, data) = if alpha == 0xff { (png::ColorType::Rgb, rgb.as_slice()) } else { (png::ColorType::Rgba, rgba) };
-    deflate(width, height, color, data)
-}
-
-/// Compresses 8-bit `data` of `color` into a PNG with the fastest settings.
-fn deflate(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Result<Vec<u8>, String> {
-    // Fastest output is about half its input; sized for that, and the Vec grows if it is not.
-    let mut out = Vec::with_capacity(data.len() / 2 + 1024);
-    let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(color);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fastest);
-    encoder.write_header().and_then(|mut w| w.write_image_data(data)).map_err(|e| e.to_string())?;
-    Ok(out)
+    sim_png::encode(width, height, sim_png::Pixels::Rgba(rgba)).map_err(|e| e.to_string())
 }
 
 /// An opaque frame as tightly packed RGB, converted from a BGRA surface in the one pass that
@@ -114,7 +93,7 @@ pub struct RgbFrame {
 pub struct PngStages {
     /// The BGRA to RGB pass (from [`RgbFrame::convert`]).
     pub convert: Duration,
-    /// Filtering, deflate and the write into the output buffer (the `png` crate does them as one).
+    /// Filtering, deflate and joining the strips (`sim_png` does them as one).
     pub deflate: Duration,
 }
 
@@ -144,7 +123,7 @@ impl RgbFrame {
     /// The PNG [`encode_rgba`] writes for the same opaque pixels, with the stage timings.
     pub fn encode_png(&self) -> Result<(Vec<u8>, PngStages), String> {
         let start = Instant::now();
-        let png = deflate(self.width, self.height, png::ColorType::Rgb, &self.rgb)?;
+        let png = sim_png::encode(self.width, self.height, sim_png::Pixels::Rgb(&self.rgb)).map_err(|e| e.to_string())?;
         Ok((png, PngStages { convert: self.convert, deflate: start.elapsed() }))
     }
 }
@@ -159,8 +138,11 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Decodes an 8-bit RGB or RGBA PNG (what [`encode_png`] writes) into a [`Frame`], opaque where the
-/// PNG has no alpha.
+/// PNG has no alpha. One [`encode_png`] wrote is read on several threads.
 pub fn decode_png(png: &[u8]) -> Result<Frame, String> {
+    if let Some(sim_png::Decoded { width, height, rgba }) = sim_png::decode(png) {
+        return Ok(Frame { width, height, rgba });
+    }
     let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0; reader.output_buffer_size().ok_or("the PNG is too large to decode")?];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
@@ -196,23 +178,40 @@ pub fn shrink_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
 pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Option<Frame> {
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    if y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
+    if w == 0 || y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
         return None;
     }
     let mut rgba = vec![0u8; w * h * 4];
-    for (row, out) in rgba.chunks_exact_mut(w * 4).enumerate() {
-        for (col, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let c = i32::from(y[row * w + col]) - 16;
-            let d = i32::from(u[row / 2 * cw + col / 2]) - 128;
-            let e = i32::from(v[row / 2 * cw + col / 2]) - 128;
-            let luma = 298 * c + 128;
-            px[0] = ((luma + 459 * e) >> 8).clamp(0, 255) as u8;
-            px[1] = ((luma - 55 * d - 136 * e) >> 8).clamp(0, 255) as u8;
-            px[2] = ((luma + 541 * d) >> 8).clamp(0, 255) as u8;
-            px[3] = 0xff;
+    // Each chroma row at full width, so a row is a plain walk over four slices, which the compiler
+    // turns into vector code (#5155).
+    let (mut wide_u, mut wide_v) = (vec![0u8; cw * 2], vec![0u8; cw * 2]);
+    for (row, (out, y)) in rgba.chunks_exact_mut(w * 4).zip(y.chunks_exact(w)).enumerate() {
+        if row % 2 == 0 {
+            widen(&u[row / 2 * cw..], &mut wide_u);
+            widen(&v[row / 2 * cw..], &mut wide_v);
+        }
+        for (((px, &y), &u), &v) in out.as_chunks_mut::<4>().0.iter_mut().zip(y).zip(&wide_u).zip(&wide_v) {
+            // R = (298c + 459e + 128) / 256, G = (298c - 55d - 136e + 128) / 256 and B = (298c + 541d +
+            // 128) / 256, with the multiples of 256 taken out of each: what is left fits 16 bits, and
+            // plain x86-64 multiplies those in vectors but not 32-bit numbers (#5158).
+            let (c, d, e) = (i16::from(y) - 16, i16::from(u) - 128, i16::from(v) - 128);
+            let luma = 42 * c + 128;
+            *px = [
+                (c + 2 * e + ((luma - 53 * e) >> 8)).clamp(0, 255) as u8,
+                (c - e + ((luma - 55 * d + 120 * e) >> 8)).clamp(0, 255) as u8,
+                (c + 2 * d + ((luma + 29 * d) >> 8)).clamp(0, 255) as u8,
+                0xff,
+            ];
         }
     }
     Some(Frame { width, height, rgba })
+}
+
+/// Each sample twice, until `wide` is full.
+fn widen(samples: &[u8], wide: &mut [u8]) {
+    for (pair, &s) in wide.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+        *pair = [s; 2];
+    }
 }
 
 /// Linear light of each sRGB-encoded 8-bit level.
@@ -431,5 +430,39 @@ mod tests {
             }
         }
         assert!(from_i420_bt709(2, 2, &[0; 3], &[0], &[0]).is_none(), "a short plane is refused");
+        assert!(from_i420_bt709(0, 2, &[], &[], &[]).is_none(), "nothing to show");
+    }
+
+    #[test]
+    fn every_i420_pixel_takes_its_own_samples() {
+        for (w, h) in [(1usize, 1usize), (5, 3), (18, 4), (33, 7)] {
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let noise =
+                |n: usize, seed: usize| -> Vec<u8> { (0..n).map(|i| ((i + seed).wrapping_mul(2_654_435_761) >> 11) as u8).collect() };
+            let (y, u, v) = (noise(w * h, 1), noise(cw * ch, 1000), noise(cw * ch, 2000));
+            let f = from_i420_bt709(w as u32, h as u32, &y, &u, &v).expect("planes");
+            for (i, px) in f.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let (luma, at) = (y[i], i / w / 2 * cw + i % w / 2);
+                let alone = from_i420_bt709(1, 1, &[luma], &[u[at]], &[v[at]]).expect("one pixel");
+                assert_eq!(px[..], alone.rgba[..], "pixel {i} of {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn i420_sums_are_exact_in_sixteen_bits() {
+        // Every luma against chroma across its range, ends included, with the sums in 32 bits.
+        let chroma: Vec<u8> = (0..=255).step_by(5).collect();
+        for &u in &chroma {
+            for &v in &chroma {
+                let y: Vec<u8> = (0..=255).collect();
+                let f = from_i420_bt709(256, 1, &y, &[u; 128], &[v; 128]).expect("planes");
+                for (px, &y) in f.rgba.as_chunks::<4>().0.iter().zip(&y) {
+                    let (l, d, e) = (298 * (i32::from(y) - 16) + 128, i32::from(u) - 128, i32::from(v) - 128);
+                    let want = [l + 459 * e, l - 55 * d - 136 * e, l + 541 * d].map(|sum| (sum >> 8).clamp(0, 255) as u8);
+                    assert_eq!(px[..3], want, "y {y}, u {u}, v {v}");
+                }
+            }
+        }
     }
 }

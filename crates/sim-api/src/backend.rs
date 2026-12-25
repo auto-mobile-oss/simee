@@ -121,7 +121,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
-    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host, the pinned prebuilt
+    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host or an Apple silicon Mac, the pinned prebuilt
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
     ("host_test", Platform::Android, Support::All, Support::All),
@@ -457,7 +457,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "screenshot" => &["png", "jpeg", "raw", "path"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
-        "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms"],
+        "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms", "ignored"],
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
         // Which process the app got: each path starts it anew.

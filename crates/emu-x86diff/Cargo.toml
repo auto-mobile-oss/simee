@@ -29,6 +29,7 @@ emu-x86gen.workspace = true
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 emu-hvf.workspace = true
 emu-kvm.workspace = true
+vmm-sys-util.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
 emu-x86cache.workspace = true

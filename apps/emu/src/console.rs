@@ -1224,6 +1224,43 @@ fn read_line(reader: &mut impl BufRead, cap: usize) -> std::io::Result<Option<Re
     String::from_utf8(buf).map(|s| Some(Ok(s))).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
+/// How long a refused client has to read why ([`end_refused`]).
+const REFUSED_WAIT: Duration = Duration::from_secs(1);
+
+/// The most [`end_refused`] reads of what a refused client had already sent.
+const REFUSED_DISCARD: usize = 1 << 20;
+
+/// Ends a session whose client may still be sending, after its last answer: a FIN, then up to
+/// [`REFUSED_WAIT`] for the client to read it and close. Closing at once, with input unread, sends
+/// a reset, and Windows then drops the answer the client hasn't read yet. Reads no more than
+/// [`REFUSED_DISCARD`], so a client that keeps sending isn't read for long; one that sends more
+/// than that before it reads anything still gets the reset. The caller holds the session's slot.
+/// A session that hasn't authenticated can lose the slot to a newer one, and its thread is then
+/// gone within [`REFUSED_WAIT`].
+fn end_refused(sock: &mut TcpStream) {
+    use std::io::Read;
+    let until = Instant::now() + REFUSED_WAIT;
+    let _ = sock.shutdown(std::net::Shutdown::Write);
+    let mut sink = [0u8; 4096];
+    let mut discarded = 0;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if discarded >= REFUSED_DISCARD {
+            return std::thread::sleep(left);
+        }
+        if sock.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match sock.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => discarded += n,
+        }
+    }
+}
+
 fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>, slot: &Slot) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
@@ -1233,6 +1270,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         Ok(token) => token.flatten(),
         Err(e) => {
             let _ = out.write_all(b"KO: cannot read the console auth token\r\n");
+            end_refused(&mut out);
             return Err(e);
         }
     };
@@ -1256,6 +1294,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         let Some(line) = read_line(&mut reader, cap)? else { break };
         let Ok(line) = line else {
             out.write_all(format!("KO: line over {cap} bytes\r\n").as_bytes())?;
+            end_refused(reader.get_mut());
             return Ok(());
         };
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -1923,6 +1962,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The refusal reaches a client that is slow to read it, with input the server never took: the
+    /// session ends with a FIN, not a reset (after which Windows drops what wasn't read).
+    #[test]
+    fn a_refused_client_that_reads_late_still_gets_the_answer() {
+        use std::io::Read;
+        let (port, _, dir) = served("late-reader", Limits::default());
+        let (mut s, _) = greeted(port);
+        s.write_all(&vec![b'a'; 64 << 10]).expect("an over-long line");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("a FIN after the answer, not a reset");
+        assert_eq!(out, format!("KO: line over {PRE_AUTH_MAX_LINE} bytes\r\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Once authenticated a session takes lines past the pre-auth cap, up to [`MAX_LINE`]; a
     /// longer one is refused and ends the session (#1420).
     #[test]
@@ -2373,16 +2427,22 @@ mod tests {
         assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");
     }
 
+    /// The sockets that hold a probed port: its TCP one and, when asked for, its UDP one.
+    type Held = (TcpListener, Option<std::net::UdpSocket>);
+
     /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
-    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken).
-    fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), String> {
+    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken:
+    /// then the error, and the TCP socket to hold on to).
+    fn probe_port(udp: bool) -> Result<(u16, Held), (String, TcpListener)> {
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = tcp.local_addr().expect("addr").port();
-        let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
-        if udp {
-            held.push(Box::new(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("udp:{port} probe: {e}"))?));
+        if !udp {
+            return Ok((port, (tcp, None)));
         }
-        Ok((port, held))
+        match std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(udp) => Ok((port, (tcp, Some(udp)))),
+            Err(e) => Err((format!("udp:{port} probe: {e}"), tcp)),
+        }
     }
 
     /// A loopback port nobody holds now.
@@ -2395,19 +2455,23 @@ mod tests {
     /// protocol in `adds`. It can still be taken before the add binds it (Windows hands a
     /// just-released port out again quickly), so on the bind KO the adds so far are undone and
     /// another port is tried. A refused port stays held until the end, so the OS can't hand the
-    /// same one out again and the tries are all different ports.
+    /// same one out again and the tries are all different ports. Windows refuses UDP (10013) on
+    /// blocks of neighboring ports and hands out neighboring ports, so the tries are many enough
+    /// to walk out of such a block, as in emu-vmm's `free_port`.
     fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
+        const TRIES: usize = 1024;
         let cant = "KO: can't setup redirection, port probably used by another program on host";
         let udp = adds.iter().any(|(proto, _)| *proto == "udp");
         let mut refused = Vec::new();
         // Why each port was passed over, for the panic: a flake on a host this can't be run on
         // says what the OS answered.
         let mut why = Vec::new();
-        'ports: for _ in 0..50 {
+        'ports: for _ in 0..TRIES {
             let (port, held) = match probe_port(udp) {
                 Ok(probed) => probed,
-                Err(e) => {
+                Err((e, tcp)) => {
                     why.push(e);
+                    refused.push(tcp);
                     continue;
                 }
             };
@@ -2434,7 +2498,8 @@ mod tests {
             }
             return port;
         }
-        panic!("no host port could be redirected in 50 tries:\n{}", why.join("\n"));
+        why.truncate(50);
+        panic!("no host port could be redirected in {TRIES} tries, the first of them:\n{}", why.join("\n"));
     }
 
     /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the

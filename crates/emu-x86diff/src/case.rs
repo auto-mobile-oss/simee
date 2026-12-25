@@ -177,9 +177,13 @@ impl Case {
         out
     }
 
-    /// What a data page holds at `at` before the case runs; `None` where there is none.
+    /// What a page holds at `at` before the case runs; `None` where there is none.
     pub fn byte(&self, at: u64) -> Option<u8> {
         let at = layout::home(at);
+        let code = (0..self.code.len()).find(|&n| layout::home(self.at.wrapping_add(n as u64)) == at);
+        if let Some(n) = code.filter(|_| layout::Page::at(at).is_some_and(|(_, p)| p.rights == layout::Rights::Code)) {
+            return Some(self.code[n]);
+        }
         let brought = self.memory.iter().rev().find_map(|(from, bytes)| {
             let is_here = |n: usize| layout::home(from.wrapping_add(n as u64)) == at;
             (0..bytes.len()).rev().find(|&n| is_here(n)).map(|n| bytes[n])

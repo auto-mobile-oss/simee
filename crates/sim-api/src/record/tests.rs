@@ -1,5 +1,5 @@
 //! The record methods on fake media (everywhere) and, in a Linux build with `openh264`, on
-//! the real encoder and the synthetic device display of `simee-whep-tests`.
+//! the real encoder and `simee-android`'s synthetic device display.
 
 #![allow(clippy::unwrap_used)]
 
@@ -1122,8 +1122,8 @@ mod segmenter {
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod real_encoder {
+    use sim_android::synthetic_display::{BLUE, FakeDisplay};
     use sim_recording::recording::track::TrackReader;
-    use sim_whep_tests::display::{BLUE, FakeDisplay};
 
     use super::*;
     use crate::stream::{HostMedia, SystemClock};

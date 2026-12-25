@@ -1,8 +1,8 @@
 //! What memory an instruction reaches with the registers it stopped at, and which faults each access can raise. Worked
 //! out apart from the interpreter, so that a rule in [`crate::leeway`] rests on neither engine's word.
 
-use emu_x86cpu::rflags;
 use emu_x86cpu::vector::{AC, GP, PF, SS};
+use emu_x86cpu::{Segment, rflags};
 use emu_x86dec::{Insn, Mem, Mode, Op, Operand, Reg};
 
 use crate::case::Case;
@@ -35,13 +35,15 @@ pub fn offset(m: &Mem, gpr: &[u64; 16]) -> u64 {
 }
 
 /// The bytes a push, pop, call or return moves RSP by: the operand size. 64-bit mode has no 32-bit one, and its near
-/// branches none but 64 (Intel).
+/// branches none but 64 (Intel); its far ones have 32 like any other mode's.
 pub fn stack_slot(case: &Case, insn: &Insn) -> u64 {
     let bytes = case.code.get(insn.pc().wrapping_sub(case.at) as usize..).unwrap_or_default();
     let (prefixes, rex) = prefixes(case.mode, bytes);
     let other = prefixes.contains(&0x66);
-    let near = matches!(insn.op(), Op::Call | Op::Ret) && !crate::forms::is_far(insn);
+    let far = crate::forms::is_far(insn);
+    let near = matches!(insn.op(), Op::Call | Op::Ret) && !far;
     match case.mode {
+        Mode::Bits64 if far && !other && rex.is_none_or(|b| b & 8 == 0) => 4,
         Mode::Bits64 if near || rex.is_some_and(|b| b & 8 != 0) || !other => 8,
         Mode::Bits32 if !other => 4,
         Mode::Bits16 if other => 4,
@@ -60,7 +62,7 @@ pub fn prefixes(mode: Mode, bytes: &[u8]) -> (&[u8], Option<u8>) {
 fn stack_mask(case: &Case, at: &Outcome) -> u64 {
     match case.mode {
         Mode::Bits64 => u64::MAX,
-        _ if layout::segment(at.selectors[2]).attrs & 1 << 14 != 0 => 0xffff_ffff,
+        _ if segment(case, at, at.selectors[2]).attrs & 1 << 14 != 0 => 0xffff_ffff,
         _ => 0xffff,
     }
 }
@@ -81,11 +83,21 @@ fn pushed(case: &Case, insn: &Insn) -> u64 {
     }
 }
 
+/// The first `count` slots of `size` bytes that a push writes with the stack pointer as it is in `now`.
+pub fn pushes(case: &Case, now: &Outcome, count: u64, size: u64) -> Vec<Access> {
+    let mask = stack_mask(case, now);
+    let slot = |n: u64| Access { seg: Reg::SS, offset: now.gpr[4].wrapping_sub(n * size) & mask, size, write: true };
+    (1..=count).map(slot).collect()
+}
+
 /// Whether the byte at linear address `at` is among those `insn` pushes with the stack pointer as it is in `now`.
 pub fn is_pushed(case: &Case, insn: &Insn, now: &Outcome, at: u64) -> bool {
     let mask = stack_mask(case, now);
     let byte = |n: u64| Access { seg: Reg::SS, offset: now.gpr[4].wrapping_sub(n) & mask, size: 1, write: true };
-    (1..=pushed(case, insn)).any(|n| layout::home(linear(case, now, &byte(n))) == layout::home(at))
+    // Through a gate the operand size is the gate's.
+    let gate = if case.mode == Mode::Bits64 { 16 } else { 8 };
+    let far = insn.op() == Op::Call && crate::forms::is_far(insn);
+    (1..=pushed(case, insn).max(if far { gate } else { 0 })).any(|n| layout::home(linear(case, now, &byte(n))) == layout::home(at))
 }
 
 /// The number the access reads as `now` left memory; `None` where a byte isn't mapped.
@@ -112,7 +124,7 @@ pub fn base(case: &Case, now: &Outcome, seg: Reg) -> u64 {
         Reg::FS => now.fs_base,
         Reg::GS => now.gs_base,
         _ if case.mode == Mode::Bits64 => 0,
-        _ => layout::segment(selector(now, seg)).base,
+        _ => segment(case, now, selector(now, seg)).base,
     }
 }
 
@@ -120,6 +132,16 @@ fn selector(now: &Outcome, seg: Reg) -> u16 {
     // `Outcome::selectors`' order.
     let n = [Reg::ES, Reg::CS, Reg::SS, Reg::DS, Reg::FS, Reg::GS].iter().position(|&r| r == seg);
     n.map_or(0, |n| now.selectors[n])
+}
+
+/// The segment that `selector` names. The LDT is at 0 until a case loads one, so its descriptors are what the case's pages hold.
+pub fn segment(case: &Case, now: &Outcome, selector: u16) -> Segment {
+    let loaded = now.system.as_ref().is_some_and(|s| s.ldt.base != 0 || !s.ldt.present());
+    if selector & 4 == 0 || loaded {
+        return layout::segment(selector);
+    }
+    let d = (0..8).rev().try_fold(0, |all, n| Some(all << 8 | u64::from(now.byte(case, u64::from(selector & !7) + n)?)));
+    layout::described(selector, d.unwrap_or(0))
 }
 
 /// The access's linear address.
@@ -137,6 +159,8 @@ fn only_reads(insn: &Insn) -> bool {
     }
     matches!(op, Fxrstor | Fxrstor64 | Ldmxcsr)
         || matches!(op, Cmp | Test | Bt | Push | Call | Jmp | Mul | Imul | Div | Idiv | Bound | Xlatb)
+        // ARPL writes only what it could read.
+        || matches!(op, Verr | Verw | Arpl | Lldt | Ltr | Lmsw | Lgdt | Lidt)
         || matches!(op, Cmpsb | Cmpsw | Cmpsd | Cmpsq | Lodsb | Lodsw | Lodsd | Lodsq | Outsb | Outsw | Outsd)
 }
 
@@ -224,7 +248,7 @@ fn width(addr_size: u8) -> u64 {
 impl Access {
     /// Whether it goes past 4 GiB in a segment that has all of them.
     pub fn wraps(&self, case: &Case, now: &Outcome) -> bool {
-        case.mode != Mode::Bits64 && self.offset + self.size > 1 << 32 && layout::segment(selector(now, self.seg)).limit == u32::MAX
+        case.mode != Mode::Bits64 && self.offset + self.size > 1 << 32 && segment(case, now, selector(now, self.seg)).limit == u32::MAX
     }
 
     /// Whether the segment lets it through (SDM 3A 6.3 to 6.5): the limit, and what the type allows.
@@ -233,7 +257,7 @@ impl Access {
             let at = linear(case, now, self);
             return [at, at.wrapping_add(self.size - 1)].iter().all(|&a| emu_x86walk::is_canonical(a, false));
         }
-        let s = layout::segment(selector(now, self.seg));
+        let s = segment(case, now, selector(now, self.seg));
         let bit = |n: u32| s.attrs & 1 << n != 0;
         let (code, down_or_conforming, writable_or_readable) = (bit(3), bit(2), bit(1));
         let last = self.offset + self.size - 1;
