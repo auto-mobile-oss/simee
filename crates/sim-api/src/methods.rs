@@ -2590,7 +2590,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each \
          update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the \
          build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits), instruments (xctrace's SwiftUI template, the default device \
-         set; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, \
+         set; refused where the simulator runtime lacks Apple's tracing framework, every one so far; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, \
          updates and update_ms the cycles, frames the Core Animation commits, a node per signpost kind such as cell \
          configuration; backend picks the device's log: native through CoreSimulator, stock through simctl spawn). Android, Compose: source inspector (default; simee's agent in the app's \
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
