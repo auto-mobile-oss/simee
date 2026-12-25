@@ -157,7 +157,7 @@ pub struct Instance {
     #[cfg_attr(not(hv), allow(dead_code))]
     pub audio_inject: std::sync::Arc<emu_vmm::audio::inject::Inject>,
     /// Whether the guest has finished booting: set by its `bootcomplete` event, cleared when it
-    /// resets. gRPC `getStatus` reports it.
+    /// resets. gRPC `getStatus` reports it and `-quit-after-boot` waits for it (not on the QEMU board).
     #[cfg_attr(not(hv), allow(dead_code))]
     pub booted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Android XR images: the guest's XR service link.

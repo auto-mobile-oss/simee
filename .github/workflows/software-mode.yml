@@ -3,7 +3,8 @@ name: Software mode
 # Boots an API 36 x86_64 image in emu's software mode (QEMU with emu's devices, #55) on a hosted
 # runner, and checks it the way a user would: `sys.boot_completed`, a screenshot over
 # display.sock, a tap and a clean stop through the console; on main and manual runs also the
-# launcher drawn. It runs twice: on the runner's KVM (x86_64 hosted runners expose /dev/kvm), and
+# launcher drawn. It runs twice: on the runner's KVM (x86_64 hosted runners expose /dev/kvm; QEMU by
+# EMU_X86_BOARD=qemu, since emu's own board is the default there), and
 # with `-accel off` in QEMU's TCG, as on a host without KVM. The KVM run then benchmarks emu
 # against the stock emulator on the same runner (scripts/bench/android-boot.sh). QEMU
 # 11.1 (Ubuntu's is older) is built once and cached, as are the system image and the SDK's Linux
@@ -160,6 +161,10 @@ jobs:
       # Both legs on a push; a manual run's `mode` picks one or both.
       matrix:
         accel: ${{ fromJSON(inputs.mode == 'kvm' && '["kvm"]' || inputs.mode == 'tcg' && '["tcg"]' || '["kvm","tcg"]') }}
+    env:
+      # Every step's emu runs the guest in QEMU, the benchmark's too (scripts/android-bench.sh passes
+      # EMU_* on). Where KVM works emu would use its own board, which linux-x86-boot.yml tests.
+      EMU_X86_BOARD: qemu
     steps:
       # Everything outside the checkout lives under the runner's temp dir. The runner exports
       # ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at the
@@ -280,7 +285,6 @@ jobs:
         env:
           FULL: ${{ github.event_name != 'pull_request' }}
           ACCEL: ${{ matrix.accel }}
-          EMU_X86_BOARD: qemu # Where KVM works emu would use its own board: linux-x86-boot.yml tests that.
         run: |
           # Exits 0 when the PNG is 720x1280, over $2 bytes and not one solid color.
           cat > "$RUNNER_TEMP/drawn.py" <<'EOF'
@@ -372,7 +376,8 @@ jobs:
             test -s "$RUNNER_TEMP/logcat.txt"
             test -z "$(tail -c 1 "$RUNNER_TEMP/logcat.txt")"
           fi
-      # emu against the stock emulator on the same runner and KVM (scripts/bench/android-boot.sh):
+      # emu, in QEMU by the job's EMU_X86_BOARD, against the stock emulator on the same runner and KVM
+      # (scripts/bench/android-boot.sh):
       # each round a new AVD, both cold and warm boots to `sys.boot_completed`, peak RSS and the
       # guest microbenchmarks, the order alternating. A pull request runs one round (--quick, a
       # smoke test); main and manual runs three, the medians docs/benchmarks.md quotes. The stock
@@ -401,7 +406,7 @@ jobs:
             scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 --port 5580 \
             --out bench/results --no-quiet-gate $ROUNDS | tee bench-table.md
           {
-            echo "### emu against the stock emulator on KVM ($(nproc) vCPUs, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs))"
+            echo "### emu (in QEMU, EMU_X86_BOARD=qemu) against the stock emulator on KVM ($(nproc) vCPUs, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs))"
             echo
             cat bench-table.md
           } >> "$GITHUB_STEP_SUMMARY"

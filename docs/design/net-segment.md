@@ -83,7 +83,7 @@ Where the issue left a choice, the simplest fit with the existing code:
 5. **Socket path limit**: 100 bytes (macOS's `sun_path`), checked when the segment is planned and again on the resolved path (`/tmp` is `/private/tmp` on a Mac), so a
    long directory is refused with a reason instead of failing at boot.
 6. **MTU 1500**: macOS's `net.local.dgram.maxdgram` is 2048 by default, so jumbo frames aren't relayed.
-7. **Apple silicon only for now**; software mode refuses the flag.
+7. **Apple silicon and simee's x86 board on KVM**; a guest in QEMU (x86_64 Linux without KVM) refuses the flag.
 8. **Where segments live**: `$XDG_RUNTIME_DIR/simee/seg`, else `~/.simee/run/seg`, both per user; emu accepts any path that passes its checks.
 9. **Guest address by command, not by image change**: simee doesn't edit system images.
 

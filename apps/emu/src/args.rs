@@ -85,7 +85,8 @@ options:
                     second, 10 times by default; any failure ends the launch)
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
-                    seconds, is checked; as in stock, it never ends a boot early)
+                    seconds, is checked; as in stock, it never ends a boot early). Not in QEMU
+                    (x86_64 Linux without KVM)
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
@@ -119,8 +120,9 @@ options:
                     google_apis image of the same API level (emu -provision API -tag google_apis)
                     and reports the boot as unlocked (verifiedbootstate orange). The next boot
                     without it is a normal user build again
-  -accel MODE       software mode (x86_64 Linux): auto (default: KVM when /dev/kvm is usable,
-                    else QEMU's TCG), on (KVM or fail), off (TCG); -no-accel is -accel off
+  -accel MODE       x86_64 Linux: auto (default: simee's own board on KVM when /dev/kvm is
+                    usable, else QEMU's TCG), on (KVM or fail), off (QEMU's TCG); -no-accel is
+                    -accel off. With -provision, off fetches a QEMU whether or not KVM is usable
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
                     sync once when the machine stops) or fsync
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
@@ -157,7 +159,8 @@ options:
                     SPEC is dir=PATH,subnet=N,member=K (one directory per segment, created if
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
-                    these, #535); the NAT and eth0 are unchanged. Apple silicon only
+                    these, #535); the NAT and eth0 are unchanged. Apple silicon,
+                    and x86_64 Linux on KVM (not in QEMU)
   -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
                     pair with each other, as stock emulators on one host do. emu joins the group's
                     netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
@@ -929,7 +932,9 @@ mod tests {
                 })
                 .collect();
             let o = parse(cmd.split_whitespace().skip(1).map(String::from)).unwrap_or_else(|e| panic!("{file}: `{cmd}`: {e}"));
-            assert!(o.ignored.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {:?}", o.ignored);
+            // Only software mode acts on `-accel`, and only its messages name it.
+            let unknown: Vec<_> = o.ignored.iter().filter(|f| SOFTWARE_MODE || !f.starts_with("-accel ")).collect();
+            assert!(unknown.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {unknown:?}");
         }
     }
 
