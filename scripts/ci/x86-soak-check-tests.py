@@ -359,6 +359,30 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 0, out)
 
+    # A release image has no kernel lines in logcat.
+    RELEASE = """\
+12-25 05:00:01.000   238   238 I vold    : Vold 3.0 (the awakening) firing up
+12-25 05:00:09.000   600   600 I SystemServer: Entered the Android system server!
+"""
+
+    def test_a_reboot_of_a_release_image_is_no_restart_of_system_server(self):
+        again = self.RELEASE.replace("05:00", "05:07").replace("   600   600", "   655   655")
+        self.shard("kvm")
+        self.shard("soft", logcat=self.RELEASE + again)
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("overwritten", out)
+
+    def test_a_restart_of_system_server_on_a_release_image(self):
+        again = "12-25 05:07:09.000   900   900 I SystemServer: Entered the Android system server!\n"
+        self.fails("system-server", "started again: no reason found", logcat=self.RELEASE + again)
+
+    def test_a_logcat_that_begins_again_repeats_itself(self):
+        self.shard("kvm")
+        self.shard("soft", logcat=self.RELEASE + self.RELEASE.splitlines(True)[1])
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+
     def test_a_reboot_that_was_not(self):
         self.fails("guest-reset", "reset 1 times, and was asked to 0", logcat=real("kvm-reboot.logcat"), log=real("kvm-reboot.log"))
 

@@ -202,12 +202,14 @@ def logcat(text, boot="-"):
     """(what failed, whether the start is lost)"""
     out, dumps, said, java, anr, hci = [], {}, {}, {}, {}, {}
     server = cause = None
+    begins = kernel = False
     lines = text.splitlines()
     for line in lines:
         m = LOGCAT.match(line)
         if not m:
             continue
         when, pid, tid, level, tag, message = m[1], int(m[2]), int(m[3]), m[4], m[5], m[6]
+        kernel = kernel or pid == 0
         if tag == "DEBUG" and level == "F":
             if message.startswith("*** ***"):
                 dumps[pid, when] = dumps[pid] = []
@@ -249,18 +251,21 @@ def logcat(text, boot="-"):
                 out.append(hci[pid])
         if "WATCHDOG KILLING SYSTEM PROCESS" in message:
             cause = "watchdog: " + plain(message.split("PROCESS", 1)[1].strip(" :"))
-        elif tag == "AndroidRuntime" and pid == server and "Lost network stack" in message:
+        elif tag == "AndroidRuntime" and server and pid == server[0] and "Lost network stack" in message:
             cause = "Lost network stack"
         elif m := re.match(r"Service '(\w+)' \(pid \d+\) (received signal \d+|exited with status \d+)", message) if tag == "init" else None:
             if m[1] in CORE and server and not cause:
                 cause = f"{m[1]} {m[2]}"
-        elif pid == 0 and message.startswith("Linux version"):
+        # A release image (Play, TV, Wear) keeps the kernel's lines out of logcat. There a boot begins with vold, which
+        # doesn't end with system_server.
+        elif (pid == 0 and message.startswith("Linux version")) or (tag == "vold" and re.match(r"Vold \S+ .*firing up", message)):
             server = cause = None
-        elif tag == "SystemServer" and message.startswith(SERVER):
+            begins = begins or pid != 0
+        elif tag == "SystemServer" and message.startswith(SERVER) and server != (pid, when):
             if server:
                 why = cause or "no reason found"
                 out.append(Event("system-server", "system_server", why, f"started again: {why}", when, boot, pid, seconds(when)))
-            server, cause = pid, None
+            server, cause = (pid, when), None
     for key, block in dumps.items():
         if isinstance(key, tuple) and (e := tombstone(block, key[1], boot)):
             out.append(e)
@@ -271,7 +276,7 @@ def logcat(text, boot="-"):
             why = exception(rest)
             line = f"{process}: {next((r for r in rest if why.split()[0] in r), title)}"
             out.append(Event("java-crash", process, why, line, when, boot, key[0], seconds(when)))
-    return out, bool(lines) and "Linux version" not in text
+    return out, bool(lines) and "Linux version" not in text and (kernel or not begins)
 
 
 def dropbox(text, boot="-"):
