@@ -131,6 +131,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "url num_args=1 action=Set index=2",
             "route long=route num_args=1 action=Set",
             "bundle_id long=bundle-id num_args=1 action=Set",
+            "accept_prompt long=accept-prompt default=false num_args=0 action=SetTrue",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
