@@ -13,6 +13,9 @@ use crate::Android;
 #[path = "testing_adbd.rs"]
 mod adbd;
 pub use adbd::{Answer, FakeAdbd};
+#[path = "testing_perfetto.rs"]
+mod perfetto;
+pub use perfetto::PerfettoGuest;
 
 /// What a fake emulator received.
 pub struct FakeEmulator {
@@ -2027,6 +2030,8 @@ case "$2" in
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
     "dumpsys activity service com.android.systemui/.SystemUIService DemoModeController")
       printf 'DemoModeController state -\n  isInDemoMode=%s\n' "$(cat "$d/demo.mode" 2>/dev/null || echo false)";;
+    # `wear.faces` is what `dumpsys wear_service` prints.
+    "dumpsys wear_service") [ -e "$d/wear.faces" ] && cat "$d/wear.faces"; true;;
     "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
     # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
     # from the nth question on, and nothing else changes with time.

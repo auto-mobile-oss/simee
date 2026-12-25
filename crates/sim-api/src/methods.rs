@@ -667,6 +667,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
     ),
     (
+        "device_resources",
+        "device, resources?, restore?, backend?(auto|native|stock); iOS: set?",
+        "Turn groups of a booted device's background work on or off, to quiet it or to test an app without them, and read them back. \
+         resources: {name: true|false}, each group on its own: iOS launchd jobs (widgets, live_activities, wallpaper_rendering, \
+         siri_and_app_intents, search_indexing, health_services, ...), Android optional system apps and settings (animations, \
+         screensavers, backup, mail_app, maps_app, store_app, google_play_services, ...); a name the platform doesn't have is \
+         refused with the ones it has, and with neither resources nor restore the answer is every group. Returns {resources: \
+         {name: {state: on|off|mixed|missing, about, parts: {job, package or setting: state}}}, changed}; missing: this runtime \
+         or image has none of it. The call fails when the device doesn't read as asked. restore: true puts back what was turned \
+         off here: on iOS except jobs that were off before or that an applied `profile` still holds, on Android to the exact \
+         value from before the first change; both survive reboots. iOS: jobs are disabled and stopped, or enabled and started, at \
+         once; calendar_services is refused on a running device while its job is loaded, since Calendar then spins. Android: apps \
+         are disabled for the current user; one in use (in front, the home, browser, dialer, SMS or assistant app, the \
+         keyboard, a running accessibility service) is refused before anything changes. backend: native is CoreSimulator's launchctl \
+         and simee's guest agent (API 30+), stock `simctl spawn launchctl` and adb. `profile` turns a tuned set off instead",
+    ),
+    (
         "clone",
         "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
         "Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD \
@@ -947,6 +964,38 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          it over; trusted for `ttl_d` days",
     ),
     ("perf_baselines", "device?, name?", "List saved baselines (one device's), or one baseline's statistics with `name`"),
+    (
+        "trace_start",
+        "device, template?(system|app_launch|frames|cpu|allocations), bundle_id?, max_s?:num, backend?(auto|native|stock); \
+         Android: categories?:strings, buffer_mb?:int, package?; iOS: set?",
+        "Start a system trace and return once it records; trace_stop ends it, or max_s does (30, at most 300; it is in the \
+         recorder too, so a trace whose server died still ends). template: system (the default), app_launch (launches the \
+         app), frames, cpu, allocations; app_launch and allocations need bundle_id. Android: the device's perfetto, native \
+         over simee's adb client, stock over adb; categories (sched, gfx, view, am, wm, binder_driver, memory, app) instead of \
+         a template; buffer_mb up to 256. iOS simulators: xcrun xctrace only, so stock is the one path (native is missing), \
+         on the default device set, for at most 5 s (system), 6 (app_launch), 51 (cpu) or 32 (allocations), as its traces are \
+         big; no frames there (use the frames method). One trace per device; it lives in the process that started it, which \
+         discards it when it stops or the device's session closes",
+    ),
+    (
+        "trace_stop",
+        "trace_id:str",
+        "End a trace and save it: its record in the performance store (kind trace), with the tool's version, start and end, bytes \
+         and a summary (frames, the busiest functions, launch phases) or no_summary with why; perf_record_open opens it, \
+         perf_record_query asks it more. A trace that ended by itself answers the same",
+    ),
+    (
+        "trace",
+        "device, duration_s:num, template?(system|app_launch|frames|cpu|allocations), bundle_id?, backend?(auto|native|stock); \
+         Android: categories?:strings, buffer_mb?:int, package?; iOS: set?",
+        "Record a system trace for duration_s and save it: trace_start and trace_stop in one call, with trace_start's templates \
+         and limits and trace_stop's answer. iOS has only the stock path (xcrun xctrace)",
+    ),
+    (
+        "traces",
+        "device?; iOS: set?",
+        "The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones",
+    ),
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
@@ -1890,14 +1939,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A Wear OS watch's ambient mode and surfaces (#2523).
     (
         "wear",
-        "device, ambient?(on|off), surface?(tile|complication|watch_face), id?, watch_face?, slot?, type?, backend?(auto|native|stock)",
+        "device, ambient?(on|off), surface?(tile|complication|watch_face), action?(set|remove|list), id?, index?, watch_face?, slot?, type?, backend?(auto|native|stock)",
         "Drives a Wear OS watch (refuses any other device): ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s \
          wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says \
-         `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index); watch_face \
+         `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index), and `index` instead shows the one at that place; watch_face \
          sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` \
          (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX \
-         number as text) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with \
-         neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?}, backend_used, \
+         number as text) of `watch_face` (a component or package; the current face when omitted). action remove takes a tile out of the carousel, \
+         empties a complication's `slot` (id and watch_face default to what is there), or goes back to the face before the one that was set. action list reads: the tile \
+         providers, the complication providers with each face's slots, or the watch faces (active, favorites). A face or complication change is checked against `dumpsys \
+         wear_service`: applied, or an error when the watch ignored it, such as a type the provider doesn't support (null: the dump doesn't say). \
+         Both may be given: ambient runs first; with \
+         neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?, applied?} or the list, backend_used, \
          fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image \
          has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS",
     ),
@@ -3038,14 +3091,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_flows",
-        "device, since?, seq?, host?, process?, page?, frames_after?, bodies?, reveal?; iOS: set?",
+        "device, since?, seq?, host?, process?, method?, status?, min_ms?, limit?, page?, frames_after?, bodies?, reveal?; iOS: set?",
         "Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with \
          status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a \
          restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
          tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
          read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). host: only flows to that host or \
-         its subdomains; process: only flows of a process whose name contains it (both ignore case, and apply to the listing, not to what the \
-         log keeps). The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers \
+         its subdomains; process: only flows of a process whose name contains it (both ignore case); method: GET, ...; status: \"404\", a class \
+         (\"5xx\") or \"failed\" (not answered, or 4xx or 5xx); min_ms: only requests that took at least that long; limit: only the newest that many. \
+         They apply to the listing, not to what the log keeps. The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers \
          {flows, first_seq (the oldest seq still logged), next_seq, dropped (flows after since that left the log unseen)} instead of the bare \
          list, and says seq_status \"dropped\" or \"not_yet\" for a seq the log doesn't hold. bodies: include them \
          (needs reveal; Android: only while inspecting). A WebSocket's flow is listed at its upgrade, `ws_open` while the socket is open, \
@@ -3108,6 +3162,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          stream or closed the connection; a GOAWAY ends nothing) answers that the app is gone: such a hold leaves network_paused at once \
          and goes nowhere. A release that came first wins: the exchange goes on and the app's reset follows it. In MCP this \
          confirms like network_mock, since the app receives what the edit says. Returns released (the id), stage and edited",
+    ),
+    (
+        "network_stats",
+        "device, since?, host?, process?, method?, status?, min_ms?, min_requests?; iOS: set?",
+        "The device's logged requests summed by host and endpoint: {requests, errors (not answered, or 4xx or 5xx), error_rate (0-1), avg_ms, p50_ms, \
+         p95_ms, bytes_up, bytes_down, hosts: [{scheme, host, port, the same sums, endpoints: [{method, path, the same sums}]}], next_seq, dropped}, \
+         busiest first. An endpoint is a method and a path without its query, its ids (digits, a UUID, 8 or more hex digits) as {id}. Times are of \
+         requests whose status was read, null when there is none: an undecrypted tunnel is counted, but its time is how long it stayed open. The filters \
+         are network_flows'; since sums only what came after that seq (next_seq - 1 of the last answer), dropped counts what left the 500-flow log \
+         unseen; min_requests leaves out endpoints with fewer",
     ),
     (
         "network_har",
@@ -3224,19 +3288,36 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notifications",
-        "device, bundle_id?, backend?(auto|native|stock)",
-        "Android's active notifications (#2471), as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
-         importance, title, text, sub_text, ongoing, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+        "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
+         importance, title, text, sub_text, ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
-         stock when the agent can't run. Posting is `notification_post`; tapping, dismissing and clearing a notification, and iOS's Notification \
-         Center, are not here yet (#2471). Not on iOS",
+         stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
+         {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \
+         others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl \
+         neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+    ),
+    (
+        "notification",
+        "device, action(find|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); iOS: set?",
+        "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
+         contains (part of the title or the text) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
+         timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply \
+         presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
+         dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
+         unless it was open (iOS closes it with Home), and find on Android opens nothing. \
+         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
+         waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
+         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center \
+         (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
-        "device, text, title?, tag?, backend?(auto|native|stock)",
+        "device, text, title?, tag?, picture?, backend?(auto|native|stock)",
         "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
-         `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. Posting needs the \
+         `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
+         (16 MiB at most), shown as the big picture and read back as `picture: true`. The shell command has no option for a channel (its posts are in `shell_cmd`) or for action buttons. Posting needs the \
          notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
          native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
     ),
@@ -3933,6 +4014,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Over adb on Android (#159).
     "appearance",
     "screen_awake",
+    // Background work in groups (#2519): launchd jobs on iOS, optional apps and settings on Android.
+    "device_resources",
     "privacy",
     "content_size",
     // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
@@ -3959,6 +4042,11 @@ const ALL_PLATFORMS: &[&str] = &[
     "frame_stats",
     // A still screen: iOS's frame callback (#114), Android's frame count, native or stock (#2448).
     "wait_idle",
+    // On-demand traces (#668): Android's perfetto, iOS's xctrace.
+    "trace_start",
+    "trace_stop",
+    "trace",
+    "traces",
     "stream_start",
     "stream_status",
     "stream_stop",
@@ -4029,6 +4117,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_clear",
     // HTTPS inspection (#182): the proxy on the host, the guest pointed at it over adb.
     "network_flows",
+    "network_stats",
     "network_har",
     "network_replay",
     "network_mock",
@@ -4074,6 +4163,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "navigate_to",
     "explore",
     "set_ui_state",
+    // The active notifications, and one found, tapped, dismissed or answered (#2471).
+    "notifications",
+    "notification",
     "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
@@ -4207,8 +4299,7 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
-    // Active notifications and posting one (#2471).
-    "notifications",
+    // Posting a notification (#2471).
     "notification_post",
     // Users and system properties (#2474).
     "users",
@@ -6268,6 +6359,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::scene_view::is_method(m) => crate::scene_view::call(s, m, p),
         "scene_play" => crate::scene_play::call(s, p),
         "scene_record" => crate::scene_record::call(s, p),
+        // Traces outlive the call too: the process's own registry, which resolves `device` itself (#668).
+        m if crate::trace::is_method(m) => crate::trace::call(s, m, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
@@ -6739,6 +6832,25 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             reads_only: true,
         };
         return crate::ui_state::run(&mut live, platform, p, &req);
+    }
+    // The tray (#2471): read by this session's `observe`, acted on by its gestures. iOS has no other list of notifications.
+    if method == "notification" || method == "notifications" {
+        let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        if let Some(req) = req {
+            return crate::notification::run(&mut live, platform, p, &req);
+        }
+        if platform == Platform::Ios {
+            return crate::notification::list_ios(&mut live, p);
+        }
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
@@ -10268,6 +10380,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "device_resources",
+            "every parameter is optional and it reads through the settings agent, which the shared fake adb can't run: android_resources.rs runs it on a fake guest",
+        ),
         ("erase", "refuses a running device, and reads no parameters"),
         (
             "build_app",
@@ -10310,6 +10426,10 @@ pub(crate) mod tests {
         (
             "global_action",
             "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        (
+            "notification",
+            "acts through the device's UI reader, which the shared fake adb can't run: notification_tests.rs runs both platforms on a fake phone",
         ),
         (
             "wait_for",
@@ -10396,6 +10516,7 @@ pub(crate) mod tests {
             "record_stop",
             "with `device` it always refuses, naming the takes; with `id` it needs a take: record/ring_tests.rs and tests.rs run both",
         ),
+        ("trace_start", "runs `perfetto` in the guest, which the shared fake adb's host sh lacks: trace_tests.rs runs it on a fake guest"),
         ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         (
@@ -10441,6 +10562,10 @@ pub(crate) mod tests {
         (
             "network_flows",
             "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
+        ),
+        (
+            "network_stats",
+            "every parameter is optional, and it sums the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
         ),
         (
             "network_mock",
