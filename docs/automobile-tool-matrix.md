@@ -470,10 +470,10 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `am start -n` with component, action, data, extras, flags, `--user` (features/action/AndroidLaunchActivity.ts:149; features/action/androidLaunchIntent.ts:14) | launchApp | `launch` (`activity?`, `extras?`, `flags?`, `user?`, `wait_foreground?`, `backend?`), `intent` (`kind: start` with `component`, `extras`, `flags`, `user`) | covered: `launch` and `intent` both take a component, extras, flags and a user, native and stock | #2439 |
 | `am start -a VIEW -d <url>` (features/action/OpenURL.ts:353) | openLink | `open_url` | covered | |
 | `am start -W` and `-S` timing (features/performance/AndroidStartupMeasurement.ts:341) | measureStartup | `startup_time` | covered | |
-| `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time` (no compile param) | gap | unfiled |
+| `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time` (no compile param) | gap | [#166](https://github.com/auto-mobile-oss/simee/issues/166) |
 | `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `intent` (`kind`, `action`, `data`, `type`, `categories`, `component`, `extras`, `flags`, `user`, `wait`), `notify` | done: stock and native (API 30+), e2e case and parity check | #2617 |
 | `monkey` launch fallback (features/action/AndroidLaunchActivity.ts:340) | launchApp fallback | `launch` | covered | |
-| `cmd package resolve-activity`, `query-activities`, `query-services` (features/observe/androidLauncherPackages.ts:48; server/appResourcesQuery.ts:193) | launcher and intent-handler resolution | `none` | gap | unfiled |
+| `cmd package resolve-activity`, `query-activities`, `query-services` (features/observe/androidLauncherPackages.ts:48; server/appResourcesQuery.ts:193) | launcher and intent-handler resolution | `launch`, `apps`, `locale` (the launcher), `wear` (tile and complication providers) resolve these themselves | covered | |
 | `am force-stop [--user]` (daemon/sessionBroker/androidDeviceMutationResetPort.ts:716) | terminateApp | `terminate` | covered | |
 | `am kill`, `kill -N`, `pidof`, `ps` (features/deviceCondition/processFaultInjectors.ts:36; server/AndroidSessionLogProvider.ts:98) | process kill, pid lookup | `kill`, `processes` | covered | |
 | `am send-trim-memory` (features/deviceCondition/memoryPressureInjector.ts:23) | memory warning, trim | `memory_warning`, `fault` (kind `trim_memory`) | covered | |
@@ -564,7 +564,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl pair` / `pair_activate` / `unpair` / `list pairs` (`utils/ios-cmdline-tools/SimulatorPairs.ts:129`) | phone-watch pairs | `link`, `unlink`, `links` (docs say delete removes "CoreSimulator's pair"; params not checked) | unverified | #429, #540 |
 | `simctl --set <path> ...` (`utils/ios-cmdline-tools/simctlArgs.ts:25`) | isolated device set | `set?` param on iOS methods | covered | none |
 | `open -a Simulator` (`utils/ios-cmdline-tools/SimCtlClient.ts:1004`) | show Simulator.app | none needed: `boot` drives the simulator service with no Simulator.app (AGENTS.md); desktop shows the screen | covered | none |
-| `xcrun --find simctl`, `xcrun --sdk iphonesimulator --show-sdk-version`, `launchctl managername` (`utils/ios-cmdline-tools/SimCtlClient.ts:481`, `SimCtlInventory.ts:352`, `SimCtlClient.ts:1066`) | tool and session probes | `tooling_check`, `tooling_xcode` | unverified | unfiled |
+| `xcrun --find simctl`, `xcrun --sdk iphonesimulator --show-sdk-version`, `launchctl managername` (`utils/ios-cmdline-tools/SimCtlClient.ts:481`, `SimCtlInventory.ts:352`, `SimCtlClient.ts:1066`) | tool and session probes | `tooling_check`, `tooling_xcode` | covered; the session probe decides whether to open Simulator.app, which simee never needs | |
 | `simctl install <udid> <app>` (`utils/ios-cmdline-tools/SimCtlClient.ts:870`) | install .app | `install` | covered | #2451 |
 | `simctl uninstall <udid> <bundle>` (`utils/ios-cmdline-tools/SimCtlClient.ts:884`) | uninstall | `uninstall` | covered | #2451 |
 | `simctl launch <udid> <bundle>` (+ `SIMCTL_CHILD_` env, `--terminate-running-process`; `utils/ios-cmdline-tools/IosForegroundRestorer.ts:49`, env `SimCtlSupport.ts:164`) | launch or foreground app | `launch` (`restart?`, `args?`, `env?`) | covered | #2451 |
@@ -573,7 +573,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl listapps <udid>` (`utils/ios-cmdline-tools/SimCtlClient.ts:760`) | installed apps with type, paths, labels | `apps` (`type`: ids, labels, type, version, build), `app_info` (signing, entitlements, URL schemes) | covered | |
 | `simctl get_app_container <udid> <bundle> app\|data` (`utils/ios-cmdline-tools/DeviceAppManager.ts:946`) | app bundle and data paths | `containers` (`sizes?`) | covered | none |
 | `simctl io <udid> screenshot [--display=] <file>` (`utils/ios-cmdline-tools/SimCtlScreenshot.ts:207`) | screenshot | `screenshot` (`backend: auto\|native\|stock`; stock is `simctl io screenshot`) | partial: stock path shows the main display only; per-display `--display=` not shown in docs/api.md | #2544 |
-| `simctl io <udid> enumerate` (`utils/ios-cmdline-tools/SimCtlClient.ts:922`) | list displays/screens | `screen` (`display?`, `panel?`) | unverified | unfiled |
+| `simctl io <udid> enumerate` (`utils/ios-cmdline-tools/SimCtlClient.ts:922`) | list displays/screens, for the screen size | `observe` (`displays`: size, scale and rotation of each) | covered | |
 | `simctl io <udid> recordVideo [--display=] <file>` (`features/video/FfmpegVideoProcessingBackend.ts:632`) | screen recording to file | `record_start`, `record_stop`, `recording_export` | covered: `recording_export {format: mp4}` writes one MP4, with sound when `record_start` had `audio` | #161, #2536 |
 | `simctl ui <udid> appearance [light\|dark]` (`utils/ios-cmdline-tools/SimCtlClient.ts:931`) | set and read appearance | `appearance` (no `mode` reads) | covered |  |
 | `simctl ui <udid> content_size [cat]` (`utils/ios-cmdline-tools/iosSettings.ts:54`) | Dynamic Type read/set | `content_size` (without `size`: a read) | covered | |
@@ -608,8 +608,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `devicectl device capture screenshot --destination` (`utils/ios-cmdline-tools/DevicectlDisplayScreenshot.ts:40`) | physical screenshot per display | none | gap | #2508 |
 | `idevice_id`, `ideviceinstaller`, `iproxy` (`ctrlProxy/ios/IosDeviceDetector.ts:146`, `IosCtrlProxySetup.ts:258`, `IosTunnelClient.ts:198`) | physical discovery, runner install, port tunnel | none | gap | #2505, #2506, #2507 |
 | `xcodebuild test-without-building` (`ctrlProxy/ios/IosCtrlProxyLaunch.ts:309`) | start the XCTest runner (CtrlProxy) | `ctrlproxy` | covered | #2455, #2458 |
-| `plutil` (`utils/ios-cmdline-tools/PlistClient.ts:61`) | read Info.plist, entitlements | `app_info` (Info.plist version, name, URL schemes, entitlements) | partial: those fields only, no arbitrary plist path | unfiled |
-| `codesign --verify\|--force --sign -` (`server/IosFilesFixtureInstaller.ts:143`, `features/networkFilter/NetworkFilterCodeSignVerifier.ts:51`) | signing check, ad-hoc sign fixture | `app_info` (signing) | partial: signing is read; no ad-hoc sign of a fixture | unfiled |
+| `plutil` (`utils/ios-cmdline-tools/PlistClient.ts:61`) | read Info.plist, entitlements | `app_info` (Info.plist version, name, URL schemes, entitlements) | covered: AutoMobile reads the plists of the app it installs and of its own agents; `prefs_read` reads the preference ones | |
+| `codesign --verify\|--force --sign -` (`server/IosFilesFixtureInstaller.ts:143`, `features/networkFilter/NetworkFilterCodeSignVerifier.ts:51`) | signing check, ad-hoc sign fixture | `app_info` (signing) | covered: signing is read; the ad-hoc signing is of AutoMobile's own Files fixture app | |
 | `xcode-select -p`, `ps`, `pgrep`, `lsof -iTCP` (`doctor/checks/ios.ts:177`, `ctrlProxy/ios/IosCtrlProxyProcessClient.ts:185`) | doctor, runner process discovery | `tooling_xcode`, `tooling_check` for Xcode; runner discovery needs `simee` ctrlproxy | unverified | #2458 |
 
 ### CtrlProxy requests (both platforms)
@@ -703,12 +703,10 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 ### Gaps without an issue
 
 The gaps in AutoMobile's tools, options and resources have issues, in build order, in
-[#4786](https://github.com/auto-mobile-oss/simee/issues/4786) (2026-12-23). What follows is the smaller rest: rows marked `unfiled`
-above, each needing an issue before it is worked.
+[#4786](https://github.com/auto-mobile-oss/simee/issues/4786) (2026-12-23). What follows is the smaller rest,
+which needs an issue before it is worked.
 
-- adb: `cmd package compile` for startup measurement; `resolve-activity` and `query-*`;
-  and the unverified `pm has-feature` mapping.
-- simctl: `simctl io enumerate`, `plutil` of an arbitrary path, ad-hoc signing a fixture.
+- adb: the unverified `pm has-feature` mapping.
 - CtrlProxy: single-key preference clear, `validate_frame_context`.
 - Daemon settings ([farm.md](farm.md#mapping-automobiles-daemon-settings)): a derived isolation suffix, PID and lock file
   paths, an HTTP port scan, log directory, format and level, the orphan watchdog and harness-private variables, the
