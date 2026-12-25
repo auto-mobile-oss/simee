@@ -1299,19 +1299,6 @@ impl Host for MachineHost {
         m.breach.take().map_or(Ok(Value::Null), Err)
     }
 
-    // TEMP-COUNT
-    fn close(&self, m: Machine, ctx: &HostCtx) {
-        use std::io::Write as _;
-        if ctx.bug.is_none()
-            && let Ok(dir) = std::env::var("X86_REACHED")
-        {
-            let name = format!("{dir}/reached-{:?}-{}", self.plan.name, std::process::id());
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(name).expect("a file");
-            writeln!(f, "{}", json!(*m.reached.borrow())).expect("room");
-        }
-    }
-    // TEMP-END
-
     fn observe(&self, m: &Machine, _ctx: &HostCtx) -> Option<Value> {
         let vcpu = |v: &RefCell<Vcpu>| {
             let v = v.borrow();
