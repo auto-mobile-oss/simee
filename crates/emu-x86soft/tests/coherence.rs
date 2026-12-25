@@ -1300,7 +1300,8 @@ fn over_the_edge(rounds: u32) {
 /// Stores to the other lines of a page with code that everybody runs, and that the lead rewrites. Each vCPU has lines of its own there.
 fn stores_beside(rounds: u32) {
     const LINES: u64 = 0x200;
-    const EACH: u64 = 0x300;
+    // Eight of them end where the page does.
+    const EACH: u64 = 0x1c0;
     for how in ways(&[1, 2, 4]) {
         let work = |a: &mut CodeAssembler, c: &Calls| {
             // r8: another byte each time, eight times. ebx counts.
@@ -1314,7 +1315,7 @@ fn stores_beside(rounds: u32) {
                 // Inside a line, over its end, and right up to it.
                 let len = store.len();
                 for (n, offset) in [8, 64 - len / 2, 64 - len.min(64)].into_iter().enumerate() {
-                    let to = r13 + (0x80 * (i as u64 % 5) + offset) as i32;
+                    let to = r13 + (0x80 * (i as u64 % 3) + offset) as i32;
                     store.write(a, to)?;
                     let mut good = a.create_label();
                     let last = to + (len as i32 - 1);
@@ -1476,6 +1477,9 @@ fn forgotten(rounds: u32) {
     let patch = constant + 4 + 7;
     let ways = ways(&[2, 4]).into_iter().filter(|h| h.lead == 0);
     for (how, beside) in ways.flat_map(|h| [(h, false), (h, true)]) {
+        // With more vCPUs than the host has CPUs the lead waits for the others at nearly each instruction, some milliseconds each time:
+        // they have written its block again before it is translated.
+        let rounds = if how.cpus > 4 { rounds / 4 } else { rounds };
         let peer = |a: &mut CodeAssembler, _: &Calls| {
             let (mut again, mut wait) = (a.create_label(), a.create_label());
             a.xor(r13d, r13d)?;
