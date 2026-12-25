@@ -181,8 +181,10 @@ def runs(found):
         for n, much in enumerate(shares(found["tries"], found["each"]), 1):
             rest = {"most": most, "wait": found["wait"], "looks": found["looks"]}
             parts = []
-            for turn, n in enumerate(shares(much, -(-much // found["turns"])), 1):
-                parts += [{"arm": a, "tries": n if a.startswith("kvm") else max(n * found["slow"] // 100, 1), "turn": turn, **rest} for a in arms]
+            for turn, now in enumerate(shares(much, -(-much // found["turns"])), 1):
+                # There and back: what a host is like later is every arm's.
+                for a in arms if turn % 2 else arms[::-1]:
+                    parts.append({"arm": a, "tries": now if a.startswith("kvm") else -(-now * found["slow"] // 100), "turn": turn, **rest})
             shape = {"cores": found["cores"], "memory": found["memory"], "stop": found["stop"], "crash": False}
             out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": images[(n - 1) % len(images)], **shape})
         return out

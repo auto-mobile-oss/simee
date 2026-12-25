@@ -15,6 +15,8 @@ no slow CPU does to it.
 """
 
 import gzip
+import hashlib
+import importlib.util
 import json
 import math
 import re
@@ -375,7 +377,7 @@ def table(rows):
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
 STEPS = ("launch", "rotate", "install", "uninstall", "webview", "frames", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "cpu": "cpu"}
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "cpu": "cpu", "page": "webview"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
@@ -680,6 +682,55 @@ def power(arms, tries, hours, boots):
     return out
 
 
+def page_ends(paths, shards):
+    """Per arm, how the pages of `tries` ended, whether the renderer's fix stepped in, and whether they look alike in the end."""
+    ends, shots = {}, []
+    for path, s in zip(paths, shards, strict=True):
+        of = ends.setdefault(s.arm, Counter())
+        for e in (e for e in s.steps if "early" in e):
+            mine = any(APP in name for name in e["early"])
+            of["others"] += sum(APP not in name for name in e["early"])
+            if not (e["what"] == "frames" and e["ok"]):
+                known = any(k.why == "deadlock" and k.when == f"{t['t']:.0f} s" for t in s.steps if t.get("asked") == e["asked"] for k in s.events)
+                of["hung" if known else "hung otherwise"] += 1
+                of["hung, warned"] += mine
+                continue
+            of["saved" if mine else "alone"] += 1
+            if e.get("shot"):
+                shots.append((s.arm, mine, path / e["shot"]))
+    if not any(ends.values()):
+        return []
+    sums = {p: hashlib.sha256(p.read_bytes()).hexdigest() for _, _, p in shots if p.is_file()}
+    usual = Counter(sums[p] for _, mine, p in shots if p in sums and not mine)
+    like = next((p for p in sums if usual and sums[p] == usual.most_common(1)[0][0]), None)
+    spec = importlib.util.spec_from_file_location("png_drawn", Path(__file__).with_name("png-drawn.py"))
+    png = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(png)
+    # Each different picture once: unpacking one takes seconds.
+    apart = {}
+
+    def pictures(arm, saved):
+        those = [p for a, mine, p in shots if (a, mine) == (arm, saved) and p in sums]
+        if not those or like is None:
+            return "none"
+        for p in those:
+            if sums[p] not in apart:
+                try:
+                    apart[sums[p]] = 0.0 if sums[p] == sums[like] else png.differing(like.read_bytes(), p.read_bytes())
+                except Exception as e:  # Whatever a broken picture does to the reader.
+                    print(f"{p}: {type(e).__name__}: {e}", file=sys.stderr)
+                    apart[sums[p]] = 1.0
+        same, most = sum(sums[p] == sums[like] for p in those), max(apart[sums[p]] for p in those)
+        return f"{same} of {len(those)} the same" + (f", the others by up to {100 * most:.2f}% of pixels" if same < len(those) else "")
+
+    head = ["arm", "hung: the known deadlock", "hung otherwise", "hung after the fix's warning", "finished with its warning", "finished without", "pictures of those with", "pictures of those without", "warnings about other processes"]
+    rows = [head]
+    for arm, n in ends.items():
+        if n:
+            rows.append([cell(arm), *(str(n[k]) for k in ("hung", "hung otherwise", "hung, warned", "saved", "alone")), pictures(arm, True), pictures(arm, False), str(n["others"])])
+    return ["", "### How the pages ended", "", *table(rows), "", f"Pictures are compared with the most frequent one of the pages that finished on their own ({like.parent.name}/{like.name})." if like else "No pictures."]
+
+
 def soak(paths, runs):
     shards = [shard(p) for p in paths]
     missing = []
@@ -810,6 +861,7 @@ def soak(paths, runs):
             (a, x), (b, y) = [(sum(apart(e) and e.arm == w for e in events), sum(uptime(s) for s in own if s.arm == w)) for w in (arm, "qemu")]
             if qemu and not is_control(arm) and denser((a, x), (b, y)):
                 out += ["", f"**{cell(arm)} runs out of time clearly more often than QEMU**: {a} in {x:.1f} hours, QEMU {b} in {y:.1f}."]
+    out += page_ends(paths, shards)
     if any(e.rule in APART for e in events):
         rates = []
         for arm in arms:
@@ -988,7 +1040,7 @@ def main(args):
         try:
             runs = json.loads(args[2])
             if args[0] == "soak":
-                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}", "arm": p["arm"], "image": r.get("image")} for r in runs for p in r["parts"]]
+                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}" + (f".{p['turn']}" if p.get("turn", 1) > 1 else ""), "arm": p["arm"], "image": r.get("image")} for r in runs for p in r["parts"]]
             assert all(r["name"] and (r.get("arm") or r["images"]) for r in runs)
         except (ValueError, KeyError, TypeError, AssertionError):
             print("--runs: not the plan's jobs", file=sys.stderr)

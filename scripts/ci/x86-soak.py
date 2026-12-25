@@ -53,6 +53,8 @@ KEPT = "/data/local/tmp/soak.kept"
 SLEEPERS = "/data/local/tmp/sleepers"
 # Screens that don't turn: a television, a car, a watch, a headset, a desktop.
 FIXED = re.compile(r"tv|automotive|wear|xr|desktop")
+# What a renderer with the fix for that deadlock says, once a process: work/seqno-wait-cycle of auto-mobile-oss/gfxstream.
+EARLY = re.compile(r"Process=(.*?) sent seqno=\d+ while an earlier command is held")
 SILENT = 300  # Seconds without an answer that make a device hung.
 MIB = 1 << 20
 RAM_KIB = 512 << 10
@@ -247,9 +249,9 @@ class Soak:
     def now(self):
         return time.monotonic() - self.zero
 
-    def note(self, what, ok, took=0.0, note=""):
+    def note(self, what, ok, took=0.0, note="", **more):
         event = {"t": round(self.now(), 1), "boot": self.boot, "round": self.round, "what": what, "ok": ok, "asked": self.asked}
-        event |= {"took": round(took, 1), "note": " ".join(str(note).split())[:400]}
+        event |= {"took": round(took, 1), "note": " ".join(str(note).split())[:400], **more}
         with self.lock, (self.out / "events.jsonl").open("a") as f:
             f.write(json.dumps(event) + "\n")
         verdict = {True: "ok", False: "FAILED", None: "none"}[ok]
@@ -657,6 +659,8 @@ class Soak:
             self.note(what, None, 0, "the app isn't installed")
             return None
         kept = []
+        said = Follow(self.path("log"))
+        said.more()
 
         def do():
             came = self.ask(what, limit)
@@ -666,11 +670,31 @@ class Soak:
         ok = self.step(what, limit, do)
         if what == "webview" and ok is not None:
             note = kept[0][1] if kept else ""
-            if ok:
-                self.note("frames", not note.startswith(STALLED), 0, note)
+            shot = self.shot() if self.args.tries and ok and not note.startswith(STALLED) else None
+            # Whom the renderer helped out of the deadlock while this page was drawn.
+            early = EARLY.findall(said.more().decode(errors="replace"))
+            self.note("frames" if ok else "page", None if not ok else not note.startswith(STALLED), 0, note, early=early, shot=shot)
             if not ok or note.startswith(STALLED):
                 self.stuck()
         return ok
+
+    def shot(self):
+        """A picture of the page after its last frame: the same for every page, with a status bar that stands still."""
+        time.sleep(min(self.slow, 3))
+        to = self.path(f"page-{self.asked}.png")
+        self.until = min(time.monotonic() + 30 * self.slow, self.end)
+        try:
+            with to.open("wb") as out:
+                self.adb("exec-out", "screencap -p 2>/dev/null", to=out)
+        except Late as e:
+            print(f"no picture of page {self.asked}: {e}", flush=True)
+        return to.name if to.stat().st_size else None
+
+    def still_bar(self):
+        """SystemUI's demo mode: a clock that stands, and no notifications."""
+        demo = "am broadcast -a com.android.systemui.demo -e command"
+        ways = ("enter", "clock -e hhmm 1200", "battery -e level 100 -e plugged false", "network -e wifi hide -e mobile hide", "notifications -e visible false")
+        self.shell("settings put global sysui_demo_allowed 1; " + "; ".join(f"{demo} {w} > /dev/null" for w in ways), 60 * self.slow)
 
     def beats(self):
         said = re.findall(r"simee-soak-beat: #(\d+) (.*)", self.shell("logcat -d -s simee-soak-beat"))
@@ -682,6 +706,10 @@ class Soak:
         if self.args.sleepers and self.is_root:
             self.adb("push", self.args.sleepers, SLEEPERS, seconds=60)
             self.shell(f"chmod 755 {SLEEPERS}")
+        try:
+            self.still_bar()
+        except Late as e:
+            print(f"the status bar goes on: {e}", flush=True)
         self.braking, seen = True, False
         for self.round in range(1, n + 1):
             if time.monotonic() >= self.work_end:

@@ -9,10 +9,12 @@ import gzip
 import importlib.util
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -164,6 +166,29 @@ class Soak(Case):
             self.assertEqual(code, 1, out)
             self.assertIn("**FAIL**", self.row(out, "**frames**"))
             self.assertIn("**FAIL**", self.row(out, "**anr**"))
+
+    def test_pages_that_the_renderer_saved_are_counted_and_compared(self):
+        def png(color):
+            """Four by four pixels of one color, but for the last."""
+
+            def part(name, data):
+                return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+            lines = (b"\0" + bytes(color) * 4) * 3 + b"\0" + bytes(color) * 3 + b"\1\2\3"
+            return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(lines)) + part(b"IEND", b"")
+
+        def page(n, early=(), ok=True, shot=True):
+            return {"what": "frames", "ok": ok, "asked": n, "t": 100 + n, "early": list(early), "shot": f"boot-1.page-{n}.png" if shot else None}
+
+        self.shard("kvm")
+        events = [page(1), page(2), page(3, ["dev.simee.soak"]), page(4, ["system_server"]), page(5, ["dev.simee.soak"]), page(6, ok=False, shot=False)]
+        d = self.shard("soft+fork1", events=events, files={"boot-1.stuck-6": real("soft-vulkan-order.txt")})
+        for n in range(1, 6):
+            (d / f"boot-1.page-{n}.png").write_bytes(png((200, 0, 0) if n == 5 else (0, 0, 200)))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        row = self.row(out[out.index("### How the pages ended") :], "soft+fork1")
+        self.assertEqual(row, "| soft+fork1 | 1 | 0 | 0 | 2 | 3 | 1 of 2 the same, the others by up to 93.75% of pixels | 3 of 3 the same | 1 |")
 
     def test_all_is_well(self):
         self.shard("soft")
