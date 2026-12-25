@@ -14,12 +14,12 @@
 //! [`Query::from_json`] reads it back.
 
 use serde_json::{Map, Value, json};
-use sim_a11y::wire::{Node, ObserveFrame};
+use sim_a11y::wire::{Node, ObserveFrame, Window};
 use sim_a11y::{Bounds, ClipScope, ios_owner};
 
 mod covered;
 mod resolve;
-pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, resolve, resolve_all};
+pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, press_point, resolve, resolve_all};
 pub mod scroll_search;
 mod sibling;
 pub mod stable_tap;
@@ -69,18 +69,29 @@ struct Flat<'a> {
     labels: Option<usize>,
     /// The window's place in the frame, topmost first (windows with no root don't count).
     window: usize,
+    /// One of the soft keyboard's own elements ([`keyboards_own`], #5106).
+    key: bool,
+}
+
+/// Whether `node`, in the window `w`, is the soft keyboard's: a key, or anything else the keyboard
+/// app draws. On Android the framework's buttons in that window (`android:id/input_method_nav_back`)
+/// are not: their resource id names another package (AutoMobile's `isImeOwnedId`).
+fn keyboards_own(w: &Window, node: &Node, ios: bool) -> bool {
+    let package = || native_str(node, "resource-id").and_then(|id| id.split_once(":id/")).map(|(package, _)| package);
+    w.kind == "keyboard" && (ios || package().is_none_or(|p| w.app.as_deref().is_none_or(|app| app == p)))
 }
 
 /// Where a window's nodes are read from: its display's box, its place in the frame and the platform.
 #[derive(Clone, Copy)]
-struct Site {
+struct Site<'a> {
     screen: Option<Bounds>,
     window: usize,
+    of: &'a Window,
     ios: bool,
 }
 
 fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
-    fn walk<'a>(node: &'a Node, parent: Option<usize>, site: Site, (scope, in_copy): (ClipScope, bool), out: &mut Vec<Flat<'a>>) {
+    fn walk<'a>(node: &'a Node, parent: Option<usize>, site: Site<'_>, (scope, in_copy): (ClipScope, bool), out: &mut Vec<Flat<'a>>) {
         let at = out.len();
         let ios = site.ios;
         // iOS: a row scrolled out of the list that holds it is drawn off screen (#4508).
@@ -89,7 +100,15 @@ fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
         // not other elements, so they neither win a lookup nor make `unique` ambiguous (#4520).
         let in_copy = in_copy || (ios && node.native.contains_key(sim_a11y::ios_dupes::DUPLICATE_OF));
         let shown = on_screen(node, site.screen, ios) && !(ios && scope.hides(node.bounds)) && !in_copy;
-        out.push(Flat { node, parent, end: at + 1, on_screen: shown, labels: None, window: site.window });
+        out.push(Flat {
+            node,
+            parent,
+            end: at + 1,
+            on_screen: shown,
+            labels: None,
+            window: site.window,
+            key: keyboards_own(site.of, node, ios),
+        });
         let inner = scope.within(node.role, node.bounds);
         for child in &node.children {
             walk(child, Some(at), site, (inner, in_copy), out);
@@ -103,7 +122,7 @@ fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
         let screen =
             frame.displays.iter().find(|d| d.id == window.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
         let base = out.len();
-        walk(root, None, Site { screen, window: rank, ios }, (ClipScope::default(), false), &mut out);
+        walk(root, None, Site { screen, window: rank, of: window, ios }, (ClipScope::default(), false), &mut out);
         if ios {
             // Pre-order, as the walk is: a node's number in the tree is its flat index less `base`.
             for (text, control) in ios_owner::labeled_controls(root).into_iter().enumerate() {

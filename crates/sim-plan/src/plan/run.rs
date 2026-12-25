@@ -46,7 +46,7 @@ use std::collections::VecDeque;
 
 use sim_core::broker::requirement::Requirement;
 
-use super::cond::{DeviceFacts, check_requirement};
+use super::cond::{DeviceFacts, Guard, When, check_requirement};
 use super::{Call, MappedStep, Resolve};
 
 /// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
@@ -228,6 +228,8 @@ pub struct StepRecord {
     pub skip_reason: Option<String>,
     /// The included plan file the step came from; `None` for the plan itself.
     pub source: Option<String>,
+    /// The step's parameters nothing read ([`MappedStep::ignored`]): the step ran without them.
+    pub ignored: Vec<String>,
 }
 
 /// One device's pass through a `criticalSection`.
@@ -570,12 +572,30 @@ fn new_record(step: &MappedStep, start_ms: u64) -> StepRecord {
         section: None,
         skip_reason: None,
         source: step.source.clone(),
+        ignored: step.ignored.clone(),
     }
 }
 
-/// Why a step's guards keep it from running, or `None` when they all hold.
+/// Why a step's guards keep it from running, or `None` when they all hold. A guard with a `${name}`
+/// that has no value keeps nothing back here: the step runs into [`no_value`], which fails it.
 fn unmet(step: &MappedStep, opts: &RunOptions, last: &str) -> Option<String> {
-    step.guards.iter().find_map(|g| g.unmet(&opts.facts, last))
+    if guard_without_value(step, &opts.params).is_some() {
+        return None;
+    }
+    step.guards.iter().find_map(|g| match g {
+        Guard::When(w) => {
+            let text = |t: &Option<String>| t.as_ref().map(|t| fill(t, &opts.params));
+            let w = When { contains: text(&w.contains), not_contains: text(&w.not_contains), ..w.clone() };
+            Guard::When(w).unmet(&opts.facts, last)
+        }
+        Guard::Requires { .. } => g.unmet(&opts.facts, last),
+    })
+}
+
+/// The first `${name}` of a step's `when` texts that no parameter fills.
+fn guard_without_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<String> {
+    let mut whens = step.guards.iter().filter_map(|g| if let Guard::When(w) = g { Some(w) } else { None });
+    whens.find_map(|w| w.texts().find_map(|t| first_unfilled(t, params)))
 }
 
 /// The record of a step that did not run.
@@ -693,15 +713,16 @@ fn attempt_once(
     *last_output = output.join("\n");
     if let Some(e) = &step.expect {
         let text = output.join("\n");
-        if let Some(want) = &e.contains
+        let filled = |t: &Option<String>| t.as_ref().map(|t| fill(t, &opts.params));
+        if let Some(want) = filled(&e.contains)
             && !text.contains(want.as_str())
         {
-            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(want))));
+            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(&want))));
         }
-        if let Some(not) = &e.not_contains
+        if let Some(not) = filled(&e.not_contains)
             && text.contains(not.as_str())
         {
-            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(not))));
+            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(&not))));
         }
     }
     for expectation in &step.expectations {
@@ -825,6 +846,8 @@ fn no_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<Stri
             })
         })
         .or_else(|| step.expectations.iter().find_map(|e| unfilled(e, params)))
+        .or_else(|| step.expect.iter().flat_map(|e| e.contains.iter().chain(&e.not_contains)).find_map(|t| first_unfilled(t, params)))
+        .or_else(|| guard_without_value(step, params))
 }
 
 fn unfilled(v: &Value, params: &BTreeMap<String, String>) -> Option<String> {
@@ -861,7 +884,9 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         _ => unreachable!("an object stays one"),
     };
     match r {
-        Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
+        Resolve::Element { selector, stable, retry, checked } => {
+            Resolve::Element { selector: map(selector), stable: *stable, retry: *retry, checked: *checked }
+        }
         Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
         Resolve::Points { space } => Resolve::Points { space: *space },
