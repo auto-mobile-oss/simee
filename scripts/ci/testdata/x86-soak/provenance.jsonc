@@ -19,6 +19,7 @@
     "kvm-boots.tsv": "the same run, boots.tsv of the jobs 2 and 6",
     "kvm-notices.log": "the same run, 36:android-wear-signed and 37.0:default: lines of healthy boots that look like trouble",
     "kvm-reboot.logcat, kvm-reboot.log": "run 51750207085 of x86-seam.yml, commit 29997999d711, scripts/ci/x86-native-graphics.sh's first boot and `adb reboot`, on KVM, API 36",
+    "kvm-play-planted.logcat": "run 51812281521, on KVM, API 36 google_apis_playstore: `adb logcat -d` of two crashes that the soak's app made on purpose, since init may not run logcat there",
     "kvm-stall.log, kvm-lockup.log": "the same run, scripts/ci/x86-native-clock.sh, which moves the guest's clock by hours: the kernel complains of what isn't a fault there",
   },
   "edits": "whole lines were picked, by pattern, and none was changed but for carriage returns and trailing blanks; the first line of a boot, system_server's start and what surrounds each failure are kept, register dumps and everything else are dropped",

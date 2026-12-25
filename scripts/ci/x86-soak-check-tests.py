@@ -275,6 +275,31 @@ class Soak(Case):
         self.shard("soft", files={"boot-1.dropbox": real("soft-anrs.dropbox")})
         self.assertIn("| 2 **FAIL** | 0 ok |", self.row(self.check("soak")[1], "**anr**"))
 
+    def test_the_crashes_made_on_purpose_are_found_and_no_failures(self):
+        planted = real("kvm-play-planted.logcat")
+        self.shard("kvm", planted=True, logcat=planted)
+        self.shard("soft", planted=True, logcat=planted)
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("What went wrong", out)
+
+    def test_a_second_crash_like_one_made_on_purpose_is_a_failure(self):
+        planted = real("kvm-play-planted.logcat")
+        again = planted.replace("12-25 16:15:", "12-25 16:45:").replace(" 4009 ", " 5009 ").replace("pid: 4009, tid: 4009", "pid: 5009, tid: 5009").replace(" 3316 ", " 4316 ").replace("pid 4009", "pid 5009").replace("PID: 3316", "PID: 4316")
+        self.shard("kvm", planted=True, logcat=planted)
+        self.shard("soft", planted=True, logcat=planted + again)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("**FAIL**", self.row(out, "**native-crash**"))
+        self.assertIn("**FAIL**", self.row(out, "**java-crash**"))
+
+    def test_logs_that_dont_show_the_crashes_made_on_purpose(self):
+        self.shard("kvm")
+        self.shard("soft", planted=True)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the native-crash made on purpose is in no log", out)
+
     def test_a_reboot_that_was_asked_for(self):
         self.shard("kvm")
         self.shard("soft", logcat=real("kvm-reboot.logcat"), log=real("kvm-reboot.log"), events=[{"what": "reboot", "ok": True}])
@@ -361,7 +386,7 @@ class Soak(Case):
     # What the driver noted.
 
     def test_steps(self):
-        steps = {w: w for w in ("boot", "reboot", "stop", "webview", "camera", "files")}
+        steps = {w: w for w in ("boot", "reboot", "stop", "webview", "frames", "camera", "files")}
         for what, rule in {**steps, "shell": "answers", "emu": "answers"}.items():
             with self.subTest(what):
                 self.fails(rule, "no such luck", events=[{"what": what, "note": "no such luck"}])
@@ -374,6 +399,26 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 0, out)
         self.assertIn("0 of 1, the image's own", self.row(out, "**camera**"))
+
+    def webviews(self, arm, failed, tried):
+        no = {"what": "webview", "note": "no answer in 90 s"}
+        self.shard(arm, events=[no] * failed + [{"what": "webview", "ok": True}] * (tried - failed))
+
+    def test_a_step_that_fails_far_oftener_than_on_kvm(self):
+        self.webviews("kvm", 4, 149)
+        self.webviews("soft", 3, 5)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("**FAIL**", self.row(out, "**webview**"))
+        self.assertIn("kvm x4 (4 of 150)", out)
+
+    def test_a_step_that_fails_as_often_on_qemu_as_slow_as_the_translator(self):
+        self.webviews("kvm", 4, 149)
+        self.webviews("qemu", 1, 5)
+        self.webviews("soft", 3, 5)
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the image's own", self.row(out, "**webview**"))
 
     def test_a_step_only_kvm_got_to_has_not_passed(self):
         self.shard("kvm", events=[{"what": "camera", "ok": True}])
@@ -503,6 +548,25 @@ class Soak(Case):
         self.assertIn("All of it on Intel's CPUs", out)
         self.job(2, "soft", "kvm", host_cpu="AMD EPYC 7763 64-Core Processor")
         self.assertNotIn("All of it on", self.check("soak")[1])
+
+    def test_each_image_has_its_own_verdict_and_its_own_control(self):
+        crash = real("soft-bootanim.logcat").replace("destroyed mutex", "broken mutex")
+        self.job(1, "soft", "kvm", image="36:default")
+        self.job(2, "soft", "kvm", image="37.2:google_apis", logcat=crash)
+        code, out = self.check("soak")
+        self.assertEqual((code, out.count("soak on simee's own CPU: pass")), (0, 2), out)
+        self.job(3, "soft", image="36:default", logcat=crash)
+        code, out = self.check("soak")
+        self.assertEqual((code, out.count("own CPU: FAIL"), out.count("own CPU: pass")), (1, 1, 1), out)
+
+    def test_a_job_that_didnt_start_since_others_failed(self):
+        self.job(1, "soft", "kvm")
+        (self.dir / "logs-host-2").mkdir()
+        (self.dir / "logs-host-2/not-started").write_text("2 jobs had failed\n")
+        parts = [{"arm": "soft"}, {"arm": "kvm"}]
+        code, out = self.check("soak", runs=[{"name": f"host-{n}", "image": "36:default", "parts": parts} for n in (1, 2)])
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 jobs never started, since others had failed: logs-host-2.", out)
 
     def test_a_job_of_the_plan_is_missing(self):
         self.job(1, "soft", "kvm")

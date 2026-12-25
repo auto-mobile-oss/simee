@@ -119,10 +119,17 @@ def started(text):
     return False, " ".join(text.split())[:200] or "am start said nothing"
 
 
+# A page whose script answers and whose frames stop: `webview` passed, `frames` didn't.
+STALLED = "stalled"
+
+
 def answer(text, number):
     """What the test app said to the request `number`: (True, False or None, its detail), or None if nothing yet."""
-    m = re.search(rf"simee-soak\s*: \w+ (ok|fail|none) #{number} (.*)", text)
-    return ({"ok": True, "fail": False, "none": None}[m[1]], m[2].strip()[:300]) if m else None
+    m = re.search(rf"simee-soak\s*: \w+ (ok|fail|none|stalled) #{number} (.*)", text)
+    if not m:
+        return None
+    note = m[2].strip()[:300]
+    return {"ok": True, "stalled": True, "fail": False, "none": None}[m[1]], f"{STALLED} {note}" if m[1] == "stalled" else note
 
 
 def shape(text):
@@ -186,6 +193,7 @@ class Soak:
         self.apps = []
         self.asked = 0
         self.seen = {}
+        self.planted, self.logcat_by = False, None
         self.lock = threading.Lock()
         self.over = threading.Event()
 
@@ -225,6 +233,7 @@ class Soak:
             "host_cpu": cpu[1] if cpu else "unknown",
             "emu": commit.read_text().strip() if commit.exists() else "",
             "timeouts": self.timeouts,
+            "planted": self.planted,
             "began": round(self.began),
             "ended": ended,
             "rounds": self.rounds,
@@ -385,6 +394,7 @@ class Soak:
             self.timeouts = int(got) if got.isdigit() else 1
             print(f"Android's timeouts are stretched {self.timeouts} times", flush=True)
             self.write_run()
+            self.follow_logcat()
             self.shell(
                 "settings put global stay_on_while_plugged_in 7; settings put global hide_error_dialogs 1;"
                 " settings put system accelerometer_rotation 0; settings put system user_rotation 0;"
@@ -395,6 +405,33 @@ class Soak:
             self.note("shell", None, 0, f"setting up: {e}")
         # What starts with Android is still starting.
         time.sleep(min(10 * self.slow, 60, max(self.work_end - time.monotonic(), 0)))
+
+    def follow_logcat(self):
+        """A build that isn't debuggable doesn't let init run logcat for emu's file (Play, TV and Wear images); adb's shell may."""
+        path = self.path("logcat")
+        if self.logcat_by is None and path.exists() and path.stat().st_size:
+            return
+        if self.logcat_by is None or self.logcat_by.poll() is not None:
+            with path.open("ab") as to:
+                cmd = [self.adb_bin, "-s", f"emulator-{PORT}", "logcat", "-v", "threadtime"]
+                self.logcat_by = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.DEVNULL)
+
+    def plant(self):
+        """The app crashes on purpose, once in each way: x86-soak-check.py has to find both, or these logs show no crash at all."""
+
+        def do():
+            for what in ("throw", "signal"):
+                self.shell(f"am start -S -W -n {APP}/.Main --es do {what}")
+                # Its dump has to end before the next start kills what is left of it.
+                while self.shell(f"pidof {APP}").strip():
+                    if time.monotonic() > self.until:
+                        return False, f"the app still runs after its `{what}`"
+                    time.sleep(1)
+            self.planted = True
+            self.write_run()
+            return True, "a crash of each kind, on purpose"
+
+        self.step("plant", 60, do)
 
     def reboot(self):
         self.rebooted = True
@@ -442,6 +479,10 @@ class Soak:
             if self.args.arm == "qemu":
                 # Its QEMU ends after it, and holds the disks until then.
                 time.sleep(5)
+        if self.logcat_by is not None:
+            self.logcat_by.kill()
+            self.logcat_by.wait()
+            self.logcat_by = None
         self.emu = None
         self.installed = False
 
@@ -565,7 +606,32 @@ class Soak:
         if not self.installed:
             self.note(what, None, 0, "the app isn't installed")
             return None
-        return self.step(what, limit, lambda: self.ask(what, limit))
+        kept = []
+
+        def do():
+            came = self.ask(what, limit)
+            kept.append(came)
+            return came
+
+        ok = self.step(what, limit, do)
+        if what == "webview" and ok is not None:
+            note = kept[0][1] if kept else ""
+            if ok:
+                self.note("frames", not note.startswith(STALLED), 0, note)
+            if not ok or note.startswith(STALLED):
+                self.stuck()
+        return ok
+
+    def stuck(self):
+        """Where every thread of the app and of its page's process is, while they still hang."""
+        names = f"{APP} webview:sandboxed_process webview:webview_service surfaceflinger"
+        script = f"for n in {names}; do for p in $(pgrep -f $n); do echo \"== $n $p\"; debuggerd -b $p; done; done"
+        self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
+        try:
+            with self.path(f"stuck-{self.asked}").open("wb") as to:
+                self.adb("shell", script, to=to, seconds=60 * min(self.slow, 3))
+        except Late as e:
+            print(f"stuck: {e}", flush=True)
 
     def rotate(self):
         if self.fixed or not self.installed:
@@ -637,6 +703,8 @@ class Soak:
         came = [self.launch("com.android.settings/.Settings")]
         came += [self.launch(c) for c in (self.apps * 2)[at : at + min(2, len(self.apps))]]
         came.append(self.install())
+        if self.installed and not self.planted:
+            self.plant()
         came.append(self.rotate())
         came += [self.app("webview", 90), self.app("sound", 45), self.app("camera", 60)]
         came.append(self.files())
@@ -715,7 +783,7 @@ class Soak:
 
     def beside(self):
         minutes = self.args.minutes or 0
-        every, noted, moved, slowed = (60 if minutes >= 60 else 20), -1e9, None, set()
+        every, noted, tried, moved, slowed = (60 if minutes >= 60 else 20), -1e9, -1e9, None, set()
         with (self.out / "samples.tsv").open("w") as f:
             f.write("t\tboot\tround\tram_mib\tother_mib\tthreads\tfiles\tcpu_s\tcode_mib\n")
         while not self.over.wait(0.5):
@@ -723,6 +791,10 @@ class Soak:
             if emu is None or emu.poll() is not None:
                 continue
             self.keep_logcat()
+            # It ends with a reboot of the guest.
+            if (by := self.logcat_by) is not None and by.poll() is not None and time.monotonic() - tried > 5:
+                tried = time.monotonic()
+                self.follow_logcat()
             proc = Path(f"/proc/{emu.pid}")
             try:
                 if self.percent:

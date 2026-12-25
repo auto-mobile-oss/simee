@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # Whether other jobs of this run have failed.
 
 concurrency:
   group: x86-soak-${{ github.ref }}
@@ -126,6 +127,8 @@ jobs:
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
           bin/emu -provision-renderer
       - name: Run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 -I .github/x86-soak.py run
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

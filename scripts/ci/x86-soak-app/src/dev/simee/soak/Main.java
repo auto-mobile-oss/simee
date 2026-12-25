@@ -45,6 +45,7 @@ public class Main extends Activity {
     private int id;
     private int limit;
     private boolean said;
+    private volatile String beat = "none";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -103,6 +104,10 @@ public class Main extends Activity {
             view.addJavascriptInterface(new Page(provider.packageName + " " + provider.versionName), "soak");
             setContentView(view);
             view.loadUrl("file:///android_asset/page.html");
+            aside(() -> {
+                SystemClock.sleep(limit * 1000L);
+                say("fail", "no answer; the page's last beat: " + beat);
+            });
         } catch (RuntimeException e) {
             say("fail", e.toString());
         }
@@ -119,6 +124,18 @@ public class Main extends Activity {
         public void done(String work, String page) {
             boolean right = EXPECTED.equals(work) && EXPECTED_PAGE.equals(page);
             say(right ? "ok" : "fail", right ? provider : "it worked out " + work + " and " + page + " on " + provider);
+        }
+
+        /** The page's timer runs and its script works, but nothing asks it for another frame. */
+        @JavascriptInterface
+        public void stalled(String work, String page, String where) {
+            if (EXPECTED.equals(work) && EXPECTED_PAGE.equals(page)) say("stalled", where + " on " + provider);
+            else done(work, page);
+        }
+
+        @JavascriptInterface
+        public void beat(int frames, boolean worked) {
+            beat = "frame " + frames + (worked ? ", work done" : ", work not done") + ", " + SystemClock.uptimeMillis() + " ms up";
         }
 
         @JavascriptInterface

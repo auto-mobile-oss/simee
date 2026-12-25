@@ -21,7 +21,8 @@ For a soak:
   controls: 100            percent of that for each of KVM and QEMU
   shard: 240               minutes that one job may take, which runs every arm on its one host; more than that in all is
                            several jobs, each on a host of its own
-  image: 36:default        <api>:<tag>
+  image: 36:default        <api>:<tag>; several take turns, a job each, and one that is there twice gets twice as many
+  stop: 2                  once so many jobs have failed, those that haven't started yet don't; 0 for never
 
 For images:
   images: 36:default ...   without it, every image that boots on KVM; images joined by a comma share a job
@@ -46,6 +47,7 @@ DEFAULTS = {
     "shard": "240",
     "controls": "100",
     "image": "36:default",
+    "stop": "2",
     "limit": "1500",
     # What scripts/ci/x86-image-boots.sh boots on KVM (x86-images.yml). The last job's images draw with the host's GL,
     # which emu has none of on Linux (#2239): it turns them down before there is a CPU.
@@ -97,7 +99,10 @@ def settings(message):
     number("shard", 10, 300)
     number("controls", 1, 100)
     number("limit", 60, 15000)
-    for image in [found["image"], *found["images"].replace(",", " ").split()]:
+    number("stop", 0, 256)
+    if not found["image"].split():
+        sys.exit("image: <api>:<tag>")
+    for image in [*found["image"].split(), *found["images"].replace(",", " ").split()]:
         if not IMAGE.fullmatch(image):
             sys.exit(f"not an image: {image!r}")
     return found
@@ -122,12 +127,14 @@ def runs(found):
         part = dict.fromkeys(arms, 1)
     unit = "boots" if found["boots"] else "minutes"
     weight = sum(p * (BOOT_MINUTES["kvm" if a == "kvm" else "slow"] if found["boots"] else 1) for a, p in part.items())
-    out = []
+    images, out = found["image"].split(), []
     for n, much in enumerate(shares(found[unit], max(int(found["shard"] / weight), 1)), 1):
         # Another arm first each time: a host's first hour isn't its last.
-        turn = arms[(n - 1) % len(arms) :] + arms[: (n - 1) % len(arms)]
+        first = (n - 1 + (n - 1) // len(images)) % len(arms)
+        turn = arms[first:] + arms[:first]
         parts = [{"arm": a, unit: max(round(much * part[a]), 1 if found["boots"] else 5)} for a in turn]
-        out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": found["image"], "cores": found["cores"], "memory": found["memory"]})
+        image = images[(n - 1) % len(images)]
+        out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": image, "stop": found["stop"], "cores": found["cores"], "memory": found["memory"]})
     return out
 
 
@@ -152,7 +159,19 @@ def commands(run):
         args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}", *much]
         args += [x for key in ("image", "cores", "memory", "shard") for x in (f"--{key}", str(run[key]))]
         out.append([sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", *args])
+    # Its own verdict is the job's: what `stop` counts.
+    out.append(["bash", "-c", 'python3 -I scripts/ci/x86-soak-check.py soak out/* | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"'])
     return out, {}
+
+
+def failed_before(run):
+    """How many jobs of this run have failed, or 0 where GitHub doesn't say."""
+    of = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs?per_page=100"
+    names = '.jobs[] | select(.conclusion == "failure") | .name'
+    got = subprocess.run(["gh", "api", "--paginate", of, "--jq", names], capture_output=True, text=True)
+    if got.returncode:
+        print(f"can't tell whether other jobs failed: {got.stderr.strip()[:200]}")
+    return len([name for name in got.stdout.split() if name.startswith("host-")])
 
 
 if __name__ == "__main__":
@@ -163,7 +182,14 @@ if __name__ == "__main__":
             # What it starts deletes system images and AVDs, which on anybody's own machine aren't its own.
             if os.environ.get("GITHUB_ACTIONS") != "true":
                 sys.exit("only on a runner")
-            cmds, env = commands(json.loads(os.environ["RUN"]))
+            run = json.loads(os.environ["RUN"])
+            if run.get("stop") and (failed := failed_before(run)) >= run["stop"]:
+                print(f"{failed} jobs have failed: this one doesn't start")
+                os.makedirs("out", exist_ok=True)
+                with open("out/not-started", "w") as f:
+                    f.write(f"{failed} jobs had failed\n")
+                sys.exit(0)
+            cmds, env = commands(run)
             codes = []
             for cmd in cmds:
                 print(*(f"{k}={v}" for k, v in env.items()), *cmd, flush=True)

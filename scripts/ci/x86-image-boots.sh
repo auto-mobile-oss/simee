@@ -71,6 +71,13 @@ logcat_of() {
   done
 }
 
+# android_logs <dir>: the guest's logcat over adb where emu's file is empty, since a build that isn't debuggable doesn't let
+# init run logcat (Play, TV and Wear images), and what Android itself kept of crashes and ANRs.
+android_logs() {
+  [ -s "$1/logcat" ] || adb logcat -d -v threadtime >"$1/logcat" 2>/dev/null || true
+  adb shell dumpsys dropbox --print >"$1/dropbox" 2>/dev/null || true
+}
+
 # reached <dir>: the last stage of a boot that its logs show.
 reached() {
   if grep -aqE 'START u0 .*android\.intent\.category\.HOME' < <(logcat_of "$1"); then
@@ -148,7 +155,9 @@ boot() {
       fi
       sleep 4
     done
+    android_logs "$dir"
   else
+    kill -0 "$pid" 2>/dev/null && android_logs "$dir"
     kill -0 "$pid" 2>/dev/null && adb shell 'getprop; ps -A; dmesg | tail -200' >"$dir/stuck.txt" 2>&1
     if [[ $note != *"$refused"* ]]; then
       first=$(failure "$dir")
@@ -168,7 +177,7 @@ boot() {
   fi
   wait "$pid" 2>/dev/null
   pid=
-  gzip -f "$dir/log" "$dir/logcat" 2>/dev/null
+  gzip -f "$dir/log" "$dir/logcat" "$dir/dropbox" 2>/dev/null
   row=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$took" "$drawn" "${crashes:-none}" "$faulted" "${mib:--}" "$note")
   # A test image (ATD) has no launcher and draws nothing by design.
   [ "$took" != - ] && [[ $drawn = yes || $dir = *_atd-* ]] && [ "$faulted" = 0 ]

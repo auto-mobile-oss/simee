@@ -1,0 +1,42 @@
+12-25 16:15:23.332   660   660 I SystemServer: Entered the Android system server!
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: FATAL EXCEPTION: main
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: Process: dev.simee.soak, PID: 3316
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: java.lang.RuntimeException: Unable to start activity ComponentInfo{dev.simee.soak/dev.simee.soak.Main}: java.lang.IllegalStateException: thrown on purpose
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.ActivityThread.performLaunchActivity(ActivityThread.java:4280)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.ActivityThread.handleLaunchActivity(ActivityThread.java:4467)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.servertransaction.LaunchActivityItem.execute(LaunchActivityItem.java:222)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.servertransaction.TransactionExecutor.executeNonLifecycleItem(TransactionExecutor.java:133)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.servertransaction.TransactionExecutor.executeTransactionItems(TransactionExecutor.java:103)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.servertransaction.TransactionExecutor.execute(TransactionExecutor.java:80)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2823)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:338)
+12-25 16:15:47.041  3316  3316 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-25 16:15:54.060  4009  4009 F libc    : Fatal signal 11 (SIGSEGV), code 0 (SI_USER) in tid 4009 (dev.simee.soak), pid 4009 (dev.simee.soak)
+12-25 16:15:54.548  4037  4037 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-25 16:15:54.549  4037  4037 F DEBUG   : Build fingerprint: 'google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.D1/13818094:user/release-keys'
+12-25 16:15:54.549  4037  4037 F DEBUG   : Revision: '0'
+12-25 16:15:54.549  4037  4037 F DEBUG   : ABI: 'x86_64'
+12-25 16:15:54.549  4037  4037 F DEBUG   : Timestamp: 2026-12-25 16:15:54.145277999+0000
+12-25 16:15:54.549  4037  4037 F DEBUG   : Process uptime: 2s
+12-25 16:15:54.549  4037  4037 F DEBUG   : Cmdline: dev.simee.soak
+12-25 16:15:54.549  4037  4037 F DEBUG   : pid: 4009, tid: 4009, name: dev.simee.soak  >>> dev.simee.soak <<<
+12-25 16:15:54.549  4037  4037 F DEBUG   : uid: 10217
+12-25 16:15:54.549  4037  4037 F DEBUG   : signal 11 (SIGSEGV), code 0 (SI_USER), fault addr --------
+12-25 16:15:54.549  4037  4037 F DEBUG   : 117 total frames
+12-25 16:15:54.549  4037  4037 F DEBUG   : backtrace:
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #00 pc 00000000000dc627  /apex/com.android.runtime/lib64/bionic/libc.so (kill+7) (BuildId: fcb82240218d1473de1e3d2137c0be35)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #01 pc 000000000022c8cb  /apex/com.android.art/lib64/libart.so (art_quick_generic_jni_trampoline+219) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #02 pc 00000000002121f6  /apex/com.android.art/lib64/libart.so (art_quick_invoke_static_stub+806) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #03 pc 000000000046220c  /apex/com.android.art/lib64/libart.so (art::ArtMethod::Invoke(art::Thread*, unsigned int*, unsigned int, art::JValue*, char const*)+252) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #04 pc 00000000005fa142  /apex/com.android.art/lib64/libart.so (bool art::interpreter::DoCall<false>(art::ArtMethod*, art::Thread*, art::ShadowFrame&, art::Instruction const*, unsigned short, bool, art::JValue*)+2402) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #05 pc 0000000000234b05  /apex/com.android.art/lib64/libart.so (void art::interpreter::ExecuteSwitchImplCpp<false>(art::interpreter::SwitchImplContext*)+15989) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #06 pc 0000000000210915  /apex/com.android.art/lib64/libart.so (ExecuteSwitchImplAsm+5) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #07 pc 00000000000017f4  <anonymous:79ce7fd79000> (dev.simee.soak.Main.onCreate+0)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #08 pc 00000000005f2082  /apex/com.android.art/lib64/libart.so (art::interpreter::Execute(art::Thread*, art::CodeItemDataAccessor const&, art::ShadowFrame&, art::JValue, bool, bool) (.__uniq.112435418011751916792819755956732575238)+466) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #09 pc 00000000005f9396  /apex/com.android.art/lib64/libart.so (art::interpreter::ArtInterpreterToInterpreterBridge(art::Thread*, art::CodeItemDataAccessor const&, art::ShadowFrame*, art::JValue*)+102) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #10 pc 00000000005fa128  /apex/com.android.art/lib64/libart.so (bool art::interpreter::DoCall<false>(art::ArtMethod*, art::Thread*, art::ShadowFrame&, art::Instruction const*, unsigned short, bool, art::JValue*)+2376) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #11 pc 0000000000233611  /apex/com.android.art/lib64/libart.so (void art::interpreter::ExecuteSwitchImplCpp<false>(art::interpreter::SwitchImplContext*)+10625) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #12 pc 0000000000210915  /apex/com.android.art/lib64/libart.so (ExecuteSwitchImplAsm+5) (BuildId: 108a321dc93c20580e74b855c407e975)
+12-25 16:15:54.549  4037  4037 F DEBUG   :       #13 pc 00000000001fad28  /system/framework/framework.jar (offset 0x7000) (android.app.Activity.performCreate+0)

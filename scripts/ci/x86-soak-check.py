@@ -16,6 +16,7 @@ no slow CPU does to it.
 
 import gzip
 import json
+import math
 import re
 import statistics
 import sys
@@ -101,6 +102,8 @@ def once(events):
 LOGCAT = re.compile(r"(\d\d-\d\d \d\d:\d\d:\d\d\.\d+) +(\d+) +(\d+) ([VDIWEF]) (.*?) *: (.*)")
 HCI = "a command to the Bluetooth controller had no answer in time"
 FATAL = re.compile(r"Fatal signal \d+ \((\w+)\).* in tid \d+ \(.*?\), pid (\d+) \((.*?)\)")
+APP = "dev.simee.soak"
+PLANTED = (("java-crash", "performLaunchActivity"), ("native-crash", "SIGSEGV in kill"))
 SERVER = "Entered the Android system server!"
 # What takes zygote, and so system_server, with it when it dies.
 CORE = ("zygote", "zygote_secondary", "surfaceflinger", "servicemanager", "hwservicemanager", "netd")
@@ -355,8 +358,9 @@ def table(rows):
 
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
-STEPS = ("launch", "rotate", "install", "uninstall", "webview", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", **{s: s for s in STEPS}}
+STEPS = ("launch", "rotate", "install", "uninstall", "webview", "frames", "sound", "camera", "files")
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete"}
+WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
     "complete": "every job ran to its end and left its logs",
@@ -366,6 +370,8 @@ RULES = {
     "answers": "adb answers and emu runs on",
     "guest-reset": "no reset that nobody asked for",
     **{s: f"step: {s}" for s in STEPS},
+    "webview": "step: webview, whose page works out the right answers",
+    "frames": "that page gets its frames",
     "native-crash": "no process ends by a fatal signal",
     "java-crash": "no app or service ends by an exception",
     "anr": "none that doesn't respond",
@@ -521,7 +527,16 @@ def logs(path, s):
             crashes.append(e)
         elif file.suffix != ".pb":
             s.bad(file.parent.name, f"{label(path)}: {file.parent.name}/{file.name} can't be read")
-    s.events += once(crashes)
+    crashes = once(crashes)
+    if s.run.get("planted"):
+        # The app's crashes on purpose. Only the first of each is; that they are there shows that these logs tell of crashes.
+        for rule, why in PLANTED:
+            mine = next((e for e in crashes if (e.rule, base(e.who)) == (rule, APP) and why in e.why), None)
+            if mine:
+                crashes.remove(mine)
+            else:
+                s.bad("logs", f"{label(path)}: the {rule} made on purpose is in no log, so no other would be")
+    s.events += crashes
 
 
 def held(shards, column, unit):
@@ -561,6 +576,15 @@ def hosted(s):
     return [cell(f) for f in facts]
 
 
+def oftener(mine, theirs):
+    """Whether a step fails more often than a control's failures explain: chance gives such a difference in under 1 of 100 runs."""
+    (a, n), (b, m) = mine, theirs
+    if not n or not m:
+        return False
+    ways = sum(math.comb(n, i) * math.comb(m, a + b - i) for i in range(a, min(n, a + b) + 1))
+    return ways / math.comb(n + m, a + b) < 0.01
+
+
 def soak(paths, runs):
     shards = [shard(p) for p in paths]
     missing = []
@@ -597,10 +621,19 @@ def soak(paths, runs):
     def twins(e):
         return [k for k in control if same(e, k) and e.rule not in SLACK]
 
+    def tries(rule, arm):
+        """(failed, tried) of a step. What is no step has no number of tries."""
+        oks = [e["ok"] for s in of.get(arm, ()) for e in s.steps if rule in STEPS and WHATS.get(e["what"]) == rule and e["ok"] is not None]
+        return oks.count(False), len(oks)
+
     def fails(e):
         if e.rule == "complete" or is_control(e.arm):
             return e.rule == "complete"
-        return e.rule not in KNOWN and not any(excuses(k.arm) for k in twins(e))
+        same_too = {k.arm for k in twins(e) if excuses(k.arm)}
+        return e.rule not in KNOWN and all(oftener(tries(e.rule, e.arm), tries(e.rule, a)) for a in same_too)
+
+    def among(rule, arm):
+        return f" ({tries(rule, arm)[0]} of {tries(rule, arm)[1]})" if tries(rule, arm)[1] else ""
 
     rows, never = [["rule", *(cell(a) for a in arms)]], set()
     for rule in ORDER:
@@ -608,7 +641,7 @@ def soak(paths, runs):
         for arm in arms:
             mine = [e for e in events if (e.rule, e.arm) == (rule, arm)]
             steps = [e for s in of[arm] for e in s.steps if WHATS.get(e["what"]) == rule]
-            tried = [e for e in steps if e["ok"] is not None]
+            tried = [e for e in steps if e["ok"] is not None and rule != "complete"]
             said = cells.get((rule, arm), "")
             if tried:
                 good = [e["took"] for e in tried if e["ok"] and e["took"] is not None]
@@ -667,13 +700,13 @@ def soak(paths, runs):
         rows = [["", "rule", "arm", "times", "first: job, boot, time", "what the log says", "the control has it too"]]
         for g in groups:
             e, on = g[0], Counter(k.arm for k in twins(g[0]))
-            too = "" if is_control(e.arm) or e.rule == "complete" else ", ".join(f"{cell(a)} x{n}" for a, n in on.items()) or "no"
+            too = "" if is_control(e.arm) or e.rule == "complete" else ", ".join(f"{cell(a)} x{n}{among(e.rule, a)}" for a, n in on.items()) or "no"
             if too == "no" and e.rule in KNOWN:
                 too = f"no; {KNOWN[e.rule]}"
             if too == "no" and (others := sorted({base(k.who) for k in control if (k.rule, k.why) == (e.rule, e.why)})):
                 too = f"no, but for the same reason in {cell(', '.join(others))}"
             where = " ".join(str(x) for x in (e.shard, "" if e.boot in ("-", None) else f"boot {e.boot}", e.when) if x)
-            rows.append(["**FAIL**" if fails(e) else "seen", e.rule, cell(e.arm), str(len(g)), cell(where), code(e.line), too])
+            rows.append(["**FAIL**" if fails(e) else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
         out += ["", "### What went wrong", "", *table(rows)]
     if notes := [n for s in shards for n in s.notes]:
         out += ["", *(f"- {cell(n)}" for n in notes[:20])]
@@ -701,6 +734,9 @@ def image_logs(folder):
         if (folder / name).is_file():
             whole += read(folder / name)
     crashed, there = logcat(whole)[0], bool(whole.strip())
+    for name in ("dropbox", "dropbox.gz"):
+        if (folder / name).is_file():
+            crashed += dropbox(read(folder / name))[0]
     for name in ("log", "log.gz"):
         if (folder / name).is_file():
             text = read(folder / name)
@@ -781,6 +817,34 @@ def images(paths, runs):
     return out, bool(failed or broken)
 
 
+def image_of(path):
+    try:
+        return str(json.loads(read(path / "run.json"))["image"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def soaks(paths, runs):
+    """A verdict for each image: a crash that KVM has on one of them excuses none on another."""
+    idle = [p for p in paths if (p / "not-started").is_file()]
+    paths = [p for p in paths if p not in idle]
+    runs = [r for r in runs if not any(p.name == f"logs-{r['name'].partition('/')[0]}" for p in idle)]
+    # Logs that don't tell their image go with the one that the plan gave their job.
+    planned = {f"logs-{r['name']}": r["image"] for r in runs if r.get("image")}
+    of = {p: image_of(p) or planned.get(label(p)) or planned.get(p.name) for p in paths}
+    names = sorted({i for i in of.values() if i} | {r["image"] for r in runs if r.get("image")})
+    lost = [p for p, i in of.items() if not i]
+    out, failed = [], False
+    for n, image in enumerate(names or [None]):
+        mine = [p for p in paths if of[p] == image or n == 0 and p in lost]
+        said, bad = soak(mine, [r for r in runs if (r.get("image") or image) == image])
+        out += [*([""] if out else []), *said]
+        failed |= bad
+    if idle:
+        out += ["", f"{len(idle)} jobs never started, since others had failed: {cell(', '.join(sorted(p.name for p in idle)), 300)}."]
+    return out, failed
+
+
 def nested(path):
     return not (path / "run.json").exists() and any(path.glob("*/run.json"))
 
@@ -791,7 +855,7 @@ def main(args):
         try:
             runs = json.loads(args[2])
             if args[0] == "soak":
-                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}", "arm": p["arm"]} for r in runs for p in r["parts"]]
+                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}", "arm": p["arm"], "image": r.get("image")} for r in runs for p in r["parts"]]
             assert all(r["name"] and (r.get("arm") or r["images"]) for r in runs)
         except (ValueError, KeyError, TypeError, AssertionError):
             print("--runs: not the plan's jobs", file=sys.stderr)
@@ -807,7 +871,7 @@ def main(args):
     if args[0] == "soak":
         # A job's directory has one for each arm.
         paths = [q for p in paths for q in (sorted(c for c in p.iterdir() if c.is_dir()) if p.is_dir() and nested(p) else [p])]
-    out, failed = (soak if args[0] == "soak" else images)(paths, runs)
+    out, failed = (soaks if args[0] == "soak" else images)(paths, runs)
     print("\n".join(out))
     return int(failed)
 
