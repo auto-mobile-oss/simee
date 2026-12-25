@@ -17,10 +17,10 @@ use emu_x86dec::Mode;
 
 use crate::case::{Case, NAMES, msrs};
 use crate::engine::Engine;
-use crate::forms::{cpu_model, runs_alone};
+use crate::forms::runs_alone;
 use crate::layout::{self, HIGH, MONITOR, Ram};
 use crate::monitor::{CURRENT, DONE, DONE_PORT, LEFT};
-use crate::outcome::{End, Outcome, Slot, System, port_value};
+use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
 
 /// Cases for each VM entry.
 const SLOTS: u64 = 64;
@@ -93,6 +93,10 @@ pub struct Kvm {
     /// The vCPU about to run the monitor.
     ready: Registers,
     counters: Option<CounterFile>,
+    /// How often KVM emulates for the monitor itself, in an entry: its port write, on some hosts.
+    own: u64,
+    /// Why the vCPU can't be used any more.
+    broken: Option<String>,
     watch: &'static Watch,
     watcher: Option<JoinHandle<()>>,
     /// Dropped last: the vCPU uses its memory.
@@ -175,8 +179,8 @@ impl Kvm {
         vm.map_ram(&ram)?;
         let mut ram = Memory(ram);
         layout::build(&mut ram, SLOTS);
-        let vcpu = vm.create_vcpu(0)?;
-        vcpu.set_exact_cpuid(&cpuid(&cpu_model(physical_bits)))?;
+        let mut vcpu = vm.create_vcpu(0)?;
+        vcpu.set_exact_cpuid(&cpuid(&CpuModel::android(physical_bits, None)))?;
         // Memory types and fast strings as firmware leaves them.
         vcpu.set_firmware_state()?;
         let ready = ready();
@@ -185,7 +189,23 @@ impl Kvm {
         let (watch, watcher) = Watch::start()?;
         let vcpu = watch.kicks.register(0, vcpu);
         let slots = (0..SLOTS).map(Slot::new).collect();
-        Ok(Kvm { vcpu, ram, slots, ready, counters, watch, watcher: Some(watcher), _vm: vm, physical_bits, batches_lost: 0 })
+        let watcher = Some(watcher);
+        let (own, broken) = (0, None);
+        let mut kvm = Kvm { vcpu, ram, slots, ready, counters, own, broken, watch, watcher, _vm: vm, physical_bits, batches_lost: 0 };
+        let nop = Case { code: vec![0x90], ..Case::new(Mode::Bits64, false) };
+        // The least of a few: the first entry is also the one that finds nothing mapped yet.
+        let runs: Vec<u64> = (0..3).map(|_| Ok(kvm.entry(&nop)?.1.map_or(0, |c| c.emulated))).collect::<Result<_>>()?;
+        kvm.own = runs.into_iter().min().unwrap_or(0);
+        Ok(kvm)
+    }
+
+    /// Whether the kernel says how many instructions KVM emulated. Without that none is marked.
+    pub fn counts(&self) -> bool {
+        self.counters.is_some()
+    }
+
+    fn count(&self) -> Result<Option<Counters>> {
+        self.counters.as_ref().map(CounterFile::read).transpose()
     }
 
     /// Runs the vCPU until the monitor is done or the guest left in another way.
@@ -231,40 +251,77 @@ impl Kvm {
     }
 
     fn batch(&mut self, cases: &[&Case]) -> Vec<Outcome> {
+        self.try_batch(cases).unwrap_or_else(|e| cases.iter().map(|_| self.lost(&e)).collect())
+    }
+
+    /// The answer when the vCPU itself failed: there will be no other.
+    fn lost(&mut self, e: &Error) -> Outcome {
+        self.broken = Some(e.to_string());
+        Outcome::only(End::Unsupported(e.to_string()))
+    }
+
+    fn try_batch(&mut self, cases: &[&Case]) -> Result<Vec<Outcome>> {
         for (slot, case) in self.slots.iter_mut().zip(cases) {
             slot.fill(&mut self.ram, case);
             slot.load(&mut self.ram, case);
         }
         self.aim(cases.len() as u64);
         let mut ports = Vec::new();
+        let before = self.count()?;
         if matches!(self.enter(BATCH_LIMIT, &mut ports), Left::Done) && ports.is_empty() {
-            let done = |(slot, case): (&Slot, &&Case)| Outcome { writes: slot.writes(&self.ram, case), ..slot.record(&self.ram) };
-            return self.slots.iter().zip(cases).map(done).collect();
+            let emulated = before.zip(self.count()?).map_or(0, |(a, b)| b.emulated - a.emulated);
+            if emulated <= self.own {
+                let done = |(slot, case): (&Slot, &&Case)| Outcome { writes: slot.writes(&self.ram, case), ..slot.record(&self.ram) };
+                return Ok(self.slots.iter().zip(cases).map(done).collect());
+            }
+            // KVM ran an instruction of some case in software: alone each says whether it was its.
+        } else {
+            // One of them did what this module thinks it can't. Alone each has its answer.
+            self.batches_lost += 1;
         }
-        // One of them did what this module thinks it can't. Alone each has its answer.
-        self.batches_lost += 1;
-        if let Err(e) = self.recover() {
-            return cases.iter().map(|_| Outcome::only(End::Unsupported(e.to_string()))).collect();
-        }
-        cases.iter().map(|case| self.alone(case).0).collect()
+        self.recover()?;
+        cases.iter().map(|case| Ok(self.try_alone(case)?.0)).collect()
     }
 
     /// Runs `case` in an entry of its own, and says how often the vCPU left the guest for it and how many
     /// instructions KVM emulated, where the kernel counts them.
     pub fn alone(&mut self, case: &Case) -> (Outcome, Option<Counters>) {
-        self.try_alone(case).unwrap_or_else(|e| (Outcome::only(End::Unsupported(e.to_string())), None))
+        self.try_alone(case).unwrap_or_else(|e| (self.lost(&e), None))
     }
 
     fn try_alone(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        let (mut outcome, counters) = self.settled(case)?;
+        let Some(emulated) = counters.map(|c| c.emulated).filter(|&n| n > self.own) else { return Ok((outcome, counters)) };
+        // KVM looks at an instruction the CPU found invalid, and gives the guest its fault: that is the CPU's answer still,
+        // unless what came before was emulated too.
+        let before = usize::try_from(outcome.rip.wrapping_sub(case.at)).ok().and_then(|n| case.code.get(..n));
+        let looked = match before {
+            Some(code) if outcome.is_undefined() && emulated == self.own + 1 => {
+                code.is_empty() || self.settled(&Case { code: code.to_vec(), ..case.clone() })?.1.is_some_and(|c| c.emulated <= self.own)
+            }
+            _ => false,
+        };
+        outcome.emulated = !looked;
+        Ok((outcome, counters))
+    }
+
+    /// One case in an entry of its own, and again if KVM emulated anything. On EPYCs an entry now and then counts one that
+    /// isn't the case's: what KVM does for an instruction of the case, it does each time.
+    fn settled(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        let once = self.entry(case)?;
+        if once.1.as_ref().is_some_and(|c| c.emulated > self.own) { self.entry(case) } else { Ok(once) }
+    }
+
+    /// One case in an entry of its own, and what KVM counted for it.
+    fn entry(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
         self.recover()?;
         self.slots[0].fill(&mut self.ram, case);
         self.slots[0].load(&mut self.ram, case);
         self.aim(1);
-        let count = |c: &Option<CounterFile>| c.as_ref().and_then(|c| c.read().ok());
-        let before = count(&self.counters);
+        let before = self.count()?;
         let mut ports = Vec::new();
         let left = self.enter(LIMIT, &mut ports);
-        let after = count(&self.counters);
+        let after = self.count()?;
         // The monitor's own exit isn't the case's.
         let own = u64::from(matches!(left, Left::Done));
         let counters =
@@ -301,6 +358,9 @@ impl Kvm {
             tr: from_kvm(r.tr),
             dr: r.dr,
             msrs: r.msrs,
+            cr8: r.cr8,
+            // `Registers` has them as es, cs, ss, ds, fs and gs.
+            data: [3, 0, 4, 5].map(|n| visible(from_kvm(r.seg[n]))),
         }))
     }
 
@@ -365,5 +425,9 @@ impl Engine for Kvm {
             out[n] = Some(self.alone(&cases[n]).0);
         }
         out.into_iter().map(|o| o.unwrap_or_else(|| Outcome::only(End::Unsupported("not run".into())))).collect()
+    }
+
+    fn broken(&self) -> Option<String> {
+        self.broken.clone()
     }
 }

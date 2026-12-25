@@ -972,6 +972,7 @@ pub struct Inputs {
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     fn cfg(dev: &mut Input, sel: u8, sub: u8) -> Vec<u8> {
@@ -1523,6 +1524,14 @@ mod tests {
         fn raised(&self) -> usize {
             self.raises.0.load(std::sync::atomic::Ordering::SeqCst)
         }
+    }
+
+    #[test]
+    fn events_are_reported_before_their_used_entries() {
+        let mut rig = Rig::new(8);
+        let reports = Reports::watch(&rig.mem, &[rig.drv.used_idx_at()]);
+        rig.send([Msg::Events(vec![InputEvent::new(EV_KEY, 100, 1), InputEvent::new(EV_KEY, 101, 1)])]);
+        reports.completed(2, &[BUFS, BUFS + 8]);
     }
 
     /// The guest refills the event queue after every interrupt, as Linux's driver does. With

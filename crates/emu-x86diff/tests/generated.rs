@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::{CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Insn, Mode, Op, decode};
+use emu_x86dec::{Insn, Mode, Model, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
@@ -19,7 +19,7 @@ use emu_x86walk::{Access, Operation, Outcome as Walk, Page, physical, walk};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::engine::Engine;
-use simee_emu_x86diff::forms::{Group, cpu_model, offered};
+use simee_emu_x86diff::forms::Group;
 use simee_emu_x86diff::interpreter::Interpreter;
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::layout::{self, PAGE, Ram};
@@ -184,7 +184,7 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
 
 /// Whether the generator takes an instruction.
 fn knows(key: &Key, bytes: &[u8]) -> bool {
-    generate(HostCpu::default(), &offered(), key, Some(1), bytes, &mut Unit::default()).is_ok()
+    generate(HostCpu::default(), &Model::ANDROID, key, Some(1), bytes, &mut Unit::default()).is_ok()
 }
 
 /// Room for one case's blocks, which are translated for it alone.
@@ -209,7 +209,7 @@ impl Generated {
             area: Area::new().expect("an area"),
             code: CodeMemory::new(CODE).expect("code memory"),
             memory: Memory::new(ram),
-            machine: Machine { memory, model: cpu_model(40), vector: Vector::new().expect("stub memory") },
+            machine: Machine { memory, model: CpuModel::android(40, None), vector: Vector::new().expect("stub memory") },
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
@@ -224,7 +224,7 @@ impl Generated {
         Ram::read(&self.machine.memory, from, &mut page);
         let mut bytes = page[..page.len().min(15)].to_vec();
         loop {
-            match decode(&offered(), Mode::Bits64, &bytes, s.rip) {
+            match decode(&Model::ANDROID, Mode::Bits64, &bytes, s.rip) {
                 Ok(insn) => return Ok((insn, bytes, page)),
                 Err(emu_x86dec::Fault::NeedMore) => {
                     let mut b = [0];
@@ -254,7 +254,7 @@ impl Generated {
             // The mode too is new after such a `popf`: it may have set AC.
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
-            if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
+            if !found.contains_key(&key) && generate(HostCpu::default(), &Model::ANDROID, &key, Some(1), &page, &mut unit).is_ok() {
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
                 found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
@@ -338,6 +338,7 @@ impl Generated {
             writes: self.slot.writes(&self.machine.memory, case),
             ports: Vec::new(),
             system: None,
+            emulated: false,
         }
     }
 }

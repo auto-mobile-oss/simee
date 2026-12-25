@@ -112,7 +112,7 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 adb push "$out/clocks" /data/local/tmp/clocks >/dev/null
-adb shell 'rm -f /data/local/tmp/stop /data/local/tmp/hour; cat /sys/devices/system/clocksource/clocksource0/current_clocksource' | tee "$out/clocksource.txt"
+adb shell 'rm -f /data/local/tmp/stop /data/local/tmp/set /data/local/tmp/hour; cat /sys/devices/system/clocksource/clocksource0/current_clocksource' | tee "$out/clocksource.txt"
 clock status
 grep -q 'applied=yes' "$out/clock.txt" || { echo "::error::the clock isn't bound: $(cat "$out/clock.txt")" && exit 1; }
 "$adb_bin" -s "emulator-$port" shell '/data/local/tmp/clocks /data/local/tmp/stop' >"$out/clocks.txt" &
@@ -125,7 +125,10 @@ sleep 5
 clock resume
 check "guest ms over a 5 s freeze" $(($(up_ms) - before)) 0 1500
 
-adb shell 'nohup sh -c "sleep 3600; touch /data/local/tmp/hour" >/dev/null 2>&1 &'
+adb shell 'nohup sh -c "touch /data/local/tmp/set; sleep 3600; touch /data/local/tmp/hour" >/dev/null 2>&1 &'
+# The hour counts from when the sleep starts, which can be after adb returns.
+# shellcheck disable=SC2016 # The guest's shell expands it.
+adb shell 'for i in $(seq 100); do [ ! -e /data/local/tmp/set ] || break; sleep 0.1; done; sleep 1'
 before=$(up_ms) from=$(host_ms)
 clock step 1h
 check "host ms an hour's step took" $(($(host_ms) - from)) 0 8000
@@ -137,10 +140,29 @@ for _ in $(seq 1 25); do
 done
 check "a timer an hour ahead fired" "$fired" 1 1
 
-complaints() { adb shell dmesg | grep -ciE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' || true; }
+# How many the kernel's log holds now. The lines are kept: a later step's messages push them out of that log.
+# A step is 256 jumps some 14 ms apart (5.6 minutes each for a day), so what a CPU is in the middle of can look
+# minutes old. RCU's messages about that are shown and don't fail the check: they come to a guest that is told
+# of the jumps too (41 of 120 steps, 2026-12-25). Soft lockups tell the two apart: 14 or more after each day's step
+# in a guest that isn't told, none in 100 such steps in one that is.
+faults='soft lockup|hard lockup|clocksource.*(unstable|skew)|hung_task|backwards'
+complaints() {
+  adb shell dmesg >"$out/dmesg-now.txt"
+  grep -iE 'rcu.*stall' "$out/dmesg-now.txt" | grep -vxFf "$out/rcu.txt" >"$out/rcu-now.txt" || true
+  cat "$out/rcu-now.txt" >>"$out/rcu.txt"
+  grep -iE "$faults" "$out/dmesg-now.txt" >"$out/complaints-now.txt" || true
+  if [ -s "$out/complaints-now.txt" ]; then
+    tee -a "$out/complaints.txt" <"$out/complaints-now.txt" >&2
+    cp "$out/dmesg-now.txt" "$out/dmesg-complaint.txt"
+  fi
+  grep -c . "$out/complaints-now.txt" || true
+}
+: >"$out/rcu.txt"
 check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
 # Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
 # Five times: a CPU caught in its timer interrupt, about to arm its next timer, is a matter of luck.
+# Without Android's framework, which restarts itself, or the device, after jumps of minutes (#5037).
+adb shell stop
 for day in 1 2 3 4 5; do
   from=$(host_ms)
   clock step 24h
@@ -179,18 +201,24 @@ while read -r name _ back _ worst _ moved; do
   [ "$name" = realtime ] || check "ms $name moved away from the monotonic clock" $((moved - base)) -50 50
 done <"$out/clocks.txt"
 
-adb shell dmesg >"$out/dmesg.txt"
-complaints=$(grep -ciE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' "$out/dmesg.txt" || true)
-grep -iE 'soft lockup|hard lockup|rcu.*stall|clocksource.*(unstable|skew)|hung_task|backwards' "$out/dmesg.txt" | tee -a "$out/report.txt" || true
-check "complaints from the guest's kernel" "$complaints" 0 0
+check "complaints from the guest's kernel" "$(complaints)" 0 0
+cp "$out/dmesg-now.txt" "$out/dmesg.txt"
+tee -a "$out/report.txt" <"$out/rcu.txt"
 
-adb reboot
-for _ in $(seq 1 900); do
+console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
+from=$(host_ms)
+# adb waits for the device to go away, which a guest that is already shutting down may not tell it.
+adb reboot || echo "adb reboot didn't return: $?"
+for _ in $(seq 1 600); do
   [ "$(grep -c '^emu: boot completed in' "$out/emu.log")" -lt 2 ] || break
   kill -0 "$pid" 2>/dev/null || { echo "::error::emu exited in the reboot" && exit 1; }
   sleep 0.2
 done
-check "boots completed" "$(grep -c '^emu: boot completed in' "$out/emu.log")" 2 2
+cp "$console" "$out/console.log"
+boots=$(grep -c '^emu: boot completed in' "$out/emu.log")
+echo "the reboot took $(($(host_ms) - from)) ms"
+[ "$boots" = 2 ] || tail -40 "$out/console.log"
+check "boots completed" "$boots" 2 2
 clock status
 lead=$(tail -n 1 "$out/clock.txt" | sed -n 's/.*lead_ns=\(-\{0,1\}[0-9]*\).*/\1/p')
 check "ns the clock leads after a reboot" "$lead" -1000000 1000000

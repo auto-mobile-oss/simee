@@ -4,20 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use emu_x86cpu::CpuModel;
 use emu_x86dec::{Feature, Form, Insn, Mode, Model, Op, decode};
-
-/// What the guest is offered here: SHA and AES only on a CPU that has them. Where no guest runs, everything, for the tests.
-pub fn offered() -> Model {
-    let runs = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    if !runs || emu_x86run::sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
-}
-
-/// The CPU model whose CPUID says the same.
-pub fn cpu_model(physical_bits: u8) -> CpuModel {
-    let model = CpuModel::android(physical_bits, None);
-    if offered().has(Feature::SHA) { model.with_sha_aes() } else { model }
-}
 
 /// One way to encode a form: everything up to the ModRM byte, and which ModRM bytes mean this form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +89,7 @@ pub fn decode_alike(mode: Mode, bytes: &[u8], pc: u64) -> Option<Insn> {
     let mut whole = [0; 15];
     let len = bytes.len().min(15);
     whole[..len].copy_from_slice(&bytes[..len]);
-    let insn = decode(&offered(), mode, &whole, pc).ok()?;
+    let insn = decode(&Model::ANDROID, mode, &whole, pc).ok()?;
     let newer = decode(&Model::EVERY, mode, &whole, pc).ok()?;
     (insn.form() == newer.form()).then_some(insn)
 }
@@ -200,7 +187,7 @@ pub fn group(insn: &Insn) -> Group {
         Group::Mmx
     } else if has(F::FPU) || has(F::FPU287) || has(F::FPU387) {
         Group::X87
-    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR, F::SHA, F::AES].into_iter().any(has) {
+    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR].into_iter().any(has) {
         Group::Sse
     } else {
         Group::Integer
@@ -279,16 +266,43 @@ pub fn runs_alone(insn: &Insn) -> bool {
     changes_the_machine(insn.op())
         || is_far(insn)
         || insn.op() == Op::Retf
+        // What the CPU keeps of the descriptor is only read there ([`crate::outcome::System`]).
+        || loads_data_segment(insn)
         || insn.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr() || r.is_dr() || r.is_tr()))
+}
+
+fn loads_data_segment(insn: &Insn) -> bool {
+    match insn.op() {
+        Op::Lds | Op::Les | Op::Lfs | Op::Lgs => true,
+        Op::Mov | Op::Pop => matches!(insn.operand(0), Some(emu_x86dec::Operand::Reg(r)) if r.is_segment_register()),
+        _ => false,
+    }
 }
 
 /// Why two runs of `insn` on one CPU may differ, or it can't be run at all.
 pub fn no_answer(insn: &Insn) -> Option<&'static str> {
     match insn.op() {
         Op::Rdtsc | Op::Rdtscp | Op::Rdpmc => Some("reads a counter that never stops"),
+        Op::Int3 => Some("ends every case: the engines answer it themselves"),
         Op::Rsm => Some("leaves system management mode, which no case is in: #UD, and KVM emulates it"),
         _ => None,
     }
+}
+
+/// Whether an engine is known not to run a case with these `insns`, by its own words. Anything else that has no answer
+/// fails a run: it would compare nothing.
+pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
+    let has = |ops: &[Op]| insns.iter().any(|i| ops.contains(&i.op()));
+    // AMD's CPUs refuse SYSENTER in long mode, and KVM then emulates it, but not for a guest told it has Intel's.
+    let sysenter = has(&[Op::Sysenter]) && why.contains("couldn't emulate");
+    // Once a case has turned paging off or taken other tables it runs what is at that address in physical memory, or
+    // outside it, and a fault there finds no IDT.
+    let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
+    let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event"];
+    // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
+    let named = why.split("no interpreter for ").nth(1);
+    let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
+    strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
 
 #[cfg(test)]
@@ -300,7 +314,7 @@ mod tests {
     fn every_form_of_the_model_has_an_encoding() {
         let all: Vec<Form> = [Mode::Bits16, Mode::Bits32, Mode::Bits64].iter().flat_map(|&m| forms(m).keys().copied()).collect();
         let missing: Vec<Form> = Form::values()
-            .filter(|&form| offered().missing(form).is_none() && !all.contains(&form))
+            .filter(|&form| Model::ANDROID.missing(form).is_none() && !all.contains(&form))
             .filter(|form| {
                 let name = format!("{form:?}");
                 // iced's directives and what it only encodes.
@@ -342,5 +356,26 @@ mod tests {
         assert_eq!(of(Mode::Bits64, &[0xd8, 0xc1]), Group::X87);
         assert_eq!(of(Mode::Bits64, &[0x0f, 0x58, 0xc1]), Group::Sse);
         assert_eq!(of(Mode::Bits64, &[0xf2, 0x0f, 0x38, 0xf0, 0xc1]), Group::Integer, "crc32");
+    }
+    #[test]
+    fn only_what_is_listed_may_have_no_answer() {
+        let insns = |bytes: &[u8]| vec![decode_alike(Mode::Bits64, bytes, 0).expect("an instruction")];
+        let why = "KVM internal error 1: it couldn't emulate an instruction (data [])";
+        assert!(cannot_run(&insns(&[0x0f, 0x34]), why) && !cannot_run(&insns(&[0x0f, 0x34]), "a triple fault"));
+        assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), why) && !cannot_run(&insns(&[0x0f, 0x23, 0xc0]), why));
+        let no_idt = "KVM internal error 3: an exit while delivering an event";
+        assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), no_idt) && !cannot_run(&insns(&[0x90]), no_idt));
+        // jmp 1; then hlt, which an engine without it names, or an instruction that isn't in the case.
+        let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("not implemented: no interpreter for {form}"));
+        assert!(stray(&[0xeb, 1, 0xf4], "Retfw") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
+        assert!(!stray(&[0x90, 0xf4], "Retfw"), "no jump");
+        assert!(!cannot_run(&insns(&[0x90]), why) && !cannot_run(&insns(&[0x0f, 0x58, 0xc1]), "not implemented: no interpreter"));
+    }
+
+    #[test]
+    fn a_data_segments_load_runs_alone() {
+        let alone = |bytes: &[u8]| runs_alone(&decode_alike(Mode::Bits32, bytes, 0).expect("an instruction"));
+        assert!(alone(&[0x8e, 0xd8]) && alone(&[0x1f]) && alone(&[0x0f, 0xb4, 0x00]), "mov ds, ax; pop ds; lfs");
+        assert!(!alone(&[0x8c, 0xd8]) && !alone(&[0x1e]), "mov ax, ds; push ds");
     }
 }

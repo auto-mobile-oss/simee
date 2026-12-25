@@ -391,6 +391,7 @@ fn inflate(r: &dyn Release, mem: &GuestRam, partial: &mut HashMap<u64, u8>, pfns
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::QueueConfig;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -478,7 +479,9 @@ mod tests {
         let run = RAM_BASE + 0x20_0000;
         r.mem.write(run, &[0xab; 64]).expect("dirty");
         r.drivers[REPORT as usize].push(&r.mem, &[(run, 0x20_0000, true), (run + 0x40_0000, 0x20_0000, true)]);
+        let reports = Reports::watch(&r.mem, &[r.drivers[REPORT as usize].used_idx_at()]);
         r.dev.notify(REPORT);
+        reports.completed(1, &[run]);
         assert_eq!(r.fake.calls(), [(run, 0x20_0000), (run + 0x40_0000, 0x20_0000)]);
         let snap = r.control.snapshot();
         assert_eq!((snap.reported_bytes, snap.released_bytes, snap.refused), (0x40_0000, 0x40_0000, 0));

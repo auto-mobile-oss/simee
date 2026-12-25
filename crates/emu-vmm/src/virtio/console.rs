@@ -724,6 +724,7 @@ mod tests {
 
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::INT_USED_RING;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -815,6 +816,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             self.q[rx].used_idx(&self.mem) == self.seen[rx]
         }
+    }
+
+    #[test]
+    fn what_a_port_sends_is_reported_before_its_used_entry() {
+        let mut g = guest();
+        g.control(1, ctl::PORT_OPEN, 1);
+        assert_eq!(g.recv(rx_queue(1)), b"READY\r\n");
+        let reports = Reports::watch(&g.mem, &[g.q[CTL_RX].used_idx_at(), g.q[rx_queue(1)].used_idx_at()]);
+        g.host[1].send(b"+CREG: 1\r\n".to_vec());
+        reports.completed(1, &[BUFS + (rx_queue(1) as u64 * 8 + 1) * 64]);
+        g.control(0, ctl::DEVICE_READY, 1);
+        reports.completed(3, &[BUFS + CTL_RX as u64 * 8 * 64]);
     }
 
     #[test]
