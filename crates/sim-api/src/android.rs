@@ -531,7 +531,7 @@ fn launch_intent(
             adb.terminate(package)?;
         }
         send(adb, &intent)?;
-        let pid = adb.wait_pid(package)?;
+        let pid = adb.wait_pid(&component)?;
         if wait {
             adb.wait_foreground(package, adb.deadlines.start)?;
         }
