@@ -17,7 +17,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
@@ -112,13 +112,11 @@ impl Remote {
     /// What the caller stored before is seen by the vCPU after [`Area::take_requests`] returns the bits.
     pub fn request(&self, bits: u32) {
         assert!(bits & RESERVED_REQUESTS == 0, "request bits {bits:#x} are the runtime's");
-        let word = self.pages.word();
-        word.fetch_or(bits, Ordering::SeqCst);
-        // Dekker's pattern with `Area::wait`, all SeqCst: it stores `asleep` and then has the kernel compare
-        // the word; this stores the word and then loads `asleep`. One of the two sees the other.
-        if self.pages.asleep.load(Ordering::SeqCst) {
+        let bell = self.pages.bell();
+        bell.set(bits);
+        if bell.is_asleep() {
             // SAFETY: wakes waiters on a word that lives as long as `pages`.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
         }
     }
 
@@ -183,6 +181,10 @@ impl Pages {
     fn view(&self, i: usize) -> *mut u8 {
         assert!(i < VIEWS);
         self.space.ptr().wrapping_add(i * area::LEN)
+    }
+
+    fn bell(&self) -> Doorbell<'_> {
+        Doorbell { word: self.word(), asleep: &self.asleep, silent: RESERVED_REQUESTS }
     }
 
     /// The request word, always at its address in the first view: a private futex is known by its address.
@@ -427,21 +429,17 @@ impl Area {
 
     /// Takes the bits of the request word that others set, and clears them.
     pub fn take_requests(&mut self) -> u32 {
-        // Acquire, with `request`'s store: what was written before the request is seen after this.
-        self.pages.word().fetch_and(RESERVED_REQUESTS, Ordering::SeqCst) & !RESERVED_REQUESTS
+        // What was written before the request is seen after this.
+        self.pages.bell().take()
     }
 
     /// Waits until a request bit is set or `until`.
     pub fn wait(&mut self, until: Option<Instant>) {
-        let word = self.pages.word();
-        self.pages.asleep.store(true, Ordering::SeqCst);
-        loop {
-            // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
-            // is outside translated code, and looks for orders on its way in.
-            let seen = word.load(Ordering::SeqCst);
-            if seen & !RESERVED_REQUESTS != 0 {
-                break;
-            }
+        let bell = self.pages.bell();
+        bell.lie_down();
+        // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
+        // is outside translated code, and looks for orders on its way in.
+        while let Some(seen) = bell.look() {
             let left = until.map(|u| u.saturating_duration_since(Instant::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 break;
@@ -449,13 +447,11 @@ impl Area {
             let time = left
                 .map(|l| libc::timespec { tv_sec: l.as_secs().try_into().unwrap_or(libc::time_t::MAX), tv_nsec: l.subsec_nanos().into() });
             let time = time.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            // Sleeps only if the word still holds `seen`, which the kernel compares after it has queued this thread
-            // for a wake: a request between the load and the sleep isn't lost. Every way back, a
-            // signal's included, goes round again.
+            // Sleeps only if the word still holds `seen`. Every way back, a signal's included, goes round again.
             // SAFETY: a wait on a live word, with a time that outlives the call or none.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
         }
-        self.pages.asleep.store(false, Ordering::SeqCst);
+        bell.get_up();
     }
 
     /// Before translated code runs: does what others left to do. True when somebody wants the vCPU for

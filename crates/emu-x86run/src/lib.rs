@@ -20,6 +20,7 @@ mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
 mod counter;
+mod doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod elsewhere;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -42,6 +43,7 @@ pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
 pub use counter::Counter;
+pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
 pub use ram::{HostPage, Memory};
