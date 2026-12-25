@@ -6917,7 +6917,7 @@
     },
     {
       "deprecated": null,
-      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
       "input_schema": {
         "properties": {
           "backend": {
@@ -6940,17 +6940,11 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
-          "keyboard_profile": {
-            "description": "Android only",
-            "type": "string"
-          },
           "mode": {
             "enum": [
               "keys",
               "paste",
-              "auto",
-              "ime",
-              "ime_keys"
+              "auto"
             ],
             "type": "string"
           },
@@ -6992,7 +6986,7 @@
         "type": "object"
       },
       "name": "type",
-      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
+      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
       "platforms": [
         "Android",
         "iOS"
@@ -7703,16 +7697,38 @@
     },
     {
       "deprecated": null,
-      "description": "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot presses Home, and both wait until the app has stopped; a start whose `LaunchState` isn't the kind asked for, or that `am` gave no `TotalTime` for, is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content state) beside it; cold terminates the app if it runs and waits until its process is gone, so the timed launch starts it (the device is never rebooted); warm does the same after one untimed launch in the call, so the two differ only in the first start (cold's is the call's first launch of the app, warm's follows the untimed one with the app's files in the host's page cache; every later start of either follows the previous start's launch and terminate, and a simulator has no cache of one app to drop); hot starts it once and presses Home before each start (a start that finds a new process fails). Launches, terminates and presses Home on the device; the method is in [benchmarks.md](benchmarks.md#methods-app-start-timing)",
+      "description": "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot presses Home, and both wait until the app has stopped; a start whose `LaunchState` isn't the kind asked for, or that `am` gave no `TotalTime` for, is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started (the launcher's by default). compilation compiles the app with that ART filter first and answers the one it then has as `compiled` (a debuggable app stays at verify); drop_caches empties the page cache before each cold start (needs root: an image without Google Play); fully_drawn waits up to 10 s after each start for the app's `reportFullyDrawn()` and answers `fully_drawn` {median_ms, p90_ms, samples_ms, missing}. iOS: from the `launch` call to the app's scene becoming content ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content state) beside it; cold terminates the app if it runs and waits until its process is gone, so the timed launch starts it (the device is never rebooted); warm does the same after one untimed launch in the call, so the two differ only in the first start (cold's is the call's first launch of the app, warm's follows the untimed one with the app's files in the host's page cache; every later start of either follows the previous start's launch and terminate, and a simulator has no cache of one app to drop); hot starts it once and presses Home before each start (a start that finds a new process fails). Launches, terminates and presses Home on the device; the method is in [benchmarks.md](benchmarks.md#methods-app-start-timing)",
       "input_schema": {
         "properties": {
+          "activity": {
+            "description": "Android only",
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
+            "type": "string"
+          },
+          "compilation": {
+            "description": "Android only",
+            "enum": [
+              "as_is",
+              "speed-profile",
+              "speed",
+              "verify"
+            ],
             "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "drop_caches": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "fully_drawn": {
+            "description": "Android only",
+            "type": "boolean"
           },
           "kind": {
             "description": "cold|warm|hot, default cold",
@@ -7754,7 +7770,7 @@
         "type": "object"
       },
       "name": "startup_time",
-      "parameters": "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); iOS: settle_ms?(500), timeout_ms?(15000), set?",
+      "parameters": "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); Android: activity?, compilation?(as_is|speed-profile|speed|verify), drop_caches?, fully_drawn?; iOS: settle_ms?(500), timeout_ms?(15000), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9528,9 +9544,23 @@
     },
     {
       "deprecated": null,
-      "description": "How CtrlProxy's input method types on Android (#2516): {active, profiles: [{id, name, version, evidence, note, behavior}]}. Each imitates a keyboard (direct, gboard, samsung) in how it composes words, deletes and sends Return; `evidence` says how far that was checked against the real one. set makes one active until it is changed again, and answers previous; `type`'s keyboard_profile uses one for a single call. Needs CtrlProxy on the device (`ctrlproxy`); there is no stock path",
+      "description": "Android only (#2517): an app's KeyStore keys, and a key attestation chain, with no code in the app. list: bundle_id's key aliases; returns {bundle_id, aliases}. reset: deletes the key named alias, or every key with all: true, then lists again, and fails naming what is still there; returns {bundle_id, deleted}. Data encrypted with a deleted key can't be read again. Both run the image's `keystore_cli_v2` as the app's uid (user 0's app), which needs a debuggable app (`run-as`) or an image with root (google_apis); any other app is unsupported, since the keystore serves an app's keys to that app only. An alias that isn't ASCII or ends in a space is listed and can't be deleted. native is simee's own adb client, stock the `adb` binary. attestation: the CtrlProxy app (`ctrlproxy` installs it) makes a temporary key and exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain`",
       "input_schema": {
         "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "reset",
+              "attestation"
+            ],
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "all": {
+            "type": "boolean"
+          },
           "backend": {
             "description": "auto prefers native",
             "enum": [
@@ -9540,8 +9570,15 @@
             ],
             "type": "string"
           },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
             "type": "string"
           },
           "platform": {
@@ -9550,18 +9587,16 @@
               "android"
             ],
             "type": "string"
-          },
-          "set": {
-            "type": "string"
           }
         },
         "required": [
-          "device"
+          "device",
+          "action"
         ],
         "type": "object"
       },
-      "name": "keyboard_profiles",
-      "parameters": "device, set?, backend?(auto|native|stock)",
+      "name": "keystore",
+      "parameters": "device, action(list|reset|attestation), bundle_id?, alias?, all?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
@@ -13847,9 +13882,13 @@
     },
     {
       "deprecated": null,
-      "description": "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, and without host the system's own calls use up the limit too. On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
+      "description": "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, and without host the system's own calls use up the limit too. On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. bundle_id: shape only this app and its extensions (processes whose id starts with this one and a dot), in its own processes: it needs inject and no proxy (so proxy defaults to false with it), starts from an empty profile when the one in force is for another app or the whole device, and preset none ends it (for an app that isn't shaped it changes nothing). An app already running when the shaper is injected has to be launched again; a web view's pages and background URL sessions load in system processes, which it doesn't shape. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
       "input_schema": {
         "properties": {
+          "bundle_id": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -13934,7 +13973,7 @@
         "type": "object"
       },
       "name": "network_shape",
-      "parameters": "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
+      "parameters": "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: bundle_id?, port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
       "platforms": [
         "Android",
         "iOS"
