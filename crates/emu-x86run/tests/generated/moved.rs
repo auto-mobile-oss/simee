@@ -299,6 +299,17 @@ fn a_shift_by_nothing_keeps_the_flags_before_it() {
     on_moved_blocks(24, 80, shifts_by_nothing);
 }
 
+/// These have few programs, so each is done again with its blocks from other places.
+#[test]
+fn ldmxcsr_leaves_the_flags_before_it() {
+    on_moved_blocks(35, 300, |cpu| (0..20).for_each(|_| ldmxcsr_and_flags(cpu)));
+}
+
+#[test]
+fn a_page_that_is_missing_is_not_the_first_fault() {
+    on_moved_blocks(36, 450, |cpu| (0..3).for_each(|_| missing_pages(cpu)));
+}
+
 #[test]
 fn flags_get_to_the_end_of_a_block() {
     on_moved_blocks(25, 20_000, flags_to_the_end);
@@ -465,7 +476,7 @@ fn go_on_a_journey(cpu: &mut Cpu, other: &mut World, n: u64) -> Result<(), Wrong
     cpu.aim(place);
     let (parts, start) = journey(&mut r, place, cpu.twist());
     let fill = r.next();
-    differs(cpu, other, place, &parts, &start, fill, &mut r)
+    differs(cpu, other, place, &parts, &start, fill, &mut r).map(|_| ())
 }
 
 /// Links from one page to the other go through the entry that looks at the page's number, and returns come back behind their calls.
