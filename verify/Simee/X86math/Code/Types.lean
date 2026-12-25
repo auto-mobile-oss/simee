@@ -20,6 +20,40 @@ set_option maxRecDepth 2048
 
 namespace simee.x86math
 
+/-- [simee_emu_x86math::chunks::Chunk]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 11:0-15:1
+    Visibility: public -/
+structure chunks.Chunk where
+  next : Std.U32
+  «end» : Std.U32
+
+/-- [simee_emu_x86math::chunks::Taken]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 19:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive chunks.Taken where
+| Chunk : chunks.Chunk → chunks.Taken
+| Full : chunks.Taken
+| Never : chunks.Taken
+
+/-- [simee_emu_x86math::regions::Regions]
+    Source: 'crates/emu-x86math/src/regions.rs', lines 13:0-20:1
+    Visibility: public -/
+structure regions.Regions where
+  size : Std.U32
+  current : Std.U32
+  used : Std.U32
+  live : Std.U32
+
+/-- [simee_emu_x86math::regions::Placement]
+    Source: 'crates/emu-x86math/src/regions.rs', lines 24:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive regions.Placement where
+| At : Std.U32 → regions.Placement
+| Full : regions.Placement
+| Never : regions.Placement
+
 /-- [simee_emu_x86math::points::Term]
     Source: 'crates/emu-x86math/src/points.rs', lines 47:0-50:1
     Visibility: public -/
@@ -73,23 +107,5 @@ structure points.Previous where
 structure points.Encoded where
   bytes : Array Std.U8 12#usize
   len : Std.Usize
-
-/-- [simee_emu_x86math::regions::Regions]
-    Source: 'crates/emu-x86math/src/regions.rs', lines 13:0-20:1
-    Visibility: public -/
-structure regions.Regions where
-  size : Std.U32
-  current : Std.U32
-  used : Std.U32
-  live : Std.U32
-
-/-- [simee_emu_x86math::regions::Placement]
-    Source: 'crates/emu-x86math/src/regions.rs', lines 24:0-31:1
-    Visibility: public -/
-@[discriminant isize]
-inductive regions.Placement where
-| At : Std.U32 → regions.Placement
-| Full : regions.Placement
-| Never : regions.Placement
 
 end simee.x86math
