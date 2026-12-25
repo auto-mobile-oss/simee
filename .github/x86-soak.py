@@ -7,9 +7,11 @@
 Settings, a line each:
 
   what: soak               or `images`: one boot of each image
-  ref: work/4830-seam      the branch or commit emu is built from
+  ref: work/4830-seam      the branch or commit emu is built from. Every arm asks for Android's timeouts stretched ten times;
+                           until the seam does that on simee's own board, x86-soak-ref/timeouts is that seam with it
   arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
-                           interpreter) and `kvm@12`, KVM with 12% of a CPU for each vCPU, as slow as the translator
+                           interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
+                           KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
   cores: 1                 the guest's CPUs
   jobs: 3                  how many run at once: these runners are shared with every pull request
 
@@ -48,7 +50,7 @@ DEFAULTS = {
     " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
     " 34:default,34:google_apis,34:android-wear,33:android-automotive",
 }
-ARM = re.compile(r"soft|interpreter|check|kvm(@[1-9]\d?)?")
+ARM = re.compile(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?)?")
 IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
 # A boot of the translator and its stop, with room: no shard may end by the runner's clock.
 BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
@@ -74,7 +76,7 @@ def settings(message):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", found["ref"]) or ".." in found["ref"]:
         sys.exit(f"not a branch or commit: {found['ref']!r}")
     if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
-        sys.exit("arms: soft, interpreter, check, kvm or kvm@<percent>")
+        sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
     if found["what"] == "images" and "@" in found["arms"]:
         sys.exit("kvm@<percent> is for a soak")
     if found["minutes"] and found["boots"]:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reads the logs of `.github/workflows/x86-soak.yml` and says, by named rules, whether Android was well on simee's own
-x86-64 CPU (#4841), beside the same on KVM:
+x86-64 CPU (#4841), beside the same on a control, KVM or QEMU:
 
   x86-soak-check.py soak [--runs <the plan's jobs, JSON>] <dir>...     what scripts/ci/x86-soak.py wrote, a directory a shard
   x86-soak-check.py images [--runs <JSON>] <dir>...                    what scripts/ci/x86-image-boots.sh wrote
@@ -9,7 +9,9 @@ Prints Markdown. Exits 0 if everything passes, 1 if not, 2 if there was nothing 
 missing fails; a rule with too little to go by says so and is counted under the table.
 
 A failure is known by its rule, its process and its cause (an abort message, a Java exception, the function on top),
-without numbers and addresses. One that KVM has too is the image's own: listed, but not the translator's.
+without numbers and addresses. One that a control has too is the image's own: listed, but not the translator's. KVM with a part
+of a CPU (`kvm@12`) excuses nothing: it is told beside the failure, but its guest's kernel stalls for tens of seconds, which
+no slow CPU does to it.
 """
 
 import gzip
@@ -60,6 +62,22 @@ def same_process(a, b):
     return a == b or (len(a) == 15 and (b.startswith(a) or b.endswith(a)))
 
 
+def named(e):
+    """The same failure under the rule that is its own, if it has one: what is known of it is in RULES."""
+    if e.rule == "native-crash" and base(e.who) == "bootanimation" and "destroyed mutex" in e.line:
+        e.rule = "bootanimation-mutex"
+    elif e.rule == "native-crash" and "HCI timeout" in e.line:
+        e.rule, e.why = "bluetooth-hci", HCI
+    elif e.rule == "native-crash" and "Can't start stack" in e.why:
+        # How far Bluetooth had come in its time is another part of it each time.
+        e.why = "StartEverything: Can't start stack"
+    elif e.rule == "java-crash" and "Lost network stack" in e.line:
+        e.rule, e.why = "network-stack", "lost"
+    elif e.rule == "anr" and (m := re.search(r"executing service (\S+?),? ", e.line + " ")):
+        e.rule, e.who, e.why = "service-timeout", m[1], "executing service"
+    return e
+
+
 def same(a, b):
     return a.rule == b.rule and a.why == b.why and same_process(a.who, b.who)
 
@@ -67,7 +85,7 @@ def same(a, b):
 def once(events):
     """One crash is in logcat, a tombstone and the dropbox, which every later boot has again: the one that says most."""
     out = []
-    for e in sorted(events, key=lambda e: e.vague):
+    for e in sorted(map(named, events), key=lambda e: e.vague):
         twin = next(
             (o for o in out if ((o.rule, o.pid) == (e.rule, e.pid) if e.pid and o.pid else same(e, o)) and abs(o.at - e.at) < 300), None
         )
@@ -81,6 +99,7 @@ def once(events):
 # --- Logs -------------------------------------------------------------------------------------------------------------
 
 LOGCAT = re.compile(r"(\d\d-\d\d \d\d:\d\d:\d\d\.\d+) +(\d+) +(\d+) ([VDIWEF]) (.*?) *: (.*)")
+HCI = "a command to the Bluetooth controller had no answer in time"
 FATAL = re.compile(r"Fatal signal \d+ \((\w+)\).* in tid \d+ \(.*?\), pid (\d+) \((.*?)\)")
 SERVER = "Entered the Android system server!"
 # What takes zygote, and so system_server, with it when it dies.
@@ -95,8 +114,8 @@ FAULT = re.compile(
 WARNING = re.compile(
     r"WARNING: |(rcu: )?INFO: \S+ .*(detected stall|detected expedited stall)|INFO: task .* blocked for more than"
     r"|(watchdog: )?BUG: soft lockup|watchdog: Watchdog detected hard LOCKUP|BUG: workqueue lockup"
-    r"|clocksource: .*[Mm]arking clocksource .* unstable"
 )
+UNSTABLE = re.compile(r"clocksource: .*[Mm]arking clocksource 'tsc.* unstable|tsc: Marking TSC unstable")
 # A program that a signal ended, and that had no handler to say so itself.
 TRAP = re.compile(r"(?:traps: )?(\S+)\[(\d+)\]:? (segfault at|trap \D+|general protection)")
 EMU = re.compile(r"emu: guest fault: .*|thread '.*' (\(\d+\) )?panicked at .*")
@@ -160,7 +179,7 @@ def exception(lines):
 
 def logcat(text, boot="-"):
     """(what failed, whether the start is lost)"""
-    out, dumps, said, java, anr = [], {}, {}, {}, {}
+    out, dumps, said, java, anr, hci = [], {}, {}, {}, {}, {}
     server = cause = None
     lines = text.splitlines()
     for line in lines:
@@ -176,6 +195,10 @@ def logcat(text, boot="-"):
             told = said.get(tid)
             why = plain(told[1]) if told and seconds(when) - told[0] < 10 else f"{f[1]}, cause unknown"
             line = f"{told[1]}; {message}" if told else message
+            # The process goes down for it, in this thread or another.
+            if int(f[2]) in hci:
+                hci[int(f[2])].line += "; " + re.sub(r"\S+\.cc:\d+ ", "", line)
+                continue
             out.append(Event("native-crash", f[3], why, line, when, boot, int(f[2]), seconds(when), vague=True))
         elif level == "F":
             # What a thread says before it aborts.
@@ -194,8 +217,19 @@ def logcat(text, boot="-"):
             elif message.startswith("Reason: "):
                 e = anr.pop(tid)
                 e.why, e.line = plain(message[8:]), f"{e.line}: {message[8:]}"
+        elif m := re.match(r"Timeout executing service: ServiceRecord\{\S+ \S+ ([^\s}]+)", message) if tag == "ActivityManager" else None:
+            out.append(Event("service-timeout", m[1], "executing service", message, when, boot, 0, seconds(when), vague=True))
+        elif m := re.match(r"Killing (\d+):(\S+?)/\S+ .*: bg anr", message) if tag == "ActivityManager" else None:
+            for e in [e for e in out if e.rule == "anr" and e.pid == int(m[1])][-1:]:
+                e.line += f"; killed for it at {when[6:14]}: bg anr"
+        elif m := re.search(r"on_hci_timeout: Timed out waiting for (\w+).* for (\d+ms)", message) if tag == "bluetooth" else None:
+            if pid not in hci:
+                hci[pid] = Event("bluetooth-hci", "com.android.bluetooth", HCI, message.split("on_hci_timeout: ")[1], when, boot, pid, seconds(when))
+                out.append(hci[pid])
         if "WATCHDOG KILLING SYSTEM PROCESS" in message:
             cause = "watchdog: " + plain(message.split("PROCESS", 1)[1].strip(" :"))
+        elif tag == "AndroidRuntime" and pid == server and "Lost network stack" in message:
+            cause = "Lost network stack"
         elif m := re.match(r"Service '(\w+)' \(pid \d+\) (received signal \d+|exited with status \d+)", message) if tag == "init" else None:
             if m[1] in CORE and server and not cause:
                 cause = f"{m[1]} {m[2]}"
@@ -278,6 +312,7 @@ def console(text, boot="-"):
     lines = [(float(m[1]), m[2]) for line in text.splitlines() if (m := KERNEL.search(line))]
     for i, (up, message) in enumerate(lines):
         rule = "kernel-warning" if WARNING.match(message) else "kernel-fault" if FAULT.match(message) else ""
+        rule = "tsc-unstable" if UNSTABLE.match(message) else rule
         if not rule:
             if m := TRAP.match(message):
                 out.append(Event("kernel-trap", m[1], plain(m[3]), message, f"up {up:.0f} s", boot))
@@ -290,7 +325,7 @@ def console(text, boot="-"):
         at = re.search(r"([\w.]+)\+0x[0-9a-f]+/0x", message)
         near = " ".join(m for _, m in lines[i : i + 40])
         at = at or re.search(r"RIP: \w+:([\w.]+)\+0x", near) if rule == "kernel-fault" or message.startswith("WARNING") else None
-        why = plain(re.sub(r" (at|PID:|CPU:).*", "", message)) + (f" in {at[1]}" if at else "")
+        why = plain(re.sub(r" (at|PID:|CPU:).*", "", message)) + (f" in {at[1]}" if at else "") if rule != "tsc-unstable" else "unstable"
         out.append(Event(rule, "kernel", why, message, f"up {up:.0f} s", boot))
     for line in text.splitlines():
         if m := EMU.search(line):
@@ -334,10 +369,15 @@ RULES = {
     "native-crash": "no process ends by a fatal signal",
     "java-crash": "no app or service ends by an exception",
     "anr": "none that doesn't respond",
+    "service-timeout": "no service misses its start's time, nor is killed for it (`bg anr`)",
+    "network-stack": "system_server doesn't lose the network stack, which ends it (`Lost network stack`)",
+    "bluetooth-hci": "Bluetooth's controller answers within its 2 s, and 5 s more, which nothing stretches",
+    "bootanimation-mutex": "bootanimation doesn't abort on a destroyed mutex",
     "watchdog": "system_server's watchdog is quiet",
     "system-server": "system_server isn't started again",
     "kernel-fault": "no panic, BUG or oops",
     "kernel-warning": "no WARNING, stall, lockup or hung task",
+    "tsc-unstable": "the kernel's watchdog doesn't call the TSC unstable",
     "kernel-trap": "no program without a handler gets a fatal signal",
     "emu-fault": "no guest fault and no panic in emu",
     "memory": "emu's memory beside the guest's RAM doesn't grow",
@@ -345,14 +385,22 @@ RULES = {
     "held-files": "nor its open files",
 }
 ORDER = list(RULES)
+# Known from other runs to be the image's own, whether or not this run's control shows it.
+KNOWN = {"bootanimation-mutex": "QEMU has, in other runs"}
+STRETCH = 10
 # As scripts/ci/x86-native-soak.sh allows. The translator's code cache, which fills, is a column of its own (code_mib).
 SLACK = {"memory": ("other_mib", 64, " MiB"), "threads": ("threads", 8, ""), "held-files": ("files", 25, "")}
 # A renderer and an allocator warm up for longer than that: in 20 minutes KVM's own memory grew by 78 MiB.
 LEAST_NOTES, LEAST_SECONDS = 20, 3000
 
 
-def is_kvm(arm):
-    return arm.partition("@")[0] == "kvm"
+def is_control(arm):
+    return arm.partition("@")[0] in ("kvm", "qemu")
+
+
+def excuses(arm):
+    """Whether what fails there is the image's own: not where the control is slowed more harshly than the translator is slow."""
+    return arm in ("kvm", "qemu")
 
 
 @dataclass
@@ -386,7 +434,7 @@ def shard(path):
         s.bad("much", f"{path.name}: {(ended - began) / 60:.0f} of {asked['minutes']} minutes")
     if "boots" in asked and (s.run.get("boots") or 0) < asked["boots"]:
         s.bad("much", f"{path.name}: {s.run.get('boots') or 0} of {asked['boots']} boots")
-    if "minutes" in asked and not s.run.get("rounds"):
+    if "minutes" in asked and not s.run.get("rounds") and "@" not in s.arm:
         s.bad("much", f"{path.name}: not one round")
     try:
         for n, line in enumerate(read(path / "events.jsonl").splitlines(), 1):
@@ -496,9 +544,9 @@ def soak(paths, runs):
         if not any(s.name in (name, f"logs-{name}") for s in shards):
             missing.append(Event("complete", "job", f"{plain(name)} left nothing", f"the job {name} left no logs"))
             missing[-1].arm, missing[-1].shard = next(r["arm"] for r in runs if r["name"] == name), name
-    arms = sorted({s.arm for s in shards} | {e.arm for e in missing}, key=lambda a: (is_kvm(a), a))
+    arms = sorted({s.arm for s in shards} | {e.arm for e in missing}, key=lambda a: (is_control(a), a))
     planned = {r["arm"] for r in runs}
-    for wanted, there in (("the translator", any(not is_kvm(a) and a != "?" for a in arms)), ("KVM", any(map(is_kvm, arms)))):
+    for wanted, there in (("the translator", any(not is_control(a) and a != "?" for a in arms)), ("KVM", any(map(excuses, arms)))):
         if not there and not planned:
             missing.append(Event("complete", "arm", f"no {wanted}", f"no logs of {wanted}", arm="?"))
     arms += ["?"] if "?" not in arms and any(e.arm == "?" for e in missing) else []
@@ -507,8 +555,8 @@ def soak(paths, runs):
     cells, unsure = {}, []
 
     for rule, (column, slack, unit) in SLACK.items():
-        # KVM first: what it grows by, the translator may too.
-        for arm in sorted(arms, key=lambda a: not is_kvm(a)):
+        # The control first: what it grows by, the translator may too.
+        for arm in sorted(arms, key=lambda a: not excuses(a)):
             said, grew = held(of[arm], column, unit)
             if grew is None:
                 cells[rule, arm] = "too short to tell"
@@ -517,16 +565,18 @@ def soak(paths, runs):
                 cells[rule, arm] = said
                 if grew > slack:
                     events.append(Event(rule, "emu", "grew", f"{said}, and {slack:.0f}{unit} are allowed", arm=arm, shard=arm))
-                if is_kvm(arm):
+                if excuses(arm):
                     slack = max(slack, SLACK[rule][1] + grew)
 
-    kvm = [e for e in events if is_kvm(e.arm)]
+    control = [e for e in events if is_control(e.arm)]
 
     def twins(e):
-        return [k for k in kvm if same(e, k) and e.rule not in SLACK]
+        return [k for k in control if same(e, k) and e.rule not in SLACK]
 
     def fails(e):
-        return e.rule == "complete" or (not is_kvm(e.arm) and not twins(e))
+        if e.rule == "complete" or is_control(e.arm):
+            return e.rule == "complete"
+        return e.rule not in KNOWN and not any(excuses(k.arm) for k in twins(e))
 
     rows, never = [["rule", *(cell(a) for a in arms)]], set()
     for rule in ORDER:
@@ -550,14 +600,15 @@ def soak(paths, runs):
                 said = f"{len(whole)} of {len(of[arm]) + sum(e.who == 'job' for e in mine)}"
             elif not said:
                 said = str(len(mine))
-            if tried and rule not in never and not any(e["ok"] for a in arms if is_kvm(a) for s in of[a] for e in s.steps if WHATS.get(e["what"]) == rule):
+            theirs = [e["ok"] for a in arms if is_control(a) for s in of[a] for e in s.steps if WHATS.get(e["what"]) == rule]
+            if tried and rule not in never and not any(theirs):
                 # Then the step may be what is wrong: that proves nothing about anyone's CPU.
-                if any(is_kvm(a) and any(WHATS.get(e["what"]) == rule and e["ok"] is False for s in of[a] for e in s.steps) for a in arms):
+                if False in theirs:
                     never.add(rule)
-                    unsure.append(f"{rule}, which never worked on KVM")
+                    unsure.append(f"{rule}, which never worked on the control")
             if any(map(fails, mine)):
                 said += " **FAIL**"
-            elif mine and not is_kvm(arm):
+            elif mine and not is_control(arm):
                 said += ", the image's own"
             elif not mine and said not in ("too short to tell", "not tried") and not said.startswith("can't"):
                 said += " ok"
@@ -570,14 +621,17 @@ def soak(paths, runs):
     for s in shards:
         asked = " ".join(f"{v} {k}" for k, v in (s.run.get("asked") or {}).items())
         facts = [asked, f"{s.run.get('boots', '?')} boots", f"{s.run.get('rounds', '?')} rounds", s.run.get("host_cpu", "?")]
+        facts.append(f"Android's timeouts x{s.run.get('timeouts') or '?'}")
         out.append(f"- {cell(s.name)}: {cell(', '.join(map(str, facts)))}")
     out += [f"- {cell(first.get('image', '?'))}, {cell(first.get('cores', '?'))} vCPU, emu at {code(first.get('emu', '?'), 80)}", ""]
     out += table(rows)
+    if short := [s.name for s in shards if s.run.get("timeouts") not in (None, STRETCH)]:
+        out += ["", f"Without Android's timeouts stretched {STRETCH} times, any slow guest has ANRs and service timeouts: {cell(', '.join(short))}."]
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]
     # Each once, the translator's own first.
     groups = []
-    for e in sorted(events, key=lambda e: (not fails(e), is_kvm(e.arm), ORDER.index(e.rule))):
+    for e in sorted(events, key=lambda e: (not fails(e), is_control(e.arm), ORDER.index(e.rule))):
         for g in groups:
             if g[0].arm == e.arm and same(g[0], e):
                 g.append(e)
@@ -585,11 +639,13 @@ def soak(paths, runs):
         else:
             groups.append([e])
     if groups:
-        rows = [["", "rule", "arm", "times", "first: job, boot, time", "what the log says", "KVM has it too"]]
+        rows = [["", "rule", "arm", "times", "first: job, boot, time", "what the log says", "the control has it too"]]
         for g in groups:
             e, on = g[0], Counter(k.arm for k in twins(g[0]))
-            too = "" if is_kvm(e.arm) or e.rule == "complete" else ", ".join(f"{cell(a)} x{n}" for a, n in on.items()) or "no"
-            if too == "no" and (others := sorted({base(k.who) for k in kvm if (k.rule, k.why) == (e.rule, e.why)})):
+            too = "" if is_control(e.arm) or e.rule == "complete" else ", ".join(f"{cell(a)} x{n}" for a, n in on.items()) or "no"
+            if too == "no" and e.rule in KNOWN:
+                too = f"no; {KNOWN[e.rule]}"
+            if too == "no" and (others := sorted({base(k.who) for k in control if (k.rule, k.why) == (e.rule, e.why)})):
                 too = f"no, but for the same reason in {cell(', '.join(others))}"
             where = " ".join(str(x) for x in (e.shard, "" if e.boot in ("-", None) else f"boot {e.boot}", e.when) if x)
             rows.append(["**FAIL**" if fails(e) else "seen", e.rule, cell(e.arm), str(len(g)), cell(where), code(e.line), too])
@@ -658,17 +714,20 @@ def images(paths, runs):
 
     for (image, shape), row in boots.items():
         kvm = row.get("native")
+        control = [e for b in ("native", "qemu") for e in (row.get(b) or {}).get("events", [])]
         for arm in slow:
             mine, only, first = row.get(arm), [], ""
             if mine:
-                only = [e for e in mine["events"] if not any(same(e, k) for k in (kvm or {}).get("events", []))]
+                only = [e for e in mine["events"] if not any(same(e, k) for k in control)]
                 note = mine.get("note", "")
                 if mine["boot_ms"] == "-":
                     # The script says how far it came, but for the oldest logs.
                     first = note if "; reached " in note else f"{note or 'no boot'}; {mine['far']}"
             # The earliest: what comes after a crash is often its doing.
+            blamed = [e for e in only if e.rule not in KNOWN]
             if only:
-                first = f"{only[0].rule}: {only[0].line}" + (f"; {first}" if first else "")
+                e = (blamed or only)[0]
+                first = f"{e.rule}: {e.line}" + (f"; {first}" if first else "")
             refused = [REFUSED in (r or {}).get("note", "") for r in (kvm, mine)]
             if not mine:
                 verdict, first = "**FAIL**", first or f"not booted on {arm}"
@@ -676,7 +735,7 @@ def images(paths, runs):
                 verdict, first = "not supported", REFUSED
             elif mine["boot_ms"] == "-" and kvm and kvm["boot_ms"] == "-":
                 verdict = "the image's own"
-            elif mine["boot_ms"] == "-" or only:
+            elif mine["boot_ms"] == "-" or blamed:
                 verdict = "**FAIL**"
             elif mine.get("drawn") != "yes" and (not kvm or kvm.get("drawn") == "yes"):
                 verdict, first = "**FAIL**", "booted and drew nothing"

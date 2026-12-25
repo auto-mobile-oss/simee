@@ -1,0 +1,24 @@
+12-25 08:38:00.397     0     0 I         : Linux version 6.6.66-android15-8-gb66429556fb8-ab13070261 (kleaf@build-host) (Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5), LLD 18.0.0) #1 SMP PREEMPT Fri Feb 14 22:29:59 UTC 2025
+12-25 08:39:38.735   613   613 I SystemServer: Entered the Android system server!
+12-25 08:40:25.703   613   613 D NetworkStackClient: Network stack service start requested
+12-25 08:40:56.687   613   647 W ActivityManager: Timeout executing service: ServiceRecord{531a0a1 u0 com.android.networkstack.tethering/.TetheringService c:android}
+12-25 08:40:57.722   613   613 I NetworkStackClient: Network stack service connected
+12-25 08:40:57.806   613   613 D NetworkStackClient: Network stack service registered
+12-25 08:41:02.066   933   933 E SystemServiceRegistry: 	at com.android.networkstack.tethering.TetheringService.makeTethering(TetheringService.java:95)
+12-25 08:41:02.066   933   933 E SystemServiceRegistry: 	at com.android.networkstack.tethering.TetheringService.onCreate(TetheringService.java:84)
+12-25 08:42:19.935   613  1053 E ActivityManager: ANR in com.android.networkstack.process
+12-25 08:42:19.935   613  1053 E ActivityManager: PID: 933
+12-25 08:42:19.935   613  1053 E ActivityManager: Reason: executing service com.android.networkstack.tethering/.TetheringService, waited 22233ms
+12-25 08:42:21.198   613  1053 I ActivityManager: Killing 933:com.android.networkstack.process/1073 (adj -800): bg anr
+12-25 08:42:47.899   613  1076 W ActivityManager: Scheduling restart of crashed service com.android.networkstack.tethering/.TetheringService in 0ms for persistent
+12-25 08:43:26.675  1429  1429 E SystemServiceRegistry: 	at com.android.networkstack.tethering.TetheringService.makeTethering(TetheringService.java:95)
+12-25 08:43:26.675  1429  1429 E SystemServiceRegistry: 	at com.android.networkstack.tethering.TetheringService.onCreate(TetheringService.java:84)
+12-25 08:43:42.139   613   613 E ConnectivityModuleConnector: Lost network stack. This is not the root cause of any issue, it is a side effect of a crash that happened earlier. Earlier logs should point to the actual issue.
+12-25 08:43:42.169   613   613 E ConnectivityModuleConnector: Lost network stack. This is not the root cause of any issue, it is a side effect of a crash that happened earlier. Earlier logs should point to the actual issue.
+12-25 08:43:43.800   613   613 E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: main
+12-25 08:43:43.800   613   613 E AndroidRuntime: java.lang.IllegalStateException: Lost network stack. This is not the root cause of any issue, it is a side effect of a crash that happened earlier. Earlier logs should point to the actual issue.
+12-25 08:43:43.800   613   613 E AndroidRuntime: 	at android.net.ConnectivityModuleConnector.maybeCrashWithTerribleFailure(ConnectivityModuleConnector.java:335)
+12-25 08:43:43.800   613   613 E AndroidRuntime: 	at android.net.ConnectivityModuleConnector.-$$Nest$mmaybeCrashWithTerribleFailure(ConnectivityModuleConnector.java:0)
+12-25 08:43:43.800   613   613 E AndroidRuntime: 	at android.net.ConnectivityModuleConnector$ModuleServiceConnection.onServiceDisconnected(ConnectivityModuleConnector.java:278)
+12-25 08:44:08.152  1786  1786 I SystemServer: Entered the Android system server!
+12-25 08:44:57.852  1786  1786 D NetworkStackClient: Network stack service start requested
