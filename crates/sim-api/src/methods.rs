@@ -10187,6 +10187,7 @@ pub(crate) mod tests {
             "every parameter is optional, and it samples a running emu's vCPUs for whole seconds: android_vm_profile.rs tests its options and report",
         ),
         ("mem_heap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("media_session", "every parameter is optional: android_media_session.rs runs it on a fake player"),
         ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_alloc_sites", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),

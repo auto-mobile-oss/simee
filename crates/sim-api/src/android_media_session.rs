@@ -210,27 +210,35 @@ mod tests {
                 return Ok(("cmd: Can't find service: media_session\n".into(), Some(20)));
             }
             match line.rsplit(' ').next() {
-                Some("pause") => self.next.set(Some((2, PAUSED))),
-                Some("play") => self.next.set(Some((2, PLAYING))),
+                Some("pause") => self.next.set(Some((2, keyed(PAUSED)))),
+                Some("play") => self.next.set(Some((2, keyed(PLAYING)))),
                 _ => {}
             }
             Ok((String::new(), Some(0)))
         }
     }
 
-    fn package(dump: &str) -> String {
-        media::parse(dump).media_button_session.expect("a media button session").package
+    const PLAYER: &str = "dev.jasonpearson.automobile.tvfixture";
+
+    /// The captures come from a player media keys don't reach; in these it is the media button session.
+    fn keyed(dump: &str) -> &'static str {
+        let line = format!("Media button session is {PLAYER}/AutoMobileTvFixture (userId=0)");
+        dump.replace("Media button session is null", &line).leak()
+    }
+
+    fn player(v: &Value) -> &Value {
+        let sessions = v["sessions"].as_array().expect("sessions");
+        sessions.iter().find(|s| s["package"] == PLAYER).unwrap_or_else(|| panic!("no player: {v}"))
     }
 
     #[test]
     fn sessions_are_listed_and_filtered_by_app() {
+        let v = Player::new(keyed(PLAYING)).ask(json!({})).expect("reads");
+        let s = player(&v);
+        assert_eq!((s["state"].as_str(), s["is_media_button_session"].as_bool()), (Some("playing"), Some(true)), "{v}");
+        assert_eq!(v["media_button_session"]["package"], PLAYER);
         let v = Player::new(PLAYING).ask(json!({})).expect("reads");
-        assert_eq!(
-            (v["sessions"][0]["state"].as_str(), v["sessions"][0]["is_media_button_session"].as_bool()),
-            (Some("playing"), Some(true)),
-            "{v}"
-        );
-        assert_eq!(v["media_button_session"]["package"], json!(package(PLAYING)));
+        assert_eq!((player(&v)["is_media_button_session"].as_bool(), &v["media_button_session"]), (Some(false), &Value::Null), "{v}");
         let v = Player::new(PLAYING).ask(json!({"bundle_id": "org.other"})).expect("reads");
         assert_eq!(v["sessions"], json!([]));
     }
@@ -250,14 +258,14 @@ mod tests {
     #[test]
     fn a_key_says_which_session_took_it_and_how_to_undo_it() {
         for old in [false, true] {
-            let p = Player { old, ..Player::new(PLAYING) };
-            let v = p.ask(json!({"action": "pause", "bundle_id": package(PLAYING)})).expect("sent");
+            let p = Player { old, ..Player::new(keyed(PLAYING)) };
+            let v = p.ask(json!({"action": "pause", "bundle_id": PLAYER})).expect("sent");
             assert_eq!(
                 (v["previous_state"].as_str(), v["state"].as_str(), v["state_changed"].as_bool(), v["restore"].as_str()),
                 (Some("playing"), Some("paused"), Some(true), Some("play")),
                 "{v}"
             );
-            assert_eq!((v["handled_by"]["package"].clone(), v["key"].as_str()), (json!(package(PLAYING)), Some("pause")));
+            assert_eq!((v["handled_by"]["package"].clone(), v["key"].as_str()), (json!(PLAYER), Some("pause")));
             let sent = p.sent.borrow();
             assert_eq!(
                 sent.last().map(String::as_str),
