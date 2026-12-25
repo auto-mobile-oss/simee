@@ -11,7 +11,7 @@
 //!   its thread straight from the kernel. The other devices' exit.
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use anyhow::Context;
@@ -50,7 +50,8 @@ pub struct Hypervisor {
 /// deadline ([`pass`]); what they share is kvm-clock, which has to move with them.
 struct TscClock {
     kicks: Arc<Kicks>,
-    vm: Arc<Vm>,
+    /// Weak: the clock outlives each boot's machine.
+    vm: Weak<Vm>,
     freq_hz: u64,
     paravirtual: Mutex<PairedClock>,
 }
@@ -71,11 +72,13 @@ impl ClockBackend for TscClock {
     fn apply_offset(&self, offset: u64) -> Result<(), String> {
         let guest = emu_kvm::host_tsc().wrapping_sub(offset);
         let ns = self.paravirtual.lock().unwrap_or_else(PoisonError::into_inner).at(guest, self.freq_hz);
-        self.vm.set_clock_ns(ns).map_err(|e| e.to_string())
+        let vm = self.vm.upgrade().ok_or("the machine has ended")?;
+        vm.set_clock_ns(ns).map_err(|e| e.to_string())
     }
 
     fn held(&self, guest: u64) {
-        match self.vm.clock_ns() {
+        let Some(vm) = self.vm.upgrade() else { return };
+        match vm.clock_ns() {
             Ok(ns) => self.paravirtual.lock().unwrap_or_else(PoisonError::into_inner).held(guest, ns),
             Err(e) => eprintln!("emu: guest clock: {e}"),
         }
@@ -148,7 +151,7 @@ impl Hypervisor {
         }
         let backend = TscClock {
             kicks: self.kicks.clone(),
-            vm: self.vm.clone(),
+            vm: Arc::downgrade(&self.vm),
             freq_hz: u64::from(first.tsc_khz()?) * 1000,
             paravirtual: Mutex::default(),
         };
