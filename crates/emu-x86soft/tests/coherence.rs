@@ -92,6 +92,8 @@ const FAULT: u64 = word(16);
 /// 16 bytes of code that [`By`] brings to their place.
 const TEMPLATE: u64 = word(24);
 const SOURCE: u64 = word(25);
+/// Rounds until the next store of [`untold`].
+const WAIT: u64 = word(26);
 
 // Each vCPU has a TSS, for interrupts and faults in user mode.
 const TASKS: u64 = SHARED + PAGE;
@@ -231,14 +233,18 @@ coherence! {
     smc_in_the_running_block, long_smc_in_the_running_block, 60, in_the_running_block;
     smc_over_the_edge_of_a_line, long_smc_over_the_edge_of_a_line, 600, over_the_edge;
     smc_over_two_pages, long_smc_over_two_pages, 1_000, over_two_pages;
+    smc_in_both_pages, long_smc_in_both_pages, 1_000, in_both_pages;
+    protect_the_second_page, long_protect_the_second_page, 500, protects_the_second;
     smc_beside, long_smc_beside, 3_000, stores_beside;
     smc_in_a_loop, long_smc_in_a_loop, 20_000, in_a_loop;
     smc_of_forgotten_blocks, long_smc_of_forgotten_blocks, 20_000, forgotten;
     smc_of_retired_blocks, long_smc_of_retired_blocks, 20_000, retired;
+    smc_of_untold_blocks, long_smc_of_untold_blocks, 20_000, untold;
     smc_page_reused, long_smc_page_reused, 5_000, reuses;
     first_translation, long_first_translation, 20_000, first_translations;
     device, long_device, 2_000, devices;
     alias, long_alias, 1_000, aliases;
+    copies, long_copies, 1_000, copied;
     protect, long_protect, 500, protects;
     cow, long_cow, 300, cows;
     huge, long_huge, 100, huges;
@@ -1343,6 +1349,73 @@ fn over_two_pages(rounds: u32) {
     }
 }
 
+/// An instruction over the end of a page changes by a store to its bytes in the first page, to those in the second, and to all of them at
+/// once. Between those are stores beside it in both pages, which change nothing, and another frame behind the second.
+///
+/// A store to the first page has the instruction translated anew, from the bytes that are there then: what follows finds a block that would
+/// still be right but for the change.
+fn in_both_pages(rounds: u32) {
+    const SECOND: u64 = VA + PAGE;
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let check = |a: &mut CodeAssembler| {
+                for entry in [SECOND - 3, SECOND - 4] {
+                    a.mov(edi, entry as u32)?;
+                    ask(a, c, act::CALL)?;
+                }
+                round(a)
+            };
+            // What the constant is now, in r13d, which only the peers use otherwise.
+            a.xor(r12d, r12d)?;
+            a.xor(r13d, r13d)?;
+            repeat(a, rounds, |a| {
+                next(a)?;
+                a.mov(word_ptr(SECOND - 2), r12w)?;
+                a.mov(r13w, r12w)?;
+                a.mov(ebp, r13d)?;
+                check(a)?;
+                a.mov(qword_ptr(VA + 0x800), r12)?;
+                a.mov(qword_ptr(SECOND + 0x800), r12)?;
+                check(a)?;
+                next(a)?;
+                a.mov(word_ptr(SECOND), r12w)?;
+                a.rol(r13d, 16)?;
+                a.mov(r13w, r12w)?;
+                a.rol(r13d, 16)?;
+                a.mov(ebp, r13d)?;
+                check(a)?;
+                next(a)?;
+                a.imul_3(r13d, r12d, 0x1_0003)?;
+                a.mov(dword_ptr(SECOND - 2), r13d)?;
+                a.mov(ebp, r13d)?;
+                check(a)?;
+                // The first frame keeps its bytes, so whoever still looks there finds nothing changed.
+                a.not(r12d)?;
+                a.mov(word_ptr(frame(2)), r12w)?;
+                a.rol(ebp, 16)?;
+                a.mov(bp, r12w)?;
+                a.rol(ebp, 16)?;
+                a.not(r12d)?;
+                a.push(rbp)?;
+                a.mov(qword_ptr(PTES + 8), (frame(2) | 7) as i32)?;
+                shoot(a, c, SECOND, Flush::Invlpg)?;
+                a.pop(rbp)?;
+                check(a)?;
+                a.mov(qword_ptr(PTES + 8), (frame(1) | 7) as i32)?;
+                shoot(a, c, SECOND, Flush::Invlpg)?;
+                a.mov(ebp, r13d)?;
+                check(a)
+            })
+        });
+        // nop; mov eax, n; ret
+        g.ram.write(frame(1) - 4, &[0x90, 0xb8, 0, 0, 0, 0, 0xc3]).expect("in RAM");
+        g.ram.write(frame(2) + 2, &[0xc3]).expect("in RAM");
+        g.word(PTES, frame(0) | 7);
+        g.word(PTES + 8, frame(1) | 7);
+        drive("smc-both-pages", &how, g, rounds * 6, alone);
+    }
+}
+
 /// Stores to the other lines of a page with code that everybody runs, and that the lead rewrites. Each vCPU has lines of its own there.
 fn stores_beside(rounds: u32) {
     const LINES: u64 = 0x200;
@@ -1576,6 +1649,41 @@ fn forgotten(rounds: u32) {
     }
 }
 
+/// Eight functions that nobody writes, of `count` in turn, `apart` bytes from each other: a new block each, when there are more than fit.
+fn eight_others(a: &mut CodeAssembler, c: &Calls, count: u32, apart: u32) -> Asm {
+    for _ in 0..8 {
+        a.mov(edi, r13d)?;
+        a.shl(edi, apart.ilog2())?;
+        a.add(edi, FRAMES as i32)?;
+        a.call(rdi)?;
+        a.mov(ebp, r13d)?;
+        judge(a, c.wrong, 1, true)?;
+        a.inc(r13d)?;
+        a.and(r13d, count as i32 - 1)?;
+    }
+    Ok(())
+}
+
+fn put_others(g: &Guest, count: u32, apart: u32) {
+    for i in 0..count {
+        g.ram.write(FRAMES + u64::from(apart * i), &code_for(i)).expect("in RAM");
+    }
+}
+
+/// The function of each page has to return what the page's first word is.
+fn call_pages(a: &mut CodeAssembler, c: &Calls, pages: u64, apart: u64) -> Asm {
+    let mut each = a.create_label();
+    a.mov(edi, VA as u32)?;
+    at(a, &mut each)?;
+    a.lea(rax, qword_ptr(rdi + FUNCTION as i32))?;
+    a.call(rax)?;
+    a.mov(ebp, dword_ptr(rdi))?;
+    judge(a, c.wrong, 2, true)?;
+    a.add(edi, apart as i32)?;
+    a.cmp(edi, (VA + apart * pages) as u32)?;
+    a.jb(each)
+}
+
 /// Pages whose blocks go to make room for others, while the way to them is in every table of jumps. Nobody watches such a page then,
 /// and it is written.
 fn retired(rounds: u32) {
@@ -1583,32 +1691,15 @@ fn retired(rounds: u32) {
     let rounds = rounds.max(2_000);
     const PAGES: u64 = 64;
     /// Functions that nobody writes, in turn: more than there is room for.
-    const OTHERS: i32 = 8192;
+    const OTHERS: u32 = 8192;
     for how in ways(&[1, 2]).into_iter().map(|h| How { code_cache: 1 << 19, ..h }) {
         let g = guest(&how, None, None, |a, c| {
             a.xor(r12d, r12d)?;
             a.xor(r13d, r13d)?;
             repeat(a, rounds, |a| {
-                for _ in 0..8 {
-                    a.mov(edi, r13d)?;
-                    a.shl(edi, 6)?;
-                    a.add(edi, FRAMES as i32)?;
-                    a.call(rdi)?;
-                    a.mov(ebp, r13d)?;
-                    judge(a, c.wrong, 1, true)?;
-                    a.inc(r13d)?;
-                    a.and(r13d, OTHERS - 1)?;
-                }
-                let (mut each, mut quiet) = (a.create_label(), a.create_label());
-                a.mov(edi, VA as u32)?;
-                at(a, &mut each)?;
-                a.lea(rax, qword_ptr(rdi + FUNCTION as i32))?;
-                a.call(rax)?;
-                a.mov(ebp, dword_ptr(rdi))?;
-                judge(a, c.wrong, 2, true)?;
-                a.add(edi, PAGE as i32)?;
-                a.cmp(edi, (VA + PAGE * PAGES) as u32)?;
-                a.jb(each)?;
+                eight_others(a, c, OTHERS, 64)?;
+                call_pages(a, c, PAGES, PAGE)?;
+                let mut quiet = a.create_label();
                 // Not each time: a store to a page that is watched has all the ways forgotten.
                 a.test(r14d, 7)?;
                 a.jnz(quiet)?;
@@ -1624,14 +1715,82 @@ fn retired(rounds: u32) {
                 round(a)
             })
         });
-        for i in 0..OTHERS as u32 {
-            g.ram.write(FRAMES + 64 * u64::from(i), &code_for(i)).expect("in RAM");
-        }
+        put_others(&g, OTHERS, 64);
         for n in 0..PAGES {
             put(&g, frame(200 + n), 0);
             g.word(PTES + 8 * n, frame(200 + n) | 7);
         }
         drive("smc-retired", &how, g, rounds, alone);
+    }
+}
+
+/// A page is written when its block was retired, and the vCPUs were told of many retired blocks at once, but before the block's place is
+/// used again. A vCPU that wasn't told, or didn't listen, still has the way to it, and nothing watches the page. [`retired`] doesn't come
+/// there: each store to a page with blocks tells the vCPUs too, so that there are never enough untold ones, and pages next to each other
+/// share an entry of the table of jumps.
+fn untold(rounds: u32) {
+    // Fewer don't fill the cache twice.
+    let rounds = rounds.max(8_000);
+    /// Each has an entry of its own in the table of jumps.
+    const PAGES: u64 = 16;
+    const APART: u64 = 16 * PAGE;
+    const OTHERS: u32 = 1 << 16;
+    const CODE_CACHE: u32 = 1 << 23;
+    const REGIONS: u64 = 16;
+    for how in ways(&[1, 2]) {
+        // How many blocks a region has: from a smaller cache, which is full sooner.
+        let small = How { code_cache: CODE_CACHE / 16, ..how };
+        let g = guest(&small, None, None, |a, c| {
+            a.xor(r13d, r13d)?;
+            repeat(a, 1_000, |a| eight_others(a, c, OTHERS, 16))
+        });
+        put_others(&g, OTHERS, 16);
+        assert!(g.run().ends.iter().all(|e| *e == End::Stopped), "{small:?}");
+        let ran = g.machine.counters(how.lead);
+        if ran.evictions == 0 {
+            // The interpreter's.
+            continue;
+        }
+        let region = 16 * ran.blocks / (REGIONS + ran.evictions);
+        assert!(
+            region > 1_200,
+            "{how:?}: a region has {region} blocks, and the vCPUs are told once for 500 in half of the time it takes to fill one"
+        );
+
+        // The pages in turn, so that each is written when its block is 15.6 regions old. Its region is cleared out while the newest one, 15
+        // regions on, goes from half full to full. A few rounds more or less, so that it isn't always the same place in a region.
+        let wait = (region * 156 / 10 / PAGES / 8) as i32;
+        let g = guest(&How { code_cache: CODE_CACHE, ..how }, None, None, |a, c| {
+            a.xor(r12d, r12d)?;
+            a.xor(r13d, r13d)?;
+            repeat(a, rounds, |a| {
+                eight_others(a, c, OTHERS, 16)?;
+                call_pages(a, c, PAGES, APART)?;
+                let mut quiet = a.create_label();
+                a.dec(dword_ptr(WAIT))?;
+                a.jnz(quiet)?;
+                next(a)?;
+                a.imul_3(eax, r12d, 0x9e37_79b1u32 as i32)?;
+                a.shr(eax, 28)?;
+                a.add(eax, wait - 8)?;
+                a.mov(dword_ptr(WAIT), eax)?;
+                a.mov(edi, r12d)?;
+                a.and(edi, PAGES as i32 - 1)?;
+                a.shl(edi, APART.ilog2())?;
+                a.add(edi, VA as i32)?;
+                renumber(a, rdi.into(), r12d)?;
+                ask(a, c, act::EXACT)?;
+                at(a, &mut quiet)?;
+                round(a)
+            })
+        });
+        g.word(WAIT, wait as u64);
+        put_others(&g, OTHERS, 16);
+        for n in 0..PAGES {
+            put(&g, frame(300 + n), 0);
+            g.word(PTES + 8 * n * (APART / PAGE), frame(300 + n) | 7);
+        }
+        drive("smc-untold", &how, g, rounds, alone);
     }
 }
 
@@ -1921,6 +2080,74 @@ fn aliases(rounds: u32) {
     }
 }
 
+/// A page of code at two addresses that are high enough for its blocks to be copied from one to the other, as a library's in two processes.
+/// The function says which address it runs at. The other one is an instruction that ends in the next page, and each address has another page
+/// there: it isn't the same instruction, and it changes without a store to the page that it begins in.
+fn copied(rounds: u32) {
+    const HIGH: [u64; 2] = [8 << 30, 16 << 30];
+    const EDGE: u64 = PAGE - 3;
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let whole = |a: &mut CodeAssembler, i: usize| {
+                a.mov(rdi, HIGH[i] + FUNCTION)?;
+                a.lea(ebp, dword_ptr(r12 + (HIGH[i] >> 30) as i32))?;
+                ask(a, c, act::CALL)
+            };
+            let across = |a: &mut CodeAssembler, i: usize| {
+                a.mov(rdi, HIGH[i] + EDGE)?;
+                a.mov(ebp, r12d)?;
+                if i == 1 {
+                    a.not(ebp)?;
+                }
+                a.shl(ebp, 16)?;
+                ask(a, c, act::CALL)
+            };
+            let ends = |a: &mut CodeAssembler| {
+                a.mov(word_ptr(frame(1)), r12w)?;
+                a.mov(eax, r12d)?;
+                a.not(eax)?;
+                a.mov(word_ptr(frame(2)), ax)?;
+                // Those are other addresses than the code's (SDM 10.1.3).
+                cpuid(a)
+            };
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                next(a)?;
+                a.mov(dword_ptr(frame(0) + FUNCTION + 1), r12d)?;
+                ends(a)?;
+                // The newest block of this place is one of the old bytes.
+                whole(a, 1)?;
+                whole(a, 0)?;
+                across(a, 0)?;
+                round(a)?;
+                // Now it is the second one's turn, with other bytes than when the first one's was translated.
+                next(a)?;
+                ends(a)?;
+                across(a, 1)?;
+                across(a, 0)?;
+                round(a)
+            })
+        });
+        // mov eax, n; lea rcx, [rip]; shr rcx, 30; add eax, ecx; ret
+        let function = [0xb8, 0, 0, 0, 0, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0x48, 0xc1, 0xe9, 30, 0x01, 0xc8, 0xc3];
+        g.ram.write(frame(0) + FUNCTION, &function).expect("in RAM");
+        // mov eax, n << 16; ret
+        g.ram.write(frame(0) + EDGE, &[0xb8, 0, 0]).expect("in RAM");
+        for n in [1, 2] {
+            g.ram.write(frame(n), &[0, 0, 0xc3]).expect("in RAM");
+        }
+        for (high, directory, next) in [(HIGH[0], DIRECTORY, 1), (HIGH[1], LIST, 2)] {
+            g.word(ROOT + PAGE + 8 * (high >> 30), directory | 7);
+            g.word(directory, (directory + PAGE) | 7);
+            g.word(directory + PAGE, frame(0) | 7);
+            g.word(directory + PAGE + 8, frame(next) | 7);
+        }
+        let g = drive("copies", &how, g, rounds * 2, alone);
+        let copied: u64 = (0..how.cpus).map(|cpu| g.machine.counters(cpu).copied).sum();
+        assert!(how.name() == "interpreted" || copied > 0, "{how:?}");
+    }
+}
+
 // ---- 4. rights that change
 
 /// What each access ends with: by the kernel a store, a fetch and a read, and then by user mode.
@@ -1933,6 +2160,49 @@ const RIGHTS: [(u64, [i32; 6]); 7] = [
     (5 | NO_EXECUTE, [3, 0x11, -1, 7, 0x15, -1]),
     (1, [3, -1, -1, 7, 0x15, 5]),
 ];
+
+/// The rights of the second page of an instruction change, and the first page's never. A fault is the second page's.
+fn protects_the_second(rounds: u32) {
+    const SECOND: u64 = VA + PAGE;
+    /// Goes on to the instruction in the same block, and the other one by a jump.
+    const ENTRIES: [u64; 2] = [SECOND - 3 - 5, SECOND - 32];
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for (rights, ends) in RIGHTS {
+                    set_word(a, PTES + 8, if rights == 0 { 0 } else { frame(1) | rights })?;
+                    shoot(a, c, SECOND, Flush::Invlpg)?;
+                    for entry in ENTRIES {
+                        ask_must(a, c, FETCH, entry, ends[FETCH as usize])?;
+                        ask_must(a, c, FETCH | BY_USER, entry, ends[3 + FETCH as usize])?;
+                    }
+                    // Its bytes change while it may not run, or while it may.
+                    next(a)?;
+                    a.shl(ebp, 16)?;
+                    a.mov(word_ptr(frame(1)), r12w)?;
+                    // The same byte, for a new block: only the rights change after that, and not what the block would look at.
+                    a.mov(byte_ptr(SECOND - 3), 0xb8)?;
+                    set_word(a, PTES + 8, frame(1) | 7)?;
+                    shoot(a, c, SECOND, Flush::Invlpg)?;
+                    for entry in ENTRIES {
+                        a.mov(edi, entry as u32)?;
+                        ask(a, c, act::CALL)?;
+                    }
+                    round(a)?;
+                }
+                Ok(())
+            })
+        });
+        // mov edi, SECOND, which is where a fault has to be; then, or by a jump, mov eax, n << 16; ret
+        let [b0, b1, b2, b3] = (SECOND as u32).to_le_bytes();
+        g.ram.write(frame(1) - 8, &[0xbf, b0, b1, b2, b3, 0xb8, 0, 0, 0, 0, 0xc3]).expect("in RAM");
+        g.ram.write(frame(1) - 32, &[0xbf, b0, b1, b2, b3, 0xeb, 32 - 7 - 3]).expect("in RAM");
+        g.word(PTES, frame(0) | 7);
+        g.word(PTES + 8, frame(1) | 7);
+        drive("protect-second", &how, g, rounds * 7, alone);
+    }
+}
 
 fn protects(rounds: u32) {
     const WP: i32 = 1 << 16;

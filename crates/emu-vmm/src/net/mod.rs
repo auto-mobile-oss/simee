@@ -32,6 +32,8 @@
 //!   (`GetAdaptersAddresses`) isn't wired. [`Dns::System`] then answers nothing and logs it;
 //!   [`Dns::Fixed`] works, but no caller picks it yet, so a Windows guest has no DNS until the
 //!   adapters' resolvers are read.
+/// The DHCP server of each network: eth0's, and Wi-Fi's.
+pub mod dhcp;
 mod engine;
 mod host;
 pub(crate) mod packet;
@@ -43,7 +45,7 @@ pub mod segment;
 mod shape;
 #[cfg(test)]
 pub(crate) mod tests;
-/// Wi-Fi: the access point and DHCP server in front of a second NAT (#836).
+/// Wi-Fi: the access point in front of a second NAT (#836).
 pub mod wifi;
 
 use std::collections::VecDeque;
@@ -110,6 +112,9 @@ pub struct Config {
     /// reaches; `None`: that port is the host's loopback like any other. Nothing listening
     /// answers RST, as a closed host port does.
     pub sdk_socket: Option<std::path::PathBuf>,
+    /// The address this NAT's DHCP server gives the guest. eth0's NAT has one; Wi-Fi's has none,
+    /// its access point answers first.
+    pub dhcp: Option<dhcp::Lease>,
 }
 
 /// Caps on the guest's flows. The guest is untrusted and every flow is a host file descriptor
@@ -181,6 +186,7 @@ impl Default for Config {
             data_off: None,
             redirects: None,
             sdk_socket: None,
+            dhcp: Some(dhcp::Lease::eth0()),
         }
     }
 }

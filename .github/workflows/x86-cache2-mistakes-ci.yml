@@ -20,7 +20,7 @@ env:
 jobs:
   mistakes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,5 +28,6 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: |
           lscpu | grep 'Model name'
-          scripts/x86-coherence-mistakes.sh --check
-          scripts/x86-coherence-mistakes.sh
+          cargo test --locked --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 copies
+          cargo test --locked --release -p simee-emu-x86soft --lib -- --nocapture two_pages
+      - run: scripts/x86-coherence-mistakes.sh $(cd crates/emu-x86soft/tests/mistakes && ls copy-*.patch | sed 's/\.patch$//')

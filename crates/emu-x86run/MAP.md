@@ -6,6 +6,7 @@ The host side of simee's own CPU translator (#4827, docs/design/x86-translator.m
 x86-64 Linux only, and the one crate of it that has `unsafe`. `emu-x86gen`'s crate description is the
 contract with the code that runs here.
 
+- `apart.rs` (whether the host's CPUs' counters are apart, found out by passing the counter from each to each)
 - `area.rs` (`Area`, a vCPU's state, views, TLBs, page numbers and jump caches, and `Remote`, what other threads may ask of it)
 - `code.rs` (`CodeMemory`, the code cache's two mappings, patching a jump and `serialize`)
 - `counter.rs` (`Counter`: the host's TSC and how fast it counts, or a clock where it isn't steady)

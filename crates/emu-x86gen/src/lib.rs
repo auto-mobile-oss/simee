@@ -47,6 +47,7 @@
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
+//! | [`COMPARE`](area::stub::COMPARE) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`LEAVE`](area::stub::LEAVE) | `jmp` | | guest address of an instruction for the interpreter | never |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
@@ -54,7 +55,7 @@
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
-//! flags are lost, except that `POLL` gives the flags back and `X87` gives back all three.
+//! flags are lost, except that `POLL` gives the flags back, `X87` gives back all three and `COMPARE` has the flags as its result.
 //!
 //! **The CPU has the guest's x87 and MMX registers only after `X87`**: a block calls it before its first instruction that uses
 //! them, whatever ran before the block. They then stay to the block's end, also when a call of `MISS` or `POLL` comes back. So a guest
@@ -79,6 +80,17 @@
 //! - ZF is 0 and r11 is 0: it is the interpreter's. DF is on, an element crosses a page, or somebody wants the vCPU.
 //!
 //! r10 and r11 are lost otherwise.
+//!
+//! ## `repe cmps` and `repne scas`
+//!
+//! `COMPARE` is to them what `STRING` is to those, but their flags are the last comparison's, or the ones before if the count was 0.
+//! So it takes the guest's flags in the host's, and r11 says how it came back:
+//!
+//! - r11 is 0: it is done, and the host's flags are the guest's.
+//! - r11 is 1: it is the interpreter's, as with `STRING`.
+//! - Anything else: r10 and r11 are what `MISS` takes for a page that isn't in the TLB.
+//!
+//! But for the first the flags are the ones it was called with, since the instruction has written none yet.
 //!
 //! ## `sti`
 //!
@@ -226,7 +238,7 @@ use std::cell::Cell;
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Model, Reader};
+use emu_x86dec::{Fault, MAX_LEN, Mode, Model, Op, Reader};
 use flags::Flags;
 use flow::OutOfLine;
 
@@ -246,9 +258,16 @@ pub struct HostCpu {
     pub bmi2: bool,
     /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
     pub tsc: bool,
+    /// The host's CPUs' counters are a little apart: a read that is ordered after what comes before it first lets [`APART`] counts pass.
+    pub waits: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
 }
+
+/// With [`HostCpu::waits`]: how many counts lie between what comes before an ordered read of the counter and the value that it gives. What the
+/// guest knows of another vCPU's counter by then is that much older, and a word from there takes some 50 more: so it doesn't see its time go back
+/// while the host's CPUs are apart by less. Below 128, for an immediate of one byte.
+pub const APART: u8 = 64;
 
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
@@ -296,6 +315,38 @@ pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, sour
     generate_counting(host, model, key, page, source, out, &mut Counts::default())
 }
 
+/// The next page, for an instruction that goes on there.
+#[derive(Clone, Copy, Debug)]
+pub struct Beyond<'a> {
+    /// The page's number, for the block's own mode.
+    pub number: u32,
+    /// Where the page is in the host, as long as any block runs.
+    pub host: u64,
+    /// Its first bytes.
+    pub bytes: &'a [u8],
+}
+
+/// Translates the one instruction at `key.pc`, whose first bytes, up to the end of the page, are `source`, and which goes on in the next.
+///
+/// Nobody watches the second page for this block, so the block looks each time it runs: the page has to have its number, which it loses with
+/// its mapping, and the instruction's bytes there have to be these. If not, the instruction is the interpreter's this time.
+///
+/// So it is for these two pages alone, and `moves`, which is what an earlier block left there, says that this one can't be moved.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_across(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    beyond: Beyond<'_>,
+    out: &mut Unit,
+    moves: &mut Moves,
+) -> Result<(), Interpret> {
+    moves.pin();
+    generate_any(host, model, key, page, source, Some(beyond), out, &mut Counts::default(), None)
+}
+
 /// [`generate`], adding to `counts` how it kept the guest's flags.
 pub fn generate_counting(
     host: HostCpu,
@@ -306,7 +357,7 @@ pub fn generate_counting(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
-    translate(host, model, key, page, source, out, counts, None)
+    generate_any(host, model, key, page, source, None, out, counts, None)
 }
 
 /// [`generate`], listing in `moves` what [`moved`] has to know to copy the block to another address.
@@ -319,16 +370,17 @@ pub fn generate_movable(
     out: &mut Unit,
     moves: &mut Moves,
 ) -> Result<(), Interpret> {
-    translate(host, model, key, page, source, out, &mut Counts::default(), Some(moves))
+    generate_any(host, model, key, page, source, None, out, &mut Counts::default(), Some(moves))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn translate(
+fn generate_any(
     host: HostCpu,
     model: &Model,
     key: &Key,
     page: Option<u32>,
     source: &[u8],
+    beyond: Option<Beyond<'_>>,
     out: &mut Unit,
     counts: &mut Counts,
     mut moves: Option<&mut Moves>,
@@ -337,9 +389,17 @@ fn translate(
         return Err(Interpret);
     }
     let mut kept = KEPT.take();
-    let unknown = decode(host, model, key, source, &mut kept.block);
+    let both;
+    let (code, most) = match beyond {
+        None => (source, MAX_INSTRUCTIONS),
+        Some(b) => {
+            both = [source, b.bytes].concat();
+            (&both[..], 1)
+        }
+    };
+    let unknown = decode(host, model, key, code, most, &mut kept.block);
     let Kept { block, cold } = kept;
-    if block.is_empty() {
+    if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
         KEPT.set(Kept { block, cold });
         return Err(Interpret);
     }
@@ -364,9 +424,13 @@ fn translate(
         mode: key.mode,
         held: false,
         x87: false,
+        fenced: false,
         cold,
     };
     g.tally_block(&block);
+    if let Some(b) = beyond {
+        g.goes_on(&b, block[0].insn.len() - source.len());
+    }
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
         if let Kind::Flow(flow) = d.shape.kind {
@@ -374,13 +438,15 @@ fn translate(
             ended = true;
         } else {
             g.instruction(d, block.get(i + 1));
+            g.fenced |= matches!(d.insn.op(), Op::Lfence | Op::Mfence);
             if d.shape.kind != Kind::Release {
                 g.let_go();
             }
         }
         g.guest += d.insn.len() as u16;
     }
-    out.source_len = g.guest;
+    // Of its own page.
+    out.source_len = g.guest.min(source.len() as u16);
     // What an `sti` holds back waits for the next instruction, which isn't here.
     if unknown || g.held {
         g.tally(Tally::Interpret, 1);
@@ -409,15 +475,29 @@ thread_local! {
     static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new() }) };
 }
 
-/// Leaves the block's instructions in `block`, and says whether it ends before one that is the interpreter's.
-fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], block: &mut Vec<Decoded>) -> bool {
+/// Whether the last `left` bytes of `source`, which no instruction is in, begin one that goes on in the next page.
+#[cold]
+fn goes_on(model: &Model, key: &Key, source: &[u8], left: usize) -> bool {
+    let end = key.pc.wrapping_add(source.len() as u64);
+    let last = &source[source.len() - left..];
+    end.is_multiple_of(emu_x86math::PAGE)
+        && left < MAX_LEN
+        && matches!(emu_x86dec::decode(model, Mode::Bits64, last, end.wrapping_sub(left as u64)), Err(Fault::NeedMore))
+}
+
+/// Leaves the block's instructions in `block`, `most` at the most, and says whether it ends before one that is the interpreter's. One that
+/// goes on in the next page has a block of its own.
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize, block: &mut Vec<Decoded>) -> bool {
     block.clear();
     let mut left = source.len();
     let mut reader = Reader::new(model, source, key.pc);
     let mut unknown = false;
-    while left > 0 && block.len() < MAX_INSTRUCTIONS {
+    while left > 0 && block.len() < most {
         unknown = true;
-        let Some(insn) = reader.next() else { break };
+        let Some(insn) = reader.next() else {
+            unknown = !goes_on(model, key, source, left);
+            break;
+        };
         let raw = Raw::new(&insn);
         let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw) } else { Shape::new(&insn, &raw) };
         let Some(shape) = shape else { break };
@@ -463,6 +543,8 @@ struct Gen<'a> {
     held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
+    /// The block has had an `lfence` or `mfence`.
+    fenced: bool,
     cold: Vec<OutOfLine>,
 }
 
@@ -521,6 +603,8 @@ pub mod area {
         pub const STRING: usize = 0x8e0;
         /// The instruction at the address in r11 is for the interpreter.
         pub const LEAVE: usize = 0x8e8;
+        /// `repe cmps` and `repne scas`.
+        pub const COMPARE: usize = 0x8f0;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -533,7 +617,7 @@ pub mod area {
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8f0;
+    pub const RUNTIME: usize = 0x900;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
@@ -574,7 +658,7 @@ pub mod area {
     pub const ACCESS_USER: u32 = 1 << 18;
     /// Keep the page for the stack.
     pub const ACCESS_KEPT: u32 = 1 << 19;
-    /// For [`stub::STRING`]: the elements come from rsi, not from rax.
+    /// For [`stub::STRING`] and [`stub::COMPARE`]: there are elements at rsi, and rax isn't one.
     pub const ACCESS_MOVES: u32 = 1 << 20;
 
     /// The word [`stub::MISS`] takes in r11d for an access of `size` bytes, 1 to 4096, by code of `mode`.

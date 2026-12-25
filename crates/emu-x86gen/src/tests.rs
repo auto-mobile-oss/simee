@@ -28,9 +28,12 @@ pub fn kernel() -> Key {
 
 /// A block's host code, checked by the rules.
 pub fn block(key: &Key, source: &[u8]) -> Option<(Unit, Counts)> {
+    block_on(HostCpu { tsc: true, ..HostCpu::default() }, key, source)
+}
+
+pub fn block_on(host: HostCpu, key: &Key, source: &[u8]) -> Option<(Unit, Counts)> {
     let (mut unit, mut counts) = (Unit::default(), Counts::default());
     TRACE.take();
-    let host = HostCpu { tsc: true, ..HostCpu::default() };
     generate_counting(host, &Model::ANDROID_SHA_AES, key, Some(7), source, &mut unit, &mut counts).ok()?;
     rules::check(&unit, key);
     rules::check_flags(&unit, &TRACE.take());
