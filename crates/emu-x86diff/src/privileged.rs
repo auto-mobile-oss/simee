@@ -54,6 +54,10 @@ fn repeats(insn: &Insn) -> bool {
     insn.rep() || insn.repne()
 }
 
+fn strings_a_port(insn: &Insn) -> bool {
+    matches!(insn.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd)
+}
+
 /// EDX:EAX.
 fn written(o: &Outcome) -> u64 {
     o.gpr[2] << 32 | o.gpr[0] & 0xffff_ffff
@@ -101,6 +105,7 @@ impl Seen<'_> {
     fn known(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
         self.of_the_monitor()
+            .or_else(|| self.of_an_emulated_string())
             .or_else(|| self.without_a_step())
             .or_else(|| self.at(ours).filter(|_| refused(ours)).and_then(|i| self.taken_by_the_cpu(i)))
             .or_else(|| self.of_breakpoints())
@@ -154,6 +159,12 @@ impl Seen<'_> {
         (int(real) && int(ours) && real.rip == ours.rip && self.only("end")).then_some("CR2 after an int 14 is what an earlier case left")
     }
 
+    /// INS and OUTS, which KVM runs in software.
+    fn of_an_emulated_string(&self) -> Option<&'static str> {
+        let insn = self.at(self.ours).filter(|i| strings_a_port(i) && vector(self.ours) == Some(AC))?;
+        (self.real.emulated && self.real.rip == insn.next_pc()).then_some("KVM doesn't check the alignment of INS and OUTS")
+    }
+
     /// Instructions KVM runs, or passes over, without the trap that follows them.
     fn without_a_step(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
@@ -168,8 +179,7 @@ impl Seen<'_> {
         let int1 = self.at(real).is_some_and(|i| i.op() == Op::Int1) && self.only("system registers");
         let later =
             if on == 0 { vector(real) != Some(DB) || int1 } else { on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3))) };
-        let string = matches!(insn.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd);
-        let port = matches!(insn.op(), Op::In | Op::Out) || string;
+        let port = matches!(insn.op(), Op::In | Op::Out) || strings_a_port(insn);
         if later && port && self.met_a_breakpoint(ours) {
             return Some("KVM does ports in software, without their breakpoints");
         }
@@ -202,9 +212,9 @@ impl Seen<'_> {
                 Some("KVM asks nothing of SYSENTER's addresses")
             }
             // MTRRs: the variable ranges, the fixed ones and the default type. The banks are 32 of 4 registers. The engine's
-            // machine has neither.
-            Op::Rdmsr | Op::Wrmsr if matches!(msr, 0xfe | 0x200..=0x20f | 0x250 | 0x258 | 0x259 | 0x268..=0x26f | 0x2ff | 0x400..=0x47f) => {
-                Some("KVM has MTRRs and machine check banks")
+            // machine has neither, nor KVM's own clock.
+            Op::Rdmsr | Op::Wrmsr if matches!(msr, 0x11 | 0x12 | 0xfe | 0x200..=0x20f | 0x250 | 0x258 | 0x259 | 0x268..=0x26f | 0x2ff | 0x400..=0x47f) => {
+                Some("KVM has MTRRs, machine check banks and a clock")
             }
             Op::Wrmsr if msr == 0xc000_0084 && value >> 32 != 0 => Some("KVM takes any FMASK"),
             Op::Wrmsr if msr == 0xc000_0081 && value as u32 != 0 => {
@@ -588,6 +598,13 @@ mod tests {
         // rdmsr and an int1 on AMD's CPUs
         let int1 = |o: &mut Outcome| o.system.as_mut().expect("system registers").dr[4] &= !(1 << 14);
         assert!(any("64 kernel code=0f32f1 rcx=c0000083 flags=302", int1) && !any("64 kernel code=0f3290 rcx=c0000083 flags=302", int1));
+        // insd to an odd address with AC, then a clac that user code may not run; KVM must have run something
+        let past = |emulated| {
+            move |o: &mut Outcome| (o.end, o.rip, o.emulated) = (End::Vector { vector: UD, code: None, address: None }, 0x1401, emulated)
+        };
+        let insd = "32 user code=6d0f01ca rdi=4ffd flags=43202";
+        assert!(any(insd, past(true)) && !any(insd, past(false)));
+        assert!(any("64 kernel code=0f32 rcx=12", ran(0x1402)) && !any("64 kernel code=0f32 rcx=13", ran(0x1402)));
         // hlt with TF
         assert!(any("64 kernel code=f490 flags=302", ends(End::Halt)));
         // out 80h, al under a breakpoint on the port, and with TF off and none
