@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
 use emu_lapic::{BASE_ADDRESS, BASE_BSP, BASE_ENABLE, BASE_X2APIC, Lapic};
-use emu_x86cpu::{Segment, cr4, efer, seg};
+use emu_x86cpu::{Event, Segment, cr4, efer, seg};
+use emu_x86interp::deliver;
 use emu_x86walk::tlb::{self, answers, entry};
 use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, Size, USER, WRITABLE, offset_mask};
 
@@ -58,7 +59,7 @@ pub(crate) struct Rig {
 
 const ROOT: u64 = 0x1000;
 /// The page table of the first 2 MiB.
-const TABLE: u64 = 0x4000;
+pub(crate) const TABLE: u64 = 0x4000;
 const ALL: u64 = PRESENT | WRITABLE | USER;
 
 impl Rig {
@@ -754,4 +755,29 @@ fn a_level_interrupt_in_the_mail_outlives_the_apic() {
     b.irq.collect(&r.inner.mail[0]);
     b.end_refused();
     assert_eq!(r.devices.seen(), [('e', 0x61, vec![])]);
+}
+
+/// A guest may map another page in its handler of a page fault without an `invlpg`: the fault did that (SDM 5.10.4.1). Here a small page
+/// takes the place of a large one. The large one mustn't be there any more when the small one has left the TLB.
+#[test]
+fn a_fault_drops_a_large_page_that_a_small_one_replaces() {
+    const VA: u64 = 0x29_0000;
+    const WRITE: Access = Access { kind: Operation::Write, by: By::Supervisor };
+    let r = Rig::new(1);
+    r.word(0x9_0000, 0x01d);
+    r.word(0xa_0000, 0x4e3);
+    r.word(0x3000 + 8, PRESENT | USER | PAGE_SIZE);
+    // Addresses 4 MiB on share the small table's slots.
+    r.word(0x3000 + 3 * 8, TABLE | ALL);
+    let (mut b, mut s) = (r.bus(0), kernel());
+    assert_eq!(read(&mut b, &s, VA), Ok(0x01d));
+    let fault = b.translate(&s, VA, WRITE).expect_err("it is read-only");
+    // There are no handlers here, so that ends the vCPU.
+    assert!(deliver(&mut s, &mut b, Event::Exception(fault)).is_err());
+    assert_eq!(s.cr2, VA);
+    r.word(0x6000 + 0x90 * 8, 0xa_0000 | ALL);
+    r.word(0x3000 + 8, 0x6000 | ALL);
+    assert_eq!(b.translate(&s, VA, WRITE), Ok(0xa_0000));
+    read(&mut b, &s, VA + (4 << 20)).expect("mapped");
+    assert_eq!(read(&mut b, &s, VA), Ok(0x4e3));
 }
