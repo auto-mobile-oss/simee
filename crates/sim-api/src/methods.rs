@@ -2386,7 +2386,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "intent",
-        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, backend?(auto|native|stock)",
+        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
         "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
          data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
          bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
@@ -2398,7 +2398,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the binder calls `am` makes (startActivityAsUser, startActivityAndWait for wait, broadcastIntent, \
          startService) and reports them as `command`; stock is adb's `am` and reports its command line. Both answer the \
          same fields and `am`'s errors. A broadcast is native only below API 34: from 34 the system drops a result for a \
-         caller with no app, so auto runs stock there (which waits for the receivers) and native refuses",
+         caller with no app, so auto runs stock there (which waits for the receivers) and native refuses. dry_run sends \
+         nothing (extras are ignored; #4966): `handlers` are the activities ({package, activity}), services or manifest \
+         receivers that would take it, and for a start `resolved` is what would open, `preferred` the handler that opens \
+         without asking and `chooser` whether the system would ask which app",
     ),
     (
         "app_links",
