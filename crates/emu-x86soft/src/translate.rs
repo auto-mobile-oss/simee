@@ -151,15 +151,17 @@ impl Blocks for Found<'_, '_> {
         }
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
-        if writable {
+        // No block comes from anything else (`Vcpu::make`), so nobody has to know of stores there.
+        let watched = writable && bus.memory.is_ram(frame);
+        if watched {
             writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
         }
-        if !writable {
-            area.insert(va, entry, memory, false);
+        if !watched || !writable {
+            area.insert(va, entry, memory, writable);
         }
         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
         // watches them any more if another vCPU had it forgotten before.
-        if writable || bus.walk_stored {
+        if writable && watched || bus.walk_stored {
             let cache = &self.code.translator.cache;
             // Before the question: it is about that moment or a later one.
             let now = cache.removals();
@@ -402,8 +404,12 @@ impl Vcpu<'_> {
         self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)).ok_or(None)
     }
 
-    /// Translates the block at `key`.
+    /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
+    /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
     fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
+        if !self.bus.memory.is_ram(key.frame) {
+            return Made::Never;
+        }
         let (cache, grace) = (&code.translator.cache, &code.inner.grace);
         let from = key.pc & (PAGE - 1);
         let len = SOURCE.min((PAGE - from) as usize);
@@ -459,6 +465,9 @@ fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
+    use std::sync::Arc;
+
+    use emu_hvf::{GuestRam, RamRange};
     use emu_x86walk::By;
 
     use super::*;
@@ -500,5 +509,34 @@ mod tests {
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
+    }
+
+    /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there need no watching.
+    #[test]
+    fn code_in_mapped_host_memory_is_interpreted_and_stores_there_are_not_watched() {
+        const WINDOW: u64 = 0xd000_0000;
+        let mut r = Rig::new(1);
+        // As many pages as reach over the window, as RAM above it would have.
+        r.inner.translator = Some(Translator::new(1 << 20, 1 << 20, 1).expect("a translator"));
+        let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
+        let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
+        r.inner.memory.map(owner, WINDOW).expect("nothing is there");
+        assert!(r.inner.memory.write(WINDOW, &[0x90, 0xc3]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = WINDOW;
+        let place = cpu.place().expect("mapped");
+        assert!(matches!(cpu.make(code, &place.key), Made::Never));
+        assert_eq!(code.translator.cache.watched(WINDOW), 0, "nobody began to translate it");
+
+        let inside = cpu.bus.inside.take().expect("it went in");
+        let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
+        let access = Access { kind: Operation::Write, by: By::Supervisor };
+        // Its block is gone long since, for all the cache knows, and that doesn't matter for this store. The first walk sets bits.
+        let _ = found.fill(area, 0, WINDOW + 0x800, access);
+        assert!(found.fill(area, 0, WINDOW + 0x800, access));
+        assert_eq!(found.bus.borrow().counters.watched_writes, 0);
     }
 }

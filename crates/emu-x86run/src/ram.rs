@@ -139,6 +139,11 @@ impl Memory {
         Some(done)
     }
 
+    /// Whether the page at `frame` is RAM: not a device, and not host memory that was mapped.
+    pub fn is_ram(&self, frame: u64) -> bool {
+        self.ram.host_range(frame & !(PAGE - 1), PAGE as usize).is_some()
+    }
+
     /// The page of RAM at `frame`, by its words, for tables that are read often. `None` for mapped host memory too, which may go away.
     pub fn words(&self, frame: u64) -> Option<&[AtomicU64; 512]> {
         let at = self.ram.host_range(frame & !(PAGE - 1), PAGE as usize)?.as_ptr();

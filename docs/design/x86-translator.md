@@ -883,8 +883,8 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
   GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
   and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
-  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is to be interpreted; `emu-x86soft` still
-  translates it, though no API 36 boot runs any. An address in the main RAM gets no pointer while a translator runs
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted
+  (`Vcpu::make`), and a vCPU's stores there have write tags like any page's without code. An address in the main RAM gets no pointer while a translator runs
   (`graphics::dma_pointer`), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
