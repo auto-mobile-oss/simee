@@ -60,7 +60,7 @@ impl FakePort {
 impl StepPort for FakePort {
     fn resolve(&mut self, resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
         self.resolved.push(resolve.clone());
-        let Resolve::Wait { selector, timeout_ms } = resolve else { return Ok(()) };
+        let Resolve::Wait { selector, timeout_ms, .. } = resolve else { return Ok(()) };
         if let Some(e) = &self.wait_error {
             return Err(e.clone());
         }
@@ -121,12 +121,15 @@ fn the_whole_corpus_passes_when_every_call_succeeds() {
         if path.extension().is_none_or(|e| e != "yaml") {
             continue;
         }
-        let plan = Plan::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let plan = Plan::parse(&text).unwrap();
         // The plans with a tool simee has no method for stop at mapping, as their own test pins.
         let Ok(mapped) = plan.map(Some(crate::plan::PlanPlatform::Ios)) else { continue };
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
-        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), ..RunOptions::default() };
+        // Every placeholder the plan names has a value.
+        let params = text.split("${").skip(1).filter_map(|t| t.split_once('}')).map(|(n, _)| (n.to_owned(), "Ada".to_owned())).collect();
+        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), params, ..RunOptions::default() };
         // A step that expects to fail needs its call to fail: the fake refuses that one call.
         for (i, step) in mapped.iter().enumerate().filter(|(_, s)| s.expect_fail) {
             let method = step.calls[0].method;
@@ -377,8 +380,16 @@ fn unknown_placeholders_stay_and_resolve_fills_the_arguments() {
     let mut port = Filling(log.clone());
     let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
     let rec = run(&s, &RunOptions::default(), &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    // A name with no value fails the step before anything is sent (#4855).
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(log.borrow().is_empty());
+    assert!(format!("{rec:?}").contains("`${nope}` has no value"), "{rec:?}");
+    let with = RunOptions { params: [("nope".to_string(), "Login".to_string())].into(), ..RunOptions::default() };
+    let rec = run(&s, &with, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
     assert_eq!(rec.outcome, Outcome::Passed);
     assert_eq!(log.borrow()[0].1["x"], 5);
+    // What isn't a parameter's name is text.
+    assert_eq!(first_unfilled("a ${b c} ${} ${", &BTreeMap::new()), None);
     assert_eq!(fill("a ${nope} ${", &BTreeMap::new()), "a ${nope} ${");
 }
 
@@ -432,7 +443,7 @@ fn a_parameter_in_an_elements_selector_is_filled_before_the_port_looks_for_it() 
     let ada = || json!({"text": "Ada"}).as_object().unwrap().clone();
     assert!(matches!(&port.resolved[0], Resolve::Element { selector, .. } if *selector == ada()), "{:?}", port.resolved);
     assert!(
-        matches!(&port.resolved[1], Resolve::Wait { selector, timeout_ms: 700 } if selector["text"] == "Hi Ada"),
+        matches!(&port.resolved[1], Resolve::Wait { selector, timeout_ms: 700, .. } if selector["text"] == "Hi Ada"),
         "{:?}",
         port.resolved
     );
@@ -501,17 +512,61 @@ fn an_expectation_takes_its_own_timeout() {
     assert_eq!((rec.outcome, rec.steps[0].end_ms), (Outcome::Failed, 310));
 }
 
+/// AutoMobile warns about a type it doesn't evaluate and goes on.
 #[test]
-fn an_unknown_or_unsupported_expectation_type_fails_by_name() {
-    for (kind, want) in
-        [("bogus", "unknown expectation type `bogus`"), ("hasAccessibilityIssues", "`hasAccessibilityIssues` is unsupported")]
-    {
-        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n      - type: {kind}\n"));
+fn an_unsupported_expectation_type_is_recorded_and_the_step_goes_on() {
+    let s = steps("  - tool: homeScreen\n    expectations:\n      - type: hasAccessibilityIssues\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    let e = &rec.steps[0].expectations[0];
+    assert!(!e.passed && e.error.as_deref().is_some_and(|m| m.contains("was not evaluated")), "{e:?}");
+}
+
+/// AutoMobile's reader is YAML 1.2, where these words aren't booleans.
+#[test]
+fn a_word_yaml_1_1_took_for_a_boolean_is_text() {
+    for word in ["No", "Yes", "On", "Off", "n", "y"] {
+        let s = steps(&format!("  - tool: tapOn\n    text: {word}\n"));
+        let Some(Resolve::Element { selector, .. }) = &s[0].calls[0].resolve else { panic!("{word}: {:?}", s[0]) };
+        assert_eq!(selector["text"], *word);
+    }
+}
+
+#[test]
+fn expectations_wait_for_absence_and_for_text() {
+    let s = steps(
+        "  - tool: homeScreen\n    expectations:\n      - type: elementAbsent\n        selector: {text: Loading}\n      - type: textEquals\n        selector: {testTag: n}\n        text: '3'\n      - type: textContains\n        text: item\n",
+    );
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
+    let waits: Vec<(Value, bool)> = port
+        .resolved
+        .iter()
+        .filter_map(|r| match r {
+            Resolve::Wait { selector, gone, .. } => Some((Value::Object(selector.clone()), *gone)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        [
+            (json!({"text": "Loading"}), true),
+            (json!({"testTag": "n", "text": "3", "match": "exact"}), false),
+            (json!({"text": "item", "match": "contains"}), false)
+        ]
+    );
+    for bad in [
+        "      - type: textEquals\n",
+        "      - type: elementAbsent\n",
+        "      - type: textEquals\n        selector: {text: a}\n        text: b\n",
+    ] {
+        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n{bad}"));
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
-        let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
-        assert_eq!(rec.outcome, Outcome::Failed);
-        assert!(rec.error.unwrap().contains(want), "{kind}");
+        assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed, "{bad}");
     }
 }
 
