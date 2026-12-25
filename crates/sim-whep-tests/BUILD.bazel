@@ -5,11 +5,10 @@ exports_files(["Cargo.toml"])
 
 simee_library(
     name = "simee-whep-tests",
-    crate_name = "sim_whep_tests",
+    crate_name = "simee_whep_tests",
     deps = [
-        "//crates/emu-avd:simee-emu-avd",
+        "//crates/sim-android:simee-android",
         "//crates/sim-api:simee-api",
-        "//crates/sim-core:simee-core",
         "//crates/sim-encode:simee-encode",
         "//crates/sim-mcp:simee-mcp",
         "//crates/sim-rtc:simee-rtc",
