@@ -10173,6 +10173,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "device_resources",
+            "every parameter is optional and it reads through the settings agent, which the shared fake adb can't run: android_resources.rs runs it on a fake guest",
+        ),
         ("erase", "refuses a running device, and reads no parameters"),
         (
             "build_app",
