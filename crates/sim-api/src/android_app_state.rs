@@ -105,10 +105,20 @@ impl Lifecycle for Guest<'_> {
         match app::android_signal_outcome(ok, &out) {
             app::Signaled::Sent => Ok(()),
             app::Signaled::Reused => Err(app::reused(self.package, pid)),
-            app::Signaled::NotPermitted(text) | app::Signaled::Failed(text) => Err(format!(
-                "{what}: {shell}; as root (`su 0`): {}; an image without su (google_apis_playstore) can crash only a debuggable app",
-                if text.is_empty() { "no output" } else { &text }
-            )),
+            app::Signaled::NotPermitted(text) | app::Signaled::Failed(text) => {
+                // With no `su`, nothing has looked at the pid since the first try: the app may have
+                // exited by itself (#4973). The shell user still can't signal it, only look.
+                // A look that fails says nothing: the first reason stands.
+                let look = self.adb.shell_output(&line, self.adb.deadlines.query).ok();
+                match look.map(|(ok, out)| app::android_signal_outcome(ok, &out)) {
+                    Some(app::Signaled::Sent) => Ok(()),
+                    Some(app::Signaled::Reused) => Err(app::reused(self.package, pid)),
+                    Some(app::Signaled::NotPermitted(_) | app::Signaled::Failed(_)) | None => Err(format!(
+                        "{what}: {shell}; as root (`su 0`): {}; an image without su (google_apis_playstore) can crash only a debuggable app",
+                        if text.is_empty() { "no output" } else { &text }
+                    )),
+                }
+            }
         }
     }
 
@@ -233,6 +243,25 @@ mod tests {
         let shells: Vec<String> = rig.adb_calls().into_iter().filter(|c| c.contains("kill")).collect();
         assert_eq!(shells.len(), 1, "one guarded shell, no root retry: {shells:?}");
         assert!(shells[0].contains("pidof com.example.app") && !shells[0].contains("su 0"), "{shells:?}");
+    }
+
+    /// On an image with no `su`, an app that exited by itself after the shell was refused is said
+    /// to be gone; one still there gets the reason it can't be crashed (#4973).
+    #[test]
+    fn with_no_su_a_pid_that_is_gone_is_told_from_one_that_needs_root() {
+        // Past any host's highest pid: the fake guest's `kill` is the host's.
+        const PID: i32 = 999_999_999;
+        let rig = guest("no-su");
+        rig.guest_program("pidof", "cat \"$d/../pid\" 2>/dev/null && echo 'kill: Operation not permitted' >&2\n");
+        rig.guest_program("run-as", "echo 'run-as: package not debuggable: com.example.app' >&2; exit 1\n");
+        let mut g = Guest { adb: rig.adb("emulator-5554"), package: "com.example.app" };
+        rig.guest_file("pid", &format!("{PID}\n"));
+        rig.guest_program("su", "echo 'su: inaccessible or not found' >&2; exit 127\n");
+        let e = g.signal(PID, CrashSignal::Abrt).expect_err("no root");
+        assert!(e.contains("can crash only a debuggable app") && e.contains("su: inaccessible"), "{e}");
+        rig.guest_program("su", "rm -f \"$d/../pid\"; echo 'su: inaccessible or not found' >&2; exit 127\n");
+        let e = g.signal(PID, CrashSignal::Abrt).expect_err("gone");
+        assert!(e.contains("no longer com.example.app's process") && !e.contains("debuggable"), "{e}");
     }
 
     #[test]

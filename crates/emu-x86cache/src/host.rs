@@ -16,13 +16,15 @@ pub trait Host {
     /// Stores a new block's code at offset `at`, where no thread can be.
     fn write(&self, at: u32, code: &[u8]);
     fn patch(&self, patch: Patch);
-    /// Returns when no thread can still run what was patched before.
+    /// Returns when no thread can still run what was there before the last `write` or `patch`: each has executed a
+    /// serializing instruction since.
     fn serialize(&self);
     /// Asks vCPU `cpu` to drop its jump cache and its stack of return addresses, before it next runs translated
     /// code and at its next poll: a bit in its request word.
     fn forget(&self, cpu: usize);
     /// Clears vCPU `cpu`'s write tags for the page at `frame`, in both tables and the stack entry.
     fn clear_write_tags(&self, cpu: usize, frame: u64);
-    /// Makes vCPU `cpu` take its next poll.
+    /// Makes vCPU `cpu` take its next poll: another bit in its request word. It comes once for each wait, so the vCPU takes the bit only
+    /// with an [`Inside::point`](crate::Inside::point) after it, and does what that says.
     fn poke(&self, cpu: usize);
 }
