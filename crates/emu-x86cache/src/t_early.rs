@@ -23,6 +23,8 @@
 //! A spill bucket that is given back may be filled for another bucket while a reader is still in it. That reader's
 //! own bucket got a new version before the spill bucket was given back, so the first rule covers it.
 
+#![allow(dead_code)]
+
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU32, AtomicU64, fence};

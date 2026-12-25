@@ -55,8 +55,6 @@ mod t_early;
 #[cfg(test)]
 mod t_fixed;
 #[cfg(test)]
-mod t_geo;
-#[cfg(test)]
-mod t_inplace;
+mod t_round;
 #[cfg(test)]
 mod tests;

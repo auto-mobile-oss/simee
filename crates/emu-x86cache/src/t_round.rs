@@ -23,6 +23,8 @@
 //! A spill bucket that is given back may be filled for another bucket while a reader is still in it. That reader's
 //! own bucket got a new version before the spill bucket was given back, so the first rule covers it.
 
+#![allow(dead_code)]
+
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU32, AtomicU64, fence};
@@ -31,8 +33,6 @@ use crate::table::Packed;
 use crate::{Block, BlockId};
 
 const SLOTS: usize = 5;
-/// Buckets a segment, 128 KiB.
-const SEGMENT: usize = 1024;
 /// Blocks a bucket, on average, before the table grows.
 const LOAD: usize = 3;
 
@@ -53,41 +53,27 @@ struct Bucket {
     slots: [Slot; SLOTS],
 }
 
-/// Buckets that are made when they are first asked for, and stay where they are: [`SEGMENT`], as many again, twice as many, and so on.
+/// Buckets that are made when they are first asked for, and stay where they are.
 #[derive(Debug)]
-struct Store {
-    segments: [OnceLock<Box<[Bucket]>>; SEGMENTS],
-    capacity: usize,
-}
-
-const SEGMENTS: usize = 20;
+struct Store(Box<[OnceLock<Box<[Bucket; LARGE]>>]>);
+const LARGE: usize = 8192;
 
 impl Store {
     fn new(buckets: usize) -> Store {
-        Store { segments: Default::default(), capacity: buckets.next_multiple_of(SEGMENT) }
+        Store((0..buckets.div_ceil(LARGE)).map(|_| OnceLock::new()).collect())
     }
 
     fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    /// The segment of bucket `i`, and its place there.
-    fn place(i: usize) -> (usize, usize) {
-        let log = (i | SEGMENT / 2).ilog2();
-        let first = if i < SEGMENT { 0 } else { 1 << log };
-        ((log + 1 - SEGMENT.ilog2()) as usize, i - first)
+        self.0.len() * LARGE
     }
 
     fn make(&self, i: usize) -> &Bucket {
-        let (segment, at) = Self::place(i);
-        let all = || (0..SEGMENT << segment.saturating_sub(1)).map(|_| Bucket::default()).collect();
-        &self.segments[segment].get_or_init(all)[at]
+        let all = || (0..LARGE).map(|_| Bucket::default()).collect::<Box<[Bucket]>>().try_into().expect("a segment");
+        &self.0[i / LARGE].get_or_init(all)[i % LARGE]
     }
 
-    /// `None` for one nobody made: a reader's stale number at worst.
     fn get(&self, i: usize) -> Option<&Bucket> {
-        let (segment, at) = Self::place(i);
-        self.segments.get(segment)?.get()?.get(at)
+        self.0.get(i / LARGE)?.get().map(|s| &s[i % LARGE])
     }
 }
 
@@ -186,7 +172,7 @@ impl Bucket {
 impl Table {
     /// For up to `blocks` blocks.
     pub fn new(blocks: usize) -> Table {
-        let table = Table { home: Store::new(blocks / LOAD + 1), spill: Store::new(blocks), buckets: AtomicU32::new(SEGMENT as u32) };
+        let table = Table { home: Store::new(blocks / LOAD + 1), spill: Store::new(blocks), buckets: AtomicU32::new(1024) };
         table.home.make(0);
         table
     }
@@ -245,12 +231,15 @@ impl Table {
         let buckets = self.buckets.load(Relaxed);
         let i = Self::index(key.hash(), buckets);
         let home = self.home.make(i);
-        match home.slots.iter().find(|s| s.block.load(Relaxed) & 1 == 0) {
+        let empty = home.slots.iter().find(|s| s.block.load(Relaxed) & 1 == 0);
+        match empty {
             Some(empty) => home.edit(|| empty.fill(key, block)),
             None => self.change(w, i, |all| all.push((key, block))),
         }
         w.blocks += 1;
-        if w.blocks > buckets as usize * LOAD && (buckets as usize) < self.home.capacity() {
+        // Until all of a round's buckets are split, the others have twice the blocks, and spill.
+        let load = if empty.is_none() && !buckets.is_power_of_two() { LOAD - 1 } else { LOAD };
+        if w.blocks > buckets as usize * load && (buckets as usize) < self.home.capacity() {
             self.grow(w, buckets);
         }
     }
@@ -305,6 +294,13 @@ impl Table {
                 w.blocks -= gone;
             }
         }
+    }
+
+    /// Has the CPU fetch what it needs to change these keys' buckets, all at once: each load goes on while others wait.
+    pub fn touch(&self, keys: impl Iterator<Item = Packed>) {
+        let buckets = self.buckets.load(Relaxed);
+        let heads = keys.filter_map(|k| self.home.get(Self::index(k.hash(), buckets))).fold(0, |all, b| all ^ b.head.load(Relaxed));
+        std::hint::black_box(heads);
     }
 
     /// Bucket `n` takes the blocks from its parent that belong to it.

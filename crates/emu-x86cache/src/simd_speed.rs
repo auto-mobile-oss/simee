@@ -113,6 +113,8 @@ trait Arm {
     fn insert(&mut self, key: Packed, block: Block);
     fn remove(&mut self, key: Packed, id: BlockId);
     fn evict(&mut self);
+    const TOUCHES: bool = false;
+    fn touch(&self, _: &[Op]) {}
 }
 
 const BLOCKS: usize = 1 << 24;
@@ -124,6 +126,7 @@ struct Numbers {
     pages: Mutex<HashMap<(u64, u64), (u32, u32), BuildHasherDefault<Mix>>>,
     next: u32,
     left: usize,
+    sweeps: usize,
 }
 
 impl Numbers {
@@ -135,6 +138,7 @@ impl Numbers {
         if pages.len() >= PAGES.max(2 * self.left) {
             pages.retain(|_, p| p.1 > 0);
             self.left = pages.len();
+            self.sweeps += 1;
         }
         self.next += 1;
         pages.insert(page_of(key), (self.next, 0));
@@ -152,6 +156,7 @@ impl Numbers {
         let pages = self.pages.get_mut().expect("one thread");
         pages.retain(|_, p| p.1 > 0);
         self.left = pages.len();
+        self.sweeps += 1;
     }
 }
 
@@ -185,94 +190,44 @@ macro_rules! locked {
     };
 }
 locked!(Old, old_table);
-locked!(InPlace, t_inplace);
 locked!(First, t_early);
 locked!(Fixed, t_fixed);
-locked!(Geometric, t_geo);
+locked!(Round, t_round);
 
-/// The numbers in a table too, which takes no lock, with how many blocks each page has in the place of an entry. `MEMO`: a vCPU
-/// keeps some to itself until pages lose theirs.
-struct Free<const MEMO: usize> {
-    blocks: crate::t_geo::Table,
-    writer: crate::t_geo::Writer,
-    pages: crate::t_geo::Table,
-    pages_writer: crate::t_geo::Writer,
-    next: u32,
-    left: usize,
-    losses: u32,
-    memo: Vec<(Packed, u32)>,
-    seen: u32,
-}
+/// With the homes of the next removals fetched together, and some pages' numbers with the vCPU until pages lose theirs.
+struct Touch(Round, Vec<(Packed, u32)>, usize);
 
-impl<const MEMO: usize> Free<MEMO> {
-    fn count(&mut self, key: Packed, by: i32) {
-        let page = Packed { pc: key.pc >> 12, place: key.place };
-        if let Some(p) = self.pages.find(page) {
-            self.pages.replace(&mut self.pages_writer, page, Block { entry: p.entry.wrapping_add_signed(by * 2), ..p });
-        }
-    }
-
-    fn sweep(&mut self) {
-        self.pages.retain(&mut self.pages_writer, |p| p.entry != 0);
-        self.left = self.pages_writer.len();
-        self.losses += 1;
-    }
-
-    fn ask(&mut self, page: Packed) -> u32 {
-        if let Some(p) = self.pages.find(page) {
-            return p.id.0;
-        }
-        if self.pages_writer.len() >= PAGES.max(2 * self.left) {
-            self.sweep();
-        }
-        self.next += 1;
-        self.pages.insert(&mut self.pages_writer, page, Block { id: BlockId(self.next), entry: 0 });
-        self.next
-    }
-}
-
-impl<const MEMO: usize> Arm for Free<MEMO> {
-    fn new() -> Self {
-        Free {
-            blocks: crate::t_geo::Table::new(BLOCKS),
-            writer: Default::default(),
-            pages: crate::t_geo::Table::new(BLOCKS),
-            pages_writer: Default::default(),
-            next: 0,
-            left: 0,
-            losses: 0,
-            memo: vec![(Packed { pc: !0, place: 0 }, 0); MEMO],
-            seen: 0,
-        }
+impl Arm for Touch {
+    const TOUCHES: bool = true;
+    fn new() -> Touch {
+        Touch(Round::new(), vec![(Packed { pc: !0, place: 0 }, 0); 256], 0)
     }
     fn find(&self, key: Packed) -> u64 {
-        packed(self.blocks.find(key))
+        self.0.find(key)
     }
     fn page(&mut self, key: Packed) -> u32 {
+        if self.2 != self.0.2.sweeps {
+            self.2 = self.0.2.sweeps;
+            self.1.fill((Packed { pc: !0, place: 0 }, 0));
+        }
         let page = Packed { pc: key.pc >> 12, place: key.place };
-        if MEMO == 0 {
-            return self.ask(page);
+        let known = &mut self.1[page.pc as usize % 256];
+        if known.0 != page {
+            *known = (page, self.0.page(key));
         }
-        if self.seen != self.losses {
-            self.seen = self.losses;
-            self.memo.fill((Packed { pc: !0, place: 0 }, 0));
-        }
-        let i = page.pc as usize % MEMO;
-        if self.memo[i].0 != page {
-            self.memo[i] = (page, self.ask(page));
-        }
-        self.memo[i].1
+        known.1
     }
     fn insert(&mut self, key: Packed, block: Block) {
-        self.blocks.insert(&mut self.writer, key, block);
-        self.count(key, 1);
+        self.0.insert(key, block);
     }
     fn remove(&mut self, key: Packed, id: BlockId) {
-        self.blocks.remove(&mut self.writer, key, id);
-        self.count(key, -1);
+        self.0.remove(key, id);
     }
     fn evict(&mut self) {
-        self.sweep();
+        self.0.evict();
+    }
+    fn touch(&self, ops: &[Op]) {
+        self.0.0.touch(ops.iter().map(|op| Packed { pc: op.pc, place: op.place }));
     }
 }
 
@@ -385,8 +340,14 @@ fn pass<A: Arm>(r: &Record, what: What, ring: &mut Ring) -> (f64, [u64; 2]) {
     let mut run = |range: std::ops::Range<usize>, what: What, ring: Option<&mut Ring>| {
         let mut ring = ring;
         let mut sums = [0u64; 2];
+        let mut touched = 0;
         let started = Instant::now();
-        for (&kind, op) in r.kinds[range.clone()].iter().zip(&r.ops[range]) {
+        for i in range {
+            let (kind, op) = (r.kinds[i], &r.ops[i]);
+            if A::TOUCHES && kind == Kind::Remove && what != What::Nothing && i >= touched {
+                touched = i + r.kinds[i..].iter().take(16).take_while(|&&k| k == Kind::Remove).count();
+                arm.touch(&r.ops[i..touched]);
+            }
             if let Some(ring) = &mut ring {
                 last ^= ring.walk();
             }
@@ -472,12 +433,10 @@ fn arms(rings: &[(usize, usize)]) {
             println!("{l}");
         }
         let check = |name: &str, new: [u64; 2]| assert_eq!(new, old, "{name} answers otherwise");
-        check("in place", bench::<InPlace>("in place", r, &mut ring, nothing));
         check("first hit", bench::<First>("first hit", r, &mut ring, nothing));
         check("8192", bench::<Fixed>("8192", r, &mut ring, nothing));
-        check("doubling", bench::<Geometric>("doubling", r, &mut ring, nothing));
-        check("no lock", bench::<Free<0>>("no lock", r, &mut ring, nothing));
-        check("memo", bench::<Free<256>>("memo", r, &mut ring, nothing));
+        check("round", bench::<Round>("round", r, &mut ring, nothing));
+        check("touch", bench::<Touch>("touch", r, &mut ring, nothing));
         check("fixed", bench::<Early>("fixed", r, &mut ring, nothing));
     }
 }
@@ -486,7 +445,7 @@ fn arms(rings: &[(usize, usize)]) {
 #[ignore = "a measurement"]
 fn small_pages() {
     let huge = std::env::var("GLIBC_TUNABLES").is_ok();
-    arms(if huge { &[(64, 32)] } else { &[(1, 1), (64, 32)] });
+    arms(if huge { &[(64, 32)] } else { &[(1, 1), (64, 8), (64, 32)] });
 }
 
 /// The same with the allocator asking for huge pages, which it does only when it is told so before the process starts.
