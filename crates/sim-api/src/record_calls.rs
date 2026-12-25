@@ -273,10 +273,6 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
 }
 
-#[cfg(test)]
-#[path = "record_calls_tests.rs"]
-mod tests;
-
 /// A recording is kept in this process: one that ends with the call would lose it.
 fn outlives_the_call() -> Result<(), String> {
     if crate::holds_across_calls() {
@@ -284,3 +280,7 @@ fn outlives_the_call() -> Result<(), String> {
     }
     Err("`record_calls` needs a process that outlives the call: run `simee serve`, and make the calls through it".into())
 }
+
+#[cfg(test)]
+#[path = "record_calls_tests.rs"]
+mod tests;
