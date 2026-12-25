@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: opaque copies with streaming and with ordinary stores, against the blur build
-  BUILDS: blur=51796829306 copystream=51806214047 copyplain=51806219103
+  # The first is what the others are compared with: blended copies against the blur build
+  BUILDS: blur=51796829306 over=51806406809
   MODE: ""
   ROUNDS: "3"
 
