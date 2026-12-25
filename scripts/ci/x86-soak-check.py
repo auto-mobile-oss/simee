@@ -688,8 +688,10 @@ def page_ends(paths, shards):
     for path, s in zip(paths, shards, strict=True):
         of = ends.setdefault(s.arm, Counter())
         for e in (e for e in s.steps if "early" in e):
-            mine = any(APP in name for name in e["early"])
-            of["others"] += sum(APP not in name for name in e["early"])
+            # On virtio-gpu the renderer knows no process's name and gives its own thread's: then the page under test is meant.
+            named = [APP in name or re.fullmatch(r"RenderThread-\d+", name) is not None for name in e["early"]]
+            mine = any(named)
+            of["others"] += len(named) - sum(named)
             if not (e["what"] == "frames" and e["ok"]):
                 known = any(k.why == "deadlock" and k.when == f"{t['t']:.0f} s" for t in s.steps if t.get("asked") == e["asked"] for k in s.events)
                 of["hung" if known else "hung otherwise"] += 1

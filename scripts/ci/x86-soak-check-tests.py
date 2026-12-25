@@ -184,7 +184,7 @@ class Soak(Case):
             return {"what": "frames", "ok": ok, "asked": n, "t": 100 + n, "early": list(early), "shot": f"boot-1.page-{n}.png" if shot else None}
 
         self.shard("kvm")
-        events = [page(1), page(2), page(3, ["dev.simee.soak"]), page(4, ["system_server"]), page(5, ["dev.simee.soak"]), page(6, ok=False, shot=False)]
+        events = [page(1), page(2), page(3, ["dev.simee.soak"]), page(4, ["system_server"]), page(5, ["RenderThread-492"]), page(6, ok=False, shot=False)]
         d = self.shard("soft+fork1", events=events, files={"boot-1.stuck-6": real("soft-vulkan-order.txt")})
         for n in range(1, 6):
             (d / f"boot-1.page-{n}.png").write_bytes(png((200, 0, 0) if n == 5 else (0, 0, 200)))
