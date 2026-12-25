@@ -3969,6 +3969,7 @@ dependencies = [
  "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
+ "simee-winpipe",
  "webpki-roots",
 ]
 

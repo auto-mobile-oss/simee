@@ -749,8 +749,10 @@ mod tests {
             ];
             for (way, code, want) in ways {
                 let running = boot(4, &[&PRINT[..], &code, &PARK].concat());
-                assert!(held().len() > 4, "{way}: the machine's threads and descriptors are seen");
-                if want != Some(StopReason::Requested) {
+                if want == Some(StopReason::Requested) {
+                    // Only a guest that waits for the host surely runs still: the others may be gone by now.
+                    assert!(held().len() > 4, "{way}: the machine's threads and descriptors are seen");
+                } else {
                     assert!(running.wait_stop(Duration::from_secs(5)).is_some(), "{way}: still running");
                 }
                 let reason = stop(running);

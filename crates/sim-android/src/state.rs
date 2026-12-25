@@ -40,6 +40,8 @@ pub struct DemoStatusBar {
     pub datatype: Option<&'static str>,
     /// Level (0-100) and whether it is plugged in.
     pub battery: Option<(u8, bool)>,
+    /// Whether the notification icons are hidden.
+    pub hide_notifications: Option<bool>,
 }
 
 impl DemoStatusBar {
@@ -62,6 +64,9 @@ impl DemoStatusBar {
         }
         if let Some((level, plugged)) = self.battery {
             out.push(format!("{DEMO} battery -e level {} -e plugged {plugged}", level.min(100)));
+        }
+        if let Some(hide) = self.hide_notifications {
+            out.push(format!("{DEMO} notifications -e visible {}", !hide));
         }
         out
     }
@@ -402,6 +407,7 @@ esac
             mobile: Some(Radio::Up(3)),
             datatype: Some("lte"),
             battery: Some((80, true)),
+            hide_notifications: None,
         };
         assert_eq!(
             all.commands(),

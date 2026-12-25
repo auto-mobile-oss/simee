@@ -365,7 +365,9 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
   checked. On another host they are `Unsupported`, and their tests don't run.
 - **Three answers**: `emu-x86diff` makes a state and up to 8 instructions, and runs them in the interpreter, in generated
   code, and on the CPU through `emu-kvm`. It compares registers, memory, faults and the flags the manual defines, and
-  shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked.
+  shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked
+  and reported apart. A run also fails when an engine panics, when one gives no answer for a reason that isn't listed, and when
+  it covers a form and compares no case of it.
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.

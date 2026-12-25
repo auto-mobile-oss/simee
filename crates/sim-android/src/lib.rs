@@ -605,7 +605,7 @@ impl Android {
             Selection::None => {
                 physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
             }
-            Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
+            Selection::Ambiguous => Err(sim_core::device::ambiguous(&infos, query, "a UDID")),
         }
     }
 

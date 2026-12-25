@@ -55,8 +55,7 @@ pub(crate) fn shape(mode: CodeMode, insn: &Insn, raw: &Raw) -> Option<Shape> {
         let m = insn.mem()?;
         // The tables know no size for what isn't here.
         let access = Access { write: stores, size: m.size, locked: false };
-        let place = Place::new(&m).filter(|p| m.size > 0 && p.fits(access))?;
-        s.memory = Some((place, access));
+        s.memory = Some((Place::new(&m).filter(|p| m.size > 0 && p.fits(access))?, access));
     }
     if sets_or_reads_flags(raw) {
         (s.flags, s.reads_flags) = effect_by_tables(insn, raw, &s);

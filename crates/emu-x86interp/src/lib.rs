@@ -1,15 +1,15 @@
 //! The interpreter of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 7 and
-//! 8): [`step`] runs one decoded instruction on a [`CpuState`], and [`deliver`] takes an exception or an
+//! 8): [`step`] runs one decoded instruction on a [`CpuState`], and [`deliver()`] takes an exception or an
 //! interrupt through the IDT. Plain Rust on every host; what an instruction reaches outside the
 //! registers goes through [`Env`].
 //!
 //! It shares the decoder with the code generator and nothing else: no description of what an
 //! instruction does. `emu-x86diff` compares the two with a real CPU.
 //!
-//! [`turn`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
+//! [`turn()`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
 //!
-//! Not built: task switches, which long mode doesn't have. They end in [`Step::Unsupported`] or [`Stop::Unsupported`]: no
-//! instruction of the guest's may panic.
+//! Not built: task switches, which long mode doesn't have. One ends in [`Step::Unsupported`] or
+//! [`Stop::Unsupported`]: no instruction of the guest's may panic.
 
 mod access;
 mod alu;
@@ -105,8 +105,8 @@ pub enum Step {
     /// A string instruction with more to do; RIP hasn't moved.
     Repeat,
     Halt,
-    /// Nothing ran, and RIP is on an instruction this CPU doesn't have: a task switch, or one of a group that isn't
-    /// built. The machine ends here and says so, as [`Stop::Unsupported`] does.
+    /// Nothing ran, and RIP is on an instruction this CPU doesn't have: a task switch, or one that
+    /// no group knows. The machine ends here and says so, as [`Stop::Unsupported`] does.
     Unsupported,
 }
 
@@ -149,18 +149,19 @@ fn moved(ran: Result<(), impl Into<Refusal>>) -> Ran {
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is one
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
 /// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
-/// #XM is another: MXCSR has the flags of what went wrong. An MMX store that faults has set the x87's TOP to 0, IRET has
-/// let NMIs in again (SDM 7.7.2), and a guarded debug register has set DR6.BD. In memory, a descriptor may have its
-/// accessed bit, and SGDT and SIDT may have stored the limit.
+/// #XM is another: MXCSR has the flags of what went wrong. And an MMX store that faults has set the x87's TOP to 0.
+/// Two more things stay from an instruction that failed: IRET has let NMIs in again (SDM 7.7.2), and a
+/// guarded debug register has set DR6.BD. In memory, a descriptor may have its accessed bit, and SGDT and
+/// SIDT may have stored the limit.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), but for a
 /// string instruction with more to do, where it goes on; and the hold on interrupts that an `sti` or a
 /// load of SS put on this one instruction ends. `int n` and its kin enter their handler here.
 ///
-/// Left to the caller, and done by [`turn`]: delivering the error, with RIP where it is; the traps after
+/// Left to the caller, and done by [`turn()`]: delivering the error, with RIP where it is; the traps after
 /// an instruction, a single step's and data breakpoints'; instruction breakpoints before it.
 ///
-/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver`] brings an interrupt. After
+/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver()`] brings an interrupt. After
 /// [`Step::Unsupported`] `s` is as before, but that IRET has let NMIs in.
 ///
 /// Each group of instructions is a module with a `step` of its own, asked in turn, so that the pieces

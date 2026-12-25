@@ -43,6 +43,8 @@ pub(crate) struct Ram {
     /// What a port read answers, and what was written to ports.
     pub port: u32,
     pub ports: Vec<(u16, Vec<u8>)>,
+    /// The CPU's part of an SSE, MMX or x87 instruction.
+    pub operation: Option<Operation>,
     /// Who made each access.
     pub by: Vec<(u64, By)>,
     /// What was dropped from the TLB.
@@ -51,8 +53,6 @@ pub(crate) struct Ram {
     pub msrs: Vec<(u32, u64)>,
     pub cr8: u8,
     pub tsc: u64,
-    /// The CPU's part of an SSE, MMX or x87 instruction.
-    pub operation: Option<Operation>,
     /// The offsets the counter was given.
     pub offsets: Vec<u64>,
 }
