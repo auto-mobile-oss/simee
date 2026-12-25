@@ -527,7 +527,12 @@ impl Instance {
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(boots)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
-        let plan = self.plan(opts);
+        let mut plan = self.plan(opts);
+        // TEMPORARY, the soak's (#4841): the timeouts that a guest on QEMU without KVM gets, for simee's own CPU.
+        if matches!(std::env::var("EMU_X86_CPU").as_deref(), Ok("soft" | "interpreter")) {
+            let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
+            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(var.as_deref()).map_err(anyhow::Error::msg)?;
+        }
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
