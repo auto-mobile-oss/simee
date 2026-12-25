@@ -42,14 +42,14 @@ const ACCESS: u8 = 3;
 /// One that has generated code too calls this for what that code leaves to the interpreter, and as long
 /// as RFLAGS.TF is set, DR7 has a breakpoint enabled, or [`Blocked`](emu_x86cpu::Blocked) holds interrupts:
 /// a block knows none of the three. When generated code reports an exception with an exact state, it goes
-/// to [`deliver`] as it is.
+/// to [`deliver()`] as it is.
 ///
 /// A trap after `mov ss` or `pop ss` waits for the next instruction (SDM 7.8.3). When the load of SS met a
 /// data breakpoint, this turn runs that instruction too: nothing may come between the two. After an `int n`
 /// the #DB comes before the handler's first instruction, as on a Xeon 6973P-C and 8573C. If the instruction faults
 /// or is an INT1, the breakpoint is lost (a Xeon 6975P-C has it in DR6 after an INT1; an 8370C and EPYCs don't).
 ///
-/// It never answers [`Step::Unsupported`]: that is [`Stop::Unsupported`] here, as from [`deliver`].
+/// It never answers [`Step::Unsupported`]: that is [`Stop::Unsupported`] here, as from [`deliver()`].
 pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step, Stop> {
     let mut held = 0;
     loop {
