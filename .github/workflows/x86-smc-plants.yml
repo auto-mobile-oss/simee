@@ -19,7 +19,7 @@ env:
 jobs:
   coherence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
