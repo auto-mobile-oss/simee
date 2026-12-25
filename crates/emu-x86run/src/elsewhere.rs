@@ -108,6 +108,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn has_requests(&self) -> bool {
+        match self.never {}
+    }
+
     pub fn take_requests(&mut self) -> u32 {
         match self.never {}
     }

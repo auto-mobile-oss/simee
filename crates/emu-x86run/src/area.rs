@@ -419,6 +419,12 @@ impl Area {
 
     // ---- requests
 
+    /// Whether [`Area::take_requests`] would return any. For a vCPU that goes from one interpreted instruction to the
+    /// next: translated code polls.
+    pub fn has_requests(&self) -> bool {
+        self.pages.word().load(Ordering::Relaxed) & !RESERVED_REQUESTS != 0
+    }
+
     /// Takes the bits of the request word that others set, and clears them.
     pub fn take_requests(&mut self) -> u32 {
         // Acquire, with `request`'s store: what was written before the request is seen after this.
