@@ -1,0 +1,11 @@
+--- a/crates/emu-x86soft/src/lib.rs
++++ b/crates/emu-x86soft/src/lib.rs
+@@ -288,7 +288,7 @@
+         let Some(code) = self.inner.code() else { return };
+         // The length may be the guest's.
+         for (at, len) in self.inner.memory.overlap(at, len) {
+-            let removed = code.store(at, len, || ());
++            let removed = code.store(at, len * 0, || ());
+             code.settle(&removed, None);
+         }
+     }

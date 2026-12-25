@@ -1,0 +1,11 @@
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -152,7 +152,7 @@
+         let Some(memory) = bus.memory.page(frame) else { return false };
+         let mut writable = page.writable && page.dirty;
+         if writable {
+-            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
++            area.insert(va, entry, memory, true);
+         }
+         if !writable {
+             area.insert(va, entry, memory, false);

@@ -1,0 +1,11 @@
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -313,7 +313,7 @@
+         };
+         pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get(f)));
+         let value = write();
+-        pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get_after_store(f)));
++        
+         (value, removed)
+     }
+ 

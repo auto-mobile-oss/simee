@@ -1,0 +1,10 @@
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -515,7 +515,6 @@
+             Some(view) => view,
+             None => {
+                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
+-                self.clear_view(oldest);
+                 self.views[oldest].space = space;
+                 oldest
+             }

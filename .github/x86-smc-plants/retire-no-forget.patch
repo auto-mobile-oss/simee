@@ -1,0 +1,11 @@
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -331,7 +331,7 @@
+ 
+     fn clear_out(&self, books: &mut Books, most: usize, stopped: bool, host: &dyn Host) -> usize {
+         let (blocks, frames) = books.clear_out(&self.table, most, stopped, host);
+-        if blocks > 0 || stopped {
++        if stopped {
+             self.make_forget(host);
+         }
+         for frame in frames {
