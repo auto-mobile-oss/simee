@@ -181,6 +181,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   with Kotlin 2.5.0 (language and API 2.3, JVM target 21). rules_kotlin's
   release has the Build Tools API but not incremental compilation in its worker, so the module
   pins rules_kotlin's 2.5.0 line at a commit that adds it (`archive_override`).
+  Lambdas compile to `invokedynamic`, kotlinc's own default, where rules_kotlin's is a class each;
+  D8 turns them into classes again, so an APK's size barely changes (at most 0.07% over the ten here).
 - **Workers.** `.bazelrc` runs Kotlin and Java compiles in multiplexed persistent workers, as many
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
