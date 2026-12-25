@@ -29,8 +29,8 @@ const PAGE: u64 = 4096;
 /// Bytes of guest code to give the generator: more than its longest block of 64 instructions takes.
 const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
-const RETIRE_EVERY: u64 = 16;
-const RETIRE: usize = 32;
+const RETIRE_EVERY: u64 = 4;
+const RETIRE: usize = 8;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;
@@ -519,17 +519,16 @@ impl Vcpu<'_> {
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
         let ahead = &mut self.ahead;
-        let page = cache.page(key);
-        let number = page.map(|id| id.0);
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
             loop {
-                let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
+                let (watched, page) = cache.watch_for(key, lines);
+                let source = watched.clear(cache, grace, cpu, &code).wait(cache, &code);
                 let mut bytes = [0; SOURCE];
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
+                let made = generate(code.translator.cpu, code.inner.decodes, key, page.map(|id| id.0), &bytes[..len], &mut ahead.unit);
                 if made.is_err() {
                     return Made::Never;
                 }
