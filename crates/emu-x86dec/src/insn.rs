@@ -1,12 +1,12 @@
 //! A decoded instruction: what it is, its operands, and what it does to control flow and flags.
 
-use iced_x86::{Instruction, OpKind};
+use iced_x86::{CodeSize, Instruction, OpKind};
 
-use crate::{Flow, Form, Op, Reg};
+use crate::{Flow, Form, MAX_LEN, Op, Reg};
 
-/// One decoded instruction, 40 bytes and `Copy`.
+/// One decoded instruction and the bytes it was, 56 bytes and `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Insn(Instruction);
+pub struct Insn(Instruction, [u8; MAX_LEN]);
 
 /// RFLAGS bits by what an instruction does with them, each a mask in RFLAGS' own layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,8 +98,11 @@ impl Iterator for Operands<'_> {
 }
 
 impl Insn {
-    pub(crate) const fn new(insn: Instruction) -> Self {
-        Self(insn)
+    /// `bytes` starts with the instruction.
+    pub(crate) fn new(insn: Instruction, bytes: &[u8]) -> Self {
+        let mut own = [0; MAX_LEN];
+        own[..insn.len()].copy_from_slice(&bytes[..insn.len()]);
+        Self(insn, own)
     }
 
     /// The instruction form, `Mov_r64_rm64`: the encoding and its operand sizes.
@@ -116,6 +119,23 @@ impl Insn {
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// The bytes it was decoded from.
+    pub fn bytes(&self) -> &[u8] {
+        &self.1[..self.len()]
+    }
+
+    /// Its bytes from the opcode on (0F and all), and the REX prefix before them, or 0.
+    pub fn opcode(&self) -> (u8, &[u8]) {
+        let bytes = self.bytes();
+        let is_prefix = |b: &&u8| matches!(**b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
+        let long = self.0.code_size() == CodeSize::Code64;
+        let is_rex = |b: u8| long && b & 0xf0 == 0x40;
+        // A REX prefix that another prefix follows means nothing (SDM 2A 2.2.1).
+        let at = bytes.iter().take_while(|b| is_prefix(b) || is_rex(**b)).count();
+        let rex = if at > 0 && is_rex(bytes[at - 1]) { bytes[at - 1] } else { 0 };
+        (rex, &bytes[at..])
     }
 
     /// Where it is.

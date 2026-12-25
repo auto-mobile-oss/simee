@@ -9,7 +9,7 @@ use emu_x86cache::{Grace, Inside};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0};
 use emu_x86dec::Insn;
 use emu_x86interp::{By, Env, Flush};
-use emu_x86run::Memory;
+use emu_x86run::{Memory, Vector};
 use emu_x86walk::tlb::{current_pcid, usable};
 use emu_x86walk::{
     Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
@@ -156,6 +156,8 @@ pub(crate) struct Bus<'a> {
     /// The guest went where this CPU doesn't follow.
     pub unsupported: Option<&'static str>,
     walks_as: Cpu,
+    /// Runs SSE, MMX and x87 instructions, where the host can.
+    vectors: Option<Vector>,
 }
 
 impl<'a> Bus<'a> {
@@ -178,6 +180,7 @@ impl<'a> Bus<'a> {
             offset: 0,
             unsupported: None,
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
+            vectors: Vector::new().ok(),
         }
     }
 
@@ -475,8 +478,14 @@ impl Env for Bus<'_> {
         out
     }
 
-    fn vector(&mut self, _: &mut CpuState, insn: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unimplemented!("{insn:?}: SSE, MMX and x87 (#4833)")
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        match &mut self.vectors {
+            Some(vectors) => vectors.run(s, insn, memory),
+            None => {
+                self.unsupported = Some("an SSE, MMX or x87 instruction on a host that isn't x86-64 Linux");
+                Err(Exception::undefined())
+            }
+        }
     }
 }
 

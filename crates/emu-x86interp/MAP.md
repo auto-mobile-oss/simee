@@ -19,6 +19,6 @@ The integer core and the system instructions are built; SSE, MMX and x87 are a m
 - `tests.rs` (unit tests: a memory with planted faults, and modules beside it for each group and for small programs)
 - `turn.rs` (`turn`: fetch, decode, run and deliver, with single steps and hardware breakpoints; when an interrupt or NMI may be delivered)
 - `undefined.rs` (`undefined_flags` and its kin: what the manual leaves undefined, for the comparison with a real CPU)
-- `vector.rs` (SSE, MMX and x87: the memory operand around `Env::vector`, `fxsave`)
+- `vector.rs` (SSE, MMX and x87: which exception comes first, the memory operand around `Env::vector`, moves, and saving and loading the state)
 
 Outside `src/`: `tests/speed.rs` measures an instruction (ignored: a release build), `tests/model.rs` holds the guest's CPUID (`emu-x86cpu`) against the decoder's model, both ways.

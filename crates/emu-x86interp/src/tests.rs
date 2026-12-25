@@ -18,6 +18,7 @@ mod segments;
 mod strings;
 mod system;
 mod turns;
+mod vectors;
 
 /// Memory that is all there, [`Ram::fill`] until written, but for the bytes told to fault.
 #[derive(Clone, Default)]
@@ -47,7 +48,11 @@ pub(crate) struct Ram {
     pub msrs: Vec<(u32, u64)>,
     pub cr8: u8,
     pub tsc: u64,
+    /// The CPU's part of an SSE, MMX or x87 instruction.
+    pub operation: Option<Operation>,
 }
+
+type Operation = fn(&mut CpuState, Option<&mut [u8]>) -> Result<(), Exception>;
 
 impl PartialEq for Ram {
     fn eq(&self, other: &Ram) -> bool {
@@ -163,8 +168,8 @@ impl Env for Ram {
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         emu_x86cpu::CpuModel::android(39, None).cpuid(leaf, subleaf, 0, 1)
     }
-    fn vector(&mut self, _: &mut CpuState, _: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unreachable!()
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.operation.unwrap_or_else(|| panic!("{:?} isn't run in plain Rust", insn.form()))(s, memory)
     }
 }
 

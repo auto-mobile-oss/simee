@@ -77,16 +77,16 @@ impl Raw {
         }
     }
 
-    fn reg(&self) -> u8 {
+    pub fn reg(&self) -> u8 {
         self.modrm >> 3 & 7 | (self.rex & 4) << 1
     }
 
     /// ModRM's low bits, or the opcode's, as a register.
-    fn low(&self, bits: u8) -> u8 {
+    pub fn low(&self, bits: u8) -> u8 {
         bits & 7 | (self.rex & 1) << 3
     }
 
-    fn is_memory(&self) -> bool {
+    pub fn is_memory(&self) -> bool {
         self.modrm < 0xc0
     }
 
@@ -128,13 +128,13 @@ pub(crate) struct Operand {
     pub size: u8,
 }
 
-const NONE: Operand = Operand { how: Use::None, size: 0 };
+pub(crate) const NONE: Operand = Operand { how: Use::None, size: 0 };
 
-fn read(size: u8) -> Operand {
+pub(crate) fn read(size: u8) -> Operand {
     Operand { how: Use::Read, size }
 }
 
-fn write(size: u8) -> Operand {
+pub(crate) fn write(size: u8) -> Operand {
     Operand { how: Use::Write, size }
 }
 
@@ -158,6 +158,8 @@ pub(crate) enum Kind {
     Push(Option<i32>),
     Pop,
     Leave,
+    /// `ldmxcsr`.
+    LoadMxcsr,
     Flow(Flow),
 }
 
@@ -459,7 +461,7 @@ impl Shape {
     /// Whether it may fault or leave the block, and show the flags it found.
     pub fn shows_flags(&self) -> bool {
         match self.kind {
-            Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::Flow(_) => true,
+            Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::LoadMxcsr | Kind::Flow(_) => true,
             Kind::Modrm => self.memory.is_some() || self.traps,
             Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => false,
         }
@@ -591,13 +593,14 @@ impl Gen<'_> {
                 }
                 self.after(d, None);
             }
+            Kind::LoadMxcsr => self.load_mxcsr(d),
             Kind::Modrm => self.modrm(d),
         }
     }
 
     /// After an instruction's checks, before anything else of it: the flags it needs go to the host's, and
     /// so do the ones whose operands it overwrites. Changes [`SCRATCH2`].
-    fn before(&mut self, d: &Decoded) {
+    pub fn before(&mut self, d: &Decoded) {
         let s = &d.shape;
         let reads = s.reads_flags;
         if reads || s.flags == Effect::Part && d.flags_wanted {
@@ -612,7 +615,7 @@ impl Gen<'_> {
     }
 
     /// The instruction is done.
-    fn after(&mut self, d: &Decoded, source: Option<Source>) {
+    pub fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
             self.flags = Flags { host: true, saved: false, source };
         } else {
@@ -695,7 +698,7 @@ impl Gen<'_> {
             Bytes::None
         };
         // The register is in the opcode.
-        if opcode.map == 1 && opcode.byte >= 0xc8 {
+        if opcode.map == 1 && matches!(opcode.byte, 0xc8..=0xcf) {
             let Rm::Reg(r) = rm else { unreachable!("bswap has a register") };
             self.asm.bytes(&[0x40 | u8::from(opcode.w) << 3 | r >> 3, 0x0f, 0xc8 | r & 7]);
         } else {

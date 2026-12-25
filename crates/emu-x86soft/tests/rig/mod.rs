@@ -107,7 +107,12 @@ pub struct Ran {
 }
 
 pub fn engines() -> Vec<Engine> {
-    vec![Engine::Interpret]
+    // Translated code needs the host it was made for.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        vec![Engine::Interpret, Engine::Translate]
+    } else {
+        vec![Engine::Interpret]
+    }
 }
 
 fn segment(selector: u16, attrs: u16) -> Segment {

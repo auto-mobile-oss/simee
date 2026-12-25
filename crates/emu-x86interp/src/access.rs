@@ -226,7 +226,7 @@ pub(crate) fn probe<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, si
     probe_linear(s, env, at, by(s), size)
 }
 
-fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, size: usize) -> Result<(), Exception> {
+pub(crate) fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, size: usize) -> Result<(), Exception> {
     let first = before_wrap(s, at, size);
     env.update(s, at, by, first, false, &mut |_| None)?;
     if first == size { Ok(()) } else { env.update(s, 0, by, size - first, false, &mut |_| None) }

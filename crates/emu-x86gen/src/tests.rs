@@ -6,6 +6,7 @@ mod golden;
 mod measure;
 mod rules;
 mod sweep;
+mod vector;
 
 use emu_x86dec::Model;
 

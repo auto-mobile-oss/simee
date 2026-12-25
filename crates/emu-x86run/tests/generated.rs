@@ -103,8 +103,15 @@ impl Env for World {
         }
         Ok(())
     }
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         self.find(s, at, by, true, size)?;
         let mut bytes = [0; 16];
         self.read(s, at, by, &mut bytes[..size])?;

@@ -8,7 +8,7 @@
 //!
 //! [`turn`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
 //!
-//! Not built yet: SSE, MMX and x87. [`step`] panics on them, and on a task switch, which long mode doesn't have.
+//! Not built: [`step`] panics on a task switch, which long mode doesn't have.
 
 mod access;
 mod alu;
@@ -71,8 +71,11 @@ pub trait Env {
     /// The counter that `Msrs::tsc_offset` is added to.
     fn tsc(&mut self) -> u64;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
-    /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
-    /// before and written after by the caller.
+    /// Runs one SSE, MMX or x87 instruction on `s.fpu`, `s.gpr` and the flags. `memory` is its operand, read
+    /// before and written after by the caller. After an error `s` is as before it, but for the flags that MXCSR
+    /// keeps of the exception. An x87 exception is no error: the status word has it for the next instruction.
+    ///
+    /// The x87's pointers to its last instruction and operand stay as they are: [`step`] sets them.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
 }
 
@@ -92,8 +95,9 @@ pub struct Shutdown;
 type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it; after a string instruction's, as
-/// after its last whole iteration, with RIP still on it. Two things stay from an instruction that failed:
-/// IRET has let NMIs in again (SDM 7.7.2), and a guarded debug register has set DR6.BD.
+/// after its last whole iteration, with RIP still on it; after #XM, with MXCSR's flags of what went wrong. Two
+/// more things stay from an instruction that failed: IRET has let NMIs in again (SDM 7.7.2), and a guarded debug
+/// register has set DR6.BD.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), but for a
 /// string instruction with more to do, where it goes on; and the hold on interrupts that an `sti` or a

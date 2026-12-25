@@ -608,7 +608,9 @@ impl Area {
         unsafe { std::arch::asm!("fxsave64 [{}]", "fninit", in(reg) &mut image, options(nostack, preserves_flags)) };
         let resume = self.resume;
         let to = &mut self.registers_mut().fpu.0;
+        let pointers = crate::vector::pointers(to, &image.0);
         to[X87_HEAD].copy_from_slice(&image.0[X87_HEAD]);
+        to[6..24].copy_from_slice(&pointers);
         to[X87_REGISTERS].copy_from_slice(&image.0[X87_REGISTERS]);
         self.resume = resume;
     }
