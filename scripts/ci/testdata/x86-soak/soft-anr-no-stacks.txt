@@ -1,0 +1,95 @@
+Subject: Process ProcessRecord{bff22d9 2176:com.android.phone/1001} failed to complete startup
+--- CriticalEventLog ---
+capacity: 20
+events <
+  timestamp_ms: 1798191923884
+  half_watchdog <
+    subject: "Blocked in handler on main thread (main) for 15s"
+  >
+>
+events <
+  timestamp_ms: 1798191945231
+  system_server_started <
+  >
+>
+events <
+  timestamp_ms: 1798191947341
+  anr <
+    pid: 960
+    process: "com.android.systemui"
+    process_class: 2
+    subject: "Process ProcessRecord{b804501 960:com.android.systemui/u0a124} failed to complete startup"
+    uid: 10124
+  >
+>
+events <
+  timestamp_ms: 1798191972833
+  anr <
+    pid: 1143
+    process: "com.android.phone"
+    process_class: 2
+    subject: "Process ProcessRecord{bff22d9 1143:com.android.phone/1001} failed to complete startup"
+    uid: 1001
+  >
+>
+events <
+  timestamp_ms: 1798191998453
+  anr <
+    pid: 1199
+    process: "com.android.settings"
+    process_class: 2
+    subject: "Input dispatching timed out (a6460fd com.android.settings/com.android.settings.FallbackHome is not responding. Waited 5000ms for FocusEvent(hasFocus=true))."
+    uid: 1000
+  >
+>
+events <
+  timestamp_ms: 1798192050288
+  anr <
+    pid: 1328
+    process: "com.android.launcher3"
+    process_class: 2
+    subject: "executing service com.android.launcher3/com.android.quickstep.TouchInteractionService, waited 21132ms"
+    uid: 10122
+  >
+>
+events <
+  timestamp_ms: 1798192054316
+  anr <
+    pid: 1373
+    process: "com.android.phone"
+    process_class: 2
+    subject: "Process ProcessRecord{bff22d9 1373:com.android.phone/1001} failed to complete startup"
+    uid: 1001
+  >
+>
+events <
+  timestamp_ms: 1798192092573
+  anr <
+    pid: 1639
+    process: "com.android.phone"
+    process_class: 2
+    subject: "Process ProcessRecord{bff22d9 1639:com.android.phone/1001} failed to complete startup"
+    uid: 1001
+  >
+>
+events <
+  timestamp_ms: 1798192139641
+  anr <
+    pid: 1957
+    process: "com.android.phone"
+    process_class: 2
+    subject: "Process ProcessRecord{bff22d9 1957:com.android.phone/1001} failed to complete startup"
+    uid: 1001
+  >
+>
+timestamp_ms: 1798192174194
+window_ms: 300000
+
+----- dumping pid: 2176 at 503873
+libdebuggerd_client: failed to get process tids
+libdebuggerd_client: failed to get process info: failed to open /proc/2176: No such file or directory
+libdebuggerd_client: failed to get process tids
+libdebuggerd_client: failed to send signal to pid 2176: No such process
+DurationsV5: 503567,1,160,138,924,0,125,0,280,0,0,0,0,0,0,653,1410,236,1,44,2,1,0,0,0
+
+----- dumping ended at 505826

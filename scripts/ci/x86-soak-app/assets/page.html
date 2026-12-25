@@ -16,7 +16,7 @@
   function dom() {
     const list = document.getElementById("list");
     for (let i = 0; i < 300; i++) list.appendChild(document.createElement("p")).textContent = i;
-    for (let i = 0; i < 300; i += 3) list.children[i].remove?.();
+    for (let i = 0; i < 300; i += 3) list.children[i]?.remove(); // It shrinks: 75 go.
     let sum = 0;
     for (const p of list.children) sum += Number(p.textContent);
     const canvas = document.getElementById("canvas").getContext("2d");
