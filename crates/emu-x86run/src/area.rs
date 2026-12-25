@@ -388,7 +388,7 @@ impl Area {
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
         area.reset_returns();
-        // The jump caches hold zeros, which are an address in entry 0.
+        // The jump caches hold zeros, which are an address in set 0.
         for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
             area.clear_jump_table(table);
         }
@@ -945,6 +945,9 @@ impl Area {
     /// Has indirect jumps to `key.pc` in `key.mode` go to `block`, of the code memory the area ran from last. Only once its page
     /// has a number ([`Area::set_page`]); without one, or before the area ran, nothing is stored.
     ///
+    /// It goes to the first way of its set, where the stub looks first, and what was there to the second. When the first was empty the
+    /// second may have an older block for the same address: nothing finds that one, as both ways go with the page.
+    ///
     /// Panics when the block isn't in that code memory.
     pub fn set_jump(&mut self, key: &Key, block: Block) {
         if self.code == 0 {
@@ -959,35 +962,44 @@ impl Area {
         self.code_pages(table).jumps = true;
         self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(key.pc);
+        let set = area::jump_offset(key.pc);
+        let at = jumps + set;
+        let [[va, was], _] = self.jump_set(view, at);
+        if va != empty_jump(set) && (va, was as u32) != (key.pc, key.mode.0) {
+            self.put_in(view, at + 16, va);
+            self.put_in(view, at + 24, was);
+        }
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
+    }
+
+    /// The entries of the set at `at`: the guest address, and the mode with the host's offset above it.
+    fn jump_set(&self, view: usize, at: usize) -> [[u64; 2]; area::JUMP_WAYS] {
+        assert!(at.is_multiple_of(8) && at + 16 * area::JUMP_WAYS <= area::LEN);
+        // SAFETY: a set of a jump cache, in a view of the area that only this thread uses.
+        unsafe { self.pages.view(view).add(at).cast::<[[u64; 2]; area::JUMP_WAYS]>().read() }
     }
 
     /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
     pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
         let (view, _, jumps) = self.code_tables(self.table_for(mode));
-        let at = jumps + area::jump_offset(va);
-        // SAFETY: the 16 bytes of an entry, in a view of the area that only this thread uses.
-        let [tag, block] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
-        (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
+        let set = self.jump_set(view, jumps + area::jump_offset(va));
+        set.into_iter().find(|[tag, block]| *tag == va && *block as u32 == mode.0).map(|[_, block]| (block >> 32) as u32)
     }
 
     /// Why the jump cache has no block for `va` in `mode`, for a count.
     pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
         let table = self.table_for(mode);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(va);
-        // SAFETY: as in `jump`.
-        let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        let tags = self.jump_set(view, jumps + area::jump_offset(va)).map(|[tag, _]| tag);
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
         let page = code.page[area::page_offset(va) / 4];
         if page != 0 && (page ^ va) & PAGE_MASK != 0 {
             "no jump: another page has its page's place"
-        } else if tag == va {
+        } else if tags.contains(&va) {
             "no jump: it is there for another mode"
-        } else if tag != empty_jump(area::jump_offset(va) / 16) {
-            "no jump: another address has its place"
+        } else if !tags.contains(&empty_jump(area::jump_offset(va))) {
+            "no jump: other addresses have its places"
         } else if page == 0 {
             "no jump: an empty place, and its page has no number"
         } else {
@@ -1024,13 +1036,12 @@ impl Area {
             return;
         }
         let (view, _, jumps) = self.code_tables(table);
-        for line in 0..area::JUMPS_IN_PAGE as u64 {
-            let entry = area::jump_offset(page + 16 * line);
-            let at = jumps + entry;
-            // SAFETY: an entry's address, in a view of the area that only this thread uses.
-            let va = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
-            if (va ^ page) & PAGE_MASK == 0 {
-                self.put_in(view, at, empty_jump(entry / 16));
+        for line in 0..area::JUMP_SETS_IN_PAGE as u64 {
+            let set = area::jump_offset(page + 16 * line);
+            for (way, [va, _]) in self.jump_set(view, jumps + set).into_iter().enumerate() {
+                if (va ^ page) & PAGE_MASK == 0 {
+                    self.put_in(view, jumps + set + 16 * way, empty_jump(set));
+                }
             }
         }
     }
@@ -1038,7 +1049,9 @@ impl Area {
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
         self.zero(view, jumps, area::JUMPS * 16);
-        self.put_in(view, jumps, empty_jump(0));
+        for way in 0..area::JUMP_WAYS {
+            self.put_in(view, jumps + 16 * way, empty_jump(0));
+        }
         self.code_pages(table).jumps = false;
     }
 
@@ -1164,12 +1177,12 @@ impl Area {
     }
 }
 
-/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for entry 0, as with
+/// An address that never looks at the set at `offset` of a jump cache. A zeroed table is empty but for the first set, as with
 /// `emu_x86math::empty_tag`.
-fn empty_jump(i: usize) -> u64 {
+fn empty_jump(offset: usize) -> u64 {
     const ELSEWHERE: u64 = 0x10;
     const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) != 0);
-    if i == 0 { ELSEWHERE } else { 0 }
+    if offset == 0 { ELSEWHERE } else { 0 }
 }
 
 /// The size of the guest page that one of [`CodePages::page`] is a piece of.

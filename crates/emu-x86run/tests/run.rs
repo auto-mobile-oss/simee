@@ -864,7 +864,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         put_word(&mut code, n);
         rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
     };
-    // In one page, in one slot of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
+    // In one page, in one set of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
     let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000];
     assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[2]));
     let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
@@ -903,14 +903,16 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
             }
         }
     }
-    // The last mode's are there, and another's aren't taken for them.
+    // Each mode has its own, and the kernel's two share a table.
     let pc = pcs[1];
     assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
-    assert_eq!(go(&mut rig, jumps[1].1, pc), None);
+    assert_eq!(go(&mut rig, jumps[1].1, pc), Some(8));
     assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
-    // The third has the first's place.
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
+    // The first and the third have one set, whose two ways the last mode's took from the other's.
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(13));
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
+    assert_eq!(go(&mut rig, jumps[1].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[1].1, pcs[2]), None);
 
     // Another process has its own user part, and shares the kernel's.
     rig.area.select(7);
@@ -922,6 +924,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     // An invalidation takes the page's jumps, both kinds of code's, and no other page's.
     rig.area.flush(Flush::Page { va: pc + 0x20, pcid: 0 });
     assert_eq!(go(&mut rig, jumps[0].1, pc), None);
+    assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[2].1, pc), None);
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));

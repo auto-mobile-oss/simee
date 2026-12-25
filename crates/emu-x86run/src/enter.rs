@@ -403,7 +403,7 @@ std::arch::global_asm!(
     "cmp dword ptr gs:[{REQUEST}], 0",
     "jne 71f",
     "mov gs:[{SAVE} + 8], rcx",
-    // rax: area::jump_offset, in the table for the CPL, bits 3:2 of the mode.
+    // rax: half of area::jump_offset, in the table for the CPL, bits 3:2 of the mode.
     "mov rax, r11",
     "shr rax, 12",
     "xor eax, r11d",
@@ -412,13 +412,14 @@ std::arch::global_asm!(
     "and ecx, 12",
     "cmp ecx, 12",
     "jne 72f",
-    "add eax, {USER_JUMPS} - {KERNEL_JUMPS}",
+    "add eax, ({USER_JUMPS} - {KERNEL_JUMPS}) / 2",
     "72:",
-    "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
-    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
-    "jne 70f",
+    "mov rcx, gs:[2 * rax + {KERNEL_JUMPS} + 8]",
+    "cmp gs:[2 * rax + {KERNEL_JUMPS}], r11",
+    "jne 75f",
     "cmp ecx, r10d",
-    "jne 70f",
+    "jne 75f",
+    "76:",
     "shr rcx, 32",
     "add rcx, gs:[{CODE_BASE}]",
     "mov r10, rcx",
@@ -429,6 +430,14 @@ std::arch::global_asm!(
     "sahf",
     "mov rax, gs:[{GPR}]",
     "jmp r10",
+    // The other way.
+    "75:",
+    "mov rcx, gs:[2 * rax + {KERNEL_JUMPS} + 24]",
+    "cmp gs:[2 * rax + {KERNEL_JUMPS} + 16], r11",
+    "jne 70f",
+    "cmp ecx, r10d",
+    "je 76b",
+    "jmp 70f",
     ".endm",
     "73:",
     "simee_x86run_jump",
@@ -819,7 +828,7 @@ std::arch::global_asm!(
     MOVES = const area::ACCESS_MOVES,
     DF = const rflags::DF,
     ACCESS_USER = const area::ACCESS_USER,
-    JUMPS_MASK = const (area::JUMPS - 1) << 4,
+    JUMPS_MASK = const (area::JUMPS / area::JUMP_WAYS - 1) << 4,
     KERNEL_JUMPS = const area::KERNEL_JUMPS,
     USER_JUMPS = const area::USER_JUMPS,
     STACK_KERNEL = const area::STACK_ENTRY[0],
@@ -845,6 +854,10 @@ const _: () = {
     assert!(second::SETS == 1024 && second::WAYS == 4, "the miss stub has these built in");
     assert!(own::SYSRET_CS == own::SYSCALL_CS + 16 && area::SYSRET_MODE == area::SYSCALL_MODE + 8, "and `iretq`'s these");
     assert!(offset::SEGMENT_SIZE == 16);
+    assert!(
+        area::JUMP_WAYS == 2 && (area::USER_JUMPS - area::KERNEL_JUMPS).is_multiple_of(2),
+        "the indirect jump's stub has these built in"
+    );
 };
 
 /// arch_prctl(2)'s operation, which the libc crate doesn't have.
