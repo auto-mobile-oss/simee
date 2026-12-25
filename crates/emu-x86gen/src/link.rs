@@ -101,6 +101,7 @@ impl Gen<'_> {
             self.out_of_line(Cold::Poll { at, on, spared: true });
         } else {
             self.tally_clobber(Site::Poll, checked, None);
+            self.drop_dead();
             self.flags.clobber(checked, &mut self.asm, self.counts);
             self.asm.alu_imm(Alu::Cmp, request, 0, 4);
             let at = self.asm.jcc(NE);

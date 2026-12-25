@@ -259,6 +259,7 @@ impl Gen<'_> {
             Place::Other(_) | Place::Bit(..) => Site::Table,
         };
         self.tally_clobber(site, self.kept || matches!(place, Place::Bit(..)), Some(place));
+        self.drop_dead();
         self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);

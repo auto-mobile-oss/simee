@@ -329,7 +329,7 @@ pub fn generate_counting(
         x87: false,
         cold: Vec::with_capacity(16),
         block: &block,
-        fates: if host.count { count::fates(&block) } else { Vec::new() },
+        fates: count::fates(&block),
         at: 0,
         origin: count::Origin::Entry,
         made: 0,

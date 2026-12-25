@@ -361,6 +361,14 @@ impl Gen<'_> {
         }
     }
 
+    /// LAB ONLY, AND WRONG: flags that nothing in the block reads before they are overwritten aren't saved, so a fault shows what was saved
+    /// last. It says what those saves cost in a boot, at most.
+    pub fn drop_dead(&mut self) {
+        if self.flags.only_host() && self.fate() == Fate::Unread {
+            self.flags.saved = true;
+        }
+    }
+
     pub fn tally_flagless(&mut self) {
         if self.host.count {
             let origin = self.origin_now();

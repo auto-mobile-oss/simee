@@ -269,6 +269,7 @@ impl Gen<'_> {
                     self.asm.load(SCRATCH2, from, 8);
                 } else {
                     self.tally_clobber(Site::Other, false, None);
+                    self.drop_dead();
                     self.flags.clobber(false, &mut self.asm, self.counts);
                     self.register_target(d);
                 }
@@ -312,6 +313,7 @@ impl Gen<'_> {
             Flow::Sysret => {
                 self.tally(Tally::Sysret, 1);
                 self.tally_clobber(Site::Other, false, None);
+                self.drop_dead();
                 self.flags.clobber(false, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::Cmp, Rm::area(area::SYSRET_MODE), 0, 8);
                 let refused = self.asm.jcc(E);

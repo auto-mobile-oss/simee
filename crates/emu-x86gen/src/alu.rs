@@ -706,6 +706,7 @@ impl Gen<'_> {
             Kind::PushFlags => self.push_flags(d),
             Kind::Hold => {
                 self.tally_clobber(Site::Other, true, None);
+                self.drop_dead();
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
             }
@@ -713,6 +714,7 @@ impl Gen<'_> {
             Kind::PopFlags => self.pop_flags(d),
             Kind::Access(on) => {
                 self.tally_clobber(Site::Other, true, None);
+                self.drop_dead();
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 let flags = Rm::area(area::STATE + offset::RFLAGS);
                 let (op, value) = if on { (Alu::Or, rflags::AC as i32) } else { (Alu::And, !(rflags::AC as i32)) };
@@ -1059,6 +1061,7 @@ impl Gen<'_> {
     /// `simple`: the instruction after it can neither fault nor leave.
     fn release(&mut self, simple: bool) {
         self.tally_clobber(Site::Other, true, None);
+        self.drop_dead();
         self.flags.clobber(true, &mut self.asm, self.counts);
         // test dword ptr gs:[HELD_FLAGS], IF
         self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::area(area::HELD_FLAGS), Bytes::None, &(rflags::IF as u32).to_le_bytes());
@@ -1088,6 +1091,7 @@ impl Gen<'_> {
         let from = self.check(Place::Stack(0), READ);
         // The interpreter may still find that the read faults, and then they are the ones before it. This may change r11.
         self.tally_clobber(Site::Other, true, None);
+        self.drop_dead();
         self.flags.put_away(0, &mut self.asm, self.counts);
         self.touch();
         self.asm.load(SCRATCH2, from, 8);
@@ -1135,6 +1139,7 @@ impl Gen<'_> {
     /// The host's counter and the guest's offset, in EDX and EAX with zeros above (SDM 2B, RDTSC).
     fn counter(&mut self, d: &Decoded, aux: bool) {
         self.tally_clobber(Site::Other, true, None);
+        self.drop_dead();
         self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
         self.asm.bytes(if aux { &[0x0f, 0x01, 0xf9] } else { &[0x0f, 0x31] });
         // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
@@ -1148,6 +1153,7 @@ impl Gen<'_> {
 
     fn string(&mut self, d: &Decoded, moves: bool, size: u8) {
         self.tally_clobber(Site::Other, true, None);
+        self.drop_dead();
         self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
         self.piece(moves, size);
         let at = self.asm.jcc(NE);
