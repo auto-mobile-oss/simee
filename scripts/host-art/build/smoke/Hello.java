@@ -16,6 +16,11 @@ public class Hello {
     in.setInput(packed, 7, n);
     int got = in.inflate(back);
     System.out.println("deflate " + (java.util.Arrays.equals(text, back) ? "round trip ok" : "WRONG: " + n + " bytes, " + got + " back"));
+    // libcore's own zone data, java.time's rules and ICU's, each from the time zone files.
+    java.util.TimeZone ny = java.util.TimeZone.getTimeZone("America/New_York");
+    String zones = ny.getOffset(1766620800000L) / 3600000 + " " + java.time.ZonedDateTime.of(2026, 7, 1, 12, 0, 0, 0, java.time.ZoneId.of("Europe/Paris"))
+        + " " + ny.getDisplayName(false, java.util.TimeZone.LONG, java.util.Locale.US);
+    System.out.println("time zones " + (zones.equals("-5 2026-07-01T12:00+02:00[Europe/Paris] Eastern Standard Time") ? "ok" : "WRONG: " + zones));
     // A timed wait is a futex with a timeout, which macOS has under another name (shims/darwin).
     Object lock = new Object();
     t0 = System.nanoTime();
