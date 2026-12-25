@@ -20,6 +20,7 @@ use emu_x86walk::{
 
 use crate::irq::{self, Irq};
 use crate::mailbox::{Mail, request};
+use crate::spent::Part;
 use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};
@@ -344,6 +345,16 @@ impl<'a> Bus<'a> {
         result
     }
 
+    /// Has a device do something.
+    fn on_board<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.outside(|b| {
+            let before = b.counters.spent.enter(Part::Board);
+            let result = f(b);
+            b.counters.spent.leave(before);
+            result
+        })
+    }
+
     pub fn paging(&self, s: &CpuState) -> Paging {
         Paging::new(self.walks_as, s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags)
     }
@@ -450,7 +461,7 @@ impl<'a> Bus<'a> {
             return self.apic_read(at as u16 & 0xfff, into);
         }
         if !self.memory.read(at, into) {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (from, len) in device_parts(at, into.len()) {
                     b.board.mmio_read(b.cpu, at + from as u64, &mut into[from..from + len]);
                 }
@@ -496,7 +507,7 @@ impl<'a> Bus<'a> {
         let mut done = false;
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
         if !done {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (to, len) in device_parts(at, from.len()) {
                     b.board.mmio_write(b.cpu, at + to as u64, &from[to..to + len]);
                 }
@@ -552,7 +563,7 @@ impl<'a> Bus<'a> {
             Effect::None => {}
             Effect::Eoi(Ended { vector, broadcast, .. }) => {
                 if broadcast {
-                    self.outside(|b| b.board.eoi(vector));
+                    self.on_board(|b| b.board.eoi(vector));
                 }
             }
             Effect::Send(ipi) => {
@@ -672,11 +683,11 @@ impl Env for Bus<'_> {
     }
 
     fn port_read(&mut self, port: u16, into: &mut [u8]) {
-        self.outside(|b| b.board.port_read(b.cpu, port, into));
+        self.on_board(|b| b.board.port_read(b.cpu, port, into));
     }
 
     fn port_write(&mut self, port: u16, from: &[u8]) {
-        self.outside(|b| b.board.port_write(b.cpu, port, from));
+        self.on_board(|b| b.board.port_write(b.cpu, port, from));
     }
 
     fn msr_read(&mut self, number: u32) -> Result<u64, Exception> {

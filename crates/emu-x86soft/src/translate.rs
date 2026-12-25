@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
@@ -20,6 +20,7 @@ use crate::check::Trace;
 use crate::count::{Why, wanted};
 use crate::mailbox::request;
 use crate::mmu::Bus;
+use crate::spent::Part;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};
 
@@ -91,6 +92,7 @@ impl Host for Code<'_> {
         self.translator.code.patch(patch);
     }
     fn serialize(&self) {
+        let _waits = Timed::begun(Wait::Serialize);
         self.translator.code.serialize();
     }
     fn forget(&self, cpu: usize) {
@@ -337,10 +339,13 @@ impl Vcpu<'_> {
     fn enter<T>(&mut self, code: Code<'_>, inside: &Inside<'_>, run: impl FnOnce(&mut Area, &Found<'_, '_>) -> T) -> T {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         self.bus.counters.entries += 1;
+        let before = self.bus.counters.spent.enter(Part::Running);
         // What comes from now on sets a bit in the request word.
         area.hold_interrupt(self.bus.irq.may_have());
         let found = Found { code, inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
-        run(area, &found)
+        let left = run(area, &found);
+        self.bus.counters.spent.leave(before);
+        left
     }
 
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
@@ -439,7 +444,10 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
-        match self.make(code, &place.key) {
+        let before = self.bus.counters.spent.turn_to(Part::Translating);
+        let made = self.make(code, &place.key);
+        self.bus.counters.spent.back_to(before);
+        match made {
             Made::Block => {}
             Made::Never => {
                 self.decoded.refuse(self.regs.get(), &mut self.bus);

@@ -191,7 +191,7 @@ impl Guest {
         Guest::with_all(engine, size, code, Arc::new(Hosts))
     }
 
-    fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+    pub fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
         let ram = Arc::new(GuestRam::new(0, size.ram).expect("RAM"));
         let model = host_model(40);
         let config = Config { cpus: size.cpus, ram: ram.clone(), model, engine, code_cache: size.code_cache, clock };

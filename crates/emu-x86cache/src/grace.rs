@@ -45,6 +45,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, fence};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::{Timed, Wait};
+
 /// How often a waiter looks before it sleeps: a running vCPU takes a poll within about 150 ns
 /// (docs/research/x86-translator.md).
 const SPINS: u32 = 100;
@@ -170,9 +172,11 @@ impl Grace {
     /// Waits until the exclusive step is over.
     pub fn park(&self, cpu: usize) {
         self.assert_outside(Some(cpu));
+        let mut waits = Timed::new(Wait::Parked);
         let mut lock = self.lock();
         while self.stop.load(Relaxed) {
             self.cpus[cpu].owed.store(true, Relaxed);
+            waits.begin();
             lock = self.changed.wait(lock).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -205,11 +209,13 @@ impl Grace {
     /// each that is inside. Its next [`Inside::point`] tells it to leave.
     pub fn exclusive(&self, cpu: Option<usize>, poke: &dyn Fn(usize)) -> Exclusive<'_> {
         let mut claim = self.claim(cpu);
+        let mut waits = Timed::new(Wait::Exclusive);
         let mut lock = self.lock();
         let mut turn_ends = None;
         loop {
             if self.stop.load(Relaxed) {
                 turn_ends = None;
+                waits.begin();
                 lock = self.changed.wait(lock).unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
@@ -218,12 +224,13 @@ impl Grace {
             if claim.take(&lock, now < ends) {
                 break;
             }
+            waits.begin();
             lock = self.changed.wait_timeout(lock, ends - now).unwrap_or_else(PoisonError::into_inner).0;
         }
         drop(lock);
         claim.look();
         claim.left.iter().for_each(|&c| poke(c));
-        self.until(|| claim.done());
+        self.until(waits, || claim.done());
         Exclusive { claim }
     }
 
@@ -242,12 +249,13 @@ impl Grace {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns once `done`, which a change of some vCPU's number makes true.
-    fn until(&self, mut done: impl FnMut() -> bool) {
+    /// Returns once `done`, which a change of some vCPU's number makes true. `waits` begins when it isn't at once.
+    fn until(&self, mut waits: Timed, mut done: impl FnMut() -> bool) {
         for _ in 0..SPINS {
             if done() {
                 return;
             }
+            waits.begin();
             std::hint::spin_loop();
         }
         let mut lock = self.lock();
@@ -319,7 +327,7 @@ impl Waiting<'_> {
 
     pub fn wait(mut self, poke: &dyn Fn(usize)) {
         self.left().for_each(poke);
-        self.grace.until(|| self.done());
+        self.grace.until(Timed::new(Wait::Grace), || self.done());
     }
 }
 
