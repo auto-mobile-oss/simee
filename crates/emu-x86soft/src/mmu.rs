@@ -144,6 +144,8 @@ pub(crate) struct Bus<'a> {
     grace: &'a Grace,
     /// While the vCPU runs guest instructions, in either engine: it may be using any page of guest memory.
     pub inside: Option<Inside<'a>>,
+    /// How often it went out. A block found before may be gone after.
+    pub went_out: u64,
     /// With translated code only.
     pub code: Option<Code<'a>>,
     pub irq: Irq,
@@ -172,6 +174,7 @@ impl<'a> Bus<'a> {
             mail: &inner.mail,
             grace: &inner.grace,
             inside: None,
+            went_out: 0,
             code: inner.code(),
             irq,
             tlb: Tlb::new(),
@@ -195,6 +198,7 @@ impl<'a> Bus<'a> {
 
     /// Does what may take long, or wait for this very vCPU to be out of the guest.
     pub fn outside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.went_out += 1;
         let was_inside = self.inside.take().is_some();
         let result = f(self);
         if was_inside {
@@ -275,7 +279,10 @@ impl<'a> Bus<'a> {
 
     /// Writes physical memory or a device, inside a page.
     fn store(&mut self, at: u64, from: &[u8]) {
-        let mut done = from.is_empty();
+        if from.is_empty() {
+            return;
+        }
+        let mut done = false;
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
         if done {
             return;

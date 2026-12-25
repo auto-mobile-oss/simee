@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Model, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Model, Op, Operand, decode};
 use emu_x86interp::{Env, Flush, Shutdown, deliver, step, turn};
 
 use crate::irq::{Irq, Start, request};
@@ -26,8 +26,23 @@ struct Known {
     len: usize,
     /// No block begins with it.
     refused: bool,
+    /// It works on the x87's, MMX's or SSE's registers.
+    vector: bool,
     bytes: [u8; MAX_LEN],
     insn: Insn,
+}
+
+/// Whether an instruction needs `CpuState::fpu`: what `emu_x86interp` hands to `Env::vector`, and those that save and load it.
+fn is_vector(insn: &Insn) -> bool {
+    use Op::{Emms, Fxrstor, Fxrstor64, Fxsave, Fxsave64, Ldmxcsr, Stmxcsr};
+    match insn.opcode().1[0] {
+        0x9b | 0xd8..=0xdf => true,
+        0x0f => {
+            matches!(insn.op(), Fxsave | Fxsave64 | Fxrstor | Fxrstor64 | Ldmxcsr | Stmxcsr | Emms)
+                || insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_xmm() || r.is_mm()))
+        }
+        _ => false,
+    }
 }
 
 /// How many instructions are kept decoded.
@@ -48,7 +63,7 @@ impl Decoded {
         let slot = &mut self.at[s.rip as usize % KNOWN];
         let same = |k: &Known| k.pc == s.rip && k.mode == mode && k.len <= have && k.bytes[..k.len] == bytes[..k.len];
         let known = match slot {
-            Some(known) if same(known) => known,
+            Some(known) if same(known) => slot.as_mut()?,
             _ => {
                 let size = match mode {
                     CodeSize::Bits16 => Mode::Bits16,
@@ -56,7 +71,15 @@ impl Decoded {
                     CodeSize::Bits64 => Mode::Bits64,
                 };
                 let insn = decode(&Model::ANDROID, size, &bytes[..have], s.rip).ok()?;
-                slot.insert(Known { pc: s.rip, mode, len: insn.next_pc().wrapping_sub(s.rip) as usize, refused: false, bytes, insn })
+                slot.insert(Known {
+                    pc: s.rip,
+                    mode,
+                    len: insn.next_pc().wrapping_sub(s.rip) as usize,
+                    refused: false,
+                    vector: is_vector(&insn),
+                    bytes,
+                    insn,
+                })
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
@@ -277,9 +300,9 @@ impl<'a> Vcpu<'a> {
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
             && s.dr[7] & DR7_ENABLED == 0
-            && let Some(insn) = self.decoded.next(s, bus).map(|known| known.insn)
+            && let Some((insn, vector)) = self.decoded.next(s, bus).map(|known| (known.insn, known.vector))
         {
-            let s = self.regs.all();
+            let s = if vector { self.regs.all() } else { self.regs.get_mut() };
             return match step(s, bus, &insn) {
                 Ok(_) => Ok(()),
                 Err(e) => deliver(s, bus, Event::Exception(e)),

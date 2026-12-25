@@ -15,6 +15,7 @@ use emu_x86run::{Area, Blocks, CodeMemory, Error, HostPage, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
+use crate::check::Trace;
 use crate::irq::request;
 use crate::vcpu::{DR7_ENABLED, Vcpu};
 use crate::{Inner, Registers};
@@ -33,14 +34,17 @@ pub(crate) struct Translator {
     /// By vCPU: its area until it runs, and how others reach that.
     areas: Box<[(Mutex<Option<Box<Area>>>, Remote)]>,
     cpu: HostCpu,
+    /// `EMU_X86_CHECK=1`.
+    pub check: bool,
 }
 
 impl Translator {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
+        let check = std::env::var_os("EMU_X86_CHECK").is_some_and(|v| v == "1");
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
         let area = |_| Area::new().map(|a| (a.remote(), a)).map(|(remote, a)| (Mutex::new(Some(Box::new(a))), remote));
-        Ok(Translator { cache, code, areas: (0..cpus).map(area).collect::<Result<_, _>>()?, cpu: HostCpu::default() })
+        Ok(Translator { cache, code, areas: (0..cpus).map(area).collect::<Result<_, _>>()?, cpu: HostCpu::default(), check })
     }
 
     pub fn area(&self, cpu: usize) -> Remote {
@@ -144,6 +148,9 @@ impl Vcpu<'_> {
         }
         let Some(place) = self.place() else { return self.interpret() };
         let Some(block) = self.find(code, &place) else { return self.interpret() };
+        if code.translator.check {
+            return self.checked(code, block);
+        }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if let Some(id) = code.translator.cache.page(&place.key) {
             enter_page(area, &place, id, block);
@@ -151,29 +158,54 @@ impl Vcpu<'_> {
         if let Some((from, exit)) = self.ahead.from.take() {
             code.translator.cache.link(from, exit, block.id, &code);
         }
-        let mut left = self.run(code, block);
+        match self.until(code, block) {
+            Left::Miss { .. } | Left::Interpret => self.interpret(),
+            Left::NoBlock { from } => {
+                self.ahead.from = from;
+                Ok(())
+            }
+            Left::Request => Ok(()),
+            Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
+        }
+    }
+
+    /// Runs from `block` on, and through the misses that only want an entry.
+    fn until(&mut self, code: Code<'_>, block: Block) -> Left {
+        let mut left = self.start(code, block);
         let mut last = None;
         loop {
             match left {
                 Left::Miss { va, access } => {
                     // The same again: what was inserted doesn't allow it.
                     let again = last.replace((self.regs.get().rip, va, access)) == Some((self.regs.get().rip, va, access));
+                    let went_out = self.bus.went_out;
                     if again || !self.fill(code, va, access) {
-                        return self.interpret();
+                        return left;
                     }
-                    match self.resume(code) {
+                    let same = self.bus.went_out == went_out;
+                    match same.then(|| self.resume(code)).flatten() {
                         Some(next) => left = next,
-                        None => return Ok(()),
+                        // RIP is exact.
+                        None => return Left::NoBlock { from: None },
                     }
                 }
-                Left::NoBlock { from } => {
-                    self.ahead.from = from;
-                    return Ok(());
-                }
-                Left::Request => return Ok(()),
-                Left::Interpret => return self.interpret(),
-                Left::Exception(e) => return deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
+                other => return other,
             }
+        }
+    }
+
+    /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
+    #[cold]
+    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Shutdown> {
+        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
+        area.reset_returns();
+        let trace = Trace::new(area.state(), &mut self.bus);
+        let left = self.until(code, block);
+        trace.compare(self.regs.all(), self.bus.memory);
+        match left {
+            Left::Miss { .. } | Left::Interpret => self.interpret(),
+            Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
+            Left::NoBlock { .. } | Left::Request => Ok(()),
         }
     }
 
@@ -284,7 +316,7 @@ impl Vcpu<'_> {
         writable || access.kind != Operation::Write
     }
 
-    fn run(&mut self, code: Code<'_>, block: Block) -> Left {
+    fn start(&mut self, code: Code<'_>, block: Block) -> Left {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         let inside = self.bus.inside.as_ref().expect("the loop goes in");
         area.run(&code.translator.code, self.bus.memory, &Found { cache: &code.translator.cache, inside }, block)

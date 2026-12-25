@@ -5,6 +5,7 @@
 //! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several vCPUs, device writes to translated code
 //! and mapping host memory while the guest runs come with later pieces.
 
+mod check;
 mod idle;
 mod irq;
 mod link;

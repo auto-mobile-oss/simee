@@ -21,6 +21,7 @@ emu-lapic.workspace = true
 emu-x86cache.workspace = true
 emu-x86cpu.workspace = true
 emu-x86dec.workspace = true
+emu-x86gen.workspace = true
 emu-x86interp.workspace = true
 emu-x86run.workspace = true
 emu-x86walk.workspace = true
