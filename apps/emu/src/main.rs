@@ -172,7 +172,7 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
 /// stopped it: a signal, the console's `kill`, `-quit-after-boot`, or the guest's own power-off, reset
 /// or fault (#5170). `fault` is what to print for a fault's message.
 #[cfg(boots)]
-fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: fn(String) -> String) {
+fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: impl Fn(String) -> String + Send + Sync + 'static) {
     let held = held.clone();
     emu_vmm::on_teardown_overrun(move |reason| {
         let why = match reason {
