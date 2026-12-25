@@ -10,7 +10,7 @@ use sim_api::catalog::{self, Group};
 use sim_api::{METHODS, deprecation, platforms};
 use sim_core::generated::splice;
 
-use crate::tools::{CORE, LONG_RUNNING, Toolsets, VIEW_TOOL};
+use crate::tools::{CORE, LONG_RUNNING, SET_TOOL, Toolsets, VIEW_TOOL};
 
 /// The directory of per-method files, under the repository root.
 const METHOD_DIR: &str = "docs/api/methods";
@@ -80,6 +80,9 @@ fn members(set: &str) -> Vec<&'static str> {
     } else {
         METHODS.iter().map(|(m, ..)| *m).filter(|m| sets.contains(m)).collect()
     };
+    if set == CORE {
+        tools.push(SET_TOOL);
+    }
     if sets.contains(VIEW_TOOL) {
         tools.push(VIEW_TOOL);
     }

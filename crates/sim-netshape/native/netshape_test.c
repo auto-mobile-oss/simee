@@ -603,6 +603,26 @@ static void swap_conf(const char *text) {
     CHECK(rename(tmp, conf_path) == 0);
 }
 
+/// Two profiles written in one tick of the filesystem's clock have one mtime: the second is still read.
+static void test_same_mtime(void) {
+    const struct timespec times[2] = {{500, 0}, {500, 0}};
+    for (int ms = 1; ms <= 2; ms++) {
+        char tmp[300], text[32];
+        snprintf(tmp, sizeof tmp, "%s.new", conf_path);
+        snprintf(text, sizeof text, "latency_ms=%d\n", ms); // the same length, too
+        FILE *f = fopen(tmp, "w");
+        fputs(text, f);
+        fclose(f);
+        CHECK(utimensat(AT_FDCWD, tmp, times, 0) == 0 && rename(tmp, conf_path) == 0);
+        reload_now();
+        CHECK(effective(0).latency_ms == ms);
+    }
+    unsigned seq = atomic_load(&g_pub_seq);
+    reload_now();
+    CHECK(atomic_load(&g_pub_seq) == seq); // unchanged: not read again
+    set_conf("");
+}
+
 /// Waits until the shaper has picked up a profile with `rules` rules that is offline or not.
 static void picked_up(int offline, int rules) {
     int64_t t0 = now_ns();
@@ -953,6 +973,35 @@ static void test_open_streams_follow_their_rule(void) {
     memset(&test_peers[u], 0, sizeof test_peers[u]);
 }
 
+static const char *dns_told; // the host the app's own reply was given
+static void on_dns(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t err, const char *host, const struct sockaddr *sa, uint32_t ttl, void *ctx) {
+    (void)ref, (void)flags, (void)ifi, (void)err, (void)sa, (void)ttl;
+    dns_told = host;
+    ++*(int *)ctx;
+}
+
+/// #5072: an alias's addresses come under the name it leads to; rules name the one the app asked for.
+static void test_dns_alias(void) {
+    int replies = 0;
+    set_conf("offline=1\nrule www.alias.test offline=0\nrule cdn.test latency_ms=1\n");
+    struct sockaddr_storage at = addr("192.0.2.31", 443), direct = addr("192.0.2.32", 443), failed = addr("192.0.2.33", 443);
+    char asked[] = "www.alias.test";
+    dns_ctx_t *c = dns_ask(asked, on_dns, &replies, 0);
+    memset(asked, 'x', sizeof asked - 1); // the caller's string needn't outlive its call
+    dns_reply(NULL, 0, 0, 0, "e1.cdn.test.", (struct sockaddr *)&at, 60, c);
+    CHECK(match_rule((struct sockaddr *)&at) == 1);
+    CHECK(replies == 1 && !strcmp(dns_told, "e1.cdn.test.")); // the app is told what it always was
+    dns_reply(NULL, 0, 0, -65554, "e1.cdn.test.", (struct sockaddr *)&failed, 60, c); // no such record
+    CHECK(match_rule((struct sockaddr *)&failed) == 0 && replies == 2);
+    free(c);
+    // No name asked for: the answer's is all there is.
+    c = dns_ask(NULL, on_dns, &replies, 0);
+    dns_reply(NULL, 0, 0, 0, "e2.cdn.test.", (struct sockaddr *)&direct, 60, c);
+    CHECK(match_rule((struct sockaddr *)&direct) == 2 && replies == 3);
+    free(c);
+    CHECK(!dns_ask("www.alias.test", NULL, NULL, 0));
+}
+
 /// A child forked while other threads hold the shaper's locks and a socket can still use both.
 static void test_fork_while_sweeping(void) {
     int fd = udp_socket(AF_INET);
@@ -1187,9 +1236,11 @@ int main(int argc, char **argv) {
     } else {
         test_parse();
         test_reload_and_effective();
+        test_same_mtime();
         test_fail();
         test_app();
         test_match();
+        test_dns_alias();
         test_fd_state();
         test_datagram_gate_and_cache();
         test_unshaped_paths();
