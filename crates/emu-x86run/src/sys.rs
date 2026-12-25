@@ -4,6 +4,8 @@ use std::ffi::{CStr, c_int, c_uint};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+use emu_x86dec::{Feature, Model};
+
 use crate::Error;
 
 pub(crate) const PAGE: usize = 4096;
@@ -106,11 +108,38 @@ pub(crate) fn has_fsgsbase() -> bool {
     unsafe { libc::getauxval(libc::AT_HWCAP2) & 2 != 0 }
 }
 
-/// Whether XGETBV with ECX = 1 says which registers are in their initial state, and XRSTOR may put them there (CPUID leaf 1, ECX
-/// bit 27, and leaf 0Dh, subleaf 1, EAX bit 2: SDM volume 1, 13.2).
+/// Whether the CPU says which registers are in their initial state (XGETBV with ECX = 1), and XRSTOR may put them there (CPUID leaf 1,
+/// ECX bit 27, and leaf 0Dh, subleaf 1, EAX bit 2: SDM volume 1, 13.2).
 pub(crate) fn tracks_x87() -> bool {
     use std::arch::x86_64::{__cpuid, __cpuid_count};
     __cpuid(1).ecx & 1 << 27 != 0 && __cpuid(0).eax >= 0xd && __cpuid_count(0xd, 1).eax & 1 << 2 != 0
+}
+
+/// Whether this CPU has an extension that not every x86-64 CPU has. Generated code and the vector stubs use the guest's own
+/// SSE, SHA, AES and other instructions, so the host needs whatever the guest is offered of these.
+pub(crate) fn has(feature: Feature) -> bool {
+    use std::arch::is_x86_feature_detected as detected;
+    match feature {
+        Feature::SSE3 => detected!("sse3"),
+        Feature::SSSE3 => detected!("ssse3"),
+        Feature::SSE4_1 => detected!("sse4.1"),
+        Feature::SSE4_2 => detected!("sse4.2"),
+        Feature::POPCNT => detected!("popcnt"),
+        Feature::CMPXCHG16B => detected!("cmpxchg16b"),
+        Feature::AES => detected!("aes"),
+        Feature::SHA => detected!("sha"),
+        _ => true,
+    }
+}
+
+/// An error if a host with the extensions that `has` says can't run what a guest is offered.
+pub(crate) fn can_run(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<(), Error> {
+    use Feature as F;
+    let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA];
+    match asked.into_iter().find(|&f| offered.has(f) && !has(f)) {
+        Some(f) => Err(Error::Unavailable(format!("simee's own x86-64 CPU offers the guest {f:?}, which this host's CPU lacks"))),
+        None => Ok(()),
+    }
 }
 
 /// `membarrier(2)` with one of its commands.

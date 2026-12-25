@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::CodeMode;
+use emu_x86dec::Model;
 use emu_x86gen::{FlagsAt, Key, Point, area};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Page, Size};
@@ -126,9 +127,9 @@ impl Rig {
         Rig::with(CodeMemory::new(1 << 20).expect("code memory"))
     }
 
-    /// As on a CPU that doesn't say whether the x87 registers are in use.
-    pub fn without_xgetbv() -> Rig {
-        Rig { area: Area::new_without_xgetbv().expect("an area"), ..Rig::new() }
+    /// As on a CPU where XRSTOR can't put the x87 registers in their initial state.
+    pub fn without_xrstor() -> Rig {
+        Rig { area: Area::new_without_xrstor(&Model::ANDROID).expect("an area"), ..Rig::new() }
     }
 
     pub fn with(code: CodeMemory) -> Rig {
@@ -140,7 +141,7 @@ impl Rig {
             }
         }
         Rig {
-            area: Area::new().expect("an area"),
+            area: Area::new(&Model::ANDROID).expect("an area"),
             code: Arc::new(code),
             memory: Arc::new(Memory::new(ram.clone())),
             ram,
