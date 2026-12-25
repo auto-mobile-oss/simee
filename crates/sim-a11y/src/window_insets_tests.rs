@@ -26,6 +26,8 @@ const SEARCH: &str = include_str!("../testdata/a11y-uiautomator-read-api36-searc
 /// `READ`'s whole output, window manager's lines included, on an API 36 google_apis AVD (720x1280)
 /// under simee's emulator: Settings' search for `wifi`, its results running under Gboard (0, 674, 720x606).
 const KEYBOARD: &str = include_str!("../testdata/a11y-uiautomator-read-api36-keyboard.txt");
+/// The Contacts app's new contact with Gboard floating over its fields, API 36.
+const FLOATING: &str = include_str!("../testdata/a11y-uiautomator-read-api36-floating-keyboard.txt");
 
 fn whole(api: u32, dump: &str) -> Window {
     Window { api: Some(api), dump: Some(dump.to_owned()) }
@@ -245,7 +247,9 @@ fn below_the_api_floor_there_are_no_insets_and_the_dump_is_not_kept() {
 
 #[test]
 fn the_stock_read_prints_the_filter_and_both_markers() {
-    assert!(uiautomator_wire::READ.contains(&format!("grep -E '{FILTER}'")), "{}", uiautomator_wire::READ);
+    for filter in [FILTER, KEYBOARD_FILTER] {
+        assert!(uiautomator_wire::READ.contains(&format!("grep -E '{filter}'")), "{}", uiautomator_wire::READ);
+    }
     assert!(uiautomator_wire::READ.contains(BEGIN) && uiautomator_wire::READ.contains(END));
     assert!(uiautomator_wire::READ.contains("-ge 30") && API_FLOOR == 30, "the device's own floor and the host's");
     // The dump comes last: the frame is never later than its insets.
@@ -380,8 +384,8 @@ fn no_keyboard_is_listed_when_it_is_hidden_takes_no_room_or_the_dump_cannot_say(
     assert_eq!(keyboards(KEYBOARD).len(), 1);
     // API 30's name for the source.
     assert_eq!(keyboards(&edited_ime(|l| l.replace("type=ime", "type=ITYPE_IME"))).len(), 1);
-    // Gboard floating on the same device: it is over the app, but its source is a line at the foot.
-    assert!(keyboards(&edited_ime(|l| l.replace("[0,674][720,1280]", "[0,1280][720,1280]"))).is_empty(), "floating");
+    // A floating keyboard's source, a line at the foot, with nothing said of its window.
+    assert!(keyboards(&edited_ime(|l| l.replace("[0,674][720,1280]", "[0,1280][720,1280]"))).is_empty(), "no region");
     assert!(keyboards(&edited_ime(|_| String::new())).is_empty(), "no source");
     assert!(keyboards(&KEYBOARD.replace("sdk=36", "sdk=29")).is_empty(), "below the floor");
     assert!(keyboards(&KEYBOARD.replace(END, "")).is_empty(), "cut short");
@@ -396,6 +400,31 @@ fn a_stock_tap_keeps_off_the_keyboard() {
     let Err(Blocked::Covered(cover)) = tap(KEYBOARD, "", "LinearLayout", (0, 701, 720, 870)) else { panic!("a key would take the tap") };
     assert_eq!(cover.kind, "keyboard");
     assert_eq!(tap(KEYBOARD, "", "LinearLayout", (0, 363, 720, 532)), Ok((360, 447)));
+}
+
+/// #4735: Gboard floating at [202,636][697,1104], with the strip of the navigation bar it draws.
+/// The native reader gave the window this same box on that screen.
+#[test]
+fn a_floating_keyboard_is_the_box_around_what_takes_touches_in_its_window() {
+    let floating = crate::Bounds { x: 0, y: 636, width: 720, height: 644 };
+    assert_eq!(keyboards(FLOATING), [floating]);
+    // A field under it is refused by name, and the Save label above it is tapped in its middle.
+    let Err(Blocked::Covered(cover)) = tap(FLOATING, "", "EditText", (96, 803, 624, 920)) else { panic!("a key would take the tap") };
+    assert_eq!(cover.kind, "keyboard");
+    assert_eq!(tap(FLOATING, "", "TextView", (504, 92, 568, 132)), Ok((536, 112)));
+    let region = "touchable region=SkRegion((202,636,697,1104)(0,1232,720,1280))";
+    assert_eq!(FLOATING.matches(region).count(), 1);
+    let with = |new: &str| keyboards(&FLOATING.replace(region, new));
+    assert_eq!(with("touchable region=SkRegion((202,636,697,1104))"), [crate::Bounds { x: 202, y: 636, width: 495, height: 468 }]);
+    for none in ["touchable region=SkRegion()", "touchable region=SkRegion((1,2,3))", "touchable region=SkRegion((0,1300,720,1400))", ""] {
+        assert!(with(none).is_empty(), "{none:?}");
+    }
+    assert!(keyboards(&FLOATING.replace("    mDisplayId=0 mSession", "    mDisplayId=2 mSession")).is_empty(), "on another display");
+    let hidden = |l: &str| if l.contains(" type=ime ") { l.replace("visible=true", "visible=false") } else { l.to_owned() } + "\n";
+    assert!(keyboards(&FLOATING.lines().map(hidden).collect::<String>()).is_empty(), "hidden");
+    // A docked keyboard's box is its source's, whatever its window's region is.
+    let docked = KEYBOARD.replace(END, &format!("    mDisplayId=0 mSession=Session{{1}}\n    {region}\n{END}"));
+    assert_eq!(keyboards(&docked), keyboards(KEYBOARD));
 }
 
 /// `READ` run by a shell with the device's commands standing in (functions printing the recorded

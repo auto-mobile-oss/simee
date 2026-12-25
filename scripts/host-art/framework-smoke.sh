@@ -56,8 +56,8 @@ fi
 
 # Each API call in its own process, so a native crash only loses that one.
 calls=(uri textutils arraymap bundle log sparsearray rect color systemclock systemproperties looper
-  handlerthread parcel bundleparcel matrix path bitmap pixels canvas paint glyphs motionevent build
-  sqlite json spannable)
+  handlerthread parcel bundleparcel matrix path bitmap pixels canvas paint glyphs staticlayout
+  motionevent build sqlite json spannable)
 works=0
 for c in "${calls[@]}"; do
   line=$(vm --calls "$c" 2>>"$out/calls.log" | grep "^call ") || line="call $c CRASHED (calls.log)"

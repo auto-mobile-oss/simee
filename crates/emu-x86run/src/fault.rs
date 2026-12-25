@@ -179,7 +179,7 @@ extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut 
     // (sigaction(2): a code of the kernel's is over 0).
     // SAFETY: and a siginfo_t.
     let sent = unsafe { (*info).si_code } <= 0;
-    if sent || !claim(signal, regs) {
+    if sent || (!claim(signal, regs) && !crate::vector::claim(signal, regs)) {
         pass_on(signal, info, context);
     }
 }

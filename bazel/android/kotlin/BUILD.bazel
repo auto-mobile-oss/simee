@@ -2,9 +2,11 @@ load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain", "kt_compiler_plugi
 
 package(default_visibility = ["//visibility:public"])
 
-# The compiler options of every module.
+# The compiler options of every module. Lambdas are `invokedynamic`, kotlinc's own default;
+# rules_kotlin's is a class for each (#4731).
 kt_kotlinc_options(
     name = "kotlinc_options",
+    x_lambdas = "indy",
     x_optin = [
         "androidx.compose.material3.ExperimentalMaterial3Api",
         "androidx.media3.common.util.UnstableApi",

@@ -129,9 +129,14 @@ pub fn linear(case: &Case, now: &Outcome, a: &Access) -> u64 {
 }
 
 /// Whether the memory operand is only read, where it is the first operand.
-fn only_reads(op: Op) -> bool {
+fn only_reads(insn: &Insn) -> bool {
     use Op::*;
-    matches!(op, Cmp | Test | Bt | Push | Call | Jmp | Mul | Imul | Div | Idiv | Bound | Xlatb)
+    let op = insn.op();
+    if crate::forms::group(insn) == crate::forms::Group::X87 {
+        return !matches!(op, Fst | Fstp | Fist | Fistp | Fisttp | Fbstp | Fnstcw | Fnstsw | Fnstenv | Fnsave);
+    }
+    matches!(op, Fxrstor | Fxrstor64 | Ldmxcsr)
+        || matches!(op, Cmp | Test | Bt | Push | Call | Jmp | Mul | Imul | Div | Idiv | Bound | Xlatb)
         || matches!(op, Cmpsb | Cmpsw | Cmpsd | Cmpsq | Lodsb | Lodsw | Lodsd | Lodsq | Outsb | Outsw | Outsd)
 }
 
@@ -175,7 +180,7 @@ pub fn accesses(case: &Case, insn: &Insn, now: &Outcome) -> Vec<Access> {
             _ if on_stack => Reg::SS,
             _ => Reg::DS,
         };
-        let access = Access { seg, offset: at, size: m.size.into(), write: n == 0 && !only_reads(insn.op()) };
+        let access = Access { seg, offset: at, size: m.size.into(), write: n == 0 && !only_reads(insn) };
         if insn.op() == Op::Bound {
             // The lower and the upper bound.
             let size = access.size / 2;
@@ -307,6 +312,13 @@ mod tests {
         assert_eq!(all("64 user code=3808 rax=4000"), [(0x4000, 1, false)]);
         assert_eq!(all("64 user code=d7 rbx=4000 rax=1234"), [(0x4034, 1, false)]);
         assert_eq!(all("64 user code=0fbb08 rax=4004 rcx=ffffffff"), [(0x4000, 4, true)]);
+        // fld dword [rax], fadd dword [rax], fst dword [rax], fxrstor [rax], movaps [rax], xmm0, addps xmm0, [rax]
+        assert_eq!(all("64 user code=d900 rax=4000"), [(0x4000, 4, false)]);
+        assert_eq!(all("64 user code=d800 rax=4000"), [(0x4000, 4, false)]);
+        assert_eq!(all("64 user code=d910 rax=4000"), [(0x4000, 4, true)]);
+        assert_eq!(all("64 user code=0fae08 rax=4000"), [(0x4000, 512, false)]);
+        assert_eq!(all("64 user code=0f2900 rax=4000"), [(0x4000, 16, true)]);
+        assert_eq!(all("64 user code=0f5800 rax=4000"), [(0x4000, 16, false)]);
         // bound eax, [ebx]
         assert_eq!(all("32 user code=6203 rbx=4000"), [(0x4000, 4, false), (0x4004, 4, false)]);
         // push [rax], pop [rsp], call [rax], ret, each through the stack at 4800
