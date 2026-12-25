@@ -6,6 +6,7 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 `idle.rs`, `link.rs`, `mailbox.rs`, `smc.rs` and `smp.rs` are empty, for the piece that owns each.
 
 - `check.rs` (`EMU_X86_CHECK=1`: each block interpreted too, and compared)
+- `count.rs` (`EMU_X86_COUNT=1`: how blocks end, and what is interpreted and why)
 - `idle.rs` (`hlt`: waiting for an interrupt or the timer)
 - `irq.rs` (a vCPU's local APIC, what others leave for it, its request word, and the interrupt it takes next)
 - `lib.rs` (`Machine` with its `Config`, the `Board` and `Clock` it is given, `Message`, `End` and `Counters`)

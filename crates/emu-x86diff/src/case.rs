@@ -5,9 +5,8 @@ use std::fmt::{self, Display, Write as _};
 use std::str::FromStr;
 
 use emu_x86cpu::{Activity, Blocked, CpuState, Fpu, Msrs, Segment, cr0, cr4, efer, msr, rflags};
-use emu_x86dec::{Insn, Mode, decode};
+use emu_x86dec::{Insn, Mode, Model, decode};
 
-use crate::forms::offered;
 use crate::layout::{self, selector};
 
 /// The most instructions in a case.
@@ -158,19 +157,33 @@ impl Case {
 
     /// The instructions in order, as the guest's CPU model decodes them; it ends at bytes that are none.
     pub fn instructions(&self) -> Vec<Insn> {
+        self.instructions_from(0)
+    }
+
+    /// The same from the byte `at` on, which may be inside one of them.
+    pub fn instructions_from(&self, mut at: usize) -> Vec<Insn> {
         let mut out = Vec::new();
-        let mut at = 0;
         while at < self.code.len() {
             // Past the end is `int3`, as in memory: an incomplete instruction goes on into it.
             let mut bytes = [layout::FILL; 15];
             let rest = &self.code[at..];
             let len = rest.len().min(15);
             bytes[..len].copy_from_slice(&rest[..len]);
-            let Ok(insn) = decode(&offered(), self.mode, &bytes, self.at + at as u64) else { break };
+            let Ok(insn) = decode(&Model::ANDROID, self.mode, &bytes, self.at + at as u64) else { break };
             at += insn.len();
             out.push(insn);
         }
         out
+    }
+
+    /// What a data page holds at `at` before the case runs; `None` where there is none.
+    pub fn byte(&self, at: u64) -> Option<u8> {
+        let at = layout::home(at);
+        let brought = self.memory.iter().rev().find_map(|(from, bytes)| {
+            let is_here = |n: usize| layout::home(from.wrapping_add(n as u64)) == at;
+            (0..bytes.len()).rev().find(|&n| is_here(n)).map(|n| bytes[n])
+        });
+        brought.or_else(|| layout::Page::at(at).map(|(n, page)| page.initial(n)[(at - page.linear) as usize]))
     }
 
     /// The address after the last byte of code.

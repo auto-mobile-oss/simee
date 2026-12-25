@@ -243,7 +243,7 @@ pub(crate) fn probe<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, si
     probe_at(s, env, (s.is_64bit(), at), by(s), size)
 }
 
-/// Raises what a write of `size` bytes at a linear address of the running code would, and writes nothing.
+/// Raises what a write at a linear address of the running code would.
 pub(crate) fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, size: usize) -> Result<(), Exception> {
     probe_at(s, env, (s.is_64bit(), at), by, size)
 }

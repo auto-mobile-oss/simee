@@ -246,7 +246,14 @@ pub fn first_word(frame: u64) -> u64 {
 
 /// A block that loads 8 bytes from [rcx] into rax and asks for the interpreter. The guest's load is at 0, the rest at 3.
 pub fn load(rig: &mut Rig, mode: CodeMode) -> Block {
-    let code: &[u8] = if mode.cpl() == 3 || mode.has(CodeMode::USER_PAGES) {
+    let code: &[u8] = if mode.cpl() < 3 && mode.has(CodeMode::USER_PAGES) {
+        let word = area::access(mode, 8, false, false);
+        let mut code = code!(check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"), mark!(1), "call qword ptr gs:[{INTERPRET}]";
+            TABLE = area::BOTH_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+        .to_vec();
+        put_word(&mut code, word);
+        code.leak()
+    } else if mode.cpl() == 3 {
         let word = area::access(mode, 8, false, false);
         let mut code = code!(check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"), mark!(1), "call qword ptr gs:[{INTERPRET}]";
             TABLE = area::USER_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)

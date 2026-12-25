@@ -12,6 +12,11 @@ pub trait Engine {
     /// Runs each case from its own state. The answers are in the cases' order.
     fn run(&mut self, cases: &[Case]) -> Vec<Outcome>;
 
+    /// Why no answer from here on means anything, once that is so. A run ends there.
+    fn broken(&self) -> Option<String> {
+        None
+    }
+
     fn run_one(&mut self, case: &Case) -> Outcome {
         self.run(std::slice::from_ref(case)).pop().unwrap_or_else(|| Outcome::only(End::Unsupported("no answer".into())))
     }
@@ -63,13 +68,6 @@ impl<E: Engine, F: FnMut(&Insn, &Case, &mut Outcome)> Planted<E, F> {
 
 /// The bytes that differ from `case`'s memory after `writes`, as an engine reports them.
 fn merged(case: &Case, writes: &[(u64, Vec<u8>)]) -> Vec<(u64, Vec<u8>)> {
-    let initial = |at: u64| {
-        let brought = case.memory.iter().rev().find_map(|(from, bytes)| {
-            let offset = usize::try_from(at.wrapping_sub(*from)).ok()?;
-            bytes.get(offset).copied()
-        });
-        brought.or_else(|| crate::layout::Page::at(at).map(|(n, page)| page.initial(n)[(at - page.linear) as usize]))
-    };
     let mut last = std::collections::BTreeMap::new();
     for (at, bytes) in writes {
         for (n, &byte) in bytes.iter().enumerate() {
@@ -77,7 +75,7 @@ fn merged(case: &Case, writes: &[(u64, Vec<u8>)]) -> Vec<(u64, Vec<u8>)> {
         }
     }
     let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
-    for (at, byte) in last.into_iter().filter(|&(at, byte)| initial(at) != Some(byte)) {
+    for (at, byte) in last.into_iter().filter(|&(at, byte)| case.byte(at) != Some(byte)) {
         match out.last_mut() {
             Some((start, run)) if *start + run.len() as u64 == at => run.push(byte),
             _ => out.push((at, vec![byte])),
@@ -93,5 +91,9 @@ impl<E: Engine, F: FnMut(&Insn, &Case, &mut Outcome)> Engine for Planted<E, F> {
 
     fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
         cases.iter().map(|case| self.run_steps(case)).collect()
+    }
+
+    fn broken(&self) -> Option<String> {
+        self.inner.broken()
     }
 }

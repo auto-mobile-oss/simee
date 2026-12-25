@@ -5,6 +5,8 @@
 //! by [`Host`] under the same lock, so it happens in the order the cache decided it.
 
 use std::ops::Range;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use emu_x86gen::{Key, Point, Unit};
@@ -95,6 +97,8 @@ pub struct Cache {
     table: Table,
     lines: Lines,
     books: Mutex<Books>,
+    /// See [`Cache::removals`].
+    removals: AtomicU64,
     cpus: usize,
 }
 
@@ -136,7 +140,7 @@ impl Cache {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
         let books = Books::new(Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
-        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), cpus })
+        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), removals: AtomicU64::new(0), cpus })
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -268,6 +272,14 @@ impl Cache {
     fn make_forget(&self, host: &dyn Host) {
         host.serialize();
         (0..self.cpus).for_each(|c| host.forget(c));
+        // Release: who sees it gets to none of them. And before `unmark`: who finds a page without marks sees it.
+        self.removals.fetch_add(1, Release);
+    }
+
+    /// Another number after each time that blocks were forgotten. While it is the one from before a [`Cache::find`], a vCPU that ran
+    /// that block and went on from there is in a block that [`Cache::still_has`], as far as somebody who got a write tag has to know.
+    pub fn removals(&self) -> u64 {
+        self.removals.load(Acquire)
     }
 
     /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away.

@@ -147,7 +147,8 @@ fn speed_of_a_null_system_call() {
             a.mov(eax, ebx)?;
             a.xor(edx, edx)?;
             a.wrmsr()?;
-            wrmsr(a, FMASK, 0x200)?;
+            // IF and AC, as every kernel has them that may use SMAP.
+            wrmsr(a, FMASK, 0x4_0200)?;
             // To user mode, which may use ports: IOPL is 3.
             a.lea(rax, qword_ptr(user))?;
             a.push(i32::from(UDATA))?;
@@ -161,6 +162,63 @@ fn speed_of_a_null_system_call() {
         };
         let (ns, counters) = time(engine, rounds(engine, 200_000, 2_000_000), |_| (), before, |a| a.syscall());
         println!("{engine:?}: {ns:.0} ns for a system call, {counters:?}");
+    }
+}
+
+/// `spin_lock_irqsave` and its other half, without the lock.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_interrupts_off_and_on() {
+    for engine in engines() {
+        let body = |a: &mut CodeAssembler| {
+            a.pushfq()?;
+            a.pop(rbx)?;
+            a.cli()?;
+            a.sti()?;
+            a.nop()
+        };
+        let (ns, _) = time(engine, rounds(engine, 200_000, 4_000_000), |_| (), |_| Ok(()), body);
+        println!("{engine:?}: {ns:.1} ns for pushfq, cli and sti");
+    }
+}
+
+/// What a kernel and a C library do most of what else isn't arithmetic: a copied page, a few bytes, a clock, a critical section and
+/// bits in memory.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_what_a_kernel_does() {
+    type Body = fn(&mut CodeAssembler) -> Result<(), IcedError>;
+    let all: [(&str, Body); 5] = [
+        ("a page copied by rep movsq", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(rdi, 0x20_8000u64)?;
+            a.mov(ecx, 512)?;
+            a.rep().movsq()
+        }),
+        ("7 bytes copied by rep movsb", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(rdi, 0x20_8000u64)?;
+            a.mov(ecx, 7)?;
+            a.rep().movsb()
+        }),
+        ("rdtsc", |a| a.rdtsc()),
+        ("pushfq, cli and popfq", |a| {
+            a.pushfq()?;
+            a.cli()?;
+            a.popfq()
+        }),
+        ("bts and btr in memory by a register", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(eax, 77)?;
+            a.bts(qword_ptr(rsi), rax)?;
+            a.btr(qword_ptr(rsi), rax)
+        }),
+    ];
+    for engine in engines() {
+        for (what, body) in all {
+            let (ns, _) = time(engine, rounds(engine, 50_000, 1_000_000), |_| (), |_| Ok(()), body);
+            println!("{engine:?}: {ns:.1} ns for {what}");
+        }
     }
 }
 

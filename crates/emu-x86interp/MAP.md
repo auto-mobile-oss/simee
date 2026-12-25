@@ -3,7 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The interpreter of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 7 and 8).
-The integer core and the system instructions are built; SSE, MMX and x87 are a module with an empty `step`, for the piece that owns it.
+The integer core, the system instructions, SSE, MMX and x87 are built; task switches aren't.
 
 - `access.rs` (what the groups share: registers by width, operands, segment, canonical and alignment checks, the `Stack` pointer of an instruction that pushes or pops, near branch targets, the TSS's port permissions)
 - `alu.rs` (integer arithmetic, logic, shifts, multiply and divide, bit tests, decimal adjustment, flag instructions)

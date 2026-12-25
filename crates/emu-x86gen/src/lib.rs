@@ -4,7 +4,7 @@
 //! it builds and is tested on every host.
 //!
 //! [`generate`] translates 64-bit code: integer, SSE, MMX and x87 instructions. A block ends before an instruction it
-//! doesn't know, with a call of [`area::stub::INTERPRET`]. Not built yet: one check for several accesses (`group.rs`).
+//! doesn't know, through [`area::stub::LEAVE`]. Not built yet: one check for several accesses (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -46,7 +46,11 @@
 //! | [`INTERPRET`](area::stub::INTERPRET) | `call` | | | never |
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
+//! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
+//! | [`LEAVE`](area::stub::LEAVE) | `jmp` | | guest address of an instruction for the interpreter | never |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
+//! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
+//! | [`SYSRET`](area::stub::SYSRET) | `jmp` | | guest rcx | never |
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
@@ -55,6 +59,31 @@
 //! **The CPU has the guest's x87 and MMX registers only after `X87`**: a block calls it before its first instruction that uses
 //! them, whatever ran before the block. They then stay to the block's end, also when a call of `MISS` or `POLL` comes back. So a guest
 //! that doesn't use them doesn't pay for them when it goes in and out.
+//!
+//! ## `syscall` and `sysretq`
+//!
+//! What they do depends on registers that only the interpreter changes. The runtime works that out when one has changed, and
+//! says in [`area::SYSCALL_MODE`] and [`area::SYSRET_MODE`] which mode they lead to, or 0 when the interpreter has to run them.
+//! `SYSCALL` takes over with guest rcx written already and the flags in the host's. `SYSRET` takes them from guest r11, so the
+//! host's are free. Before that the block looks that guest r11 has none of the bits in [`area::HELD_FLAGS`], and that
+//! rcx is canonical. Both stubs then go on as `INDIRECT` does.
+//!
+//! ## `rep movs` and `rep stos`
+//!
+//! `STRING` runs one with 64-bit addresses, a page's piece at a time, on what the first-level TLB has. It moves guest rcx, rsi and
+//! rdi with each piece, so the guest's state is right whenever it comes back, which it does in one of three ways:
+//!
+//! - ZF is 1: the count ran out.
+//! - ZF is 0 and r11 isn't 0: a page isn't in the TLB, and r10 and r11 are what `MISS` takes for it. The block calls that and `STRING`
+//!   again. Two pages may share an entry, so it doesn't do this for ever.
+//! - ZF is 0 and r11 is 0: it is the interpreter's. DF is on, an element crosses a page, or somebody wants the vCPU.
+//!
+//! r10 and r11 are lost otherwise.
+//!
+//! ## `sti`
+//!
+//! Interrupts wait for one more instruction, and so does everything here: `CpuState::blocked` says so while that instruction runs,
+//! unless it can neither fault nor leave the block. The vCPU's loop takes no interrupt then and has the interpreter finish it.
 //!
 //! ## Memory
 //!
@@ -118,7 +147,7 @@
 //!   that guest instruction; it runs again from its start, by the interpreter or as a new block.
 //! - Points are needed where `MISS`, `POLL` or `INTERPRET` is called, at each access through the kept
 //!   entry, and at each host instruction that can raise #DE, #XM, #MF or a misaligned operand's #GP.
-//!   `EXIT` and `INDIRECT` need none: RIP is r11, and the flags are the host's. `X87` always comes back.
+//!   `EXIT`, `LEAVE` and `INDIRECT` need none: RIP is r11, and the flags are the host's. `X87` always comes back.
 //! - [`FlagsAt::Host`] means the host's flags as they are at the faulting instruction or at the `call`. After a
 //!   check has compared they are no longer the guest's.
 //! - [`FlagsAt::Saved`] means [`area::SAVED_FLAGS`], in the form `lahf` and `seto al` give:
@@ -155,8 +184,8 @@
 //!
 //! - A guest call's exit is a host `call` to the target or its landing. The return address it pushed stays
 //!   on the stack below what the landing pushes, and is there when the callee returns.
-//! - An exit goes to a block **for the same `CodeMode`**. After an instruction that changes the mode (`stac`,
-//!   `clac`), go on through `INDIRECT` with the new mode.
+//! - An exit goes to a block **for the same `CodeMode`**. After an instruction that changed the mode (`stac`,
+//!   `clac`) the block goes on in the new one, and leaves through `INDIRECT` with it, unless it is back in its own.
 //! - **An indirect target is canonical** when it gets to `INDIRECT` or a host `ret`: generated code looks, and leaves
 //!   the instruction to the interpreter otherwise. Going to one that isn't is #GP at the branch, with rsp as it was.
 //! - `INDIRECT` looks in the jump cache for the address and the mode, and polls: the code before it needs no
@@ -176,6 +205,7 @@
 //!   callee may have changed what is mapped here.
 
 mod alu;
+mod count;
 mod emit;
 mod flags;
 mod flow;
@@ -185,6 +215,7 @@ mod mem;
 mod regs;
 mod vector;
 
+pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
 
@@ -205,10 +236,14 @@ pub struct Key {
     pub mode: CodeMode,
 }
 
-/// Host instructions the generator may use besides x86-64-v2.
+/// Host instructions the generator may use besides x86-64-v2, and what else is one choice for all blocks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostCpu {
     pub bmi2: bool,
+    /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
+    pub tsc: bool,
+    /// Blocks count their runs and exits: [`Tally`].
+    pub count: bool,
 }
 
 /// A block's host code, before it has an address.
@@ -259,7 +294,7 @@ pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, sour
 
 /// [`generate`], adding to `counts` how it kept the guest's flags.
 pub fn generate_counting(
-    _: HostCpu,
+    host: HostCpu,
     model: &Model,
     key: &Key,
     page: Option<u32>,
@@ -270,7 +305,7 @@ pub fn generate_counting(
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
-    let (block, unknown) = decode(model, key, source);
+    let (block, unknown) = decode(host, model, key, source);
     if block.is_empty() {
         return Err(Interpret);
     }
@@ -280,6 +315,7 @@ pub fn generate_counting(
     counts.blocks += 1;
     counts.instructions += block.len() as u64;
     let mut g = Gen {
+        host,
         asm: Asm { code: &mut out.code },
         exits: &mut out.exits,
         points: &mut out.points,
@@ -288,26 +324,35 @@ pub fn generate_counting(
         flags: Flags::HOST,
         guest: 0,
         kept: false,
+        mode: key.mode,
+        held: false,
         x87: false,
         cold: Vec::with_capacity(16),
     };
+    g.tally_block(&block);
     let mut ended = false;
-    for d in &block {
+    for (i, d) in block.iter().enumerate() {
         if let Kind::Flow(flow) = d.shape.kind {
             g.branch(d, flow);
             ended = true;
         } else {
-            g.instruction(d);
+            g.instruction(d, block.get(i + 1));
+            if d.shape.kind != Kind::Release {
+                g.let_go();
+            }
         }
         g.guest += d.insn.len() as u16;
     }
     out.source_len = g.guest;
-    if unknown {
+    // What an `sti` holds back waits for the next instruction, which isn't here.
+    if unknown || g.held {
+        g.tally(Tally::Interpret, 1);
         g.interpret();
     } else if !ended {
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
     g.counts.hot += u64::from(g.asm.here());
+    g.mode = key.mode;
     let outer = page.map(|number| g.outer(number));
     g.finish();
     out.outer = outer;
@@ -315,7 +360,7 @@ pub fn generate_counting(
 }
 
 /// The block's instructions, and whether it ends before one that is the interpreter's.
-fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
     let mut block: Vec<Decoded> = Vec::with_capacity(16);
     let mut at = 0;
     let mut unknown = false;
@@ -324,6 +369,10 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
         let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
             let raw = Raw::new(&bytes[..insn.len()]);
             let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
+            let counts = matches!(shape.kind, Kind::Counter { .. });
+            if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
+                return None;
+            }
             Some(Decoded { insn, raw, shape, flags_wanted: true })
         });
         let Some(d) = decoded else {
@@ -348,6 +397,7 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
 
 /// A block being translated.
 struct Gen<'a> {
+    host: HostCpu,
     asm: Asm<'a>,
     exits: &'a mut Vec<Exit>,
     points: &'a mut Vec<Point>,
@@ -359,6 +409,10 @@ struct Gen<'a> {
     guest: u16,
     /// Its last check used the entry kept for the stack.
     kept: bool,
+    /// The guest's mode by now: the block's own until a `stac` or `clac`.
+    mode: CodeMode,
+    /// `CpuState::blocked` may say that the instruction being translated is the one after an `sti`.
+    held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
     cold: Vec<OutOfLine>,
@@ -400,7 +454,7 @@ pub mod area {
         pub const MISS: usize = 0x880;
         /// [`super::REQUEST`] isn't 0.
         pub const POLL: usize = 0x888;
-        /// The instruction at the point is for the interpreter.
+        /// The instruction at the point is for the interpreter. [`LEAVE`] says the same without a point, which takes time to look up.
         pub const INTERPRET: usize = 0x890;
         /// An exit that isn't linked.
         pub const EXIT: usize = 0x898;
@@ -408,28 +462,52 @@ pub mod area {
         pub const INDIRECT: usize = 0x8a0;
         /// The guest's x87 registers have to be in the CPU.
         pub const X87: usize = 0x8b0;
+        /// A guest's `syscall`, and its `sysretq`.
+        pub const SYSCALL: usize = 0x8b8;
+        pub const SYSRET: usize = 0x8c0;
+        /// `rep movs` and `rep stos`.
+        pub const STRING: usize = 0x8e0;
+        /// The instruction at the address in r11 is for the interpreter.
+        pub const LEAVE: usize = 0x8e8;
     }
+
+    /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
+    pub const SYSCALL_MODE: usize = 0x8c8;
+    pub const SYSRET_MODE: usize = 0x8d0;
+    /// The flags that only the interpreter turns on: TF for a single step, AC for another mode, and IF while an interrupt
+    /// waits for that.
+    pub const HELD_FLAGS: usize = 0x8d8;
 
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8c0;
+    pub const RUNTIME: usize = 0x8f0;
+
+    /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
+    pub const TALLY: usize = 0xe80;
 
     /// 512 TLB entries of 32 bytes.
     pub const KERNEL_TLB: usize = 0x1000;
-    /// The 32-bit numbers of the pages that hold code, 1,024 of them: [`page_offset`].
+    /// The 32-bit numbers of the pages that hold code, [`PAGES`] of them: [`page_offset`].
     pub const KERNEL_PAGES: usize = 0x5000;
-    /// The jump cache, 1,024 entries of 16 bytes: the guest address, then the low 32 bits
+    /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
     /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
     /// says which entry an address has.
-    pub const KERNEL_JUMPS: usize = 0x6000;
+    pub const KERNEL_JUMPS: usize = 0x9000;
     /// The current process's part, which has the same three tables. What comes before it is mapped again
     /// in front of every process's.
-    pub const USER: usize = 0xa000;
+    pub const USER: usize = 0x1_9000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
-    pub const USER_JUMPS: usize = USER + 0x5000;
-    pub const LEN: usize = USER + 0x9000;
+    pub const USER_JUMPS: usize = USER + 0x8000;
+    /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
+    /// kinds, so no other code may look in it.
+    pub const BOTH_TLB: usize = USER + 0x1_8000;
+    pub const LEN: usize = USER + 0x1_c000;
+
+    /// How many page numbers each table has, and how many jumps each jump cache.
+    pub const PAGES: usize = 4096;
+    pub const JUMPS: usize = 4096;
 
     /// How many entries each TLB has.
     pub const TLB_ENTRIES: u32 = 512;
@@ -444,6 +522,8 @@ pub mod area {
     pub const ACCESS_USER: u32 = 1 << 18;
     /// Keep the page for the stack.
     pub const ACCESS_KEPT: u32 = 1 << 19;
+    /// For [`stub::STRING`]: the elements come from rsi, not from rax.
+    pub const ACCESS_MOVES: u32 = 1 << 20;
 
     /// The word [`stub::MISS`] takes in r11d for an access of `size` bytes, 1 to 4096, by code of `mode`.
     /// `kept` asks for the page to be kept for the stack.
@@ -460,13 +540,17 @@ pub mod area {
 
     /// Where the number of the page `va` is in is, from [`KERNEL_PAGES`] or, for CPL 3, [`USER_PAGES`].
     pub const fn page_offset(va: u64) -> usize {
-        (va >> 12 & 1023) as usize * 4
+        (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`].
+    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
+    /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
     pub const fn jump_offset(va: u64) -> usize {
-        ((va ^ va >> 10) & 0x3ff0) as usize
+        (va ^ va >> 12) as usize & (JUMPS - 1) << 4
     }
+
+    /// The addresses of a page are 16 bytes apart in as many entries.
+    pub const JUMPS_IN_PAGE: usize = 256;
 }
 
 #[cfg(test)]

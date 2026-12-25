@@ -2941,6 +2941,23 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
     callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
+### The GPU driver in first-stage init, x86 (#4983)
+
+On an x86_64 image whose kernel is 6.12 or later (API 37), the kernel's memory self-test
+(`test_meminit.ko`) holds `dlkm_loader` for 1.7 to 3.8 s, so `virtio-gpu.ko` loads after
+surfaceflinger first wants a GPU; it aborts (`Could not initialize Vulkan RenderEngine!`) and init
+restarts it 5 s later. emu now adds `virtio-gpu.ko` and its dependencies to the ramdisk archive
+`-balloon` uses (`emu_avd::balloon_driver::gpu`), so first-stage init loads it before surfaceflinger
+starts. The rule reads the image: the module must be in `system_dlkm`, `vendor_dlkm` or vendor's
+`/lib/modules`, and its vermagic must name a 6.12 or later kernel (API 36's 6.6 spends 0.1 s in the
+test and needs nothing). A missing module or dependency is one line on stderr and the boot goes on as
+before. arm64 is left alone until somebody has tried it on a Mac. Not done: blocking the test with
+`module_blacklist=test_meminit`, which makes `dlkm_loader` fail its last check and keeps
+`bt_vhci_forwarder` from starting.
+
+Measured in the issue (GitHub runner, KVM, 37.2 `default`, 4 CPUs, 4096 MB, arms taking turns, medians
+of 6): boot completed 18.0 s (17.7 to 18.1) before, 13.2 s (12.9 to 13.4) with the driver loaded early.
+
 ### Post-boot tail of a golden clone (#2720)
 
 What a clone of a settled golden does between `sys.boot_completed` and settled (the API's

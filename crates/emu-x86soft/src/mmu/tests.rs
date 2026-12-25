@@ -5,7 +5,7 @@ use emu_hvf::GuestRam;
 use emu_lapic::{BASE_ADDRESS, BASE_BSP, BASE_ENABLE, BASE_X2APIC, Lapic};
 use emu_x86cpu::{Segment, cr4, efer, seg};
 use emu_x86walk::tlb::{self, answers, entry};
-use emu_x86walk::{DIRTY, PAGE_SIZE, PRESENT, USER, WRITABLE};
+use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, USER, WRITABLE};
 
 use super::*;
 use crate::{Clock, Message};
@@ -170,7 +170,7 @@ fn a_walk_sets_the_bits_and_an_entry_stays_until_its_flush() {
     r.word(0x8_1000, 0x2222);
     let pte = TABLE + 0x80 * 8;
     assert_eq!(read(&mut b, &s, 0x8_0000), Ok(0x1111));
-    assert_eq!(r.peek(pte) & (DIRTY | emu_x86walk::ACCESSED), emu_x86walk::ACCESSED);
+    assert_eq!(r.peek(pte) & (DIRTY | ACCESSED), ACCESSED);
     b.write(&s, 0x8_0008, By::Supervisor, &[7]).expect("writable");
     assert_eq!((r.peek(0x8_0008), r.peek(pte) & DIRTY), (7, DIRTY), "the first write walks again");
     let walks = b.counters.walks;
@@ -180,6 +180,82 @@ fn a_walk_sets_the_bits_and_an_entry_stays_until_its_flush() {
     assert_eq!(read(&mut b, &s, 0x8_0000), Ok(0x1111), "as a CPU would");
     b.flush(&s, tlb::invlpg(0x8_0000, 0));
     assert_eq!(read(&mut b, &s, 0x8_0000), Ok(0x2222));
+}
+
+/// Whatever a shortcut finds, a walk from the root finds in the same tables, with nothing to write.
+#[test]
+fn a_shortcut_finds_what_the_walk_does() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) % n
+    };
+    let r = Rig::new(1);
+    let memory: &Memory = &r.inner.memory;
+    let mut b = r.bus(0);
+    let (mut found, mut left) = (0, 0);
+    // Three tables of the last level, for two addresses 2 MiB apart in each of two trees.
+    let leaves = [0x6000u64, 0x7000, 0x8000];
+    for step in 0..200_000u64 {
+        let tree = random(2);
+        let (root, directory) = (0x1_0000 + tree * 0x1_0000, 0x1_2000 + tree * 0x1_0000);
+        let mut s = kernel();
+        s.cr3 = root;
+        if random(20) == 0 {
+            s.msr.efer &= !efer::NXE;
+        }
+        s.cr0 ^= if random(8) == 0 { cr0::WP } else { 0 };
+        // The directories are 128 apart from the second on, so they share a slot of the shortcuts.
+        let (which, page) = ([0, 1, 64][random(3) as usize], random(4));
+        let va = which << 21 | page << 12;
+        // Every entry there is.
+        let all = || -> Vec<u64> {
+            let leaves = leaves.iter().flat_map(|table| (0..4).map(move |i| table + i * 8));
+            let directory = [0, 1, 64].map(|i| directory + i * 8);
+            leaves.chain(directory).chain([root, root + 0x1000]).map(|at| r.peek(at)).collect()
+        };
+        let bits = |random: &mut dyn FnMut(u64) -> u64| {
+            let ones = [PRESENT, WRITABLE, USER, ACCESSED, DIRTY].map(|bit| if random(8) == 0 { 0 } else { bit });
+            ones.iter().sum::<u64>() | if random(16) == 0 { NO_EXECUTE } else { 0 } | if random(40) == 0 { 1 << 51 } else { 0 }
+        };
+        match random(12) {
+            // The last level takes effect at once: nothing of it is kept.
+            0..=2 => r.word(leaves[random(3) as usize] + page * 8, (0x4_0000 + (random(16) << 12)) | bits(&mut random)),
+            3 => {
+                r.word(root, (root + 0x1000) | bits(&mut random) & !(1 << 51));
+                r.word(root + 0x1000, directory | bits(&mut random));
+                let large = if random(6) == 0 { PAGE_SIZE } else { 0 };
+                r.word(directory + which * 8, if large == 0 { leaves[random(3) as usize] } else { 0 } | large | bits(&mut random));
+                b.flush(&s, tlb::invlpg(va, 0));
+            }
+            _ => {
+                let access = Access {
+                    kind: [Operation::Read, Operation::Write, Operation::Fetch][random(3) as usize],
+                    by: [By::Supervisor, By::User][random(2) as usize],
+                };
+                let paging = b.paging(&s);
+                let answer = b.shortcuts.find(memory, &paging, va, access);
+                let before = all();
+                let outcome = walk(&mut &*memory, &paging, va, access);
+                let after = all();
+                match (answer, outcome) {
+                    (Some(page), _) => {
+                        assert_eq!((outcome, before == after), (Outcome::Mapped(page), true), "step {step}: {access:?} to {va:#x}");
+                        found += 1;
+                    }
+                    // Some bit was missing in the tables, and is there now.
+                    (None, Outcome::Mapped(page)) if page.size == Size::Small => {
+                        assert_eq!(b.shortcuts.find(memory, &paging, va, access), Some(page), "step {step}");
+                        left += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(found > 10_000 && left > 1_000, "{found} {left}");
 }
 
 #[test]

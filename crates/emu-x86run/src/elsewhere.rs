@@ -5,9 +5,9 @@ use std::convert::Infallible;
 use std::time::Instant;
 
 use emu_x86cache::{Block, PageId, Patch};
-use emu_x86cpu::{CpuState, Exception};
+use emu_x86cpu::{CodeMode, CpuState, Exception};
 use emu_x86dec::Insn;
-use emu_x86gen::Key;
+use emu_x86gen::{Key, Tally};
 use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::{Blocks, Error, HostPage, Left, Memory};
@@ -100,6 +100,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn why_no_jump(&self, _va: u64, _mode: CodeMode) -> &'static str {
+        match self.never {}
+    }
+
     pub fn set_jump(&mut self, _key: &Key, _block: Block) {
         match self.never {}
     }
@@ -124,7 +128,19 @@ impl Area {
         match self.never {}
     }
 
+    pub fn hold_interrupt(&mut self, _waits: bool) {
+        match self.never {}
+    }
+
+    pub fn tally(&self, _what: Tally) -> u64 {
+        match self.never {}
+    }
+
     pub fn run(&mut self, _code: &CodeMemory, _memory: &Memory, _blocks: &dyn Blocks, _at: Block) -> Left {
+        match self.never {}
+    }
+
+    pub fn run_known(&mut self, _code: &CodeMemory, _memory: &Memory, _blocks: &dyn Blocks) -> Option<Left> {
         match self.never {}
     }
 
