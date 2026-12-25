@@ -137,11 +137,6 @@ impl How {
     }
 }
 
-/// Whether to run everything: see the top.
-fn full() -> bool {
-    std::env::var("SIMEE_X86_FULL").is_ok_and(|n| n != "0")
-}
-
 /// Every mode with so many vCPUs, but more than 2 only in a full run.
 fn ways(cpus: &[usize]) -> Vec<How> {
     ways_up_to(if full() { 4 } else { 2 }, cpus)
@@ -235,6 +230,7 @@ coherence! {
     smc_rewritten, long_smc_rewritten, 10_000, rewrites;
     smc_in_the_running_block, long_smc_in_the_running_block, 60, in_the_running_block;
     smc_over_the_edge_of_a_line, long_smc_over_the_edge_of_a_line, 600, over_the_edge;
+    smc_over_two_pages, long_smc_over_two_pages, 1_000, over_two_pages;
     smc_beside, long_smc_beside, 3_000, stores_beside;
     smc_in_a_loop, long_smc_in_a_loop, 20_000, in_a_loop;
     smc_of_forgotten_blocks, long_smc_of_forgotten_blocks, 20_000, forgotten;
@@ -1304,10 +1300,54 @@ fn over_the_edge(rounds: u32) {
     }
 }
 
+/// An instruction whose last two bytes are in the next page: they are rewritten there, or another frame with others comes behind that
+/// address. It is the first of its block, or behind a `nop`.
+fn over_two_pages(rounds: u32) {
+    const SECOND: u64 = VA + PAGE;
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let check = |a: &mut CodeAssembler| {
+                for entry in [SECOND - 3, SECOND - 4] {
+                    a.mov(edi, entry as u32)?;
+                    ask(a, c, act::CALL)?;
+                }
+                round(a)
+            };
+            // The number goes into the upper half of the constant.
+            let number = |a: &mut CodeAssembler, to: u64| {
+                next(a)?;
+                a.shl(ebp, 16)?;
+                a.mov(word_ptr(to), r12w)
+            };
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for n in [2, 1] {
+                    number(a, frame(n))?;
+                    a.mov(qword_ptr(PTES + 8), (frame(n) | 7) as i32)?;
+                    shoot(a, c, SECOND, Flush::Invlpg)?;
+                    check(a)?;
+                    number(a, SECOND)?;
+                    check(a)?;
+                }
+                Ok(())
+            })
+        });
+        // nop; mov eax, n << 16; ret
+        g.ram.write(frame(1) - 4, &[0x90, 0xb8, 0, 0]).expect("in RAM");
+        for n in [1, 2] {
+            g.ram.write(frame(n), &[0, 0, 0xc3]).expect("in RAM");
+        }
+        g.word(PTES, frame(0) | 7);
+        g.word(PTES + 8, frame(1) | 7);
+        drive("smc-two-pages", &how, g, rounds * 4, alone);
+    }
+}
+
 /// Stores to the other lines of a page with code that everybody runs, and that the lead rewrites. Each vCPU has lines of its own there.
 fn stores_beside(rounds: u32) {
     const LINES: u64 = 0x200;
-    const EACH: u64 = 0x300;
+    // Eight of them end where the page does.
+    const EACH: u64 = 0x1c0;
     for how in ways(&[1, 2, 4]) {
         let work = |a: &mut CodeAssembler, c: &Calls| {
             // r8: another byte each time, eight times. ebx counts.
@@ -1321,7 +1361,7 @@ fn stores_beside(rounds: u32) {
                 // Inside a line, over its end, and right up to it.
                 let len = store.len();
                 for (n, offset) in [8, 64 - len / 2, 64 - len.min(64)].into_iter().enumerate() {
-                    let to = r13 + (0x80 * (i as u64 % 5) + offset) as i32;
+                    let to = r13 + (0x80 * (i as u64 % 3) + offset) as i32;
                     store.write(a, to)?;
                     let mut good = a.create_label();
                     let last = to + (len as i32 - 1);
@@ -1483,6 +1523,9 @@ fn forgotten(rounds: u32) {
     let patch = constant + 4 + 7;
     let ways = ways(&[2, 4]).into_iter().filter(|h| h.lead == 0);
     for (how, beside) in ways.flat_map(|h| [(h, false), (h, true)]) {
+        // With more vCPUs than the host has CPUs the lead waits for the others at nearly each instruction, some milliseconds each time:
+        // they have written its block again before it is translated.
+        let rounds = if how.cpus > 4 { rounds / 4 } else { rounds };
         let peer = |a: &mut CodeAssembler, _: &Calls| {
             let (mut again, mut wait) = (a.create_label(), a.create_label());
             a.xor(r13d, r13d)?;

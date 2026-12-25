@@ -1,10 +1,10 @@
-//! The group of `rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `rdpmc`, `cpuid`. Written by piece 8.
+//! The group of `rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `rdpmc`, `cpuid`, `rdrand`, `rdseed`. Written by piece 8.
 
-use emu_x86cpu::{CpuModel, CpuState, Exception, cr4, efer, msr, seg};
-use emu_x86dec::{Insn, Op};
+use emu_x86cpu::{CpuModel, CpuState, Exception, cr4, efer, msr, rflags, seg};
+use emu_x86dec::{Insn, Op, Operand};
 
-use crate::access::{RAX, RBX, RCX, RDX, canonical, finish, low};
-use crate::{Env, Flush, Ran};
+use crate::access::{RAX, RBX, RCX, RDX, canonical, finish, low, set};
+use crate::{Env, Flush, Ran, Random};
 
 const GP: Exception = Exception::protection(0);
 
@@ -41,6 +41,8 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
             }
             Ok(())
         }
+        Op::Rdrand => random(s, env, insn, Random::Rdrand),
+        Op::Rdseed => random(s, env, insn, Random::Rdseed),
         _ => return None,
     };
     finish(s, insn, ran)
@@ -68,6 +70,17 @@ fn counter<E: Env>(s: &CpuState, env: &mut E) -> Result<u64, Exception> {
         kernel(s)?
     }
     Ok(env.tsc().wrapping_add(s.msr.tsc_offset))
+}
+
+/// CF says whether there was a number. Where there was none the destination is 0, written like any other value of its size: 32 bits
+/// clear the upper half. The other arithmetic flags are 0 (SDM 2B, RDRAND and RDSEED).
+fn random<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, from: Random) -> Result<(), Exception> {
+    let number = env.random(from);
+    if let Some(Operand::Reg(to)) = insn.operand(0) {
+        set(s, to, number.unwrap_or(0));
+    }
+    s.rflags = s.rflags & !rflags::ARITHMETIC | if number.is_some() { rflags::CF } else { 0 };
+    Ok(())
 }
 
 fn machine(number: u32) -> bool {

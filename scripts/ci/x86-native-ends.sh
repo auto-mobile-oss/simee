@@ -8,6 +8,7 @@
 # 2. A guest kernel panic: reported on the console, then a reboot that completes.
 # 3. `reboot -p`: the guest powers off, and emu exits 0.
 # 4. `adb emu kill`: emu exits 0. (`kill -INT` is x86-native-graphics.sh's.)
+# 5. `-quit-after-boot`: emu exits 0 by itself once the guest has booted.
 set -euo pipefail
 emu=${1:?emu} adb_bin=${2:?adb} avd=${3:?avd} out=${4:?output dir} reboots=${5:-20}
 mkdir -p "$out"
@@ -40,13 +41,14 @@ boot() {
   completed "$1" 1
 }
 
-# ended <what> <exit code>: waits for emu to exit on its own.
+# ended <what> <exit code> [seconds]: waits (60 s) for emu to exit on its own.
 ended() {
-  for _ in $(seq 1 300); do
+  local limit=${3:-60}
+  for _ in $(seq 1 $((limit * 5))); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.2
   done
-  if kill -0 "$pid" 2>/dev/null; then fail "$1: emu still runs after 60 s"; fi
+  if kill -0 "$pid" 2>/dev/null; then fail "$1: emu still runs after $limit s"; fi
   local rc=0
   wait "$pid" || rc=$?
   pid=
@@ -110,11 +112,15 @@ console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
 grep -aq 'Kernel panic - not syncing: sysrq' "$console" || fail "the panic isn't on the console"
 echo "::endgroup::"
 
-echo "::group::Power-off and emu kill"
+echo "::group::Power-off, emu kill and quit after boot"
 adb shell reboot -p >/dev/null 2>&1 || true
 ended "a guest power-off" 0
 grep -q 'stopped after.*PowerOff' "$log" || fail "emu doesn't say the guest powered off"
 boot "$out/kill.log"
 adb emu kill
 ended "emu kill" 0
+"$emu" -avd "$avd" -port "$port" -no-audio -verbose -quit-after-boot 180 >"$out/quit.log" 2>&1 &
+pid=$!
+ended "-quit-after-boot" 0 180
+grep -q '^emu: -quit-after-boot: boot completed, quitting' "$out/quit.log" || fail "emu doesn't say it quit after the boot"
 echo "::endgroup::"

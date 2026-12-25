@@ -1,0 +1,14 @@
+Found by: smp after_a_shootdown_nobody_uses_the_old_page
+Found by: mmstress mappings_change_while_others_use_them
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -620,7 +620,7 @@ impl Area {
+                     self.renew_view();
+                 }
+             }
+-            Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
++            Flush::Page { .. } => {}
+             Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
+         }
+     }
