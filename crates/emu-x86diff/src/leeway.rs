@@ -120,6 +120,15 @@ fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Ou
                 let whole = if r.is_gpr() { first.gpr[r.full_register().number()] } else { 0 };
                 if r.size() == 4 { whole & 0xffff_ffff } else { whole }
             });
+            // A bit test's register operand moves it by whole operands, up or down.
+            let offset = match (insn.op(), insn.operand(1)) {
+                (Op::Bt | Op::Bts | Op::Btr | Op::Btc, Some(Operand::Reg(r))) => {
+                    let unused = 64 - 8 * r.size() as u32;
+                    let bit = (first.gpr[r.full_register().number()] << unused) as i64 >> unused;
+                    offset.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64)
+                }
+                _ => offset,
+            };
             let last = offset.wrapping_add(u64::from(based.size.max(1)) - 1);
             let canonical = |at| emu_x86walk::is_canonical(at, false);
             (!canonical(offset) || !canonical(last)).then_some("an offset in FS or GS that isn't canonical itself")
@@ -198,5 +207,8 @@ mod tests {
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=8a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=648a00 rax=7fff", (13, 14), same));
+        // btc fs:[rdi+0x1c], rdi, whose bit offset reaches below the upper half
+        assert!(why("64 kernel code=64480fbb7f1c rdi=ffff800000000000", (13, 14), same));
+        assert!(!why("64 kernel code=64480fbb7f1c rdi=4000", (13, 14), same));
     }
 }

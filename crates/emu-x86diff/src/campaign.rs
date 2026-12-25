@@ -254,6 +254,11 @@ fn one_form(plan: &Plan, generator: &Generator, mode: Mode, form: Form, a: &mut 
             if differences.is_empty() {
                 continue;
             }
+            // One of them may only have waited for the host's CPU.
+            let hung = [x, y].iter().any(|o| o.end == End::Hang);
+            if hung && compare(case, &a.run_one(case), &b.run_one(case)).is_empty() {
+                continue;
+            }
             if let Some(why) = skip(case, x, y, &differences) {
                 *report.skipped.entry(why).or_default() += 1;
                 continue;

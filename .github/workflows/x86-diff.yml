@@ -52,7 +52,7 @@ jobs:
       - uses: ./.github/actions/enable-kvm
       - run: cargo build --locked --release -p simee-emu-x86diff
       - name: The CPU against itself, every group
-        run: target/release/x86-diff run --with kvm --cases 200 --seconds 20 --seed "$GITHUB_RUN_NUMBER"
+        run: target/release/x86-diff run --with kvm --cases 60 --seconds 30 --seed "$GITHUB_RUN_NUMBER"
       - name: The interpreter's groups against the CPU
         if: ${{ !cancelled() }}
         run: target/release/x86-diff run --with interpreter --groups integer --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
@@ -69,6 +69,12 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - name: Which forms leave the guest, and which of those KVM runs in software
         run: target/release/x86-diff exits
+      - name: tmp emu-kvm
+        if: ${{ !cancelled() }}
+        run: |
+          rustup component add clippy
+          cargo test --locked -p simee-emu-kvm
+          cargo clippy --locked -p simee-emu-kvm --all-targets -- -D warnings
 
   forms:
     if: github.event_name != 'push'

@@ -24,8 +24,9 @@ use crate::outcome::{End, Outcome, Slot, System, port_value};
 
 /// Cases for each VM entry.
 const SLOTS: u64 = 64;
-/// How long a case may run. Nothing a case does takes a thousandth of this, but for one that never ends.
-const LIMIT: Duration = Duration::from_millis(500);
+/// How long a case may run. Nothing a case does takes a hundredth of this, but for one that never ends. The host may
+/// not have run the vCPU at all in that time: a campaign asks again before it believes a hang.
+const LIMIT: Duration = Duration::from_millis(100);
 /// The same for a batch. One that only waited for the host's CPU loses nothing: its cases run again alone.
 const BATCH_LIMIT: Duration = Duration::from_millis(50);
 
