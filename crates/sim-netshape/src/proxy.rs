@@ -355,7 +355,7 @@ type FileStamp = (SystemTime, u64);
 
 /// How old an mtime must be when its file is read for a later write to be sure to have another one:
 /// the coarsest tick a filesystem keeps (FAT's 2 s).
-const MTIME_TICK: Duration = Duration::from_secs(2);
+pub(crate) const MTIME_TICK: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
