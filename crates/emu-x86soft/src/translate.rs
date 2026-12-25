@@ -814,7 +814,7 @@ mod tests {
         let slow = grace.enter(1).expect("no step");
         let mut asked = None;
         for n in 0..20 * REGION {
-            let key = Key { pc: n * 64, frame: n / 64 << 12, mode: kernel().code_mode() };
+            let key = Key { pc: n * 64, frame: (n / 64) << 12, mode: kernel().code_mode() };
             let source = cache.watch(key.frame, !0).clear(&cache, &grace, None, &host).wait(&cache, &host);
             {
                 let inside = grace.enter(0).expect("no step");
