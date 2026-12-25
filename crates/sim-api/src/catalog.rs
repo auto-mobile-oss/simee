@@ -312,6 +312,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "display_profile" => Set,
         // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
         "screen_lock" => Set,
+        // One system property (#4779): read back, and setting it again changes nothing more.
+        "setprop" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
@@ -537,7 +539,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
-    if method == "clock" && !given("time_s") && !given("offset_s") {
+    if method == "clock" && !given("time_s") && !given("offset_s") && params.get("host") != Some(&serde_json::Value::Bool(true)) {
         return Some(Effect::Read);
     }
     // `widgets` list and read only read (#3050).
@@ -739,7 +741,7 @@ pub fn group(method: &str) -> Option<Group> {
         "prototype_launch" => Apps,
         "ctrlproxy" => Apps,
         // Android's users and system properties (#2474).
-        "users" | "getprop" => Settings,
+        "users" | "getprop" | "setprop" => Settings,
         "widgets" => Apps,
         "appearance"
         | "location"
