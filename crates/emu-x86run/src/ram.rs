@@ -194,6 +194,14 @@ pub fn aligned_pieces(at: usize, len: usize) -> impl Iterator<Item = (usize, usi
 /// `from` has as many bytes, mapped, which everybody else uses atomically or through a guest.
 unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
     const O: Ordering = Ordering::Acquire;
+    if let Ok(word) = <&mut [u8; 8]>::try_from(&mut *into)
+        && from.addr().is_multiple_of(8)
+    {
+        // Most of a walk's, and many others.
+        // SAFETY: as below.
+        *word = unsafe { AtomicU64::from_ptr(from.cast()) }.load(O).to_ne_bytes();
+        return;
+    }
     for (i, size) in aligned_pieces(from.addr(), into.len()) {
         let to = &mut into[i..i + size];
         // SAFETY: the caller's, and it is aligned.
@@ -216,6 +224,12 @@ unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
 /// As for [`copy_out`].
 unsafe fn copy_in(to: *mut u8, from: &[u8]) {
     const O: Ordering = Ordering::Release;
+    if let Ok(word) = from.try_into()
+        && to.addr().is_multiple_of(8)
+    {
+        // SAFETY: as below.
+        return unsafe { AtomicU64::from_ptr(to.cast()) }.store(u64::from_ne_bytes(word), O);
+    }
     for (i, size) in aligned_pieces(to.addr(), from.len()) {
         // The low `size` bytes, on a host of either order.
         let mut word = [0; 8];

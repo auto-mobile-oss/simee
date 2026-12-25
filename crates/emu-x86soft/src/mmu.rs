@@ -23,6 +23,8 @@ use crate::{Board, Counters, Inner};
 const PAGE: usize = 4096;
 /// As the guest's CPUID says, and as every x86-64 host has them.
 const CACHE_LINE: u64 = 64;
+/// No page begins there.
+const NOWHERE: u64 = 1;
 /// How many 4 KiB pieces the interpreter's TLB holds: one way, by the low bits of the page number.
 const SLOTS: usize = 1024;
 
@@ -195,6 +197,8 @@ pub(crate) struct Bus<'a> {
     pub offset: u64,
     /// The guest went where this CPU doesn't follow.
     pub unsupported: Option<&'static str>,
+    /// [`Irq::page`], or [`NOWHERE`]. Only a write of IA32_APIC_BASE moves it.
+    apic: u64,
     walks_as: Cpu,
     /// The page of the last fetch.
     here: Option<Here>,
@@ -209,7 +213,9 @@ pub(crate) struct Bus<'a> {
 impl<'a> Bus<'a> {
     pub fn new(inner: &'a Inner, cpu: usize, board: &'a dyn Board, irq: Irq) -> Bus<'a> {
         let model = &inner.model;
+        let apic = irq.page().unwrap_or(NOWHERE);
         Bus {
+            apic,
             cpu,
             board,
             memory: &inner.memory,
@@ -328,7 +334,7 @@ impl<'a> Bus<'a> {
 
     /// Whether the page at `at` is the local APIC's. It hides what else is there, RAM too (SDM 13.4.1), so everything asks this first.
     pub fn is_apic(&self, at: u64) -> bool {
-        self.irq.page() == Some(at & !0xfff)
+        self.apic == at & !0xfff
     }
 
     /// Reads physical memory or a device, inside a page.
@@ -584,9 +590,10 @@ impl Env for Bus<'_> {
         let now = self.source.at(self.source.now(), self.offset);
         let effect = match number {
             IA32_APIC_BASE => {
-                let was = self.irq.page();
+                let was = self.apic;
                 self.irq.change().set_base(value, self.model.physical_bits).map_err(|_| REFUSED)?;
-                if self.irq.page() != was {
+                self.apic = self.irq.page().unwrap_or(NOWHERE);
+                if self.apic != was {
                     // There may be RAM behind the old page or the new one, which translated code gets to by itself.
                     self.here = None;
                     if self.code.is_some() {
