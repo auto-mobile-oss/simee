@@ -73,7 +73,9 @@ jobs:
           cargo test --locked --release -p simee-emu-x86soft --test mmstress -- --ignored --nocapture || rc=1
           exit "${rc:-0}"
   linux:
-    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
+    # Three jobs at once with a soak beside them.
+    needs: test
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
