@@ -159,6 +159,7 @@ impl Gen<'_> {
         self.before(d);
         self.touch();
         self.asm.load(SCRATCH2, from, 4);
+        self.flags.lose();
         // test r11d, ffff0000h
         self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::Reg(SCRATCH2), Bytes::None, &0xffff_0000u32.to_le_bytes());
         let at = self.asm.jcc(NE);

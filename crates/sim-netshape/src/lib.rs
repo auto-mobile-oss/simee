@@ -383,6 +383,10 @@ pub fn profiles_dir() -> PathBuf {
     sim_core::state_dir::state_dir().map_or_else(cache_dir, |d| d.join("netshape"))
 }
 
+/// The Darwin notification that makes a simulator's processes look at their network path again. Posted
+/// in a device just taken offline; the injected shaper itself posts it once the path is back (#5005).
+pub const NETWORK_CHANGED: &str = "com.apple.system.SystemConfiguration.nwi";
+
 /// The profile file for a device.
 pub fn profile_path(udid: &str) -> PathBuf {
     profiles_dir().join(format!("{udid}.conf"))

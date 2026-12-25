@@ -2,8 +2,8 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Built so far: the decoder, the page walk, the local APIC, the proved arithmetic, and the vCPU's types with every other crate's
-signatures. Nothing runs an instruction yet.
+[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 10, a machine with one vCPU on which an Android kernel boots to its first program. `emu` doesn't use
+it yet.
 
 Each claim is one of:
 
@@ -711,7 +711,8 @@ impl Remote {
     pub fn clear_write_tags(&self, frame: u64);
 }
 impl Area {
-    pub fn new() -> Result<Area, Error>;
+    /// For blocks generated for this model. An error where the host lacks some of it.
+    pub fn new(offered: &Model) -> Result<Area, Error>;
     pub fn remote(&self) -> Remote;
     pub fn state(&mut self) -> &mut CpuState;
     /// Makes `pcid`'s view current.
@@ -732,7 +733,8 @@ pub struct HostPage(usize);
 /// Why generated code stopped. RIP is the instruction to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
-    /// No TLB entry allows this access, by the instruction at RIP.
+    /// No TLB entry allows this access, by the instruction at RIP. If the page tables don't either, the interpreter runs the
+    /// instruction: something else may be its first fault.
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it.
     NoBlock { from: Option<(BlockId, u16)> },
@@ -790,7 +792,7 @@ impl Machine {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
     pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
-    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64,
+    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
 }
 ```
 

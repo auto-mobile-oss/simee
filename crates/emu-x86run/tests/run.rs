@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use emu_x86cache::{BlockId, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
+use emu_x86dec::Model;
 use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
@@ -1067,7 +1068,7 @@ fn links_change_under_a_running_vcpu_without_membarrier() {
 
 #[test]
 fn a_wait_ends_at_its_deadline_or_a_request() {
-    let mut area = Area::new().expect("an area");
+    let mut area = Area::new(&Model::ANDROID).expect("an area");
     let start = Instant::now();
     area.wait(Some(start + Duration::from_millis(30)));
     assert!(start.elapsed() >= Duration::from_millis(30));
@@ -1087,7 +1088,7 @@ fn a_wait_ends_at_its_deadline_or_a_request() {
 
 #[test]
 fn no_wake_is_lost() {
-    let mut area = Area::new().expect("an area");
+    let mut area = Area::new(&Model::ANDROID).expect("an area");
     let remote = area.remote();
     let turn = Arc::new(AtomicU64::new(0));
     let rounds = 20_000u64;

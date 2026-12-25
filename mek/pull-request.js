@@ -67,6 +67,7 @@ const { rust, ondevice, desktop, windows, reach } = await plan({
         "ondevice/**",
         "scripts/ondevice-bazel-pin.py",
         "scripts/ondevice-build.sh",
+        "scripts/ondevice-test-failures.py",
       ],
     },
   },

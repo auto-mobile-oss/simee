@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use emu_x86cache::{Block, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception};
-use emu_x86dec::Insn;
+use emu_x86dec::{Insn, Model};
 use emu_x86gen::Key;
 use emu_x86walk::tlb::{Entry, Flush};
 
@@ -64,7 +64,7 @@ pub struct Area {
 }
 
 impl Area {
-    pub fn new() -> Result<Area, Error> {
+    pub fn new(_offered: &Model) -> Result<Area, Error> {
         unavailable()
     }
 
@@ -144,7 +144,7 @@ pub struct Vector {
 }
 
 impl Vector {
-    pub fn new() -> Result<Vector, Error> {
+    pub fn new(_offered: &Model) -> Result<Vector, Error> {
         unavailable()
     }
 
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn nothing_starts_and_it_says_so() {
         assert!(matches!(CodeMemory::new(1 << 20), Err(Error::Unavailable(_))));
-        assert!(matches!(Area::new(), Err(Error::Unavailable(_))));
-        assert!(matches!(Vector::new(), Err(Error::Unavailable(_))));
+        assert!(matches!(Area::new(&Model::ANDROID), Err(Error::Unavailable(_))));
+        assert!(matches!(Vector::new(&Model::ANDROID), Err(Error::Unavailable(_))));
     }
 }

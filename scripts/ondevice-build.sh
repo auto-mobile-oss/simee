@@ -129,15 +129,23 @@ build_android() {
     echo "android: bazel not found (bazelisk provides it: brew install bazelisk)" >&2
     return 1
   }
-  local targets=(//ondevice/android:apks) cmd=build m
+  local targets=(//ondevice/android:apks) cmd=build m started status=0
   if ((run_tests)); then
     cmd='test'
     targets+=(//ondevice/android:dependency_boundaries //bazel/android/testing:runner_test //bazel/android/testing:host_art_dexer_test)
     for m in $ANDROID_TEST_MODULES; do targets+=("//ondevice/android/$m:tests"); done
   fi
-  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" --config=android ${BAZEL_FLAGS:-} "${targets[@]}") >&2
   mkdir -p "$out/android"
+  started="$out/android/.started"
+  : >"$started"
+  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" --config=android ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  # Bazel leaves out the log of a failed target past 1 MB: say which tests failed again, from their reports (#5027).
+  if ((status)) && ((run_tests)) && [ -d "$root/bazel-testlogs/ondevice/android" ]; then
+    python3 "$root/scripts/ondevice-test-failures.py" "$root/bazel-testlogs/ondevice/android" "$started" >&2 || true
+  fi
+  rm -f "$started"
+  ((status == 0)) || return "$status"
   local apk module name
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r apk; do

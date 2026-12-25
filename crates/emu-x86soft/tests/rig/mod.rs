@@ -36,7 +36,7 @@ const TASK: u16 = 0x30;
 pub const SAY: u32 = 0x3f8;
 /// Any write stops the machine.
 pub const EXIT: u32 = 0xf4;
-/// A read sends the message the test left in [`Port::answer`].
+/// A read sends the message the test left in [`Ports::answer`].
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
