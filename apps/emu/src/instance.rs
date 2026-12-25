@@ -524,6 +524,15 @@ impl Instance {
         })
     }
 
+    /// The timeouts' multiplier on simee's own x86 board: `var` or its default for simee's own CPU, none on KVM.
+    #[cfg(soft)]
+    fn own_board_multiplier(cpu: emu_vmm::hv::x86::Cpu, var: Option<&str>) -> Result<u32> {
+        match cpu {
+            emu_vmm::hv::x86::Cpu::Kvm => Ok(1),
+            emu_vmm::hv::x86::Cpu::Soft(_) => emu_avd::slow_guest::multiplier(var).map_err(anyhow::Error::msg),
+        }
+    }
+
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(boots)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
@@ -532,7 +541,7 @@ impl Instance {
         #[cfg(soft)]
         {
             let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
-            plan.timeout_multiplier = own_board_multiplier(emu_vmm::hv::x86::cpu()?, var.as_deref())?;
+            plan.timeout_multiplier = Self::own_board_multiplier(emu_vmm::hv::x86::cpu()?, var.as_deref())?;
         }
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
@@ -1227,15 +1236,6 @@ pub struct BootPlan {
     /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
     /// unless software runs the guest's CPU, QEMU's or simee's own.
     pub timeout_multiplier: u32,
-}
-
-/// The timeouts' multiplier on simee's own x86 board: `var` or its default for simee's own CPU, none on KVM.
-#[cfg(soft)]
-fn own_board_multiplier(cpu: emu_vmm::hv::x86::Cpu, var: Option<&str>) -> Result<u32> {
-    match cpu {
-        emu_vmm::hv::x86::Cpu::Kvm => Ok(1),
-        emu_vmm::hv::x86::Cpu::Soft(_) => emu_avd::slow_guest::multiplier(var).map_err(anyhow::Error::msg),
-    }
 }
 
 impl BootPlan {
@@ -3296,12 +3296,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
     fn androids_timeouts_are_stretched_for_our_own_cpu_and_not_on_kvm() {
         use emu_vmm::hv::x86::{Cpu, Engine};
         for engine in [Engine::Translate, Engine::Interpret] {
-            assert_eq!(own_board_multiplier(Cpu::Soft(engine), None).expect("default"), 10, "{engine:?}");
-            assert_eq!(own_board_multiplier(Cpu::Soft(engine), Some("3")).expect("asked for"), 3, "{engine:?}");
+            assert_eq!(Instance::own_board_multiplier(Cpu::Soft(engine), None).expect("default"), 10, "{engine:?}");
+            assert_eq!(Instance::own_board_multiplier(Cpu::Soft(engine), Some("3")).expect("asked for"), 3, "{engine:?}");
         }
-        assert!(own_board_multiplier(Cpu::Soft(Engine::Translate), Some("0")).is_err());
-        assert_eq!(own_board_multiplier(Cpu::Kvm, None).expect("KVM"), 1);
-        assert_eq!(own_board_multiplier(Cpu::Kvm, Some("3")).expect("KVM"), 1);
+        assert!(Instance::own_board_multiplier(Cpu::Soft(Engine::Translate), Some("0")).is_err());
+        assert_eq!(Instance::own_board_multiplier(Cpu::Kvm, None).expect("KVM"), 1);
+        assert_eq!(Instance::own_board_multiplier(Cpu::Kvm, Some("3")).expect("KVM"), 1);
     }
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's
