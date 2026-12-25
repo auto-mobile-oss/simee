@@ -97,6 +97,13 @@ fn agrees_with_the_proxy_on_each_hosts_profile(bin: &Path) {
     }
 }
 
+/// simee posts the notification the shaper waits for its process to have registered for.
+#[test]
+fn the_network_change_notification_is_the_one_the_shaper_knows() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape.c")).expect("netshape.c is readable");
+    assert!(src.contains(&format!("#define NWI_KEY \"{}\"", simee_netshape::NETWORK_CHANGED)));
+}
+
 /// A hook must not touch the thread-local `g_depth` before the constructor has run. Clang computes a
 /// thread-local's address with a call to its thunk and hoists that to the function's entry, ahead of
 /// any `g_ready` check, so iOS 26.5's distnoted aborted in `_tlv_bootstrap_error` from a hook that

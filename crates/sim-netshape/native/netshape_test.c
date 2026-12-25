@@ -13,6 +13,11 @@ static _Atomic unsigned long test_matches, test_sockopts;
 #define NETSHAPE_COUNT(what) atomic_fetch_add_explicit(&test_##what, 1, memory_order_relaxed)
 static int test_peername(int fd, void *sa, void *len);
 #define NETSHAPE_PEERNAME(fd, sa, len) test_peername(fd, sa, len)
+static _Atomic int test_posts; // how often the shaper said the network changed
+static _Atomic int test_say_fails;   // how many posts fail first
+#define NETSHAPE_SAY() (atomic_fetch_sub(&test_say_fails, 1) > 0 ? 0 : (atomic_store(&test_say_fails, 0), atomic_fetch_add(&test_posts, 1), 1))
+static _Atomic long long test_said; // when another process last did
+#define NETSHAPE_SAID() atomic_load(&test_said)
 #include "netshape.c"
 
 #include <netinet/tcp.h>
@@ -788,7 +793,123 @@ static void test_offline_cuts_open_streams(void) {
     memset(&test_peers[u], 0, sizeof test_peers[u]);
 }
 
-/// A child forked while other threads hold the shaper's locks and a socket can still use both.
+// ---- the network path (#5005) ----
+
+/// Whether a routing socket lookup of `text`, of message type `type`, is refused.
+static int no_route(const char *text, int type) {
+    struct sockaddr_storage dst = addr(text, 0);
+    size_t len = dst.ss_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+    unsigned char m[92 + sizeof dst] = {0};
+    m[2] = 5; // RTM_VERSION
+    m[3] = (unsigned char)type;
+    int32_t has_dst = 1; // RTA_DST
+    memcpy(m + 12, &has_dst, sizeof has_dst);
+    memcpy(m + 92, &dst, len);
+    errno = 0;
+    int refused = route_refused(m, 92 + len);
+    CHECK(!refused || errno == ESRCH);
+    CHECK(!route_refused(m, 92)); // no destination in it: the kernel's to refuse
+    return refused;
+}
+
+/// Waits until the shaper has said the network changed `n` times since `from`, and that it then stops.
+static void told_back(int from, int n) {
+    int64_t t0 = now_ns();
+    while (atomic_load(&test_posts) < from + n && elapsed_ms(t0) < 10000) sleep_ns(5000000);
+    sleep_ns(3 * CHECK_NS);
+    CHECK(atomic_load(&test_posts) == from + n);
+    CHECK(!atomic_load(&g_told_off));
+}
+
+static void test_path(void) {
+    enum { GET = 4, SILENT = 0x11, ADD = 1 };
+    // Nothing would tell this process that the path is back: it is never told there is none.
+    atomic_store(&g_hears_nwi, 0);
+    swap_conf("offline=1\n");
+    CHECK(!no_route("0.0.0.0", SILENT) && !atomic_load(&g_told_off));
+    atomic_store(&g_hears_nwi, 1);
+    // The lookup reads the profile itself, however recently it was checked.
+    swap_conf("latency_ms=1\n");
+    reload();
+    CHECK(!no_route("0.0.0.0", SILENT) && !no_route("93.184.215.14", GET));
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT) && no_route("::", SILENT) && no_route("93.184.215.14", GET) && no_route("2606:4700::1", GET));
+    // Offline, a lookup of local names only stays one: it finds nothing, as on an offline device.
+    CHECK(dns_scope(LOCAL_ONLY) == LOCAL_ONLY && dns_scope(0) == 0 && dns_scope(4) == 4);
+    // Loopback stays reachable, and only lookups are refused.
+    CHECK(!no_route("127.0.0.1", SILENT) && !no_route("::1", SILENT) && !no_route("0.0.0.0", ADD));
+    // While offline nothing is posted; back online it is, twice, whoever wrote the profile.
+    int posts = atomic_load(&test_posts);
+    sleep_ns(3 * CHECK_NS);
+    CHECK(atomic_load(&test_posts) == posts && atomic_load(&g_told_off));
+    swap_conf("latency_ms=1\n");
+    // Back, it asks every interface, before the thread has seen the change and for a while after.
+    CHECK(dns_scope(LOCAL_ONLY) == 0);
+    told_back(posts, 2);
+    CHECK(dns_scope(LOCAL_ONLY) == 0 && dns_scope(4) == 4);
+    atomic_fetch_sub(&g_back, 11000000000LL);
+    CHECK(dns_scope(LOCAL_ONLY) == LOCAL_ONLY);
+    // A rule that keeps a host online: the app must still try it.
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    CHECK(!no_route("0.0.0.0", SILENT) && !no_route("203.0.113.1", SILENT));
+    // Such a rule added while the app is offline, and a profile that is simply gone.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    told_back(posts, 2);
+    swap_conf("offline=1\n");
+    CHECK(no_route("::", SILENT));
+    posts = atomic_load(&test_posts);
+    unlink(conf_path);
+    told_back(posts, 2);
+    // What another process said before the last refusal doesn't count; what it says after does, for the
+    // first post only when it is no newer than this process's first look.
+    atomic_store(&test_said, now_ns());
+    for (int newer = 0; newer <= 2; newer++) {
+        swap_conf("offline=1\n");
+        CHECK(no_route("0.0.0.0", SILENT));
+        posts = atomic_load(&test_posts);
+        if (newer) atomic_store(&test_said, newer == 1 ? now_ns() : INT64_MAX);
+        swap_conf("latency_ms=1\n");
+        sleep_ns(4 * CHECK_NS);
+        told_back(posts, 2 - newer);
+    }
+    atomic_store(&test_said, 0);
+    // Posts that fail are made again.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    atomic_store(&test_say_fails, 2);
+    swap_conf("latency_ms=1\n");
+    told_back(posts, 2);
+    // Code that asks for the path's state: "offline" is followed by a post too, and with a host kept
+    // online it isn't the answer, as nothing would follow it.
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    picked_up(1, 1);
+    CHECK(!answers_offline() && !atomic_load(&g_told_off));
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    posts = atomic_load(&test_posts);
+    CHECK(answers_offline() && atomic_load(&g_told_off));
+    swap_conf("latency_ms=1\n");
+    told_back(posts, 2);
+    CHECK(!answers_offline());
+    // A process that hears of no change has to ask again anyway.
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    atomic_store(&g_hears_nwi, 0);
+    CHECK(answers_offline() && !atomic_load(&g_told_off));
+    atomic_store(&g_hears_nwi, 1);
+    // Off and on faster than the thread looks: the refused lookup is still answered.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    swap_conf("latency_ms=2\n");
+    CHECK(!no_route("0.0.0.0", SILENT));
+    told_back(posts, 2);
+}
+
 /// Waits up to 10 s for the socket on `fd` to go by rule `rule`; returns whether it does.
 static int rule_soon(int fd, int rule) {
     for (int64_t t0 = now_ns(); elapsed_ms(t0) < 10000; sleep_ns(5000000))
@@ -832,6 +953,7 @@ static void test_open_streams_follow_their_rule(void) {
     memset(&test_peers[u], 0, sizeof test_peers[u]);
 }
 
+/// A child forked while other threads hold the shaper's locks and a socket can still use both.
 static void test_fork_while_sweeping(void) {
     int fd = udp_socket(AF_INET);
     pthread_mutex_lock(&g_reload_lock);
@@ -1081,7 +1203,8 @@ int main(int argc, char **argv) {
         test_fork_while_sweeping();
         // Last: they leave the shaper's own thread running, which reads the profile when it likes.
         test_offline_cuts_open_streams();
-    test_open_streams_follow_their_rule();
+        test_path();
+        test_open_streams_follow_their_rule();
         test_close_while_sweeping();
     }
     unlink(conf_path);
