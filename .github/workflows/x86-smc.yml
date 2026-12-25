@@ -47,7 +47,13 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           scripts/tear.sh install
-          SEEDS=30 .github/x86-smc-tear.sh
+          for t in x86-blocks x86-first-translation x86-beside-code; do
+            scripts/tear.sh test --test "$t" --runs 3000 --seed 1 --time 2m || rc=1
+          done
+          # As tear-nightly.yml.
+          scripts/tear.sh plant --runs 300 --seed 1 || rc=1
+          SEEDS=12 .github/x86-smc-tear.sh
+          exit "${rc:-0}"
   coherence:
     if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
     runs-on: ubuntu-24.04
@@ -63,6 +69,7 @@ jobs:
           for _ in 1 2 3; do
             cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
           done
+          SIMEE_X86_CPUS=8 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
           EMU_X86_CHECK=1 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
           for _ in 1 2 3; do cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test smp || rc=1; done
           cargo test --locked --release -p simee-emu-x86soft --test mmstress -- --ignored --nocapture || rc=1
@@ -80,7 +87,7 @@ jobs:
       - run: |
           mkdir -p bin
           gcc -O2 -Wall -static -o bin/tcg-coherence scripts/qemu/tcg-coherence.c -lpthread
-          gcc -O2 -Wall -static -o bin/init scripts/qemu/coherence-init.c
+          gcc -O2 -Wall -static -o bin/init .github/x86-smc-init.c
           python3 -I .github/x86-smc-linux.py pack bin/initramfs bin/init bin/tcg-coherence
           cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
           cp target/dist/examples/x86_boot bin/
