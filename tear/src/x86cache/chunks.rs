@@ -130,7 +130,7 @@ impl Machine {
             let gone = !self.memory.truth.lives(at);
             let cpu = &mut self.cpus[v];
             (cpu.jumps, cpu.mark.wanted, cpu.forgot) = ([None; super::LINES], true, true);
-            cpu.old = Some(at).filter(|_| gone);
+            cpu.old = gone.then_some(at);
             self.memory.returns[v].take();
             self.entering(v);
         }
