@@ -1078,9 +1078,11 @@ fn system_calls_do_what_the_interpreter_does() {
 fn flags_saved_and_restored_around_cli_and_sti() {
     // pushfq; pop rbx; pop [rsp + 8]; pop [rsi]; cli; sti; sti; nop; sti and adc eax, ebx, which reads the flags; sti; hlt's place has a
     // load, which may leave; cmp rax, rbx; sub ax, 101h; shl eax, 3; popfq; sti before a pop, a jump and a return to where rbx says;
-    // stac and clac, and both around a load
-    let all: [&[u8]; 19] = [
+    // cld and std; stac and clac, and both around a load
+    let all: [&[u8]; 21] = [
         &[0x9d],
+        &[0xfc],
+        &[0xfd],
         &[0xfb, 0x5b],
         &[0xfb, 0x75, 0],
         &[0xfb, 0x53, 0xc3],
@@ -1123,10 +1125,13 @@ fn flags_saved_and_restored_around_cli_and_sti() {
 }
 
 /// `rep movs` and `rep stos`: over the ends of pages, onto themselves, from and to pages that aren't there or may not be written, up and
-/// down. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
+/// down, as `cld` and `std` say. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
 #[test]
 fn string_and_bit_instructions_do_what_the_interpreter_does() {
-    let all: [&[u8]; 17] = [
+    let all: [&[u8]; 19] = [
+        // cld; std
+        &[0xfc],
+        &[0xfd],
         &[0xf3, 0xa4],
         &[0xf3, 0x66, 0xa5],
         &[0xf3, 0xa5],

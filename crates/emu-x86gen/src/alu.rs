@@ -172,6 +172,8 @@ pub(crate) enum Kind {
     Hold,
     /// `sti`.
     Release,
+    /// `std`, or `cld`.
+    Direction(bool),
     PopFlags,
     /// `stac`, or `clac`.
     Access(bool),
@@ -375,6 +377,7 @@ impl Shape {
             }
             0xfa => self.kind = Kind::Hold,
             0xfb => self.kind = Kind::Release,
+            0xfc | 0xfd => self.kind = Kind::Direction(byte == 0xfd),
             0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
                 if insn.op() == Op::Pause {
                     (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
@@ -545,6 +548,7 @@ impl Shape {
             | Kind::Lea
             | Kind::SwapGs
             | Kind::Hold
+            | Kind::Direction(_)
             | Kind::Access(_)
             | Kind::Counter { .. } => false,
         }
@@ -604,6 +608,7 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
                 | Kind::Leave
                 | Kind::Hold
                 | Kind::Release
+                | Kind::Direction(_)
                 | Kind::Access(_)
                 | Kind::Selector(_)
                 | Kind::Counter { .. }
@@ -702,6 +707,12 @@ impl Gen<'_> {
             Kind::Hold => {
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
+            }
+            // The host's own stays 0: what reads the guest's is the string instructions' stub, and the interpreter.
+            Kind::Direction(down) => {
+                self.flags.clobber(true, &mut self.asm, self.counts);
+                let (op, value) = if down { (Alu::Or, rflags::DF as i32) } else { (Alu::And, !(rflags::DF as i32)) };
+                self.asm.alu_imm(op, Rm::area(area::STATE + offset::RFLAGS), value, 4);
             }
             Kind::Release => self.release(next.is_some_and(|n| n.shape.stays())),
             Kind::PopFlags => self.pop_flags(d),

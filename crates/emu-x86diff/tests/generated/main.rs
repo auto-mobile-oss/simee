@@ -23,13 +23,13 @@ const GROUPS: [Group; 4] = [Group::Integer, Group::Mmx, Group::X87, Group::Sse];
 
 /// The forms of [`GROUPS`] the generator never takes.
 const LEFT: &str = "
-    Bswap_r16 Cld Clflush_m8 Cmpsb_m8_m8 Cmpsd_m32_m32 Cmpsq_m64_m64 Cmpsw_m16_m16 Emms Enterq_imm16_imm8 Enterw_imm16_imm8
+    Bswap_r16 Clflush_m8 Cmpsb_m8_m8 Cmpsd_m32_m32 Cmpsq_m64_m64 Cmpsw_m16_m16 Emms Enterq_imm16_imm8 Enterw_imm16_imm8
     Fldenv_m14byte Fldenv_m28byte Fnsave_m108byte Fnsave_m94byte Fnstenv_m14byte Fnstenv_m28byte Frstor_m108byte
     Frstor_m94byte Fxrstor64_m512byte Fxrstor_m512byte Fxsave64_m512byte Fxsave_m512byte Jecxz_rel8_64 Leavew Lodsb_AL_m8
     Lodsd_EAX_m32 Lodsq_RAX_m64 Lodsw_AX_m16 Loop_rel8_64_ECX Loop_rel8_64_RCX Loope_rel8_64_ECX Loope_rel8_64_RCX
     Loopne_rel8_64_ECX Loopne_rel8_64_RCX Maskmovdqu_rDI_xmm_xmm Maskmovq_rDI_mm_mm Mov_AL_moffs8 Mov_AX_moffs16
     Mov_EAX_moffs32 Mov_RAX_moffs64 Mov_moffs16_AX Mov_moffs32_EAX Mov_moffs64_RAX Mov_moffs8_AL Movsxd_r16_rm16 Pop_r16
-    Pop_rm16 Popfw Push_imm16 Push_r16 Push_rm16 Pushfw Pushw_imm8 Scasb_AL_m8 Scasd_EAX_m32 Scasq_RAX_m64 Scasw_AX_m16 Std
+    Pop_rm16 Popfw Push_imm16 Push_r16 Push_rm16 Pushfw Pushw_imm8 Scasb_AL_m8 Scasd_EAX_m32 Scasq_RAX_m64 Scasw_AX_m16
     Ud0_r16_rm16 Ud0_r32_rm32 Ud0_r64_rm64 Ud1_r16_rm16 Ud1_r32_rm32 Ud1_r64_rm64 Ud2 Wait Xlat_m8";
 
 /// Why the generator leaves an instruction of [`GROUPS`] to the interpreter, if it does.
