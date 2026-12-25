@@ -863,8 +863,9 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         put_word(&mut code, n);
         rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
     };
-    // In one page, in one slot of the cache (16 KiB and its hash apart), and at addresses an empty entry could match.
-    let pcs = [0x40_2000u64, 0x40_2010, 0x40_6011, 0, 0x10, 0xffff_ffff_8100_0000];
+    // In one page, in one slot of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
+    let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000];
+    assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[2]));
     let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
     let go = |rig: &mut Rig, jump, pc: u64| {
         rig.area.state().gpr[1] = pc;
@@ -1562,6 +1563,40 @@ fn a_page_that_changed_number_or_kind_keeps_no_jumps() {
     rig.area.set_page(&at, global, PageId(1));
     rig.area.flush(Flush::PageNotGlobal { va: at.pc, pcid: 0 });
     assert_eq!(rig.run(jump), Left::NoBlock { from: None });
+}
+
+/// Another page in its place takes a page's number, and with it the jumps into every part of it; no other page's.
+#[test]
+fn a_page_that_loses_its_place_keeps_no_jumps() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, USER);
+    let end = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let page = 0x40_2000u64;
+    let (next, same) = (page + 4096, page + ((area::PAGES as u64) << 12));
+    assert_eq!(area::page_offset(page), area::page_offset(same));
+    let goes = |rig: &mut Rig, pc: u64| {
+        rig.area.state().gpr[1] = pc;
+        rig.run(jump) == Left::Interpret
+    };
+    // Entries are for the code memory it runs from.
+    assert!(!goes(&mut rig, page));
+    let has = |rig: &mut Rig, pc: u64, id: u32| {
+        rig.area.set_page(&key(pc, USER), USER_PAGE.entry(pc, id.into(), 0).0, PageId(id));
+        rig.area.set_jump(&key(pc, USER), end);
+    };
+    let lines = [0, 0x10, 0x7f3, 0xff0];
+    for at in lines {
+        has(&mut rig, page + at, 1);
+        has(&mut rig, next + at, 2);
+    }
+    for at in lines {
+        assert!(goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
+    }
+    has(&mut rig, same + 0x800, 3);
+    for at in lines {
+        assert!(!goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
+    }
+    assert!(goes(&mut rig, same + 0x800));
 }
 
 /// The kernel ends a program whose thread faults with the fault's signal blocked.

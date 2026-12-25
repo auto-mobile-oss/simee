@@ -488,22 +488,26 @@ pub mod area {
 
     /// 512 TLB entries of 32 bytes.
     pub const KERNEL_TLB: usize = 0x1000;
-    /// The 32-bit numbers of the pages that hold code, 1,024 of them: [`page_offset`].
+    /// The 32-bit numbers of the pages that hold code, [`PAGES`] of them: [`page_offset`].
     pub const KERNEL_PAGES: usize = 0x5000;
-    /// The jump cache, 1,024 entries of 16 bytes: the guest address, then the low 32 bits
+    /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
     /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
     /// says which entry an address has.
-    pub const KERNEL_JUMPS: usize = 0x6000;
+    pub const KERNEL_JUMPS: usize = 0x9000;
     /// The current process's part, which has the same three tables. What comes before it is mapped again
     /// in front of every process's.
-    pub const USER: usize = 0xa000;
+    pub const USER: usize = 0x1_9000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
-    pub const USER_JUMPS: usize = USER + 0x5000;
+    pub const USER_JUMPS: usize = USER + 0x8000;
     /// The TLB of kernel code that may touch user pages ([`emu_x86cpu::CodeMode::USER_PAGES`]), as large as the others. It has pages of both
     /// kinds, so no other code may look in it.
-    pub const BOTH_TLB: usize = USER + 0x9000;
-    pub const LEN: usize = USER + 0xd000;
+    pub const BOTH_TLB: usize = USER + 0x1_8000;
+    pub const LEN: usize = USER + 0x1_c000;
+
+    /// How many page numbers each table has, and how many jumps each jump cache.
+    pub const PAGES: usize = 4096;
+    pub const JUMPS: usize = 4096;
 
     /// How many entries each TLB has.
     pub const TLB_ENTRIES: u32 = 512;
@@ -536,13 +540,17 @@ pub mod area {
 
     /// Where the number of the page `va` is in is, from [`KERNEL_PAGES`] or, for CPL 3, [`USER_PAGES`].
     pub const fn page_offset(va: u64) -> usize {
-        (va >> 12 & 1023) as usize * 4
+        (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`].
+    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
+    /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
     pub const fn jump_offset(va: u64) -> usize {
-        ((va ^ va >> 10) & 0x3ff0) as usize
+        (va ^ va >> 12) as usize & (JUMPS - 1) << 4
     }
+
+    /// The addresses of a page are 16 bytes apart in as many entries.
+    pub const JUMPS_IN_PAGE: usize = 256;
 }
 
 #[cfg(test)]

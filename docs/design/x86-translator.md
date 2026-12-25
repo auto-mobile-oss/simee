@@ -221,7 +221,7 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   the displacement patched as one: a vCPU between the two could pass with the old number and take the new jump.)
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
-- **The jump cache** is 1,024 entries of (guest address, host address) in each view, and one for the kernel.
+- **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
 - **Returns.** A guest call pushes the guest's return address on the guest's stack and runs a host `call`. A return
   reads the guest's, checks that it is canonical (a guest `ret` to another address is #GP before RIP changes; the same check goes with an
   indirect `jmp` and `call`), runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
@@ -574,12 +574,13 @@ pub mod area {
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     pub const KERNEL_TLB: usize = 0x1000;
     pub const KERNEL_PAGES: usize = 0x5000;
-    pub const KERNEL_JUMPS: usize = 0x6000;
-    pub const USER: usize = 0xa000;
+    pub const KERNEL_JUMPS: usize = 0x9000;
+    pub const USER: usize = 0x1_9000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
-    pub const USER_JUMPS: usize = USER + 0x5000;
-    pub const LEN: usize = USER + 0x9000;
+    pub const USER_JUMPS: usize = USER + 0x8000;
+    pub const BOTH_TLB: usize = USER + 0x1_8000;
+    pub const LEN: usize = USER + 0x1_c000;
 }
 ```
 

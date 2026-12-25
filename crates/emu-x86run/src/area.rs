@@ -212,10 +212,10 @@ impl Pages {
 #[derive(Debug)]
 struct CodePages {
     /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
-    page: Box<[u64; 1024]>,
+    page: Box<[u64; area::PAGES]>,
     any: bool,
-    /// Some are pieces of a larger page.
-    pieces: bool,
+    /// The size of the largest guest page that some are pieces of.
+    largest: emu_x86walk::Size,
     /// Some aren't global.
     local: bool,
     /// The jump cache has entries.
@@ -224,7 +224,7 @@ struct CodePages {
 
 impl CodePages {
     fn new() -> CodePages {
-        CodePages { page: Box::new([0; 1024]), any: false, pieces: false, local: false, jumps: false }
+        CodePages { page: Box::new([0; area::PAGES]), any: false, largest: emu_x86walk::Size::Small, local: false, jumps: false }
     }
 }
 
@@ -828,26 +828,30 @@ impl Area {
         if old != 0 && (old != page | flags || self.page_number(table, slot) != id.0) {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
-            self.drop_jumps(table, |va| (va ^ old) & PAGE_MASK == 0);
+            self.drop_jumps(table, old & PAGE_MASK);
         }
         let code = self.code_pages(table);
         code.page[slot] = page | flags;
         code.any = true;
-        code.pieces |= flags & (flag::LARGE | flag::HUGE) != 0;
+        code.largest = match (piece_of(flags), code.largest) {
+            (emu_x86walk::Size::Huge, _) | (_, emu_x86walk::Size::Huge) => emu_x86walk::Size::Huge,
+            (emu_x86walk::Size::Large, _) => emu_x86walk::Size::Large,
+            (emu_x86walk::Size::Small, largest) => largest,
+        };
         code.local |= flags & flag::GLOBAL == 0;
         self.put_page_number(table, slot, id.0);
     }
 
     fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {
         let (view, pages, _) = self.code_tables(table);
-        assert!(slot < 1024);
+        assert!(slot < area::PAGES);
         // SAFETY: as in `put_page_number`.
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().read() }
     }
 
     fn put_page_number(&mut self, table: Option<usize>, slot: usize, id: u32) {
         let (view, pages, _) = self.code_tables(table);
-        assert!(slot < 1024);
+        assert!(slot < area::PAGES);
         // SAFETY: 4 aligned bytes in the table of page numbers, which only this thread uses.
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().write(id) }
     }
@@ -910,46 +914,43 @@ impl Area {
         if !code.any {
             return;
         }
-        let first = area::page_offset(va) / 4;
-        let range = if code.pieces { 0..1024 } else { first..first + 1 };
+        // Neighbors are side by side, so the pieces of a page are too.
+        let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
+        let first = (area::page_offset(va) / 4) & !(pieces - 1);
+        let range = first..first + pieces;
         for slot in range {
             let entry = self.code_pages(table).page[slot];
-            let size = if entry & flag::HUGE != 0 {
-                emu_x86walk::Size::Huge
-            } else if entry & flag::LARGE != 0 {
-                emu_x86walk::Size::Large
-            } else {
-                emu_x86walk::Size::Small
-            };
             let goes = entry != 0
-                && (entry ^ va) & !emu_x86walk::offset_mask(size) & PAGE_MASK == 0
+                && (entry ^ va) & !emu_x86walk::offset_mask(piece_of(entry)) & PAGE_MASK == 0
                 && if entry & flag::GLOBAL != 0 { global } else { mine };
             if goes {
                 self.code_pages(table).page[slot] = 0;
                 self.put_page_number(table, slot, 0);
-                self.drop_jumps(table, |jump| (jump ^ entry) & PAGE_MASK == 0);
+                self.drop_jumps(table, entry & PAGE_MASK);
             }
         }
     }
 
-    fn drop_jumps(&mut self, table: Option<usize>, goes: impl Fn(u64) -> bool) {
+    /// Drops the jumps to addresses in `page`.
+    fn drop_jumps(&mut self, table: Option<usize>, page: u64) {
         if !self.code_pages(table).jumps {
             return;
         }
         let (view, _, jumps) = self.code_tables(table);
-        for i in 0..1024 {
-            let at = jumps + 16 * i;
+        for line in 0..area::JUMPS_IN_PAGE as u64 {
+            let entry = area::jump_offset(page + 16 * line);
+            let at = jumps + entry;
             // SAFETY: an entry's address, in a view of the area that only this thread uses.
             let va = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
-            if goes(va) {
-                self.put_in(view, at, empty_jump(i));
+            if (va ^ page) & PAGE_MASK == 0 {
+                self.put_in(view, at, empty_jump(entry / 16));
             }
         }
     }
 
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
-        self.zero(view, jumps, 1024 * 16);
+        self.zero(view, jumps, area::JUMPS * 16);
         self.put_in(view, jumps, empty_jump(0));
         self.code_pages(table).jumps = false;
     }
@@ -982,10 +983,10 @@ impl Area {
             return;
         }
         let (view, pages, _) = self.code_tables(table);
-        self.zero(view, pages, 1024 * 4);
+        self.zero(view, pages, area::PAGES * 4);
         let code = self.code_pages(table);
         code.page.fill(0);
-        (code.any, code.pieces, code.local) = (false, false, false);
+        (code.any, code.largest, code.local) = (false, emu_x86walk::Size::Small, false);
     }
 
     /// Empties the stack of return addresses: a `ret` then looks its target up.
@@ -1065,6 +1066,17 @@ fn empty_jump(i: usize) -> u64 {
     const ELSEWHERE: u64 = 0x10;
     const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) != 0);
     if i == 0 { ELSEWHERE } else { 0 }
+}
+
+/// The size of the guest page that one of [`CodePages::page`] is a piece of.
+fn piece_of(page: u64) -> emu_x86walk::Size {
+    if page & flag::HUGE != 0 {
+        emu_x86walk::Size::Huge
+    } else if page & flag::LARGE != 0 {
+        emu_x86walk::Size::Large
+    } else {
+        emu_x86walk::Size::Small
+    }
 }
 
 fn flags_of(entry: Entry) -> u64 {
