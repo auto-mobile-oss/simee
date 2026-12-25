@@ -87,7 +87,9 @@ pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step
         };
         let single = match op {
             _ if entered => false,
-            // These two go by the flags they load: a kernel whose FMASK has TF isn't stepped into.
+            // "The processor will not generate this exception after the instruction that sets the TF flag" (SDM 3B 20.3.1.4),
+            // which holds for POPF and IRET. These go by the flags they load, as emu-x86diff's tests/calls.rs has it from CPUs:
+            // a SYSRET that sets TF traps before the user's first instruction, and a kernel whose FMASK has TF isn't stepped into.
             Op::Syscall | Op::Sysret | Op::Sysretq => s.rflags & rflags::TF != 0,
             _ => before & rflags::TF != 0,
         };

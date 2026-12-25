@@ -16,8 +16,8 @@ type Stop = (u8, u64);
 type Frame = Option<(u64, u64)>;
 
 /// What each step comes to on Intel's CPUs and AMD's. An IRET or a POPF that loads TF has its trap after the next instruction (SDM 3B
-/// 20.3.1.4: "The processor will not generate this exception after the instruction that sets the TF flag"). The manual names no other
-/// way for SYSRET, but there is one.
+/// 20.3.1.4: "The processor will not generate this exception after the instruction that sets the TF flag"). A SYSRET has it at once,
+/// of which neither that section nor its own page (SDM 2B) says anything.
 const STEPS: [(&str, &str, Frame, Stop); 12] = [
     ("nop with TF", "64 user code=9090 flags=302", None, (DB, 0x1401)),
     ("iretq loads TF", "64 kernel code=48cf9090", Some((0x1402, 0x302)), (DB, 0x1403)),
@@ -51,7 +51,8 @@ fn case(text: &str, frame: Frame) -> Case {
 }
 
 /// With these RPLs in both selectors of STAR (8 for SYSCALL and 20H for SYSRET): the way there, where it ends, and CS and SS then on
-/// Intel's CPUs and on AMD's.
+/// Intel's CPUs and on AMD's. SYSCALL leaves the RPL in SS on both. SYSRET makes it 3 in SS on Intel's (SDM 2B), and leaves it on
+/// AMD's: the guest gets Intel's.
 fn selectors(rpl: u16) -> [(&'static str, Case, u64, [u16; 2], [u16; 2]); 3] {
     let star = u64::from(0x20 | rpl) << 16 | u64::from(8 | rpl);
     let with = |text: &str, frame| case(&format!("{text} rcx=c0000081 rdx={star:x}"), frame);
