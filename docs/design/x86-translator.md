@@ -456,7 +456,8 @@ check would have refused, emu's own memory included. Architecturally the check h
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
 SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
-1.5% in use, so they stay out. 32-bit code runs with flat segments; others go to the interpreter.
+1.5% in use, so they stay out. 32-bit and 16-bit code is interpreted today: the generator takes
+64-bit code only.
 
 **Random numbers are the host's and no other.** The interpreter runs the host's instruction once (`emu_x86run::rdrand`, `rdseed`) and gives the
 guest its number and its CF, or 0 and a clear CF when there was none: the guest tries again, as on any CPU. A host without the instruction
