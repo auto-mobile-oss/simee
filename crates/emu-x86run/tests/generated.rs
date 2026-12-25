@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, PageId, Patch};
-use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
+use emu_x86cpu::{CodeSize, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
@@ -425,7 +425,8 @@ impl Cpu {
                 Some(b) => *b,
                 None => {
                     let Some(block) = self.translate(key, &program.bytes[(rip - program.order[0]) as usize..]) else {
-                        assert!(refused(mode.cpl(), &program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
+                        let other = mode.size() != CodeSize::Bits64;
+                        assert!(other || refused(mode.cpl(), &program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
                         from = None;
                         if let Some(e) = self.interpret(program, None) {
                             return e;
@@ -468,7 +469,7 @@ impl Cpu {
             while let Left::Miss { va, access } = left {
                 self.seen.misses += 1;
                 let by_user = access.by == By::User;
-                let both = self.area.registers().rflags & rflags::AC != 0;
+                let both = !by_user && self.area.registers().rflags & rflags::AC != 0;
                 let ok = |p: &Page| (access.kind != Operation::Write || p.writable) && (p.user == by_user || both);
                 let Some(p) = self.world.page(va).filter(ok) else { break };
                 let e: Entry = entry(va, 0, p);
@@ -1421,14 +1422,21 @@ fn a_locked_access_across_a_cache_line_is_the_interpreters() {
 /// Pages for the measurements: 16 of them in a row, all there.
 const WIDE: u64 = 0x7f00_0010_0000;
 
-/// Runs `source` in ring 3 until it asks for the interpreter, linked and with every page there. Nanoseconds.
-fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
+/// Runs `source` in ring `cpl` until it asks for the interpreter, linked and with every page there. Nanoseconds.
+fn speed(cpl: u8, source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     let mut cpu = Cpu::new();
     let mut r = Random(1);
     let mut s = state(&mut r, LOW);
-    while s.cpl() != 3 {
+    while s.cpl() != cpl {
         s = state(&mut r, LOW);
     }
+    s.rflags &= !rflags::AC;
+    // What `iretq` looks at, in the last page.
+    (s.msr.efer, s.msr.star, s.msr.sfmask) = (s.msr.efer | efer::SCE, 0x23_0010 << 32, rflags::AC);
+    s.gdt = emu_x86cpu::Table { base: WIDE + 0xf000, limit: 0x1f };
+    let table = [0x00af_9b00_0000_ffffu64, 0x00cf_9300_0000_ffff].map(u64::to_le_bytes).concat();
+    cpu.world.ram.write((47 << 12) + 0x10, &table).expect("in RAM");
+    cpu.area.hold_interrupt(false);
     for &(n, v) in gpr {
         s.gpr[n] = v;
     }
@@ -1446,7 +1454,7 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     }
     let mode = s.code_mode();
     let mut found: HashMap<u64, Block> = HashMap::new();
-    let code = Page { frame: CODE, size: Size::Small, writable: false, user: true, no_execute: false, global: false, dirty: false };
+    let code = Page { frame: CODE, size: Size::Small, writable: false, user: cpl == 3, no_execute: false, global: false, dirty: false };
     let mut best = f64::MAX;
     for _ in 0..12 {
         cpu.area.reset_returns();
@@ -1468,7 +1476,7 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
             let mut left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
             while let Left::Miss { va, .. } = left {
                 let frame = (((va - WIDE) >> 12) + 32) << 12;
-                let p = Page { frame, size: Size::Small, writable: true, user: true, no_execute: true, global: false, dirty: true };
+                let p = Page { frame, size: Size::Small, writable: true, user: cpl == 3, no_execute: true, global: false, dirty: true };
                 cpu.area.insert(va, entry(va, 0, p), cpu.memory.page(frame).expect("RAM"), true);
                 left = cpu.area.resume(&cpu.code, &cpu.memory, &cpu.table).expect("where the miss was");
             }
@@ -1505,14 +1513,15 @@ fn speed_of_generated_code() {
     println!("{name}, {:.3} ns a cycle", cycle());
     const TURNS: u64 = 100_000;
     // What it does each turn, how many of them, then sub rbp, 1; jne; hlt.
-    let looped = |what: &str, body: &[u8], many: u64, unit: &str| {
+    let looped_in = |cpl: u8, what: &str, body: &[u8], many: u64, unit: &str| {
         let mut code = body.to_vec();
         code.extend([0x48, 0x83, 0xed, 1, 0x0f, 0x85]);
         code.extend((-(code.len() as i32 + 4)).to_le_bytes());
         code.push(0xf4);
-        let ns = speed(&code, &[(5, TURNS), (0, WIDE), (6, WIDE), (3, 0), (4, WIDE + 2048)]) / (TURNS * many) as f64;
+        let ns = speed(cpl, &code, &[(5, TURNS), (0, WIDE), (6, WIDE), (3, 0), (4, WIDE + 2048)]) / (TURNS * many) as f64;
         println!("{what}\t{ns:.2} ns\t{:.1} cycles {unit}", ns / cycle());
     };
+    let looped = |what: &str, body: &[u8], many: u64, unit: &str| looped_in(3, what, body, many, unit);
     let load = |reg: u8, slot: u8| [0x48, 0x8b, 0x44 | reg << 3, 0x1e, slot * 8];
     looped("an empty loop: subtract, poll, branch", &[], 1, "a turn");
     looped("dependent loads", &[0x48, 0x8b, 0x00].repeat(16), 16, "a load");
@@ -1588,4 +1597,7 @@ fn speed_of_generated_code() {
     }
     // call the ret behind the jump over it
     looped("call and ret", &[0xeb, 1, 0xc3, 0xe8, 0xfa, 0xff, 0xff, 0xff], 1, "a turn");
+    // lea rbx, [behind it all]; mov rax, rsp; push 18h; push rax; pushfq; push 10h; push rbx; iretq
+    let one = [0x48, 0x8d, 0x1d, 12, 0, 0, 0, 0x48, 0x89, 0xe0, 0x6a, 0x18, 0x50, 0x9c, 0x6a, 0x10, 0x53, 0x48, 0xcf];
+    looped_in(0, "iretq to where it is, with its frame", &one, 1, "a turn");
 }
