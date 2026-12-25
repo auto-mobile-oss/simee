@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use emu_avd::gpu::{Backend, System, resolve_on};
 use emu_sdk::fork::{self, Preference};
 use emu_sdk::renderer::{self, Choice, Source};
 
@@ -34,6 +35,33 @@ pub struct Fallback {
     pub notice: String,
 }
 
+/// What a [`child`] that loads a renderer found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Load {
+    Loads,
+    /// It doesn't, and why: the loader's reason, or how the child died.
+    Fails(String),
+    /// Nothing: the child couldn't be started, or was still busy at its deadline. That is about the
+    /// host, not the renderer.
+    NoAnswer,
+}
+
+/// What simee's own renderer failed at, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Failure {
+    Load(String),
+    /// It loads and doesn't start on the host's GPU; how its probe died, when it did.
+    Start(Option<String>),
+}
+
+/// Whether Google's renderer may run in place of simee's own in a boot. Not on simee's own x86 board
+/// (`own_x86_board`), where Google's has never run. And not on a Linux host when `gpu` (`-gpu`) or
+/// `config_gpu` (the AVD's `hw.gpu.mode`) asks for lavapipe by name: with Google's that is Google's
+/// own lavapipe, which can crash emu late in boot (#4033).
+pub fn google_may_run(own_x86_board: bool, gpu: Option<&str>, config_gpu: Option<&str>, host: System) -> bool {
+    !own_x86_board && (host != System::Linux || resolve_on(gpu, config_gpu, host).backend != Backend::Lavapipe)
+}
+
 /// Google's renderer when a boot from `sdk_root` would load simee's own by default and that one
 /// doesn't run here; `None` when the chosen renderer is to be loaded. `host_gpu`: the boot draws on
 /// the host's GPU, so the renderer has to start there too, not only load.
@@ -41,8 +69,8 @@ pub fn fallback(sdk_root: &Path, host_gpu: bool) -> Option<Fallback> {
     let chosen = renderer::choose_lenient(sdk_root)?;
     let google = renderer::choose_with(sdk_root, None, Preference::Prebuilt).ok().flatten();
     let google = stand_in(&chosen, fork::named(), google)?;
-    let why = why_not(&chosen.lib64, &google.lib64, loads, host_gpu.then_some(vkprobe::moltenvk))?;
-    Some(Fallback { notice: notice(&chosen, &google, &why), lib64: google.lib64 })
+    let failure = why_not(&chosen.lib64, &google.lib64, loads, host_gpu.then_some(vkprobe::moltenvk))?;
+    Some(Fallback { notice: notice(&chosen, &google, &failure), lib64: google.lib64 })
 }
 
 /// The renderer that may replace `chosen`: `google`, when `chosen` is the fork's and nobody `named`
@@ -53,44 +81,43 @@ fn stand_in(chosen: &Choice, named: Option<Preference>, google: Option<Choice>) 
 }
 
 /// Why `google` runs in place of `fork`; `None` keeps `fork`. `loads` loads a renderer, `starts`
-/// (for a boot on the host's GPU) starts it there. `google` has to pass where `fork` failed: when
-/// both fail it is the host, and changing the renderer would only hide that.
-fn why_not(
-    fork: &Path,
-    google: &Path,
-    loads: impl Fn(&Path) -> Result<(), String>,
-    starts: Option<impl Fn(&Path) -> Verdict>,
-) -> Option<String> {
-    if let Err(why) = loads(fork) {
-        return loads(google).is_ok().then(|| format!("didn't load: {why}"));
+/// (for a boot on the host's GPU) starts it there. Only a renderer that failed is replaced, not one
+/// whose check gave no answer. `google` has to pass where `fork` failed: when both fail it is the
+/// host, and changing the renderer would only hide that.
+fn why_not(fork: &Path, google: &Path, loads: impl Fn(&Path) -> Load, starts: Option<impl Fn(&Path) -> Verdict>) -> Option<Failure> {
+    match loads(fork) {
+        Load::Loads => {}
+        Load::Fails(why) => return (loads(google) == Load::Loads).then_some(Failure::Load(why)),
+        Load::NoAnswer => return None,
     }
     let starts = starts?;
-    let why = match starts(fork) {
-        Verdict::Pass => return None,
-        Verdict::Fail => "didn't start on this host's GPU, where Google's does".to_owned(),
-        Verdict::Unclear(why) => format!("didn't start on this host's GPU, where Google's does: its probe {why}"),
+    let how = match starts(fork) {
+        Verdict::Pass | Verdict::Unclear(_) => return None,
+        Verdict::Fail => None,
+        Verdict::Died(why) => Some(why),
     };
-    (starts(google) == Verdict::Pass).then_some(why)
+    (starts(google) == Verdict::Pass).then_some(Failure::Start(how))
 }
 
-/// The one line a fallback prints.
-fn notice(chosen: &Choice, google: &Choice, why: &str) -> String {
-    let install = chosen.lib64.parent().unwrap_or(&chosen.lib64).display();
-    format!(
-        "emu: running Google's gfxstream renderer from {} ({}), because simee's own {why}. To install simee's again, delete {install} \
-         and run emu -provision-renderer; {}=prebuilt keeps Google's without this check",
-        google.lib64.display(),
-        google.reason,
-        fork::SOURCE_ENV
-    )
+/// The one line a fallback prints. The benchmarks fail on its first words (scripts/bench/lib.sh and
+/// scripts/android-bench.sh): their numbers are simee's own renderer's.
+fn notice(chosen: &Choice, google: &Choice, failure: &Failure) -> String {
+    let why = match failure {
+        Failure::Load(why) => {
+            let install = chosen.lib64.parent().unwrap_or(&chosen.lib64).display();
+            format!("didn't load: {why}. If that install is damaged, delete {install} and run emu -provision-renderer to install it again")
+        }
+        Failure::Start(None) => "didn't start on this host's GPU, where Google's does".to_owned(),
+        Failure::Start(Some(how)) => format!("didn't start on this host's GPU, where Google's does: its probe {how}"),
+    };
+    format!("emu: running Google's gfxstream renderer from {} ({}), because simee's own {why}", google.lib64.display(), google.reason)
 }
 
-/// Whether the renderer in `lib64` loads, by a child of this emu; the error says why not. A pass is
-/// recorded, so later boots don't ask again; a failure is asked again by each boot, which finds a
-/// library macOS has been told to allow since.
-fn loads(lib64: &Path) -> Result<(), String> {
-    // Without its own path emu has no child to ask, and the boot finds out.
-    let Ok(exe) = std::env::current_exe() else { return Ok(()) };
+/// Whether the renderer in `lib64` loads, by a child of this emu. A pass is recorded, so later boots
+/// don't ask again; a failure is asked again by each boot, which finds a library macOS has been told
+/// to allow since.
+fn loads(lib64: &Path) -> Load {
+    let Ok(exe) = std::env::current_exe() else { return Load::NoAnswer };
     let mut child = Command::new(&exe);
     child.arg(FLAG).arg(lib64);
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| vkprobe::stamp(&m));
@@ -100,31 +127,32 @@ fn loads(lib64: &Path) -> Result<(), String> {
 }
 
 /// `ask`'s answer, unless the record (a file, and what it holds after a pass) already has a pass.
-fn recorded(record: Option<(&Path, &str)>, ask: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+fn recorded(record: Option<(&Path, &str)>, ask: impl FnOnce() -> Load) -> Load {
     if record.is_some_and(|(file, passed)| std::fs::read_to_string(file).is_ok_and(|t| t == passed)) {
-        return Ok(());
+        return Load::Loads;
     }
-    ask()?;
-    if let Some((file, passed)) = record {
+    let answer = ask();
+    if let (Load::Loads, Some((file, passed))) = (&answer, record) {
         vkprobe::write_whole(file, passed);
     }
-    Ok(())
+    answer
 }
 
-/// Runs a [`child`] for at most `timeout`. The error is the reason it printed, or how it ended: a
-/// library with damaged pages kills the process that loads it.
-fn ask(mut child: Command, timeout: Duration) -> Result<(), String> {
-    let Ok((mut said, out)) = std::io::pipe() else { return Ok(()) };
+/// Runs a [`child`] for at most `timeout`. One that dies is a failure too: a library with damaged
+/// pages kills the process that loads it.
+fn ask(mut child: Command, timeout: Duration) -> Load {
+    let Ok((mut said, out)) = std::io::pipe() else { return Load::NoAnswer };
     child.stdin(Stdio::null()).stdout(out).stderr(Stdio::null());
     // `run` takes the command, and with it this process's writing end of the pipe.
     match vkprobe::run(child, timeout) {
-        Verdict::Pass => Ok(()),
+        Verdict::Pass => Load::Loads,
         Verdict::Fail => {
             let mut text = String::new();
             let _ = said.read_to_string(&mut text);
-            Err(text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_owned())
+            Load::Fails(text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_owned())
         }
-        Verdict::Unclear(why) => Err(format!("the process that tried {why}")),
+        Verdict::Died(how) => Load::Fails(format!("the process that tried {how}")),
+        Verdict::Unclear(_) => Load::NoAnswer,
     }
 }
 
@@ -172,8 +200,25 @@ mod tests {
         assert_eq!(stand_in(&choice(Source::Fork), None, None), None);
     }
 
-    /// [`why_not`] with each renderer's answers, and which of them were asked to start.
-    fn decide(load: [Result<(), &str>; 2], start: Option<[Verdict; 2]>) -> (Option<String>, Vec<PathBuf>) {
+    #[test]
+    fn googles_never_runs_on_simees_own_x86_board_or_on_its_lavapipe() {
+        let on = |own, gpu, config, host| google_may_run(own, gpu, config, host);
+        for host in [System::Linux, System::MacOs] {
+            assert!(on(false, None, None, host) && !on(true, None, None, host), "{host:?}");
+        }
+        // Named by the flag or the AVD, unless the flag names something else.
+        assert!(!on(false, Some("lavapipe"), None, System::Linux));
+        assert!(!on(false, None, Some("lavapipe"), System::Linux));
+        assert!(on(false, Some("swiftshader"), Some("lavapipe"), System::Linux));
+        // The other software modes run SwiftShader with Google's renderer.
+        for mode in ["auto", "host", "software", "swangle", "off"] {
+            assert!(on(false, Some(mode), None, System::Linux), "{mode}");
+        }
+        assert!(on(false, Some("lavapipe"), None, System::MacOs), "#4033 is Linux's");
+    }
+
+    /// [`why_not`] with the answers of simee's renderer and of Google's, and which were asked to start.
+    fn decide(load: [Load; 2], start: Option<[Verdict; 2]>) -> (Option<Failure>, Vec<PathBuf>) {
         let started = RefCell::new(Vec::new());
         let at = |p: &Path| usize::from(p == Path::new(GOOGLE));
         let starts = start.map(|v| {
@@ -183,40 +228,53 @@ mod tests {
                 v[at(p)].clone()
             }
         });
-        let why = why_not(Path::new(FORK), Path::new(GOOGLE), |p| load[at(p)].map_err(str::to_owned), starts);
+        let why = why_not(Path::new(FORK), Path::new(GOOGLE), |p| load[at(p)].clone(), starts);
         (why, started.into_inner())
     }
 
     #[test]
     fn googles_runs_when_the_fork_fails_and_googles_does_not() {
+        use Load::{Loads, NoAnswer};
         use Verdict::{Fail, Pass};
-        let unclear = || Verdict::Unclear("was killed by signal 11".into());
-        let ok = [Ok(()), Ok(())];
+        let bad = || Load::Fails("missing symbol x".into());
+        let died = || Verdict::Died("was killed by signal 11".into());
+        let unclear = || Verdict::Unclear("timed out after 60.0 s; killed pid 7".into());
+        let ok = || [Loads, Loads];
         let (fork, google) = (PathBuf::from(FORK), PathBuf::from(GOOGLE));
         // It runs: nothing else is asked.
-        assert_eq!(decide(ok, None), (None, vec![]));
-        assert_eq!(decide(ok, Some([Pass, Pass])), (None, vec![fork.clone()]));
-        // It doesn't load: never started.
-        let (why, started) = decide([Err("missing symbol stream_renderer_init"), Ok(())], Some([Pass, Pass]));
-        assert_eq!((why.as_deref(), started), (Some("didn't load: missing symbol stream_renderer_init"), vec![]));
-        assert!(decide([Err("bad"), Ok(())], None).0.is_some(), "software modes check the load too");
+        assert_eq!(decide(ok(), None), (None, vec![]));
+        assert_eq!(decide(ok(), Some([Pass, Pass])), (None, vec![fork.clone()]));
+        // It doesn't load: never started, and software modes check the load too.
+        let failed = Some(Failure::Load("missing symbol x".into()));
+        assert_eq!(decide([bad(), Loads], Some([Pass, Pass])), (failed.clone(), vec![]));
+        assert_eq!(decide([bad(), Loads], None).0, failed);
         // It loads and doesn't start.
-        assert_eq!(decide(ok, Some([Fail, Pass])).1, [fork, google]);
-        assert!(decide(ok, Some([Fail, Pass])).0.is_some_and(|w| w.contains("didn't start")));
-        assert!(decide(ok, Some([unclear(), Pass])).0.is_some_and(|w| w.contains("signal 11")));
-        // Google's fails too: the host's fault, and the boot goes on as it did.
-        assert_eq!(decide([Err("bad"), Err("bad")], None).0, None);
-        for theirs in [Fail, unclear()] {
-            assert_eq!(decide(ok, Some([Fail, theirs])).0, None);
+        assert_eq!(decide(ok(), Some([Fail, Pass])), (Some(Failure::Start(None)), vec![fork.clone(), google]));
+        assert_eq!(decide(ok(), Some([died(), Pass])).0, Some(Failure::Start(Some("was killed by signal 11".into()))));
+        // A check without an answer replaces nothing.
+        assert_eq!(decide([NoAnswer, Loads], Some([Fail, Pass])), (None, vec![]));
+        assert_eq!(decide(ok(), Some([unclear(), Pass])), (None, vec![fork]));
+        // Google's fails too, or gives no answer: the boot goes on as it did.
+        for theirs in [bad(), NoAnswer] {
+            assert_eq!(decide([bad(), theirs], None).0, None);
+        }
+        for theirs in [Fail, died(), unclear()] {
+            assert_eq!(decide(ok(), Some([Fail, theirs])).0, None);
         }
     }
 
     #[test]
     fn the_notice_names_the_renderer_that_runs_and_why() {
-        let n = notice(&choice(Source::Fork), &choice(Source::SdkPackage), "didn't load: missing symbol x");
+        let said = |f| notice(&choice(Source::Fork), &choice(Source::SdkPackage), &f);
+        let n = said(Failure::Load("missing symbol x".into()));
         assert!(n.starts_with("emu: running Google's gfxstream renderer from /sdk/emulator/lib64 (the SDK's emulator package"), "{n}");
-        assert!(n.contains("because simee's own didn't load: missing symbol x."), "{n}");
+        assert!(n.contains("because simee's own didn't load: missing symbol x. If that install is damaged"), "{n}");
         assert!(n.contains("delete /sdk/simee/renderer-fork/simee-1 and") && !n.contains('\n'), "{n}");
+        // A renderer that loads isn't a damaged install.
+        for how in [None, Some("was killed by signal 11".to_owned())] {
+            let n = said(Failure::Start(how));
+            assert!(n.contains("didn't start on this host's GPU") && !n.contains("delete"), "{n}");
+        }
     }
 
     fn sh(body: &str) -> Command {
@@ -227,29 +285,34 @@ mod tests {
 
     #[test]
     fn a_child_answers_with_its_status_and_its_last_line() {
-        assert_eq!(ask(sh("echo chatter"), LOAD_TIMEOUT), Ok(()));
+        let fails = |why: &str| Load::Fails(why.into());
+        assert_eq!(ask(sh("echo chatter"), LOAD_TIMEOUT), Load::Loads);
         let failed = format!("echo chatter; echo 'missing symbol x'; exit {}", vkprobe::PROBE_FAILED);
-        assert_eq!(ask(sh(&failed), LOAD_TIMEOUT), Err("missing symbol x".into()));
-        assert_eq!(ask(sh(&format!("exit {}", vkprobe::PROBE_FAILED)), LOAD_TIMEOUT), Err("it gave no reason".into()));
+        assert_eq!(ask(sh(&failed), LOAD_TIMEOUT), fails("missing symbol x"));
+        assert_eq!(ask(sh(&format!("exit {}", vkprobe::PROBE_FAILED)), LOAD_TIMEOUT), fails("it gave no reason"));
         // How macOS ends a process that touches a page whose signature is broken.
-        let killed = ask(sh("kill -KILL $$"), LOAD_TIMEOUT).expect_err("killed");
-        assert!(killed.contains("signal 9"), "{killed}");
-        let hung = ask(sh("exec /bin/sleep 10"), Duration::from_millis(300)).expect_err("hung");
-        assert!(hung.contains("timed out"), "{hung}");
+        assert_eq!(ask(sh("kill -KILL $$"), LOAD_TIMEOUT), fails("the process that tried was killed by signal 9"));
     }
 
     #[test]
-    fn a_pass_is_recorded_for_this_emu_and_a_failure_never_is() {
+    fn a_child_that_hangs_or_never_starts_is_no_answer() {
+        assert_eq!(ask(sh("exec /bin/sleep 10"), Duration::from_millis(300)), Load::NoAnswer);
+        assert_eq!(ask(Command::new("/nonexistent/emu"), LOAD_TIMEOUT), Load::NoAnswer);
+    }
+
+    #[test]
+    fn only_a_pass_is_recorded_and_for_this_emu_alone() {
         let dir = sim_core::scratch::Scratch::new("emu-renderer-check");
         let path = dir.join("cache/renderer-load-1");
         let file = path.as_path();
-        let never = || -> Result<(), String> { panic!("asked again") };
-        assert_eq!(recorded(Some((file, "emu-1")), || Err("blocked".into())), Err("blocked".into()));
-        assert!(!file.exists());
-        assert_eq!(recorded(Some((file, "emu-1")), || Ok(())), Ok(()));
-        assert_eq!(recorded(Some((file, "emu-1")), never), Ok(()));
+        for answer in [Load::Fails("blocked".into()), Load::NoAnswer] {
+            assert_eq!(recorded(Some((file, "emu-1")), || answer.clone()), answer);
+            assert!(!file.exists(), "{answer:?}");
+        }
+        assert_eq!(recorded(Some((file, "emu-1")), || Load::Loads), Load::Loads);
+        assert_eq!(recorded(Some((file, "emu-1")), || panic!("asked again")), Load::Loads);
         // Another emu looks up other functions: it asks for itself.
-        assert_eq!(recorded(Some((file, "emu-2")), || Err("missing symbol y".into())), Err("missing symbol y".into()));
-        assert_eq!(recorded(None, || Ok(())), Ok(()));
+        assert_eq!(recorded(Some((file, "emu-2")), || Load::NoAnswer), Load::NoAnswer);
+        assert_eq!(recorded(None, || Load::Loads), Load::Loads);
     }
 }

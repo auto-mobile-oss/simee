@@ -28,7 +28,9 @@ pub enum Verdict {
     Pass,
     /// The probe ran to the end and Vulkan didn't come up.
     Fail,
-    /// No verdict (why: a timeout, a crash, a signal): never cached.
+    /// The probe ended by itself without a verdict (how: a crash, a signal): never cached.
+    Died(String),
+    /// No verdict (why: it couldn't start, or it timed out): never cached.
     Unclear(String),
 }
 
@@ -118,12 +120,12 @@ fn read_verdict(cache: &Path) -> Option<Verdict> {
     }
 }
 
-/// Records a clean verdict in `cache`; an unclear one is not recorded, and the next boot probes again.
+/// Records a clean verdict in `cache`; any other is not recorded, and the next boot probes again.
 fn record(cache: &Path, v: &Verdict) {
     let text = match v {
         Verdict::Pass => "ok",
         Verdict::Fail => "fail",
-        Verdict::Unclear(_) => return,
+        Verdict::Died(_) | Verdict::Unclear(_) => return,
     };
     write_whole(cache, text);
 }
@@ -162,8 +164,8 @@ fn probe_command(exe: &Path, flag: &str, lib64: &Path, icd: Icd, inherited: impl
 }
 
 /// Runs a probe child for at most `timeout` and reads its verdict from how it exited: 0 passes,
-/// [`PROBE_FAILED`] fails, and anything else (another status, a signal, the deadline, at which
-/// the child is killed by its PID and reaped) is unclear.
+/// [`PROBE_FAILED`] fails, and with another status or a signal it died. A child that can't start is
+/// unclear, and so is one still running at the deadline, which is killed by its PID and reaped.
 pub fn run(mut probe: Command, timeout: Duration) -> Verdict {
     let mut child = match probe.spawn() {
         Ok(c) => c,
@@ -190,9 +192,9 @@ pub fn run(mut probe: Command, timeout: Duration) -> Verdict {
     match (status.code(), status.signal()) {
         (Some(0), _) => Verdict::Pass,
         (Some(c), _) if c == i32::from(PROBE_FAILED) => Verdict::Fail,
-        (Some(c), _) => Verdict::Unclear(format!("exited with status {c}")),
-        (None, Some(s)) => Verdict::Unclear(format!("was killed by signal {s}")),
-        (None, None) => Verdict::Unclear("ended without a status".into()),
+        (Some(c), _) => Verdict::Died(format!("exited with status {c}")),
+        (None, Some(s)) => Verdict::Died(format!("was killed by signal {s}")),
+        (None, None) => Verdict::Died("ended without a status".into()),
     }
 }
 
@@ -328,7 +330,7 @@ mod tests {
         for (name, body, want) in [("segv", "kill -SEGV $$", "signal 11"), ("panic", "exit 101", "status 101")] {
             let probe = s.probe(name, body);
             let v = verdict(Some(&cache), command(&probe, &lib64), PROBE_TIMEOUT);
-            assert!(matches!(&v, Verdict::Unclear(why) if why.contains(want)), "{name}: {v:?}");
+            assert!(matches!(&v, Verdict::Died(why) if why.contains(want)), "{name}: {v:?}");
             assert!(!cache.exists(), "{name} was cached: {:?}", std::fs::read_to_string(&cache));
         }
     }
@@ -342,7 +344,7 @@ mod tests {
         for (name, body, want) in [("kill", "kill -KILL $$", "signal 9"), ("term", "kill -TERM $$", "signal 15")] {
             let probe = s.probe(name, body);
             let v = verdict(Some(&cache), command(&probe, &lib64), PROBE_TIMEOUT);
-            assert!(matches!(&v, Verdict::Unclear(why) if why.contains(want)), "{name}: {v:?}");
+            assert!(matches!(&v, Verdict::Died(why) if why.contains(want)), "{name}: {v:?}");
             assert!(!cache.exists(), "{name} was cached: {:?}", std::fs::read_to_string(&cache));
         }
     }

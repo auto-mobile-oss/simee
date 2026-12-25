@@ -326,10 +326,8 @@ pub fn choose_pinned(
         let have: Vec<&str> = forks.iter().map(|f| f.marker.release.as_str()).collect();
         let pin = pinned.unwrap_or("none");
         if found {
-            skipped.push(format!(
-                "the pinned gfxstream release {pin} is not installed (installed: {}); emu -provision-renderer",
-                have.join(", ")
-            ));
+            let is = if prefer == Preference::Fork { "is preferred but not installed" } else { "is not installed" };
+            skipped.push(format!("the pinned gfxstream release {pin} {is} (installed: {}); emu -provision-renderer", have.join(", ")));
         } else {
             skipped.push(format!(
                 "the pinned gfxstream release {pin} is not installed; using the newest installed, {}",

@@ -273,7 +273,9 @@ impl Instance {
         let _ = (&self.console_log).flush();
     }
 
-    pub fn prepare(avd: &Avd, opts: &Opts) -> Result<Instance> {
+    /// `own_x86_board`: the guest will run on simee's own x86 board, as the caller's pick of the board
+    /// has it (`crate::software`).
+    pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
@@ -377,10 +379,13 @@ impl Instance {
             eprintln!("emu: {NO_RENDERER_SDK}");
         }
         // Before anything is derived from the renderer's directory: Google's, when simee's own is
-        // the default and doesn't run here.
+        // the default, doesn't run here, and this boot can do with Google's.
+        let may_fall_back =
+            crate::renderer_check::google_may_run(own_x86_board, opts.gpu.as_deref(), avd.get("hw.gpu.mode"), emu_avd::gpu::System::host());
         let fallback = gpu_lib64
             .as_ref()
             .and(avd.sdk_root.as_deref())
+            .filter(|_| may_fall_back)
             .and_then(|root| crate::renderer_check::fallback(root, draws_on_host_gpu(avd, opts)));
         let fell_back = fallback.is_some();
         let gpu_lib64 = match fallback {
@@ -437,7 +442,7 @@ impl Instance {
                         eprintln!("emu: MoltenVK unavailable here; using lavapipe (software Vulkan)");
                         emu_gfxstream::Icd::Lavapipe
                     }
-                    crate::vkprobe::Verdict::Unclear(why) => {
+                    crate::vkprobe::Verdict::Died(why) | crate::vkprobe::Verdict::Unclear(why) => {
                         eprintln!("emu: MoltenVK's probe {why}; using lavapipe (software Vulkan) for this boot");
                         emu_gfxstream::Icd::Lavapipe
                     }
@@ -1176,9 +1181,17 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     if let Some(why) = emu_avd::gpu::renderer_gap(renderer(avd).is_some(), host_gl_missing(avd), avd.sdk_root.as_deref()) {
         bail!(why);
     }
-    // A source asked for by name runs or the boot fails, never another in its place (#2102).
+    named_source_refusal(avd, opts).map_or(Ok(()), |why| bail!(why))
+}
+
+/// Why a boot is refused when `SIMEE_RENDERER_SOURCE` names a renderer and another would load: a
+/// source asked for by name runs or the boot fails (#2102). `-no-renderer` waives it.
+pub fn named_source_refusal(avd: &Avd, opts: &Opts) -> Option<String> {
+    if opts.no_renderer {
+        return None;
+    }
     let choice = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient);
-    emu_sdk::renderer::check_named_source(emu_sdk::fork::named(), choice.as_ref()).map_err(anyhow::Error::msg)
+    emu_sdk::renderer::check_named_source(emu_sdk::fork::named(), choice.as_ref()).err()
 }
 
 /// Whether the renderer draws on the host's GPU in this boot (Apple silicon, unless `-gpu` or the
@@ -2177,7 +2190,7 @@ fn checked_host_icd(
     match kosmickrisp() {
         Verdict::Pass => (Icd::KosmicKrisp, None),
         Verdict::Fail => (Icd::MoltenVk, Some("emu: KosmicKrisp didn't come up here; using MoltenVK".into())),
-        Verdict::Unclear(why) => {
+        Verdict::Died(why) | Verdict::Unclear(why) => {
             (Icd::MoltenVk, Some(format!("emu: KosmicKrisp's probe {why}; using MoltenVK for this boot (the next boot probes again)")))
         }
     }
@@ -3538,7 +3551,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let logcat = s.root.join("logcat.txt");
         // A port outside 5554..5682, so no real emulator or farm is affected by its claim.
         let opts = Opts { port: Some(6990), gpu: Some("off".into()), logcat_output: Some(logcat.display().to_string()), ..Opts::default() };
-        let inst = Instance::prepare(&avd, &opts).expect("prepare");
+        let inst = Instance::prepare(&avd, &opts, false).expect("prepare");
         let launched = std::time::Instant::now();
         let mut first = inst.machine_config(&opts, launched).expect("config");
         first.console.write_all(b"Kernel panic - not syncing: sysrq triggered crash\n").expect("console");
