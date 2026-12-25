@@ -57,9 +57,27 @@ def command(engine, kernel, at, cpus, cmdline):
     sys.exit(f"no engine {engine}")
 
 
+def counters(text, hz):
+    """One vCPU's, from how Rust prints them: numbers by name, and nanoseconds as `<name>_ns`."""
+    plain, _, spent = text.partition("spent: ")
+    found = {}
+    for name, n, ticks in re.findall(r"(\w+): \[(\d+), (\d+)\]", plain):
+        found[name] = int(n)
+        found[name + "_ticks_ns"] = int(int(ticks) * 1e9 / hz)
+    if m := re.search(r"serialized: \[([\d, ]+)\]", plain):
+        found["serialized"] = sum(map(int, m[1].split(",")))
+    found.update((k, int(v)) for k, v in re.findall(r"(\w+): (\d+)", plain))
+    for ms, name, n in re.findall(r"([\d.]+) (\w+) \((\d+)\)", spent):
+        found[name] = int(n)
+        found[name + "_ns"] = int(float(ms) * 1e6)
+    if m := re.search(r"([\d.]+) (?:running or )?not accounted for", spent):
+        found["rest_ns"] = int(float(m[1]) * 1e6)
+    return found
+
+
 def once(name, cmd, env, prefix, out):
     """The rates and the counts of one run, by load and workers."""
-    rates, counts = {}, {}
+    rates, counts, hz = {}, {}, 1
     began = time.monotonic()
     with (out / f"{name}.log").open("w") as log:
         run = subprocess.Popen([*prefix, *cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -71,8 +89,12 @@ def once(name, cmd, env, prefix, out):
                 rates[m[1], int(m[2])] = [int(n) for n in m[3].split()]
             elif m := re.search(r"LAB end (\S+) (\d+) (\d+)", line):
                 counts.setdefault((m[1], int(m[2])), {})["ops"] = int(m[3])
-            elif m := re.search(r"LAB count (\S+) (\d+) (.*)", line):
-                counts.setdefault((m[1], int(m[2])), {}).update((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", m[3]))
+            elif m := re.search(r"LAB tsc (\d+)", line):
+                hz = int(m[1])
+            elif m := re.search(r"LAB vcpu \d+ (begin|end) (\S+) (\d+)[ \d]* \| (.*)", line):
+                into = counts.setdefault((m[2], int(m[3])), {})
+                for k, v in counters(m[4], hz).items():
+                    into[k] = into.get(k, 0) + (v if m[1] == "end" else -v)
             done |= "LAB done" in line
             if done and cmd[0].endswith("qemu-system-x86_64"):
                 run.kill()
@@ -116,8 +138,8 @@ def main():
                 env = {**settings, **({"lab_nopin": "1"} if a.taskset else {})}
             got = once(f"{engine}-{n + 1}", cmd, env, prefix, out)
             for key, each in got[0].items():
-                # Of one worker: the mean of all.
-                rates[engine, *key].append(statistics.mean(each))
+                # Of one worker: the mean of all, without the one that does something else.
+                rates[engine, *key].append(statistics.mean(each[1:] if "-beside-" in key[0] and key[1] > 1 else each))
             for key, each in got[1].items():
                 counts[engine, *key].append(each)
     workers = [int(n) for n in a.workers.split(",")]
@@ -143,17 +165,19 @@ def main():
         if not e.startswith("soft"):
             continue
         names = [k for k in dict.fromkeys(k for key, c in counts.items() if key[0] == e for one in c for k in one) if k != "ops"]
-        plain = [k for k in names if k + "_ns" not in names and not k.endswith("_ns")]
-        times = [k for k in names if k.endswith("_ns")]
+        costs = [k for k in names if k.endswith("_ticks_ns")]
+        times = [k for k in names if k.endswith("_ns") and k not in costs]
+        plain = [k for k in names if k + "_ns" not in names and k not in costs + times]
         text += ["", f"### {e}: counts for 1,000 operations, and where all vCPUs' time went, % of it (first round)", ""]
-        text += ["| load | workers | " + " | ".join(plain + [t[:-3] for t in times]) + " |", "|---" * (2 + len(plain) + len(times)) + "|"]
+        text += ["| load | workers | " + " | ".join(plain + [t[:-3] for t in times] + [c[:-9] + " %" for c in costs]) + " |",
+                 "|---" * (2 + len(plain) + len(times) + len(costs)) + "|"]
         for load in loads:
             for n in workers:
                 got = counts.get((e, load, n))
                 if not got or not got[0].get("ops"):
                     continue
                 c, total = got[0], sum(got[0].get(t, 0) for t in times) or 1
-                cells = [f"{1000 * c.get(k, 0) / c['ops']:.3g}" for k in plain] + [f"{100 * c.get(t, 0) / total:.1f}" for t in times]
+                cells = [f"{1000 * c.get(k, 0) / c['ops']:.3g}" for k in plain] + [f"{100 * c.get(t, 0) / total:.1f}" for t in times + costs]
                 text.append(f"| {load} | {n} | " + " | ".join(cells) + " |")
     (out / "table.md").write_text("\n".join(text) + "\n")
     print("\n=== TABLE", *text, "=== END", sep="\n", flush=True)

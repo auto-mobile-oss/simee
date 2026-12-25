@@ -169,6 +169,11 @@ impl<'a> Vcpu<'a> {
 
     fn publish_counters(&mut self) {
         self.bus.counters.spent.collect();
+        if let Registers::Area(area) = &self.regs {
+            let s = area.serialized();
+            (self.bus.counters.first_misses, self.bus.counters.serialized) = (area.misses(), [s.wanted, s.all, s.moved].map(u64::from));
+            self.bus.counters.costs = area.costs();
+        }
         *self.inner.counters(self.cpu) = self.bus.counters;
     }
 

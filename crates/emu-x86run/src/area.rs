@@ -289,6 +289,17 @@ pub struct Area {
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
     pub(crate) mark: Mark,
+    costs: Costs,
+}
+
+fn cost(of: &mut [u64; 2], since: u64) {
+    of[0] += 1;
+    of[1] += tsc().wrapping_sub(since);
+}
+
+fn tsc() -> u64 {
+    // SAFETY: every x86-64 CPU has the instruction.
+    unsafe { std::arch::x86_64::_rdtsc() }
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -348,6 +359,7 @@ impl Area {
             here: Box::new(here),
             code: 0,
             mark: Mark::new(),
+            costs: Costs::default(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -491,13 +503,17 @@ impl Area {
                 self.take_all_write_tags();
             }
             for frame in orders.frames {
+                let since = tsc();
                 self.take_write_tags(frame);
+                cost(&mut self.costs.untags, since);
             }
             if orders.forget {
+                let since = tsc();
                 self.clear_jumps();
                 self.reset_returns();
                 // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
                 self.mark.wanted = true;
+                cost(&mut self.costs.forgets, since);
             }
         }
         self.adopt(memory.stamp());
@@ -508,6 +524,17 @@ impl Area {
 
     /// Makes `pcid`'s view current: what a write to CR3 does, after the flush it asks for.
     pub fn select(&mut self, pcid: u16) {
+        let since = tsc();
+        self.select_uncounted(pcid);
+        cost(&mut self.costs.selects, since);
+    }
+
+    /// TEMPORARY, the scaling lab's.
+    pub fn costs(&self) -> Costs {
+        self.costs
+    }
+
+    fn select_uncounted(&mut self, pcid: u16) {
         assert!(pcid < 4096, "a PCID has 12 bits");
         let changed = pcid != self.pcid;
         self.pcid = pcid;
@@ -597,6 +624,16 @@ impl Area {
     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
     /// (`emu_x86walk::tlb::drops`), and sometimes more, as the manuals allow.
     pub fn flush(&mut self, what: Flush) {
+        let since = tsc();
+        self.flush_uncounted(what);
+        match what {
+            Flush::Nothing => {}
+            Flush::Page { .. } | Flush::PageNotGlobal { .. } => cost(&mut self.costs.page_drops, since),
+            _ => cost(&mut self.costs.flushes, since),
+        }
+    }
+
+    fn flush_uncounted(&mut self, what: Flush) {
         match what {
             Flush::Nothing => {}
             Flush::All => self.clear_tables(),

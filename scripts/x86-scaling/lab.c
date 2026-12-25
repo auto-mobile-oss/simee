@@ -230,6 +230,7 @@ typedef struct {
   const char *name;
   uint64_t (*body)(Me *);
   int processes, partner;  // partner: 1 on the same CPU, 2 on the next
+  uint64_t (*beside)(Me *);  // what the first worker does when there are more. Its rate comes first, and isn't the load's.
 } Load;
 
 static const Load loads[] = {
@@ -239,6 +240,9 @@ static const Load loads[] = {
     {"faults", faults, 1, 0},     {"faults-mt", faults, 0, 0},    {"mprotect-mt", protect, 0, 0},
     {"first-code", firstcode, 1, 0}, {"first-code-mt", firstcode, 0, 0}, {"fork-exec", forkexec, 1, 0},
     {"pingpong", pingpong, 1, 1}, {"pingpong-far", pingpong, 1, 2},
+    // Calls through pointers, while another vCPU translates; and while another thread unmaps.
+    {"bigcode-beside-new-code", bigcode, 1, 0, firstcode}, {"bigcode-beside-unmap", bigcode, 0, 0, faults},
+    {"write-own-beside-unmap", readown, 0, 0, faults},
 };
 static const Load *load;
 static int online;
@@ -287,12 +291,13 @@ static void *worker(void *arg) {
   pin(m.me);
   __atomic_fetch_add(&sh->ready, 1, __ATOMIC_SEQ_CST);
   uint64_t n = 0, begin = 0;
+  uint64_t (*body)(Me *) = load->beside && m.workers > 1 && m.me == 0 ? load->beside : load->body;
   for (int phase; (phase = sh->phase) != 2;) {
     if (phase == 1 && !begin) {
       begin = now();
       n = 0;
     }
-    n += load->body(&m);
+    n += body(&m);
   }
   sh->out[m.me].ns = now() - begin;
   sh->out[m.me].ops = n;
@@ -342,7 +347,7 @@ static void run(int workers, int ms) {
     else if (waitpid(pids[i], &status, 0) != pids[i] || status) printf("LAB failed %s %d\n", load->name, workers);
   }
   uint64_t all = 0;
-  for (int i = 0; i < workers; i++) all += sh->out[i].ops;
+  for (int i = load->beside && workers > 1; i < workers; i++) all += sh->out[i].ops;
   printf("LAB end %s %d %llu\n", load->name, workers, (unsigned long long)all);
   printf("LAB rate %s %d", load->name, workers);
   for (int i = 0; i < workers; i++) printf(" %.0f", sh->out[i].ops * 1e9 / (sh->out[i].ns + 1.0));

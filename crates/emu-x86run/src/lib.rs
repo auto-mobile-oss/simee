@@ -117,3 +117,18 @@ pub trait Blocks {
 
 /// The bits of the request word that this crate uses itself. [`Remote::request`] takes the others.
 pub const RESERVED_REQUESTS: u32 = 0xc000_0000;
+
+/// TEMPORARY, the scaling lab's: how often each was done, and the TSC's counts it took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Costs {
+    /// Orders to forget the jump caches and the return stack.
+    pub forgets: [u64; 2],
+    /// Physical pages whose write tags were taken.
+    pub untags: [u64; 2],
+    /// Invalidations of one page.
+    pub page_drops: [u64; 2],
+    /// All others.
+    pub flushes: [u64; 2],
+    /// Changes of the process.
+    pub selects: [u64; 2],
+}

@@ -22,7 +22,7 @@ use emu_vmm::x86::machine::{Board as Devices, load};
 use emu_vmm::x86::pio::{ClockNanos, GuestNanos, PioBus};
 use emu_vmm::x86::probe::{PROBE_LINE, initramfs};
 use emu_x86cpu::{CpuState, Segment, Table, seg};
-use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, Part, host_model};
+use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, host_model};
 
 const RAM: u64 = 1 << 30;
 
@@ -171,7 +171,8 @@ fn boot_with(
     let buses = Buses { mmio, pio, ioapic };
 
     let model = host_model(40);
-    let machine = Machine::new(Config { cpus, ram, model, engine, code_cache: 128 << 20, clock: Arc::new(Hosts) }).expect("a machine");
+    let machine =
+        Machine::new(Config { cpus, ram, model, engine, code_cache: cache_mib() << 20, clock: Arc::new(Hosts) }).expect("a machine");
     wire.0.set(Arc::downgrade(&machine)).expect("set once");
     machine.set_boot_state(state(&loaded.entry)).expect("before it runs");
 
@@ -230,6 +231,11 @@ fn boot_with(
     (found.into_iter().flatten().collect(), idle)
 }
 
+/// As much as `emu` has, unless `SIMEE_X86_CACHE_MIB` says otherwise.
+fn cache_mib() -> u32 {
+    std::env::var("SIMEE_X86_CACHE_MIB").map_or(256, |n| n.parse().expect("a number"))
+}
+
 fn engine() -> Engine {
     if std::env::var("SIMEE_X86_ENGINE").is_ok_and(|e| e == "interpret") { Engine::Interpret } else { Engine::default() }
 }
@@ -260,46 +266,17 @@ fn kernel_runs_its_first_program() {
     }
 }
 
-/// What each of the lab's loads cost, from its `begin` to its `end`, of all vCPUs: `LAB count <load> <workers> <name>=<number> ...`, times in
-/// nanoseconds.
+/// The counters of every vCPU at each load's `begin` and `end`, one line each, for `scripts/x86-scaling/lab.py`.
 #[test]
 #[ignore = "needs SIMEE_X86_KERNEL and SIMEE_X86_LAB; run it in release"]
 fn kernel_runs_the_scaling_lab() {
     let initrd = std::fs::read(std::env::var("SIMEE_X86_LAB").expect("SIMEE_X86_LAB names an initramfs")).expect("the initramfs");
-    let sums = |all: Vec<Counters>| -> Vec<(String, u64)> {
-        type Of = fn(&Counters) -> u64;
-        let plain: [(&str, Of); 13] = [
-            ("tlb_misses", |c| c.tlb_misses),
-            ("walks", |c| c.walks),
-            ("blocks", |c| c.blocks),
-            ("lookups", |c| c.lookups),
-            ("entries", |c| c.entries),
-            ("interpreted", |c| c.interpreted),
-            ("polls_taken", |c| c.polls_taken),
-            ("invalidated", |c| c.invalidated),
-            ("watched_writes", |c| c.watched_writes),
-            ("return_misses", |c| c.return_misses),
-            ("evictions", |c| c.evictions),
-            ("split_locks", |c| c.split_locks),
-            ("yields", |c| c.yields),
-        ];
-        let plain = plain.into_iter().map(|(name, of)| (name.to_owned(), all.iter().map(of).sum()));
-        let times = Part::ALL.into_iter().flat_map(|part| {
-            let name = format!("{part:?}").to_lowercase();
-            let took = |of: fn(&Counters, Part) -> u64| all.iter().map(|c| of(c, part)).sum::<u64>();
-            [(format!("{name}_ns"), took(|c, p| c.spent.on(p).time().as_nanos() as u64)), (name, took(|c, p| c.spent.on(p).times))]
-        });
-        plain.chain(times).collect()
-    };
-    let mut before = Vec::new();
-    let cpus = cpus().0;
-    boot_with(engine(), cpus, initrd, &["LAB done"], Duration::from_secs(900), false, &mut |line, counters| {
-        if line.starts_with("LAB begin ") {
-            before = sums(counters());
-        } else if let Some(what) = line.strip_prefix("LAB end ") {
-            let load = what.rsplit_once(' ').map_or(what, |(load, _)| load);
-            let all = sums(counters()).into_iter().zip(&before).map(|((name, now), (_, was))| format!(" {name}={}", now - was));
-            println!("LAB count {load}{}", all.collect::<String>());
+    println!("LAB tsc {}", simee_emu_x86soft::tsc_hz());
+    boot_with(engine(), cpus().0, initrd, &["LAB done"], Duration::from_secs(900), false, &mut |line, counters| {
+        if line.starts_with("LAB begin ") || line.starts_with("LAB end ") {
+            for (cpu, c) in counters().into_iter().enumerate() {
+                println!("LAB vcpu {cpu} {} | {c:?}", &line[4..]);
+            }
         }
     });
 }

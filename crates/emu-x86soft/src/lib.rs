@@ -365,6 +365,11 @@ pub struct Counters {
     /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
     /// runs had the memory to themselves, and agreed.
     pub rechecked: u64,
+    /// TEMPORARY, the scaling lab's: misses of the first TLB, serializations on the way in (for a new or forgotten block, for links, after a
+    /// move), and [`emu_x86run::Costs`]: times and TSC counts.
+    pub first_misses: u64,
+    pub serialized: [u64; 3],
+    pub costs: emu_x86run::Costs,
     /// Where its time went. With `EMU_X86_COUNT=1` also what is too frequent to read a clock for each time.
     pub spent: Spent,
 }

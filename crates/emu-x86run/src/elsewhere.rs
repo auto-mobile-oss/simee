@@ -128,6 +128,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn costs(&self) -> crate::Costs {
+        match self.never {}
+    }
+
     pub fn misses(&self) -> u64 {
         match self.never {}
     }
