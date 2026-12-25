@@ -112,7 +112,7 @@ fn probe_script() -> String {
     format!(
         "echo api $(getprop ro.build.version.sdk); [ -f {DEVICE_TMP}/{dex} ] && echo pushed; \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; \
-         tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS} && echo pid $p; fi; true",
+         cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && echo pid $p; fi; true",
         dex = dex_name()
     )
 }
@@ -388,7 +388,10 @@ impl Adb {
             None => {
                 let probe = parse_probe(&self.shell(&probe_script(), query)?);
                 if let Some(pid) = probe.pid {
-                    self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
+                    self.shell(
+                        &format!("cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && kill {pid}; true"),
+                        query,
+                    )?;
                 }
                 probe.pid
             }
@@ -399,8 +402,10 @@ impl Adb {
         };
         let deadline = Instant::now() + STOP_LIMIT;
         while Instant::now() < deadline {
-            let alive = self
-                .shell(&format!("[ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline | grep -q {CLASS} && echo alive; true"), query)?;
+            let alive = self.shell(
+                &format!("[ -d /proc/{pid} ] && cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && echo alive; true"),
+                query,
+            )?;
             if !alive.contains("alive") {
                 let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
                 return Ok(true);

@@ -226,7 +226,9 @@ fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
         over["label"] = json!("Toolbar");
         over["native"]["class"] = json!(class);
         over["children"][0]["children"][0]["role"] = json!("text_field");
-        let list = node("list", full, &v, json!([node("row", [0, 0, 100, 50], &v, json!([]))]));
+        let mut row = node("row", [0, 0, 100, 50], &v, json!([]));
+        row["label"] = json!("Wi-Fi");
+        let list = node("list", full, &v, json!([row]));
         frame_on(platform, vec![window(1, 1, full, node("root", full, &v, json!([list, over])))])
     };
     let hit = |f: &ObserveFrame, y| hit_test(f, 0, 10, y).map(|(_, n)| n.key.clone());
@@ -234,7 +236,7 @@ fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
     assert_eq!(hit(&ios, 20), Some("row".into()));
     assert_eq!(hit(&ios, 190), Some("field".into()), "what is on the bar is hit");
     assert_eq!(hit(&ios, 100), Some("host".into()), "where nothing else is, as before");
-    assert_eq!(hit(&page("ios", "UIView"), 20), Some("host".into()), "a view that takes the touch");
+    assert_eq!(hit(&page("ios", "UIView"), 20), Some("row".into()), "an empty view that says nothing, as `a11y_element` has it");
     assert_eq!(hit(&page("ios", "UIView"), 5), Some("row".into()), "a container as large as the window");
     assert_eq!(hit(&page("android", "_UIFloatingBarContainerView"), 5), Some("over".into()), "Android's order is what is hit");
 }
