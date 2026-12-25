@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use emu_x86cpu::{CpuState, Exception, rflags};
+use emu_x86cpu::{CpuState, Exception, Fpu, rflags};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Model, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
-use emu_x86run::Memory;
+use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
 
 use crate::mmu::Bus;
@@ -24,10 +24,28 @@ const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
 pub(crate) struct Trace {
     /// Before each instruction, and after the last: the registers, how many of `writes` were made, and the flags that the
     /// manual leaves open there.
-    states: Vec<(CpuState, usize, u64)>,
+    states: Vec<At>,
+    path: Vec<Insn>,
+    /// The FXSAVE images, one for each state that has another than the one before.
+    images: Vec<Fpu>,
     writes: Vec<(u64, u8)>,
     /// It ends before an instruction that reaches more than registers and RAM.
     cut: bool,
+}
+
+struct At {
+    rip: u64,
+    gpr: [u64; 16],
+    rflags: u64,
+    image: usize,
+    writes: usize,
+    open: u64,
+}
+
+impl At {
+    fn new(s: &CpuState, image: usize, writes: usize, open: u64) -> At {
+        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, image, writes, open }
+    }
 }
 
 /// The bus, but for what others would notice.
@@ -41,7 +59,9 @@ impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
         let mut aside = Aside { bus, writes: Vec::new(), cut: false };
-        let mut states = vec![(s.clone(), 0, 0)];
+        let mut images = vec![s.fpu.clone()];
+        let mut states = vec![At::new(&s, 0, 0, 0)];
+        let mut path = Vec::new();
         let mut open = 0;
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
@@ -58,46 +78,59 @@ impl Trace {
             let flags = insn.flags();
             let known = if insn.may_keep_flags() { 0 } else { flags.written | flags.cleared | flags.set };
             open = open & !known | flags.undefined;
-            states.push((s.clone(), aside.writes.len(), open));
+            if images.last().is_some_and(|i| i.0 != s.fpu.0) {
+                images.push(s.fpu.clone());
+            }
+            states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
+            path.push(insn);
             if insn.ends_block() && ran != Ok(Step::Repeat) {
                 break;
             }
         }
-        Trace { states, writes: aside.writes, cut: aside.cut }
+        Trace { states, path, images, writes: aside.writes, cut: aside.cut }
     }
 
     /// Panics if generated code that stopped with `s` has done something else.
-    pub fn compare(&self, s: &CpuState, memory: &Memory) {
-        let there: Vec<_> = self.states.iter().filter(|(t, ..)| t.rip == s.rip).collect();
+    pub fn compare(&self, s: &CpuState, memory: &Memory, left: &Left) {
+        let there: Vec<_> = self.states.iter().filter(|t| t.rip == s.rip).collect();
         if there.is_empty() && self.cut {
             return;
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
-        for (t, writes, open) in there {
-            match self.differs(t, *writes, *open, s, memory) {
+        for t in there {
+            match self.differs(t, s, memory) {
                 None => return,
                 Some(what) => wrong = what,
             }
         }
-        let path: Vec<_> = self.states.iter().map(|(t, ..)| format!("{:x}", t.rip)).collect();
-        panic!("{wrong}\nat {:x} after {}\nfrom {:x?}\ngenerated {:x?}", s.rip, path.join(" "), self.states[0].0, s);
+        let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
+        let (first, writes) = (&self.states[0], &self.writes);
+        panic!(
+            "{wrong}\nat {:x}, left by {left:x?}, after {}\nfrom rflags {:x} gpr {:x?}\nto gpr {:x?}\nwrites {writes:x?}",
+            s.rip,
+            path.join("; "),
+            first.rflags,
+            first.gpr,
+            s.gpr
+        );
     }
 
-    fn differs(&self, t: &CpuState, writes: usize, open: u64, s: &CpuState, memory: &Memory) -> Option<String> {
+    fn differs(&self, t: &At, s: &CpuState, memory: &Memory) -> Option<String> {
         for (n, (a, b)) in t.gpr.iter().zip(&s.gpr).enumerate() {
             if a != b {
                 return Some(format!("register {n}: {a:x} interpreted, {b:x} generated"));
             }
         }
-        if (t.rflags ^ s.rflags) & !(open & rflags::ARITHMETIC) != 0 {
-            return Some(format!("flags: {:x} interpreted, {:x} generated, {open:x} open", t.rflags, s.rflags));
+        if (t.rflags ^ s.rflags) & !(t.open & rflags::ARITHMETIC) != 0 {
+            return Some(format!("flags: {:x} interpreted, {:x} generated, {:x} open", t.rflags, s.rflags, t.open));
         }
+        let fpu = &self.images[t.image];
         for range in COMPARED {
-            if let Some(at) = range.clone().find(|&at| t.fpu.0[at] != s.fpu.0[at]) {
-                return Some(format!("byte {at} of the FXSAVE image: {:x} interpreted, {:x} generated", t.fpu.0[at], s.fpu.0[at]));
+            if let Some(at) = range.clone().find(|&at| fpu.0[at] != s.fpu.0[at]) {
+                return Some(format!("byte {at} of the FXSAVE image: {:x} interpreted, {:x} generated", fpu.0[at], s.fpu.0[at]));
             }
         }
-        let last: BTreeMap<u64, u8> = self.writes[..writes].iter().copied().collect();
+        let last: BTreeMap<u64, u8> = self.writes[..t.writes].iter().copied().collect();
         last.into_iter().find_map(|(at, value)| {
             let mut now = [0];
             (memory.read(at, &mut now) && now[0] != value)
@@ -110,19 +143,28 @@ impl Trace {
 const NOTHING: Exception = Exception::protection(0);
 
 impl Aside<'_, '_> {
-    /// The bytes at `at`, one by one, since they may be in two pages.
+    /// Reads the bytes at `at` and answers where each is.
     fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
+        let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
         let mut places = Vec::with_capacity(into.len());
-        for (i, to) in into.iter_mut().enumerate() {
-            let place = self.bus.translate(s, at.wrapping_add(i as u64), access)?;
-            if !self.bus.memory.read(place, std::slice::from_mut(to)) {
+        let (first, second) = into.split_at_mut(room);
+        for (at, part) in [(at, first), (at.wrapping_add(room as u64), second)] {
+            if part.is_empty() {
+                continue;
+            }
+            let place = self.bus.translate(s, at, access)?;
+            if !self.bus.memory.read(place, part) {
                 self.cut = true;
                 return Err(NOTHING);
             }
-            if let Some((_, value)) = self.writes.iter().rev().find(|(w, _)| *w == place) {
-                *to = *value;
+            places.extend((0..part.len() as u64).map(|i| place + i));
+        }
+        if !self.writes.is_empty() {
+            for (to, place) in into.iter_mut().zip(&places) {
+                if let Some((_, value)) = self.writes.iter().rev().find(|(w, _)| w == place) {
+                    *to = *value;
+                }
             }
-            places.push(place);
         }
         Ok(places)
     }

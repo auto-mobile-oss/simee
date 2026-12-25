@@ -15,6 +15,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
+  # As shipped, but for the names `perf` and a backtrace need.
+  CARGO_PROFILE_DIST_STRIP: none
+  CARGO_PROFILE_DIST_DEBUG: line-tables-only
 
 jobs:
   guests:
@@ -50,12 +53,34 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: lscpu | grep 'Model name'
       - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
-      - run: cargo test --locked --release -p simee-emu-x86soft --test kernel --test speed --no-run
-      - name: Speed
-        if: matrix.name == 'translated'
-        timeout-minutes: 5
-        run: cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --nocapture --test-threads 1
+      - run: cargo test --locked --profile dist -p simee-emu-x86soft --test kernel --no-run
       - name: To the first program
         if: ${{ !cancelled() }}
         timeout-minutes: 12
-        run: env ${{ matrix.env }} SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --release -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
+        run: env ${{ matrix.env }} SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
+
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - run: cargo test --locked --profile dist -p simee-emu-x86soft --test speed -- --ignored --nocapture --test-threads 1
+      - name: Where the time goes
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy linux-tools-common "linux-tools-$(uname -r)" >/dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          bin=$(cargo test --locked --profile dist -p simee-emu-x86soft --test speed --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | grep speed)
+          for test in speed_of_a_miss_with_a_walk speed_of_a_null_system_call speed_of_plain_code; do
+            for engine in interpret translate; do
+              echo "::group::$test, $engine"
+              SIMEE_X86_ENGINE=$engine perf record -q -e cpu-clock -F 5000 -o perf.data "$bin" --ignored --exact "$test" >/dev/null
+              perf report -i perf.data --stdio --no-children -g none --percent-limit 0.8 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-160
+              echo "::endgroup::"
+            done
+          done

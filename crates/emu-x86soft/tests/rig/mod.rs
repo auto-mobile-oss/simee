@@ -106,12 +106,14 @@ pub struct Ran {
     pub counters: Counters,
 }
 
+/// Those this host has, or the one `SIMEE_X86_ENGINE` names.
 pub fn engines() -> Vec<Engine> {
     // Translated code needs the host it was made for.
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        vec![Engine::Interpret, Engine::Translate]
-    } else {
-        vec![Engine::Interpret]
+    let translate = cfg!(all(target_os = "linux", target_arch = "x86_64")).then_some(Engine::Translate);
+    match std::env::var("SIMEE_X86_ENGINE").as_deref() {
+        Ok("interpret") => vec![Engine::Interpret],
+        Ok("translate") => translate.into_iter().collect(),
+        _ => [Engine::Interpret].into_iter().chain(translate).collect(),
     }
 }
 
