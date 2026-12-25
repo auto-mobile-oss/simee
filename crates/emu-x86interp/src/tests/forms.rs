@@ -21,7 +21,7 @@ fn every(mode: Mode, mut f: impl FnMut(&[u8], &Insn)) {
                     // Every register field, with [rbx] and with register 1.
                     for modrm in (0..8u8).flat_map(|reg| [reg << 3 | 3, reg << 3 | 0xc1]) {
                         let bytes = [prefix, *rex, map, &[opcode, modrm, 2, 0x40, 0, 0, 0, 0, 0, 0]].concat();
-                        let Ok(insn) = decode(&Model::ANDROID, mode, &bytes, CODE) else { continue };
+                        let Ok(insn) = decode(&Model::ANDROID_SHA_AES, mode, &bytes, CODE) else { continue };
                         if seen.insert((insn.form(), insn.mem().map(|m| m.addr_size), insn.lock(), insn.rep(), insn.repne())) {
                             f(&bytes[..insn.len()], &insn);
                         }
@@ -60,7 +60,22 @@ fn others(insn: &Insn) -> bool {
     let vector = insn.op() == Wait
         || insn.form().cpuid_features().iter().any(|f| {
             use Feature as F;
-            matches!(f, F::FPU | F::FPU287 | F::FPU387 | F::MMX | F::FXSR | F::SSE | F::SSE2 | F::SSE3 | F::SSSE3 | F::SSE4_1 | F::SSE4_2)
+            matches!(
+                f,
+                F::FPU
+                    | F::FPU287
+                    | F::FPU387
+                    | F::MMX
+                    | F::FXSR
+                    | F::SSE
+                    | F::SSE2
+                    | F::SSE3
+                    | F::SSSE3
+                    | F::SSE4_1
+                    | F::SSE4_2
+                    | F::SHA
+                    | F::AES
+            )
         });
     system || vector
 }

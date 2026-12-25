@@ -105,6 +105,38 @@ fn a_fault_that_is_not_the_guests_reaches_the_earlier_handler() {
     assert_eq!((SEEN.load(Ordering::SeqCst), ADDRESS.load(Ordering::SeqCst)), (1, 0x40));
 }
 
+extern "C" fn nothing(_: c_int) {}
+
+#[test]
+fn a_handler_without_a_stack_of_its_own_stays_off_the_vcpus_thread() {
+    let blocked = |signal| {
+        // SAFETY: reads this thread's mask into a local.
+        unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask);
+            libc::sigismember(&mask, signal) == 1
+        }
+    };
+    let (bare, polite, default) = (libc::SIGUSR1, libc::SIGWINCH, libc::SIGTERM);
+    for (signal, flags) in [(bare, 0), (polite, libc::SA_ONSTACK)] {
+        // SAFETY: a handler that does nothing.
+        unsafe {
+            let mut act: libc::sigaction = std::mem::zeroed();
+            act.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+            act.sa_flags = flags;
+            assert_eq!(libc::sigaction(signal, &act, std::ptr::null_mut()), 0);
+        }
+    }
+    let run = move || {
+        let mut rig = Rig::new();
+        let ok = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+        assert!(!blocked(bare));
+        assert_eq!(rig.run(ok), Left::Interpret);
+        [bare, polite, default, libc::SIGSEGV].map(blocked)
+    };
+    assert_eq!(std::thread::spawn(run).join().expect("a vCPU's thread"), [true, false, false, false]);
+}
+
 /// Run by the next test in a process of its own: nobody handles the fault that follows.
 #[test]
 #[ignore = "ends the process"]

@@ -9,11 +9,17 @@ use crate::{By, Env, Flush, Insn, Step, step};
 
 mod arithmetic;
 mod cpus;
+mod delivery;
 mod forms;
 mod memory;
 mod programs;
 mod results;
+mod segments;
 mod strings;
+mod system;
+mod tasks;
+mod turns;
+mod vectors;
 
 /// Memory that is all there, [`Ram::fill`] until written, but for the bytes told to fault.
 #[derive(Clone, Default)]
@@ -37,7 +43,21 @@ pub(crate) struct Ram {
     /// What a port read answers, and what was written to ports.
     pub port: u32,
     pub ports: Vec<(u16, Vec<u8>)>,
+    /// The CPU's part of an SSE, MMX or x87 instruction.
+    pub operation: Option<Operation>,
+    /// Who made each access.
+    pub by: Vec<(u64, By)>,
+    /// What was dropped from the TLB.
+    pub flushes: Vec<Flush>,
+    /// The machine's MSRs and CR8, and the counter.
+    pub msrs: Vec<(u32, u64)>,
+    pub cr8: u8,
+    pub tsc: u64,
+    /// The offsets the counter was given.
+    pub offsets: Vec<u64>,
 }
+
+type Operation = fn(&mut CpuState, Option<&mut [u8]>) -> Result<(), Exception>;
 
 impl PartialEq for Ram {
     fn eq(&self, other: &Ram) -> bool {
@@ -56,6 +76,9 @@ impl std::fmt::Debug for Ram {
 impl Ram {
     fn check(&mut self, at: u64, len: usize, write: bool) -> Result<(), Exception> {
         self.accesses.push((at, len));
+        assert!(self.accesses.len() < 1 << 20, "this never ends");
+        // An access that goes on at 0 is two (`Env`).
+        assert!(at.checked_add(len as u64 - 1).is_some(), "{len} bytes at {at:x} wrap");
         for i in 0..len as u64 {
             let byte = at.wrapping_add(i);
             self.touched.insert((byte, write));
@@ -82,14 +105,16 @@ impl Env for Ram {
         }
         Ok(15)
     }
-    fn read(&mut self, _: &CpuState, at: u64, _: By, into: &mut [u8]) -> Result<(), Exception> {
+    fn read(&mut self, _: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
+        self.by.push((at, by));
         self.check(at, into.len(), false)?;
         for (i, byte) in into.iter_mut().enumerate() {
             *byte = self.peek(at.wrapping_add(i as u64), 1) as u8;
         }
         Ok(())
     }
-    fn write(&mut self, _: &CpuState, at: u64, _: By, from: &[u8]) -> Result<(), Exception> {
+    fn write(&mut self, _: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
+        self.by.push((at, by));
         self.check(at, from.len(), true)?;
         self.poke(at, from);
         Ok(())
@@ -98,10 +123,12 @@ impl Env for Ram {
         &mut self,
         _: &CpuState,
         at: u64,
+        by: By,
         size: usize,
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception> {
+        self.by.push((at, by));
         self.check(at, size, true)?;
         if locked {
             self.locked.push(size);
@@ -128,29 +155,33 @@ impl Env for Ram {
     fn port_write(&mut self, port: u16, from: &[u8]) {
         self.ports.push((port, from.to_vec()));
     }
-    fn msr_read(&mut self, _: u32) -> Result<u64, Exception> {
-        unreachable!()
+    fn msr_read(&mut self, msr: u32) -> Result<u64, Exception> {
+        self.msrs.iter().rev().find(|(n, _)| *n == msr).map(|(_, value)| *value).ok_or(Exception::protection(0))
     }
-    fn msr_write(&mut self, _: u32, _: u64) -> Result<(), Exception> {
-        unreachable!()
+    fn msr_write(&mut self, msr: u32, value: u64) -> Result<(), Exception> {
+        self.msrs.push((msr, value));
+        Ok(())
     }
     fn cr8(&mut self) -> u8 {
-        unreachable!()
+        self.cr8
     }
-    fn set_cr8(&mut self, _: u8) {
-        unreachable!()
+    fn set_cr8(&mut self, value: u8) {
+        self.cr8 = value;
     }
-    fn flush(&mut self, _: &CpuState, _: Flush) {
-        unreachable!()
+    fn flush(&mut self, _: &CpuState, what: Flush) {
+        self.flushes.push(what);
     }
     fn tsc(&mut self) -> u64 {
-        unreachable!()
+        self.tsc
     }
-    fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
-        unreachable!()
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.offsets.push(offset);
     }
-    fn vector(&mut self, _: &mut CpuState, _: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unreachable!()
+    fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
+        emu_x86cpu::CpuModel::android(39, None).cpuid(leaf, subleaf, 0, 1)
+    }
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.operation.unwrap_or_else(|| panic!("{:?} isn't run in plain Rust", insn.form()))(s, memory)
     }
 }
 
@@ -206,7 +237,7 @@ pub(crate) fn mode_of(s: &CpuState) -> Mode {
 }
 
 pub(crate) fn insn(s: &CpuState, bytes: &[u8]) -> Insn {
-    decode(&Model::ANDROID, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
+    decode(&Model::ANDROID_SHA_AES, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
 }
 
 /// Decodes and runs one instruction at RIP.

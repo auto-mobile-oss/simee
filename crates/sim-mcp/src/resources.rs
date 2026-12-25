@@ -239,7 +239,8 @@ fn gate(target: &Target, toolsets: &Toolsets, uri: &str) -> Result<(), RpcError>
     let (set, label) = (tools::toolset_of(method), toolsets.label());
     Err(RpcError::invalid_params(format!(
         "Resource `{uri}` isn't served here: it reads through the `{method}` tool, which is in the `{set}` toolset, and this server serves \
-         `{label}`. Start it with {}={label},{set} (or all)",
+         `{label}`. {}Start it with {}={label},{set} (or all)",
+        tools::turn_on_hint(method, toolsets),
         tools::TOOLSETS_ENV
     ))
     .with_data(json!({"uri": uri, "tool": method, "toolset": set, "enabled": label})))

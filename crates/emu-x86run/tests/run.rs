@@ -3,17 +3,18 @@
 
 mod rig;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use emu_x86cache::{BlockId, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
-use emu_x86gen::{FlagsAt, Term, area};
+use emu_x86dec::Model;
+use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
 use rig::*;
-use simee_emu_x86run::{Area, CodeMemory, Left};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, HostPage, Left};
 
 const VA: u64 = 0x7f12_3456_7000;
 
@@ -97,8 +98,8 @@ fn guest_registers_are_where_the_contract_says() {
         "lea rsi, [rsi + 6]", "lea rdi, [rdi + 7]", "lea r8, [r8 + 8]", "lea r9, [r9 + 9]", "lea r12, [r12 + 12]",
         "lea r14, [r14 + 14]", "lea r15, [r15 + 15]",
         ".irp n,10,11,13", "mov r10, gs:[8 * \\n]", "lea r10, [r10 + \\n]", "mov gs:[8 * \\n], r10", ".endr",
-        "paddq xmm15, xmm0", "fld1",
-        "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+        "paddq xmm15, xmm0", "call qword ptr gs:[{X87}]", "fld1",
+        "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87);
     let block = rig.simple(KERNEL, code);
     let mut expect = fill(&mut rig.area, rflags::CF | rflags::OF);
     assert_eq!(rig.run(block), Left::Interpret);
@@ -144,6 +145,68 @@ fn the_hosts_own_state_comes_back() {
     }
     assert_eq!(1.0f64 / std::hint::black_box(3.0), 0.333_333_333_333_333_3, "rounding is the host's");
     assert!(locals.iter().enumerate().all(|(i, v)| *v == i as u64 * 3));
+}
+
+/// The rig's blocks, with somebody who fills misses.
+struct Filling<'a> {
+    rig: &'a Table,
+    /// What to insert for a miss, if anything, and what to answer.
+    with: Option<(u64, HostPage)>,
+    answer: bool,
+    asked: Mutex<Vec<(u64, Access)>>,
+}
+
+impl Blocks for Filling<'_> {
+    fn point(&self, host: u32) -> Option<(Key, Point)> {
+        self.rig.point(host)
+    }
+    fn block(&self, host: u32) -> Option<BlockId> {
+        self.rig.block(host)
+    }
+    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
+        assert!(self.rig.block(host).is_some() && self.rig.point(host).is_some(), "{host:#x} is where the block missed");
+        self.asked.lock().expect("no panic").push((va, access));
+        if let Some((frame, host)) = self.with {
+            area.insert(va, USER_PAGE.entry(va, frame, 0).0, host, true);
+        }
+        self.answer
+    }
+}
+
+#[test]
+fn a_miss_is_filled_on_the_spot() {
+    let mut rig = Rig::new();
+    let block = load(&mut rig, USER);
+    let access = Access { kind: Operation::Read, by: By::User };
+    let page = Some((77, rig.memory.page(77 << 12).expect("RAM")));
+    // (the address, what is inserted, the answer, how often it asks, how it ends)
+    let miss = |va| Left::Miss { va, access };
+    for (va, with, answer, asks, end) in [
+        (VA + 0x18, None, false, 1, miss(VA + 0x18)),
+        // It said yes and inserted nothing: once is enough.
+        (VA + 0x18, None, true, 1, miss(VA + 0x18)),
+        // Over the end of the page: the interpreter's at once.
+        (VA + 0xffc, page, true, 0, Left::Interpret),
+        (VA + 0x18, page, true, 1, Left::Interpret),
+        // It is there now.
+        (VA + 0x18, None, false, 0, Left::Interpret),
+    ] {
+        let mut expect = fill(&mut rig.area, rflags::ZF);
+        rig.area.state().gpr[1] = va;
+        expect.gpr[1] = va;
+        let blocks = Filling { rig: &rig.blocks, with, answer, asked: Mutex::default() };
+        assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, block), end, "{va:#x}");
+        assert_eq!(blocks.asked.into_inner().expect("no panic"), vec![(va, access); asks]);
+        if end == Left::Interpret && va == VA + 0x18 {
+            (expect.gpr[0], expect.rip) = ((77 << 16) | 3, PC + 3);
+            // Behind the load the block has the flags of its own check, which nobody saved.
+            expect.rflags = expect.rflags & !rflags::ARITHMETIC | rig.area.registers().rflags & rflags::ARITHMETIC;
+        } else {
+            expect.rip = PC;
+            expect.rflags &= !rflags::ARITHMETIC;
+        }
+        assert_state(rig.area.registers(), &expect, "exact again");
+    }
 }
 
 #[test]
@@ -418,14 +481,14 @@ fn a_misaligned_operand_is_a_protection_fault() {
 
 #[test]
 fn unmasked_sse_and_x87_exceptions_are_the_guests() {
-    for rig in [Rig::new(), Rig::without_xgetbv()] {
+    for rig in [Rig::new(), Rig::without_xrstor()] {
         unmasked_exceptions(rig);
     }
 }
 
 fn unmasked_exceptions(mut rig: Rig) {
     let sse = rig.simple(USER, code!("divss xmm1, xmm2", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
-    let x87 = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let x87 = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
     let set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
         fill(&mut rig.area, 0);
         let s = rig.area.state();
@@ -1005,7 +1068,7 @@ fn links_change_under_a_running_vcpu_without_membarrier() {
 
 #[test]
 fn a_wait_ends_at_its_deadline_or_a_request() {
-    let mut area = Area::new().expect("an area");
+    let mut area = Area::new(&Model::ANDROID).expect("an area");
     let start = Instant::now();
     area.wait(Some(start + Duration::from_millis(30)));
     assert!(start.elapsed() >= Duration::from_millis(30));
@@ -1025,7 +1088,7 @@ fn a_wait_ends_at_its_deadline_or_a_request() {
 
 #[test]
 fn no_wake_is_lost() {
-    let mut area = Area::new().expect("an area");
+    let mut area = Area::new(&Model::ANDROID).expect("an area");
     let remote = area.remote();
     let turn = Arc::new(AtomicU64::new(0));
     let rounds = 20_000u64;
@@ -1056,13 +1119,15 @@ fn no_wake_is_lost() {
 #[test]
 fn two_vcpus_on_one_thread_and_one_on_two() {
     two_vcpus(Rig::new(), Rig::new());
-    two_vcpus(Rig::without_xgetbv(), Rig::without_xgetbv());
-    two_vcpus(Rig::new(), Rig::without_xgetbv());
+    two_vcpus(Rig::without_xrstor(), Rig::without_xrstor());
+    two_vcpus(Rig::new(), Rig::without_xrstor());
 }
 
 fn two_vcpus(mut a: Rig, mut b: Rig) {
     // ST0 += 1.
-    let step = |rig: &mut Rig| rig.simple(USER, code!("fld1", "faddp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let step = |rig: &mut Rig| {
+        rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "faddp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87))
+    };
     let blocks = [step(&mut a), step(&mut b)];
     // One register in use, with 0 in one and 2^32 in the other, so that each sum is exact and shows where it began.
     let start = |rig: &mut Rig, high: u16| {
@@ -1106,7 +1171,7 @@ fn x87() -> (u16, u16, u16) {
 
 #[test]
 fn the_x87_registers_are_the_hosts_between_runs() {
-    for rig in [Rig::new(), Rig::without_xgetbv()] {
+    for rig in [Rig::new(), Rig::without_xrstor()] {
         x87_between_runs(rig);
     }
 }
@@ -1114,8 +1179,11 @@ fn the_x87_registers_are_the_hosts_between_runs() {
 fn x87_between_runs(mut rig: Rig) {
     let interpret = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     // 1 / 0, noticed by the next x87 instruction that waits.
-    let divide = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
-    let wait = rig.simple(USER, code!("fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let divide = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "fldz", "fdivp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
+    let wait = rig.simple(
+        USER,
+        code!("call qword ptr gs:[{X87}]", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87),
+    );
     // Zero-divide unmasked, and rounded to 53 bits.
     rig.area.state().fpu.0[..5].copy_from_slice(&[0x7b, 2, 0, 0, 0]);
     let mine = x87();
@@ -1149,14 +1217,17 @@ fn x87_between_runs(mut rig: Rig) {
         sound("before a run");
         assert_eq!(rig.run(interpret), Left::Interpret);
         assert_eq!(rig.area.registers().fpu.0, expect.0);
-        let push = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+        let push = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
         sound("before a run that uses them");
         assert_eq!(rig.run(push), Left::Interpret);
         assert_eq!(rig.area.registers().fpu.0[32..160], expect.0[32..160]);
         rig.area.state().fpu = expect.clone();
     }
     // One that gets there by itself.
-    let init = rig.simple(USER, code!("fninit", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let init = rig.simple(
+        USER,
+        code!("call qword ptr gs:[{X87}]", "fninit", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87),
+    );
     rig.area.state().fpu.0[..5].copy_from_slice(&[0x7f, 2, 0, 0, 0]);
     assert_eq!(rig.run(init), Left::Interpret);
     assert_eq!(rig.area.registers().fpu.0[..5], [0x7f, 3, 0, 0, 0]);
@@ -1171,6 +1242,49 @@ fn x87_between_runs(mut rig: Rig) {
     }
     // SAFETY: the one it was.
     unsafe { std::arch::asm!("fldcw [{}]", in(reg) &mine.0) };
+}
+
+/// A block asks for its x87 registers once, so they have to be there again after a miss in the middle of it.
+#[test]
+fn a_block_finds_its_x87_registers_again_after_a_miss() {
+    let mut rig = Rig::new();
+    // fld1; mov rax, [rcx]; fadd st, st(0)
+    let mut code = code!("call qword ptr gs:[{X87}]", "fld1", check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"), mark!(1),
+        "fadd st, st(0)", "call qword ptr gs:[{INTERPRET}]"; X87 = area::stub::X87, TABLE = area::USER_TLB, WORD = 0x7777_7777,
+        MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+    .to_vec();
+    put_word(&mut code, area::access(USER, 8, false, false));
+    let end = at_mark(&code, 1);
+    let block = rig.block(key(PC, USER), &code, vec![point(0, 0, FlagsAt::Saved), point(end, 5, FlagsAt::Host)]);
+    fill(&mut rig.area, 0);
+    let s = rig.area.state();
+    s.gpr[1] = VA;
+    s.fpu.0[..5].copy_from_slice(&[0x7f, 3, 0, 0, 0]);
+    let xmm = s.fpu.0[160..416].to_vec();
+    let st0 = |rig: &Rig| <[u8; 10]>::try_from(&rig.area.registers().fpu.0[32..42]).expect("10 bytes");
+    let mine = x87();
+    assert!(matches!(rig.run(block), Left::Miss { .. }));
+    assert_eq!(st0(&rig), [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f], "1.0, while Rust looks for the page");
+    assert_eq!((x87().0, x87().2), (mine.0, mine.2));
+    assert!(matches!(rig.resume(), Some(Left::Miss { .. })));
+    rig.insert(VA, 77, 0, USER_PAGE);
+    assert_eq!(rig.resume(), Some(Left::Interpret));
+    assert_eq!(st0(&rig), [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x40], "2.0");
+    assert_eq!(rig.area.registers().fpu.0[160..416], xmm[..]);
+    assert_eq!(rig.area.registers().fpu.0[4], 0x80, "one register in use");
+    assert_eq!((x87().0, x87().2), (mine.0, mine.2));
+
+    // The same when the miss is filled on the spot.
+    let s = rig.area.state();
+    s.gpr[1] = VA + 0x1000;
+    s.fpu.0[..5].copy_from_slice(&[0x7f, 3, 0, 0, 0]);
+    let with = Some((78, rig.memory.page(78 << 12).expect("RAM")));
+    let blocks = Filling { rig: &rig.blocks, with, answer: true, asked: Mutex::default() };
+    assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, block), Left::Interpret);
+    assert_eq!(blocks.asked.into_inner().expect("no panic").len(), 1);
+    assert_eq!(st0(&rig), [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x40], "2.0");
+    assert_eq!((rig.area.registers().fpu.0[4], &rig.area.registers().fpu.0[160..416]), (0x80, &xmm[..]));
+    assert_eq!((x87().0, x87().2), (mine.0, mine.2));
 }
 
 #[test]

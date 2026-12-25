@@ -284,3 +284,17 @@ fn random_bytes_never_panic() {
         }
     }
 }
+
+#[test]
+fn the_bytes_and_the_opcode_are_the_instructions_own() {
+    // addps xmm8, [r9], with FS and a REX prefix that the next one takes over from
+    let bytes = [0x64, 0x48, 0x45, 0x0f, 0x58, 0x01, 0x90];
+    let i = long(&bytes);
+    assert_eq!((i.bytes(), i.opcode()), (&bytes[..6], (0x45, &bytes[3..6])));
+    // paddb xmm0, xmm1; REX before 66 is no REX.
+    let bytes = [0x4f, 0x66, 0x0f, 0xfc, 0xc1];
+    assert_eq!(long(&bytes).opcode(), (0, &bytes[2..]));
+    // inc eax, and wait
+    assert_eq!(insn(Mode::Bits32, &[0x40]).opcode(), (0, &[0x40][..]));
+    assert_eq!(long(&[0x9b]).opcode(), (0, &[0x9b][..]));
+}
