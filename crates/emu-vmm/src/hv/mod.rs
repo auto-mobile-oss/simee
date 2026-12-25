@@ -13,9 +13,9 @@
 //!   `start_vcpus(&Arc<Self>, &Arc<Cpus>, entry, dtb)`, which runs the vCPU threads until the
 //!   machine stops. It implements [`crate::vcpu::ForceExit`], which [`crate::vcpu::Cpus`] uses to
 //!   stop them.
-//! - `map_raw(Arc<dyn HostMemory>, ipa)` / `unmap_raw(ipa, len)`: host memory the VMM doesn't own (the GPU
+//! - `map_raw(HostRange, ipa)` / `unmap_raw(ipa, len)`: host memory the VMM doesn't own (the GPU
 //!   renderer's host-visible blobs) mapped into the guest from any thread.
-//! - `Error`.
+//! - `Error` and `HostRange`.
 //!
 //! The x86 backends (`hv_whpx`, the Windows Hypervisor Platform; `hv_kvm_x86`, KVM on x86_64
 //! Linux) export the x86 shape of the same contract (`docs/design/x86-machine-model.md` "The hypervisor seam"): `Hypervisor` with
@@ -41,7 +41,8 @@ pub use kvm::*;
 mod kvm_notify;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_raw;
-#[cfg(hv_kvm)]
+// On x86-64 these are KVM's alone: `map_memory` and `unmap_memory` ask the CPU that runs the guest.
+#[cfg(any(hv_kvm, hv_kvm_x86))]
 pub use kvm_raw::{map_raw, unmap_raw};
 #[cfg(hv_kvm_x86)]
 mod kvm_x86;
@@ -56,7 +57,7 @@ pub mod x86;
 #[cfg(hv_x86)]
 pub use x86::Hypervisor;
 #[cfg(hv_kvm_x86)]
-pub use x86::{map_raw, unmap_raw};
+pub use x86::{map_memory, unmap_memory};
 
 use std::sync::Arc;
 

@@ -16,9 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use emu_gfxstream::{Backing, Box3, Fence, Renderer, ResourceCreateArgs};
+use emu_gfxstream::{Backing, Box3, Fence, HostRange, Renderer, ResourceCreateArgs};
 use emu_hvf::GuestRam;
-use emu_hvf::HostMemory;
 
 use super::legacy_asg::{self, LegacyAsg};
 use super::mmio::{F_RING_EVENT_IDX, F_RING_INDIRECT_DESC};
@@ -87,8 +86,8 @@ pub trait ShmWindow: Send + Sync {
         true
     }
     /// Maps blob `id` (`len` bytes, whole pages) at `offset`; `host` is its host mapping when
-    /// [`ShmWindow::needs_host_mapping`]. The renderer keeps that memory while the window has `host`.
-    fn map(&self, id: u32, host: Option<Arc<dyn HostMemory>>, offset: u64, len: usize) -> Result<(), String>;
+    /// [`ShmWindow::needs_host_mapping`].
+    fn map(&self, id: u32, host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String>;
     /// The alignment, in bytes, of the offsets [`ShmWindow::map`] can map a blob at. The Vulkan
     /// capset tells the guest to allocate in it (`emu_gfxstream::capset::for_guest`, #1260).
     /// Required: a default would let a window that maps a coarser granule advertise 4096.
@@ -117,9 +116,10 @@ pub struct HvWindow {
 
 #[cfg(boots)]
 impl ShmWindow for HvWindow {
-    fn map(&self, _id: u32, host: Option<Arc<dyn HostMemory>>, offset: u64, _len: usize) -> Result<(), String> {
+    fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
         let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset).map_err(|e| e.to_string())
+        crate::hv::map_raw(host, self.base + offset)
+            .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
     }
 
     fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
@@ -1298,7 +1298,7 @@ impl Worker {
         }
         let host = if self.cfg.window.needs_host_mapping() {
             match r.map(id) {
-                Ok(m) => Some(m as Arc<dyn HostMemory>),
+                Ok(m) => Some(m),
                 Err(e) => {
                     eprintln!("emu: gpu: map blob {id}: {e}");
                     return cmd::ERR_UNSPEC;
@@ -1308,15 +1308,13 @@ impl Worker {
             None
         };
         let size = self.cfg.shm.1;
-        // Where the guest's view of the blob comes from on the host.
-        let from = host.as_ref().map(|h| h.range());
-        let len = from.map_or(res.blob_size as usize, |r| r.len()).div_ceil(4096) * 4096;
-        if len == 0 || offset.checked_add(len as u64).is_none_or(|end| end > size) {
-            drop(host);
+        // Whole pages since its creation; the renderer's own answer is held to the same.
+        let len = host.map_or(res.blob_size as usize, |h| h.len());
+        if len == 0 || !whole_pages(len as u64) || offset.checked_add(len as u64).is_none_or(|end| end > size) {
             let _ = r.unmap(id);
             return cmd::ERR_INVALID_PARAMETER;
         }
-        // It stays mapped until we unmap it (RESOURCE_UNMAP_BLOB / UNREF / teardown).
+        // `host` stays mapped until we unmap it (RESOURCE_UNMAP_BLOB / UNREF / teardown).
         if let Err(e) = self.cfg.window.map(id, host, offset, len) {
             eprintln!("emu: gpu: map blob {id} at +{offset:#x} ({len:#x} bytes): {e}");
             let _ = r.unmap(id);
@@ -1325,9 +1323,9 @@ impl Worker {
         res.mapped = Some((offset, len));
         let info = r.map_info(id) & 0x0f;
         if trace() {
-            // With the caching the guest maps it with: what to compare when it reads stale or misplaced blob
-            // contents (#1133).
-            let at = from.map_or(0, |h| h.as_ptr() as usize);
+            // Where the guest's view of the blob comes from on the host, and the caching it maps
+            // it with: what to compare when a guest reads stale or misplaced blob contents (#1133).
+            let at = host.map_or(0, |h| h.as_ptr() as usize);
             eprintln!("gpu: map blob {id} at +{offset:#x} ({len:#x} bytes) from host {at:#x}, caching {info}");
         }
         body.extend_from_slice(&info.to_le_bytes());
@@ -1499,7 +1497,7 @@ mod tests {
     struct Refusing(std::sync::atomic::AtomicBool);
 
     impl ShmWindow for Refusing {
-        fn map(&self, _id: u32, _host: Option<Arc<dyn HostMemory>>, _offset: u64, _len: usize) -> Result<(), String> {
+        fn map(&self, _id: u32, _host: Option<HostRange>, _offset: u64, _len: usize) -> Result<(), String> {
             Ok(())
         }
         fn page(&self) -> u32 {
