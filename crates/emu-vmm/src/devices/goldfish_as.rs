@@ -81,9 +81,9 @@ const PAGE_SIZE: u64 = 4096;
 /// fraction of a millisecond, not for a whole freed buffer.
 const CLEAR_CHUNK: u64 = 2 << 20;
 
-/// How long an allocation with no other space to hope for waits for blocks held back. A copy takes
-/// milliseconds, but a render thread may keep its pin until its guest's next request, which can need
-/// the vCPU that waits here.
+/// How long allocations with no other space to hope for wait for blocks held back, all of them
+/// together until one is released. A copy takes milliseconds, but a render thread may keep its pin
+/// until its guest's next request, which can need the vCPU that waits here.
 const HELD_WAIT: Duration = Duration::from_secs(1);
 
 /// Freed runs at least this long go back to the host instead of being zeroed in place.
@@ -208,8 +208,11 @@ struct State {
     used: BTreeMap<u64, Block>,
     /// Blocks freed while pinned, by offset: dirty once the last pin drops.
     held: BTreeMap<u64, Block>,
-    /// How long an allocation waits for them ([`HELD_WAIT`]).
+    /// How long allocations wait for them ([`HELD_WAIT`]).
     held_wait: Duration,
+    /// When they give up: set by the first that waits, cleared when a held block is released. A pin
+    /// that stays costs one wait, not one for each allocation.
+    held_until: Option<Instant>,
     /// Free and reading as zero: never handed out, or cleared since it was freed.
     clean: Extents,
     /// Freed with the guest's data still in it, waiting to be cleared.
@@ -361,6 +364,7 @@ impl Drop for Pin {
         let freed = s.held.get(&self.block).is_some_and(|b| b.pins == 0);
         if freed && let Some(b) = s.held.remove(&self.block) {
             s.dirty.insert(self.block, b.size);
+            s.held_until = None;
         }
         drop(s);
         if freed {
@@ -479,7 +483,6 @@ impl GoldfishAddressSpace {
     fn allocate<'a>(&'a self, mut s: Guard<'a>, size: u64, owner: Option<u32>) -> (Guard<'a>, Option<(u64, u64)>) {
         let Some(size) = size.max(1).checked_next_multiple_of(s.page_size) else { return (s, None) };
         let resets = s.resets;
-        let mut give_up = None;
         while s.resets == resets {
             if let Some(off) = s.clean.take(size) {
                 s.hand_out(off, size, owner);
@@ -505,9 +508,7 @@ impl GoldfishAddressSpace {
                     s.waiting += 1;
                 }
                 self.shared.cleared.wait(s).unwrap_or_else(PoisonError::into_inner)
-            } else if size <= self.area().len()
-                && let Some(left) = Self::held_wait_left(&s, &mut give_up)
-            {
+            } else if let Some(left) = Self::held_wait_left(&mut s, size) {
                 #[cfg(test)]
                 {
                     s.waiting += 1;
@@ -521,14 +522,16 @@ impl GoldfishAddressSpace {
         (s, None)
     }
 
-    /// How much longer an allocation waits for the blocks held back; `end` is when it gives up, set by
-    /// the first call that finds any.
-    fn held_wait_left(s: &State, end: &mut Option<Instant>) -> Option<Duration> {
-        if s.held.is_empty() {
+    /// How much longer an allocation of `size` bytes waits for the blocks held back. `None` when it
+    /// wouldn't fit with all of them released, or when the time for it has passed.
+    fn held_wait_left(s: &mut State, size: u64) -> Option<Duration> {
+        let held: u64 = s.held.values().map(|b| b.size).sum();
+        if held == 0 || s.clean.by_off.values().sum::<u64>() + held < size {
             return None;
         }
         let now = Instant::now();
-        end.get_or_insert(now + s.held_wait).checked_duration_since(now).filter(|left| !left.is_zero())
+        let until = *s.held_until.get_or_insert(now + s.held_wait);
+        until.checked_duration_since(now).filter(|left| !left.is_zero())
     }
 
     /// Notes an allocation of `size` bytes that found no room, and what holds the area: the first,
@@ -1482,18 +1485,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_allocation_waits_for_a_held_block_but_not_forever() {
+    fn allocations_wait_for_held_blocks_once_until_one_is_released() {
         let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
         let area = Arc::new(GuestRam::new(AREA, 0x4000).expect("area"));
         let d = GoldfishAddressSpace::build(mem, area.clone(), false);
         let blocks = Blocks::of(&area).expect("the area's device");
-        assert_eq!(block(&d, 0x4000), Some(0));
-        let pin = blocks.pin(AREA).expect("pinned");
-        area.write(AREA, &[0xaa; 0x4000]).expect("w");
-        assert!(unblock(&d, 0));
+        let hold = || {
+            assert_eq!(block(&d, 0x4000), Some(0));
+            let pin = blocks.pin(AREA).expect("pinned");
+            area.write(AREA, &[0xaa; 0x4000]).expect("w");
+            assert!(unblock(&d, 0));
+            pin
+        };
+        let waits = || std::mem::take(&mut d.shared.lock().waiting);
+        let stuck = hold();
         d.shared.lock().held_wait = Duration::from_millis(10);
         assert_eq!(block(&d, 0x4000), None, "refused in the end");
-        d.shared.lock().waiting = 0;
+        assert_ne!(waits(), 0);
+        for _ in 0..3 {
+            assert_eq!(block(&d, 0x1000), None);
+        }
+        assert_eq!(waits(), 0, "the next ones are refused at once");
+        drop(stuck);
+        // Released, so a wait is worth it again.
+        let pin = hold();
         d.shared.lock().held_wait = Duration::from_secs(600);
         std::thread::scope(|sc| {
             let waiting = sc.spawn(|| block(&d, 0x4000));
@@ -1502,6 +1517,20 @@ pub(crate) mod tests {
             assert_eq!(waiting.join().expect("allocate"), Some(0), "woken by the pin");
         });
         assert!(reads_zero(&area, 0, 0x4000));
+    }
+
+    #[test]
+    fn an_allocation_that_held_blocks_would_not_make_room_for_is_refused_at_once() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let area = Arc::new(GuestRam::new(AREA, 0x4000).expect("area"));
+        let d = GoldfishAddressSpace::build(mem, area.clone(), false);
+        assert_eq!((block(&d, 0x1000), block(&d, 0x2000)), (Some(0), Some(0x1000)));
+        let _pin = Blocks::of(&area).and_then(|b| b.pin(AREA)).expect("pinned");
+        assert!(unblock(&d, 0));
+        // One page held and one free.
+        assert_eq!(block(&d, 0x3000), None);
+        let s = d.shared.lock();
+        assert_eq!((s.waiting, s.held_until), (0, None));
     }
 
     #[test]

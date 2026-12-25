@@ -547,8 +547,8 @@ impl Session {
 
     /// `frame dim=WxH pix=<fourcc> offset=<n>`: the frame goes into the guest buffer at `offset`
     /// in the address-space area (a guest-physical address is accepted too). The buffer is claimed
-    /// before the wait for the frame: one freed by then, its process killed, is nobody else's until
-    /// the frame is written.
+    /// before the source opens and the wait for the frame: one freed by then, its process killed, is
+    /// nobody else's until the frame is written. Claimed later, `offset` could name another's.
     fn frame_to_buffer(&mut self, facing: Facing, param: &str, offset: u64) -> Vec<u8> {
         let Some(blocks) = self.blocks.clone() else { return ko("no address space for offset frames") };
         let started = self.started.as_ref().map(|s| (s.width, s.height, s.format.fourcc()));
