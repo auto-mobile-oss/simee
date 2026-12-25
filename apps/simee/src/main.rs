@@ -1918,9 +1918,15 @@ enum Cmd {
         /// tile, complication or watch_face.
         #[arg(long)]
         surface: Option<String>,
+        /// set (default), remove or list.
+        #[arg(long)]
+        action: Option<String>,
         /// The surface's component (pkg/cls); a watch face may be a bare package.
         #[arg(long)]
         id: Option<String>,
+        /// Show the tile at this place in the carousel.
+        #[arg(long)]
+        index: Option<u32>,
         /// The face a complication goes on (a component or package); the current one when omitted.
         #[arg(long)]
         watch_face: Option<String>,
@@ -5040,8 +5046,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = json!({"device": device, "mode": mode, "task": task, "bundle_id": bundle_id, "bounds": bounds, "side": side, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("window_mode", params)?)?)?
         }
-        Cmd::Wear { device, ambient, surface, id, watch_face, slot, kind, backend } => {
-            let params = json!({"device": device, "ambient": ambient, "surface": surface, "id": id, "watch_face": watch_face, "slot": slot, "type": kind, "backend": backend});
+        Cmd::Wear { device, ambient, surface, action, id, index, watch_face, slot, kind, backend } => {
+            let params = json!({"device": device, "ambient": ambient, "surface": surface, "action": action, "id": id, "index": index, "watch_face": watch_face, "slot": slot, "type": kind, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("wear", params)?)?)?
         }
         Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {

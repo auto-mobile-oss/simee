@@ -378,7 +378,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
         // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
-        "slot" if method == "wear" => Int,
+        "slot" | "index" if method == "wear" => Int,
         "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,

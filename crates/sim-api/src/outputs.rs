@@ -764,7 +764,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "wear",
         r#"{ambient: {requested: "on"|"off"|null, wakefulness: string|null, reached: boolean|null},
-            surface?: {command: string, result: number, index?: number, shown?: boolean}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+            surface?: {command?: string, result?: number, index?: number, shown?: boolean, applied?: boolean|null, providers?: [string],
+                active?: {package: string, favorite_id: number|null, fallback: boolean},
+                favorites?: [{favorite_id: number, package: string, slots: [{slot: number, type: number, provider: string|null}]}]}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("apps", "[string]|{apps: [object], installed: number, backend_used: string}"),
     (

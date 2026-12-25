@@ -522,6 +522,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "jobs" && params.get("run").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
+    // `wear` lists with `action: list` (#2523), unless it sets ambient too.
+    if method == "wear"
+        && params.get("action").and_then(serde_json::Value::as_str) == Some("list")
+        && params.get("ambient").is_none_or(serde_json::Value::is_null)
+    {
+        return Some(Effect::Read);
+    }
     // `keyboard` hides the keyboard only with `hide: true` (#2436).
     if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
         return Some(Effect::Read);
