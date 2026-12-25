@@ -758,6 +758,12 @@ class Methods:
         params.update(extra)
         return self.call("sdk_request", {k: v for k, v in params.items() if v is not None})
 
+    def prototype_export(self, *, format: Literal["compose", "swiftui", "embed"], spec: Any, overwrite: Optional[bool] = None, package: Optional[str] = None, path: Optional[str] = None, **extra: Any) -> Any:
+        """A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. Not yet: the web page itself and its live preview Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"format": format, "spec": spec, "overwrite": overwrite, "package": package, "path": path}
+        params.update(extra)
+        return self.call("prototype_export", {k: v for k, v in params.items() if v is not None})
+
     def demo_list(self, *, benchmarks: Optional[str] = None, dir: Optional[str] = None, **extra: Any) -> Any:
         """Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"benchmarks": benchmarks, "dir": dir}
@@ -2235,6 +2241,7 @@ METHOD_NAMES = (
     "plan_cancel",
     "sdk_capabilities",
     "sdk_request",
+    "prototype_export",
     "demo_list",
     "demo_render",
     "build_app",
