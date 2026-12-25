@@ -112,8 +112,11 @@ jobs:
             native=target/release/emu qemu=target/release/emu "stock=$RUNNER_TEMP/stock-sdk"
       - if: ${{ !cancelled() }}
         run: for d in compare/*/facts/acpi; do (cd "$d" && for t in DSDT APIC FACP HPET; do iasl -d "$t" || true; done) > /dev/null 2>&1; done
+      # PCI addresses have colons, which an artifact's names can't.
+      - if: ${{ !cancelled() }}
+        run: tar czf compare.tgz compare
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: x86-guest-compare
-          path: compare/
+          path: compare.tgz

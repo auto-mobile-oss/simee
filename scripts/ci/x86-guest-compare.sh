@@ -25,8 +25,8 @@ trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
 # clocks: the host's monotonic ms, then the guest's uptime and wall clock in ms, from the fastest of
 # 20 round trips.
 clocks() {
-  local i a b g best=1000000 line=
-  for i in $(seq 20); do
+  local a b g best=1000000 line=
+  for _ in $(seq 20); do
     a=$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)
     # shellcheck disable=SC2016 # the guest expands these
     g=$(adb shell 'read -r u _ </proc/uptime; echo "$u $(date +%s%3N)"' | tr -d '\r')
