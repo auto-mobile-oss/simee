@@ -452,6 +452,10 @@ stores, about 4.5 µs each with the block's next translation, so 30 ms.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
+  The board's timers (HPET, PIT, PM timer, RTC) count the same counter. On `CLOCK_MONOTONIC`, which the host's time daemon
+  slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
+  With the host's clock set 1% fast 12 s into a boot, Linux gave up the TSC in 4 of 4 boots on `CLOCK_MONOTONIC` and in
+  0 of 4 on the counter, with 1 and 4 vCPUs (EPYC 9V74, 2026-12-25).
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -513,6 +517,9 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. A block is checked up to its first
   access to host memory that is mapped for the guest, which the renderer writes to as well. At the end it says how
   many runs it compared only in part, and why.
+  A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
+  generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
+  remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 

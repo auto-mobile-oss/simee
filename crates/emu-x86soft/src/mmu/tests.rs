@@ -56,9 +56,9 @@ pub(crate) struct Rig {
     clock: Arc<Hand>,
 }
 
-const ROOT: u64 = 0x1000;
+pub(crate) const ROOT: u64 = 0x1000;
 /// The page table of the first 2 MiB.
-const TABLE: u64 = 0x4000;
+pub(crate) const TABLE: u64 = 0x4000;
 const ALL: u64 = PRESENT | WRITABLE | USER;
 
 impl Rig {

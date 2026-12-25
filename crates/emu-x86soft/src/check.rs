@@ -94,6 +94,8 @@ pub(crate) struct Trace {
     cut: Option<Short>,
     /// Generated code doesn't stop there.
     goes_on: bool,
+    /// The last access that the interpreter got no page for.
+    fault: Option<(u64, Exception)>,
 }
 
 struct At {
@@ -128,12 +130,15 @@ struct Aside<'a, 'b> {
     cut: bool,
     /// It was cut at mapped host memory. Generated code goes on there, unlike at a device.
     window: bool,
+    /// The page that the block is in: its linear address by 4 KiB, and its frame.
+    code: Option<(u64, u64)>,
+    fault: Option<(u64, Exception)>,
 }
 
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, window: false };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, window: false, code: None, fault: None };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
@@ -179,7 +184,11 @@ impl Trace {
         // Generated code may be further in a long `rep` than this.
         let at = if aside.window { Short::Window } else { Short::Reach };
         let cut = short.or(aside.cut.then_some(at)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window }
+        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window, fault: aside.fault }
+    }
+
+    pub fn fault(&self) -> Option<(u64, Exception)> {
+        self.fault
     }
 
     /// Whether generated code that stopped with `s` has done the same.
@@ -250,6 +259,10 @@ impl Trace {
 const NOTHING: Exception = Exception::protection(0);
 
 impl Aside<'_, '_> {
+    fn translate(&mut self, s: &CpuState, at: u64, access: Access) -> Result<u64, Exception> {
+        self.bus.translate(s, at, access).inspect_err(|e| self.fault = Some((at, *e)))
+    }
+
     /// Reads the bytes at `at` and answers where each is.
     fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
         let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
@@ -259,7 +272,7 @@ impl Aside<'_, '_> {
             if part.is_empty() {
                 continue;
             }
-            let place = self.bus.translate(s, at, access)?;
+            let place = self.translate(s, at, access)?;
             if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
                 return Err(NOTHING);
@@ -293,8 +306,18 @@ impl Aside<'_, '_> {
 }
 
 impl Env for Aside<'_, '_> {
+    /// A block comes from one page. If the guest gave that address to another one, the block's own store there may be the first to find it.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
-        self.bus.fetch(s, at, into)
+        let (number, offset) = (at >> 12, at & 0xfff);
+        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+        if self.code.is_none() {
+            self.code = Some((number, self.translate(s, at, Access { kind: Operation::Fetch, by })? & !0xfff));
+        }
+        let len = into.len().min(0x1000 - offset as usize);
+        match self.code {
+            Some((page, frame)) if page == number && self.bus.memory.read(frame + offset, &mut into[..len]) => Ok(len),
+            _ => self.bus.fetch(s, at, into),
+        }
     }
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
         self.get(s, at, Access { kind: Operation::Read, by }, into).map(|_| ())

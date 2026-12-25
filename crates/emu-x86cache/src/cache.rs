@@ -415,6 +415,9 @@ impl Cache {
         let Copy { exits, source_len, spots, .. } = copy;
         let new = New { key, entry, len, outer, page: Some(page), source_len: *source_len, exits: &[], points, spots: Some(spots) };
         let id = self.add(books, new, exits, code, host);
+        if let Some(from) = from.at.found(&self.index) {
+            host.copied(id, from.key());
+        }
         Copied::Block(Block { id, entry })
     }
 
