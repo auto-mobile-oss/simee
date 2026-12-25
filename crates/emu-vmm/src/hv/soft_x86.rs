@@ -34,7 +34,7 @@ const CODE_CACHE: u32 = 256 << 20;
 static CURRENT: Mutex<Weak<Machine>> = Mutex::new(Weak::new());
 
 /// Whether simee's own CPU runs this process's guest.
-pub(super) enum Running {
+pub(crate) enum Running {
     #[cfg_attr(not(hv_kvm_x86), allow(dead_code))]
     Yes(Arc<Machine>),
     /// It did, and is gone; what was mapped into it went with it.
@@ -89,7 +89,14 @@ impl Hypervisor {
         self.machine.get().context("no RAM is mapped yet")
     }
 
-    /// The first is the guest's RAM. Any other is memory the guest reaches but can't run code from quickly.
+    /// [`current`], for this one: a test's machines run beside each other.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> Running {
+        Running::of(&self.machine.get().map(Arc::downgrade).unwrap_or_default())
+    }
+
+    /// The first is the guest's RAM, which has to say when it is written. Any other is memory the guest reaches. Code from
+    /// there is translated too, and the machine isn't told when somebody else changes it: no guest keeps code there.
     pub fn map_ram(&self, ram: &Arc<GuestRam>) -> anyhow::Result<()> {
         if let Some(machine) = self.machine.get() {
             for (at, len) in ram.regions() {

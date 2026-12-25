@@ -502,7 +502,7 @@ fn dma_pointer(ram: &GuestRam, area: Option<&GuestRam>, elsewhere: &OnceLock<Opt
             "emu: the renderer asked for guest RAM at {gpa:#x} to use directly, which simee's own CPU can't allow; it gets empty memory instead, so that image is wrong"
         );
     }
-    elsewhere.get_or_init(|| GuestRam::new(ram.base(), ram.len()).ok()).as_ref()?.host_range(gpa, 1)
+    elsewhere.get_or_init(|| GuestRam::sparse(ram.base(), ram.len()).ok()).as_ref()?.host_range(gpa, 1)
 }
 
 /// The GPU of a boot whose vCPUs started while its renderer was still initializing.
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!(given, of(empty.as_ref().expect("memory"), 0x4000_1000));
         assert!(given.is_some() && given != of(&ram, 0x4000_1000), "neither null nor the guest's");
         assert_eq!(empty.as_ref().map(|e| (e.base(), e.len())), Some((ram.base(), ram.len())), "as much after it as in the RAM");
-        assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "the address space's area never holds translated code");
+        assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "nobody listens to the address space's area");
         assert_eq!(at(0x9000_0000), None);
         assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
     }
