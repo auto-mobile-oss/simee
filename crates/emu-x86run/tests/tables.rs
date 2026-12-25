@@ -182,9 +182,7 @@ fn run_filled(rig: &mut Rig, block: Block, va: u64, mut fill: impl FnMut(&mut Ar
         fill(area, va);
     };
     let blocks = Filling { rig: &rig.blocks, fill: RefCell::new(fill) };
-    let left = rig.area.run(&rig.code, &rig.memory, &blocks, block);
-    drop(blocks);
-    (left, asked)
+    (rig.area.run(&rig.code, &rig.memory, &blocks, block), asked)
 }
 
 /// Another vCPU makes a block from the page just after this one was allowed to write to it.

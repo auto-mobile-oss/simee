@@ -604,11 +604,11 @@ impl Area {
         let mut free = None;
         for i in set * WAYS..(set + 1) * WAYS {
             match self.second.get(i) {
-                None => free = Some(i),
+                None => free = free.or(Some(i)),
                 // Any that would answer for the same address goes: two would leave the choice to chance.
                 Some(s) if s.va() == va & PAGE_MASK && (entry.page.global || s.has(flag::GLOBAL) || s.space() == space) => {
                     self.drop_second(i);
-                    free = Some(i);
+                    free = free.or(Some(i));
                 }
                 Some(_) => {}
             }

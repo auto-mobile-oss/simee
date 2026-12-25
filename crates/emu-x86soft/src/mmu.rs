@@ -185,6 +185,10 @@ impl<'a> Shortcuts<'a> {
 
     /// What `walk` would find, without a write to any table. `None` when it is for that to say: a fault, a bit to set, a large page, or
     /// tables that aren't in RAM.
+    ///
+    /// Inlined, and the page put together again: `step` has just written its answer to memory byte by byte, and a CPU that reads it back
+    /// eight bytes at a time waits until all of them are in its cache.
+    #[inline(always)]
     fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
         let registers = (paging.cr3, paging.la57, paging.no_execute);
         if self.registers != registers {
@@ -203,13 +207,17 @@ impl<'a> Shortcuts<'a> {
         let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
         let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
         match step(paging, table.at, entry) {
-            Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
-            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
-            _ => {
-                *slot = None;
-                None
+            Step::Page(Page { frame, size, writable, user, no_execute, global, dirty: _ }) if entry & needed == needed => {
+                let page = Page { frame, size, writable, user, no_execute, global, dirty: entry & DIRTY != 0 };
+                if allows(paging, page, access) {
+                    return Some(page);
+                }
             }
+            _ => {}
         }
+        // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
+        *slot = None;
+        None
     }
 }
 
