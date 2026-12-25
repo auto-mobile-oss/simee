@@ -4980,14 +4980,6 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Clock { device, time_s, offset_s, backend, json } => {
-            let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "backend": backend}))?;
-            if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
-            } else {
-                writeln!(out, "{} ({})", clock_local(&r), r["time_zone"].as_str().unwrap_or("zone unknown"))?;
-            }
-        }
         Cmd::Clock { device, time_s, offset_s, host, backend, json } => {
             let host = host.then_some(true);
             let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "host": host, "backend": backend}))?;
