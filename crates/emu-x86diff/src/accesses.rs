@@ -1,8 +1,8 @@
 //! What memory an instruction reaches with the registers it stopped at, and which faults each access can raise. Worked
 //! out apart from the interpreter, so that a rule in [`crate::leeway`] rests on neither engine's word.
 
-use emu_x86cpu::rflags;
 use emu_x86cpu::vector::{AC, GP, PF, SS};
+use emu_x86cpu::{Segment, rflags};
 use emu_x86dec::{Insn, Mem, Mode, Op, Operand, Reg};
 
 use crate::case::Case;
@@ -62,7 +62,7 @@ pub fn prefixes(mode: Mode, bytes: &[u8]) -> (&[u8], Option<u8>) {
 fn stack_mask(case: &Case, at: &Outcome) -> u64 {
     match case.mode {
         Mode::Bits64 => u64::MAX,
-        _ if layout::segment(at.selectors[2]).attrs & 1 << 14 != 0 => 0xffff_ffff,
+        _ if segment(case, at, at.selectors[2]).attrs & 1 << 14 != 0 => 0xffff_ffff,
         _ => 0xffff,
     }
 }
@@ -124,7 +124,7 @@ pub fn base(case: &Case, now: &Outcome, seg: Reg) -> u64 {
         Reg::FS => now.fs_base,
         Reg::GS => now.gs_base,
         _ if case.mode == Mode::Bits64 => 0,
-        _ => layout::segment(selector(now, seg)).base,
+        _ => segment(case, now, selector(now, seg)).base,
     }
 }
 
@@ -132,6 +132,16 @@ fn selector(now: &Outcome, seg: Reg) -> u16 {
     // `Outcome::selectors`' order.
     let n = [Reg::ES, Reg::CS, Reg::SS, Reg::DS, Reg::FS, Reg::GS].iter().position(|&r| r == seg);
     n.map_or(0, |n| now.selectors[n])
+}
+
+/// The segment that `selector` names. The LDT is at 0 until a case loads one, so its descriptors are what the case's pages hold.
+pub fn segment(case: &Case, now: &Outcome, selector: u16) -> Segment {
+    let loaded = now.system.as_ref().is_some_and(|s| s.ldt.base != 0 || !s.ldt.present());
+    if selector & 4 == 0 || loaded {
+        return layout::segment(selector);
+    }
+    let d = (0..8).rev().try_fold(0, |all, n| Some(all << 8 | u64::from(now.byte(case, u64::from(selector & !7) + n)?)));
+    layout::described(selector, d.unwrap_or(0))
 }
 
 /// The access's linear address.
@@ -238,7 +248,7 @@ fn width(addr_size: u8) -> u64 {
 impl Access {
     /// Whether it goes past 4 GiB in a segment that has all of them.
     pub fn wraps(&self, case: &Case, now: &Outcome) -> bool {
-        case.mode != Mode::Bits64 && self.offset + self.size > 1 << 32 && layout::segment(selector(now, self.seg)).limit == u32::MAX
+        case.mode != Mode::Bits64 && self.offset + self.size > 1 << 32 && segment(case, now, selector(now, self.seg)).limit == u32::MAX
     }
 
     /// Whether the segment lets it through (SDM 3A 6.3 to 6.5): the limit, and what the type allows.
@@ -247,7 +257,7 @@ impl Access {
             let at = linear(case, now, self);
             return [at, at.wrapping_add(self.size - 1)].iter().all(|&a| emu_x86walk::is_canonical(a, false));
         }
-        let s = layout::segment(selector(now, self.seg));
+        let s = segment(case, now, selector(now, self.seg));
         let bit = |n: u32| s.attrs & 1 << n != 0;
         let (code, down_or_conforming, writable_or_readable) = (bit(3), bit(2), bit(1));
         let last = self.offset + self.size - 1;

@@ -7,7 +7,7 @@ use emu_x86cpu::{cr0, cr4, rflags};
 use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
 
 use crate::accesses::{self, Access, accesses, prefixes};
-use crate::case::Case;
+use crate::case::{Case, NAMES};
 use crate::compare::{Difference, changed};
 use crate::forms::is_far;
 use crate::layout::RSP0;
@@ -285,12 +285,32 @@ impl Seen<'_> {
         (misaligned && frame[2].size > 2 && flags & rflags::AC != 0).then_some("whether the AC that an IRET loads holds for its own frame")
     }
 
-    /// RDMSR of the time-stamp counter or of the microcode's revision, the last of the case that touches its registers.
+    /// RDMSR of the time-stamp counter or of the microcode's revision, and what the instructions after it make of RAX and RDX:
+    /// the first operand and the flags of one that has a register with some of it.
     fn of_the_time(&self) -> Option<&'static str> {
-        let reads =
-            self.insns.iter().any(|i| i.op() == Op::Rdmsr) && [self.real, self.ours].iter().all(|o| matches!(o.gpr[1] as u32, 0x10 | 0x8b));
-        let time = !self.differences.is_empty() && self.differences.iter().all(|d| matches!(d.what.as_str(), "rax" | "rdx"));
-        (reads && time).then_some("the time or the microcode's revision, from its MSR")
+        let (real, ours) = (self.real, self.ours);
+        let read = self.insns.iter().position(|i| i.op() == Op::Rdmsr)?;
+        let (mut gpr, mut flags, mut memory) = (1 << 0 | 1 << 2, 0, false);
+        for insn in &self.insns[read + 1..] {
+            let takes = |r: Reg| r.is_gpr() && gpr & 1 << r.full_register().number() != 0;
+            if insn.operands().any(|o| matches!(o, Operand::Reg(r) if takes(r))) {
+                let f = insn.flags();
+                flags |= f.written | f.undefined;
+                match insn.operand(0) {
+                    Some(Operand::Reg(r)) if r.is_gpr() => gpr |= 1 << r.full_register().number(),
+                    Some(Operand::Mem(_)) => memory = true,
+                    _ => {}
+                }
+            }
+        }
+        let time = |d: &Difference| match d.what.as_str() {
+            "flags" => (real.rflags ^ ours.rflags) & rflags::DEFINED & !flags == 0,
+            "memory" => memory,
+            name => NAMES.iter().position(|n| *n == name).is_some_and(|n| gpr & 1 << n != 0),
+        };
+        let known = [real, ours].iter().all(|o| matches!(o.gpr[1] as u32, 0x10 | 0x8b));
+        (known && !self.differences.is_empty() && self.differences.iter().all(time))
+            .then_some("the time or the microcode's revision, from its MSR")
     }
 
     /// Bits 63:32 of a register are undefined after a change of mode (SDM 1 3.4.1.1).
@@ -314,7 +334,7 @@ impl Seen<'_> {
         let (case, real, ours) = (self.case, self.real, self.ours);
         let (a, b) = (vector(real), vector(ours));
         let adds = |i: &Insn| matches!(i.op(), Op::Retf | Op::Iret | Op::Iretd);
-        let small = crate::layout::segment(real.selectors[2]).attrs & 1 << 14 == 0;
+        let small = accesses::segment(case, real, real.selectors[2]).attrs & 1 << 14 == 0;
         let carried = (real.gpr[4] ^ ours.gpr[4]) as u32 == 0x1_0000;
         if small && self.insns.iter().any(adds) && self.only("rsp") && carried {
             return Some("what a far return adds to SP carries into the upper half of ESP");
@@ -441,7 +461,7 @@ impl Seen<'_> {
         // A case may have loaded another stack segment.
         let mask = match self.case.mode {
             Mode::Bits64 => u64::MAX,
-            _ if crate::layout::segment(o.selectors[2]).attrs & 1 << 14 == 0 => 0xffff,
+            _ if accesses::segment(self.case, o, o.selectors[2]).attrs & 1 << 14 == 0 => 0xffff,
             _ => 0xffff_ffff,
         };
         let slot = |n: usize| {
@@ -475,7 +495,7 @@ impl Seen<'_> {
             return Some("a far return looks at the RPL of CS before its descriptor");
         }
         let beyond = selector.zip(value(0)).is_some_and(|(cs, to)| {
-            let code = crate::layout::segment(cs);
+            let code = accesses::segment(case, before, cs);
             if code.attrs & 1 << 13 != 0 { !emu_x86walk::is_canonical(to, false) } else { to > code.limit.into() }
         });
         let stack = value(frame.len() - 1).map(|ss| ss as u16);
@@ -487,7 +507,7 @@ impl Seen<'_> {
         if there && ours.rip == insn.pc() && refused(real) && beyond && later {
             return Some("a far return looks at the offset before the outer stack's segment");
         }
-        let short = value(1).is_some_and(|cs| crate::layout::segment(cs as u16).attrs & 1 << 13 == 0);
+        let short = value(1).is_some_and(|cs| accesses::segment(case, before, cs as u16).attrs & 1 << 13 == 0);
         if there && refused(real) && frame[0].size == 8 && short && value(0).is_some_and(|to| to >> 32 != 0) {
             return Some("all 64 bits of an offset count in a far return to 32-bit code");
         }
@@ -611,6 +631,13 @@ mod tests {
         assert!(any("64 kernel code=0f32 rcx=8b", |o| o.gpr[0] = 0x100_0065));
         let time = |o: &mut Outcome| (o.gpr[0], o.gpr[2]) = (0x1234, 5);
         assert!(any("64 kernel code=0f32 rcx=10", time) && !any("64 kernel code=0f32 rcx=c0000080", time));
+        // rdmsr of the time and scasw, whose flags are of AX; the same of EFER, with IF too, and with a nop
+        let scan = |o: &mut Outcome| (o.gpr[0], o.gpr[2], o.rflags) = (0x1234, 5, o.rflags ^ 0x84);
+        assert!(any("32 kernel code=0f3266af rcx=10 rdi=4000", scan) && !any("32 kernel code=0f3266af rcx=c0000080 rdi=4000", scan));
+        assert!(!any("32 kernel code=0f3266af rcx=10 rdi=4000", |o| o.rflags ^= 0x280));
+        assert!(!any("32 kernel code=0f3290 rcx=10 rdi=4000", |o| o.rflags ^= 0x80));
+        // and mov [rdi], ecx, which has nothing of the time
+        assert!(!any("64 kernel code=0f32890f rcx=10 rdi=4000", |o| o.writes = vec![(0x4000, vec![0xee])]));
         // rdmsr and an int1 on AMD's CPUs
         let int1 = |o: &mut Outcome| o.system.as_mut().expect("system registers").dr[4] &= !(1 << 14);
         assert!(any("64 kernel code=0f32f1 rcx=c0000083 flags=302", int1) && !any("64 kernel code=0f3290 rcx=c0000083 flags=302", int1));
@@ -724,6 +751,10 @@ mod tests {
         let to = |cs: &str| format!("32 user code=cb rsp=5000 mem=5000:80110000{cs}000000");
         let selector = |o: &mut Outcome| o.end = End::Vector { vector: GP, code: Some(0xc), address: None };
         assert!(amd(&to("0c"), selector) && !amd(&to("0f"), selector) && !amd(&to("0c"), ends(fault(GP))));
+        // iretq from a frame in the code itself, after which 4671h is at CS's place
+        let own = "64 user at=1569 code=66f348cf0f467100 rsp=1566";
+        let names = |cs: u32| move |o: &mut Outcome| o.end = End::Vector { vector: GP, code: Some(cs), address: None };
+        assert!(amd(own, names(0x7144)) && !amd(own, names(0x7148)));
         // retfd in 16-bit code to an offset past 64 KiB and a stack that isn't there, and to one below
         let far = |offset: &str| format!("16 kernel code=66cb rsp=5f20 mem=5f20:{offset}0053000000f98f000083000000");
         assert!(amd(&far("030001"), ends(fault(GP))) && !amd(&far("030000"), ends(fault(GP))));

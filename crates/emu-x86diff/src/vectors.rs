@@ -343,6 +343,10 @@ mod tests {
         assert_eq!(why("64 user code=0f38cb00 rax=7001", page(4, 0x7001), fault(GP), same), AMD);
         assert_eq!(why("64 user code=640f38cb00 rax=4000 fsbase=8", RAN, fault(GP), back), AMD);
         assert_eq!(why("64 user code=0f38cb00 rax=4000", RAN, fault(GP), back), NOBODY);
+        // In 32-bit code, through DS from the LDT, whose descriptor at 6340h has another base. Seen on an EPYC 7763.
+        let through = "32 user code=0f3acca1dc00000009 rcx=a4 ds=6345";
+        assert_eq!(why(through, page(4, 0x17f), fault(GP), same), AMD);
+        assert_eq!(why("32 user code=0f3acca1dc00000009 rcx=a4 ds=2b", page(4, 0x180), fault(GP), same), NOBODY);
         assert_eq!(why("64 user code=660f38dc00 rax=4001", RAN, fault(GP), back), NOBODY);
         // ldmxcsr [rax], with bit 17 and without
         assert_eq!(why("64 user code=0fae10 rax=4000", RAN, fault(GP), back), NOBODY);

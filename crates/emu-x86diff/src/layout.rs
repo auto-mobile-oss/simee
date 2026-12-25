@@ -305,7 +305,11 @@ pub const fn tr() -> Segment {
 
 /// A segment register loaded with `selector` from the GDT; all zero for a null selector.
 pub fn segment(selector: u16) -> Segment {
-    let d = gdt().get(usize::from(selector >> 3)).copied().unwrap_or(0);
+    described(selector, gdt().get(usize::from(selector >> 3)).copied().unwrap_or(0))
+}
+
+/// A segment register loaded with `selector`, whose descriptor is `d`.
+pub fn described(selector: u16, d: u64) -> Segment {
     let attrs = (d >> 40 & 0xff | d >> 52 << 12) as u16 & 0xf0ff;
     let limit = (d & 0xffff | d >> 32 & 0xf_0000) as u32;
     let limit = if attrs & 1 << 15 != 0 { limit << 12 | 0xfff } else { limit };
