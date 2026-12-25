@@ -72,11 +72,11 @@ pub enum Fault {
 pub fn decode(model: &Model, mode: Mode, bytes: &[u8], pc: u64) -> Result<Insn, Fault> {
     let bytes = &bytes[..bytes.len().min(MAX_LEN)];
     let insn = raw(mode, bytes, pc, model.options())?;
-    let Some(missing) = model.missing(insn.code()) else { return Ok(Insn::new(insn)) };
+    let Some(missing) = model.missing(insn.code()) else { return Ok(Insn::new(insn, bytes)) };
     // The NOP space (0F 0D, 0F 18 to 0F 1F): what a CPU without the feature does with an instruction
     // later given one of these encodings (CET's endbr64, CLDEMOTE, PREFETCHW) is nothing.
     match raw(mode, bytes, pc, model.options() | DecoderOptions::FORCE_RESERVED_NOP) {
-        Ok(nop) if nop.code() != insn.code() && model.missing(nop.code()).is_none() => Ok(Insn::new(nop)),
+        Ok(nop) if nop.code() != insn.code() && model.missing(nop.code()).is_none() => Ok(Insn::new(nop, bytes)),
         _ => Err(Fault::NotOffered(insn.code(), missing)),
     }
 }
