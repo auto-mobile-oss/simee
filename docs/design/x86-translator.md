@@ -226,7 +226,9 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   the displacement patched as one: a vCPU between the two could pass with the old number and take the new jump.)
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
-- **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
+- **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel, in sets of two: a new one
+  takes the first way, and the one that was there the second. Over the jumps of two traced boots to zygote that lacks
+  16% fewer than one way does (EPYC 7763) and 34% fewer (Xeon 6975P-C); four ways, or twice the entries, add almost nothing.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
 - **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
   million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
