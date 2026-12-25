@@ -5,7 +5,7 @@ use emu_x86cpu::vector::{AC, GP, PF, SS};
 use emu_x86dec::{Feature, Insn, Op, Operand};
 
 use crate::accesses::{Access, accesses, linear};
-use crate::case::{Case, MXCSR, NAMES};
+use crate::case::{Case, FCW, FSW, MXCSR, NAMES};
 use crate::compare::{Difference, changed, compare};
 use crate::forms::{Group, group};
 use crate::layout::home;
@@ -152,7 +152,7 @@ pub fn on_amd(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, di
         }
         let stores = matches!(insn.op(), Op::Fst | Op::Fstp | Op::Fist | Op::Fistp | Op::Fisttp | Op::Fbstp);
         // One that ran may have come back to the byte before.
-        if stores && (first.rip != second.rip || is(&second.end, &[3])) {
+        if stores && (first.rip != second.rip || is(&second.end, &[3])) && held_back(insns, first, second) {
             return Some("an x87 store that an exception holds back checks its operand");
         }
         // Intel's have no check for the first kind, and #GP for the second. Seen on an EPYC 9V74 and a 9V45.
@@ -196,6 +196,18 @@ fn only_the_top(first: &Outcome, second: &Outcome, differences: &[Difference]) -
         && (0..8).all(|n| mm(first, n) == mm(second, n))
 }
 
+/// Whether the x87 store that `first` faulted at may have been held back in `second`: what a store raises before it stores isn't
+/// all masked (SDM 1, 8.5.1, 8.5.4, 8.5.5), and the exception waits, or something after it can have dropped it.
+fn held_back(insns: &[Insn], first: &Outcome, second: &Outcome) -> bool {
+    // IM, OM and UM.
+    let unmasked = first.fpu.0[FCW] & 0x19 != 0x19;
+    let drops = |i: &Insn| {
+        matches!(i.op(), Op::Fnclex | Op::Fninit | Op::Fldenv | Op::Fnsave | Op::Frstor | Op::Fxrstor | Op::Fxrstor64)
+            && i.pc() != first.rip
+    };
+    unmasked && (second.fpu.0[FSW] & 0x80 != 0 || insns.iter().any(drops))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +231,7 @@ mod tests {
             selectors: s.seg.map(|s| s.selector),
             fs_base: case.fs_base,
             gs_base: case.gs_base,
+            fpu: s.fpu,
             ..Outcome::only(a)
         };
         if first.end == RAN {
@@ -326,12 +339,17 @@ mod tests {
         let entered: fn(&mut Outcome) = |o| (o.fpu.0[3], o.fpu.0[32], o.fpu.0[32 + 16 * 2]) = (0, 0, 1);
         assert_eq!(why("64 user code=0fe700 rax=7000", page(6, 0x7000), page(6, 0x7000), entered), AMD);
         assert_eq!(why("64 user code=0f2b00 rax=7000", page(6, 0x7000), page(6, 0x7000), entered), NOBODY);
-        // fst qword [rax] and fld qword [rax]
-        assert_eq!(why("64 user code=dd10 rax=7000", page(6, 0x7000), RAN, on), AMD);
-        assert_eq!(why("64 user code=dd10 rax=4000", page(6, 0x4000), RAN, on), NOBODY, "the page is there");
+        // fst qword [rax] with #I unmasked, which waits then; masked, with nothing that waits, and with an fnclex after it.
+        let held: fn(&mut Outcome) = |o| (o.rip, o.fpu.0[2]) = (o.rip + 4, 0x81);
+        assert_eq!(why("64 user code=dd10 rax=7000 fcw=7e03", page(6, 0x7000), RAN, held), AMD);
+        assert_eq!(why("64 user code=dd10 rax=7000", page(6, 0x7000), RAN, held), NOBODY);
+        assert_eq!(why("64 user code=dd10 rax=7000 fcw=7e03", page(6, 0x7000), RAN, on), NOBODY);
+        assert_eq!(why("64 user code=dd10dbe2 rax=7000 fcw=7e03", page(6, 0x7000), RAN, on), AMD);
+        assert_eq!(why("64 user code=dd10 rax=4000 fcw=7e03", page(6, 0x4000), RAN, held), NOBODY, "the page is there");
         // fisttp [esi - 5eh]; jns to the byte before it. Seen on an EPYC 9V74.
-        assert_eq!(why("32 user code=df4ea279fb fcw=5c00", page(6, 0xffff_ffa2), RAN, same), AMD);
-        assert_eq!(why("64 user code=dd00 rax=7000", page(4, 0x7000), RAN, on), NOBODY);
+        assert_eq!(why("32 user code=df4ea279fb fcw=5c00", page(6, 0xffff_ffa2), RAN, |o| o.fpu.0[2] = 0x81), AMD);
+        // fld qword [rax]
+        assert_eq!(why("64 user code=dd00 rax=7000 fcw=7e03", page(4, 0x7000), RAN, held), NOBODY);
         // movups xmm0, [rax]; fld qword [rax]; and without the check
         assert_eq!(why("64 user code=0f1000 rax=4001 flags=40202", fault(AC), RAN, on), AMD);
         assert_eq!(why("64 user code=dd00 rax=4001 flags=40202", fault(AC), RAN, on), NOBODY);
