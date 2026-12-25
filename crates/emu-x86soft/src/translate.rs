@@ -31,8 +31,10 @@ const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
 const RETIRE_EVERY: u64 = 250;
 const RETIRE: usize = 500;
-/// How many links a vCPU makes at a time where every CPU has to serialize first.
+/// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
+/// doesn't wait for more.
 const LINKS: usize = 64;
+const TAKEN: u32 = 8;
 
 /// A vCPU's area until it runs, and how others reach it.
 struct Slot {
@@ -200,8 +202,8 @@ const ALONE: u32 = 16;
 pub(crate) struct Ahead {
     /// The exit it last left through, to be linked to the block that is found for it.
     from: Option<(BlockId, u16)>,
-    /// Links to blocks that are too new for one.
-    links: Vec<Link>,
+    /// Links to blocks that are too new for one, and how often each was taken.
+    links: Vec<(Link, u32)>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -291,16 +293,32 @@ impl Vcpu<'_> {
         self.go_on(left)
     }
 
-    /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]). One that is taken again
-    /// meanwhile is among them again: a way that is hot waits for nobody else.
+    /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
+    /// loop goes round through the exit until then.
     fn link(&mut self, code: Code<'_>, link: Link) {
-        let (cache, waiting) = (&code.translator.cache, &mut self.ahead.links);
-        if cache.link(link, &code) == Linked::Later {
-            waiting.push(link);
-            if waiting.len() >= LINKS {
-                cache.link_all(waiting, &code);
-                waiting.clear();
+        let cache = &code.translator.cache;
+        if cache.link(link, &code) != Linked::Later {
+            return;
+        }
+        let waiting = &mut self.ahead.links;
+        let taken = match waiting.iter_mut().find(|(l, _)| *l == link) {
+            Some((_, taken)) => {
+                *taken += 1;
+                *taken
             }
+            None => {
+                waiting.push((link, 1));
+                1
+            }
+        };
+        if let Some(count) = &mut self.count
+            && taken > 1
+        {
+            count.leaves("at an exit whose link waits");
+        }
+        if waiting.len() >= LINKS || taken >= TAKEN {
+            let links: Vec<Link> = waiting.drain(..).map(|(l, _)| l).collect();
+            cache.link_all(&links, &code);
         }
     }
 

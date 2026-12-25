@@ -83,7 +83,7 @@ fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
         assert_eq!((real.gpr[0], real.gpr[8]), if is_amd() { (2, 1) } else { (1, 2) }, "{code}");
         let ours = Interpreter::new(40).run_one(&case);
         assert_eq!((ours.end, ours.gpr[0], ours.gpr[8]), (real.end, 1, 2), "{code}");
-        assert_eq!(Generated::new().run_one(&case).end, End::Unsupported("not generated".into()), "{code}");
+        assert_eq!(Generated::new().run_one(&case).end, End::Unsupported("no generated code for Pause".into()), "{code}");
     }
 }
 

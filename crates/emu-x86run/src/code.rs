@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use emu_x86cache::{BlockId, Patch};
 use emu_x86math::{REGIONS, Regions};
 
-use crate::Error;
 use crate::area::Pages;
 use crate::ram::new_stamp;
 use crate::sys::{self, Mapping, PAGE, membarrier, memfd};
+use crate::{Error, Serialized};
 
 /// The code cache's memory: written through one mapping, run through another. No page is ever both.
 #[derive(Debug)]
@@ -40,12 +40,14 @@ pub(crate) struct Mark {
     cpu: Option<u32>,
     /// There is another reason to do it again.
     pub wanted: bool,
+    /// How often it was done for each reason.
+    pub done: Serialized,
 }
 
 impl Mark {
     /// Good for nothing yet.
     pub fn new() -> Mark {
-        Mark { stored: BlockId(0), serialized: 0, cpu: None, wanted: true }
+        Mark { stored: BlockId(0), serialized: 0, cpu: None, wanted: true, done: Serialized::default() }
     }
 
     /// The vCPU may run `block` next, or later on.
@@ -220,15 +222,23 @@ impl CodeMemory {
             pages.running.store(self.stamp, Ordering::SeqCst);
         }
         let serialized = self.serialized.load(Ordering::SeqCst);
-        if !mark.wanted && serialized == mark.serialized && mark.cpu.is_some() && sys::cpu_number() == mark.cpu {
+        let done = &mut mark.done;
+        let why = if mark.wanted {
+            &mut done.wanted
+        } else if serialized != mark.serialized {
+            &mut done.all
+        } else if mark.cpu.is_none() || sys::cpu_number() != mark.cpu {
+            &mut done.moved
+        } else {
             return;
-        }
+        };
+        *why += 1;
         // Acquire, and before the instruction: it is good for what was stored by then.
         let stored = BlockId(self.stored.load(Ordering::Acquire));
         sys::serialize();
         // Only now: a thread that is moved after the instruction comes to the other CPU by IRET, so that one has serialized too. The number
         // from before could be of a CPU that hasn't, and the thread may wake there later.
-        *mark = Mark { stored, serialized, cpu: sys::cpu_number(), wanted: false };
+        *mark = Mark { stored, serialized, cpu: sys::cpu_number(), wanted: false, done: mark.done };
         if asks {
             pages.serialized.store(serialized, Ordering::SeqCst);
         }

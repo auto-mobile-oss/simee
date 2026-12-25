@@ -19,7 +19,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
@@ -1040,6 +1040,11 @@ impl Area {
     /// How often a TLB check of translated code failed.
     pub fn misses(&self) -> u64 {
         self.get(own::MISSES)
+    }
+
+    /// How often its CPU serialized before it went into translated code.
+    pub fn serialized(&self) -> Serialized {
+        self.mark.done
     }
 
     /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
