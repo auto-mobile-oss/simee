@@ -276,6 +276,11 @@ pub fn boot_classpath(runtime: &Path, framework: Option<&Framework>) -> (String,
     (files.join(":"), locations.join(":"))
 }
 
+/// Conscrypt's jar for desktop JVMs (Robolectric brings it) unpacks a library built for them and loads
+/// it, which ends ART with an abort as soon as OkHttp asks whether Conscrypt is there (#4720). With
+/// nowhere to unpack it, Conscrypt says it isn't available, and the runtime's own is used.
+const NO_JVM_CONSCRYPT: &str = "-Dorg.conscrypt.native.workdir=/dev/null/no-jvm-library-on-art";
+
 /// The process to start: `dalvikvm64` over the boot image with the boot classpath above, the app
 /// classpath, and the runner. With a framework the runner also gets `--native-lib`, `--props`
 /// and `--fonts` to load layoutlib's library, set the image's properties and the system fonts
@@ -290,6 +295,7 @@ pub fn launch(input: &Input<'_>) -> Launch {
         format!("-Xbootclasspath:{bcp}").into(),
         format!("-Xbootclasspath-locations:{locations}").into(),
         "-XjdwpProvider:none".into(),
+        NO_JVM_CONSCRYPT.into(),
     ];
     let mut runner: Vec<String> = Vec::new();
     if let Some(f) = input.framework {
@@ -492,6 +498,7 @@ mod tests {
         assert!(bcp.ends_with("/rt/apex/com.android.conscrypt/javalib/conscrypt.jar"), "{bcp}");
         assert!(loc.starts_with("-Xbootclasspath-locations:out/host/linux-x86/apex/com.android.art/javalib/core-oj.jar:"), "{loc}");
         assert_eq!(bcp.matches(':').count(), 7, "seven jars: {bcp}");
+        assert!(l.args.iter().take_while(|a| *a != "-cp").any(|a| a == NO_JVM_CONSCRYPT), "a flag of the runtime's, before the class path");
         assert_eq!(loc.matches(':').count(), 7, "{loc}");
         assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/rt/apex/art_boot_images/javalib/boot.art"));
         assert!(arg(&l, "-Dcore_native_classes").is_none(), "no framework flags");
