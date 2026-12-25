@@ -3255,7 +3255,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|package_disable|package_hide|selinux_permissive|readonly_data|memory_pressure|hibernate|kill_profile|reset), \
          on?, bundle_id?, pid?, bucket?(active|working_set|frequent|rare|restricted), \
          status?(none|light|moderate|severe|critical|emergency|shutdown), \
-         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, light?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
+         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, light?, profile?(samsung-sleeping|samsung-deep-sleeping|samsung-auto-disable|samsung-foreground-kill|screen-off-stop|xiaomi-autostart-off|oneplus-deep-optimization|recents-swipe-kill|recents-swipe-force-stop|oneplus-sleep-standby|motorola-adaptive|user-restricted|exact-alarm-denied|notifications-off|huawei-powergenie|vivo-autostart|realme-power-saver|meizu-flyme-background|asus-power-master|sony-stamina|tecno-app-halt|doze-restricted)",
         "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle \
          force-idle deep`, or light with light: true; off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket, read back: `bucket` is the one in effect, `requested` the one asked for, and a `note` says when Android kept another, as API 35 does for system apps and restricted; off puts back the one it \
          had, and leaves an app simee never set alone), inactive (`am set-inactive`, read back as `inactive`, with a `note` when Android keeps the app active), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
@@ -3271,10 +3271,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          need root: a google_apis or userdebug image with adbd running as root (otherwise the error says so), and one already permissive or read-only is left alone and not put back. \
          memory_pressure holds `mb` MiB (1 to 8192) of incompressible memory in a shell process kept for an hour at most, so the low-memory killer \
          picks off cached apps; it returns when the memory is held, and off or a new `mb` replaces it (native: the on-device lmk-pressure helper, not built yet). \
-         kill_profile applies a named bundle of the kinds above to bundle_id (`profile`: samsung-sleeping is the restricted standby bucket, \
-         samsung-auto-disable hibernation, recents-swipe-kill `am kill`, doze-restricted Doze plus the restricted bucket; each recipe's gaps are in docs/android.md, Fault injection), \
+         kill_profile does to bundle_id what a phone maker's battery manager does, by `profile` (AutoMobile's 21 recipes, and doze-restricted): standby buckets, app ops, \
+         battery, Doze, revoked permissions, hibernation, Home, another app or the screen off for a minute, and a force-stop, as each recipe lists. `steps` names them and `results` has, for each, what it did: \
+         {bucket, requested}, {op, mode}, {revoked}, {front}, {boot: {receivers, permission, stopped, would_run, alarms}} (predicted, nothing is sent) or a `note` when Android kept something. \
+         fault_state {profiles: true} lists the recipes with their evidence and what each leaves out; \
          each step recorded like its own kind, and off undoes what can be undone. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
+    ),
+    // Signs of root and of an emulator (#2514).
+    (
+        "integrity",
+        "device, preset?(maximally-detectable|minimally-detectable), signals?, reset?",
+        "What the device shows an app's root and emulator checks, for testing them: {signals: [{id, family (root or emulator), description, active, changeable}], seen_by}. \
+         The ids: su-binary, superuser-apk, selinux-permissive, missing-otacerts (changeable), and debuggable-build, insecure-build, test-keys, qemu-props, \
+         emulator-hardware, qemu-pipe and emulator-build-fields (the image's own). signals {id: on|off} changes some; preset turns su-binary, superuser-apk and \
+         selinux-permissive on (maximally-detectable) or off, with signals over it; reset puts back what simee changed. Files are planted and hidden only in what apps see \
+         (an overlay in zygote's mount namespace), so nothing is written to the system image, adb keeps its `su`, and a reboot ends it. A planted `su` does nothing. An app that \
+         was running keeps what it saw until it is started again. A change adds `changed` and `unchanged` (asked for and still not so, such as an image's own signal), and needs root: \
+         a google_apis or userdebug image. seen_by is apps, or adb without root, where the files are read as adb sees them",
     ),
     (
         "app_ops",
@@ -3360,12 +3374,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "fault_state",
-        "device",
+        "device, profiles?",
         "Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze \
          (deep idle forced) and idle_state, battery_saver, data_saver, thermal_override and thermal_status, \
          always_finish_activities, storage (/data's total_bytes and free_bytes), ballast_bytes (null without a ballast) \
-         and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before, inactive, disabled, hidden and hibernated; plus \
-         selinux (enforcing, permissive or disabled), data_readonly and memory_pressure_mb (null without a holder)",
+         and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before, inactive, disabled, hidden, hibernated, and the app ops (ops_before) and permissions (revoked) a kill profile took; plus \
+         selinux (enforcing, permissive or disabled), data_readonly and memory_pressure_mb (null without a holder). profiles: true adds `profiles`, the kill profiles {id, description, steps, gaps, \
+         evidence (vendor_documented, cdd_derived or inferred), source}, and not_reproduced, what none of them can do",
     ),
     // The host's half of inspection (#1372): its CA and every device given it, no device named.
     (
@@ -4317,6 +4332,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "integrity",
     "app_compat",
     "display_density",
     // The settings provider's tables (#2444).
@@ -10419,6 +10435,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "integrity",
+            "every parameter is optional and it reads as root, which the shared fake adb refuses: integrity_tests.rs runs it on a fake guest",
+        ),
         (
             "device_resources",
             "every parameter is optional and it reads through the settings agent, which the shared fake adb can't run: android_resources.rs runs it on a fake guest",
