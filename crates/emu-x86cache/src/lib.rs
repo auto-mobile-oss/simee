@@ -33,8 +33,6 @@
 
 mod books;
 mod cache;
-#[cfg(test)]
-mod finder;
 mod grace;
 mod host;
 mod lines;
@@ -47,8 +45,18 @@ pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};
 pub use host::{Host, Patch};
 
 #[cfg(test)]
+mod old_table;
+#[cfg(test)]
 mod simd_speed;
 #[cfg(test)]
 mod speed;
+#[cfg(test)]
+mod t_early;
+#[cfg(test)]
+mod t_fixed;
+#[cfg(test)]
+mod t_geo;
+#[cfg(test)]
+mod t_inplace;
 #[cfg(test)]
 mod tests;

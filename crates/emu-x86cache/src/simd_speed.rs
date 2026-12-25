@@ -13,9 +13,8 @@ use std::time::Instant;
 use emu_x86math::Regions;
 
 use crate::books::{Books, Mix, New};
-use crate::finder::{self, Finder};
-use crate::table::{self, Packed, Table};
-use crate::{Block, BlockId, Host, PageId, Patch};
+use crate::table::{Packed, Table};
+use crate::{Block, BlockId, Host, Patch};
 
 /// A find, a find and then the page's number, an insertion, a removal, an eviction.
 #[derive(Clone, Copy, PartialEq)]
@@ -156,62 +155,124 @@ impl Numbers {
     }
 }
 
-/// As it is.
-struct Old(Table, table::Writer, Numbers);
+/// A form of the table, with the pages' numbers behind the lock.
+macro_rules! locked {
+    ($name:ident, $module:ident) => {
+        struct $name(crate::$module::Table, crate::$module::Writer, Numbers);
 
-impl Arm for Old {
-    fn new() -> Old {
-        Old(Table::new(BLOCKS), table::Writer::default(), Numbers::default())
+        impl Arm for $name {
+            fn new() -> $name {
+                $name(crate::$module::Table::new(BLOCKS), Default::default(), Numbers::default())
+            }
+            fn find(&self, key: Packed) -> u64 {
+                packed(self.0.find(key))
+            }
+            fn page(&mut self, key: Packed) -> u32 {
+                self.2.page(key)
+            }
+            fn insert(&mut self, key: Packed, block: Block) {
+                self.0.insert(&mut self.1, key, block);
+                self.2.count(key, 1);
+            }
+            fn remove(&mut self, key: Packed, id: BlockId) {
+                self.0.remove(&mut self.1, key, id);
+                self.2.count(key, -1);
+            }
+            fn evict(&mut self) {
+                self.2.sweep();
+            }
+        }
+    };
+}
+locked!(Old, old_table);
+locked!(InPlace, t_inplace);
+locked!(First, t_early);
+locked!(Fixed, t_fixed);
+locked!(Geometric, t_geo);
+
+/// The numbers in a table too, which takes no lock, with how many blocks each page has in the place of an entry. `MEMO`: a vCPU
+/// keeps some to itself until pages lose theirs.
+struct Free<const MEMO: usize> {
+    blocks: crate::t_geo::Table,
+    writer: crate::t_geo::Writer,
+    pages: crate::t_geo::Table,
+    pages_writer: crate::t_geo::Writer,
+    next: u32,
+    left: usize,
+    losses: u32,
+    memo: Vec<(Packed, u32)>,
+    seen: u32,
+}
+
+impl<const MEMO: usize> Free<MEMO> {
+    fn count(&mut self, key: Packed, by: i32) {
+        let page = Packed { pc: key.pc >> 12, place: key.place };
+        if let Some(p) = self.pages.find(page) {
+            self.pages.replace(&mut self.pages_writer, page, Block { entry: p.entry.wrapping_add_signed(by * 2), ..p });
+        }
     }
-    fn find(&self, key: Packed) -> u64 {
-        packed(self.0.find(key))
+
+    fn sweep(&mut self) {
+        self.pages.retain(&mut self.pages_writer, |p| p.entry != 0);
+        self.left = self.pages_writer.len();
+        self.losses += 1;
     }
-    fn page(&mut self, key: Packed) -> u32 {
-        self.2.page(key)
-    }
-    fn insert(&mut self, key: Packed, block: Block) {
-        self.0.insert(&mut self.1, key, block);
-        self.2.count(key, 1);
-    }
-    fn remove(&mut self, key: Packed, id: BlockId) {
-        self.0.remove(&mut self.1, key, id);
-        self.2.count(key, -1);
-    }
-    fn evict(&mut self) {
-        self.2.sweep();
+
+    fn ask(&mut self, page: Packed) -> u32 {
+        if let Some(p) = self.pages.find(page) {
+            return p.id.0;
+        }
+        if self.pages_writer.len() >= PAGES.max(2 * self.left) {
+            self.sweep();
+        }
+        self.next += 1;
+        self.pages.insert(&mut self.pages_writer, page, Block { id: BlockId(self.next), entry: 0 });
+        self.next
     }
 }
 
-/// An array of lines for each page.
-struct Paged(Finder, finder::Writer, u32, u32);
-
-impl Arm for Paged {
-    fn new() -> Paged {
-        Paged(Finder::new(BLOCKS, 1 << 24), finder::Writer::default(), 0, !0)
+impl<const MEMO: usize> Arm for Free<MEMO> {
+    fn new() -> Self {
+        Free {
+            blocks: crate::t_geo::Table::new(BLOCKS),
+            writer: Default::default(),
+            pages: crate::t_geo::Table::new(BLOCKS),
+            pages_writer: Default::default(),
+            next: 0,
+            left: 0,
+            losses: 0,
+            memo: vec![(Packed { pc: !0, place: 0 }, 0); MEMO],
+            seen: 0,
+        }
     }
     fn find(&self, key: Packed) -> u64 {
-        packed(self.0.find(key))
+        packed(self.blocks.find(key))
     }
     fn page(&mut self, key: Packed) -> u32 {
-        if let Some(p) = self.0.page(key) {
-            return p.0;
+        let page = Packed { pc: key.pc >> 12, place: key.place };
+        if MEMO == 0 {
+            return self.ask(page);
         }
-        self.2 += 1;
-        self.0.set_page(&mut self.1, key, PageId(self.2));
-        self.2
+        if self.seen != self.losses {
+            self.seen = self.losses;
+            self.memo.fill((Packed { pc: !0, place: 0 }, 0));
+        }
+        let i = page.pc as usize % MEMO;
+        if self.memo[i].0 != page {
+            self.memo[i] = (page, self.ask(page));
+        }
+        self.memo[i].1
     }
     fn insert(&mut self, key: Packed, block: Block) {
-        if block.entry >> 24 != self.3 {
-            self.3 = block.entry >> 24;
-            self.0.begin(block.entry, block.id);
-        }
-        self.0.insert(&mut self.1, key, block);
+        self.blocks.insert(&mut self.writer, key, block);
+        self.count(key, 1);
     }
     fn remove(&mut self, key: Packed, id: BlockId) {
-        self.0.remove(&mut self.1, key, id);
+        self.blocks.remove(&mut self.writer, key, id);
+        self.count(key, -1);
     }
     fn evict(&mut self) {
-        self.0.sweep(&mut self.1);
+        self.sweep();
     }
 }
 
@@ -280,213 +341,6 @@ impl Arm for Early {
     }
     fn evict(&mut self) {
         self.numbers.sweep();
-    }
-}
-
-/// Groups of 16 tags, and the keys and blocks in an array beside them. `SIMD` says how the tags are compared.
-struct Tags<const SIMD: bool> {
-    tags: Vec<[AtomicU64; 2]>,
-    slots: Vec<[AtomicU64; 3]>,
-    numbers: Numbers,
-}
-
-const GROUPS: usize = 1 << 16;
-const EMPTY: u8 = 0;
-const GONE: u8 = 1;
-
-/// A bit for each tag that is `tag`, 8 at a time. Exact.
-fn equal_words(words: [u64; 2], tag: u8) -> u32 {
-    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
-    let one = |w: u64| {
-        let x = w ^ u64::from(tag) * 0x0101_0101_0101_0101;
-        let zero = !(((x & LOW) + LOW) | x | LOW);
-        ((zero >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u32
-    };
-    one(words[0]) | one(words[1]) << 8
-}
-
-impl<const SIMD: bool> Tags<SIMD> {
-    fn equal(words: [u64; 2], tag: u8) -> u32 {
-        equal_words(words, tag)
-    }
-
-    fn words(&self, g: usize) -> [u64; 2] {
-        [self.tags[g][0].load(Relaxed), self.tags[g][1].load(Relaxed)]
-    }
-
-    fn slot(&self, key: Packed) -> Option<usize> {
-        let hash = key.hash();
-        let tag = (hash >> 56) as u8 | 2;
-        let mut g = hash as usize % GROUPS;
-        loop {
-            let words = self.words(g);
-            let mut hits = Self::equal(words, tag);
-            while hits != 0 {
-                let i = g * 16 + hits.trailing_zeros() as usize;
-                let s = &self.slots[i];
-                if s[0].load(Relaxed) == key.pc && s[1].load(Relaxed) == key.place {
-                    return Some(i);
-                }
-                hits &= hits - 1;
-            }
-            if Self::equal(words, EMPTY) != 0 {
-                return None;
-            }
-            g = (g + 1) % GROUPS;
-        }
-    }
-
-    fn set(&self, i: usize, tag: u8) {
-        let (word, shift) = (&self.tags[i / 16][i % 16 / 8], i % 8 * 8);
-        word.store(word.load(Relaxed) & !(0xff << shift) | u64::from(tag) << shift, Release);
-    }
-}
-
-impl<const SIMD: bool> Arm for Tags<SIMD> {
-    fn new() -> Self {
-        Tags {
-            tags: (0..GROUPS).map(|_| Default::default()).collect(),
-            slots: (0..GROUPS * 16).map(|_| Default::default()).collect(),
-            numbers: Numbers::default(),
-        }
-    }
-    fn find(&self, key: Packed) -> u64 {
-        self.slot(key).map_or(0, |i| self.slots[i][2].load(Relaxed))
-    }
-    fn page(&mut self, key: Packed) -> u32 {
-        self.numbers.page(key)
-    }
-    fn insert(&mut self, key: Packed, block: Block) {
-        self.numbers.count(key, 1);
-        let hash = key.hash();
-        let mut g = hash as usize % GROUPS;
-        let free = loop {
-            let words = self.words(g);
-            let free = Self::equal(words, EMPTY) | Self::equal(words, GONE);
-            if free != 0 {
-                break g * 16 + free.trailing_zeros() as usize;
-            }
-            g = (g + 1) % GROUPS;
-        };
-        (0..).zip([key.pc, key.place, packed(Some(block))]).for_each(|(i, v): (usize, u64)| self.slots[free][i].store(v, Release));
-        self.set(free, (hash >> 56) as u8 | 2);
-    }
-    fn remove(&mut self, key: Packed, _: BlockId) {
-        self.numbers.count(key, -1);
-        if let Some(i) = self.slot(key) {
-            // A lookup that went on past a full group still has to.
-            self.set(i, if Self::equal(self.words(i / 16), EMPTY) != 0 { EMPTY } else { GONE });
-        }
-    }
-    fn evict(&mut self) {
-        self.numbers.sweep();
-    }
-}
-
-/// One cache line a bucket for all pages together: five blocks by page number and address, numbers beside them.
-struct Compact {
-    pages: Table,
-    writer: table::Writer,
-    counts: Vec<u32>,
-    left: usize,
-    lines: Vec<[AtomicU64; 8]>,
-    spill: Vec<[AtomicU64; 8]>,
-}
-
-impl Compact {
-    fn mix(page: u32, key: Packed) -> (usize, u64) {
-        const BITS: u64 = (1 << 44) - 1;
-        let x = (u64::from(page) << 12 | key.pc & 0xfff).wrapping_mul(0x9e37_79b9_7f4a_7c15) & BITS;
-        let x = (x ^ x >> 22).wrapping_mul(0xd6e8_feb8_6659_fd93) & BITS;
-        let x = x ^ x >> 22;
-        ((x % HOME) as usize, x >> 10)
-    }
-
-    fn walk(&self, home: usize) -> impl Iterator<Item = &[AtomicU64; 8]> {
-        let mut next = Some(&self.lines[home]);
-        std::iter::from_fn(move || {
-            let b = next?;
-            next = ((b[7].load(Relaxed) >> 32) as usize).checked_sub(1).map(|i| &self.spill[i]);
-            Some(b)
-        })
-    }
-
-    fn number(b: &[AtomicU64; 8], i: usize) -> u32 {
-        (b[5 + i / 2].load(Relaxed) >> (i % 2 * 32)) as u32
-    }
-
-    fn put(b: &[AtomicU64; 8], rem: u64, block: Block) -> bool {
-        let Some(i) = (0..5).find(|&i| b[i].load(Relaxed) == 0) else { return false };
-        let (word, shift) = (&b[5 + i / 2], i % 2 * 32);
-        word.store(word.load(Relaxed) & !(0xffff_ffff << shift) | u64::from(block.id.0) << shift, Relaxed);
-        b[i].store(rem << 29 | u64::from(block.entry) >> 3 | 1, Release);
-        true
-    }
-}
-
-impl Arm for Compact {
-    fn new() -> Compact {
-        Compact {
-            pages: Table::new(BLOCKS),
-            writer: table::Writer::default(),
-            counts: vec![0],
-            left: 0,
-            lines: (0..HOME).map(|_| Default::default()).collect(),
-            spill: Vec::new(),
-        }
-    }
-    fn find(&self, key: Packed) -> u64 {
-        let Some(page) = self.pages.find(Packed { pc: key.pc >> 12, place: key.place }) else { return 0 };
-        let (home, rem) = Self::mix(page.id.0, key);
-        for b in self.walk(home) {
-            for i in 0..5 {
-                let v = b[i].load(Relaxed);
-                if v >> 29 == rem && v & 1 == 1 {
-                    return u64::from(Self::number(b, i)) << 32 | (v & 0x1fff_fffe) << 3 | 1;
-                }
-            }
-        }
-        0
-    }
-    fn page(&mut self, key: Packed) -> u32 {
-        let page = Packed { pc: key.pc >> 12, place: key.place };
-        if let Some(p) = self.pages.find(page) {
-            return p.id.0;
-        }
-        if self.writer.len() >= PAGES.max(2 * self.left) {
-            self.evict();
-        }
-        let id = self.counts.len() as u32;
-        self.counts.push(0);
-        self.pages.insert(&mut self.writer, page, Block { id: BlockId(id), entry: 0 });
-        id
-    }
-    fn insert(&mut self, key: Packed, block: Block) {
-        let page = self.page(key);
-        self.counts[page as usize] += 1;
-        let (home, rem) = Self::mix(page, key);
-        if self.walk(home).any(|b| Self::put(b, rem, block)) {
-            return;
-        }
-        self.spill.push(Default::default());
-        Self::put(self.spill.last().expect("just made"), rem, block);
-        let last = &self.walk(home).last().expect("the home line")[7];
-        last.store(last.load(Relaxed) | (self.spill.len() as u64) << 32, Release);
-    }
-    fn remove(&mut self, key: Packed, _: BlockId) {
-        let page = self.page(key);
-        self.counts[page as usize] -= 1;
-        let (home, rem) = Self::mix(page, key);
-        for b in self.walk(home) {
-            if let Some(s) = b[..5].iter().find(|s| s.load(Relaxed) >> 29 == rem && s.load(Relaxed) & 1 == 1) {
-                return s.store(0, Release);
-            }
-        }
-    }
-    fn evict(&mut self) {
-        let counts = &self.counts;
-        self.pages.retain(&mut self.writer, |b| counts[b.id.0 as usize] != 0);
-        self.left = self.writer.len();
     }
 }
 
@@ -618,10 +472,13 @@ fn arms(rings: &[(usize, usize)]) {
             println!("{l}");
         }
         let check = |name: &str, new: [u64; 2]| assert_eq!(new, old, "{name} answers otherwise");
-        check("early", bench::<Early>("early", r, &mut ring, nothing));
-        check("words", bench::<Tags<false>>("words", r, &mut ring, nothing));
-        check("compact", bench::<Compact>("compact", r, &mut ring, nothing));
-        check("paged", bench::<Paged>("paged", r, &mut ring, nothing));
+        check("in place", bench::<InPlace>("in place", r, &mut ring, nothing));
+        check("first hit", bench::<First>("first hit", r, &mut ring, nothing));
+        check("8192", bench::<Fixed>("8192", r, &mut ring, nothing));
+        check("doubling", bench::<Geometric>("doubling", r, &mut ring, nothing));
+        check("no lock", bench::<Free<0>>("no lock", r, &mut ring, nothing));
+        check("memo", bench::<Free<256>>("memo", r, &mut ring, nothing));
+        check("fixed", bench::<Early>("fixed", r, &mut ring, nothing));
     }
 }
 
@@ -629,7 +486,7 @@ fn arms(rings: &[(usize, usize)]) {
 #[ignore = "a measurement"]
 fn small_pages() {
     let huge = std::env::var("GLIBC_TUNABLES").is_ok();
-    arms(if huge { &[(64, 32)] } else { &[(1, 1), (64, 8), (64, 32), (256, 64)] });
+    arms(if huge { &[(64, 32)] } else { &[(1, 1), (64, 32)] });
 }
 
 /// The same with the allocator asking for huge pages, which it does only when it is told so before the process starts.
