@@ -44,7 +44,7 @@ fn a_recorded_plan_runs_the_same_calls() {
     assert_eq!(at(0), ("launch", &json!({"bundle_id": "com.a", "restart": true})));
     let name = json!({"text": "Name"});
     let wait = |i: usize, sel: &Value, ms: u64| {
-        let Some(Resolve::Wait { selector, timeout_ms }) = &calls[i].2 else { panic!("{:?}", calls[i]) };
+        let Some(Resolve::Wait { selector, timeout_ms, .. }) = &calls[i].2 else { panic!("{:?}", calls[i]) };
         assert_eq!((&json!(selector), *timeout_ms), (sel, ms));
     };
     let element = |i: usize, sel: &Value| {
