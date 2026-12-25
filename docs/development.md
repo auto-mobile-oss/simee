@@ -244,12 +244,11 @@ Windows job runs, and what a Windows contributor runs before pushing. A test kee
 equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desktop's clippy, rustdoc
 and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
 unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
-The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt and the desktop
-and website lockfile checks: they come out the same on every host, ci.yml's `checks` runs all three
-on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
-path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
-workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
-after the desktop's). The job is two halves beside each other (docs/build.md "Windows
+The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt, the desktop, website and
+tear lockfile checks and `ci-scope.py check`: they come out the same on every host, and ci.yml's `checks` runs the same
+commands in every run (a test compares them). They were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
+path. Skipping only some of the lockfiles saves nothing: the first `cargo metadata` outside the root
+workspace fetches the crates rust-cache pruned, so the next one pays for it. The job is two halves beside each other (docs/build.md "Windows
 in two halves"). `rest` runs `cargo xtask check` with `SIMEE_CHECK_TESTS_ELSEWHERE`, which leaves out the tests of the packages
 it names, and `SIMEE_CHECK_CLIPPY_ELSEWHERE=1`, which skips the workspace's clippy and prints why. `big` tests those
 packages and runs `cargo clippy --locked --all-targets -- -D warnings`. `rest` still runs clippy in a run of main that

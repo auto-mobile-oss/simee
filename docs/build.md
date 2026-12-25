@@ -669,6 +669,12 @@ Both read the job's `BIG`: `big` as `-p`, `rest` through `SIMEE_CHECK_TESTS_ELSE
 exactly one, and a name that is no package fails `big`. The same tests run: 4,625 in `big` and 6,682 in `rest`, against
 11,307 in one whole job of the same tree (runs 51506562182 and 51506552964).
 
+Later the same day `rest` was still the last job of 29 of main's 41 runs (8m50s, against 5m43s for `big`), for two reasons
+that were not tests. `cargo xtask check` asked `ci-scope.py` what the change reaches before it started any step,
+32 to 43 s, although it gates nothing on Windows; now only a gated step asks. And it checked tear's
+lockfile (18 to 22 s) while clippy and the tests waited, which `checks` does too. `big` also took five more packages, whose
+dependencies it builds anyway: `simee-emu-vmm`, `simee-recording`, `simee-plan`, `simee-a11y` and `simee-trace`.
+
 Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
 build with no dependency cache, then its tests):
 
