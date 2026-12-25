@@ -57,7 +57,7 @@ unsafe extern "C" {
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 10] {
+pub(crate) fn stubs() -> [(usize, usize); 11] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
