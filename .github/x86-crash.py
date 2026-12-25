@@ -20,7 +20,7 @@ NATIVE = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_6
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
-    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
+    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "100"},
     "kvm": NATIVE,
     "qemu": {"EMU_X86_BOARD": "qemu"},
     # Android's timeouts as the image has them. Every other arm has them ten times as long.
