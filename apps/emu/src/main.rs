@@ -15,7 +15,8 @@ mod console;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
 mod display_server;
-#[cfg_attr(not(hv), allow(dead_code))]
+// Builds and tests everywhere; only a boot serves it.
+#[cfg_attr(not(boots), allow(dead_code))]
 mod fold;
 mod golden;
 // Builds and tests everywhere; only a boot on emu's own board serves it.
@@ -823,21 +824,6 @@ fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services
     services
 }
 
-/// Once the guest has booted, a foldable tells it its posture (stock sends it after boot).
-#[cfg(hv)]
-fn announce_fold_at_boot(cfg: &mut emu_vmm::MachineConfig, fold: Option<std::sync::Arc<fold::Foldable>>) {
-    let Some(fold) = fold else { return };
-    let before = cfg.on_guest_event.take();
-    cfg.on_guest_event = Some(std::sync::Arc::new(move |event: &str| {
-        if let Some(f) = &before {
-            f(event);
-        }
-        if event == "bootcomplete" {
-            fold.announce();
-        }
-    }));
-}
-
 /// Software mode (#55): x86_64 AVDs on QEMU's TCG with emu's devices.
 #[cfg(soft)]
 fn boot(
@@ -1027,7 +1013,7 @@ fn boot(
     println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.adb_port);
     let mut cfg = inst.machine_config(opts, launched)?;
     emu_vmm::launch::mark("boot plan built (disks, patches, command line)");
-    announce_fold_at_boot(&mut cfg, fold.clone());
+    fold::announce_at_boot(&mut cfg.on_guest_event, fold.as_ref());
     // The cheap checks passed (console port bound, the boot files exist) and `prepare` has set
     // the renderer's environment: bring the renderer up beside kernel load and VM setup. Nothing
     // fallible runs between here and `run`, which claims it (or, failing before the GPU, waits
@@ -1066,7 +1052,7 @@ fn boot(
                 }
                 inst.booted.store(false, Ordering::Release);
                 cfg = inst.machine_config(opts, launched)?;
-                announce_fold_at_boot(&mut cfg, fold.clone());
+                fold::announce_at_boot(&mut cfg.on_guest_event, fold.as_ref());
             }
             emu_vmm::StopReason::Fault(msg) => {
                 eprintln!("emu: guest fault: {msg}");

@@ -23,7 +23,7 @@
 //! `device_posture` and `display_features` global settings Jetpack WindowManager's emulator
 //! support reads, over adb, as stock sends them.
 //!
-//! Builds and tests on any host; only an Apple silicon boot serves it.
+//! Builds and tests on any host; every board `emu` boots a guest on serves it.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use emu_vmm::display::FrameStore;
+use emu_vmm::pipe::misc::GuestEvent;
 use sim_core::fold::{Hinge, Rect, StockPosture, ViewState};
 
 /// Runs shell commands in the guest, in order (stock's `AdbInterface`), without waiting: the
@@ -280,6 +281,21 @@ impl Foldable {
             drop(shell(commands));
         }
     }
+}
+
+/// Adds to a machine's guest events (`on_event`) that a foldable tells the guest its posture once it
+/// has booted (stock sends it after boot).
+pub fn announce_at_boot(on_event: &mut Option<GuestEvent>, fold: Option<&Arc<Foldable>>) {
+    let Some(fold) = fold.cloned() else { return };
+    let before = on_event.take();
+    *on_event = Some(Arc::new(move |event: &str| {
+        if let Some(f) = &before {
+            f(event);
+        }
+        if event == "bootcomplete" {
+            fold.announce();
+        }
+    }));
 }
 
 /// `fold`, `unfold`, `posture <id>` (stock's console syntax and replies).
@@ -537,6 +553,23 @@ mod tests {
         take(&seen);
         pixel.announce();
         assert_eq!(take(&seen), ["wm size 1080x2092"], "a guest rebooted folded gets the size again");
+    }
+
+    #[test]
+    fn a_booted_guest_hears_its_posture_after_what_the_machine_does_at_boot() {
+        let (fold, seen) =
+            recording(Foldable::new(pixel_fold().hinge, (2208, 1840), sensors(), true).with_boot_commands(vec!["overlay".into()]));
+        let events = seen.clone();
+        let mut on_event: Option<GuestEvent> = Some(Arc::new(move |e: &str| events.lock().expect("lock").push(e.to_owned())));
+        announce_at_boot(&mut on_event, Some(&Arc::new(fold)));
+        let on_event = on_event.expect("an event handler");
+        on_event("heartbeat");
+        assert_eq!(*seen.lock().expect("lock"), ["heartbeat"]);
+        on_event("bootcomplete");
+        assert_eq!(*seen.lock().expect("lock"), ["heartbeat", "bootcomplete", "overlay"]);
+        let mut phone: Option<GuestEvent> = None;
+        announce_at_boot(&mut phone, None);
+        assert!(phone.is_none(), "nothing for a device without a hinge");
     }
 
     #[test]
