@@ -569,7 +569,7 @@ pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Optio
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
     pub const STATE: usize = 0;
-    pub const REQUEST: usize = 0x800;
+    pub const REQUEST: usize = 0x400;
     pub const SAVED_FLAGS: usize = 0x808;
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     pub const KERNEL_TLB: usize = 0x1000;

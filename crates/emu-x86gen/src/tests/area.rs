@@ -4,7 +4,7 @@ use crate::*;
 
 #[test]
 fn the_areas_parts_do_not_overlap() {
-    const { assert!(area::STATE + size_of::<emu_x86cpu::CpuState>() <= area::REQUEST) };
+    const { assert!(area::STATE + size_of::<emu_x86cpu::CpuState>() <= area::REQUEST && area::REQUEST.is_multiple_of(128)) };
     let (tlb, pages, jumps) = (512 * 32, 4 * area::PAGES, 16 * area::JUMPS);
     assert_eq!(area::KERNEL_TLB + tlb, area::KERNEL_PAGES);
     assert_eq!(area::KERNEL_PAGES + pages, area::KERNEL_JUMPS);
@@ -13,7 +13,7 @@ fn the_areas_parts_do_not_overlap() {
     assert_eq!(area::USER_PAGES + pages, area::USER_JUMPS);
     assert_eq!(area::USER_JUMPS + jumps, area::BOTH_TLB);
     assert_eq!(area::BOTH_TLB + tlb, area::LEN);
-    const { assert!(area::REQUEST + 4 <= area::SAVED_FLAGS && area::SAVED_FLAGS + 2 <= area::SPILL) };
+    const { assert!(area::REQUEST + 128 <= area::SAVED_FLAGS && area::SAVED_FLAGS + 2 <= area::SPILL) };
     assert_eq!(area::SPILL + 8 * area::SPILL_WORDS, area::STACK_ENTRY[0]);
     const { assert!(area::STACK_ENTRY[1] + 32 <= area::stub::MISS && area::stub::LEAVE + 8 <= area::RUNTIME) };
     assert_eq!(area::TLB_ENTRIES as usize * emu_x86math::ENTRY as usize, tlb);

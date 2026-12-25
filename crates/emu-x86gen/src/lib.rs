@@ -438,8 +438,9 @@ impl Gen<'_> {
 pub mod area {
     /// The [`emu_x86cpu::CpuState`]; [`emu_x86cpu::offset`] has its fields.
     pub const STATE: usize = 0;
-    /// The 32-bit word a poll reads: not 0 when somebody wants the vCPU.
-    pub const REQUEST: usize = 0x800;
+    /// The 32-bit word a poll reads: not 0 when somebody wants the vCPU. Nothing else is in its two cache lines, which other
+    /// threads take away by writing to it: CPUs fetch lines by the pair (Intel's optimization manual, "spatial prefetcher").
+    pub const REQUEST: usize = 0x400;
     /// 16 bits: the flags as `lahf` and `seto al` leave them in AX.
     pub const SAVED_FLAGS: usize = 0x808;
     /// Six words of 8 bytes for the generator's own use inside a block.
