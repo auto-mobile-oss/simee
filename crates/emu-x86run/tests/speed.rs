@@ -403,6 +403,7 @@ fn speed_of_links() {
         image.put(at, &[0xff, 0xe6]);
     };
     arms.extend(both("an indirect jump, 8 targets", &chain(8, LEA, |n| CODE + n * 64, indirect), TURNS, 8));
+    arms.extend(both("add and an indirect jump, 8 targets", &chain(8, ADD, |n| CODE + n * 64, indirect), TURNS, 8));
     let many = |n: u64| CODE + n * 7 % 512 / 64 * 4096 + n * 7 % 64 * 64 + if n == 512 { 0x8000 } else { 0 };
     arms.extend(both("an indirect jump, 512 targets", &chain(512, LEA, many, indirect), TURNS / 50, 512));
     // Nine addresses, the loop's end among them, that have one entry between them.
@@ -453,6 +454,7 @@ fn speed_of_returns() {
         let turns = 40_000 / depth;
         arms.extend(both(&format!("call and ret, {depth} deep, in a page"), &nest(depth, near, &[], &[]), turns, depth));
         arms.extend(both(&format!("call and ret, {depth} deep, a page each"), &nest(depth, far, &[], &[]), turns, depth));
+        arms.extend(both(&format!("the same behind an add, {depth} deep, in a page"), &nest(depth, near, ADD, &[]), turns, depth));
         arms.extend(both(
             &format!("the same around 12 instructions, {depth} deep, a page each"),
             &nest(depth, far, &before, &after),
@@ -499,7 +501,8 @@ macro_rules! kept {
 
 /// A call of a function in another page and its return, by hand like [`circle`]. The caller is block 60, entered from the loop, the
 /// function 62 and what follows the call 61; `$arrive` and `$rest` are around the last two as there. `$save` and `$back` are
-/// around the checks, `$look` is at the address returned to, and `$land` where the return arrives.
+/// around the checks, `$look` is at the address returned to, and `$land` where the return arrives. The function and the loop set all
+/// flags, so that no turn waits for those of the one before.
 macro_rules! pair {
     ($arrive:expr, $rest:expr, $save:expr, $back:expr, $look:expr, $land:expr) => {
         code!(
@@ -509,8 +512,8 @@ macro_rules! pair {
             $back, "mov qword ptr [r10], {NEXT}", "lea r13, [r13 - 8]", "call 562f",
             $land,
             "9: lea r10, [r13 - 8]", "mov r11d, {WORD}", "call qword ptr gs:[{MISS}]", "lea r10, [r10 + r11]", "jmp 97b",
-            ".p2align 4", "simee_arrive 61", "661:", "dec rbx", "jnz 60b", "call qword ptr gs:[{INTERPRET}]", "simee_rest 61",
-            ".p2align 4", "simee_arrive 62", "662:", $save, "cmp dword ptr gs:[{REQUEST}], 0", "jne 8f",
+            ".p2align 4", "simee_arrive 61", "661:", "sub rbx, 1", "jnz 60b", "call qword ptr gs:[{INTERPRET}]", "simee_rest 61",
+            ".p2align 4", "simee_arrive 62", "662:", "add rsi, rdx", $save, "cmp dword ptr gs:[{REQUEST}], 0", "jne 8f",
             "mov r10, r13", "xor r10, gs:[{STACK}]", "cmp r10, 0xff8", "ja 8f", "add r10, gs:[{STACK} + 16]", "mov r11, [r10]",
             $look, $back, "lea r13, [r13 + 8]", "mov r10d, {MODE}", "ret", "simee_rest 62",
             ".purgem simee_arrive", ".purgem simee_rest", "8: ud2", "/* {PAGE} {SPILL} {SAVED} */";
@@ -588,12 +591,36 @@ fn speed_of_other_ways_to_the_next_block() {
             "lea r11, [r11 - {NEXT}]\n lea r10d, [r10 - {MODE}]\n xchg rcx, r11\n jrcxz 7f\n jmp 8f\n 7: mov ecx, gs:[{PAGE}]\n lea ecx, [rcx - 7]\n lea rcx, [rcx + r10]\n jrcxz 7f\n jmp 8f\n 7: mov rcx, r11\n jmp 661f"
         };
     }
+    // For BMI2 and a user's return: no instruction but the guest's writes flags. The stack's offset in its page, rotated by 3 and
+    // shifted by 9, is 0 only for a multiple of 8 below 4096, and a user's address shifted by 47 is. SPILL + 8 has the stack's page
+    // negated, and + 16 what leads from there to the host's; a kept entry could have them in this form.
+    let flagless = code!(
+        ".p2align 4", "lea r10, [r13 - 8]", "mov r11d, {WORD}", "call qword ptr gs:[{MISS}]",
+        "mov r10, gs:[{STACK}]", "mov r11, gs:[{STACK} + 16]", "sub r11, r10", "neg r10",
+        "mov gs:[{SPILL} + 8], r10", "mov gs:[{SPILL} + 16], r11",
+        ".p2align 4", "60:", "mov r11, rcx", "mov rcx, gs:[{SPILL} + 8]", "mov r10d, 9", "lea rcx, [r13 + rcx - 8]", "rorx rcx, rcx, 3",
+        "shrx rcx, rcx, r10", "mov r10d, gs:[{REQUEST}]", "lea rcx, [rcx + r10]", "jrcxz 7f", "jmp 8f",
+        "7: mov rcx, r11", "mov r10, gs:[{SPILL} + 16]", "mov qword ptr [r13 + r10 - 8], {NEXT}", "lea r13, [r13 - 8]", "call 562f",
+        "lea r10, [r10 - {NEXT}]", "lea ecx, [rcx - {MODE}]", "xchg rcx, r10", "jrcxz 7f", "jmp 8f",
+        "7: mov ecx, gs:[{PAGE}]", "lea ecx, [rcx - 7]", "lea rcx, [rcx + r10]", "jrcxz 7f", "jmp 8f",
+        "7: mov rcx, r11", "sub rbx, 1", "jnz 60b", "call qword ptr gs:[{INTERPRET}]",
+        ".p2align 4", "562: mov r11, rcx", "mov ecx, gs:[{PAGE}]", "lea ecx, [rcx - 7]", "jrcxz 7f", "jmp 8f",
+        "7: mov rcx, r11", "add rsi, rdx",
+        "mov r11, rcx", "mov rcx, gs:[{SPILL} + 8]", "mov r10d, 9", "lea rcx, [r13 + rcx]", "rorx rcx, rcx, 3", "shrx rcx, rcx, r10",
+        "mov r10d, gs:[{REQUEST}]", "lea rcx, [rcx + r10]", "jrcxz 7f", "jmp 8f",
+        "7: mov r10, gs:[{SPILL} + 16]", "mov r10, [r13 + r10]", "mov ecx, 47", "shrx rcx, r10, rcx", "jrcxz 7f", "jmp 8f",
+        "7: lea r13, [r13 + 8]", "mov ecx, {MODE}", "ret", "8: ud2";
+        PAGE = area::USER_PAGES + area::page_offset(PC), REQUEST = area::REQUEST, INTERPRET = area::stub::INTERPRET,
+        MISS = area::stub::MISS, WORD = area::access(USER, 8, true, true), STACK = area::STACK_ENTRY[1], SPILL = area::SPILL,
+        MODE = USER.0, NEXT = 0x40_1005
+    );
     let pairs = [
         ("as generated", pair!("", behind!(), save!(), back!(), canonical!(), landing!())),
         ("the page's check in front of the block", pair!(in_front!(), "", save!(), back!(), canonical!(), landing!())),
         ("and one check where it lands", pair!(in_front!(), "", save!(), back!(), canonical!(), short_landing!())),
         ("and no flags kept", pair!(in_front!(), "", "", "", canonical!(), short_landing!())),
         ("and any address taken", pair!(in_front!(), "", "", "", "", short_landing!())),
+        ("and nothing that writes flags", flagless),
     ];
 
     let mut arms = Vec::new();
@@ -759,8 +786,16 @@ fn speed_of_an_answer_to_a_request() {
             let mut gpr = p.gpr;
             gpr[3] = passes;
             let started = Instant::now();
-            turn(guest, &gpr);
-            started.elapsed().as_nanos() as f64 / passes as f64
+            // A string instruction that finds many pages for the first time is the interpreter's, and can go on from there.
+            let s = guest.area.registers_mut();
+            (s.gpr, s.rip) = (gpr, CODE);
+            for _ in 0..100 {
+                assert_eq!(guest.run(), Left::Interpret);
+                if guest.area.registers().rip == guest.image.stop {
+                    return started.elapsed().as_nanos() as f64 / passes as f64;
+                }
+            }
+            panic!("it stays at {:#x}", guest.area.registers().rip)
         };
         let rough = run(&mut guest, 20);
         let passes = ((3e6 / rough) as u64).clamp(4, 10_000);
