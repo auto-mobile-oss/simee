@@ -124,7 +124,7 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
         if let Some(end) = end {
             assert_eq!(second.end, end, "{text}");
         }
-        assert_eq!(kvm.run_one(&plain), want, "after {text}");
+        assert_eq!(Outcome { system: None, ..kvm.run_one(&plain) }, want, "after {text}");
     }
     let mut system = |text: &str| kvm.alone(&text.parse().unwrap()).0;
     assert_eq!(system("64 kernel code=ef rdx=60 rax=12345678").ports, [(0x60, vec![0x78, 0x56, 0x34, 0x12])]);

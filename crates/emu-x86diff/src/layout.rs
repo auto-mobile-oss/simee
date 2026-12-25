@@ -15,7 +15,8 @@
 //! | `0xffff_9000_0000_0000` up | all physical memory, supervisor only: the monitor's view |
 //! | `0xffff_8080_0000_0000` | the slot's control page, supervisor only ([`FRAME`]) |
 //!
-//! Nothing else is mapped, and only code can be executed.
+//! The two ends of the lower half go through the same three tables, so that each page is also where another address
+//! has the same last part ([`home`]). Nothing else is mapped, and only code can be executed.
 
 use std::sync::OnceLock;
 
@@ -142,13 +143,23 @@ pub const PAGES: [Page; 8] = [
 
 /// The last page of the lower canonical half.
 pub const TOP_PAGE: u64 = 0x7fff_ffff_f000;
+/// Where [`PAGES`] has the byte at `linear`, which the first and the last entry of each table lead to alike; `linear`
+/// itself where nothing is mapped.
+pub fn home(linear: u64) -> u64 {
+    let ends = |shift: u32, last: u64| matches!(linear >> shift & 511, n if n == 0 || n == last);
+    let mapped = linear >> 47 == 0 && ends(39, 255) && ends(30, 511) && ends(21, 511);
+    let page = PAGES.iter().find(|p| mapped && p.number() == linear / PAGE % 512);
+    page.map_or(linear, |p| p.linear | linear % PAGE)
+}
+
 /// The byte that fills the code pages: `int3`.
 pub const FILL: u8 = 0xcc;
 
 impl Page {
     /// The page holding `linear`.
     pub fn at(linear: u64) -> Option<(usize, Page)> {
-        PAGES.iter().copied().enumerate().find(|(_, p)| p.linear == linear & !(PAGE - 1))
+        let page = home(linear) & !(PAGE - 1);
+        PAGES.iter().copied().enumerate().find(|(_, p)| p.linear == page)
     }
 
     pub fn writable(&self) -> bool {
@@ -373,7 +384,9 @@ mod tests {
                 Outcome::Mapped(page) => Some(physical(page, va)),
                 _ => None,
             };
-            for va in (0..0x20).map(|n| n * PAGE).chain([TOP_PAGE, TOP_PAGE - PAGE, 0xffff_f000, 1 << 32]) {
+            // By the first entry of one table and the last of another, and by one in between.
+            let again = [0x1f_f000, 0x3fff_f000, 0x3fe0_4000, 0x7f_c000_5000, 0x7f80_0000_6000, 0x20_4000, 0x7fff_ffe0_7000];
+            for va in (0..0x20).map(|n| n * PAGE).chain([TOP_PAGE, TOP_PAGE - PAGE, 0xffff_f000, 1 << 32]).chain(again) {
                 let page = Page::at(va).map(|(_, p)| p);
                 let at = page.map(|p| slot + p.frame);
                 let is = |rights: &[Rights]| at.filter(|_| page.is_some_and(|p| rights.contains(&p.rights)));

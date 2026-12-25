@@ -290,19 +290,26 @@ impl Kvm {
     }
 
     fn try_alone(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
-        let (mut outcome, counters) = self.entry(case)?;
+        let (mut outcome, counters) = self.settled(case)?;
         let Some(emulated) = counters.map(|c| c.emulated).filter(|&n| n > self.own) else { return Ok((outcome, counters)) };
         // KVM looks at an instruction the CPU found invalid, and gives the guest its fault: that is the CPU's answer still,
         // unless what came before was emulated too.
         let before = usize::try_from(outcome.rip.wrapping_sub(case.at)).ok().and_then(|n| case.code.get(..n));
         let looked = match before {
             Some(code) if outcome.is_undefined() && emulated == self.own + 1 => {
-                code.is_empty() || self.entry(&Case { code: code.to_vec(), ..case.clone() })?.1.is_some_and(|c| c.emulated <= self.own)
+                code.is_empty() || self.settled(&Case { code: code.to_vec(), ..case.clone() })?.1.is_some_and(|c| c.emulated <= self.own)
             }
             _ => false,
         };
         outcome.emulated = !looked;
         Ok((outcome, counters))
+    }
+
+    /// One case in an entry of its own, and again if KVM emulated anything. On an EPYC the first entries after a hang or a
+    /// shutdown now and then count one that isn't the case's: what KVM does for an instruction of the case, it does each time.
+    fn settled(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        let once = self.entry(case)?;
+        if once.1.as_ref().is_some_and(|c| c.emulated > self.own) { self.entry(case) } else { Ok(once) }
     }
 
     /// One case in an entry of its own, and what KVM counted for it.

@@ -81,11 +81,29 @@ fn pushed(case: &Case, insn: &Insn) -> u64 {
     }
 }
 
-/// Whether linear address `at` is among the bytes `insn` pushes with the stack pointer as it is in `now`.
+/// Whether the byte at linear address `at` is among those `insn` pushes with the stack pointer as it is in `now`.
 pub fn is_pushed(case: &Case, insn: &Insn, now: &Outcome, at: u64) -> bool {
     let mask = stack_mask(case, now);
-    let below = now.gpr[4].wrapping_sub(1).wrapping_sub(at.wrapping_sub(base(case, now, Reg::SS))) & mask;
-    below < pushed(case, insn)
+    let byte = |n: u64| Access { seg: Reg::SS, offset: now.gpr[4].wrapping_sub(n) & mask, size: 1, write: true };
+    (1..=pushed(case, insn)).any(|n| layout::home(linear(case, now, &byte(n))) == layout::home(at))
+}
+
+/// The number the access reads as `now` left memory; `None` where a byte isn't mapped.
+pub fn value(case: &Case, now: &Outcome, a: &Access) -> Option<u64> {
+    let from = linear(case, now, a);
+    (0..a.size).rev().try_fold(0, |all, n| Some(all << 8 | u64::from(now.byte(case, from.wrapping_add(n))?)))
+}
+
+/// Whether the bounds `insn`, a BOUND, reads have the index outside them by the one alone that `end` doesn't come from:
+/// a CPU that reads that one first never reads the other.
+pub fn is_out_of_one_bound(case: &Case, insn: &Insn, now: &Outcome, end: &End) -> bool {
+    let Some(Operand::Reg(r)) = insn.operand(0) else { return false };
+    let [lower, upper] = accesses(case, insn, now)[..] else { return false };
+    let signed = |n: u64| if r.size() == 2 { i64::from(n as i16) } else { i64::from(n as i32) };
+    let index = signed(now.gpr[r.number()]);
+    let bound = |a: &Access| if a.faults(case, now).is_empty() { value(case, now, a).map(signed) } else { None };
+    bound(&lower).is_some_and(|n| index < n) && upper.faults(case, now).contains(end)
+        || bound(&upper).is_some_and(|n| index > n) && lower.faults(case, now).contains(end)
 }
 
 /// The base a segment adds.
@@ -149,7 +167,15 @@ pub fn accesses(case: &Case, insn: &Insn, now: &Outcome) -> Vec<Access> {
             let bit = (gpr[r.full_register().number()] << unused) as i64 >> unused;
             at = at.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64) & width(m.addr_size);
         }
-        let access = Access { seg: m.seg, offset: at, size: m.size.into(), write: n == 0 && !only_reads(insn.op()) };
+        // 64-bit mode ignores the prefixes of the other four segments (SDM 1, 3.4.2.1), but the stack's still raise #SS.
+        let on_stack = matches!(m.base, Some(Reg::RSP | Reg::RBP | Reg::ESP | Reg::EBP));
+        let seg = match m.seg {
+            Reg::FS | Reg::GS => m.seg,
+            _ if case.mode != Mode::Bits64 => m.seg,
+            _ if on_stack => Reg::SS,
+            _ => Reg::DS,
+        };
+        let access = Access { seg, offset: at, size: m.size.into(), write: n == 0 && !only_reads(insn.op()) };
         if insn.op() == Op::Bound {
             // The lower and the upper bound.
             let size = access.size / 2;
@@ -307,6 +333,12 @@ mod tests {
         assert_eq!(faults("64 user code=8b08 rax=8000"), [page(5, 0x8000)]);
         assert_eq!(faults("64 kernel code=8908 rax=7000"), [page(2, 0x7000)]);
         assert_eq!(faults("64 user code=8b08 rax=7ffffffffffe"), [end(GP, 0, None)]);
+        // The same address with SS and DS before it, from RAX and from RBP: only the register says which fault it is.
+        assert_eq!(faults("64 user code=368b08 rax=7ffffffffffe"), [end(GP, 0, None)]);
+        assert_eq!(faults("64 user code=3e8b4d00 rbp=7ffffffffffe"), [end(SS, 0, None)]);
+        assert_eq!(faults("64 user code=368b4d00 rbp=7ffffffffffe"), [end(SS, 0, None)]);
+        // The last page, by an address below 4 GiB.
+        assert_eq!(faults("64 user code=8908 rax=1ffffc"), []);
         assert_eq!(faults("64 user code=8b08 rax=7001 flags=40202"), [end(AC, 0, None), page(4, 0x7001)]);
         // Past the end of a small segment, and of one with all 4 GiB: that one may go either way.
         assert_eq!(faults("32 user code=8b08 rax=1ffe ds=6b"), [end(GP, 0, None)]);
@@ -331,5 +363,7 @@ mod tests {
         // On a 16-bit stack that wraps.
         assert!(mine("16 user code=60 rsp=2", 0xfff2) && !mine("16 user code=60 rsp=2", 0xfff1));
         assert!(!mine("64 user code=8908", 0x47ff));
+        // In the last page, by an address below 4 GiB.
+        assert!(mine("64 user code=ff10 rsp=200000", 0x7fff_ffff_fff8) && !mine("64 user code=ff10 rsp=200000", 0x7fff_ffff_fff7));
     }
 }
