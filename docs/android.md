@@ -1769,8 +1769,12 @@ The `virtio_snd` card binds (`/dev/snd/pcmC0D0p` and `pcmC0D0c`). `rotary` drive
 the focus that many rows, `press: down` and `up` went to the navigation bar and back, and `select` opened the row
 (`uiautomator dump` restarts that service and loses the focus, so read the focus some other way).
 
-**Not checked:** sound through `caremu` on card 0 (its mixer has no controls, which its init loop
-tolerates). EVS and the cluster display aren't modeled.
+Sound plays through the car's audio HAL (`caremu`) on card 0 (2026-12-25, #5142): a 1000 Hz and a 440 Hz tone, played with `AudioTrack` as
+media and as navigation guidance, came back in `audio_capture_start`'s file at 999.98 and 440.05 Hz and at the level they were written
+(peak 0.25), and neither the HAL nor `audioserver` restarted. It isn't clean yet: on a busy Mac, 9 of 14 runs of 5 s had 1 to 8 slips of
+about 15 ms, and a phone image had none in 4 (#5168). The card's mixer has only the two channel maps.
+
+**Not checked:** the microphone in a car. EVS and the cluster display aren't modeled.
 
 **Checked offline** against `system-images;android-34-ext9;android-automotive;arm64-v8a` r5
 (`scripts/inspect-image.py`, `emu -avd Car34 -dry-run`): the image ships `build.prop` beside it,
