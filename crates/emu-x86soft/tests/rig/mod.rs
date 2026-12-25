@@ -72,6 +72,8 @@ pub struct Ports {
     pub eois: Mutex<Vec<u8>>,
     pub answer: Mutex<Option<Message>>,
     pub mmio: Mutex<Vec<(u64, Vec<u8>)>>,
+    /// How many reads came to a device.
+    pub reads: AtomicU64,
     /// What the machine said of each message: whether somebody took it.
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
@@ -89,6 +91,7 @@ impl Ports {
 impl Board for Ports {
     fn mmio_read(&self, _: usize, at: u64, into: &mut [u8]) {
         into.copy_from_slice(&at.to_le_bytes()[..into.len()]);
+        self.reads.fetch_add(1, Ordering::SeqCst);
     }
     fn mmio_write(&self, _: usize, at: u64, from: &[u8]) {
         self.mmio.lock().expect("no panic").push((at, from.to_vec()));
