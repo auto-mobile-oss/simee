@@ -159,6 +159,8 @@ pub fn arm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> Resu
     let bridge = all.get_mut(&device).ok_or("the SDK channel's listener is gone")?;
     let native = bridge.has_native();
     let host = bridge.host.clone();
+    // The methods name an emulator by its AVD, whatever port it runs on.
+    host.install(&d.info.udid);
     let (device_port, new_port) = match bridge.ports.get(bundle_id) {
         Some(port) => (*port, false),
         None => {

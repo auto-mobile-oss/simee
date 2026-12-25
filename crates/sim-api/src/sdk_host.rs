@@ -81,12 +81,19 @@ struct State {
     armed: Vec<Armed>,
     logs: HashMap<String, Ring>,
     conns: HashMap<u64, ConnEntry>,
-    /// The last route each app reported, with the process that did.
-    routes: HashMap<String, (u32, SdkRoute)>,
+    /// The last route each app reported.
+    routes: HashMap<String, Reported>,
     /// Counts what a waiting reader cares about: a batch stored, a connection coming or going.
     changes: u64,
     /// The stamp the next stored batch gets, across every bundle's log.
     arrivals: u64,
+}
+
+/// A route, the process that reported it and when, on the device's clock.
+struct Reported {
+    pid: u32,
+    at: i64,
+    route: SdkRoute,
 }
 
 struct Inner {
@@ -245,8 +252,8 @@ impl SdkHost {
     /// is connected: an app that restarted is on another screen until it says which.
     pub fn route(&self, bundle_id: &str) -> Option<SdkRoute> {
         let state = self.state();
-        let (pid, route) = state.routes.get(bundle_id)?;
-        state.conns.values().any(|c| c.bundle == bundle_id && c.pid == *pid).then(|| route.clone())
+        let last = state.routes.get(bundle_id)?;
+        state.conns.values().any(|c| c.bundle == bundle_id && c.pid == last.pid).then(|| last.route.clone())
     }
 
     /// The live connections.
@@ -380,15 +387,16 @@ impl SdkHost {
     }
 }
 
-/// The route a `navigation` event names.
-fn route_of(event: &Event) -> Option<SdkRoute> {
+/// The route a `navigation` event names, and when it was.
+fn route_of(event: &Event) -> Option<(i64, SdkRoute)> {
     let Event::Typed(typed) = event else { return None };
-    let Typed::Navigation { destination, arguments, metadata, .. } = &**typed else { return None };
-    (!destination.trim().is_empty()).then(|| SdkRoute {
+    let Typed::Navigation { timestamp, destination, arguments, metadata, .. } = &**typed else { return None };
+    let route = || SdkRoute {
         destination: destination.clone(),
         arguments: arguments.clone().unwrap_or_default(),
         metadata: metadata.clone().unwrap_or_default(),
-    })
+    };
+    (!destination.trim().is_empty()).then(|| (*timestamp, route()))
 }
 
 /// One connection's bookkeeping while it runs; leaving the registry on drop.
@@ -439,7 +447,7 @@ impl Session<'_> {
                             let limits = self.host.inner.limits;
                             let stamp = state.arrivals;
                             state.arrivals += 1;
-                            let route = events.iter().rev().find_map(route_of);
+                            let route = events.iter().filter_map(route_of).max_by_key(|(at, _)| *at);
                             let pid = state.conns.get(&self.id).map(|c| c.pid);
                             match state
                                 .logs
@@ -448,8 +456,12 @@ impl Session<'_> {
                                 .push_batch_at(events, stamp)
                             {
                                 Ok(()) => {
-                                    if let Some(reported) = pid.zip(route) {
-                                        state.routes.insert(bundle.clone(), reported);
+                                    // Batches come out of order (an urgent one first, a refused one again), and a new
+                                    // process sends what the last one left on disk.
+                                    if let Some((pid, (at, route))) = pid.zip(route)
+                                        && state.routes.get(bundle).is_none_or(|last| at >= last.at)
+                                    {
+                                        state.routes.insert(bundle.clone(), Reported { pid, at, route });
                                     }
                                     self.host.changed(&mut state);
                                     AckResult::Accepted

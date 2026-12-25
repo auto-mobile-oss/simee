@@ -134,8 +134,20 @@ fn a_route_holds_while_the_process_that_reported_it_is_connected() {
     assert!(host.route("com.example.app").is_some());
     drop(sdk);
     gone(0);
-    let _sdk = start(2);
+    let mut sdk = start(2);
     assert_eq!(host.route("com.example.app"), None);
+    // Events in time order, whatever order the batches come in.
+    let mut go = |id: &str, destination: &str, later: i64| {
+        let mut b = batch(id);
+        b["events"][0]["destination"] = json!(destination);
+        b["events"][0]["timestamp"] = json!(b["events"][0]["timestamp"].as_i64().unwrap() + later);
+        sdk.send(&b);
+        sdk.recv();
+        host.route("com.example.app").map(|r| r.destination)
+    };
+    assert_eq!(go("b-0002", "left on disk", -5), None, "the last process's");
+    assert_eq!(go("b-0003", "cart", 50).as_deref(), Some("cart"));
+    assert_eq!(go("b-0004", "earlier", 20).as_deref(), Some("cart"));
 }
 
 #[test]

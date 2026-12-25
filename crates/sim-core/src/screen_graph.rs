@@ -82,6 +82,14 @@ pub fn sight(frame: &ObserveFrame) -> Option<Sighting> {
     Some(Sighting { app, name: name.name, source: name.source, print: screen::fingerprint(&root), activity, window })
 }
 
+/// Whether `now` may still have the route of the screen `before` it: an app's SDK sends its routes some
+/// time after it draws, so a screen that looks different under the same route may be the next one.
+pub fn route_may_lag(before: &Sighting, now: &Sighting) -> bool {
+    (before.source, now.source) == (NameSource::SdkRoute, NameSource::SdkRoute)
+        && (&before.app, &before.name) == (&now.app, &now.name)
+        && !screen::same_screen(&before.print, &now.print)
+}
+
 /// Whether `text` is the shell's (SpringBoard's), over another app: a permission prompt is over
 /// whatever screen the app shows, and isn't one of its screens.
 fn shell_says(frame: &ObserveFrame, app: &str, text: &str) -> bool {
@@ -219,6 +227,10 @@ impl Graph {
             first_seen_ms: now_ms,
             last_seen_ms: now_ms,
         });
+        // Seen before its app said its route: it is that route's now, and a look-alike is another's.
+        if s.source == NameSource::SdkRoute && screen.source != s.source {
+            (screen.title, screen.source) = (s.name.clone(), s.source);
+        }
         if !screen.prints.iter().any(|p| screen::same_screen(p, &s.print)) {
             if screen.prints.len() == MAX_PRINTS {
                 screen.prints.remove(0);

@@ -96,6 +96,16 @@ fn an_app_that_names_its_routes_has_a_screen_for_each() {
     assert_eq!(g.see(&on("cart", &["Open"]), true, 2), "cart");
     assert_eq!(g.see(&on("home", &["Open", "More", "Help"]), true, 3), "home");
     assert_eq!(g.screens.len(), 2);
+
+    // Seen first without its route: the first route that looks so is its own, the next is another.
+    let mut g = Graph::new("a.b");
+    assert_eq!(seen(&mut g, "Shop", "a.b/.Main", &["Open"]), "Shop");
+    assert_eq!(g.see(&home, true, 2), "Shop");
+    assert_eq!((g.screens["Shop"].title.as_str(), g.screens["Shop"].source), ("home", NameSource::SdkRoute));
+    assert_eq!(g.see(&on("cart", &["Open"]), true, 3), "cart");
+
+    assert!(route_may_lag(&home, &on("home", &["Open", "More", "Help"])));
+    assert!(!route_may_lag(&home, &home) && !route_may_lag(&home, &on("cart", &["Other", "More"])));
 }
 
 #[test]

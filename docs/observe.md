@@ -598,7 +598,7 @@ frames and diffs of both platforms. Android's (`view: raw`, `view: automobile`, 
                     "components": {"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}}
 ```
 
-**The app's own route** (#4553): when the app in front embeds the AutoMobile SDK and is connected over the
+**The app's own route** (#4553; nothing connects an app's SDK yet: arming is #2479 and #2480): when the app in front embeds the AutoMobile SDK and is connected over the
 [SDK channel](design/sdk-channel.md), `observe` answers what its last `navigation` event named, ahead of the tree, as AutoMobile does
 (`deriveSdkNavigationScreenIdentity`): `source: sdk`, `confidence: high`, a `key` of the app, the route, the tab, the presentation and the
 arguments, and `components.navigation_route`. It holds while the process that reported it is connected: an app that restarted has the tree's
@@ -672,7 +672,7 @@ signal. **A frame with no signal is `null`**, never a guess.
   (`snapshot.label`), its resource id its `identifier`. The keyboard's keys are not read (the keyboard is a window of its own).
 - It is stamped when the frame is built, so `watch` diffs say `screen_identity` when it moved and a receiver applies it as it does Android's.
 
-The SDK's route (AutoMobile's first tier) isn't a tier here yet: `sdk_events`' navigation events carry it (#4553).
+The SDK's route goes before these, except under an alert or sheet ([above](#naming-the-screen-android), #4553).
 
 ### Supplementing from uiautomator
 
