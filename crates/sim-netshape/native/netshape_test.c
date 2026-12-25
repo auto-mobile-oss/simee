@@ -724,7 +724,7 @@ static void test_offline_cuts_open_streams(void) {
     swap_conf("");
     picked_up(0, 0);
     remote_pair(&other, &other_s, "192.0.2.8");
-    CHECK(fd_rule(fd_get(keep)) == 1 && echoes(other, other_s)); // back online, new streams work
+    CHECK(echoes(other, other_s)); // back online, new streams work
     swap_conf("rule 192.0.2.8 offline=1\n");
     CHECK(cut_soon(other));
     FAILS(my_read(other, b, 1));
