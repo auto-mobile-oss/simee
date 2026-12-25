@@ -444,9 +444,9 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
-        let before = self.bus.counters.spent.turn_to(Part::Translating);
+        let before = self.bus.counters.spent.enter(Part::Translating);
         let made = self.make(code, &place.key);
-        self.bus.counters.spent.back_to(before);
+        self.bus.counters.spent.leave(before);
         match made {
             Made::Block => {}
             Made::Never => {

@@ -4,8 +4,8 @@
 //! time since it began, and what no part of the code turned to stays with [`Part::Rest`]. What it waited for in `emu-x86cache` is taken out of
 //! the part that it was in.
 //!
-//! A turn reads the clock. Those around a halt, a translation and a CPU given up are made always. The ones around each way into translated
-//! code and each interpreted instruction only with `EMU_X86_COUNT=1`.
+//! A turn reads the clock. Those around a halt and a CPU given up are made always, and the waits are timed always. The ones around each way
+//! into translated code, each translation and each interpreted instruction are made only with `EMU_X86_COUNT=1`.
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use emu_x86cache::{Took, Wait, waited};
 /// What a vCPU's time goes to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Part {
-    /// Translated code, with the TLB's misses that it comes back from. Only when asked for, as are the next two; else it is in `Rest`.
+    /// Translated code, with the TLB's misses that it comes back from. Only when asked for, as are the next three; else it is in `Rest`.
     Running,
     Interpreting,
     /// The board's devices.
@@ -336,7 +336,7 @@ mod tests {
                 let s = cpu.regs.get_mut();
                 (s.rip, s.gpr[4]) = (rip, 0x9_0800);
                 let begin = Instant::now();
-                cpu.bus.counters.spent.start(false);
+                cpu.bus.counters.spent.start(true);
                 assert!(cpu.translated(code).is_ok());
                 cpu.bus.counters.spent.end();
                 (cpu.bus.counters.spent, begin.elapsed())
