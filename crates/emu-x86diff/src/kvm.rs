@@ -193,7 +193,9 @@ impl Kvm {
         let (own, broken) = (0, None);
         let mut kvm = Kvm { vcpu, ram, slots, ready, counters, own, broken, watch, watcher, _vm: vm, physical_bits, batches_lost: 0 };
         let nop = Case { code: vec![0x90], ..Case::new(Mode::Bits64, false) };
-        kvm.own = kvm.try_alone(&nop)?.1.map_or(0, |c| c.emulated);
+        // The least of a few: the first entry is also the one that finds nothing mapped yet.
+        let runs: Vec<u64> = (0..3).map(|_| Ok(kvm.entry(&nop)?.1.map_or(0, |c| c.emulated))).collect::<Result<_>>()?;
+        kvm.own = runs.into_iter().min().unwrap_or(0);
         Ok(kvm)
     }
 
@@ -288,6 +290,23 @@ impl Kvm {
     }
 
     fn try_alone(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        let (mut outcome, counters) = self.entry(case)?;
+        let Some(emulated) = counters.map(|c| c.emulated).filter(|&n| n > self.own) else { return Ok((outcome, counters)) };
+        // KVM looks at an instruction the CPU found invalid, and gives the guest its fault: that is the CPU's answer still,
+        // unless what came before was emulated too.
+        let before = usize::try_from(outcome.rip.wrapping_sub(case.at)).ok().and_then(|n| case.code.get(..n));
+        let looked = match before {
+            Some(code) if outcome.is_undefined() && emulated == self.own + 1 => {
+                code.is_empty() || self.entry(&Case { code: code.to_vec(), ..case.clone() })?.1.is_some_and(|c| c.emulated <= self.own)
+            }
+            _ => false,
+        };
+        outcome.emulated = !looked;
+        Ok((outcome, counters))
+    }
+
+    /// One case in an entry of its own, and what KVM counted for it.
+    fn entry(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
         self.recover()?;
         self.slots[0].fill(&mut self.ram, case);
         self.slots[0].load(&mut self.ram, case);
@@ -311,9 +330,6 @@ impl Kvm {
             outcome.writes = self.slots[0].writes(&self.ram, case);
             outcome.ports = ports;
         }
-        // KVM looks at an instruction the CPU found invalid, and gives the guest its fault: that is the CPU's answer still.
-        let looked = u64::from(outcome.is_undefined() && outcome.rip == case.at);
-        outcome.emulated = counters.is_some_and(|c| c.emulated > self.own + looked);
         self.recover()?;
         if outcome.left_its_slot(self.slots[0].at) {
             self.rebuild();
