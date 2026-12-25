@@ -4180,6 +4180,15 @@ mod tests {
         let svc = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Sync"})).expect("service");
         assert_eq!(svc["intent"], "Intent { cmp=com.example.app/.Sync }");
 
+        // #4966: who would take a link, with nothing sent.
+        let starts = sent("am start").len();
+        let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true});
+        let dry = run(&mut s, "intent", link).expect("dry run");
+        assert_eq!(
+            (dry["handlers"].as_array().map(Vec::len), &dry["chooser"], &dry["backend_used"]),
+            (Some(2), &json!(true), &json!("stock"))
+        );
+        assert_eq!(sent("am start").len(), starts, "a dry run starts nothing");
         let gone = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Gone"})).expect_err("no service");
         assert!(gone.contains("no service started"), "{gone}");
         let denied = run(&mut s, "intent", json!({"kind": "broadcast", "action": "x.FAIL"})).expect_err("protected");
@@ -4287,6 +4296,15 @@ mod tests {
         assert!(gone.contains("Activity class {com.example.app/.Gone} does not exist."), "{gone}");
         let n = adb.calls().iter().filter(|c| c.contains("am ")).count();
         assert_eq!(n, 1, "only the API 36 broadcast ran adb shell am: {:?}", adb.calls());
+        // A dry run (#4966) asks the package service, and answers as stock does.
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let ask = |s: &mut Session, backend: &str| {
+            let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true, "backend": backend});
+            let mut v = run(s, "intent", link).expect("dry run");
+            assert_eq!(v["backend_used"].take(), backend);
+            v
+        };
+        assert_eq!(ask(&mut s, "native"), ask(&mut s, "stock"));
         let _ = std::fs::remove_dir_all(root);
     }
 

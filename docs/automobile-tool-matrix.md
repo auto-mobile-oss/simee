@@ -213,7 +213,7 @@ with Face ID enrolled: a simulator's sheet offers only "Pay with Passcode". Tap 
 | `prototype_launch` | the iOS agent wasn't built |
 | `fold` on iOS | CoreSimulator 27.2 refused the iPhone Duo |
 | `vehicle`, `car_prepare`, `car_start`, `car_stop`, `xr`, `touchpad` | no Automotive, Android Auto or XR image here; only the refusals |
-| `host_test` | its native path needs Linux x86_64 |
+| `host_test` | its native path needs Linux x86_64 or an Apple silicon Mac |
 | `push` on Android | no app with a Firebase receiver; only the refusal |
 | `demo_render`, `devtools` | need a clip without a device on another host, and a desktop devtools build |
 
