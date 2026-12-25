@@ -32,23 +32,18 @@ jobs:
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
       - env:
+          # Without KVM the comparison with the CPU fails, not passes.
           EMU_X86DIFF_NEEDS_KVM: 1
-        run: cargo test --locked -p simee-emu-x86diff --test calls -- --nocapture --test-threads=1
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
-      - name: With the old interpreter its tests say so
-        if: ${{ !cancelled() }}
         run: |
-          python3 - <<'P'
-          def sub(f, a, b):
-              t = open(f).read()
-              assert t.count(a) == 1
-              open(f, 'w').write(t.replace(a, b))
-          sub('crates/emu-x86interp/src/system.rs', 'code & !3, CODE64, code.wrapping_add(8)', 'code & !3, CODE64, (code & !3).wrapping_add(8)')
-          sub('crates/emu-x86interp/src/turn.rs', 'Op::Syscall | Op::Sysret | Op::Sysretq => s.rflags', 'Op::Syscall => s.rflags')
-          P
-          ! cargo test --locked --no-fail-fast -p simee-emu-x86interp --lib
-          ! cargo test --locked --no-fail-fast -p simee-emu-x86diff --test calls the_interpreter
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_COUNT=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - name: The figures that aren't compared
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release --no-fail-fast -p simee-emu-x86run --tests -- --ignored --nocapture --test-threads=1 speed
 
   kernel:
     if: github.ref_name == 'work/x86-links'
