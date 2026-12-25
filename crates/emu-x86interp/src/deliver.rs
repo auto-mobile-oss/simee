@@ -102,6 +102,11 @@ impl Entry {
         Entry { code: e.code, flags, ..Entry::interrupt(s, e.vector) }
     }
 
+    /// An error code that names the vector's gate: bit 1 is the IDT (SDM figure 7-7).
+    fn named(&self) -> u32 {
+        u32::from(self.vector) << 3 | 2 | self.ext
+    }
+
     /// For an instruction of `len` bytes at RIP.
     pub fn software(s: &CpuState, vector: u8, len: u8) -> Entry {
         let rip = s.rip.wrapping_add(len.into()) & if s.is_64bit() { u64::MAX } else { mask(4) };
@@ -130,7 +135,7 @@ pub(crate) fn enter_handler<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) ->
 fn through_vector<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Exception> {
     let at = u64::from(e.vector) * 4;
     if at + 3 > s.idt.limit.into() {
-        return Err(Exception::protection(u32::from(e.vector) * 8 + 2 | e.ext));
+        return Err(Exception::protection(e.named()));
     }
     let [a, b, c, d] = read_system(s, env, s.idt.base.wrapping_add(at))?;
     let cs = plain_code(s, u16::from_le_bytes([c, d]));
@@ -154,8 +159,7 @@ const fn gate(raw: u64) -> Gate {
 
 /// What every gate is asked. `known` says that its type is one of the mode's.
 fn check_gate(s: &CpuState, e: &Entry, gate: &Gate, known: bool) -> Result<(), Exception> {
-    // The code names the gate: bit 1 is the IDT.
-    let named = u32::from(e.vector) * 8 + 2 | e.ext;
+    let named = e.named();
     if !known || e.software && gate.dpl < s.cpl() {
         Err(Exception::protection(named))
     } else if !gate.present {
@@ -175,7 +179,7 @@ const fn handler_flags(flags: u64, kind: u8) -> u64 {
 fn through_long_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Exception> {
     let at = u64::from(e.vector) * 16;
     if at + 15 > s.idt.limit.into() {
-        return Err(Exception::protection(u32::from(e.vector) * 8 + 2 | e.ext));
+        return Err(Exception::protection(e.named()));
     }
     let raw = u128::from_le_bytes(read_system(s, env, s.idt.base.wrapping_add(at))?);
     let (raw, high) = (raw as u64, (raw >> 64) as u64);
@@ -225,7 +229,7 @@ fn through_long_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result
 fn through_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Exception> {
     let at = u64::from(e.vector) * 8;
     if at + 7 > s.idt.limit.into() {
-        return Err(Exception::protection(u32::from(e.vector) * 8 + 2 | e.ext));
+        return Err(Exception::protection(e.named()));
     }
     let raw = u64::from_le_bytes(read_system(s, env, s.idt.base.wrapping_add(at))?);
     let gate = gate(raw);

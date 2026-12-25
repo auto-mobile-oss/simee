@@ -8,7 +8,7 @@ use emu_x86walk::{CR4_LA57, tlb};
 
 use crate::access::{
     RAX, RCX, RDX, RSP, Stack, address, by, canonical, check_port, finish, first, get, linear, load, low, mask, next_rip, pair,
-    read_linear, set, size_of, store,
+    read_linear, size_of, store,
 };
 use crate::deliver::{Entry, enter_handler};
 use crate::msr::{kernel, model};
