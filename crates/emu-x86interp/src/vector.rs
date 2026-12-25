@@ -320,8 +320,10 @@ fn fx<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exceptio
         return Err(Exception::protection(0));
     }
     // All 512 bytes have to be there, and a CPU looks at the last one first.
-    last_byte(s, env, &m, saves)?;
-    let at = linear(s, n, offset, 512, saves)?;
+    let at = match linear(s, n, offset, 512, saves) {
+        Err(e) if s.is_64bit() => return Err(e),
+        at => last_byte(s, env, &m, saves).and(at)?,
+    };
     // With REX.W the pointers are 64 bits; without, 32 and a selector.
     let wide = matches!(insn.op(), Op::Fxsave64 | Op::Fxrstor64);
     let len = if s.is_64bit() { END } else { XMM8 };
@@ -456,7 +458,8 @@ fn block<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<u64,
     let size = usize::from(m.size);
     let at = match linear(s, n, offset, size, write) {
         Ok(at) => at,
-        // One that wraps has its last byte looked at first.
+        Err(e) if s.is_64bit() => return Err(e),
+        // One that wraps around its segment has its last byte looked at first.
         Err(e) => return last_byte(s, env, m, write).and(Err(e)),
     };
     if misaligned(s, at, if is_small(size) { 2 } else { 4 }) {
