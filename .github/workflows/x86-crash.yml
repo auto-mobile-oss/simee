@@ -1,0 +1,110 @@
+name: x86 crash
+
+# How often a boot of API 36 has something crash in it, on simee's own x86-64 CPU and on KVM and patched QEMU as fast or slowed
+# to its speed. The commit message says what to run: `ref: BRANCH`, `arms: soft qemu qemu@70 kvm@12`, `jobs: 3` runners
+# for each arm, `pairs: 3` first and second boots on each. `.github/x86-crash.py` has the arms. Each boot prints a line `RESULT {...}`.
+#
+# This lane's branch only, never for main.
+on:
+  push:
+    branches: ['x86-crash/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-crash-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      runs: ${{ steps.plan.outputs.runs }}
+      pairs: ${{ steps.plan.outputs.pairs }}
+    env:
+      CARGO_PROFILE_DIST_STRIP: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, re, sys
+          said = dict(re.findall(r"(?m)^(ref|arms|jobs|pairs): *(.+?) *$", os.environ["MESSAGE"]))
+          arms, jobs, pairs = said["arms"].split(), int(said.get("jobs", 3)), int(said.get("pairs", 3))
+          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", said["ref"]) or not all(re.fullmatch(r"[a-z]+(@\d+)?", a) for a in arms):
+              sys.exit("not a ref or an arm")
+          runs = [{"arm": a, "job": j + 1} for a in arms for j in range(jobs)]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"ref={said['ref']}\npairs={pairs}\nruns={json.dumps(runs)}\n")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ steps.plan.outputs.ref }}
+          path: src
+      - uses: ./.github/actions/rust-toolchain
+      - working-directory: src
+        run: |
+          git log -1 --format='%H %s'
+          cargo build --locked --profile dist -p simee-emu
+          cp target/dist/emu ../emu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emu
+          path: emu
+          retention-days: 3
+
+  boots:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.build.outputs.runs) }}
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      ARM: ${{ matrix.run.arm }}
+      PAIRS: ${{ needs.build.outputs.pairs }}
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: emu
+      - name: Provision API 36
+        run: |
+          chmod +x emu
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+          ./emu -provision 36 -tag default -abi x86_64 -no-renderer
+          ./emu -provision-renderer
+          "$ANDROID_HOME/platform-tools/adb" start-server
+      - name: Boots
+        run: python3 -I .github/x86-crash.py "$ARM" "$PAIRS"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boots-${{ matrix.run.arm }}-${{ matrix.run.job }}
+          path: out/
+          if-no-files-found: ignore
