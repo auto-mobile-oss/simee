@@ -180,5 +180,28 @@ else
   fail "the desktop's manifest purges when its target dir is cached"
 fi
 
+# `--purge` deletes the crates built from this repository, dates no file and records no commit.
+rm -rf "$stamp"
+before=$(mtime "$repo/crates/a/src/lib.rs")
+run --purge desktop/target
+if [ "$rc" = 0 ] && grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p desktop-app -p simee-a$" "$CARGO_LOG" &&
+  [ "$(mtime "$repo/crates/a/src/lib.rs")" = "$before" ] && [ ! -e "$stamp" ]; then
+  pass "--purge only deletes the desktop's and the root's crates"
+else
+  fail "--purge only deletes the desktop's and the root's crates"
+fi
+# A failing `cargo clean` must not leave an entry without its dependencies.
+mkdir -p "$repo/desktop/target/ci/deps"
+CLEAN_FAILS=1 run --purge desktop/target
+if [ "$rc" = 0 ] && [ -d "$repo/desktop/target/ci/deps" ] && [[ $out == *"::warning::"* ]]; then
+  pass "--purge leaves the target dir alone when cargo clean fails"
+else
+  fail "--purge leaves the target dir alone when cargo clean fails"
+fi
+run --purge --stamp "$stamp" target
+if [ "$rc" = 2 ]; then pass "--purge takes no stamp"; else fail "--purge takes no stamp"; fi
+run --purge
+if [ "$rc" = 2 ]; then pass "--purge needs a target dir"; else fail "--purge needs a target dir"; fi
+
 [ "$fails" = 0 ] || exit 1
 echo "all cache-mtimes.sh tests passed"

@@ -49,7 +49,7 @@ impl Counter {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod tsc {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     pub fn read() -> u64 {
         // First every load before it: RDTSCP waits for those, and the guest's is this (SDM volume 2B, "RDTSCP").
@@ -68,11 +68,21 @@ mod tsc {
         ["constant_tsc", "nonstop_tsc"].iter().all(|f| flags.split_whitespace().any(|w| w == *f))
     }
 
+    /// Nanoseconds at the rate the kernel gives its own counter. Not `Instant`: while the host's time daemon makes up for an error,
+    /// that one goes faster or slower, and a rate measured then would be the guest's until it ends
+    /// (clock_getres(2), `CLOCK_MONOTONIC_RAW`).
+    fn clock() -> u64 {
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `now` is a live `timespec` that the call may write, and Linux has had this clock since 2.6.28, so it can't fail.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) };
+        now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+    }
+
     /// The counter and the clock, read as close together as a few tries get.
-    fn both() -> (u64, Instant) {
+    fn both() -> (u64, u64) {
         let one = || {
             let before = read();
-            let clock = Instant::now();
+            let clock = clock();
             let width = read().wrapping_sub(before);
             (width, before.wrapping_add(width / 2), clock)
         };
@@ -84,8 +94,8 @@ mod tsc {
         let (from, begin) = both();
         std::thread::sleep(Duration::from_millis(20));
         let (to, end) = both();
-        let ns = (end - begin).as_nanos().max(1);
-        (u128::from(to.wrapping_sub(from)) * 1_000_000_000 / ns) as u64
+        let ns = end.saturating_sub(begin).max(1);
+        (u128::from(to.wrapping_sub(from)) * 1_000_000_000 / u128::from(ns)) as u64
     }
 }
 
