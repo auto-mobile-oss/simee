@@ -14,7 +14,7 @@ use std::ffi::{c_int, c_void};
 use std::io;
 use std::ops::Range;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering, compiler_fence};
+use std::sync::atomic::{AtomicPtr, Ordering, compiler_fence};
 
 use emu_x86cpu::{CpuState, Exception, cr4};
 
@@ -56,8 +56,6 @@ mod trap {
 
 /// The handlers that were there before.
 static BEFORE: [OnceLock<libc::sigaction>; 2] = [OnceLock::new(), OnceLock::new()];
-/// How often the return stack ran full, for the tests.
-pub(crate) static OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 
 fn slot(signal: c_int) -> usize {
     usize::from(signal == libc::SIGFPE)
@@ -163,7 +161,6 @@ fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
                 // A `call` with no room for its return address. It hasn't happened yet: start the stack over and run it
                 // again. The calls that are forgotten return through a lookup.
                 regs[libc::REG_RSP as usize] = here.top as i64;
-                OVERFLOWS.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
             if !(here.kept..here.kept + crate::sys::PAGE).contains(&address) {

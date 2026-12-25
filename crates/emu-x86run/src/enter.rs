@@ -613,3 +613,41 @@ impl Area {
         self.resume = resume;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// How much of "in and out" is the stubs, in cycles of a chain of adds. The rest is `run` around them.
+    #[test]
+    #[ignore = "a measurement"]
+    fn speed_of_the_bare_entry() {
+        let mut area = Area::new().expect("an area");
+        let code = CodeMemory::new(1 << 16).expect("code memory");
+        // jmp qword ptr gs:[INDIRECT]
+        let mut block = [0x65, 0xff, 0x24, 0x25, 0, 0, 0, 0];
+        block[4..].copy_from_slice(&(area::stub::INDIRECT as u32).to_le_bytes());
+        code.write(0, &block);
+        area.ready(&code);
+        area.put(own::ENTER_AT, code.address(0) as u64);
+        let mut rounds: Vec<f64> = (0..15)
+            .map(|_| {
+                let start = Instant::now();
+                // SAFETY: registers only.
+                unsafe { std::arch::asm!("2:", ".rept 100", "add rax, rdx", ".endr", "dec rcx", "jnz 2b", inout("rcx") 10_000u64 => _, out("rax") _, in("rdx") 1u64) };
+                let cycle = start.elapsed().as_nanos() as f64 / 1e6;
+                let start = Instant::now();
+                for _ in 0..100_000 {
+                    // SAFETY: as in `go`: `ready` ran, and the block only jumps to a stub, which leaves.
+                    unsafe { simee_x86run_enter() };
+                }
+                start.elapsed().as_nanos() as f64 / 1e5 / cycle
+            })
+            .collect();
+        rounds.sort_by(f64::total_cmp);
+        assert_eq!(area.get32(own::REASON), reason::INDIRECT);
+        println!("the entry, a jump to a stub and out, without Rust\t{:.1} cycles", rounds[7]);
+    }
+}
