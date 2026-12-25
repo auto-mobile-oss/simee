@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::area;
-use emu_x86run::Left;
 use emu_x86walk::tlb::Flush;
 use rig::*;
+use simee_emu_x86run::Left;
 
 /// Nanoseconds of one cycle: a chain of dependent adds.
 fn cycle() -> f64 {

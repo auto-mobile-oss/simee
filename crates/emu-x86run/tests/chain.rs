@@ -9,8 +9,8 @@ use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use emu_x86gen::{FlagsAt, area};
-use emu_x86run::Left;
 use rig::*;
+use simee_emu_x86run::Left;
 
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicUsize = AtomicUsize::new(0);

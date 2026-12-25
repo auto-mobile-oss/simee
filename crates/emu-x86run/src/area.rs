@@ -11,7 +11,7 @@ use std::time::Instant;
 use emu_x86cache::{Block, PageId};
 use emu_x86cpu::{CodeMode, CpuState, offset};
 use emu_x86gen::{Key, area};
-use emu_x86math::{empty_tag, tlb_mask, tlb_offset};
+use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
@@ -214,7 +214,8 @@ pub(crate) struct Resume {
 pub struct Area {
     pub(crate) pages: Arc<Pages>,
     second: Second,
-    returns: Mapping,
+    /// The return stack with its guard pages: `here` has the addresses.
+    _returns: Mapping,
     views: [View; VIEWS],
     view: usize,
     clock: u64,
@@ -237,7 +238,7 @@ pub struct Area {
 // owner's thread follows them, and `x87` has `run` refuse a thread whose registers aren't the guest's.
 unsafe impl Send for Area {}
 
-/// [`tlb_mask`] of the size the area has. A test compares the two.
+/// [`emu_x86math::tlb_mask`] of the size the area has. A test compares the two.
 const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
 impl Area {
@@ -255,7 +256,7 @@ impl Area {
         let mut area = Area {
             pages,
             second,
-            returns,
+            _returns: returns,
             views: std::array::from_fn(view),
             view: 0,
             clock: 0,
@@ -820,4 +821,55 @@ fn flags_of(entry: Entry) -> u64 {
     whose | size | if page.global { flag::GLOBAL } else { 0 }
 }
 
+impl Drop for Area {
+    fn drop(&mut self) {
+        // Leaves the thread's x87 registers as a program expects them.
+        if self.x87_is_here() {
+            self.x87_out();
+        }
+    }
+}
+
 const _: () = assert!(own::TRAP + 8 <= area::KERNEL_TLB && offset::FPU.is_multiple_of(16));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_tables_are_the_size_the_proved_arithmetic_is_for() {
+        assert_eq!(emu_x86math::tlb_mask(area::TLB_ENTRIES), Some(TLB_MASK));
+    }
+
+    #[test]
+    fn views_share_the_state_and_the_kernels_tables() {
+        let area = Area::new().expect("an area");
+        // SAFETY: words of the area's tables, which no code uses.
+        unsafe {
+            for view in 0..VIEWS {
+                area.pages.view(view).add(area::KERNEL_TLB + 64).cast::<u64>().write(view as u64 + 1);
+                area.pages.view(view).add(area::USER_TLB + 64).cast::<u64>().write(view as u64 + 1);
+            }
+            for view in 0..VIEWS {
+                assert_eq!(area.pages.view(view).add(area::KERNEL_TLB + 64).cast::<u64>().read(), VIEWS as u64);
+                assert_eq!(area.pages.view(view).add(area::USER_TLB + 64).cast::<u64>().read(), view as u64 + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn spaces_run_out_and_start_over() {
+        let mut area = Area::new().expect("an area");
+        for i in 0..20_000u32 {
+            let pcid = (i % 3) as u16;
+            area.select(pcid);
+            area.flush(Flush::Pcid(pcid));
+            let space = area.spaces[usize::from(pcid)];
+            assert!((1..4096).contains(&space));
+            assert_eq!(area.get(own::SPACE), space.into());
+            assert_eq!(area.views[area.view].space, space);
+            let same = area.spaces.iter().filter(|s| **s == space).count();
+            assert_eq!(same, 1, "two PCIDs with one space");
+        }
+    }
+}

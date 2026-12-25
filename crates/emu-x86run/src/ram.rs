@@ -199,7 +199,12 @@ fn exchange(to: *mut u8, size: usize, old: u128, new: u128) -> Option<Result<(),
                 if !std::arch::is_x86_feature_detected!("cmpxchg16b") {
                     return None;
                 }
-                let found = std::arch::x86_64::cmpxchg16b(to.cast(), old, new, Ordering::SeqCst, Ordering::SeqCst);
+                // RBX is LLVM's own at times, so the low half of `new` is swapped in and out of it. Every other
+                // operand has a register named, none of them RBX.
+                let (mut low, mut high) = (old as u64, (old >> 64) as u64);
+                asm!("xchg rbx, rsi", "lock cmpxchg16b [rdi]", "mov rbx, rsi", in("rdi") to, inout("rsi") new as u64 => _,
+                     in("rcx") (new >> 64) as u64, inout("rax") low, inout("rdx") high);
+                let found = u128::from(high) << 64 | u128::from(low);
                 return Some(if found == old { Ok(()) } else { Err(found) });
             }
             _ => return None,

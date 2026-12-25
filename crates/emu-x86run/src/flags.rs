@@ -44,7 +44,9 @@ fn bit(on: bool, flag: u64) -> u64 {
 /// SF, ZF and PF, which only depend on the result (SDM volume 1, 3.4.3.1).
 fn of_result(result: u64, size: u8) -> u64 {
     let result = result & mask(size);
-    bit(result >> (8 * size - 1) != 0, rflags::SF) | bit(result == 0, rflags::ZF) | bit((result as u8).count_ones() % 2 == 0, rflags::PF)
+    bit(result >> (8 * size - 1) != 0, rflags::SF)
+        | bit(result == 0, rflags::ZF)
+        | bit((result as u8).count_ones().is_multiple_of(2), rflags::PF)
 }
 
 /// AND, OR, XOR and TEST clear CF and OF. AF is undefined after them (SDM volume 2, AND); CPUs clear it.

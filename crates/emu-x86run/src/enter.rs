@@ -550,13 +550,19 @@ impl Area {
         }
     }
 
+    /// Whether this thread has the guest's x87 registers.
+    pub(crate) fn x87_is_here(&self) -> bool {
+        self.x87 == Some(this_thread())
+    }
+
     /// Stores the guest's x87 registers in the state, if the CPU has them.
     pub(crate) fn x87_out(&mut self) {
         let Some(thread) = self.x87.take() else { return };
         assert!(thread == this_thread(), "an area that changed threads without `Area::state`");
         let mut image = Image([0; 512]);
-        // SAFETY: an aligned image of 512 bytes. `fxsave` changes no register and raises no x87 exception.
-        unsafe { std::arch::asm!("fxsave64 [{}]", in(reg) &mut image, options(nostack, preserves_flags)) };
+        // SAFETY: an aligned image of 512 bytes. Neither raises an x87 exception that is pending. FNINIT gives the thread the
+        // x87 state a program starts with (SysV x86-64, 3.2.1 and 3.4.1): no register in use, everything masked.
+        unsafe { std::arch::asm!("fxsave64 [{}]", "fninit", in(reg) &mut image, options(nostack, preserves_flags)) };
         let resume = self.resume;
         let to = &mut self.registers_mut().fpu.0;
         to[X87_HEAD].copy_from_slice(&image.0[X87_HEAD]);

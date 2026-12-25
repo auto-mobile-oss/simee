@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use emu_x86cache::{BlockId, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
 use emu_x86gen::{FlagsAt, Term, area};
-use emu_x86run::{Area, CodeMemory, Left};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
 use rig::*;
+use simee_emu_x86run::{Area, CodeMemory, Left};
 
 const VA: u64 = 0x7f12_3456_7000;
 

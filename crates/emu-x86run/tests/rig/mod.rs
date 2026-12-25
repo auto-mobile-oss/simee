@@ -7,9 +7,9 @@ use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{FlagsAt, Key, Point, area};
-use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Page, Size};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
 
 pub const KERNEL: CodeMode = CodeMode(2 | CodeMode::FLAT);
 pub const KERNEL_BOTH: CodeMode = CodeMode(2 | CodeMode::FLAT | CodeMode::USER_PAGES);
