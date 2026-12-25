@@ -71,6 +71,51 @@ jobs:
           lscpu | grep 'Model name'
           read -ra args <<< "$ARGS"
           for _ in $(seq "$TIMES"); do timeout 10m cargo test --locked --release -p simee-emu-x86soft "${args[@]}" || exit 1; done
+  # What the accounting costs: this commit and the one before it by turns on one machine.
+  cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 14246467593d8eb6c0713e1fa4b9b24fc77f846a
+          path: base
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          mv base ../base
+          for d in . ../base; do
+            (cd "$d" && cargo test --locked --release -p simee-emu-x86soft -p simee-emu-x86cache --lib --test speed --test kernel --no-run --message-format json 2>/dev/null \
+              | jq -r 'select(.executable != null) | [.target.name, .executable] | @tsv' > "$RUNNER_TEMP/bins-$(basename "$PWD")")
+          done
+          cat "$RUNNER_TEMP"/bins-*
+      - name: speed, by turns
+        run: |
+          bin() { awk -v n="$2" '$1 == n { print $2 }' "$RUNNER_TEMP/bins-$1"; }
+          for round in 1 2 3 4 5 6; do
+            for d in base simee; do
+              { "$(bin $d simee_emu_x86cache)" --ignored --nocapture --test-threads 1 speed
+                "$(bin $d speed)" --ignored --nocapture --test-threads 1 --skip speed_idle; } 2>&1 | grep -E ' ns|/s' | cut -c1-150 | sed "s/^/$d $round | /"
+            done
+          done
+      - name: a kernel with 4 vCPUs, by turns
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+          bin() { awk -v n="$2" '$1 == n { print $2 }' "$RUNNER_TEMP/bins-$1"; }
+          export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" SIMEE_X86_CPUS=4
+          for round in 1 2 3 4 5 6 7 8; do
+            for d in base simee; do
+              "$(bin $d kernel)" --ignored --nocapture kernel_runs 2>&1 | grep -E '^Translate|FAILED|panicked' | sed "s/^/$d $round | /"
+            done
+          done
+          for d in base simee; do
+            EMU_X86_COUNT=1 "$(bin $d kernel)" --ignored --nocapture kernel_runs 2>&1 | grep -E '^Translate|FAILED|panicked' | sed "s/^/$d counted | /"
+          done
   clippy:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
