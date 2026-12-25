@@ -1895,3 +1895,41 @@ fn ctrlproxy_installs_answers_and_goes_through_both_backends() {
     assert_eq!(seen[0], seen[1], "both backends read the same status");
     assert_eq!(seen[0][5], true, "the service answers: {seen:?}");
 }
+
+/// `type` with `clear` replaces what a field holds while simee's reader runs (#4865): below Android 14
+/// the old text used to stay.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all type_with_clear`
+#[test]
+#[ignore = "needs a running AVD (API 30 for what it guards); holds UiAutomation while it runs"]
+fn type_with_clear_replaces_the_text_while_the_reader_runs() {
+    use serde_json::json;
+    let Some(avd) = avd() else { return };
+    let field = settings_search_field(&avd);
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    call("type", json!({"device": avd, "text": "old words"})).expect("type");
+    call("observe", json!({"device": avd})).expect("the reader runs");
+    let typed = call("type", json!({"device": avd, "text": "abc", "clear": true})).expect("type over it");
+    assert_eq!(field_value(&avd, &field), "abc", "{typed}");
+    call("button", json!({"device": avd, "button": "home"})).expect("home");
+}
+
+/// An app opens at once after `locale` changes the language (#4866), which restarts the framework.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all launch_works_right_after`
+#[test]
+#[ignore = "restarts the framework twice; needs a running AVD with root (google_apis)"]
+fn launch_works_right_after_a_language_change() {
+    use serde_json::json;
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"].clone();
+    for value in [json!("de-DE"), before] {
+        let set = call("locale", json!({"device": avd, "setting": "language", "value": value})).expect("set the language");
+        let opened = call("launch", json!({"device": avd, "bundle_id": "com.android.settings"}));
+        assert!(opened.is_ok(), "launch right after {set}: {opened:?}");
+    }
+    call("terminate", json!({"device": avd, "bundle_id": "com.android.settings"})).ok();
+}
