@@ -105,3 +105,12 @@ jobs:
           done
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked --manifest-path tear/Cargo.toml -- -D warnings
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: python3 scripts/x86cache-mutants.py
