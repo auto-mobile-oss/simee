@@ -496,6 +496,7 @@ impl Vcpu<'_> {
         match made {
             Made::Block => {}
             Made::Never => {
+                self.bus.counters.refused += 1;
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
                 return Err(None);
             }
@@ -742,5 +743,6 @@ mod tests {
         assert!(r.inner.memory.write(AT, &[0x90, 0xc3]));
         cpu.regs.get_mut().rip = AT;
         assert!(cpu.find(code, &place, true).is_ok(), "all in the first page");
+        assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
     }
 }
