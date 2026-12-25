@@ -5,11 +5,12 @@
 //! checked its clock ticks faster than it gets on.
 //!
 //! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
-//! like a mistake, so this is for finding one, not for tests that have to pass.
+//! like a mistake, so this is for finding one, not for tests that have to pass. Another vCPU's stores are dealt with
+//! (`Counters::rechecked`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use emu_x86cpu::{CpuState, Exception, Fpu, rflags};
+use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
 use emu_x86run::{Left, Memory};
@@ -19,9 +20,62 @@ use crate::mmu::Bus;
 
 /// More than a block has.
 const MOST: usize = 80;
+/// How often it goes on with one repeated instruction, by a page each time.
+const REPEATS: usize = 4;
 /// Of the FXSAVE image, what is compared: FCW, FSW and FTW, then MXCSR, then the registers. The pointers to
 /// the last x87 instruction hold a linear address in one and nothing in the other.
 const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
+
+/// Why a trace says nothing about where generated code stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Short {
+    /// It went on in a repeated instruction for longer than [`REPEATS`], or the two stopped at different counts.
+    Rep,
+    /// Past an instruction that reaches more than registers and RAM, or reads a clock.
+    Reach,
+    /// Past [`MOST`] instructions.
+    Long,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Same,
+    /// As far as the trace goes, or not at all: the end wasn't compared.
+    Partly(Short),
+    /// What generated code has done otherwise.
+    Wrong(String),
+}
+
+/// How often blocks were checked, and how often only in part.
+#[derive(Default)]
+pub(crate) struct Checks {
+    all: u64,
+    partly: BTreeMap<Short, u64>,
+}
+
+impl Checks {
+    pub fn add(&mut self, verdict: &Verdict) {
+        self.all += 1;
+        if let Verdict::Partly(why) = verdict {
+            *self.partly.entry(*why).or_default() += 1;
+        }
+    }
+
+    pub fn report(&self) -> String {
+        let mut text = format!("{:>14} runs of blocks checked\n", self.all);
+        for (why, n) in &self.partly {
+            text += &format!(
+                "{n:>14} checked in part: {}\n",
+                match why {
+                    Short::Rep => "a repeated instruction stopped elsewhere",
+                    Short::Reach => "past what only the machine can do",
+                    Short::Long => "past the last instruction followed",
+                }
+            );
+        }
+        text
+    }
+}
 
 /// What the interpreter made of the instructions from RIP on.
 pub(crate) struct Trace {
@@ -32,14 +86,18 @@ pub(crate) struct Trace {
     /// The FXSAVE images, one for each state that has another than the one before.
     images: Vec<Fpu>,
     writes: Vec<(u64, u8)>,
-    /// It ends before an instruction that reaches more than registers and RAM.
-    cut: bool,
+    /// Why it ends before the block may.
+    cut: Option<Short>,
 }
 
 struct At {
     rip: u64,
     gpr: [u64; 16],
     rflags: u64,
+    /// CS and SS, and the bases that `swapgs` exchanges.
+    system: ([Segment; 2], [u64; 2]),
+    /// An `sti` holds interrupts back.
+    held: bool,
     image: usize,
     writes: usize,
     open: u64,
@@ -47,25 +105,31 @@ struct At {
 
 impl At {
     fn new(s: &CpuState, image: usize, writes: usize, open: u64) -> At {
-        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, image, writes, open }
+        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, system: system(s), held: s.blocked.after_sti, image, writes, open }
     }
+}
+
+fn system(s: &CpuState) -> ([Segment; 2], [u64; 2]) {
+    ([s.seg[seg::CS], s.seg[seg::SS]], [s.seg[seg::GS].base, s.msr.kernel_gs_base])
 }
 
 /// The bus, but for what others would notice.
 struct Aside<'a, 'b> {
     bus: &'a mut Bus<'b>,
     writes: Vec<(u64, u8)>,
+    /// The last of `writes` to each address.
+    last: HashMap<u64, u8>,
     cut: bool,
 }
 
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), cut: false };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let mut open = 0;
+        let (mut open, mut repeats, mut short) = (0, 0, None);
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
@@ -73,6 +137,8 @@ impl Trace {
             let before = aside.writes.len();
             // Each reads another time, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
+            // What it pushes is neither right nor wrong: AF after a shift, say.
+            aside.cut |= insn.op() == Op::Pushfq && open & rflags::ARITHMETIC != 0;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 aside.writes.truncate(before);
@@ -86,26 +152,41 @@ impl Trace {
             }
             states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
             path.push(insn);
+            repeats += usize::from(ran == Ok(Step::Repeat));
+            if repeats > REPEATS {
+                short = Some(Short::Rep);
+                break;
+            }
             if insn.ends_block() && ran != Ok(Step::Repeat) {
                 break;
             }
         }
-        Trace { states, path, images, writes: aside.writes, cut: aside.cut }
+        // Generated code may be further in a long `rep` than this.
+        let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
+        Trace { states, path, images, writes: aside.writes, cut }
     }
 
-    /// What generated code that stopped with `s` has done otherwise.
-    pub fn wrong(&self, s: &CpuState, memory: &Memory, left: &Left) -> Option<String> {
+    /// Whether generated code that stopped with `s` has done the same.
+    pub fn compare(&self, s: &CpuState, memory: &Memory, left: &Left) -> Verdict {
         let there: Vec<_> = self.states.iter().filter(|t| t.rip == s.rip).collect();
-        if there.is_empty() && self.cut {
-            return None;
+        if let (true, Some(why)) = (there.is_empty(), self.cut) {
+            return Verdict::Partly(why);
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
-        for t in there {
-            wrong = self.differs(t, s, memory)?;
+        for t in &there {
+            match self.differs(t, s, memory) {
+                Some(difference) => wrong = difference,
+                None => return Verdict::Same,
+            }
+        }
+        // In the middle of a `rep` each has stopped where it liked.
+        let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
+        if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
+            return Verdict::Partly(Short::Rep);
         }
         let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
         let (first, writes) = (&self.states[0], &self.writes);
-        Some(format!(
+        Verdict::Wrong(format!(
             "{wrong}\nat {:x}, left by {left:x?}, after {}\nfrom rflags {:x} gpr {:x?}\nto gpr {:x?}\nwrites {writes:x?}",
             s.rip,
             path.join("; "),
@@ -123,6 +204,12 @@ impl Trace {
         }
         if (t.rflags ^ s.rflags) & !(t.open & rflags::ARITHMETIC) != 0 {
             return Some(format!("flags: {:x} interpreted, {:x} generated, {:x} open", t.rflags, s.rflags, t.open));
+        }
+        if t.system != system(s) {
+            return Some(format!("CS and SS, and GS's bases: {:x?} interpreted, {:x?} generated", t.system, system(s)));
+        }
+        if t.held != s.blocked.after_sti {
+            return Some(format!("interrupts held back: {} interpreted, {} generated", t.held, s.blocked.after_sti));
         }
         let fpu = &self.images[t.image];
         for range in COMPARED {
@@ -161,12 +248,18 @@ impl Aside<'_, '_> {
         }
         if !self.writes.is_empty() {
             for (to, place) in into.iter_mut().zip(&places) {
-                if let Some((_, value)) = self.writes.iter().rev().find(|(w, _)| w == place) {
+                if let Some(value) = self.last.get(place) {
                     *to = *value;
                 }
             }
         }
         Ok(places)
+    }
+
+    fn keep(&mut self, places: &[u64], bytes: &[u8]) {
+        let each = || places.iter().copied().zip(bytes.iter().copied());
+        self.writes.extend(each());
+        self.last.extend(each());
     }
 
     fn cut<T>(&mut self, answer: T) -> T {
@@ -184,7 +277,7 @@ impl Env for Aside<'_, '_> {
     }
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
         let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut vec![0; from.len()])?;
-        self.writes.extend(places.into_iter().zip(from.iter().copied()));
+        self.keep(&places, from);
         Ok(())
     }
     fn update(
@@ -199,7 +292,7 @@ impl Env for Aside<'_, '_> {
         let mut bytes = [0; 16];
         let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut bytes[..size])?;
         if let Some(new) = f(u128::from_le_bytes(bytes)) {
-            self.writes.extend(places.into_iter().zip(new.to_le_bytes()));
+            self.keep(&places, &new.to_le_bytes()[..size]);
         }
         Ok(())
     }

@@ -142,7 +142,17 @@ pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
 /// window: what `act` acts on (#2429). Keys are given as [`observe_frame`] gives them, so a key
 /// suffixed `#n` there names the same node here. `None` when the window or the key is gone.
 pub fn locate<'a>(o: &'a Observation, window: i64, key: &str) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
-    let (i, _) = window_ids(o).into_iter().find(|&(_, id)| id == window)?;
+    locate_in(o, &window_ids(o), window, key)
+}
+
+/// [`locate`] with `o`'s windows and their ids given ([`window_ids`]).
+pub(super) fn locate_in<'a>(
+    o: &'a Observation,
+    order: &[(usize, i64)],
+    window: i64,
+    key: &str,
+) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
+    let (i, _) = order.iter().copied().find(|&(_, id)| id == window)?;
     let w = &o.windows[i];
     let mut keys = HashSet::new();
     find_keyed(&w.root, key, &mut keys).map(|n| (w, n))

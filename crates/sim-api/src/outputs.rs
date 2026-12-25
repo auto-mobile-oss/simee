@@ -1461,8 +1461,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
-            device?: string, skip_reason?: string, source?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
-            steps: [{index: number, tool: string, status: string, attempts: number, error?: string, skip_reason?: string}]}}]}"#,
+            device?: string, skip_reason?: string, source?: string, ignored?: [string], section?: {lock: string, device_count: number,
+            wait_ms: number, hold_ms: number, steps: [{index: number, tool: string, status: string, attempts: number, error?: string,
+            skip_reason?: string, ignored?: [string]}]}}]}"#,
     ),
     (
         "plan_suite",

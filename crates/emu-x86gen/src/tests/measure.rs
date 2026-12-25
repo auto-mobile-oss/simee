@@ -88,7 +88,7 @@ fn speed_translate() {
         // The first of generate's two steps.
         let start = Instant::now();
         blocks(code, |key, page| {
-            let (block, _) = super::super::decode(&Model::ANDROID, key, page);
+            let (block, _) = super::super::decode(HostCpu::default(), &Model::ANDROID, key, page);
             let len: usize = std::hint::black_box(&block).iter().map(|d| d.insn.len()).sum();
             if len == 0 { past(key, page) } else { len }
         });

@@ -29,7 +29,8 @@ pub fn kernel() -> Key {
 pub fn block(key: &Key, source: &[u8]) -> Option<(Unit, Counts)> {
     let (mut unit, mut counts) = (Unit::default(), Counts::default());
     TRACE.take();
-    generate_counting(HostCpu::default(), &Model::ANDROID_SHA_AES, key, Some(7), source, &mut unit, &mut counts).ok()?;
+    let host = HostCpu { tsc: true, ..HostCpu::default() };
+    generate_counting(host, &Model::ANDROID_SHA_AES, key, Some(7), source, &mut unit, &mut counts).ok()?;
     rules::check(&unit, key);
     rules::check_flags(&unit, &TRACE.take());
     Some((unit, counts))

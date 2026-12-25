@@ -716,6 +716,14 @@ for the current Android SDK License). So an SDK set up by Android Studio or `sdk
 flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
 license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
 
+**A JDK, for Gradle projects (#4396).** simee itself needs none, and `emu -provision-package` installs
+Android packages only. Building an app with Gradle (`simee build-app`, `./gradlew assembleDebug`,
+`connectedDebugAndroidTest`) needs a JDK on the `PATH` or in `JAVA_HOME`: JDK 17, which the Android
+Gradle plugin has needed since 8.0. `sudo apt-get install -y openjdk-17-jdk-headless` on Debian and Ubuntu,
+`brew install --cask temurin@17` on a Mac, `winget install EclipseAdoptium.Temurin.17.JDK` on Windows. A
+newer one works up to what the project's Gradle supports. `build_app` puts that command first in `errors` when
+the build found no JDK, or one it can't run on. A project built with Bazel can download its own.
+
 **System images by short name (#3673).** `simee tooling images [list|install|remove] [NAME...]`
 (API method `tooling_images`) names an image as `API[/tag]`: `36`, `36/play`
 (`google_apis_playstore`), `34/aosp` (`default`), `37.0/google_apis_ps16k`. The ABI is always the
@@ -870,7 +878,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-6`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-8`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1768,8 +1776,12 @@ The `virtio_snd` card binds (`/dev/snd/pcmC0D0p` and `pcmC0D0c`). `rotary` drive
 the focus that many rows, `press: down` and `up` went to the navigation bar and back, and `select` opened the row
 (`uiautomator dump` restarts that service and loses the focus, so read the focus some other way).
 
-**Not checked:** sound through `caremu` on card 0 (its mixer has no controls, which its init loop
-tolerates). EVS and the cluster display aren't modeled.
+Sound plays through the car's audio HAL (`caremu`) on card 0 (2026-12-25, #5142): a 1000 Hz and a 440 Hz tone, played with `AudioTrack` as
+media and as navigation guidance, came back in `audio_capture_start`'s file at 999.98 and 440.05 Hz and at the level they were written
+(peak 0.25), and neither the HAL nor `audioserver` restarted. It isn't clean yet: on a busy Mac, 9 of 14 runs of 5 s had 1 to 8 slips of
+about 15 ms, and a phone image had none in 4 (#5168). The card's mixer has only the two channel maps.
+
+**Not checked:** the microphone in a car. EVS and the cluster display aren't modeled.
 
 **Checked offline** against `system-images;android-34-ext9;android-automotive;arm64-v8a` r5
 (`scripts/inspect-image.py`, `emu -avd Car34 -dry-run`): the image ships `build.prop` beside it,

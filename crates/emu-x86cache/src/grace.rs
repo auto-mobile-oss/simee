@@ -45,6 +45,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, fence};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::{Timed, Wait};
+
 /// How often a waiter looks before it sleeps: a running vCPU takes a poll within about 150 ns
 /// (docs/research/x86-translator.md).
 const SPINS: u32 = 100;
@@ -102,7 +104,7 @@ pub struct Waiting<'a> {
 /// Keeps every other vCPU out of translated code until it is dropped.
 #[derive(Debug)]
 pub struct Exclusive<'a> {
-    _claim: Claim<'a>,
+    claim: Claim<'a>,
 }
 
 /// An exclusive step on its way: [`Claim::take`], then [`Claim::done`], both until they are true. Gives up when dropped.
@@ -170,9 +172,11 @@ impl Grace {
     /// Waits until the exclusive step is over.
     pub fn park(&self, cpu: usize) {
         self.assert_outside(Some(cpu));
+        let mut waits = Timed::new(Wait::Parked);
         let mut lock = self.lock();
         while self.stop.load(Relaxed) {
             self.cpus[cpu].owed.store(true, Relaxed);
+            waits.begin();
             lock = self.changed.wait(lock).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -205,11 +209,13 @@ impl Grace {
     /// each that is inside. Its next [`Inside::point`] tells it to leave.
     pub fn exclusive(&self, cpu: Option<usize>, poke: &dyn Fn(usize)) -> Exclusive<'_> {
         let mut claim = self.claim(cpu);
+        let mut waits = Timed::new(Wait::Exclusive);
         let mut lock = self.lock();
         let mut turn_ends = None;
         loop {
             if self.stop.load(Relaxed) {
                 turn_ends = None;
+                waits.begin();
                 lock = self.changed.wait(lock).unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
@@ -218,13 +224,14 @@ impl Grace {
             if claim.take(&lock, now < ends) {
                 break;
             }
+            waits.begin();
             lock = self.changed.wait_timeout(lock, ends - now).unwrap_or_else(PoisonError::into_inner).0;
         }
         drop(lock);
         claim.look();
         claim.left.iter().for_each(|&c| poke(c));
-        self.until(|| claim.done());
-        Exclusive { _claim: claim }
+        self.until(waits, || claim.done());
+        Exclusive { claim }
     }
 
     fn claim(&self, cpu: Option<usize>) -> Claim<'_> {
@@ -242,12 +249,13 @@ impl Grace {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns once `done`, which a change of some vCPU's number makes true.
-    fn until(&self, mut done: impl FnMut() -> bool) {
+    /// Returns once `done`, which a change of some vCPU's number makes true. `waits` begins when it isn't at once.
+    fn until(&self, mut waits: Timed, mut done: impl FnMut() -> bool) {
         for _ in 0..SPINS {
             if done() {
                 return;
             }
+            waits.begin();
             std::hint::spin_loop();
         }
         let mut lock = self.lock();
@@ -275,6 +283,13 @@ impl Grace {
     fn wake(&self) {
         drop(self.lock());
         self.changed.notify_all();
+    }
+}
+
+impl Exclusive<'_> {
+    /// The vCPU whose step it is goes in, alone. `None` for a thread that isn't a vCPU's.
+    pub fn enter(&mut self) -> Option<Inside<'_>> {
+        self.claim.cpu.map(|cpu| self.claim.grace.go_in(cpu))
     }
 }
 
@@ -312,7 +327,7 @@ impl Waiting<'_> {
 
     pub fn wait(mut self, poke: &dyn Fn(usize)) {
         self.left().for_each(poke);
-        self.grace.until(|| self.done());
+        self.grace.until(Timed::new(Wait::Grace), || self.done());
     }
 }
 
@@ -389,7 +404,7 @@ impl<'a> Claim<'a> {
     }
 
     pub fn try_finish(mut self) -> Result<Exclusive<'a>, Claim<'a>> {
-        if self.taken && self.done() { Ok(Exclusive { _claim: self }) } else { Err(self) }
+        if self.taken && self.done() { Ok(Exclusive { claim: self }) } else { Err(self) }
     }
 }
 
@@ -400,6 +415,22 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     const NOBODY: &dyn Fn(usize) = &|c| panic!("vCPU {c} was poked");
+
+    #[test]
+    fn whose_step_it_is_goes_in_alone() {
+        let g = Grace::new(2);
+        let mut step = g.exclusive(Some(0), NOBODY);
+        let inside = step.enter().expect("a vCPU's step");
+        assert_eq!(inside.cpu(), 0);
+        assert!(g.enter(1).is_none(), "the step isn't over");
+        let mut w = g.start(Some(1));
+        assert!(!w.done(), "it is inside as any other");
+        drop(inside);
+        assert!(w.done());
+        drop(step);
+        drop(g.enter(1).expect("it is over"));
+        assert!(g.exclusive(None, NOBODY).enter().is_none());
+    }
 
     #[test]
     fn only_a_vcpu_that_is_inside_is_waited_for() {
