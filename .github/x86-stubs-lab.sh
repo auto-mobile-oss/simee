@@ -6,7 +6,16 @@ bench() {
   "$RUNNER_TEMP/$1"
 }
 rust() {
-  cargo test --locked --release -p simee-emu-x86run --lib -- --ignored --nocapture --test-threads=1 speed
+  # As the crates were, and with the changes; then everything else there is to check of these.
+  for round in 1 2; do
+    for flags in "--cfg lab_before" ""; do
+      echo "## RUSTFLAGS=$flags"
+      RUSTFLAGS="$flags -A unexpected_cfgs" CARGO_TARGET_DIR="target/lab${flags//[^a-z]/}" cargo test --locked --release -p simee-emu-x86run -- --ignored --nocapture --test-threads=1 speed 2>&1 | grep -v "Compiling\|Download\|^running\|^$\|^ok$\|test result: ok. 0"
+    done
+  done
+}
+tests() {
+  RUSTFLAGS="-A unexpected_cfgs" CARGO_TARGET_DIR=target/lab cargo test --locked --release -p simee-emu-x86run -p simee-emu-x86gen -p simee-emu-x86soft 2>&1 | grep "test result\|FAILED\|failed\|panicked\|error"
 }
 kernel() {
   python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu \
@@ -84,6 +93,6 @@ RS
   echo "x86_64-unknown-linux-gnu: $(objdump -d "$RUNNER_TEMP/hard.o" | grep -c '%xmm' || true) lines with xmm; calls out:"; nm -u "$RUNNER_TEMP/hard.o"
   rustc -O --edition 2024 --crate-type lib --emit obj -C panic=abort -C target-feature=-sse,-sse2,+soft-float -o "$RUNNER_TEMP/none.o" "$RUNNER_TEMP/soft.rs" 2>&1 | head -12 || true
 }
-bench vector
 rust
+tests
 # Done, in run 51777280185: soft; kernel; reach "$(find target/dist/deps -name 'kernel-*' -type f -executable | head -1)"

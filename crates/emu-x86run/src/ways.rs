@@ -9,8 +9,8 @@ use emu_x86gen::area;
 
 use crate::area::{Area, own};
 
-const REASONS: usize = 10;
-const NAMES: [&str; REASONS] = ["?", "miss", "poll", "interpret", "exit", "indirect", "indirect poll", "fault", "kept", "leave"];
+const REASONS: usize = 11;
+const NAMES: [&str; REASONS] = ["?", "miss", "poll", "interpret", "exit", "indirect", "indirect poll", "fault", "kept", "leave", "refused"];
 const XMM: usize = area::STATE + offset::FPU + 160;
 const MXCSR: usize = area::STATE + offset::FPU + 24;
 

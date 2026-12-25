@@ -188,3 +188,46 @@ fn speed_of_the_runtime() {
     });
     measure("serialize", 5_000, || rig.code.serialize());
 }
+
+/// Loads that miss both tables, each filled in Rust with an entry that is at hand.
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_a_filled_miss() {
+    #[derive(Debug)]
+    struct Fills<'a>(&'a simee_emu_x86run::Memory, u64);
+    impl Blocks for Fills<'_> {
+        fn point(&self, _: u32) -> Option<(Key, Point)> {
+            Some((key(PC, USER), point(0, 0, FlagsAt::Host)))
+        }
+        fn block(&self, _: u32) -> Option<BlockId> {
+            None
+        }
+        fn fill(&self, area: &mut simee_emu_x86run::Area, _: u32, va: u64, _: emu_x86walk::Access) -> bool {
+            let (entry, physical) = USER_PAGE.entry(va, self.1, 0);
+            area.insert(va, entry, self.0.page(physical).expect("RAM"), false);
+            true
+        }
+    }
+    let mut rig = Rig::new();
+    let mut block = code!("980:", "mov r10, rcx", "mov r11d, 0x77777777", "call qword ptr gs:[{MISS}]", "mov r11, [r10 + r11]", "add rdx, r11",
+        "add rcx, 0x1000", "dec rbx", "jnz 980b", "call qword ptr gs:[{INTERPRET}]"; MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+    .to_vec();
+    put_word(&mut block, area::access(USER, 8, false, false));
+    let block = rig.simple(USER, &block);
+    let memory = rig.memory.clone();
+    let fills = Fills(&memory, 3);
+    // Four times what the second table holds.
+    const PAGES: u64 = 16384;
+    let all = measure("16,384 misses filled in Rust", 4, || {
+        let s = rig.area.registers_mut();
+        (s.gpr[1], s.gpr[2], s.gpr[3]) = (0x10_0000_0000, 0, PAGES);
+        assert_eq!(rig.area.run(&rig.code, &rig.memory, &fills, block), Left::Interpret);
+        assert_eq!(rig.area.registers().gpr[2], PAGES * (3 << 16));
+    });
+    let mut va = 0x10_0000_0000;
+    let insert = measure("the insert of these alone", 100_000, || {
+        va = 0x10_0000_0000 | (va + 0x1000) & 0x3ff_ffff;
+        assert!(fills.fill(&mut rig.area, 0, va, emu_x86walk::Access { kind: emu_x86walk::Operation::Read, by: emu_x86walk::By::User }));
+    });
+    println!("a miss filled in Rust, without the insert\t{:.1} cycles", all / PAGES as f64 - insert);
+}

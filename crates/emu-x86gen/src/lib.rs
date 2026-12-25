@@ -327,6 +327,7 @@ pub fn generate_counting(
         mode: key.mode,
         held: false,
         x87: false,
+        computed: false,
         cold: Vec::with_capacity(16),
     };
     g.tally_block(&block);
@@ -415,6 +416,8 @@ struct Gen<'a> {
     held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
+    /// It has set [`area::COMPUTED`].
+    computed: bool,
     cold: Vec<OutOfLine>,
 }
 
@@ -451,6 +454,9 @@ pub mod area {
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     /// The tag of a kept entry that holds nothing.
     pub const KEPT_EMPTY: u64 = 1 << 63;
+
+    /// A byte that a block sets to 1 before its first instruction that may change MXCSR: the way out stores MXCSR only then.
+    pub const COMPUTED: usize = 0x858;
 
     /// Where the stubs' addresses are.
     pub mod stub {

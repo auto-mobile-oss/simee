@@ -75,7 +75,9 @@ pub(crate) mod own {
     pub const BOTH: usize = RUNTIME + 0xc0;
     /// Seven words that the stub for `rep movs` keeps registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
-    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
+    /// The `Going` of the `go` that entered, for the miss stub.
+    pub const GOING: usize = RUNTIME + 0x100;
+    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= GOING && GOING + 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -353,6 +355,8 @@ impl Area {
         }
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
+        // What Rust's code asks for, and MXCSR's flags are anybody's.
+        area.put32(own::HOST_MXCSR, 0x1f80);
         area.hold_interrupt(true);
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
@@ -1010,6 +1014,12 @@ impl Area {
     pub(crate) fn learn_calls(&mut self) {
         let s = self.registers();
         let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
+        // Word by word: a `memcmp` would load the six, which were just stored, in one piece and wait until they are in the cache.
+        #[cfg(not(lab_before))]
+        if self.calls.as_ref().is_some_and(|c| c.iter().zip(&from).fold(0, |all, (a, b)| all | std::hint::black_box(a ^ b)) == 0) {
+            return;
+        }
+        #[cfg(lab_before)]
         if self.calls == Some(from) {
             return;
         }

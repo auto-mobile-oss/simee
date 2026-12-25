@@ -31,6 +31,8 @@ pub(crate) mod reason {
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
+    /// As `MISS`, and `fill` has said no already.
+    pub const REFUSED: u32 = 10;
 }
 
 unsafe extern "C" {
@@ -100,7 +102,9 @@ std::arch::global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    ".if {BEFORE}",
     "stmxcsr gs:[{HOST_MXCSR}]",
+    ".endif",
     "mov gs:[{HOST_RSP}], rsp",
     // Back into a block that had the x87 registers: with SSE's in one.
     "cmp dword ptr gs:[{X87}], 0",
@@ -109,12 +113,17 @@ std::arch::global_asm!(
     "fxrstor64 gs:[{FPU}]",
     "jmp 17f",
     "15:",
+    ".if {BEFORE}",
     // Loading MXCSR is slow, so only one that isn't there already.
     "mov eax, gs:[{HOST_MXCSR}]",
     "cmp eax, gs:[{FPU} + 24]",
     "je 13f",
     "ldmxcsr gs:[{FPU} + 24]",
     "13:",
+    ".else",
+    // Loading takes 2 cycles, storing the host's to compare 15.
+    "ldmxcsr gs:[{FPU} + 24]",
+    ".endif",
     ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
     "movaps xmm\\n, gs:[{FPU} + 160 + 16 * \\n]",
     ".endr",
@@ -158,6 +167,7 @@ std::arch::global_asm!(
     "mov gs:[{SAVE} + 8], rcx",
     "mov gs:[{SAVE} + 16], rdx",
     "inc qword ptr gs:[{MISSES}]",
+    "86:",
     // Does it cross the page's end?
     "mov eax, r10d",
     "and eax, 0xfff",
@@ -265,6 +275,56 @@ std::arch::global_asm!(
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
     "jmp 82f",
     "81:",
+    ".if {BEFORE} == 0",
+    "cmp dword ptr gs:[{X87}], 0",
+    "jne 84f",
+    // Calls Rust from here: rbx, rbp and r12 to r15 stay where they are, as in any function, and the block's call stays in the CPU's
+    // list of returns. rax, rcx and rdx are in SAVE.
+    "mov gs:[{R10}], r10",
+    "mov gs:[{R11}], r11",
+    "mov gs:[{GPR} + 8 * 6], rsi",
+    "mov gs:[{GPR} + 8 * 7], rdi",
+    "mov gs:[{GPR} + 8 * 8], r8",
+    "mov gs:[{GPR} + 8 * 9], r9",
+    // `fill` puts the return address back, wherever the stack begins by then.
+    "pop rax",
+    "mov gs:[{SITE}], rax",
+    ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+    "movaps gs:[{FPU} + 160 + 16 * \\n], xmm\\n",
+    ".endr",
+    "cmp byte ptr gs:[{COMPUTED}], 0",
+    "je 87f",
+    "stmxcsr gs:[{FPU} + 24]",
+    "87:",
+    "mov eax, gs:[{FPU} + 24]",
+    "xor eax, gs:[{HOST_MXCSR}]",
+    "test eax, 0xffc0",
+    "jz 88f",
+    "ldmxcsr gs:[{HOST_MXCSR}]",
+    "88:",
+    "mov gs:[{RETURN_SP}], rsp",
+    "mov rsp, gs:[{HOST_RSP}]",
+    // The entry left it 8 off.
+    "sub rsp, 8",
+    "mov rdi, gs:[{GOING}]",
+    "call {FILL}",
+    "mov rsp, gs:[{RETURN_SP}]",
+    "ldmxcsr gs:[{FPU} + 24]",
+    ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+    "movaps xmm\\n, gs:[{FPU} + 160 + 16 * \\n]",
+    ".endr",
+    "mov r9, gs:[{GPR} + 8 * 9]",
+    "mov r8, gs:[{GPR} + 8 * 8]",
+    "mov rdi, gs:[{GPR} + 8 * 7]",
+    "mov rsi, gs:[{GPR} + 8 * 6]",
+    "mov r10, gs:[{R10}]",
+    "mov r11, gs:[{R11}]",
+    "test al, al",
+    "jnz 86b",
+    "mov dword ptr gs:[{REASON}], {REFUSED}",
+    "jmp 82f",
+    "84:",
+    ".endif",
     "mov dword ptr gs:[{REASON}], {MISS}",
     "82:",
     "mov rdx, gs:[{SAVE} + 16]",
@@ -346,7 +406,12 @@ std::arch::global_asm!(
     ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
     "movaps gs:[{FPU} + 160 + 16 * \\n], xmm\\n",
     ".endr",
+    ".if {BEFORE} == 0",
+    "cmp byte ptr gs:[{COMPUTED}], 0",
+    "je 97f",
+    ".endif",
     "stmxcsr gs:[{FPU} + 24]",
+    "97:",
     // Bits 5:0 are flags, which a function may leave as it likes (SysV x86-64 3.2.1).
     "mov eax, gs:[{FPU} + 24]",
     "xor eax, gs:[{HOST_MXCSR}]",
@@ -605,6 +670,11 @@ std::arch::global_asm!(
     "mov rax, gs:[{KEEP}]",
     "ret",
     ".popsection",
+    BEFORE = const cfg!(lab_before) as i32,
+    COMPUTED = const area::COMPUTED,
+    GOING = const own::GOING,
+    REFUSED = const reason::REFUSED,
+    FILL = sym fill,
     HOST_MXCSR = const own::HOST_MXCSR,
     HOST_RSP = const own::HOST_RSP,
     RETURN_SP = const own::RETURN_SP,
@@ -707,6 +777,35 @@ pub(crate) fn set_gs(view: *mut u8) {
     }
 }
 
+/// What the miss stub needs of the [`Area::go`] that entered.
+struct Going<'a> {
+    area: *mut Area,
+    code: &'a CodeMemory,
+    memory: &'a Memory,
+    blocks: &'a dyn Blocks,
+    /// The last miss that was filled.
+    last: Option<(u64, Access)>,
+}
+
+/// Called by the miss stub on the stack of the `go` that entered, with the guest's vector registers stored. True: look again.
+///
+/// # Safety
+///
+/// `going` is that `go`'s, which waits in its entry and uses none of it.
+unsafe extern "C" fn fill(going: *mut Going<'_>) -> bool {
+    // SAFETY: the caller's.
+    let (going, area) = unsafe { (&mut *going, &mut *(*going).area) };
+    // Outside, for a thread that waits until this one has been: it may be this one.
+    going.code.left(&area.pages);
+    let filled = area.filled(going.code, going.blocks, &mut going.last);
+    if filled {
+        area.obey(going.memory);
+    }
+    area.push_return(area.get(own::SITE));
+    going.code.entering(&area.pages);
+    filled
+}
+
 /// The FXSAVE image's x87 part: the bytes before MXCSR, and the registers (SDM volume 1, table 10-2).
 const X87_HEAD: std::ops::Range<usize> = 0..24;
 const X87_REGISTERS: std::ops::Range<usize> = 32..160;
@@ -726,6 +825,7 @@ impl Area {
         self.put(own::FLAGS, ax.into());
         self.learn_calls();
         self.obey(memory);
+        self.put(area::COMPUTED, 0);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
     }
 
@@ -742,6 +842,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.put(area::COMPUTED, 0);
         Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
     }
 
@@ -762,6 +863,8 @@ impl Area {
         self.obey(memory);
         // Through the stub, as if the block had called it again: r10 and r11 are still in the area.
         self.push_return(resume.site);
+        // The block may have marked it, and won't again.
+        self.put(area::COMPUTED, 1);
         Some(self.go(code, memory, blocks, stubs()[0].1, resume.x87, simee_x86run_reenter))
     }
 
@@ -776,8 +879,10 @@ impl Area {
         mut enter: unsafe extern "C" fn(),
     ) -> Left {
         self.ready();
-        let mut last = None;
+        let mut going = Going { area: std::ptr::null_mut(), code, memory, blocks, last: None };
         loop {
+            going.area = self;
+            self.put(own::GOING, (&raw mut going).addr() as u64);
             self.put32(own::X87, x87.into());
             self.put(area::stub::X87, x87_stub(x87) as u64);
             self.put(own::ENTER_AT, at as u64);
@@ -807,7 +912,7 @@ impl Area {
                     self.count_again();
                     at = stubs()[4].1;
                 }
-                reason::MISS if self.filled(code, blocks, &mut last) => {
+                reason::MISS if self.filled(code, blocks, &mut going.last) => {
                     self.count_again();
                     self.obey(memory);
                     self.push_return(self.get(own::SITE));
@@ -877,7 +982,7 @@ impl Area {
         s.rip = key.pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
         match why {
-            reason::MISS => {
+            reason::MISS | reason::REFUSED => {
                 self.resume = Some(Resume { site: site as u64, begun: code.begun(offset), x87 });
                 let (va, access) = self.missed();
                 Left::Miss { va, access }
@@ -1092,6 +1197,73 @@ mod tests {
                 a.resume = None;
                 let ax = flags::to_ax(a.registers().rflags);
                 a.put(own::FLAGS, ax.into());
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  of that: which code", Box::new(|a| {
+                a.adopt_code(&code);
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  of that: `resume = None`", Box::new(|a| {
+                a.resume = None;
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  of that: RFLAGS read and turned", Box::new(|a| {
+                black_box(flags::to_ax(a.registers().rflags));
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  of that: a constant stored in 8 bytes", Box::new(|a| {
+                a.put(own::FLAGS, 0x200);
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  of that: a constant stored in 4 bytes", Box::new(|a| {
+                a.put32(own::FLAGS, 0x200);
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("  of that: RFLAGS turned, and stored in 4 bytes", Box::new(|a| {
+                let ax = flags::to_ax(a.registers().rflags);
+                a.put32(own::FLAGS, ax.into());
                 a.ready();
                 a.put32(own::X87, 0);
                 a.put(area::stub::X87, x87_stub(false) as u64);

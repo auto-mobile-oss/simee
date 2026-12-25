@@ -144,6 +144,11 @@ pub(crate) fn calculates(raw: &Raw) -> bool {
     }
 }
 
+/// Whether it may change MXCSR: the flags of a calculation, or all of it.
+pub(crate) fn changes_mxcsr(d: &Decoded) -> bool {
+    is_one(&d.insn, &d.raw) && (d.insn.op() == Op::Ldmxcsr || calculates(&d.raw))
+}
+
 /// Whether a 16-byte operand has to be aligned (SDM 1, 4.1.1 and 12.10.4).
 fn must_align(op: Op) -> bool {
     use Op::*;

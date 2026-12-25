@@ -687,6 +687,13 @@ impl Gen<'_> {
             self.call(area::stub::X87);
             self.x87 = true;
         }
+        if !self.computed && crate::vector::changes_mxcsr(d) && !cfg!(lab_before) {
+            // mov byte ptr gs:[COMPUTED], 1, which leaves the flags.
+            let mut mark = [0x65, 0xc6, 0x04, 0x25, 0, 0, 0, 0, 1];
+            mark[4..8].copy_from_slice(&(area::COMPUTED as u32).to_le_bytes());
+            self.asm.bytes(&mark);
+            self.computed = true;
+        }
         match d.shape.kind {
             Kind::Nop | Kind::Flow(_) => {}
             Kind::Constant(value) => {
