@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [1, 2, 3]
+        turn: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -59,3 +59,47 @@ jobs:
           echo "::group::annotated"
           perf annotate -i perf.data --stdio -l --percent-limit 1 2>/dev/null | grep -E '^ +[0-9]+\.[0-9]+ |Percent|^ +: +[0-9a-f]+ <' | awk '/Percent/ || $1 >= 0.7' | cut -c1-190
           echo "::endgroup::"
+
+  # As in x86-links.yml, but often enough to get CPUs of both makers.
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - name: Build both
+        run: |
+          before=$(git merge-base HEAD origin/work/x86-links)
+          git worktree add --detach "$RUNNER_TEMP/before" "$before"
+          cp crates/emu-x86soft/tests/speed.rs "$RUNNER_TEMP/before/crates/emu-x86soft/tests/speed.rs"
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/after"
+          for side in before after; do
+            bin=$(cd "$RUNNER_TEMP/$side" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" cargo test --locked --profile dist -p simee-emu-x86soft --test speed --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep "/speed-")
+            cp "$bin" "$RUNNER_TEMP/speed-$side"
+          done
+      - name: Five rounds, by turns
+        run: |
+          for round in 1 2 3 4 5; do
+            for side in before after; do
+              "$RUNNER_TEMP/speed-$side" --ignored --nocapture --test-threads 1 | grep -o 'Translate: .*' | sed "s/^/$round $side /" | cut -c1-170
+            done
+          done
+
+  # Each of these has to make a test fail.
+  broken:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: python3 -I scripts/ci/x86-links-miss-broken.py
