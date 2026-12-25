@@ -175,7 +175,7 @@ impl Interpreter {
     /// A CPU with this many physical address bits, which `cpuid` tells.
     pub fn new(physical_bits: u8) -> Interpreter {
         let machine = Machine {
-            memory: Physical(memory),
+            memory: Physical(image()),
             model: CpuModel::android(physical_bits, None),
             ports: Vec::new(),
             cr8: 0,
