@@ -12533,7 +12533,7 @@
     },
     {
       "deprecated": null,
-      "description": "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
+      "description": "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
       "input_schema": {
         "properties": {
           "action": {

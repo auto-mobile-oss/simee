@@ -1164,7 +1164,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "share_sheet",
         r#"{kind?: "android_intentresolver"|"android_legacy"|"ios_activity_view_controller", collapsed?: boolean,
             targets?: [{label: string, title: string, kind: "app"|"direct"|"action", app_id?: string, position?: object, suggested?: boolean, bounds: object}],
-            selected?: object, closed?: boolean, choices?: string[], backend_used?: "native"|"stock", fallback_reason?: string}"#,
+            selected?: object, closed?: boolean, choices?: [string], backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "set_ui_state",
