@@ -262,6 +262,10 @@ fn questions_about_a_selector_answer_in_zf() {
             ram.poke(GDT + u64::from(selector) + 13, &[1]);
             ok(&mut s, &mut ram, &[0x0f, op, 0xc8]);
             assert_eq!(s.rflags & rflags::ZF, 0, "{op} {selector:x}");
+            // Compatibility mode only looks there for a gate.
+            s.seg[seg::CS] = Segment { selector: KCODE32, attrs: 0xc09b, ..s.seg[seg::CS] };
+            ok(&mut s, &mut ram, &[0x0f, op, 0xc8]);
+            assert_eq!(s.rflags & rflags::ZF != 0, selector != GATE, "{op} {selector:x}");
         }
     }
     // Real mode has none of them.
@@ -324,7 +328,6 @@ fn a_far_jump_checks_its_code_segment() {
     for (selector, offset, wrong) in [
         (KCODE, 0xffff_8000_0000_0000, None),
         (KCODE, 1 << 47, Some(GP0)),
-        (KCODE32, 0x1_0000_0000, Some(GP0)),
         (KCODE32, 0xffff_ffff, None),
         (KCODE16, 0x1_0000, Some(GP0)),
         (KCODE | 3, 0, Some(gp(KCODE))),
@@ -346,6 +349,11 @@ fn a_far_jump_checks_its_code_segment() {
             assert_eq!((s.seg[seg::CS].selector, s.rip, s.gpr[4]), (selector, offset, STACK));
         }
     }
+    // Bits 63:32 of an offset into 32-bit code are ignored.
+    let (mut s, mut ram) = kernel();
+    point(&mut s, &mut ram, KCODE32, 0x1234_0000_5000);
+    goes(&mut s, &mut ram, &far(JMP));
+    assert_eq!(s.rip, 0x5000);
     // Conforming code runs at its caller's CPL, which its RPL then says.
     let (mut s, mut ram) = user_mode();
     point(&mut s, &mut ram, CONFORMING, 0x5000);
@@ -456,6 +464,22 @@ fn a_return_to_an_outer_level_takes_the_inner_levels_segments() {
     assert_eq!(s.seg[seg::DS], Segment::default());
     assert_eq!([seg::GS, seg::ES, seg::FS].map(|n| s.seg[n].selector), [0, UDATA, CONFORMING]);
     assert_eq!(s.seg[seg::GS].base, 0x9999);
+}
+
+#[test]
+fn a_far_return_reads_two_bytes_of_a_selector_and_frees_on_the_new_codes_stack() {
+    // retf from 32-bit code, with nothing behind the selector's two bytes.
+    let (mut s, mut ram) = compatibility();
+    ram.poke(STACK, &0x5000u32.to_le_bytes());
+    ram.poke(STACK + 4, &UCODE.to_le_bytes());
+    ram.no_read.extend(STACK + 6..STACK + 16);
+    let mut wide = s.clone();
+    goes(&mut s, &mut ram, &[0xcb]);
+    assert_eq!((s.rip, s.gpr[4], s.is_64bit()), (0x5000, STACK + 8, true));
+    // retf 0xfff0 from a 16-bit stack to 64-bit code: the pointer passes 64 KiB.
+    wide.seg[seg::SS] = Segment { selector: USTACK16, attrs: 0xf3, limit: 0xffff, base: 0 };
+    goes(&mut wide, &mut ram, &[0xca, 0xf0, 0xff]);
+    assert_eq!(wide.gpr[4], STACK + 8 + 0xfff0);
 }
 
 #[test]

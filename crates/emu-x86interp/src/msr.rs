@@ -124,7 +124,8 @@ fn write<E: Env>(s: &mut CpuState, env: &mut E, number: u32, value: u64) -> Resu
                 env.flush(s, Flush::All);
             }
         }
-        msr::IA32_STAR => s.msr.star = value,
+        // The low half is AMD's, for 32-bit code. Here it is reserved (SDM figure 6-14).
+        msr::IA32_STAR => s.msr.star = only(!0xffff_ffff)?,
         msr::IA32_LSTAR => s.msr.lstar = address?,
         msr::IA32_CSTAR => s.msr.cstar = address?,
         msr::IA32_FMASK => s.msr.sfmask = only(0xffff_ffff)?,
