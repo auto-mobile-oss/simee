@@ -504,13 +504,33 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
 // ---- Which calls are wrapped ---------------------------------------------------------------------
 
 #[test]
-fn only_act_tap_and_swipe_on_the_main_display_are_wrapped() {
+fn only_input_on_the_main_display_is_wrapped() {
     assert!(wanted("tap", &json!({"wait_settled": true})));
     assert!(wanted("act", &json!({"system_alerts": "allow"})));
     assert!(wanted("swipe", &json!({"system_alerts": "report"})));
-    assert!(!wanted("button", &json!({"wait_settled": true})));
+    for method in ["type", "key", "button", "drag_and_drop", "drag_path", "pinch", "multi_touch"] {
+        assert!(wanted(method, &json!({"system_alerts": "allow"})), "{method}");
+        assert!(!wanted(method, &json!({"system_alerts": "allow", "display": "outer"})), "{method}");
+    }
+    assert!(!wanted("scroll", &json!({"system_alerts": "allow"})));
     assert!(!wanted("tap", &json!({"wait_settled": true, "display": "car"})), "another display's tree is not the one that moved");
     assert!(wanted("tap", &json!({"wait_settled": true, "display": "main"})));
+}
+
+/// The gate knows no method by name (#4785): a drag on Android, whose own answer is null, answers the
+/// alert that is up before it, and a button on iOS reports it.
+#[test]
+fn a_drag_and_a_button_see_alerts_too() {
+    let st = state();
+    st.lock().expect("state").alert_up = true;
+    let mut s = session(&st);
+    let r = run(&mut s, PIXEL, "drag_path", &json!({"system_alerts": "allow"}), &|_, _| Ok(Value::Null)).expect("drag");
+    assert_eq!(r["system_alerts"]["before"]["answered"][0]["button"], "While using the app", "{r}");
+    let st = iphone();
+    st.lock().expect("state").alert_up = true;
+    let r = on_iphone("button", json!({"system_alerts": "report"}), &st, nothing).expect("button");
+    let left = r["system_alerts"]["before"]["warnings"][0].as_str().expect("the alert is reported");
+    assert!(left.contains("Allow While Using App"), "{left}");
 }
 
 // ---- iOS (#4560) ------------------------------------------------------------------------------------

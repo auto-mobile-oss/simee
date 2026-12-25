@@ -10,3 +10,5 @@ Android 11+, and `pointer` there is a mouse hover. `biometric` has `status` on b
 `unenroll` on Android, which removes every fingerprint. `fold` takes `rear-display` where the
 device's states offer it, and `rotary` turns and presses an Android Automotive device's rotary
 controller.
+`type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` take
+`system_alerts` as `tap` and `swipe` do, and a device's `system_alert_policy` now applies to them.
