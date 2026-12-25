@@ -48,6 +48,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     Some(match name {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
+        "touches" if method == "record_calls" => Bool,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
@@ -67,6 +68,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "selector" if method == "wait_for" => Obj,
         "for" if method == "wait_for" => Str,
         // A form (#4776): each field is {selector, value} or {selector, selected}.
+        // fault_state (#2514): the kill profiles listed.
+        "profiles" if method == "fault_state" => Bool,
+        // integrity (#2514).
+        "preset" if method == "integrity" => Str,
+        "signals" if method == "integrity" => Obj,
+        "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
         "screen" if method == "navigate_to" => Str,
@@ -147,13 +154,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore" if method == "device_resources" => Bool,
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
         // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
         "spec" => Doc,
         "patch" => Objects,
-        "base_revision" | "after_sequence" => Int,
+        "base_revision" | "after_sequence" | "advance_time_ms" => Int,
+        "event" | "call" | "icon" if method == "prototype" => Str,
+        "data" | "outcome" if method == "prototype" => Obj,
+        "assets" if method == "prototype" => Objects,
+        "pin" if method == "prototype" => Bool,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -268,8 +280,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mask" if method == "screenshot_compare" => Objects,
         // A named baseline (#4772): `target` is an identifier or a rectangle.
         "mode" if method == "screenshot_compare" => Str,
+        // CtrlProxy's input method (#2516).
+        "keyboard_profile" => Str,
         "target" if method == "screenshot_compare" => Doc,
         "pixel_ratio" => Num,
+        "requires" if method == "manufacturer_profile" => Strings,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
@@ -373,12 +388,15 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
         // notification_post (#2471): the notification's title.
-        "title" if method == "notification_post" => Str,
+        "title" if matches!(method, "notification" | "notification_post") => Str,
+        // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
+        "contains" | "reply" if method == "notification" => Str,
+        "picture" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
         // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
-        "slot" if method == "wear" => Int,
+        "slot" | "index" if method == "wear" => Int,
         "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
@@ -409,6 +427,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "categories" | "domains" => Strings,
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
+        // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
+        "accept_prompt" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
@@ -473,9 +493,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
-        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
-        | "existing" | "model" => Str,
+        | "display" | "coordinate_space" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network"
+        | "wifi_mode" | "cellular_mode" | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern"
+        | "appearance" | "restore" | "to" | "from" | "existing" | "model" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
@@ -543,7 +563,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bodies" | "reveal" => Bool,
         // network_flows: a listing with its log window, and the host and process to keep.
         "page" if method == "network_flows" => Bool,
-        "host" | "process" if method == "network_flows" => Str,
+        "host" | "process" | "status" if matches!(method, "network_flows" | "network_stats") => Str,
+        "min_ms" if matches!(method, "network_flows" | "network_stats") => Int,
+        "min_requests" if method == "network_stats" => Int,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
         // network_release (#709): what to change when it lets a held request or response go.
@@ -627,6 +649,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
+        // device_resources (#2519): group name to on or off.
+        "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)
@@ -857,8 +884,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
 /// form needs.
-const REQUIRED: &[(&str, &[&str])] =
-    &[("touchpad", &["device", "x", "y"]), ("stylus", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
+const REQUIRED: &[(&str, &[&str])] = &[("touchpad", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
 
 /// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
 /// Android dispatcher reads `package` as `bundle_id` and refuses both at once.
@@ -1332,10 +1358,8 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
-        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
-        let open_url = schema("open_url");
-        assert!(open_url["properties"].get("package").is_none());
-        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
+        // `open_url`'s `bundle_id` is both platforms' (#4472): the app that gets the link.
+        assert_eq!(schema("open_url")["required"], json!(["device", "url"]));
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 
@@ -1424,7 +1448,7 @@ mod tests {
         assert_eq!(schema("audio_route")["required"], json!(["device", "scope", "uid"]));
         let rotary = schema("rotary");
         assert_eq!(rotary["required"], json!(["device"]));
-        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`");
+        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`, `press`");
         assert_eq!(one_of("fold"), [["folded", "angle", "posture"]]);
         assert_eq!(one_of("console"), [["command", "commands"]]);
         assert_eq!(one_of("write"), [["text", "base64"]]);
@@ -1464,10 +1488,11 @@ mod tests {
         // required alone; each says it goes with the other.
         assert_eq!(schema("pointer")["required"], json!(["device", "x", "y"]));
         assert_eq!(schema("rotary")["required"], json!(["device"]));
-        assert_eq!(one_of("rotary"), [["ticks", "delta"]]);
-        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`");
+        assert_eq!(one_of("rotary"), [["ticks", "delta", "press"]]);
+        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`, `press`");
         let stylus = schema("stylus");
-        assert_eq!(stylus["required"], json!(["device", "x", "y"]));
+        assert_eq!(stylus["required"], json!(["device"]));
+        assert_eq!(one_of("stylus"), [["x", "points"]]);
         assert_eq!(
             (stylus["properties"]["button"]["type"].clone(), stylus["properties"]["pressure"]["type"].clone()),
             (json!("boolean"), json!("integer"))
@@ -1515,6 +1540,11 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "trace" | "trace_start") => {
+                let mut p = p.clone();
+                p["duration_s"] = json!(1);
+                text(crate::trace::options(method, platform, &p))
+            }
             (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
@@ -1598,6 +1628,15 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "notification") => {
+                let mut p = p.clone();
+                p["action"] = json!("find");
+                p["title"] = json!("Ada");
+                for k in ["button", "reply"] {
+                    p.as_object_mut().and_then(|o| o.remove(k));
+                }
+                text(crate::notification::Request::parse(&p))
             }
             (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
             (_, "navigate_to") => {

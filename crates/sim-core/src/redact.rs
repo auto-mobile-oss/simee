@@ -54,6 +54,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
         "notification_post" => &["text", "title"],
+        "notification" => &["text", "title", "contains", "reply"],
         // What is spoken into the WAV, and later into the microphone (#4625).
         "audio_synthesize" => &["text"],
         // A key press is a character of typed text: a PIN typed key by key is a run of them, as in a
@@ -62,6 +63,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         // Rows a provider is given and extras an intent or a launch carries: a shared text, a message body (#4625).
         "content" => &["values", "extras"],
         "intent" | "launch" => &["extras"],
+        // Contacts, calls and messages: made up, but nothing says so (#2512).
+        "seed" => &["contacts", "calendar", "call_log", "sms_inbox"],
         // Values bound into a SQL statement and what a held request is edited to (#4625).
         "db_query" | "db_exec" => &["params"],
         "network_release" => &["edit"],
@@ -126,7 +129,12 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("content", "uri", "a content:// URI; credentials in it are masked by scrub_string"),
     ("content", "where", "a selection clause naming columns"),
     ("connectivity", "data", "a boolean"),
+    ("prototype", "data", "a simulated platform event's payload, not typed text"),
+    ("prototype", "label", "a name the caller gives a saved prototype, shown under its icon"),
+    ("prototype", "pin", "a boolean: whether to ask for a home-screen shortcut"),
+    ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
+    ("prototype_export", "spec", "a prototype's design document, not typed text"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),
     ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string"),

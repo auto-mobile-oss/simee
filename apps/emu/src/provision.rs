@@ -440,7 +440,7 @@ fn install_fork(sdk: &Sdk, opts: &Opts) -> Result<()> {
         println!("  sha256 {}", asset.sha256);
         println!("  over   {} (Google's lib64, the fallback)", fork::overlay_base(root));
         if let Some(a) = lvp_asset {
-            let d = fork::download_of(&lavapipe.release, a, &fork::base_url());
+            let d = fork::download_of(&lavapipe.release, a, &fork::lavapipe_base_url());
             println!("  lavapipe {} (Mesa {}, LLVM {})", lavapipe.release, lavapipe.mesa, lavapipe.llvm);
             println!("    url    {}", d.url);
             println!("    size   {} ({})", d.size, emu_sdk::format_size(d.size));
@@ -458,7 +458,7 @@ fn install_fork(sdk: &Sdk, opts: &Opts) -> Result<()> {
         if let Some(a) = lvp_asset {
             println!("  with lavapipe {} ({}, {})", lavapipe.release, a.file, emu_sdk::format_size(a.size));
         }
-        let i = sdk.install_renderer_fork(&pin, Some(&lavapipe), host, &fork::base_url())?;
+        let i = sdk.install_renderer_fork(&pin, Some((&lavapipe, &fork::lavapipe_base_url())), host, &fork::base_url())?;
         println!("installed renderer fork {} at {} (over {})", pin.release, i.lib64().display(), i.marker.base);
     }
     if let Some(c) = renderer::choose_lenient(root) {

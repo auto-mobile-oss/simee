@@ -243,7 +243,8 @@ impl Dev {
                 s.sync()?;
             } else if service == "localabstract:simee-ui" {
                 // The UI server: every request frame is answered with a `pong`, until the host closes.
-                while s.need(s.inbox.len() + 1)? {
+                // A request may come before the ack of the last answer: `write` then took it already (#5022).
+                while !s.inbox.is_empty() || s.need(1)? {
                     s.inbox.clear();
                     s.write(&sim_a11y::wire::encode_frame(br#"{"t":"pong","up":7}"#)?)?;
                 }
@@ -916,7 +917,7 @@ fn commands_and_guest_sockets_offer_small_payloads_and_files_large_ones() {
 fn a_connection_dropped_after_the_agent_took_the_request_is_retried_only_when_repeatable() {
     use crate::settings_agent::exchange;
     let read = sim_core::app_ops::Command::DumpNotification.agent_request();
-    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into() }.agent_request();
+    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None }.agent_request();
     for (request, repeatable) in [(read, true), (post, false)] {
         assert_eq!(sim_core::settings_provider::agent_repeatable(&request), repeatable, "{request}");
         let adbd = FakeAdbd::start(Opts { drop_first_abstract: true, ..Opts::default() });

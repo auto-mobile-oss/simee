@@ -787,6 +787,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced-x86"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -923,6 +932,12 @@ dependencies = [
  "libc",
  "vmm-sys-util",
 ]
+
+[[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
@@ -2193,6 +2208,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86cache"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86gen",
+ "simee-emu-x86math",
+]
+
+[[package]]
+name = "simee-emu-x86cpu"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86dec"
+version = "0.5.1"
+dependencies = [
+ "iced-x86",
+]
+
+[[package]]
+name = "simee-emu-x86gen"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86math",
+]
+
+[[package]]
+name = "simee-emu-x86math"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-x86walk"
 version = "0.5.1"
 
@@ -2248,6 +2299,7 @@ dependencies = [
  "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
+ "simee-winpipe",
 ]
 
 [[package]]
@@ -2323,6 +2375,9 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86gen",
  "simee-encode",
  "simee-host",
  "simee-mcp",

@@ -13,6 +13,7 @@ pub mod a11y;
 pub mod adb;
 pub mod apps;
 pub mod audio;
+mod ble;
 pub mod certs;
 mod clock;
 /// The clock hook, for tests of crates above this one (`clock::jump_when`).
@@ -44,6 +45,7 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod perfetto;
 pub mod physical;
 pub mod procs;
 pub mod profile;
@@ -603,7 +605,7 @@ impl Android {
             Selection::None => {
                 physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
             }
-            Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
+            Selection::Ambiguous => Err(sim_core::device::ambiguous(&infos, query, "a UDID")),
         }
     }
 

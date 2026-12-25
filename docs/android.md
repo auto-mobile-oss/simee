@@ -867,7 +867,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-the same fork under its own tag, `lavapipe-26.2.8-3`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-4`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1339,6 +1339,14 @@ rootcanal, as stock emulators on one host do (#435, #1454).
 - **Failure**: a group whose netsimd can't be started or reached prints why and boots with the
   built-in controller. A link that drops (netsimd restarted) reconnects every 500 ms and sends the
   device again; the guest's stack restarts its controller as it does on stock.
+- **A simulated BLE peripheral** (#2524): `ble_peripheral` (console `ble start|set|status|stop`) puts one
+  in the guest's radio range as one more device in the group, with a name, an address and GATT services of the
+  caller's (`emu_vmm::bt::ble`). Without a group there is no radio to put it in, and a start says so. The radio
+  is netsimd's, so every device in the group sees the peripheral and it can't be shown to one of them alone;
+  devices of other groups and stock emulators never see it. One runs per device, one central connects
+  at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
+  emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
+  while it is there. Not yet checked with an app on a booted AVD.
 
 ### What stock does (evidence, 2026-12-01)
 
@@ -2934,6 +2942,23 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
     callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
+### The GPU driver in first-stage init, x86 (#4983)
+
+On an x86_64 image whose kernel is 6.12 or later (API 37), the kernel's memory self-test
+(`test_meminit.ko`) holds `dlkm_loader` for 1.7 to 3.8 s, so `virtio-gpu.ko` loads after
+surfaceflinger first wants a GPU; it aborts (`Could not initialize Vulkan RenderEngine!`) and init
+restarts it 5 s later. emu now adds `virtio-gpu.ko` and its dependencies to the ramdisk archive
+`-balloon` uses (`emu_avd::balloon_driver::gpu`), so first-stage init loads it before surfaceflinger
+starts. The rule reads the image: the module must be in `system_dlkm`, `vendor_dlkm` or vendor's
+`/lib/modules`, and its vermagic must name a 6.12 or later kernel (API 36's 6.6 spends 0.1 s in the
+test and needs nothing). A missing module or dependency is one line on stderr and the boot goes on as
+before. arm64 is left alone until somebody has tried it on a Mac. Not done: blocking the test with
+`module_blacklist=test_meminit`, which makes `dlkm_loader` fail its last check and keeps
+`bt_vhci_forwarder` from starting.
+
+Measured in the issue (GitHub runner, KVM, 37.2 `default`, 4 CPUs, 4096 MB, arms taking turns, medians
+of 6): boot completed 18.0 s (17.7 to 18.1) before, 13.2 s (12.9 to 13.4) with the driver loaded early.
+
 ### Post-boot tail of a golden clone (#2720)
 
 What a clone of a settled golden does between `sys.boot_completed` and settled (the API's
@@ -3206,8 +3231,20 @@ isn't in `backend::DECLARED` until it is).
 - `trim_memory` at a level the process already has or is past answers `already: true`; `am` calls that repeat an error.
 - `memory_pressure {mb}` keeps a shell process holding `mb` MiB of random bytes (at most 8192, for an hour at most).
   Stock backend has no helper binary to build, so the holder is a shell variable; peak use while it fills is about twice `mb`.
-- `kill_profile {profile, bundle_id}` applies a bundle of the kinds above, as data in `sim_core::fault::PROFILES`. The
-  first three share an id with AutoMobile's `KillProfiles.ts` and keep only the steps `fault` can do: `samsung-sleeping`
-  (restricted standby bucket; no battery unplug), `samsung-auto-disable` (hibernation; no runtime-permission revoke),
-  `recents-swipe-kill` (`am kill`; the app isn't sent home first). `doze-restricted` is simee's own: Doze plus the
-  restricted bucket. `on: false` undoes the steps that can be undone, in reverse.
+- `kill_profile {profile, bundle_id}` does what a phone maker's battery manager does to an app: AutoMobile's 21 recipes
+  by the same ids (`samsung-deep-sleeping`, `xiaomi-autostart-off`, `huawei-powergenie`, …), as data in
+  `sim_core::kill_profile::PROFILES`, plus simee's own `doze-restricted`. `fault_state {profiles: true}` lists them with
+  their steps, what each leaves out, and how well it is grounded: most are inferred from community reports. They
+  reproduce what the app sees, not the vendor's firmware or its trigger.
+  - `on: false`, or `reset`, puts back the battery, buckets, app ops, permissions, hibernation and screen as they were
+    before the first step, in reverse. A force-stop can't be undone: open the app.
+  - An app op Android keeps at another mode is a `note` in that step's result, not an error: API 36 leaves
+    `SCHEDULE_EXACT_ALARM` at `default` for an app that never asked for it.
+  - `boot_receivers` predicts whether the app would hear a boot, from its receivers, permission and stopped state. Adb
+    isn't allowed to send `BOOT_COMPLETED`.
+  - `screen-off-stop` waits a minute with the screen off before it stops the app.
+- `integrity` is what the device shows an app's root and emulator checks: AutoMobile's 11 signals. `signals` or a
+  `preset` plants or hides an `su`, `Superuser.apk` and `otacerts.zip` as apps see them and sets SELinux's mode;
+  `reset` puts it back. The files are overlays in zygote's mount namespace, which each app started later copies, so the
+  AVD needs no `-writable-system`, nothing is written to the image, and adb keeps its own `su`. The overlays show in an
+  app's `/proc/self/mounts`. `ro.*` properties and `Build` fields are the image's own and stay as they are.

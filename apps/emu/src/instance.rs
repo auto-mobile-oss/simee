@@ -141,6 +141,8 @@ pub struct Instance {
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
     pub bt_netsim: Option<std::sync::Arc<emu_vmm::bt::netsim::Link>>,
+    /// The simulated BLE peripheral beside the guest on that netsimd (the console's `ble`, #2524).
+    pub ble: std::sync::Arc<emu_vmm::bt::ble::Ble>,
     /// What `network speed|delay` (and `-netspeed`/`-netdelay`) ask for: the console writes it,
     /// the guest's NAT shapes by it, and it survives a guest reset.
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
@@ -188,9 +190,9 @@ pub struct Instance {
 
 /// The `bluetooth` port's netsimd link (#435), when the device is in a netsim group: joined (or
 /// started) and recorded in `<avd>/simee/netsim.json`. Any failure prints why and leaves the
-/// built-in controller.
+/// built-in controller. With the link, what a BLE peripheral joins the same netsimd by (#2524).
 #[cfg(boots)]
-fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Arc<emu_vmm::bt::netsim::Link>> {
+fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<(std::sync::Arc<emu_vmm::bt::netsim::Link>, emu_vmm::bt::ble::Radio)> {
     let _ = std::fs::remove_file(state_dir.join(sim_core::netsim::JOINED_FILE));
     let links = std::fs::read_to_string(state_dir.join("links.json")).ok();
     let (group, from) =
@@ -224,7 +226,7 @@ fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Ar
             if let Err(e) = crate::netsim::record(state_dir, &joined) {
                 eprintln!("emu: bluetooth: {e:#}");
             }
-            Some(link)
+            Some((link, emu_vmm::bt::ble::Radio { addr: crate::netsim::addr(joined.tcp_port), group, device }))
         }
         Err(e) => {
             eprintln!("emu: bluetooth: not joining netsim group {group} ({e:#}); using the built-in controller");
@@ -448,7 +450,7 @@ impl Instance {
         let watch = display.clone().filter(|_| follows_rotation(avd));
         let logcat =
             logcat_sink(opts, watch).with_context(|| format!("opening -logcat-output {}", opts.logcat_output.as_deref().unwrap_or("")))?;
-        let bt_netsim = join_netsim(avd, opts, &dir);
+        let (bt_netsim, radio) = join_netsim(avd, opts, &dir).unzip();
         Ok(Instance {
             avd: avd.clone(),
             console_port,
@@ -466,6 +468,7 @@ impl Instance {
             profiler: Default::default(),
             telephony: Default::default(),
             bt_netsim,
+            ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
             nat_flows: std::sync::Arc::default(),
             redirects: std::sync::Arc::default(),
@@ -1211,6 +1214,10 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// The x86 GPU driver (#4983, `emu_avd::balloon_driver::gpu`), loaded by first-stage init with
+    /// the balloon's, or why the image has none (the boot goes on as it was). None on arm64 (not
+    /// tried on a Mac) and on a kernel that loads it in time.
+    pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
     /// unless QEMU emulates the guest's CPU.
     pub timeout_multiplier: u32,
@@ -1305,6 +1312,7 @@ impl BootPlan {
             // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
+            gpu_driver: avd.is_x86_64().then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose()).flatten(),
             timeout_multiplier: 1,
         };
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
@@ -1400,16 +1408,24 @@ impl BootPlan {
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context as _;
         let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
-        let balloon = match &self.balloon_driver {
-            Some(Ok(driver)) => match driver.archive(&initrd) {
-                Ok(archive) => archive,
-                Err(why) => {
-                    eprintln!("emu: -balloon: the driver isn't loaded at boot: {why}; a root shell can load it (`memory`)");
-                    None
+        // One archive for every driver: a second one's module lists would replace the first's.
+        let mut drivers = None::<emu_avd::balloon_driver::Driver>;
+        for (what, driver) in [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver)] {
+            match driver {
+                Some(Ok(d)) => {
+                    drivers = Some(match drivers.take() {
+                        Some(first) => first.merge(d.clone()),
+                        None => d.clone(),
+                    })
                 }
-            },
+                Some(Err(why)) => eprintln!("emu: {what}: the driver isn't loaded at boot: {why}"),
+                None => {}
+            }
+        }
+        let balloon = match drivers.map(|d| d.archive(&initrd)) {
+            Some(Ok(archive)) => archive,
             Some(Err(why)) => {
-                eprintln!("emu: -balloon: the driver isn't loaded at boot: {why}; a root shell can load it (`memory`)");
+                eprintln!("emu: the drivers aren't loaded at boot: {why}");
                 None
             }
             None => None,
@@ -1545,6 +1561,14 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "balloon   {} from {}{release}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "balloon   no driver at boot: {why}")?,
+        }
+        match &self.gpu_driver {
+            None => {}
+            Some(Ok(d)) => {
+                let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
+                writeln!(f, "gpu       {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
+            }
+            Some(Err(why)) => writeln!(f, "gpu       no driver at boot: {why}")?,
         }
         if self.timeout_multiplier > 1 {
             writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
@@ -3150,6 +3174,60 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(!missing.cmdline.contains("page_reporting"));
         assert_eq!(missing.initrd().expect("boots").len(), normal.initrd().expect("initrd").len());
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
+    }
+
+    /// An x86_64 image on a 6.12 kernel gets its GPU driver from first-stage init (#4983), alone or
+    /// with the balloon's in one archive; arm64 and older kernels get nothing; a missing module is
+    /// a line on stderr and the boot goes on.
+    #[test]
+    fn x86_gpu_driver_is_appended_to_the_first_stage_module_list() {
+        const GPU: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
+        const BALLOON: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
+        let dep = b"/system_dlkm/lib/modules/virtio-gpu.ko: /system_dlkm/lib/modules/virtio_dma_buf.ko\n/system_dlkm/lib/modules/virtio_dma_buf.ko:\n";
+        let s = sdk("gpu-driver");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        emu_avd::testing::system_img_dlkm(
+            &dir,
+            &[("virtio-gpu.ko", GPU), ("virtio_dma_buf.ko", b"dma"), ("virtio_balloon.ko", BALLOON), ("modules.dep", dep)],
+        );
+        let ramdisk = emu_avd::testing::ramdisk("virtio_mmio.ko\n", "/lib/modules/virtio_mmio.ko:\n");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        // The initrd as the kernel sees it, less the bootconfig block at its end.
+        let modules_load = |plan: &BootPlan| {
+            let initrd = plan.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..initrd.len() - plan.bootconfig.encode().len()];
+            let mut unpacked = emu_avd::debug_boot::unlz4_legacy(&ramdisk).expect("image");
+            unpacked.extend(emu_avd::debug_boot::unlz4_legacy(added).expect("added"));
+            let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+            String::from_utf8(sim_core::initramfs::file(&es, "lib/modules/modules.load").expect("load").to_vec()).expect("utf8")
+        };
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), Some(PathBuf::from("/r/lib64")));
+        assert!(plan.to_string().contains("gpu       virtio_dma_buf.ko, virtio-gpu.ko from system_dlkm"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
+
+        // With the balloon's driver: one archive holding both.
+        let mut both = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        both.balloon_driver = Some(emu_avd::balloon_driver::find(&dir).map_err(|e| e.to_string()));
+        assert_eq!(modules_load(&both), "virtio_mmio.ko\nvirtio_balloon.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
+
+        // arm64 is left alone until somebody has tried it on a Mac.
+        let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
+        assert!(arm.gpu_driver.is_none());
+
+        // A 6.6 kernel loads it in time.
+        let old = std::str::from_utf8(GPU).expect("utf8").replace("6.12.81", "6.6.66").into_bytes();
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", &old), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.gpu_driver.is_none());
+        assert!(plan.initrd().expect("initrd").starts_with(&ramdisk));
+        assert_eq!(plan.initrd().expect("initrd").len(), ramdisk.len() + plan.bootconfig.encode().len());
+
+        // A module missing: the plan says so and the boot goes on with the image's ramdisk.
+        emu_avd::testing::system_img_dlkm(&dir, &[("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(matches!(plan.gpu_driver, Some(Err(_))));
+        assert!(plan.to_string().contains("gpu       no driver at boot"), "{plan}");
+        assert_eq!(plan.initrd().expect("boots").len(), ramdisk.len() + plan.bootconfig.encode().len());
     }
 
     #[test]

@@ -573,6 +573,18 @@ fn a_stream_is_judged_by_the_device_it_shows() {
 }
 
 #[test]
+fn a_trace_is_judged_by_the_device_it_records() {
+    let rig = rig(devices_only(&["ci-*"]));
+    rig.fake.answer("traces", Ok(json!({"traces": [{"trace_id": "t-1", "device": PROD}, {"trace_id": "t-2", "device": CI_2}]})));
+    let refused = call(&rig, "trace_stop", json!({"trace_id": "t-1"}));
+    assert!(is_error(&refused) && text(&refused).contains("may not touch"), "{refused}");
+    assert!(!is_error(&call(&rig, "trace_stop", json!({"trace_id": "t-2"}))));
+    assert_eq!(rig.fake.called("trace_stop"), [json!({"trace_id": "t-2"})]);
+    let refused = call(&rig, "traces", json!({}));
+    assert!(is_error(&refused) && text(&refused).contains("name a device"), "{refused}");
+}
+
+#[test]
 fn a_recording_is_judged_by_the_device_it_records() {
     let rig = rig(devices_only(&["ci-*"]));
     let id = "rec-20261130T121500-a3f9";

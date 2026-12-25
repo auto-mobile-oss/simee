@@ -98,7 +98,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | --- | --- |
 | `write`, `defaults_write`, `prefs_write`, and a `prefs_batch` that only sets | They replace a value with another: the work of a test run, which an agent does constantly. Add them to `confirm` for a client that shouldn't |
 | `exec`, `launch`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, the rest of `console` | They run code or change state, but delete nothing by themselves. `network_breakpoints` pauses the device's traffic (a request or a response its rules match waits in the proxy), and `network_release` lets one go with an edit the app then receives: both are classed `Danger` and their tools are marked destructive like `network_mock`'s. A pause is bounded: every hold ends at its `timeout_ms` (30 s unless given, 120 s at most), released as it was, and at most 64 exchanges are held at once, so a forgotten breakpoint can't hang an app for good. `network_paused` lists what is held, with credential headers redacted, and is a read. `network_mock` changes what the device's apps receive (canned answers, delays, rewritten responses), so its tool is marked destructive like `network_shape`'s; it reads the `file` and `body_file` paths it is given from this host (regular files only, at most 16 MiB) and writes its own rules file owner-only. `exec` can do anything its program can: put it in `confirm`, or out of the client's toolsets, where that matters |
-| `terminate`, `stream_stop`, `camera_unlink` | They stop something that starts again |
+| `terminate`, `stream_stop`, `trace_stop`, `camera_unlink` | They stop something that starts again |
 | `export`, `audio_capture_start`, `network_har` without `bodies` or `reveal` | They write a file on the host where the caller says (`network_har` replaces a file already there; its tool is marked destructive). The policy has no path rules yet |
 
 ## Which devices and tools a client may use
@@ -153,7 +153,8 @@ How `devices` is applied:
 - A call names a device in more places than `device`. `camera_link`'s `source` and `boot`'s
   `camera_back` and `camera_front` can be `device:<name or UDID>[:x,y,w,h]`, which shows another
   device's screen on the camera: that device is checked too, however the source id is spelt. A
-  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
+  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows,
+  and a trace being recorded (`trace_stop`) by the device it records. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
   A capture (`audio_capture_stop`) is named by an id (a counter on iOS, `android-<avd>` on
   Android), so a client with a device list may stop only the captures it started. A link (`link`, `unlink`,
   `link_status` with `link`) is named by its id and judged by both its members, read from `links`;
@@ -173,7 +174,7 @@ How `devices` is applied:
   cursor holds a random 128-bit id, so another client holding the cursor gets "expired", and each
   next page asks the policy again about the call that made the list: a device the client may no
   longer touch (one it deleted, say) doesn't give up the rest of its list.
-- `devices_usage` leaves out the devices a client may not see. `streams` and `camera_links` list
+- `devices_usage` leaves out the devices a client may not see. `streams`, `traces` and `camera_links` list
   every device's, so without `device` they are refused for a client with a device list.
 - `create`, `clone` and `import` make a device: its name has to be one the client may touch
   afterwards (matching a pattern, or `@created` in the list), or the call is refused before it makes
@@ -350,7 +351,8 @@ does ([api.md](api.md), "Stopping a server"):
 4. A recording's stop that is still running (a stock recording's can take 135 s or more) is waited
    for, up to 600 s; a line on stderr names the recordings being finished, and another says when
    the wait gave up. The host service units allow 660 s before the manager kills the server.
-5. The streams stop with their WHIP DELETE, every iOS device's kept log stream (a subscribed `logs`)
+5. The streams stop with their WHIP DELETE, traces being recorded are discarded (their `perfetto` or
+   `xctrace` ended, for up to 30 s), every iOS device's kept log stream (a subscribed `logs`)
    is signaled, and the process exits 130 (SIGINT) or 143 (SIGTERM). A second signal exits at once.
 
 Closing stdin is a different goodbye: the server waits up to 10 s for its requests and exits 0. It also finishes the recordings it holds first, with the same 600 s bound and log lines as above.

@@ -6,7 +6,7 @@
 - `audio/` (host audio for the virtio-snd card: PCM to and from stereo `f32` and rate conversion in `mod.rs`; `host.rs` the one thread owning the host's streams, `inject.rs` gRPC `injectAudio` into capture, `mic.rs` a tone, WAV file or silence into capture as the guest records it (`audio mic`, #2520), `tap.rs` a copy of playback to a file or stream, `tee.rs` the ring-file tee for recorders (#1058))
 - `board.rs` (DT)
 - `boot.rs`
-- `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580)
+- `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580; `ble.rs` the console's `ble` command over it: the one peripheral a device can have in its guest's netsim group, #2524)
 - `bus.rs`
 - `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead)
 - `config.rs` (`MachineConfig` and `GpuSpec`: what a machine boots and gets, whichever board it is)
@@ -29,6 +29,7 @@
 - `pipe/` (adb bridge, qemud services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`)
 - `profile/` (the whole-system profiler's guest-memory half, #186: the arm64 and x86-64 page-table walks, the frame-pointer unwind, the sampler's schedule, overhead and budget behind the `VcpuRegs` trait a backend implements)
 - `qcow2.rs` (an overlay file of a patch's clusters over a raw image, how software mode's QEMU gets a disk's in-memory fixes, #4723)
+- `ram_reports.rs` (tests only: that a device reports what it writes to guest RAM, `GuestRam::on_write`, before the guest can see that it is done)
 - `soft.rs` (software mode: QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision); `examples/soft_devices.rs` serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
 - `telephony.rs` (the modem behind the guest's `modem` virtio-console port or `qemud:gsm` pipe, shared with the console's `sms` and `gsm` commands)
 - `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch, x86 port I/O dispatch onto `x86::pio::PioBus`, syndrome decoding)

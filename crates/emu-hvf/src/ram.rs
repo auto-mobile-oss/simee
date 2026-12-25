@@ -1,6 +1,7 @@
 //! Guest RAM addressed by guest physical address: an anonymous host mapping, or a shared one of
 //! another process's memory fd (a vhost-user frontend's guest RAM, [`GuestRam::map_shared`]).
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::{Error, Result};
@@ -51,6 +52,34 @@ impl HostRange {
     }
 }
 
+/// The owner of host memory that is mapped as long as it lives: what a [`HostRange`] alone can't say.
+///
+/// # Safety
+/// `range` answers the same range each time, and all of it stays mapped, readable and writable, until the value is dropped.
+pub unsafe trait HostMemory: Send + Sync {
+    fn range(&self) -> HostRange;
+}
+
+/// A part of some guest RAM, which it keeps.
+pub struct RamRange {
+    range: HostRange,
+    _ram: std::sync::Arc<GuestRam>,
+}
+
+impl RamRange {
+    /// The `len` bytes at guest address `addr`, or `None` when they aren't all RAM.
+    pub fn new(ram: std::sync::Arc<GuestRam>, addr: u64, len: usize) -> Option<RamRange> {
+        Some(RamRange { range: ram.host_range(addr, len)?, _ram: ram })
+    }
+}
+
+// SAFETY: `GuestRam` maps its bytes until it is dropped, which `_ram` prevents, and `discard` leaves them mapped.
+unsafe impl HostMemory for RamRange {
+    fn range(&self) -> HostRange {
+        self.range
+    }
+}
+
 /// A contiguous block of guest RAM.
 ///
 /// The guest reads and writes this memory while device threads do the same through the
@@ -73,7 +102,12 @@ pub struct GuestRam {
     /// Bytes from the base that are not RAM ([`GuestRam::split`]): no host memory is behind them and
     /// every access that touches one is refused.
     hole: Range<u64>,
+    /// Told of every write by the host ([`GuestRam::on_write`]).
+    listener: OnceLock<WriteListener>,
 }
+
+/// Called with the guest address and the length of what the host wrote ([`GuestRam::on_write`]).
+pub type WriteListener = Box<dyn Fn(u64, u64) + Send + Sync>;
 
 /// No byte of the RAM is in this range, and no access touches it.
 const NO_HOLE: Range<u64> = u64::MAX..u64::MAX;
@@ -113,7 +147,7 @@ impl GuestRam {
         let hole = hole_start..hole_end;
         let ptr = sys::reserve(len as usize).ok_or(Error::Mmap(len as usize))?;
         // Owns the reservation from here, so an error below frees it.
-        let ram = GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole };
+        let ram = GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole, listener: OnceLock::new() };
         for (gpa, n) in ram.regions() {
             // SAFETY: a piece is inside the reservation just made, which nothing else uses yet.
             if !unsafe { sys::commit(ram.ptr.add((gpa - base) as usize), n as usize) } {
@@ -128,7 +162,7 @@ impl GuestRam {
             return Err(Error::Invalid("guest RAM base and size must be non-zero multiples of 16 KiB"));
         }
         let ptr = map(len as usize).ok_or(Error::Mmap(len as usize))?;
-        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole: NO_HOLE })
+        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole: NO_HOLE, listener: OnceLock::new() })
     }
 
     /// Maps `len` bytes of `fd` from `offset` as guest RAM at `base`, shared: the memory another
@@ -151,7 +185,7 @@ impl GuestRam {
         if ptr == libc::MAP_FAILED {
             return Err(Error::Mmap(len as usize));
         }
-        Ok(GuestRam { ptr: ptr.cast(), len, base, hv_flags: AtomicU64::new(0), shared: true, hole: NO_HOLE })
+        Ok(GuestRam { ptr: ptr.cast(), len, base, hv_flags: AtomicU64::new(0), shared: true, hole: NO_HOLE, listener: OnceLock::new() })
     }
 
     /// Guest RAM at `base` that is `fd` in pieces: each `(gpa, len, offset)` span maps `len` bytes of
@@ -202,7 +236,7 @@ impl GuestRam {
             return Err(Error::Invalid("shared guest RAM base must be page aligned"));
         }
         let ptr = sys::alloc(len as usize).ok_or(Error::Mmap(len as usize))?;
-        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole: NO_HOLE })
+        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole: NO_HOLE, listener: OnceLock::new() })
     }
 
     /// Applies the host `madvise` hints `advice` selects to the whole mapping (Linux only: other
@@ -254,6 +288,63 @@ impl GuestRam {
         self.base + self.len
     }
 
+    /// Whether this is memory other processes map and may write ([`GuestRam::map_shared`]), as the peer
+    /// of a vhost-user or vfio-user device does. Nothing here learns of their writes. Memory that isn't
+    /// shared can't be given to such a peer.
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// Has `listener` called with the guest address and the length of whatever this process writes
+    /// to the RAM from now on: what a CPU translator needs to drop code made from those bytes. The
+    /// guest's own writes aren't reported. Set it once, before the devices start; everyone who
+    /// shares this `GuestRam` reports to it.
+    ///
+    /// It is called on the thread that wrote, after the bytes are there and before the device tells
+    /// the guest, from several threads at once and with the devices' locks held. So:
+    /// - Its first step has to be a cheap test whether the pages hold code. Every used ring entry
+    ///   and index comes through here, and nearly none is near code.
+    /// - The stores before the call are not ordered with its loads. If somebody marks a page as code
+    ///   and then reads it, the listener needs a `SeqCst` fence before it looks at the mark.
+    /// - A report may cover more than was written, never less.
+    /// - It must not write to this RAM, and should hold only a weak reference to what owns the RAM,
+    ///   which otherwise is never freed.
+    ///
+    /// An error if there is a listener already, or if other processes write the RAM too
+    /// ([`GuestRam::is_shared`]), whose writes it would miss.
+    pub fn on_write(&self, listener: WriteListener) -> Result<()> {
+        if self.shared {
+            return Err(Error::Invalid("guest RAM shared with other processes can't report their writes"));
+        }
+        self.listener.set(listener).map_err(|_| Error::Invalid("guest RAM has a write listener already"))
+    }
+
+    /// Whether anyone listens ([`GuestRam::on_write`]): for a writer that must do work to say what it wrote.
+    #[inline]
+    pub fn reports_writes(&self) -> bool {
+        self.listener.get().is_some()
+    }
+
+    /// Reports `len` bytes at `addr` as written. The accessors here do it themselves; whoever writes
+    /// through a [`GuestRam::host_range`] calls this when the transfer has ended, also when it
+    /// failed halfway, and before the guest can learn that it has.
+    #[inline]
+    pub fn wrote(&self, addr: u64, len: u64) {
+        if let Some(listener) = self.listener.get()
+            && len > 0
+        {
+            listener(addr, len);
+        }
+    }
+
+    /// [`GuestRam::wrote`] for a range [`GuestRam::host_range`] gave. Ignores one that isn't in this RAM.
+    pub fn wrote_host(&self, range: HostRange) {
+        let off = (range.ptr.addr() as u64).wrapping_sub(self.ptr.addr() as u64);
+        if off < self.len {
+            self.wrote(self.base + off, range.len as u64);
+        }
+    }
+
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) fn host_ptr(&self) -> *mut u8 {
         self.ptr
@@ -289,7 +380,15 @@ impl GuestRam {
             return Ok(0);
         }
         let n = (end - start) as usize;
-        // SAFETY: `start + n` is inside the mapping (checked and rounded inward above).
+        let done = self.discard_pages(start, n);
+        // Zeroes where there was something else; also after an error, which may have come later.
+        self.wrote(self.base + start, n as u64);
+        done
+    }
+
+    /// [`GuestRam::discard`] of the `n` bytes at `start` in the mapping, whole granules inside it.
+    fn discard_pages(&self, start: u64, n: usize) -> Result<u64> {
+        // SAFETY: `start + n` is inside the mapping (checked and rounded inward by the caller).
         let host = unsafe { self.ptr.add(start as usize) };
         if self.shared {
             return remove_shared(host, n).map(|()| n as u64);
@@ -324,7 +423,8 @@ impl GuestRam {
     }
 
     /// The host address range behind guest `[addr, addr + len)`, for native code that DMAs
-    /// into guest buffers. Valid while this `GuestRam` lives.
+    /// into guest buffers. Valid while this `GuestRam` lives. Whoever writes there reports it
+    /// ([`GuestRam::wrote`]).
     pub fn host_range(&self, addr: u64, len: usize) -> Option<HostRange> {
         let off = self.offset(addr, len).ok()?;
         // SAFETY: `off + len` is inside the mapping (checked above).
@@ -372,6 +472,7 @@ impl GuestRam {
         let off = self.offset(addr, buf.len())?;
         // SAFETY: as in `read`, with the direction reversed.
         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), self.ptr.add(off), buf.len()) };
+        self.wrote(addr, buf.len() as u64);
         Ok(())
     }
 
@@ -379,9 +480,17 @@ impl GuestRam {
     /// intermediate buffer). Short reads at end of file zero-fill the rest.
     pub fn read_from_file(&self, addr: u64, len: usize, file: &std::fs::File, offset: u64) -> std::io::Result<()> {
         let off = self.offset(addr, len).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let read = self.fill_from_file(off, len, file, offset);
+        // All of it, also after an error: how far the read came isn't known.
+        self.wrote(addr, len as u64);
+        read
+    }
+
+    /// [`GuestRam::read_from_file`] to `off` in the mapping, where the caller found `len` bytes.
+    fn fill_from_file(&self, off: usize, len: usize, file: &std::fs::File, offset: u64) -> std::io::Result<()> {
         let mut done = 0usize;
         while done < len {
-            // SAFETY: the destination range lies inside the mapping (checked above); the read
+            // SAFETY: the destination range lies inside the mapping (checked by the caller); the read
             // writes at most `len - done` bytes there.
             let n = match unsafe { sys::pread(file, self.ptr.add(off + done), len - done, offset + done as u64) } {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -422,7 +531,14 @@ impl GuestRam {
     /// file the rest reads as zeroes, as in [`GuestRam::read_from_file`]. Every range is
     /// checked before anything is read.
     pub fn read_vectored_from_file(&self, segs: &[(u64, usize)], file: &std::fs::File, offset: u64) -> std::io::Result<()> {
-        self.vectored(segs, file, offset, false)
+        let read = self.vectored(segs, file, offset, false);
+        if self.reports_writes() {
+            // All of them, also after an error: how far the read came isn't known. One that isn't RAM wasn't written.
+            for &(addr, len) in segs.iter().filter(|&&(addr, len)| self.offset(addr, len).is_ok()) {
+                self.wrote(addr, len as u64);
+            }
+        }
+        read
     }
 
     /// Writes the guest ranges `segs` (`(addr, len)`, in order) to `file` from `offset` with
@@ -524,6 +640,7 @@ impl GuestRam {
         let off = self.offset(addr, len)?;
         // SAFETY: range checked above.
         unsafe { std::ptr::write_bytes(self.ptr.add(off), 0, len) };
+        self.wrote(addr, len as u64);
         Ok(())
     }
 
@@ -579,6 +696,7 @@ impl GuestRam {
         if let Some(p) = self.aligned::<AtomicU16>(addr)? {
             // SAFETY: as in `read_u16`.
             unsafe { &*p }.store(v.to_le(), Ordering::Relaxed);
+            self.wrote(addr, 2);
             return Ok(());
         }
         self.write(addr, &v.to_le_bytes())
@@ -588,6 +706,7 @@ impl GuestRam {
         if let Some(p) = self.aligned::<AtomicU32>(addr)? {
             // SAFETY: as in `read_u16`.
             unsafe { &*p }.store(v.to_le(), Ordering::Relaxed);
+            self.wrote(addr, 4);
             return Ok(());
         }
         self.write(addr, &v.to_le_bytes())
@@ -1112,6 +1231,124 @@ mod tests {
         let fd = rustix::fs::memfd_create("x", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
         assert!(GuestRam::map_shared(0, 0x1001, fd.as_fd(), 0).is_err(), "not whole pages");
         assert!(GuestRam::map_shared(0, 0x1000, fd.as_fd(), 0x10).is_err(), "unaligned offset");
+    }
+
+    const WATCHED: u64 = 0x4000_0000;
+
+    type Reports = std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>;
+
+    /// RAM of `len` bytes at [`WATCHED`] full of 0xee, and the reports of what is written to it from here.
+    fn watched(len: u64) -> (GuestRam, Reports) {
+        let ram = GuestRam::new(WATCHED, len).expect("alloc");
+        ram.write(WATCHED, &vec![0xee; len as usize]).expect("fill");
+        let reports = Reports::default();
+        let to = reports.clone();
+        ram.on_write(Box::new(move |at, len| to.lock().expect("reports").push((at, len)))).expect("the first listener");
+        (ram, reports)
+    }
+
+    #[test]
+    fn every_byte_written_is_reported() {
+        const B: u64 = WATCHED;
+        const LEN: u64 = 0x2_0000;
+        let (path, file) = tmp_file("reports", &[0x5a; 5000]);
+        let unreadable = std::fs::OpenOptions::new().write(true).open(&path).expect("write-only");
+        // What is written, whether that succeeds, what must be reported.
+        type Writer<'a> = (&'a str, bool, Vec<(u64, u64)>, Box<dyn Fn(&GuestRam) -> bool + 'a>);
+        let writers: Vec<Writer<'_>> = vec![
+            ("write", true, vec![(B + 5, 3)], Box::new(|m| m.write(B + 5, &[1, 2, 3]).is_ok())),
+            ("an empty write", true, vec![], Box::new(|m| m.write(B + 5, &[]).is_ok())),
+            ("a write outside", false, vec![], Box::new(|m| m.write(B + LEN - 1, &[1, 2]).is_ok())),
+            ("write_u16", true, vec![(B + 8, 2)], Box::new(|m| m.write_u16(B + 8, 7).is_ok())),
+            ("unaligned write_u16", true, vec![(B + 9, 2)], Box::new(|m| m.write_u16(B + 9, 7).is_ok())),
+            ("write_u32", true, vec![(B + 8, 4)], Box::new(|m| m.write_u32(B + 8, 7).is_ok())),
+            ("unaligned write_u32", true, vec![(B + 9, 4)], Box::new(|m| m.write_u32(B + 9, 7).is_ok())),
+            ("zero", true, vec![(B + 100, 4000)], Box::new(|m| m.zero(B + 100, 4000).is_ok())),
+            // Rounded to whole granules.
+            ("discard", true, vec![(B + 0x4000, 0x8000)], Box::new(|m| m.discard(B + 0x3000, 0x9800).is_ok())),
+            ("discard of nothing", true, vec![], Box::new(|m| m.discard(B + 1, 0x4000).is_ok())),
+            // Past the end of the file too, which reads as zeroes.
+            ("read_from_file", true, vec![(B + 1, 6000)], Box::new(|m| m.read_from_file(B + 1, 6000, &file, 10).is_ok())),
+            ("a refused read_from_file", false, vec![(B, 64)], Box::new(|m| m.read_from_file(B, 64, &unreadable, 0).is_ok())),
+            ("write_to_file", true, vec![], Box::new(|m| m.write_to_file(B, 0x1000, &file, 0x2000).is_ok())),
+        ];
+        for (name, ok, want, write) in writers {
+            let (ram, reports) = watched(LEN);
+            assert_eq!(write(&ram), ok, "{name}");
+            assert_eq!(*reports.lock().expect("reports"), want, "{name}");
+            let mut now = vec![0; LEN as usize];
+            ram.read(B, &mut now).expect("read");
+            let covered = |at: u64| want.iter().any(|&(start, len)| (start..start + len).contains(&at));
+            assert!((0..LEN).all(|i| now[i as usize] == 0xee || covered(B + i)), "{name}: a byte changed that no report covers");
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_vectored_read_reports_every_range_it_may_have_filled() {
+        const B: u64 = WATCHED;
+        let (path, file) = tmp_file("reports-vectored", &[0x5a; 5000]);
+        let segs = [(B, 1000), (B + 1000, 24), (B + 0x4000, 0), (B + 0x8000, 8000)];
+        let covers = |reports: &[(u64, u64)]| {
+            segs.iter().all(|&(at, len)| (at..at + len as u64).all(|b| reports.iter().any(|&(s, n)| (s..s + n).contains(&b))))
+        };
+        let (ram, reports) = watched(0x1_0000);
+        ram.read_vectored_from_file(&segs, &file, 0).expect("read");
+        assert!(covers(&reports.lock().expect("reports")));
+        let unreadable = std::fs::OpenOptions::new().write(true).open(&path).expect("write-only");
+        let (ram, reports) = watched(0x1_0000);
+        ram.read_vectored_from_file(&segs, &unreadable, 0).expect_err("write-only");
+        assert!(covers(&reports.lock().expect("reports")), "after an error, whatever it may have written");
+        let (ram, reports) = watched(0x1_0000);
+        ram.write_vectored_to_file(&segs, &file, 0).expect("write");
+        assert!(reports.lock().expect("reports").is_empty(), "nothing in the RAM changed");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_native_writer_reports_the_range_it_was_given() {
+        let (ram, reports) = watched(0x8000);
+        let range = ram.host_range(WATCHED + 0x123, 0x456).expect("range");
+        // SAFETY: the range is in the mapping, which nothing else uses.
+        unsafe { std::ptr::write_bytes(range.as_ptr(), 1, range.len()) };
+        assert!(reports.lock().expect("reports").is_empty(), "nothing can see such a write");
+        ram.wrote_host(range);
+        let other = GuestRam::new(WATCHED, 0x8000).expect("alloc");
+        ram.wrote_host(other.host_range(WATCHED, 8).expect("range"));
+        assert_eq!(*reports.lock().expect("reports"), [(WATCHED + 0x123, 0x456)], "and nothing for a range of other RAM");
+    }
+
+    #[test]
+    fn a_listener_is_set_once_and_hears_every_thread() {
+        let (ram, reports) = watched(0x8000);
+        assert!(ram.on_write(Box::new(|_, _| ())).is_err(), "one already");
+        let ram = std::sync::Arc::new(ram);
+        std::thread::scope(|s| {
+            for t in 0..4u64 {
+                let ram = ram.clone();
+                s.spawn(move || (0..100).for_each(|i| ram.write_u16(WATCHED + t * 0x1000 + i * 2, 1).expect("write")));
+            }
+        });
+        let mut got = reports.lock().expect("reports").clone();
+        got.sort_unstable();
+        let want: Vec<_> = (0..4u64).flat_map(|t| (0..100).map(move |i| (WATCHED + t * 0x1000 + i * 2, 2))).collect();
+        assert_eq!(got, want);
+    }
+
+    /// A vhost-user or vfio-user peer writes such RAM without a word.
+    #[cfg(unix)]
+    #[test]
+    fn ram_that_others_write_takes_no_listener() {
+        use std::os::fd::AsFd;
+        let (path, file) = tmp_file("shared", &[0; 0x8000]);
+        let one = GuestRam::map_shared(0, 0x8000, file.as_fd(), 0).expect("map");
+        let spans = GuestRam::map_shared_spans(0, 0x8000, file.as_fd(), &[(0, 0x4000, 0)]).expect("map");
+        for ram in [one, spans] {
+            assert!(ram.is_shared());
+            assert!(ram.on_write(Box::new(|_, _| ())).is_err());
+        }
+        assert!(!GuestRam::new(0, 0x8000).expect("alloc").is_shared());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

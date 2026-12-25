@@ -834,7 +834,9 @@ mod tests {
         assert_eq!(payload(&s.handle("start")), b"ok\0", "API 34+: a bare start, sizes come per frame");
         let rgb32 = CameraFormat::Rgb32.fourcc();
         let q = format!("frame dim=176x144 pix={rgb32} offset=4096 whiteb=1,1,1 expcomp=1 time=0");
+        let reports = crate::ram_reports::Reports::watch(&area, &[]);
         assert_eq!(payload(&s.handle(&q)), b"ok\0");
+        reports.wrote(&[0x1_0000_0000 + 4096]);
         let mut px = [0u8; 8];
         area.read(0x1_0000_0000 + 4096, &mut px).expect("read");
         assert_eq!(px, [0, 0, 255, 255, 0, 0, 255, 255]);

@@ -61,6 +61,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "on long=on num_args=1 action=Set",
             "search_ms long=search-ms num_args=1 action=Set",
             "ensure_checked long=ensure-checked num_args=1 action=Set",
+            "coordinate_space long=coordinate-space num_args=1 action=Set",
             "hold long=hold num_args=1 action=Set",
             "display long=display default=main num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
@@ -74,6 +75,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "y1 num_args=1 action=Set index=3",
             "x2 num_args=1 action=Set index=4",
             "y2 num_args=1 action=Set index=5",
+            "coordinate_space long=coordinate-space num_args=1 action=Set",
             "direction long=direction num_args=1 action=Set",
             "container long=container num_args=1 action=Set",
             "look_for long=look-for num_args=1 action=Set",
@@ -107,6 +109,8 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "text num_args=1 action=Set index=2",
             "on long=on num_args=1 action=Set",
             "search_ms long=search-ms num_args=1 action=Set",
+            "mode long=mode num_args=1 action=Set",
+            "keyboard_profile long=keyboard-profile num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -131,6 +135,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "url num_args=1 action=Set index=2",
             "route long=route num_args=1 action=Set",
             "bundle_id long=bundle-id num_args=1 action=Set",
+            "accept_prompt long=accept-prompt default=false num_args=0 action=SetTrue",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -201,6 +206,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             on: None,
             search_ms: None,
             ensure_checked: None,
+            coordinate_space: None,
             hold: None,
             display: main(),
         },
@@ -210,6 +216,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             y1: Some(f(y1)?),
             x2: Some(f(x2)?),
             y2: Some(f(y2)?),
+            coordinate_space: None,
             toward: crate::Toward::default(),
             duration: None,
             settle: false,
@@ -222,11 +229,13 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             return_speed: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
-        ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None },
+        ["type", device, text] => {
+            Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None, mode: None, keyboard_profile: None }
+        }
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
-        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None },
+        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None, accept_prompt: false },
         ["launch", device, bundle_id] => Cmd::Launch {
             device: s(device),
             bundle_id: s(bundle_id),
@@ -265,8 +274,8 @@ mod tests {
                     "screenshot {device} {path} {display} {crop:?} {padding:?} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
                 )
             }
-            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
-                format!("tap {device} {x:?} {y:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
+            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, coordinate_space, hold, display } => {
+                format!("tap {device} {x:?} {y:?} {coordinate_space:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
             }
             Cmd::Swipe {
                 device,
@@ -274,6 +283,7 @@ mod tests {
                 y1,
                 x2,
                 y2,
+                coordinate_space,
                 toward,
                 duration,
                 settle,
@@ -286,16 +296,20 @@ mod tests {
                 return_speed,
             } => {
                 format!(
-                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
+                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {coordinate_space:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
                     r#return
                 )
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
-            Cmd::Type { device, text, on, search_ms } => format!("type {device} {text} {on:?} {search_ms:?}"),
+            Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
+                format!("type {device} {text} {on:?} {search_ms:?} {mode:?} {keyboard_profile:?}")
+            }
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
-            Cmd::OpenUrl { device, url, route, bundle_id } => format!("open-url {device} {url} {route:?} {bundle_id:?}"),
+            Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
+                format!("open-url {device} {url} {route:?} {bundle_id:?} {accept_prompt}")
+            }
             Cmd::Launch {
                 device,
                 bundle_id,
