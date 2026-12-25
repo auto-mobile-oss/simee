@@ -18,9 +18,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  BUILDS: fixed=51705697448
-  MODE: ""
-  ROUNDS: "3"
+  BUILDS: masklog=51718916328
+  MODE: --profile
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5]
+        replica: [0, 1]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
