@@ -2,8 +2,8 @@ Found by: coherence first_translation
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -211,7 +211,7 @@ impl Cache {
-         let mut books = self.books();
+@@ -238,7 +238,7 @@ impl Cache {
+         assert!(lines != 0 && frame.is_multiple_of(4096), "watching lines {lines:#x} of {frame:#x}");
          books.frame(frame);
          self.lines.mark(frame, lines);
 -        let tagged = self.lines.tagged(frame) || self.once.is_allowed(frame, lines);
