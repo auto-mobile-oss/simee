@@ -260,6 +260,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "widgets",
     "users",
     "getprop",
+    "setprop",
     "wear",
     "settings",
     "content",

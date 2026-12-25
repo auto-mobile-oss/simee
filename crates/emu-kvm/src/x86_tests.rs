@@ -4,7 +4,7 @@
 //! and kicks. Run with `cargo test -p simee-emu-kvm -- --ignored --nocapture` where `/dev/kvm` is
 //! accessible.
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -246,35 +246,46 @@ fn irqfds_register_on_an_in_kernel_irqchip() {
     vm.set_irq_line(6, false).expect("irq line");
 }
 
-/// A vCPU idling in the guest (a `jmp $` spin, as close to KVM_RUN never returning as a test
-/// guest gets) is forced out by a kick.
+/// One kick is enough for a vCPU that never leaves the guest by itself (a `jmp $` spin), wherever
+/// it lands: before the first entry, inside, or, over thousands of kicks sent the moment the vCPU
+/// is about to go back in, just before `KVM_RUN` (where a signal alone would be lost).
 #[test]
 #[ignore = "needs /dev/kvm (x86_64)"]
-fn a_kick_forces_a_running_vcpu_out() {
-    let (_vm, mut vcpu, _ram) = vm_with(&[0xeb, 0xfe]);
+fn a_single_kick_always_forces_a_vcpu_out() {
+    const KICKS: u64 = 20_000;
+    let (_vm, vcpu, _ram) = vm_with(&[0xeb, 0xfe]);
     let kicks = Arc::new(Kicks::new(1).expect("kicks"));
+    let outs = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
+    let (registered, wait) = channel();
     let t = std::thread::spawn({
-        let (kicks, stop) = (kicks.clone(), stop.clone());
+        let (kicks, outs, stop) = (kicks.clone(), outs.clone(), stop.clone());
         move || {
-            let _running = kicks.register(0);
-            let mut runs = 0;
+            let mut vcpu = kicks.register(0, vcpu);
+            assert_eq!(kicks.kick_running(), 1, "its own thread kicks it too");
+            assert!(matches!(vcpu.run().expect("run"), Exit::Interrupted), "kicked before it went in");
+            registered.send(()).expect("the test waits");
             while !stop.load(Ordering::SeqCst) {
-                runs += 1;
                 assert!(matches!(vcpu.run().expect("run"), Exit::Interrupted));
+                outs.fetch_add(1, Ordering::SeqCst);
             }
-            runs
         }
     });
-    std::thread::sleep(Duration::from_millis(50));
-    stop.store(true, Ordering::SeqCst);
-    let start = Instant::now();
-    while !t.is_finished() {
-        assert!(start.elapsed() < Duration::from_secs(5), "the vCPU never left the guest");
-        kicks.kick_running();
-        std::thread::sleep(Duration::from_millis(1));
+    wait.recv().expect("the vCPU registered");
+    // A kick can make it leave twice (the flag as it goes in, then the signal), so count from here.
+    for n in 1..=KICKS {
+        let before = outs.load(Ordering::SeqCst);
+        assert_eq!(kicks.kick_running(), 1);
+        let start = Instant::now();
+        while outs.load(Ordering::SeqCst) == before {
+            assert!(start.elapsed() < Duration::from_secs(5), "kick {n} was lost");
+            std::hint::spin_loop();
+        }
     }
-    assert!(t.join().expect("vcpu thread") >= 1);
+    stop.store(true, Ordering::SeqCst);
+    kicks.kick_running();
+    t.join().expect("vcpu thread");
+    assert_eq!(kicks.kick_running(), 0, "the thread unregistered as it ended");
 }
 
 const PML4: u64 = 0x2000;
@@ -425,11 +436,11 @@ impl Interrupts {
         let threads = vcpus
             .into_iter()
             .enumerate()
-            .map(|(i, mut vcpu)| {
+            .map(|(i, vcpu)| {
                 let (send, kicks, stop, ram) = (send.clone(), kicks.clone(), stop.clone(), ram.clone());
                 std::thread::spawn(move || {
                     let _ram = ram;
-                    let _running = kicks.register(i);
+                    let mut vcpu = kicks.register(i, vcpu);
                     while !stop.load(Ordering::SeqCst) {
                         let event = match vcpu.run().expect("run") {
                             Exit::IoOut { port: 0x70, .. } => Event::Ready,
@@ -465,9 +476,9 @@ impl Interrupts {
 impl Drop for Interrupts {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        while self.threads.iter().any(|t| !t.is_finished()) {
-            self.kicks.kick_running();
-            std::thread::sleep(Duration::from_millis(1));
+        self.kicks.kick_running();
+        for t in self.threads.drain(..) {
+            let _ = t.join();
         }
     }
 }
