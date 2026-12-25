@@ -126,6 +126,11 @@ impl Rig {
         Rig::with(CodeMemory::new(1 << 20).expect("code memory"))
     }
 
+    /// As on a CPU that doesn't say whether the x87 registers are in use.
+    pub fn without_xgetbv() -> Rig {
+        Rig { area: Area::new_without_xgetbv().expect("an area"), ..Rig::new() }
+    }
+
     pub fn with(code: CodeMemory) -> Rig {
         let ram = Arc::new(GuestRam::new(0, 16 << 20).expect("RAM"));
         // Each page starts with its own number, so that a load says which one it reached.

@@ -69,8 +69,9 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX state stays in the host's x87 registers, which Rust doesn't use. `fxsave` runs in the interpreter, which
-  replaces the last-instruction pointers (host addresses) with guest ones.
+- x87 and MMX registers are the host's while translated code runs, and never between: a control word or an exception that is
+  pending would reach host code. The way in and the way out load and store them only when they aren't in their initial state,
+  which XGETBV with ECX = 1 tells (16 to 47 cycles), and drop the last-instruction pointers, which are host addresses.
 - `CR0.TS` and `CR0.EM` are part of the block's mode: a block that would raise #NM is translated to raise it.
 
 ### Back to an exact guest instruction
@@ -749,7 +750,8 @@ impl Machine {
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
-    pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error>;
+    /// Keeps `owner`, which keeps the memory mapped (`emu_hvf::HostMemory`), until `unmap_host`.
+    pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error>;
     /// No vCPU reaches the range once this returns.
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error>;
     pub fn counters(&self, cpu: usize) -> Counters;

@@ -534,9 +534,10 @@ impl Area {
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
             fault::guarded(&self.here, || {
-                // SAFETY: GS base is this area's current view, which `ready` set up for this code; `at` is a block the
-                // cache published or one of the stubs. The entry keeps the ABI's registers. Translated code reaches
-                // only the area, the return stack and host pages a `HostPage` named, as its generator promises.
+                // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
+                // rest nothing here checks, and is the promise of whoever wrote the code (`CodeMemory::write`) and named the
+                // block: that `at` is a block's entry (or one of the stubs, which are ours), and that translated code reaches only
+                // the area, the return stack and host pages a `HostPage` named, whose owner is still there (`Memory::unmap`).
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;
@@ -677,6 +678,21 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    /// The entry asks XGETBV only when it is told to load nothing, and a CPU whose XGETBV can't answer faults.
+    #[test]
+    fn without_xgetbv_the_entry_always_loads_the_x87_registers() {
+        for (area, tracked) in [(Area::new(), sys::tracks_x87()), (Area::new_without_xgetbv(), false)] {
+            let mut area = area.expect("an area");
+            let fpu = &mut area.registers_mut().fpu.0;
+            fpu[X87_HEAD].fill(0);
+            fpu[..INITIAL_HEAD.len()].copy_from_slice(&INITIAL_HEAD);
+            fpu[X87_REGISTERS].fill(0);
+            assert_eq!((area.x87_in(), area.get32(own::X87)), (!tracked, u32::from(!tracked)), "in their initial state");
+            area.registers_mut().fpu.0[0] = 0x7b;
+            assert_eq!((area.x87_in(), area.get32(own::X87)), (true, 1));
+        }
+    }
 
     /// How much of "in and out" is the stubs, in cycles of a chain of adds. The rest is `run` around them.
     #[test]

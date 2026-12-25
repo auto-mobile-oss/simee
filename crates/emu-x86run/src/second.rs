@@ -215,6 +215,14 @@ impl Second {
         self.store(i, slot);
     }
 
+    pub fn make_all_read_only(&mut self) {
+        for i in 0..SLOTS {
+            if self.load(i).has(flag::WRITABLE) {
+                self.make_read_only(i);
+            }
+        }
+    }
+
     /// The writable slots for the physical page at `frame`, from slot `from` on.
     pub fn writable(&self, frame: u64, from: usize) -> Option<usize> {
         let frame = (frame >> 12) as u32;
