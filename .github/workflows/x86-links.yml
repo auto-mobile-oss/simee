@@ -39,11 +39,11 @@ jobs:
           time SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
       - name: Any sixteen
         if: ${{ !cancelled() }}
-        timeout-minutes: 6
+        timeout-minutes: 12
         run: |
-          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate-')
-          seq 5001 16 8185 | xargs -P 4 -I{} bash -c "SIMEE_X86_INVALIDATE_SEED={} $bin > $RUNNER_TEMP/any-{} 2>&1 && echo fine || echo 'BATCH {} is wrong'" | sort | uniq -c
-          grep -h 'panicked\|assertion' -A1 "$RUNNER_TEMP"/any-* | head -20
+          for first in 5001 100001; do
+            time SIMEE_X86_INVALIDATE_SEED=$first SIMEE_X86_INVALIDATE_SEEDS=3200 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
+          done
       - name: Lint
         if: ${{ !cancelled() }}
         timeout-minutes: 6
