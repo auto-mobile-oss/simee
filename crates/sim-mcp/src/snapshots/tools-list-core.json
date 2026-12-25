@@ -1307,14 +1307,21 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Open a URL (Android: `am start` VIEW). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url; iOS: route?(auto|app), bundle_id?, set?. Toolsets: core, apps.",
+      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "accept_prompt": {
+            "type": "boolean"
+          },
           "bundle_id": {
+            "description": "Android: or `package`",
             "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
             "type": "string"
           },
           "platform": {
