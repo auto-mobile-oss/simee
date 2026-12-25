@@ -317,11 +317,10 @@ impl Watched {
 impl<'a> Settling<'a> {
     /// The third step, if it is over. Doesn't wait.
     pub fn done(mut self, cache: &Cache) -> Result<Source, Settling<'a>> {
-        match &mut self.waiting {
-            None => Ok(self.source),
-            Some(w) if w.done() => Ok(self.settled(cache)),
-            Some(_) => Err(self),
+        if self.waiting.as_mut().is_some_and(|w| !w.done()) {
+            return Err(self);
         }
+        Ok(if self.waiting.is_some() { self.settled(cache) } else { self.source })
     }
 
     /// The third step: waits until no store can be on its way that used an old tag.
