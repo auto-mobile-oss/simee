@@ -66,7 +66,7 @@ fn speed_translate() {
         100.0 * counts.saved as f64 / kept
     );
 
-    let mut best = [f64::MAX; 2];
+    let mut best = [f64::MAX; 3];
     for _ in 0..9 {
         let start = Instant::now();
         let mut count = 0u64;
@@ -83,7 +83,20 @@ fn speed_translate() {
             at += decode(&Model::ANDROID, Mode::Bits64, &code[at..at + 15], at as u64).map_or(1, |i| std::hint::black_box(i).len());
         }
         best[1] = best[1].min(start.elapsed().as_nanos() as f64);
+        // The first of generate's two steps.
+        let start = Instant::now();
+        blocks(code, |key, page| {
+            let (block, _) = super::super::decode(&Model::ANDROID, key, page);
+            let len: usize = std::hint::black_box(&block).iter().map(|d| d.insn.len()).sum();
+            if len == 0 { past(key, page) } else { len }
+        });
+        best[2] = best[2].min(start.elapsed().as_nanos() as f64);
     }
+    println!(
+        "generate's own look at a block {:.0} ns; an instruction there {} bytes",
+        best[2] / counts.blocks as f64,
+        size_of::<Decoded>()
+    );
     println!(
         "{:.0} ns a block, {:.0} ns an instruction; decoding alone {:.0} ns",
         best[0] / counts.blocks as f64,
@@ -110,7 +123,7 @@ fn speed_translate() {
             std::hint::black_box(encoder.encode(i, i.ip()).expect("an instruction"));
         }
         least = least.min(start.elapsed().as_nanos() as f64);
-        encoder.take_buffer();
+        std::hint::black_box(encoder.take_buffer());
     }
     println!(
         "iced-x86 encodes the {:.0} host instructions of a block in {:.0} ns",

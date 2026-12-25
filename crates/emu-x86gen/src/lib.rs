@@ -183,7 +183,7 @@ use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
 use emu_x86dec::{Mode, Model};
-use flags::{ARITHMETIC, Flags};
+use flags::Flags;
 use flow::OutOfLine;
 
 /// What a block is found by.
@@ -329,8 +329,7 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
     let mut wanted = true;
     for d in block.iter_mut().rev() {
         d.flags_wanted = wanted;
-        let reads = d.insn.flags().read & ARITHMETIC != 0;
-        wanted = d.shape.shows_flags() || reads || wanted && d.shape.flags != Effect::Full;
+        wanted = d.shape.shows_flags() || d.shape.reads_flags || wanted && d.shape.flags != Effect::Full;
     }
     (block, unknown)
 }

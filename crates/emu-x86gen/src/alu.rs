@@ -180,6 +180,8 @@ pub(crate) struct Shape {
     /// It can raise a host fault that is the guest's, with its operands checked.
     pub traps: bool,
     pub flags: Effect,
+    /// It reads some of the arithmetic flags.
+    pub reads_flags: bool,
 }
 
 /// What an instruction does to the guest's arithmetic flags.
@@ -209,7 +211,7 @@ impl Shape {
     /// `None` for an instruction that is left to the interpreter.
     pub fn new(insn: &Insn, raw: &Raw) -> Option<Shape> {
         let mut s = Shape::of_opcode(insn, raw)?;
-        s.flags = effect(insn, raw, &s);
+        (s.flags, s.reads_flags) = effect(insn, raw, &s);
         // What isn't a string or a branch has no use for F2 and F3 but as part of the opcode, where they
         // are kept. `pause` is one of those.
         if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
@@ -237,6 +239,7 @@ impl Shape {
             implicit: 0,
             traps: false,
             flags: Effect::None,
+            reads_flags: false,
         };
         // An F2 or F3 that means nothing: only the opcodes below that need one get it back.
         s.opcode.rep = 0;
@@ -475,7 +478,7 @@ impl Shape {
 
 /// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
 /// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
-fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> Effect {
+fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
     let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
@@ -485,15 +488,15 @@ fn effect(insn: &Insn, raw: &Raw, s: &Shape) -> Effect {
     };
     let f = insn.flags();
     let writes = (f.written | f.cleared | f.set | f.undefined) & ARITHMETIC;
-    if maybe_none {
-        Effect::Part
-    } else if writes == 0 {
-        if f.read & ARITHMETIC != 0 { Effect::Read } else { Effect::None }
-    } else if writes == ARITHMETIC && f.read & ARITHMETIC == 0 {
-        Effect::Full
-    } else {
-        Effect::Part
-    }
+    let reads = f.read & ARITHMETIC != 0;
+    let effect = match writes {
+        _ if maybe_none => Effect::Part,
+        0 if reads => Effect::Read,
+        0 => Effect::None,
+        ARITHMETIC if !reads => Effect::Full,
+        _ => Effect::Part,
+    };
+    (effect, reads)
 }
 
 /// How the flags of an instruction can be had again after it, if from registers.
@@ -570,7 +573,7 @@ impl Gen<'_> {
     /// so do the ones whose operands it overwrites. Changes [`SCRATCH2`].
     fn before(&mut self, d: &Decoded) {
         let s = &d.shape;
-        let reads = d.insn.flags().read & ARITHMETIC != 0;
+        let reads = s.reads_flags;
         if reads || s.flags == Effect::Part && d.flags_wanted {
             self.flags.bring_back(&mut self.asm, self.counts);
         }
