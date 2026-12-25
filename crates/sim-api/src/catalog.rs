@@ -59,7 +59,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // nothing more.
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
-        "act" | "global_action" | "set_ui_state" => Act,
+        "act" | "global_action" | "set_ui_state" | "share_sheet" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
@@ -228,6 +228,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "plan_list" => Read,
         "plan_status" | "plan_runs" => Read,
         "plan_cancel" => Set,
+        // Starts or ends a list kept in memory; the device is untouched (#4783).
+        "record_calls" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
         // Reads the clip files and `docs/benchmarks.md`; nothing is written or rendered (#3605).
@@ -236,6 +238,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "demo_render" => Act,
         // Runs the code in the files it is given, on the host (host ART) or through Gradle (#4486).
         "host_test" => Danger,
+        // Runs the build code of the project it is given, on the host (#4784).
+        "build_app" => Danger,
         "pool_run" => Act,
         // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
         "pool_set" => Set,
@@ -547,6 +551,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
+    // `content_size` without `size` reads the size in force.
+    if method == "content_size" && !given("size") {
+        return Some(Effect::Read);
+    }
     if method == "clock" && !given("time_s") && !given("offset_s") && params.get("host") != Some(&serde_json::Value::Bool(true)) {
         return Some(Effect::Read);
     }
@@ -722,10 +730,12 @@ pub fn group(method: &str) -> Option<Group> {
         | "plan_status"
         | "plan_runs"
         | "plan_cancel"
+        | "record_calls"
         | "pools"
         | "demo_list"
         | "demo_render"
         | "host_test"
+        | "build_app"
         | "pool_run"
         | "pool_set"
         | "pool_delete"
@@ -739,7 +749,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" | "set_ui_state" => Input,
+        "act" | "global_action" | "set_ui_state" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
