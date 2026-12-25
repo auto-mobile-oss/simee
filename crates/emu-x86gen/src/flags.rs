@@ -244,6 +244,7 @@ impl Flags {
             }
             self.source = None;
         }
+        self.recorded(asm, counts);
         self.clobber(true, asm, counts);
     }
 

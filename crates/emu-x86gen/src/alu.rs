@@ -177,6 +177,10 @@ pub(crate) enum Kind {
     Access(bool),
     /// `mov` from a segment register, by number.
     Selector(u8),
+    /// `rdtsc`, or `rdtscp`.
+    Counter {
+        aux: bool,
+    },
     /// `rep movs`, or `rep stos`.
     String {
         moves: bool,
@@ -438,6 +442,10 @@ impl Shape {
             }
             Op::Lfence | Op::Mfence | Op::Sfence => {}
             Op::Swapgs => self.kind = Kind::SwapGs,
+            Op::Rdtsc | Op::Rdtscp => {
+                let aux = insn.op() == Op::Rdtscp;
+                (self.kind, self.implicit) = (Kind::Counter { aux }, bit(RAX) | bit(RDX) | if aux { bit(RCX) } else { 0 });
+            }
             Op::Stac | Op::Clac => self.kind = Kind::Access(insn.op() == Op::Stac),
             Op::Syscall | Op::Sysretq => self.flow(insn, raw)?,
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
@@ -455,11 +463,13 @@ impl Shape {
                     self.imm = 1;
                 } else if raw.is_memory() {
                     // The register is a distance from the operand, which it may be far away from.
-                    if size == 2 {
+                    let mem = insn.mem()?;
+                    // A 32-bit address wraps with the distance in it.
+                    if size == 2 || mem.addr_size == 4 {
                         return None;
                     }
                     let access = Access { write: insn.op() != Op::Bt, size: size.into(), locked: self.opcode.lock };
-                    self.memory = Some((Place::new(&insn.mem()?)?.bit(raw.reg(), size)?, access));
+                    self.memory = Some((Place::new(&mem)?.bit(raw.reg(), size)?, access));
                     self.reg_is = read(size);
                     self.rm_is = NONE;
                 } else {
@@ -529,7 +539,14 @@ impl Shape {
             Kind::Release | Kind::String { .. } | Kind::Flow(_) => true,
             Kind::Selector(_) => self.memory.is_some(),
             Kind::Modrm => self.memory.is_some() || self.traps,
-            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::SwapGs | Kind::Hold | Kind::Access(_) => false,
+            Kind::Fixed
+            | Kind::Nop
+            | Kind::Constant(_)
+            | Kind::Lea
+            | Kind::SwapGs
+            | Kind::Hold
+            | Kind::Access(_)
+            | Kind::Counter { .. } => false,
         }
     }
 
@@ -589,6 +606,7 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
                 | Kind::Release
                 | Kind::Access(_)
                 | Kind::Selector(_)
+                | Kind::Counter { .. }
                 | Kind::String { .. }
         ) =>
         {
@@ -696,6 +714,7 @@ impl Gen<'_> {
                 self.mode.0 = if on { self.mode.0 | CodeMode::USER_PAGES } else { self.mode.0 & !CodeMode::USER_PAGES };
             }
             Kind::Selector(n) => self.selector(d, n),
+            Kind::Counter { aux } => self.counter(d, aux),
             Kind::String { moves, size } => self.string(d, moves, size),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
@@ -1088,6 +1107,19 @@ impl Gen<'_> {
         self.touch();
         self.asm.modrm(Opcode::sized(0x89, if d.shape.rm_is.size == 2 { 2 } else { 8 }), SCRATCH2, to, Bytes::None, &[]);
         self.after(d, None);
+    }
+
+    /// The host's counter and the guest's offset, in EDX and EAX with zeros above (SDM 2B, RDTSC).
+    fn counter(&mut self, d: &Decoded, aux: bool) {
+        self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
+        self.asm.bytes(if aux { &[0x0f, 0x01, 0xf9] } else { &[0x0f, 0x31] });
+        // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
+        self.asm.bytes(&[0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0]);
+        self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);
+        self.asm.bytes(&[0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 32, 0x89, 0xc0]);
+        if aux {
+            self.asm.load(RCX, Rm::area(area::STATE + offset::TSC_AUX), 4);
+        }
     }
 
     fn string(&mut self, d: &Decoded, moves: bool, size: u8) {

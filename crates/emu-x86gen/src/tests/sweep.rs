@@ -6,6 +6,7 @@ use emu_x86dec::{Mode, Model, decode};
 
 use super::{block, kernel, user};
 use crate::alu::{Effect, Raw, Shape, effect_by_tables, known_effect};
+use crate::{CodeMode, HostCpu, Key, Unit, generate};
 
 /// `shl rdx, 3`: flags that are nowhere but in the host's.
 const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
@@ -13,6 +14,8 @@ const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
 const PUT_OFF: &[u8] = &[0x48, 0x39, 0xc8];
 /// `sub rcx, rsi`: flags a point has no name for.
 const NAMELESS: &[u8] = &[0x48, 0x29, 0xf1];
+/// The same with RBX and RBP, which a `rep movs` leaves alone, and `mov rdx, [rdx]`, whose check loses the host's.
+const LOST: &[u8] = &[0x48, 0x29, 0xeb, 0x48, 0x8b, 0x12];
 /// `adc ebx, ebx` and a `hlt`, which reads them and ends the block.
 const READS: &[u8] = &[0x11, 0xdb, 0xf4];
 
@@ -58,9 +61,10 @@ fn every_block_keeps_the_rules() {
                 assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
             }
         }
-        for before in [HOST_ONLY, PUT_OFF, NAMELESS] {
+        for before in [HOST_ONLY, PUT_OFF, NAMELESS, LOST] {
             let source = [before, own, READS].concat();
-            let key = if blocks % 2 == 0 { user() } else { kernel() };
+            // Each start with either, in turns.
+            let key = if blocks % 3 == 0 { user() } else { kernel() };
             let (unit, _) = block(&key, &source).expect("the first instruction is known");
             assert!(usize::from(unit.source_len) >= before.len(), "{own:02x?}");
             blocks += 1;
@@ -101,4 +105,17 @@ pub(super) fn most_of_what_a_guest_executes_is_translated() {
         println!("{:9.4}% {form}", share(*count));
     }
     assert!(share(yes) > 90.0, "{:.3}%", share(yes));
+}
+
+/// The interpreter knows a TSC that isn't the host's, and faults where CR4.TSD says so.
+#[test]
+fn a_counter_is_read_only_where_it_is_the_hosts() {
+    let made = |host, mode| {
+        let key = Key { mode, ..super::user() };
+        generate(host, &Model::ANDROID, &key, None, &[0x0f, 0x31], &mut Unit::default()).is_ok()
+    };
+    let own = HostCpu { tsc: true, ..HostCpu::default() };
+    assert!(made(own, super::USER));
+    assert!(!made(HostCpu::default(), super::USER));
+    assert!(!made(own, CodeMode(super::USER.0 | CodeMode::NO_TSC)));
 }

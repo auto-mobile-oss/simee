@@ -42,7 +42,7 @@ pub(crate) struct Translator {
     code: CodeMemory,
     /// By vCPU.
     areas: Box<[Slot]>,
-    cpu: HostCpu,
+    pub cpu: HostCpu,
     /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
     pub check: u32,
 }
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(removed.gone().len(), 1);
         assert!(!fill(mine, MINE + 0x800, Operation::Write), "the page is anybody's now, and the block stale after that");
         // The first walk to a page sets a bit in its table, which may be the block's bytes as well.
-        assert!(!fill(mine, 0x9_1000, Operation::Read) && !fill(mine, 0x9_1000, Operation::Read));
+        assert!(!fill(mine, 0x9_1000, Operation::Read) && fill(mine, 0x9_1000, Operation::Read));
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));

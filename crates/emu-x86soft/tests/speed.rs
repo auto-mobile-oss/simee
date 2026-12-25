@@ -182,6 +182,46 @@ fn speed_of_interrupts_off_and_on() {
     }
 }
 
+/// What a kernel and a C library do most of what else isn't arithmetic: a copied page, a few bytes, a clock, a critical section and
+/// bits in memory.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_what_a_kernel_does() {
+    type Body = fn(&mut CodeAssembler) -> Result<(), IcedError>;
+    let all: [(&str, Body); 5] = [
+        ("a page copied by rep movsq", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(rdi, 0x20_8000u64)?;
+            a.mov(ecx, 512)?;
+            a.rep().movsq()
+        }),
+        ("7 bytes copied by rep movsb", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(rdi, 0x20_8000u64)?;
+            a.mov(ecx, 7)?;
+            a.rep().movsb()
+        }),
+        ("rdtsc", |a| a.rdtsc()),
+        ("pushfq, cli and popfq", |a| {
+            a.pushfq()?;
+            a.cli()?;
+            a.popfq()
+        }),
+        ("bts and btr in memory by a register", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(eax, 77)?;
+            a.bts(qword_ptr(rsi), rax)?;
+            a.btr(qword_ptr(rsi), rax)
+        }),
+    ];
+    for engine in engines() {
+        for (what, body) in all {
+            let (ns, _) = time(engine, rounds(engine, 50_000, 1_000_000), |_| (), |_| Ok(()), body);
+            println!("{engine:?}: {ns:.1} ns for {what}");
+        }
+    }
+}
+
 /// What the interpreter's part of a call into it costs from translated code: CPUID, which no block has.
 #[test]
 #[ignore = "a measurement: run it in release"]

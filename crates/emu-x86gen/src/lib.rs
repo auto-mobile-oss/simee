@@ -239,6 +239,8 @@ pub struct Key {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostCpu {
     pub bmi2: bool,
+    /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
+    pub tsc: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
 }
@@ -302,7 +304,7 @@ pub fn generate_counting(
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
-    let (block, unknown) = decode(model, key, source);
+    let (block, unknown) = decode(host, model, key, source);
     if block.is_empty() {
         return Err(Interpret);
     }
@@ -357,7 +359,7 @@ pub fn generate_counting(
 }
 
 /// The block's instructions, and whether it ends before one that is the interpreter's.
-fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
     let mut block: Vec<Decoded> = Vec::with_capacity(16);
     let mut at = 0;
     let mut unknown = false;
@@ -366,7 +368,11 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
         let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
             let raw = Raw::new(&bytes[..insn.len()]);
             let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
-            (key.mode.cpl() == 0 || !shape.privileged()).then_some(Decoded { insn, raw, shape, flags_wanted: true })
+            let counts = matches!(shape.kind, Kind::Counter { .. });
+            if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
+                return None;
+            }
+            Some(Decoded { insn, raw, shape, flags_wanted: true })
         });
         let Some(d) = decoded else {
             unknown = true;
