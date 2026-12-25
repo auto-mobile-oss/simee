@@ -569,7 +569,7 @@ impl<P: crate::android_settings_provider::Provider> Source for AndroidSource<'_,
     fn front(&self) -> Option<String> {
         let app = self.target.adb.foreground_package_if_any().ok().flatten()?;
         // A dialog or a screen with no launcher icon can't be started again by its app's name.
-        (self.is_home(&app) || self.target.adb.launcher_activity(&app).is_ok()).then_some(app)
+        (self.is_home(&app) || self.target.adb.launcher(&app, None).is_ok()).then_some(app)
     }
 
     fn start(&self, app: &str) -> Result<(), String> {

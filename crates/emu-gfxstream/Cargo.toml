@@ -15,6 +15,10 @@ include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/examples", "/src", "/export
 [lib]
 doctest = false
 
+[features]
+# `fake`: a renderer that only keeps the books, for `simee-emu-vmm`'s tests of its GPU device.
+testing = []
+
 [dependencies]
 emu-hvf.workspace = true
 sim-core.workspace = true

@@ -277,3 +277,23 @@ fn type_prefers_the_field_and_follows_it() {
     f.call("type", json!({"device": "d", "text": "hi", "selector": {"text": "Name"}})).expect("typed");
     assert_eq!((&f.sent[0].1["y"], f.sent[1].0.as_str()), (&json!(1840), "type"));
 }
+
+/// The knob is under the keyboard: a tap at its middle would press a key (#5107).
+#[test]
+fn an_ios_switch_under_the_keyboard_is_not_tapped() {
+    let mut switch = node("knob", "switch", "Dark Appearance", [100, 1500, 800, 80], json!({"checked": false}));
+    switch["actions"] = json!([]);
+    let mut frame = screen(vec![switch]);
+    frame["platform"] = json!("ios");
+    let mut keys = frame["windows"][0].clone();
+    keys["id"] = json!(9);
+    keys["kind"] = json!("keyboard");
+    keys["bounds"] = json!({"x": 0, "y": 1400, "width": 1000, "height": 600});
+    keys["root"] = node("keys", "group", "", [0, 1400, 1000, 600], json!({"actions": []}));
+    keys["root"]["children"] = json!([node("q", "key", "q", [0, 1400, 1000, 600], json!({}))]);
+    frame["windows"].as_array_mut().expect("windows").insert(0, keys);
+    let mut f = Fake::showing([frame]);
+    let ask = json!({"device": "d", "selector": {"text": "Dark Appearance"}, "ensure_checked": true});
+    let e = run(&mut f, Platform::Ios, "tap", &ask).expect_err("covered");
+    assert!(f.sent.is_empty(), "{e}");
+}
