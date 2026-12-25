@@ -297,10 +297,11 @@ impl Gate {
         self.lock().deadlines.clone()
     }
 
-    /// Whether a vCPU that ran since the last release left the guest with no timer armed.
+    /// Whether a vCPU that ran since the last release was stopped with no timer armed, other than one
+    /// that said at a WFI it has none: this one may be about to arm it, in its timer interrupt.
     pub fn unarmed(&self) -> bool {
         let s = self.lock();
-        s.deadlines.iter().enumerate().any(|(i, d)| (s.ran | s.expected) & (1 << i) != 0 && d.is_none())
+        s.deadlines.iter().enumerate().any(|(i, d)| (s.ran | s.expected) & (1 << i) != 0 && d.is_none() && s.published[i] != Some(None))
     }
 
     /// Whether the guest has handled the timers due at `now`: every vCPU released or run since
@@ -645,13 +646,11 @@ impl GuestClock {
     /// A step's sub-steps, from frozen time and back to it.
     fn substeps(&self, b: &Bound, plan: &StepPlan) -> Result<(u64, u64), ClockError> {
         let (mut substeps, mut crossed) = (0, 0);
-        // Whether the vCPUs said themselves what they have armed, rather than being stopped anywhere.
-        let mut settled = false;
         loop {
             let host = b.backend.host_ticks();
             let now = locked(&self.model).guest_at(host);
             let deadlines = b.gate.deadlines();
-            let Some(stop) = plan.next(now, &deadlines, !settled && b.gate.unarmed()) else { break };
+            let Some(stop) = plan.next(now, &deadlines, b.gate.unarmed()) else { break };
             substeps += 1;
             crossed += guest_time::due_in(&deadlines, now, stop).len() as u64;
             {
@@ -661,11 +660,9 @@ impl GuestClock {
             }
             self.try_release(b)?;
             let start = Instant::now();
-            settled = b.gate.settled(stop);
-            while !settled && start.elapsed() < SETTLE_MAX {
+            while !b.gate.settled(stop) && start.elapsed() < SETTLE_MAX {
                 b.backend.ask_timers();
                 std::thread::sleep(SETTLE_POLL);
-                settled = b.gate.settled(stop);
             }
             let floor = self.hold(b)?;
             locked(&self.model).freeze(b.backend.host_ticks(), floor);

@@ -416,3 +416,20 @@ fn an_unbound_clock_leads_by_nothing_and_binds_again() {
     // The rig's own vCPU waits at the gate it started with.
     rig.gate.release(None);
 }
+
+#[test]
+fn a_vcpu_stopped_in_its_timer_interrupt_is_unarmed_even_after_it_settled() {
+    let gate = Gate::new(1, 0);
+    gate.collect(true);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    // It re-armed its timer, which then fired again before the hold: no deadline, but one to come.
+    gate.publish(0, Some(50));
+    gate.publish(0, Some(90));
+    assert!(gate.settled(60) && !gate.unarmed());
+    gate.lock().deadlines[0] = None;
+    assert!(gate.settled(60) && gate.unarmed());
+    // At a WFI with its timer off it has none to come.
+    gate.publish(0, None);
+    assert!(gate.settled(60) && !gate.unarmed());
+}
