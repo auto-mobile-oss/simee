@@ -1,0 +1,27 @@
+[package]
+name = "simee-png"
+description = "Screenshots as PNGs, compressed and read back in strips on several threads. Any PNG reader opens them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["png", "screenshot", "parallel", "deflate"]
+categories = ["multimedia::images", "compression"]
+include = ["/Cargo.toml", "/LICENSE", "/examples", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+crc32fast.workspace = true
+fdeflate.workspace = true
+
+[dev-dependencies]
+# The other reader every test checks the output with.
+png.workspace = true
+
+[lints]
+workspace = true

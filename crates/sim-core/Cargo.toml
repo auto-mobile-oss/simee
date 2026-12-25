@@ -32,6 +32,8 @@ sha2.workspace = true
 # `highlight`: labels' 8x8 bitmap font.
 font8x8.workspace = true
 png.workspace = true
+# `frame`: 8-bit PNGs, in strips on several threads.
+sim-png.workspace = true
 serde.workspace = true
 # `perf`: record manifests, their index and the retention file. `float_roundtrip`: `a11y::wire`
 # hashes the binary64 a number's text means (docs/observe.md "Hashing"), so a float must parse to

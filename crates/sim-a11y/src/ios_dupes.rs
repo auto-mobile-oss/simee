@@ -11,7 +11,7 @@
 //!
 //! Default, the owner may override (#4453): the frame **marks** the copy, it doesn't drop it. The copy keeps its place, key and subtree, so a caller that holds the older
 //! frame, a diff and `act` on a copy's key still find it; `hit_test`, `a11y_element`
-//! ([`crate::hit`]) and a pixel's element pass it over, so they answer the original, the earlier
+//! ([`crate::hit()`]) and a pixel's element pass it over, so they answer the original, the earlier
 //! element in reading order, whose key is the mark's value. The selector resolver in `sim-core`
 //! skips a copy and its subtree the same way, so `unique` resolves on a row listed twice (#4520).
 //!
