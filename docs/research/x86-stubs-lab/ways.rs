@@ -5,6 +5,7 @@
 //! `now` and `jump` are `simee_x86run_miss` and `simee_x86run_indirect` of `crates/emu-x86run/src/enter.rs` at e5c61868a, without the
 //! ways out to Rust. Every other miss stub begins and ends as `now` does and differs in what its name says, so differences are the
 //! probe's. Each arm adds up what the stubs answer and compares the sum with the table's.
+#![allow(function_casts_as_integer, suspicious_runtime_symbol_definitions)]
 #[path = "rig.rs"]
 mod rig;
 
@@ -156,13 +157,17 @@ global_asm!(
     "mov rax, gs:[{SAVE}]",
     "ret",
     ".endm",
-    ".macro CHAIN at",
-    ".irp n,0,1,2,3",
-    "mov rdx, [rcx + 32 * \\n + \\at]",
+    ".macro LOOK way at",
+    "mov rdx, [rcx + 32 * \\way + \\at]",
     "xor rdx, rax",
-    "test rdx, [rcx + 32 * \\n + 24]",
-    "jz 3\\n\\()f",
-    ".endr",
+    "test rdx, [rcx + 32 * \\way + 24]",
+    "jz 3\\way\\()f",
+    ".endm",
+    ".macro CHAIN at",
+    "LOOK 0, \\at",
+    "LOOK 1, \\at",
+    "LOOK 2, \\at",
+    "LOOK 3, \\at",
     "jmp 81f",
     ".endm",
     ".macro CHAIN_ENDS",
@@ -334,11 +339,15 @@ global_asm!(
     "PERMIT",
     "FILL",
     // 64 bytes a set: 4 tags, 4 pages. Global pages and writes as LINE_SET and PERMIT_WRITE say.
+    ".macro LINE_LOOK way",
+    "cmp rax, [rcx + 8 * \\way]",
+    "je 3\\way\\()f",
+    ".endm",
     ".macro LINE_CHAIN",
-    ".irp n,0,1,2,3",
-    "cmp rax, [rcx + 8 * \\n]",
-    "je 3\\n\\()f",
-    ".endr",
+    "LINE_LOOK 0",
+    "LINE_LOOK 1",
+    "LINE_LOOK 2",
+    "LINE_LOOK 3",
     "jmp 81f",
     "33:",
     "add rcx, 8",

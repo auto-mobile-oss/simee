@@ -313,7 +313,7 @@ const COUNTS: [&str; 16] = [
     "slots made read-only",
 ];
 
-const MORE: [&str; 10] = [
+const MORE: [&str; 11] = [
     "misses of the kept entry",
     "misses for a write",
     "misses by user code",
@@ -324,6 +324,7 @@ const MORE: [&str; 10] = [
     "real hits, lower half, not global",
     "real misses that something inserted before would allow",
     "misses with the guest's flags in the host's",
+    "accesses across a page's end, which nothing below counts",
 ];
 
 impl Models {
@@ -559,6 +560,11 @@ impl Models {
             if let Some((_, p)) = known {
                 self.first.iter_mut().for_each(|f| f.2[table].put(set, page | 1, p.flags & flag::WRITABLE != 0));
             }
+            return;
+        }
+        // One that crosses a page's end fails whatever is in the tables: the interpreter's.
+        if (va & 0xfff) + (access & 0xffff) > 0x1000 {
+            self.counts[COUNTS.len() + 10].1 += 1;
             return;
         }
         let mut more = |i: usize, on: bool| self.counts[COUNTS.len() + i].1 += u64::from(on);

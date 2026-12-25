@@ -1,28 +1,29 @@
 #!/usr/bin/env bash
 # What .github/workflows/x86-stubs-lab.yml runs. Each lab branch has its own.
+# This one: Android to zygote, profiled and then counted with the trace, and the bench over the trace's windows, all on one CPU.
 set -euo pipefail
-python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu \
-  3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
-export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu"
-cargo test --locked --profile dist -p simee-emu-x86soft --test kernel --no-run
-kernel() {
-  "$@" "$(ls -t target/dist/deps/kernel-* | grep -v '\.d$' | head -1)" --ignored --nocapture kernel_runs
-}
-echo "=== counted"
-kernel env EMU_X86_COUNT=1 EMU_X86_TRACE_DUMP="$RUNNER_TEMP/window" 2>&1 | grep -v ' | ' | cut -c1-240
-ls -l "$RUNNER_TEMP"/window-* || true
-echo "=== profile"
+rustc -O --edition 2024 -o "$RUNNER_TEMP/ways" docs/research/x86-stubs-lab/ways.rs
+cargo build --locked --profile dist -p simee-emu 2>&1 | tail -2
+mkdir -p bins/a out
+cp target/dist/emu bins/a/timed
+export ANDROID_HOME="$RUNNER_TEMP/sdk" ANDROID_SDK_ROOT="$RUNNER_TEMP/sdk" ANDROID_AVD_HOME="$RUNNER_TEMP/avd" SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
+sudo chmod 666 /dev/kvm
 sudo apt-get update -q > /dev/null
-sudo apt-get install -qy linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 linux-tools-common "linux-tools-$(uname -r)" > /dev/null
 sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_sample_rate=20000
-kernel perf record -q -F 9973 -e cpu-clock -o "$RUNNER_TEMP/perf.data" 2>&1 | grep -v ' | ' | cut -c1-240 || true
-perf report -i "$RUNNER_TEMP/perf.data" -F sample,comm,dso,sym --stdio 2>/dev/null | grep -v '^#' | head -40 | cut -c1-160 || true
-for stub in miss indirect; do
-  echo "=== annotate $stub"
-  perf annotate -i "$RUNNER_TEMP/perf.data" --stdio -s "simee_x86run_$stub" 2>/dev/null | cut -c1-120 | head -170 || true
+{
+  bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
+  bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
+  bins/a/timed -provision-renderer
+} 2>&1 | tail -5
+"$ANDROID_HOME/platform-tools/adb" start-server
+export ARMS='[{"name":"a","ref":"lab","sha":"lab","merge":""}]'
+export SETTINGS='{"refs":"lab","rounds":"1","until":"zygote","cpu":"soft","with":"lab","references":"none","counts":"yes"}'
+python3 -I .github/x86-stubs-boot.py boot || true
+for stub in miss indirect enter landing; do
+  echo "=== annotated $stub"
+  grep -vE '^ +0\.00 ' "out/a-profile.$stub.annotated" | cut -c1-110 || true
 done
-if [ -f docs/research/x86-stubs-lab/ways.rs ]; then
-  echo "=== ways"
-  rustc -O --edition 2024 -o "$RUNNER_TEMP/ways" docs/research/x86-stubs-lab/ways.rs
-  "$RUNNER_TEMP/ways" "$RUNNER_TEMP"/window-*.bin
-fi
+ls -l out/window-* || true
+echo "=== ways"
+"$RUNNER_TEMP/ways" out/window-*.bin
