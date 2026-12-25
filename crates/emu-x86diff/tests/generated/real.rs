@@ -1,5 +1,6 @@
 //! The comparison with the CPU.
 
+use emu_x86cpu::rflags;
 use emu_x86dec::{Insn, Mode};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
@@ -161,7 +162,8 @@ fn a_compare_whose_exception_is_not_masked_has_the_cpus_flags() {
                     let case = format!("64 user code={flags}488b0a{code}720231c9 rax=1 rbx=2 rdx=4000 mem=4000:0700000000000000 {state}");
                     let case: Case = case.parse().unwrap();
                     let real = kvm.run_one(&case);
-                    let tag = |o: &Outcome| (o.end.clone(), o.rip, o.rflags, o.gpr[1], o.fpu.0[2..5].to_vec());
+                    // RF is set in the frame of a fault, which these engines don't make.
+                    let tag = |o: &Outcome| (o.end.clone(), o.rip, o.rflags & !rflags::RF, o.gpr[1], o.fpu.0[2..5].to_vec());
                     let waits = real.fpu.0[2] & 0x80 != 0;
                     seen += u32::from(waits);
                     println!("{name} of {what}, {flags}: {:?}, flags {:x}, an exception waits: {waits}", real.end, real.rflags);
