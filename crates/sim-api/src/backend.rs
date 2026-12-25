@@ -43,6 +43,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
     ("content", Platform::Android, Support::Since(30), Support::All),
+    // `seed` (#2512). Its provider calls take `content`'s two paths; a message and a contact's photo are
+    // written as root over adb on both, since no provider call may.
+    ("seed", Platform::Android, Support::Since(30), Support::All),
     // `device_resources` (#2519). iOS: the device's launchctl through CoreSimulator, or `simctl spawn launchctl`.
     // Android: package, role and settings calls by simee's guest agent (API 30+), or adb's `cmd` and `settings`.
     ("device_resources", Platform::Ios, Support::All, Support::All),
@@ -599,6 +602,7 @@ mod tests {
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
                         include_str!("add_files.rs"),
+                        include_str!("content_seed.rs"),
                         include_str!("android_resources.rs"),
                         include_str!("android_widgets.rs"),
                         include_str!("host_test.rs"),

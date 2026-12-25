@@ -347,6 +347,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "device_resources" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
+        "seed" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
         "ime" => Set,
         // A bind adds an id each time; a remove deletes one.
@@ -472,7 +473,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `prototype`'s status, inspect and await_event only read.
     if method == "prototype"
-        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event"))
+        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event" | "list_saved"))
     {
         return Some(Effect::Read);
     }
@@ -861,6 +862,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_awake" => Settings,
         "device_resources" => Settings,
         "content" => Settings,
+        "seed" => Settings,
         "connectivity" => Settings,
         "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,

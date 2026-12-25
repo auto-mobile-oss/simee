@@ -161,7 +161,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
         "spec" => Doc,
         "patch" => Objects,
-        "base_revision" | "after_sequence" => Int,
+        "base_revision" | "after_sequence" | "advance_time_ms" => Int,
+        "event" | "call" | "icon" if method == "prototype" => Str,
+        "data" | "outcome" if method == "prototype" => Obj,
+        "assets" if method == "prototype" => Objects,
+        "pin" if method == "prototype" => Bool,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -645,6 +649,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
         // device_resources (#2519): group name to on or off.
         "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.

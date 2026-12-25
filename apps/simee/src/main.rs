@@ -36,7 +36,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
 use sim_core::screenshot::Format;
@@ -2030,6 +2030,25 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: fill the device's contacts, calendar, call log and message inbox with made-up entries
+    /// from a JSON plan (`contacts`, `calendar`, `call_log` and `sms_inbox` lists; `simee api help seed`
+    /// has their fields): `seed <device> plan.json --reset`. `--reset` first removes what an earlier
+    /// `seed` put there, and alone removes all of it.
+    Seed {
+        device: String,
+        /// The plan's file, `-` for stdin.
+        plan: Option<std::path::PathBuf>,
+        /// The tag its rows carry (default seed).
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        reset: bool,
+        /// native, stock or auto (default).
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Android: a content provider's `query`, `insert`, `update`, `delete` or `call` through the
     /// guest's `content` command: `content <device> query content://settings/system --projection
     /// name --projection value --where "name='font_scale'"`. `--values` and `--extras` take a JSON
@@ -2546,12 +2565,12 @@ enum Cmd {
     /// prints the result
     Prototype {
         device: String,
-        /// show, patch, dismiss, status, inspect or await_event.
+        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.
         action: String,
-        /// show: the spec as a file path or JSON text.
+        /// show and save: the spec as a file path or JSON text.
         #[arg(long)]
         spec: Option<String>,
-        /// patch, dismiss, status and await_event: the prototype's id.
+        /// The prototype's id, for every action but show, save, inspect and list_saved.
         #[arg(long)]
         id: Option<String>,
         /// patch: the ops as a file path or JSON text (an array).
@@ -2575,6 +2594,8 @@ enum Cmd {
         /// await_event: only an event after this sequence number.
         #[arg(long)]
         after_sequence: Option<u64>,
+        #[command(flatten)]
+        more: Box<PrototypeMore>,
         /// auto (default) or native; stock answers unsupported.
         #[arg(long)]
         backend: Option<String>,
@@ -5266,6 +5287,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", r["result"].as_str().or(r["output"].as_str()).unwrap_or("ok"))?;
             }
         }
+        Cmd::Seed { device, plan, namespace, reset, backend, json } => {
+            let text = match &plan {
+                None => "{}".to_owned(),
+                Some(p) if p.as_os_str() == "-" => std::io::read_to_string(std::io::stdin())?,
+                Some(p) => std::fs::read_to_string(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+            };
+            let mut params: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("the plan is not JSON: {e}"))?;
+            let Some(fields) = params.as_object_mut() else { anyhow::bail!("the plan is not a JSON object") };
+            fields.insert("device".to_owned(), json!(device));
+            for (key, value) in [("namespace", namespace), ("backend", backend)] {
+                fields.extend(value.map(|v| (key.to_owned(), json!(v))));
+            }
+            if reset {
+                fields.insert("reset".to_owned(), json!(true));
+            }
+            let r = call("seed", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                for (verb, counts) in [("removed", &r["removed"]), ("added", &r["inserted"])] {
+                    for (kind, n) in counts.as_object().into_iter().flatten() {
+                        writeln!(out, "{verb} {n} {kind}")?;
+                    }
+                }
+                for note in r["notes"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                    writeln!(out, "{note}")?;
+                }
+            }
+        }
         Cmd::Clock { device, time_s, offset_s, host, backend, json } => {
             let host = host.then_some(true);
             let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "host": host, "backend": backend}))?;
@@ -5498,11 +5548,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
-        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, backend } => {
+        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, more, backend } => {
             let ops = patch.as_deref().map(prototype_ops).transpose()?;
-            let params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
+            let mut params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
                 "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
                 "backend": backend});
+            put(&mut params, more.params()?);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
         }
         Cmd::Siri { device, phrase, backend } => {
@@ -6748,6 +6799,62 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
         params["backend"] = json!(b);
     }
     params
+}
+
+/// `simee prototype`'s parameters for `simulate` and `save`.
+#[derive(Args, Clone, Debug, Default)]
+struct PrototypeMore {
+    /// simulate: step the prototype's clock by this many milliseconds.
+    #[arg(long)]
+    advance_time_ms: Option<u64>,
+    /// simulate: a platform event to deliver, such as battery.changed; needs --data.
+    #[arg(long)]
+    event: Option<String>,
+    /// simulate: the event's payload as JSON.
+    #[arg(long)]
+    data: Option<String>,
+    /// simulate: the platform call whose next answer is --outcome, such as share.open.
+    #[arg(long)]
+    call: Option<String>,
+    /// simulate: {"result": ...} or {"error": {"code": ..., "message": ...}} as JSON.
+    #[arg(long)]
+    outcome: Option<String>,
+    /// show and save: a file the spec names, as id=path (repeat for more).
+    #[arg(long = "asset", value_name = "ID=PATH")]
+    assets: Vec<String>,
+    /// save: the name to list it by (default the spec's id).
+    #[arg(long)]
+    label: Option<String>,
+    /// save: the id of an --asset to use as its icon.
+    #[arg(long)]
+    icon: Option<String>,
+    /// save: ask the launcher for a home-screen shortcut too.
+    #[arg(long)]
+    pin: bool,
+}
+
+impl PrototypeMore {
+    fn params(&self) -> Result<[(&'static str, Value); 9]> {
+        let read = |name: &str, v: &Option<String>| -> Result<Value> {
+            v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
+        };
+        let mut files = Vec::new();
+        for a in &self.assets {
+            let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
+            files.push(json!({"id": id, "path": std::path::absolute(path)?}));
+        }
+        Ok([
+            ("advance_time_ms", json!(self.advance_time_ms)),
+            ("event", json!(self.event)),
+            ("data", read("data", &self.data)?),
+            ("call", json!(self.call)),
+            ("outcome", read("outcome", &self.outcome)?),
+            ("assets", if files.is_empty() { Value::Null } else { json!(files) }),
+            ("label", json!(self.label)),
+            ("icon", json!(self.icon)),
+            ("pin", json!(self.pin.then_some(true))),
+        ])
+    }
 }
 
 /// `prototype --patch`: the ops, from JSON text or the file that holds it.
@@ -8136,6 +8243,7 @@ mod tests {
             "clock",
             "content",
             "manufacturer_profile",
+            "seed",
             "device_resources",
             "ime",
             "app_compat",

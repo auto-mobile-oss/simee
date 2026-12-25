@@ -1997,6 +1997,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing, so auto runs stock for that call and says why; command is the content line or the provider call. Neither \
          path caps a query's rows. Not on iOS",
     ),
+    (
+        "seed",
+        "device, contacts?, calendar?, call_log?, sms_inbox?, namespace?, reset?, backend?(auto|native|stock)",
+        "Fill the device's own providers with made-up people and history, so an app that reads them has something to show: \
+         contacts [{name, phones?, emails?, photo_path?}] (photo_path: an absolute host path to a PNG or JPEG of at most \
+         512 KB), calendar [{title, start, end, all_day?, location?, calendar?}] (calendar: a local calendar's name, made when \
+         missing, the namespace by default; an all-day event starts and ends, exclusive, at midnight UTC), call_log [{number, \
+         type: incoming|outgoing|missed, date, duration_s?}] and sms_inbox [{address, body, date, read?}], at most 100 of each; \
+         a date is epoch milliseconds or ISO 8601. Every row is tagged with `namespace` (seed by default), and reset: true \
+         first removes that namespace's rows of the sections given, or of all four when none is: other rows are never \
+         touched, and sending the same plan with reset again gives the same content. Returns {namespace, removed, inserted}, each \
+         a count per section read back from the provider. Messages and photos need a device with root (an AVD without Google \
+         Play); a plan with one is refused before anything is written where there is none. `sms` sends a message that arrives \
+         through the modem instead. backend: stock is the guest's `content` command over adb, which can't carry a `:` in a \
+         contact's, event's or call's text; native is simee's guest agent (API 30+), which can. Not on iOS",
+    ),
     // Android's device-wide state (#2446).
     (
         "system",
@@ -2192,7 +2208,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, backend?(auto|native|stock)",
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock)",
         "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket \
          (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file \
          path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. \
@@ -2207,7 +2223,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \
          waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches \
          name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
-         {event: null, timed_out: true}. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), \
+         event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
+         answers: {result} or {error: {code, message?}}). A module that can't simulate answers unsupported: in CtrlProxy today that is every event but realtime.frame, and every call. save: spec, label? (default the spec's id), icon? (an \
+         asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
+         list_saved, delete_saved (id) and clear_storage (id: the values a prototype stored). assets on show and save: [{id, path}], host files sent first: images \
+         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT. One connection per device, kept between calls; a broken one is reported and dropped, never \
          replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has \
          no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
     ),
@@ -4376,8 +4397,9 @@ const ANDROID_ONLY: &[&str] = &[
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
-    // A content provider's rows and calls (#2476).
+    // A content provider's rows and calls (#2476), and made-up rows (#2512).
     "content",
+    "seed",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
     // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
@@ -10438,6 +10460,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "seed",
+            "requires one or more of five record lists or `reset`, none of them alone: content_seed.rs drives its parameters on a fake guest",
+        ),
         (
             "integrity",
             "every parameter is optional and it reads as root, which the shared fake adb refuses: integrity_tests.rs runs it on a fake guest",
