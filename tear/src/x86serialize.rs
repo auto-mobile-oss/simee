@@ -16,8 +16,8 @@
 //! - `Area::{obey, set_jump, jump, reset_returns}` (`area.rs`), and `Area::{run, run_known, go}` (`enter.rs`): [`Machine::obey`],
 //!   [`Act::Known`], [`Machine::step`];
 //! - `Vcpu::{translated, link}` (`crates/emu-x86soft/src/translate.rs`): [`Act::Find`];
-//! - `Cache::link_all` and `Books::{newest, may_be_linked}`, which the cache doesn't have yet: [`Machine::link`] and [`Stage`]. The cache
-//!   still calls `Host::serialize` when it publishes and forgets; the model does nothing there, so nothing here relies on it;
+//! - the barrier of `Cache::link_all`, taken apart, and which links have to wait for one: [`Machine::link`] and [`Stage`]. The cache's own
+//!   is one call without a gap, and it has links wait on AMD hosts too;
 //! - the kernel: an interrupt can move a thread at any point, and ends with IRET, which serializes the CPU it goes on on. Outside of the
 //!   entry test and translated code there are system calls and locks, and a thread that comes back from one hasn't serialized (SYSRET).
 //!   A signal handler's return is a system call too: a fault in translated code can move the thread without it;
@@ -37,7 +37,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use emu_x86cache::{Block, BlockId, Cache, Claim, Evictions, Grace, Host as Code, Inside, Patch, Polled, Refused, Source, Waiting};
+use emu_x86cache::{
+    Block, BlockId, Cache, Claim, Evictions, Grace, Host as Code, Inside, Link, Linked, Patch, Polled, Refused, Source, Waiting,
+};
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
 use serde::{Deserialize, Serialize};
@@ -398,9 +400,10 @@ pub struct Machine {
     /// `CodeMemory::stored` and `CodeMemory::serialized`.
     stored: Cell<u32>,
     barriers: Cell<u32>,
-    /// `Books::linkable`, and the number of the next block.
+    /// The links go to blocks before this one, which may be more than `Books::linkable` allows; and the number of the next block.
     linkable: Cell<u32>,
     next: Cell<u32>,
+    linking: Cell<bool>,
     /// What the block being published is from.
     publishing: Cell<Option<(usize, u64)>>,
     gap: Cell<Option<Gap>>,
@@ -421,9 +424,8 @@ type Outcome = Result<(), Failure>;
 
 /// What the cache asks of the runtime. With the cache's lock held, so no step that takes it can come in between.
 impl Code for Machine {
-    fn write(&self, at: u32, code: &[u8]) {
-        // The cache will say which block it is.
-        self.write_block(BlockId(self.next.get()), at, code);
+    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+        self.write_block(id, at, code);
     }
 
     fn patch(&self, p: Patch) {
@@ -438,9 +440,11 @@ impl Code for Machine {
         self.between(After::Patch);
     }
 
-    /// What `publish` and `make_forget` still ask for, and won't.
+    /// Only `Cache::link_all` asks for it, from [`Machine::link`]: the barrier is [`Machine::link_step`]'s. Nobody else may.
     fn serialize(&self) {
-        self.reach("a barrier left out");
+        if !self.linking.get() {
+            self.breach(fail("model", "the cache has every CPU serialize, and the model does nothing for it"));
+        }
     }
 
     fn forget(&self, cpu: usize) {
@@ -486,6 +490,7 @@ impl Machine {
             barriers: Cell::new(0),
             linkable: Cell::new(0),
             next: Cell::new(0),
+            linking: Cell::new(false),
             publishing: Cell::new(None),
             gap: Cell::new(None),
             breach: RefCell::new(None),
@@ -506,7 +511,7 @@ impl Machine {
         // Before any vCPU ran.
         m.linkable.set(m.next.get());
         for line in 1..WARM {
-            m.cache.link(BlockId(line as u32 - 1), 0, BlockId(line as u32), &m);
+            m.link(BlockId(line as u32 - 1), BlockId(line as u32));
         }
         m.reached.borrow_mut().clear();
         Ok(m)
@@ -677,8 +682,6 @@ impl Machine {
         Ok(())
     }
 
-    // What `Cache::link` and `Cache::link_all` will do by themselves.
-
     fn link_all(&self) -> &'static [Stage; CPUS + 3] {
         match () {
             () if self.planted(COUNTED_LATE) => &LINK_LATE,
@@ -687,12 +690,20 @@ impl Machine {
         }
     }
 
-    /// False when it has to wait for a barrier.
+    /// `Cache::link`. False when it has to wait for a barrier. The cache has every link to a new block wait. On an AMD host none has to,
+    /// and on an Intel one [`Machine::link_step`] has been through the barrier, so the cache's own does nothing here.
     fn link(&self, from: BlockId, to: BlockId) -> bool {
         if self.kind == Kind::Intel && to.0 >= self.linkable.get() {
             return false;
         }
-        if self.cache.link(from, 0, to, self) {
+        let link = Link { from, exit: 0, to };
+        let mut made = self.cache.link(link, self);
+        if made == Linked::Later {
+            self.linking.set(true);
+            made = if self.cache.link_all(&[link], self) == 1 { Linked::Done } else { Linked::Never };
+            self.linking.set(false);
+        }
+        if made == Linked::Done {
             self.reach("a link made");
         }
         true

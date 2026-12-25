@@ -181,11 +181,6 @@ def search(steps, amd, bugs):
                 # The order may be about this very block, and a call from it would put it on the return stack again.
                 yield "looks its block up again", to(pc="in", mark=m, cur=None)
         elif pc == "test":
-            if "serialize-before-count" in bugs:
-                yield "serializes first", to(pc="count", **fresh(on))
-            else:
-                yield "loads the barriers", to(pc="look", regs=(w.raised[t], None, 0))
-        elif pc == "count":
             yield "loads the barriers", to(pc="look", regs=(w.raised[t], None, 0))
         elif pc == "look":
             moved = mark[2] != on and "no-cpu-test" not in bugs
@@ -194,7 +189,10 @@ def search(steps, amd, bugs):
             else:
                 yield "has no reason", to(pc="enter")
         elif pc == "serialize":
-            yield "serializes", to(pc="note", **({} if "serialize-before-count" in bugs else fresh(on)))
+            late = "serialize-before-count" in bugs
+            yield "serializes", to(pc="count" if late else "note", **fresh(on))
+        elif pc == "count":
+            yield "loads the blocks", to(pc="note", regs=(regs[0], regs[1], w.count[t]))
         elif pc == "note":
             cpu = regs[1] if "cpu-before-serialize" in bugs else on
             yield "notes it", to(pc="enter", mark=(regs[2], regs[0], cpu, False))
