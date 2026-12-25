@@ -14,7 +14,7 @@
 #   host-art  R8's host ART 15 with the image's boot jars and layoutlib 15.0.1's libandroid_runtime
 #             (scripts/host-art/lib.sh, pinned and sha1-checked, cached under --cache); each run is
 #             a fresh `dalvikvm64` process. No boot, so its time to the first result is one run.
-#             With --art DIR, the host ART scripts/host-art/build/build.sh made there (its <dir> or
+#             With --art DIR, the host ART auto-mobile-oss/host-art's build/build.sh made there (its <dir> or
 #             <dir>/out) instead, with an API 36 image and layoutlib 16.0.1: the only one that runs
 #             on a Mac.
 #   emu       this checkout's emu on an AVD of the same image, created once and booted once
@@ -86,7 +86,7 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$art_dir" ]; then
   [ -x "$art_dir/bin/dalvikvm" ] || art_dir=$art_dir/out
-  [ -x "$art_dir/bin/dalvikvm" ] || bench_die "--art: no host ART of scripts/host-art/build/build.sh in ${art_dir%/out}"
+  [ -x "$art_dir/bin/dalvikvm" ] || bench_die "--art: no host ART of auto-mobile-oss/host-art's build/build.sh in ${art_dir%/out}"
 fi
 api=${api:-$([ -n "$art_dir" ] && echo 36 || echo 35)}
 for v in api runs port cores ram; do
@@ -97,7 +97,7 @@ abi=x86_64
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) ;;
   Darwin-arm64)
-    [ -n "$art_dir" ] || bench_skip "host ART's prebuilt runs on Linux x86_64 only: --art DIR takes one scripts/host-art/build made"
+    [ -n "$art_dir" ] || bench_skip "host ART's prebuilt runs on Linux x86_64 only: --art DIR takes one auto-mobile-oss/host-art's build/build.sh made"
     abi=arm64-v8a
     ;;
   *) bench_skip "host ART runs on Linux x86_64 and on a Mac with Apple silicon" ;;
@@ -125,7 +125,7 @@ if [ -n "$art_dir" ]; then
   hart_fetch_layoutlib16 "$cache" || bench_die "fetching layoutlib failed"
   HART_ART=$art_dir
   [ -f "$android_jar" ] || bench_die "--art needs the SDK's platforms;android-$api ($android_jar)"
-  runtime="the host ART scripts/host-art/build made, layoutlib 16.0.1"
+  runtime="simee's host ART, layoutlib 16.0.1"
 else
   bench_log "fetching the pinned host ART and layoutlib into $cache"
   hart_fetch "$cache" || bench_die "fetching the host ART pieces failed"

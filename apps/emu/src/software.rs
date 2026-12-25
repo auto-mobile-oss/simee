@@ -360,7 +360,7 @@ pub fn boot(
     signals: std::sync::mpsc::Receiver<i32>,
     launched: std::time::Instant,
 ) -> Result<ExitCode> {
-    let mut avd = env.load(name)?;
+    let mut avd = opts.load(env, name)?;
     // The display this boot gives the guest, in this process's copy of the config only.
     let display = crate::profile::for_boot(&avd, opts.profile.as_deref(), opts.no_window);
     crate::profile::apply(&mut avd, &display);
