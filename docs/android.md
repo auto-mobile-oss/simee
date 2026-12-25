@@ -729,6 +729,14 @@ for the current Android SDK License). So an SDK set up by Android Studio or `sdk
 flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
 license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
 
+**A JDK, for Gradle projects (#4396).** simee itself needs none, and `emu -provision-package` installs
+Android packages only. Building an app with Gradle (`simee build-app`, `./gradlew assembleDebug`,
+`connectedDebugAndroidTest`) needs a JDK on the `PATH` or in `JAVA_HOME`: JDK 17, which the Android
+Gradle plugin has needed since 8.0. `sudo apt-get install -y openjdk-17-jdk-headless` on Debian and Ubuntu,
+`brew install --cask temurin@17` on a Mac, `winget install EclipseAdoptium.Temurin.17.JDK` on Windows. A
+newer one works up to what the project's Gradle supports. `build_app` puts that command first in `errors` when
+the build found no JDK, or one it can't run on. A project built with Bazel can download its own.
+
 **System images by short name (#3673).** `simee tooling images [list|install|remove] [NAME...]`
 (API method `tooling_images`) names an image as `API[/tag]`: `36`, `36/play`
 (`google_apis_playstore`), `34/aosp` (`default`), `37.0/google_apis_ps16k`. The ABI is always the
