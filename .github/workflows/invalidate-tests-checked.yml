@@ -1,0 +1,60 @@
+name: invalidate tests checked
+
+# For this branch alone: tests/invalidate_smp.rs with every block checked, on work/4834-check-stale-tlb. Never merged.
+on:
+  push:
+    branches: [work/4837-invalidate-tests-checked]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: work-4837-invalidate-tests-checked
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'; nproc
+      - name: Checked
+        shell: bash
+        run: |
+          build() {
+            cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-'
+          }
+          cp "$(build)" "$RUNNER_TEMP/with"
+          # The crate as it was before the fix.
+          git rm -rq crates/emu-x86soft/src
+          git checkout -q 7efcd45c7caf659c760feff1536fc9b617cc99c1 -- crates/emu-x86soft/src
+          find crates/emu-x86soft/src -name '*.rs' -exec touch {} +
+          cp "$(build)" "$RUNNER_TEMP/without"
+          cmp "$RUNNER_TEMP/with" "$RUNNER_TEMP/without" && exit 1
+          export EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60
+          bad=0
+          pass() {
+            r=0
+            SECONDS=0
+            SIMEE_X86_INVALIDATE_SEED=$2 timeout -s KILL 240 "$RUNNER_TEMP/$1" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
+            echo "PASS $1 the fix, from $2: exit $r, $SECONDS s"
+            if [ $r != 0 ]; then
+              grep -a '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1
+              grep -av '^invalidate_smp: seed' "$RUNNER_TEMP/out" | cut -c1-300 | head -12
+              [ "$1" = without ] || bad=1
+            fi
+          }
+          for round in 1 2 3; do
+            for from in 100 200 300 400 500 600; do pass with $from; done
+            [ $round = 3 ] || for from in 100 200 300 400 500 600; do pass without $from; done
+          done
+          exit $bad
