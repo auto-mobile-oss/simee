@@ -544,34 +544,6 @@ fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -
     Ok(out)
 }
 
-fn status(state: &State, device: &str, id: Option<&str>) -> Result<Value, String> {
-    let ids: Vec<String> = match id {
-        Some(id) => vec![id.to_owned()],
-        None => state.shown.get(device).map(|ids| ids.iter().cloned().collect()).unwrap_or_default(),
-    };
-    let mut prototypes = Vec::new();
-    for id in ids {
-        let kept = state
-            .revisions
-            .history(&store_key(device, &id), None)
-            .map_err(|e| format!("prototype: {}", e.to_string().replace(&format!("{device}/"), "")))?;
-        let counts = state.events.get(&event_key(device, &id)).map(|b| b.status());
-        prototypes.push(json!({
-            "id": id,
-            "shown": connected && state.shown.get(device).is_some_and(|ids| ids.contains(&id)),
-            "revision": kept.last().map(|r| r.revision),
-            "revisions": kept.iter().map(|r| revision_json(r)).collect::<Vec<_>>(),
-            "events": counts.map(|c| json!({"pending": c.pending, "last_sequence": c.last_sequence, "dropped": c.dropped})),
-        }));
-    }
-    let connection = state.clients.get(device);
-    Ok(json!({
-        "device": device,
-        "connected": connection.is_some(),
-        "supported_commands": connection.map(|c| c.supported_commands().to_vec()),
-        "prototypes": prototypes,
-    }))
-}
 /// `device`'s connection when it still answers. One that closed since the last call (the emulator or
 /// CtrlProxy restarted) is dropped: nothing was sent on it, so a new one loses nothing.
 fn live(state: &mut State, device: &str) -> Option<Client> {
