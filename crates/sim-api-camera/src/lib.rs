@@ -1828,7 +1828,7 @@ pub fn ios_stopped(udid: &str) {
 }
 
 /// One row per saved camera link of simulator `t`, with what its feed serves when this process
-/// serves one.
+/// serves one (`live`); a feed another process serves is `linked`, without `live`.
 fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) -> Vec<Value> {
     let saved = saved_cameras(&t.data_dir);
     let lives: Vec<Option<String>> =
@@ -1866,6 +1866,8 @@ fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) ->
                         _ => "relinked",
                     }
                 }
+                // `simee mcp` and other calls outside the server: the feed is live, only not ours.
+                None if served_elsewhere(&t.data_dir, facing) => "linked",
                 None => {
                     row["fix"] = json!(if env.serving {
                         "no feed is served for it now (the device booted outside simee, or the server restarted): link it again, or \

@@ -9,8 +9,8 @@ import kotlin.math.sqrt
  * the production renderer and write one PNG per spec, plus a contact sheet when there is more than
  * one.
  *
- * Read from the `-Dprototype.preview.*` switches that `control-proxy/build.gradle.kts` forwards to
- * the test JVM, normally set by `scripts/prototype/preview.sh`:
+ * Read from the test JVM's `-Dprototype.preview.*` switches (docs/bazel.md "On-device Android" says
+ * how to pass them):
  * - `prototype.preview.spec` — spec JSON files, separated by the platform path separator
  *   (required).
  * - `prototype.preview.out` — output directory (required).

@@ -35,7 +35,7 @@ echo "Largest entries:"
 jq -r '.actions_caches | sort_by(-.size_in_bytes)[:10][]
   | "\(.size_in_bytes / 1000000 | floor) MB\t\(.ref)\t\(.key)\tlast used \(.last_accessed_at // "?")"' <<<"$json"
 # Main's entries by family, largest first: what a pull request's restore-keys can reach, and what
-# cache-prune.sh keeps one entry of. Printed always, never a warning on its own: the Gradle cache,
+# cache-prune.sh keeps one entry of. Printed always, never a warning on its own:
 # the system image and golden images are over 500 MB every day.
 families=$(jq -L "$here" -r 'include "cache-prefix";
   [.actions_caches[] | select(.ref == "refs/heads/main") | . + {family: (.key | prefix // "other")}]

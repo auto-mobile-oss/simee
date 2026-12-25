@@ -16,6 +16,9 @@
 //! YV12, then jumps back where the original jump went. The padding lies past the end of the
 //! executable segment (`p_offset + p_filesz`), in the last 4K page the segment maps, so it is
 //! executable because the page is, not because the segment's file size covers it.
+//!
+//! API 35's x86_64 `default` image has another ([`FENCE_WAIT_API35_X86`], #4726): its Vulkan driver
+//! can wait forever on a fence that has signaled.
 
 use sha2::{Digest, Sha256};
 
@@ -160,8 +163,52 @@ pub const ALLOCATOR_YV12_API35_X86: VendorFix = VendorFix {
     what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#4723)",
 };
 
+/// Where the guest Vulkan driver's fence wait has read the wall clock into the `timeval` at `[rsp]`
+/// and turns it and the timeout (`r14`, in microseconds) into the `timespec`, in the same place,
+/// that it gives `pthread_cond_timedwait`.
+const X86_DEADLINE_AT: u64 = 0x17_5ac2;
+const X86_DEADLINE_BEFORE: [u8; 37] = [
+    0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax, [rsp+8]             tv_usec
+    0x4a, 0x8d, 0x0c, 0x30, // lea rcx, [rax+r14]           + the timeout
+    0x31, 0xd2, // xor edx, edx
+    0x48, 0x39, 0xc8, // cmp rax, rcx
+    0x0f, 0x9f, 0xc2, // setg dl                      one second more if that overflowed
+    0x48, 0x03, 0x14, 0x24, // add rdx, [rsp]
+    0x48, 0x69, 0xc1, 0xe8, 0x03, 0x00, 0x00, // imul rax, rcx, 1000          can be negative, or over a second
+    0x48, 0x89, 0x14, 0x24, // mov [rsp], rdx               tv_sec
+    0x48, 0x89, 0x44, 0x24, 0x08, // mov [rsp+8], rax             tv_nsec
+];
+const X86_DEADLINE_AFTER: [u8; 37] = [
+    0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax, [rsp+8]             tv_usec
+    0x4c, 0x01, 0xf0, // add rax, r14                 + the timeout
+    0x31, 0xd2, // xor edx, edx
+    0xb9, 0x40, 0x42, 0x0f, 0x00, // mov ecx, 1000000
+    0x48, 0xf7, 0xf1, // div rcx                      rax: whole seconds, rdx: microseconds left
+    0x48, 0x01, 0x04, 0x24, // add [rsp], rax               tv_sec
+    0x48, 0x69, 0xc2, 0xe8, 0x03, 0x00, 0x00, // imul rax, rdx, 1000          under a second
+    0x48, 0x89, 0x44, 0x24, 0x08, // mov [rsp+8], rax             tv_nsec
+    0x0f, 0x1f, 0x00, // nop
+];
+
+/// API 35 `default` x86_64 (build AE3A.240806.019, 12368160): `vkWaitForFences` on a fence that is
+/// a sync fd waits on a condition variable until a worker thread says the fd has signaled. The
+/// deadline above adds the whole timeout to the microseconds, so with no timeout (`UINT64_MAX`)
+/// `tv_nsec` wraps to about now, and to a negative number once the wall clock's second has
+/// changed since the wait began. `pthread_cond_timedwait` refuses that (`EINVAL`) without giving up
+/// the mutex, the wait tries again at once, and the worker never gets the mutex to say so: the
+/// thread spins forever (#4726). The fix carries whole seconds into `tv_sec`, as the driver itself
+/// does in later builds (gfxstream's 2c1b3c4d1), API 35 `google_apis`'s among them. `rax`, `rcx`,
+/// `rdx` and the flags are dead after both versions: three argument loads and the call follow.
+pub const FENCE_WAIT_API35_X86: VendorFix = VendorFix {
+    api: 35,
+    path: "/lib64/hw/vulkan.ranchu.so",
+    sha256: "10c0fd900ae942d34fe212a34d2bc8783ddf1f8b97e07a65aa592f0c9d703740",
+    edits: &[Edit { at: X86_DEADLINE_AT, before: &X86_DEADLINE_BEFORE, after: &X86_DEADLINE_AFTER }],
+    what: "Vulkan: a fence wait with no timeout ends when the fence signals (#4726)",
+};
+
 /// Every fix emu knows.
-pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34, ALLOCATOR_YV12_API35_X86];
+pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34, ALLOCATOR_YV12_API35_X86, FENCE_WAIT_API35_X86];
 
 /// The fixes for images of API level `api`: whether a boot reads the vendor partition at all.
 pub fn for_api(api: Option<u32>) -> impl Iterator<Item = &'static VendorFix> {
@@ -283,6 +330,46 @@ mod tests {
         assert_eq!(X86_CAVE_AT / 4096, (X86_CAVE_AT + X86_CAVE_AFTER.len() as u64 - 1) / 4096);
     }
 
+    /// The deadline the two versions of the driver's code compute, `now` and `timeout` in
+    /// microseconds: (tv_sec, tv_nsec).
+    fn deadlines(now: i64, timeout: u64) -> [(i64, i64); 2] {
+        let (sec, usec) = (now / 1_000_000, now % 1_000_000);
+        let sum = usec.wrapping_add_unsigned(timeout);
+        let before = (sec + i64::from(usec > sum), sum.wrapping_mul(1000));
+        let total = usec as u64 + timeout;
+        [before, (sec + (total / 1_000_000) as i64, (total % 1_000_000) as i64 * 1000)]
+    }
+
+    #[test]
+    fn the_fence_waits_deadline_is_valid_and_ahead_where_the_shipped_one_goes_negative() {
+        // No timeout, from 0.929 s into a second: the driver takes the time waited off the timeout.
+        let (start, forever) = (1_000_929_000i64, u64::MAX / 1000);
+        let at = |waited: u32| deadlines(start + i64::from(waited), forever - u64::from(waited));
+        let [early, fixed] = at(50_000);
+        assert!(early.0 == 1000 && (0..1_000_000_000).contains(&early.1), "already past, but valid: {early:?}");
+        assert!(fixed.0 > 1_000_000_000 && (0..1_000_000_000).contains(&fixed.1), "{fixed:?}");
+        let [late, fixed] = at(93_000);
+        assert!(late.1 < 0, "the second changed: refused, the mutex kept: {late:?}");
+        assert!(fixed.0 > 1_000_000_000 && (0..1_000_000_000).contains(&fixed.1), "{fixed:?}");
+        // A short timeout inside the second is the same in both; one across it is only right fixed.
+        assert_eq!(deadlines(5_100_000, 200_000), [(5, 300_000_000); 2]);
+        assert_eq!(deadlines(5_900_000, 200_000), [(5, 1_100_000_000), (6, 100_000_000)]);
+    }
+
+    #[test]
+    fn the_fence_wait_fix_stays_in_the_code_it_replaces() {
+        let (b, a) = (&X86_DEADLINE_BEFORE, &X86_DEADLINE_AFTER);
+        assert_eq!(b.len(), a.len());
+        // Both load tv_usec first and store tv_nsec from rax, the fix before its nop.
+        assert_eq!(a[..5], b[..5]);
+        assert_eq!(a[29..34], b[32..]);
+        assert_eq!(a[34..], [0x0f, 0x1f, 0x00], "nop");
+        // `mov ecx, imm32` holds the microseconds in a second, both `imul`s the nanoseconds in one.
+        assert_eq!((a[10], u32::from_le_bytes(a[11..15].try_into().expect("4 bytes"))), (0xb9, 1_000_000));
+        assert_eq!(u32::from_le_bytes(a[25..29].try_into().expect("4 bytes")), 1000);
+        assert_eq!(u32::from_le_bytes(b[24..28].try_into().expect("4 bytes")), 1000);
+    }
+
     #[test]
     fn a_fix_applies_only_to_its_build_and_its_api_level() {
         let contents: Vec<u8> = (0..64u8).collect();
@@ -304,8 +391,8 @@ mod tests {
         assert_eq!(edits(&wrong, &contents), None);
         let past = VendorFix { edits: &[Edit { at: 63, before: &BEFORE, after: &AFTER }], ..fix };
         assert_eq!(edits(&past, &contents), None);
-        // Only API 34 and 35 images are read for the allocator fixes.
-        assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35, &ALLOCATOR_YV12_API35_X86]);
+        // Only API 34 and 35 images are read for the fixes.
+        assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35, &ALLOCATOR_YV12_API35_X86, &FENCE_WAIT_API35_X86]);
         assert_eq!(for_api(Some(34)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_XR34]);
         assert_eq!(for_api(Some(36)).count(), 0);
         assert_eq!(for_api(Some(33)).count(), 0);
