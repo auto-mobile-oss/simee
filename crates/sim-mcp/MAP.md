@@ -17,6 +17,7 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 - `prototype_guide.rs` (the prototype authoring guide printed from `sim-prototype`'s contract, and the starter specs in `prototype_starters/`, copies of reference concepts a test keeps equal; resources, outside `tools/list`, #4062)
 - `resources.rs` (`simee://` URIs)
 - `scope.rs` (session-scoped bearer tokens, #4282: `session_open`'s `mcp` mints one confined to the session's device, `session_close` and the lease's end revoke it; `Scoping` is the backend wrapper `http.rs` puts in front of the real one)
+- `selection.rs` (`set_tool_enabled`, #4773: the tools and toolsets each client turned on or off for itself, within what the operator and its policy allow)
 - `server.rs` (which request does what; the current revision statelessly, `initialize` for older clients)
 - `snapshots/` (`tools-list-core.json`, the pinned `tools/list` the tools test compares against (`SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites it))
 - `tasks.rs` (the Tasks extension)
