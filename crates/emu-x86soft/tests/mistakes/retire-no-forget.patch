@@ -2,11 +2,11 @@ Found by: coherence smc_of_retired_blocks
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -470,7 +470,7 @@ impl Cache {
-         }
-         let blocks = books.clear_out(&self.table, most, false, host);
-         if books.untold >= tell || books.untold > 0 && books.is_cleared() {
--            self.tell(&mut books, host);
+@@ -604,7 +604,7 @@ impl Cache {
+             since.cpus().for_each(|c| host.poke(c));
+             books.going = Some(since);
+         } else if books.untold >= tell {
+-            self.tell(books, host);
 +            books.told();
          }
          blocks
