@@ -25,6 +25,23 @@ const PID_POLL: Duration = Duration::from_millis(100);
 /// The intent a launcher sends: what `launch` resolves and starts.
 const LAUNCHER_INTENT: &str = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
 
+/// The same for a TV app that declares no other launcher activity (#5131).
+const LEANBACK_INTENT: &str = "-a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER";
+
+/// An app's launcher activity: its component, and whether only Android TV's launcher lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LauncherActivity {
+    pub component: String,
+    pub leanback: bool,
+}
+
+impl LauncherActivity {
+    /// The intent that starts it, as `am` takes it (without the component).
+    fn intent(&self) -> &'static str {
+        if self.leanback { LEANBACK_INTENT } else { LAUNCHER_INTENT }
+    }
+}
+
 /// adb bound to one running device.
 #[derive(Clone, Debug)]
 pub struct Adb {
@@ -415,13 +432,31 @@ impl Adb {
     /// the front.
     pub fn launch(&self, package: &str, restart: bool) -> Result<Launched, String> {
         let package = package_name(package)?;
-        let activity = self.launcher_activity(package)?;
+        let launcher = self.launcher(package, None)?;
         let stop = if restart { " -S" } else { "" };
-        let started = self.shell(&format!("am start -W{stop} {LAUNCHER_INTENT} -n {}", shell_quote(&activity)), self.deadlines.start)?;
+        let line = format!("am start -W{stop} {} -n {}", launcher.intent(), shell_quote(&launcher.component));
+        let since = Instant::now();
+        let started = self.shell(&line, self.deadlines.start)?;
         if let Some(error) = am_error(&started) {
             return Err(format!("launching {package}: {error}"));
         }
-        Ok(Launched { pid: self.wait_pid(&activity)?, activity })
+        Ok(Launched { pid: self.started_pid(&launcher.component, since)?, activity: launcher.component })
+    }
+
+    /// [`Adb::wait_pid`] for a start sent at `since`: an app with no process left that has crashed
+    /// since then is an error with the crash (#5128). `None` is one that is gone with no crash logged.
+    pub fn started_pid(&self, activity: &str, since: Instant) -> Result<Option<u32>, String> {
+        if let Some(pid) = self.wait_pid(activity)? {
+            return Ok(Some(pid));
+        }
+        let package = package_name(activity.split('/').next().unwrap_or(activity))?;
+        // The device's clock names the start: the log is asked for what is younger than it.
+        let line = format!("logcat -b crash -d -v raw -T \"$(($(date +%s) - {})).0\"", since.elapsed().as_secs() + 1);
+        let log = self.shell(&line, self.deadlines.query).unwrap_or_default();
+        match sim_core::launch::crash_of(&log, package) {
+            Some(crash) => Err(format!("{package} crashed as it started: {crash} (`crash_reports` has the stack)")),
+            None => Ok(None),
+        }
     }
 
     /// Waits up to `pid_wait` for the app of `activity` (`com.example.app/.MainActivity`), just started:
@@ -474,18 +509,26 @@ impl Adb {
         }
     }
 
-    /// `package`'s launcher activity (a checked package name).
-    pub fn launcher_activity(&self, package: &str) -> Result<String, String> {
-        let found =
-            self.shell(&format!("cmd package query-activities --brief --components {LAUNCHER_INTENT} {package}"), self.deadlines.query)?;
-        launcher_component(&found, package)
-            .ok_or_else(|| format!("{package} has no launcher activity (is it installed? `apps` lists what is)"))
+    /// `package`'s launcher activity (a checked package name) for `user` (`None`: the current one),
+    /// else the one only a TV's launcher lists.
+    pub fn launcher(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<LauncherActivity, String> {
+        use sim_core::intent::User;
+        // An activity is looked up for one user: with `all`, the current one's.
+        let user = user.filter(|u| **u != User::All).map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        for (leanback, intent) in [(false, LAUNCHER_INTENT), (true, LEANBACK_INTENT)] {
+            let line = format!("cmd package query-activities --brief --components {user}{intent} {package}");
+            if let Some(component) = launcher_component(&self.shell(&line, self.deadlines.query)?, package) {
+                return Ok(LauncherActivity { component, leanback });
+            }
+        }
+        Err(format!("{package} has no launcher activity (is it installed? `apps` lists what is)"))
     }
 
     /// One `am start -W` of `activity`, parsed (`-S` stops a running instance first).
-    fn start_w(&self, activity: &str, stop: bool) -> Result<AmStart, String> {
+    fn start_w(&self, activity: &LauncherActivity, stop: bool) -> Result<AmStart, String> {
         let stop = if stop { " -S" } else { "" };
-        let out = self.shell(&format!("am start -W{stop} {LAUNCHER_INTENT} -n {}", shell_quote(activity)), self.deadlines.start)?;
+        let line = format!("am start -W{stop} {} -n {}", activity.intent(), shell_quote(&activity.component));
+        let out = self.shell(&line, self.deadlines.start)?;
         parse_am_start(&out)
     }
 
@@ -502,10 +545,11 @@ impl Adb {
     pub fn startup_time(&self, package: &str, kind: StartKind, runs: usize, setup: StartupSetup<'_>) -> Result<Startup, String> {
         let package = package_name(package)?;
         let root = if setup.drop_caches { Some(self.root_words()?) } else { None };
+        let named = |component| LauncherActivity { component, leanback: false };
         let activity = match setup.activity {
-            Some(a) if a.contains('/') => a.to_owned(),
-            Some(a) => format!("{package}/{a}"),
-            None => self.launcher_activity(package)?,
+            Some(a) if a.contains('/') => named(a.to_owned()),
+            Some(a) => named(format!("{package}/{a}")),
+            None => self.launcher(package, None)?,
         };
         let compiled = setup.compilation.map(|filter| self.compile(package, filter)).transpose()?;
         let key = match kind {
@@ -555,7 +599,7 @@ impl Adb {
         if timed.is_empty() {
             return Err(format!("none of the starts of {package} was a {} start (`LaunchState`: {})", kind.name(), discarded.join(", ")));
         }
-        Ok(Startup { activity, runs: timed, discarded, fully_drawn, compiled })
+        Ok(Startup { activity: activity.component, runs: timed, discarded, fully_drawn, compiled })
     }
 
     /// What runs a command as root here: nothing when adbd is root, else `su 0`.
@@ -1394,7 +1438,7 @@ mod tests {
         let gone = f.adb.launch("com.example.crash", true).expect_err("activity is gone");
         assert!(gone.starts_with("launching com.example.crash: Error: Activity class"), "{gone}");
         assert!(f.adb.launch("com.example;reboot", true).expect_err("not a package").contains("isn't a package name"));
-        assert_eq!(f.calls.calls().len(), 3, "the bad name never reached adb: {:?}", f.calls.calls());
+        assert_eq!(f.calls.calls().len(), 4, "the bad name never reached adb: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 
@@ -1431,6 +1475,13 @@ mod tests {
         assert_eq!(f.adb.launch("com.example.svc", false).map(|l| l.pid), Ok(None));
         let probes = f.calls.calls().iter().filter(|c| *c == "shell pidof -s com.example.svc").count();
         assert!(probes >= 1, "it looked for the process: {:?}", f.calls.calls());
+
+        // With a crash of the app since the start, that is the answer (#5128); another app's isn't.
+        f.calls.put("crash.log", b"FATAL EXCEPTION: main\nProcess: com.example.svc2, PID: 9\njava.lang.Error: not this\n");
+        assert_eq!(f.adb.launch("com.example.svc", false).map(|l| l.pid), Ok(None));
+        f.calls.put("crash.log", b"FATAL EXCEPTION: main\nProcess: com.example.svc, PID: 9\njava.lang.IllegalStateException: no key\n");
+        let err = f.adb.launch("com.example.svc", false).expect_err("it crashed");
+        assert!(err.starts_with("com.example.svc crashed as it started: java.lang.IllegalStateException: no key"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }
 
@@ -1465,6 +1516,29 @@ mod tests {
         let mut f = fixture("latepid");
         f.adb.pid_wait = Duration::from_secs(5);
         assert_eq!(f.adb.launch("com.example.late", false).map(|l| l.pid), Ok(Some(7777)));
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn a_tv_app_starts_by_its_leanback_launcher() {
+        let mut f = fixture("leanback");
+        f.adb.pid_wait = Duration::ZERO;
+        assert_eq!(f.adb.launch("com.example.tv", false).map(|l| l.activity), Ok("com.example.tv/.TvActivity".into()));
+        let calls = f.calls.calls();
+        let start =
+            "shell am start -W -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -n 'com.example.tv/.TvActivity'";
+        assert!(calls.iter().any(|c| c == start), "{calls:?}");
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn a_launcher_activity_is_looked_up_for_the_user_asked_for() {
+        use sim_core::intent::User;
+        let f = fixture("launcheruser");
+        assert!(f.adb.launcher("com.example.work", None).expect_err("not the current user's").contains("no launcher activity"));
+        let found = f.adb.launcher("com.example.work", Some(&User::Id(10)));
+        assert_eq!(found, Ok(LauncherActivity { component: "com.example.work/.MainActivity".into(), leanback: false }));
+        assert_eq!(f.adb.launcher("com.example.app", Some(&User::All)).map(|l| l.component), Ok("com.example.app/.MainActivity".into()));
         std::fs::remove_dir_all(&f.root).ok();
     }
 
