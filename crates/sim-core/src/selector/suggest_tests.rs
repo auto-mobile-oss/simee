@@ -29,7 +29,7 @@ fn an_android_list_screen_gives_its_search_bar_its_rows_and_its_lists() {
         // A row has no text of its own: the first text in it names it.
         json!(["action", "Network & internet", 0.75, "tap", tap(json!({"text": "Network & internet"}))]),
         json!(["action", "Connected devices", 0.75, "tap", tap(json!({"text": "Connected devices"}))]),
-        // A list with no text is labelled by its id.
+        // A list with no text is labeled by its id.
         json!(["scroll", outer, 0.7, "swipe", {"direction": "up", "container": {"elementId": outer}}]),
         // This one offers only the way back.
         json!(["scroll", list, 0.7, "swipe", {"direction": "down", "container": {"elementId": list}}]),
