@@ -90,29 +90,29 @@ impl Trace {
         Trace { states, path, images, writes: aside.writes, cut: aside.cut }
     }
 
-    /// Panics if generated code that stopped with `s` has done something else.
-    pub fn compare(&self, s: &CpuState, memory: &Memory, left: &Left) {
+    /// What generated code that stopped with `s` has done otherwise.
+    pub fn wrong(&self, s: &CpuState, memory: &Memory, left: &Left) -> Option<String> {
         let there: Vec<_> = self.states.iter().filter(|t| t.rip == s.rip).collect();
         if there.is_empty() && self.cut {
-            return;
+            return None;
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
         for t in there {
             match self.differs(t, s, memory) {
-                None => return,
+                None => return None,
                 Some(what) => wrong = what,
             }
         }
         let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
         let (first, writes) = (&self.states[0], &self.writes);
-        panic!(
+        Some(format!(
             "{wrong}\nat {:x}, left by {left:x?}, after {}\nfrom rflags {:x} gpr {:x?}\nto gpr {:x?}\nwrites {writes:x?}",
             s.rip,
             path.join("; "),
             first.rflags,
             first.gpr,
             s.gpr
-        );
+        ))
     }
 
     fn differs(&self, t: &At, s: &CpuState, memory: &Memory) -> Option<String> {

@@ -363,3 +363,47 @@ fn the_apics_msrs_and_its_timer() {
     b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_BSP).expect("off");
     assert_eq!(b.cpuid(1, 0)[3] >> 9 & 1, 0);
 }
+
+#[test]
+fn a_block_that_did_something_else_is_noticed() {
+    use crate::check::Trace;
+    use emu_x86run::Left;
+
+    // add rax, rbx; mov [0x9000], rax; or ecx, [0x9000]; mov edx, [0xd0000000]; jmp to itself
+    let code: [&[u8]; 5] = [
+        &[0x48, 0x01, 0xd8],
+        &[0x48, 0x89, 0x04, 0x25, 0, 0x90, 0, 0],
+        &[0x0b, 0x0c, 0x25, 0, 0x90, 0, 0],
+        &[0x67, 0x8b, 0x14, 0x25, 0, 0, 0, 0xd0],
+        &[0xeb, 0xfe],
+    ];
+    let (r, mut s) = (Rig::new(1), kernel());
+    let mut b = r.bus(0);
+    assert!(b.memory.write(0x8000, &code.concat()));
+    (s.rip, s.gpr[0], s.gpr[3], s.gpr[1]) = (0x8000, 0xff, 0x1_0000_0001, 0x30);
+    let trace = Trace::new(&s, &mut b);
+    assert_eq!((r.peek(0x9000), r.devices.seen()), (0, vec![]), "nobody saw that");
+    let wrong = |s: &CpuState| trace.wrong(s, &r.inner.memory, &Left::Interpret);
+
+    assert_eq!(wrong(&s), None, "it may stop before the first");
+    for at in [0x8003u64, 0x800b, 0x8012] {
+        emu_x86interp::turn(&mut s, &mut b, &emu_x86dec::Model::ANDROID).expect("no shutdown");
+        assert_eq!((s.rip, wrong(&s)), (at, None));
+    }
+    assert_eq!((s.gpr[1], r.peek(0x9000)), (0x130, 0x1_0000_0100));
+    // OR leaves AF open (SDM 2B), and nothing else.
+    s.rflags ^= rflags::AF;
+    assert_eq!(wrong(&s), None);
+    let changes: [fn(&mut CpuState); 5] =
+        [|s| s.gpr[9] ^= 1, |s| s.rflags ^= rflags::ZF, |s| s.fpu.0[175] ^= 1, |s| s.rip = 0x800b, |s| s.rflags ^= rflags::IF];
+    for (n, change) in changes.iter().enumerate() {
+        let mut other = s.clone();
+        change(&mut other);
+        assert!(wrong(&other).is_some(), "change {n}");
+    }
+    r.word(0x9000, 0x1_0000_0101);
+    assert!(wrong(&s).is_some_and(|w| w.starts_with("memory at 9000")));
+    // Past the device it doesn't know.
+    s.rip = 0x801a;
+    assert_eq!(wrong(&s), None);
+}

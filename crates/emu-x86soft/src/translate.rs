@@ -234,7 +234,9 @@ impl Vcpu<'_> {
         area.reset_returns();
         let trace = Trace::new(area.state(), &mut self.bus);
         let left = self.start(code, block);
-        trace.compare(self.regs.all(), self.bus.memory, &left);
+        if let Some(wrong) = trace.wrong(self.regs.all(), self.bus.memory, &left) {
+            panic!("{wrong}");
+        }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
