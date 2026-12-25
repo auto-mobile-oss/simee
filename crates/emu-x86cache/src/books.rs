@@ -106,9 +106,14 @@ struct Region {
     exits: Vec<Exit>,
     /// Every block's points, one after the other.
     points: Vec<u8>,
+    /// For each [`PIECE`] of the region, up to the last block's entry, the first block that begins in it or after it.
+    starts: Vec<u32>,
     /// It held other code before.
     reused: bool,
 }
+
+/// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
+const PIECE: u32 = 256;
 
 /// A page of RAM that has marked lines.
 #[derive(Clone, Copy, Debug)]
@@ -294,6 +299,10 @@ impl Books {
         let r = self.regions.region_of(entry) as usize;
         self.current = r;
         let at = At::new(r, self.region[r].blocks.len());
+        let pieces = ((entry - r as u32 * self.regions.region_size()) / PIECE) as usize + 1;
+        // Blocks go in one after the other, so no later one begins in a piece before this.
+        let starts = &mut self.region[r].starts;
+        starts.resize(pieces.max(starts.len()), at.index() as u32);
         let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
         let region = &mut self.region[r];
         if region.blocks.is_empty() {
@@ -487,6 +496,7 @@ impl Books {
         region.blocks.clear();
         region.exits.clear();
         region.points.clear();
+        region.starts.clear();
         region.reused = true;
         self.cleared = 0;
         self.sweep_pages();
@@ -514,8 +524,13 @@ impl Books {
     }
 
     fn index_at(&self, host: u32) -> Option<(&Region, usize)> {
-        let region = self.region.get(self.regions.region_of(host) as usize)?;
-        let i = region.blocks.partition_point(|b| b.entry <= host).checked_sub(1)?;
+        let r = self.regions.region_of(host);
+        let region = self.region.get(r as usize)?;
+        let piece = ((host - r * self.regions.region_size()) / PIECE) as usize;
+        let start = |p: usize| region.starts.get(p).map_or(region.blocks.len(), |&i| i as usize);
+        // One that begins in this piece, or the last one before it.
+        let (first, end) = (start(piece), start(piece + 1));
+        let i = (first + region.blocks[first..end].partition_point(|b| b.entry <= host)).checked_sub(1)?;
         let b = &region.blocks[i];
         (host - b.entry < b.len).then_some((region, i))
     }
@@ -524,6 +539,44 @@ impl Books {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every offset, against the ranges themselves: blocks shorter than a piece and longer than several, gaps, and a region that is
+    /// filled a second time with others.
+    #[test]
+    fn a_host_offset_finds_its_block_wherever_the_pieces_end() {
+        let mut b = Books::new(Regions::new(1 << 16).expect("room"));
+        let table = Table::new(1 << 12);
+        let mut n = 0;
+        for round in 0..2 {
+            let mut all: Vec<(u32, u32, BlockId)> = Vec::new();
+            let mut at = 0;
+            for len in [1, 16, 17, 239, 256, 257, 1, 1024, 3, 600].into_iter().skip(round) {
+                let key = Packed { pc: n, place: 1 << 24 };
+                n += 64;
+                let id = b.add(&New { key, entry: at, len, outer: None, exits: &[], source_len: 1, points: &[] });
+                all.push((at, len, id));
+                at += len.next_multiple_of(16);
+            }
+            assert!(at <= b.regions.region_size());
+            for host in 0..b.regions.region_size() {
+                let real = all.iter().find(|&&(at, len, _)| (at..at + len).contains(&host)).map(|&(.., id)| id);
+                assert_eq!(b.id_at(host), real, "offset {host} in round {round}");
+            }
+            assert_eq!([b.id_at(b.regions.region_size()), b.id_at(!0)], [None; 2]);
+            b.clear_out(&table, usize::MAX, true, &Nobody);
+            b.empty_oldest();
+        }
+    }
+
+    struct Nobody;
+    impl Host for Nobody {
+        fn write(&self, _: u32, _: &[u8]) {}
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, _: usize) {}
+    }
 
     /// The guest maps pages, jumps there, and nothing is ever translated.
     #[test]
