@@ -67,6 +67,8 @@ const NO_ORDER: &str = "forget-unserialized";
 const FRESH: &str = "fresh-is-exempt";
 /// The entry asks which CPU it is on, and then serializes, maybe another one.
 const CPU_FIRST: &str = "cpu-before-serialize";
+/// The entry asks a system call which CPU it is on, as `sched_getcpu` may: it can come back on another one, and that hasn't serialized.
+const BY_CALL: &str = "cpu-read-by-call";
 /// Who leaves translated code on another CPU than it went in on doesn't take note.
 const UNNOTED: &str = "moved-unnoted";
 /// It takes note, but after a lock, where the thread may have come back to the first CPU.
@@ -234,7 +236,7 @@ const CALLED: &[Act] = &[
     Act::Evict { v: 1 },
 ];
 
-const PLANS: [Plan; 15] = [
+const PLANS: [Plan; 16] = [
     plan("amd", Kind::Amd, NO_CPU, Focus::All, &[]),
     plan("intel", Kind::Intel, BACK, Focus::All, &[]),
     plan("moved", Kind::Amd, UNNOTED, Focus::Links, MOVED),
@@ -245,6 +247,7 @@ const PLANS: [Plan; 15] = [
     plan("count", Kind::Amd, COUNT_FIRST, Focus::Links, ON_THE_WAY),
     plan("order", Kind::Intel, EARLY, Focus::Links, FURTHER),
     plan("cpu-order", Kind::Intel, CPU_FIRST, Focus::Links, ON_THE_WAY),
+    plan("cpu-call", Kind::Intel, BY_CALL, Focus::Links, FURTHER),
     plan("fresh", Kind::Amd, FRESH, Focus::Links, ON_THE_WAY),
     plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, OUT_OF_CODE),
     plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, ONE_ORDER),
@@ -704,10 +707,12 @@ impl Machine {
         self.bug.as_deref() == Some(bug)
     }
 
-    /// It may make a system call or take a lock here. Not between the entry test and the way out of translated code.
+    /// It may make a system call or take a lock here. Not between the entry test and the way out of translated code: the last thing the
+    /// test does before `Look::Enter` is to read the CPU's number, whether it serialized or not.
     fn may_sleep(&self, vcpu: &Vcpu) -> bool {
         match vcpu.doing {
-            Doing::Testing(..) | Doing::Code(_) => false,
+            Doing::Testing(_, read) => self.planted(BY_CALL) && TEST[read.at] == Look::Enter,
+            Doing::Code(_) => false,
             Doing::Left(_) => self.planted(NOTED_LATE),
             _ => true,
         }
@@ -1390,7 +1395,7 @@ impl Test for SerializeTest {
             // It knows the block that it goes to.
             let ready = matches!(vcpu.doing, Doing::Runtime(Some(_)));
             if m.may_sleep(&vcpu) {
-                free.iter().for_each(|&to| add(if ready { 2 + 10 * links } else { 2 }, Act::Switch { v, to }));
+                free.iter().for_each(|&to| add(if ready || testing { 2 + 10 * links } else { 2 }, Act::Switch { v, to }));
                 add(2, Act::Sleep { v });
             } else {
                 free.iter().for_each(|&to| add(if testing { 3 + 5 * links } else { 3 }, Act::Interrupt { v, to }));

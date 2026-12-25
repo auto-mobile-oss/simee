@@ -151,7 +151,9 @@ def search(steps, amd, bugs):
             for c in CPUS:
                 yield f"wakes on CPU {c}", to(on=c)
             return
-        asleep = pc in OUTSIDE or (pc == "out" and "leave-test-late" in bugs)
+        # The number of the CPU is the last thing that the test reads before "enter".
+        by_call = pc == "enter" and "cpu-read-by-call" in bugs
+        asleep = pc in OUTSIDE or by_call or (pc == "out" and "leave-test-late" in bugs)
         yield ("sleeps", to(on="S")) if asleep else ("is interrupted", to(on="I"))
 
         wanted = (0, 0, None, True)
@@ -245,6 +247,7 @@ BUGS = {
     "count-before-code": BOTH,
     "serialize-before-count": BOTH,
     "no-cpu-test": BOTH,
+    "cpu-read-by-call": BOTH,
     "forget-unserialized": BOTH,
     "obey-before-order": BOTH,
     "fresh-is-exempt": BOTH,
