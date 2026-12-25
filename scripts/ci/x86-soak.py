@@ -67,7 +67,7 @@ class Gone(Exception):
 
 def slowness(arm):
     kind, _, percent = arm.partition("@")
-    return 100 / int(percent) if percent else SLOWER.get(kind, 1)
+    return 100 / int(percent.removesuffix("all")) if percent else SLOWER.get(kind, 1)
 
 
 def quota(percent):
@@ -176,10 +176,13 @@ class Soak:
         self.out = Path(args.out)
         self.avd = f"x86-soak-{os.getpid()}"
         self.slow = slowness(args.arm)
-        self.percent = int(args.arm.partition("@")[2] or 0)
+        percent = args.arm.partition("@")[2]
+        self.percent, self.whole = int(percent.removesuffix("all") or 0), percent.endswith("all")
+        # With `--tries`, the boot isn't what is asked about: the brake comes after it.
+        self.braking = not args.tries
         self.fixed = bool(FIXED.search(args.image.partition(":")[2]))
         # A hosted runner's job ends after 355 minutes, whatever is asked.
-        self.total = min(args.minutes or 330, 330) * 60
+        self.total = min(args.minutes or args.most, 330) * 60
         self.start_clock()
         self.emu = None
         self.boot = self.rounds = self.booted = 0
@@ -229,7 +232,7 @@ class Soak:
             "cores": a.cores,
             "memory": a.memory,
             "shard": a.shard,
-            "asked": {"boots": a.boots} if a.boots else {"minutes": a.minutes},
+            "asked": {"boots": a.boots} if a.boots else {"tries": a.tries} if a.tries else {"minutes": a.minutes},
             "host_cpu": cpu[1] if cpu else "unknown",
             "emu": commit.read_text().strip() if commit.exists() else "",
             "timeouts": self.timeouts,
@@ -429,6 +432,9 @@ class Soak:
                     time.sleep(1)
             self.planted = True
             self.write_run()
+            if self.args.crash:
+                self.shell(f"am start -S -W -n {APP}/.Main --es do signal")
+                time.sleep(10)
             return True, "a crash of each kind, on purpose"
 
         self.step("plant", 60, do)
@@ -620,15 +626,48 @@ class Soak:
                 self.note("frames", not note.startswith(STALLED), 0, note)
             if not ok or note.startswith(STALLED):
                 self.stuck()
+                self.nudge()
         return ok
 
-    def stuck(self):
-        """Where every thread of the app and of its page's process is, while they still hang."""
-        names = f"{APP} webview:sandboxed_process webview:webview_service surfaceflinger"
-        script = f"for n in {names}; do for p in $(pgrep -f $n); do echo \"== $n $p\"; debuggerd -b $p; done; done"
+    def beats(self):
+        said = re.findall(r"simee-soak-beat: #(\d+) (.*)", self.shell("logcat -d -s simee-soak-beat"))
+        return next((what for number, what in reversed(said) if int(number) == self.asked), "no beat")
+
+    def nudge(self):
+        """Whether a page that hangs goes on once something else makes its window draw."""
         self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
         try:
-            with self.path(f"stuck-{self.asked}").open("wb") as to:
+            before = self.beats()
+            self.shell("input tap 200 400")
+            time.sleep(min(5 * self.slow, 20))
+            print(f"a tap on the page that hangs: {before} before, {self.beats()} after", flush=True)
+        except Late as e:
+            print(f"nudge: {e}", flush=True)
+
+    def tries(self, n):
+        """The app's page and nothing else, over and over, each from a new installation, as a round has it."""
+        self.start()
+        self.braking, seen = True, False
+        for self.round in range(1, n + 1):
+            if time.monotonic() >= self.work_end:
+                break
+            if self.install() and self.app("webview", 90) and not seen:
+                # The same look at a page that is done, to compare with.
+                self.stuck("done")
+                seen = True
+            self.uninstall()
+            self.rounds += 1
+            self.write_run()
+
+    def stuck(self, why="stuck"):
+        """Where every thread of the app and of its page's process is, while they still hang."""
+        # WebView has its GPU thread in the app's own process.
+        names = f"{APP} webview:sandboxed_process surfaceflinger graphics.composer"
+        script = "top -H -b -n 2 -d 3 -m 25;"
+        script += f"for n in {names}; do for p in $(pgrep -f $n); do echo \"== $n $p\"; debuggerd -b $p; done; done"
+        self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
+        try:
+            with self.path(f"{why}-{self.asked}").open("wb") as to:
                 self.adb("shell", script, to=to, seconds=60 * min(self.slow, 3))
         except Late as e:
             print(f"stuck: {e}", flush=True)
@@ -797,7 +836,7 @@ class Soak:
                 self.follow_logcat()
             proc = Path(f"/proc/{emu.pid}")
             try:
-                if self.percent:
+                if self.percent and self.braking:
                     moved = self.brake(proc, moved, slowed)
                 if time.monotonic() - noted >= every:
                     noted = time.monotonic()
@@ -815,6 +854,16 @@ class Soak:
 
     def brake(self, proc, moved, slowed):
         """Gives each vCPU's thread, and no other, its share of a CPU. A guest reboot starts new threads."""
+        if self.whole:
+            # All of emu, its renderer and its devices too, gets what its vCPUs would.
+            if moved != proc.name:
+                group = Path("/sys/fs/cgroup/soak-all")
+                if not group.exists():
+                    subprocess.run(["sudo", "mkdir", str(group)], check=True)
+                root(group / "cpu.max", quota(self.percent * self.args.cores))
+                root(group / "cgroup.procs", proc.name)
+                print(f"emu has {self.percent * self.args.cores}% of a CPU", flush=True)
+            return proc.name
         for task in (proc / "task").iterdir():
             name = (task / "comm").read_text().strip()
             if not re.fullmatch(r"vcpu\d+", name) or task.name in slowed:
@@ -844,6 +893,9 @@ class Soak:
         asked, failed = self.args.boots, 0
         while time.monotonic() < self.work_end and failed < 5 and (not asked or self.boot < asked):
             try:
+                if self.args.tries:
+                    self.tries(self.args.tries - self.rounds)
+                    break
                 if asked:
                     self.one_boot(self.boot + 1 == asked)
                     self.rounds += 1
@@ -859,7 +911,7 @@ class Soak:
                 print(f"boot {self.boot} is lost: {e}", flush=True)
                 self.lost(str(e))
         self.round = None
-        if not asked:
+        if not asked and not self.args.tries:
             for what, done in (("reboot", self.rebooted), ("stop", self.restarted)):
                 if not done:
                     self.note(what, None, 0, "no time for one in this run")
@@ -888,11 +940,14 @@ def main():
     much = parse.add_mutually_exclusive_group(required=True)
     much.add_argument("--minutes", type=int)
     much.add_argument("--boots", type=int)
+    much.add_argument("--tries", type=int, help="of the app's page alone, on one boot")
+    parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
+    parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
     args = parse.parse_args()
-    if not re.fullmatch(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?)?", args.arm):
-        parse.error("--arm: soft, interpreter, check, qemu, kvm or kvm@<percent>")
-    if (args.minutes or args.boots or 0) < 1:
-        parse.error("--minutes or --boots: at least 1")
+    if not re.fullmatch(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?", args.arm):
+        parse.error("--arm: soft, interpreter, check, qemu, kvm, kvm@<percent> or kvm@<percent>all")
+    if (args.minutes or args.boots or args.tries or 0) < 1:
+        parse.error("--minutes, --boots or --tries: at least 1")
     # Before anything is started or written: it isn't for a developer's Mac, nor beside another emulator.
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         sys.exit("x86-soak.py runs on x86-64 Linux only")

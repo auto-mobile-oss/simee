@@ -419,6 +419,36 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 0, out)
         self.assertIn("the image's own", self.row(out, "**webview**"))
+        self.assertIn("**webview fails more often on soft than on KVM**: 3 of 6, KVM 4 of 150, QEMU 1 of 6; more than chance explains.", out)
+        self.assertIn("1 of 6: fails from 6 of 6", self.row(out, "webview | soft | 3 of 6"))
+
+    def test_how_much_a_pass_can_hide(self):
+        self.shard("kvm")
+        self.shard("soft")
+        out = self.check("soak")[1]
+        self.assertIn("up to 95% of tries, unseen", self.row(out, "webview | soft | 0 of 1"))
+        self.assertIn("soft, 0.3 hours and 1 boots: a crash, ANR or kernel warning that isn't listed can still come 8.9 times an hour", out)
+
+    def test_an_anr_where_the_image_sets_its_own_timeouts_is_told_apart(self):
+        self.shard("kvm", timeouts=3)
+        self.shard("soft", timeouts=3, logcat=real("soft-anr.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("told apart below", self.row(out, "**anr**"))
+        self.assertRegex(out, r"- soft, 0\.3 hours: \d+ anr of ")
+        self.assertIn("- kvm, 0.3 hours: none", out)
+
+    def test_kvm_without_stretched_timeouts_is_told(self):
+        self.shard("kvm", timeouts=1)
+        self.shard("soft")
+        self.assertIn("KVM ran without Android's timeouts stretched", self.check("soak")[1])
+
+    def test_too_few_tries(self):
+        self.shard("kvm")
+        self.shard("soft", asked={"tries": 15}, rounds=9)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertIn("9 of 15 tries", out)
 
     def test_a_step_only_kvm_got_to_has_not_passed(self):
         self.shard("kvm", events=[{"what": "camera", "ok": True}])
@@ -608,7 +638,7 @@ class Soak(Case):
         self.shard("kvm")
         self.shard("soft", events=[{"what": "webview", "note": note}])
         out = self.check("soak")[1]
-        line = next(line for line in out.splitlines() if "| webview |" in line)
+        line = next(line for line in out.splitlines() if "| webview | soft | 1" in line and "x>" in line)
         self.assertIn(r"`a \| b ' c <img src=x> \| **FAIL** \| made up \|`", line)
         self.assertEqual(out.count("made up"), 1)
         self.assertIn(r"A \| B", out)

@@ -28,12 +28,11 @@
   let frames = 0, shown = 0, still = 0;
   const answers = [];
   // A timer beside the frames tells a page whose frames stop from one whose script does: only the first still beats.
-  const beat = setInterval(() => {
+  setInterval(() => {
     soak.beat(frames, answers.length > 0);
     still = frames === shown ? still + 1 : 0;
     shown = frames;
-    if (still < 30) return;
-    clearInterval(beat);
+    if (still !== 30) return;
     if (!answers.length) answers.push(work(), dom());
     soak.stalled(answers[0], answers[1], `at frame ${frames} of 30, ${document.visibilityState}`);
   }, 1000);

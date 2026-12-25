@@ -327,6 +327,16 @@ never run has no translation, and code that was run is watched.
   paravirtual TLB flush made a protection change over 150 times faster there ([kvm-paravirt.md](../research/kvm-paravirt.md));
   offering the guest the same comes after the first boot.
 
+**Android's own timeouts** count guest time, which goes on at its usual rate while the CPU is slow. So emu asks for all of
+them ten times as long (`ro.hw_timeout_multiplier=10`), through a line in the ramdisk's `/system/etc/ramdisk/build.prop`
+(`crates/emu-avd/src/slow_guest.rs`). init reads the images' own files after it, and the last value stays. Every image
+of API 34 to 37.0 that we booted keeps our 10. **API 37.2 sets 3**, in line 82 of `/vendor/build.prop` (37.2 `default`, build CE4A.260930.018; `google_apis`,
+`ps16k`, Play and Wear show 3 too), and init says `Overriding previous property 'ro.hw_timeout_multiplier':'10' with new
+value '3'`. It is so on KVM and on the translator; QEMU gets
+the same line, so it should be there too, but hasn't been run. We leave it: Android's debug ramdisk could win
+(`adb_debug.prop`, tried on KVM), but it makes the device an unlocked, debuggable one, which nobody runs. A slow
+guest has less patience there, and the soak tells its ANRs apart.
+
 ## 6. The CPU the guest sees
 
 x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
