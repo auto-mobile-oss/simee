@@ -394,6 +394,8 @@ struct Noted<'a> {
     r: &'a Rig,
     /// Published while the CPUs serialize.
     meanwhile: Key,
+    /// What may be published with this.
+    keys: Vec<Key>,
     did: std::cell::RefCell<Vec<String>>,
 }
 
@@ -404,7 +406,9 @@ impl Noted<'_> {
 }
 
 impl Host for Noted<'_> {
+    /// Whoever finds a block takes its code to be stored, and its number to be noted.
     fn write(&self, id: BlockId, at: u32, _: &[u8]) {
+        assert!(self.keys.iter().all(|k| self.r.find(k).is_none_or(|b| b.id != id)), "block {} is found before it is stored", id.0);
         self.note(format!("write {} at {at:#x}", id.0));
     }
     fn patch(&self, p: Patch) {
@@ -428,7 +432,7 @@ impl Host for Noted<'_> {
 fn a_link_waits_until_every_cpu_has_serialized_since_its_target_was_stored() {
     let r = Rig::new(1 << 16);
     let k = |i: u64| key(1, i * 64);
-    let host = Noted { r: &r, meanwhile: k(3), did: Vec::new().into() };
+    let host = Noted { r: &r, meanwhile: k(3), keys: (0..3).map(k).collect(), did: Vec::new().into() };
     let did = || std::mem::take(&mut *host.did.borrow_mut());
     let exits = [(ExitKind::SamePage, k(1).pc), (ExitKind::SamePage, k(2).pc), (ExitKind::SamePage, k(3).pc)];
     let publish = |i: u64| {
@@ -465,7 +469,7 @@ fn links_are_taken_away_before_a_vcpu_is_told_to_forget() {
     let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
     let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
     assert!(r.link(from, 0, to));
-    let host = Noted { r: &r, meanwhile: a, did: Vec::new().into() };
+    let host = Noted { r: &r, meanwhile: a, keys: Vec::new(), did: Vec::new().into() };
     assert_eq!(r.cache.written(0x1000, 0b10, &host).gone().len(), 1);
     assert_eq!(host.did.into_inner(), ["patch 0x8 to 0x3c", "forget 0", "forget 1"]);
 }

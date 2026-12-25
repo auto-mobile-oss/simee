@@ -310,9 +310,11 @@ smaller one, so the block isn't from before it.
 - **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
 - **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
   that a thread that is moved inside translated code serializes.
-
 - **A signal's handler** returns by a system call. SYSRET takes RIP from RCX and RFLAGS from R11, so a kernel that restores every register of translated code
-  has to use IRET.
+  has to use IRET. With FRED it is ERETU again, and the same assumption. A handler that changed RIP leads to a stub that leaves, where the CPU's number is
+  looked at.
+- **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
+  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
 
 ### Code that changes
 
@@ -324,9 +326,9 @@ block was translated from. A page with any bit set gets no write tag, so writes 
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
   A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
   to the line then finds nothing to remove, and clears it.
-- **A bit under it**: remove every link into the blocks from that line, have every vCPU forget its jump cache and
-  return stack before it next uses them, and serialize, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
-  must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
+- **A bit under it**: remove every link into the blocks from that line, order every vCPU to forget its jump cache and
+  return stack, clear the bit, then store. Each does what it was ordered to, and serializes, on its next way into translated code; the bit
+  doesn't wait for that. In that order: a vCPU that finds no bit goes on at once, and must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
   looks its block up again after every slow store it made from inside one, and after it got a write tag there. What the store
   removed doesn't tell: the block may have been retired before, and nobody watches a retired block's bytes.
 
