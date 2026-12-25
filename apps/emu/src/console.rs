@@ -1233,8 +1233,10 @@ const REFUSED_DISCARD: usize = 1 << 20;
 /// Ends a session whose client may still be sending, after its last answer: a FIN, then up to
 /// [`REFUSED_WAIT`] for the client to read it and close. Closing at once, with input unread, sends
 /// a reset, and Windows then drops the answer the client hasn't read yet. Reads no more than
-/// [`REFUSED_DISCARD`], so a client that keeps sending isn't read for long. The caller holds the
-/// session's slot, which bounds how many threads wait here; a newer client can still evict it.
+/// [`REFUSED_DISCARD`], so a client that keeps sending isn't read for long; one that sends more
+/// than that before it reads anything still gets the reset. The caller holds the session's slot.
+/// A session that hasn't authenticated can lose the slot to a newer one, and its thread is then
+/// gone within [`REFUSED_WAIT`].
 fn end_refused(sock: &mut TcpStream) {
     use std::io::Read;
     let until = Instant::now() + REFUSED_WAIT;
@@ -1268,6 +1270,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         Ok(token) => token.flatten(),
         Err(e) => {
             let _ = out.write_all(b"KO: cannot read the console auth token\r\n");
+            end_refused(&mut out);
             return Err(e);
         }
     };
