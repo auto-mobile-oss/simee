@@ -44,6 +44,10 @@ enum Board {
 
 fn board(opts: &args::Opts) -> Result<Board> {
     if native_board(std::env::var(BOARD_VAR).ok().as_deref()).map_err(anyhow::Error::msg)? {
+        // For a benchmark alone: simee's own CPU needs no KVM, and says itself that it runs.
+        if std::env::var("EMU_X86_CPU").is_ok_and(|v| v == "soft") {
+            return Ok(Board::Native);
+        }
         if let Some(why) = native_refusal(opts, kvm_device) {
             anyhow::bail!(why);
         }
