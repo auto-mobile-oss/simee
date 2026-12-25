@@ -445,7 +445,7 @@ pub fn both_missed<A, B>(a: impl Fn(usize) -> (bool, A) + Sync, b: impl Fn(usize
     }
     let at = [AtomicUsize::new(0), AtomicUsize::new(0)];
     let (a, b) = std::thread::scope(|s| {
-        let a = s.spawn(|| run(&at, 0, a));
+        let a = s.spawn(|| run(&at, 0, &a));
         (run(&at, 1, b), a.join().expect("no panic"))
     });
     a.iter().zip(&b).filter(|(a, b)| !**a && !**b).count()

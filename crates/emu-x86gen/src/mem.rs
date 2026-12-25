@@ -23,7 +23,7 @@ use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
 use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
-use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
+use crate::emit::{Address, Alu, Asm, NE, Rm};
 use crate::flow::Cold;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
 use crate::{Gen, area};

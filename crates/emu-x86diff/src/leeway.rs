@@ -72,7 +72,10 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         let why = why.or_else(|| amd_keeps_upper_halves(case, &insns, first, second, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
-            amd_faults_differently(case, last, first, second, differences)
+            if amd_checks_the_offset(case, last, first) {
+                return Some("an offset in FS or GS that isn't canonical itself");
+            }
+            amd_faults_differently(last, first, second, differences)
         });
         why.map(|why| format!("AMD: {why}"))
     })
@@ -126,7 +129,7 @@ fn amd_keeps_upper_halves(
 }
 
 /// Faults of the instruction that both engines stopped at.
-fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn amd_faults_differently(insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     if first.rip != second.rip {
         return None;
@@ -142,28 +145,32 @@ fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Ou
         _ if [a, b].iter().any(|v| ![SS, GP, PF].contains(v)) => None,
         Op::Call if only("end") => Some("which of a call's faults comes first"),
         Op::Cmpxchg16b if only("end") => Some("which of cmpxchg16b's faults comes first"),
-        // An offset that isn't canonical is #GP before the base is added, which may make it so.
-        _ if only("end") && *a == GP && case.mode == Mode::Bits64 => {
-            let based = insn.mem().filter(|m| matches!(m.seg, Reg::FS | Reg::GS))?;
-            let offset = based.offset(|r| {
-                let whole = if r.is_gpr() { first.gpr[r.full_register().number()] } else { 0 };
-                if r.size() == 4 { whole & 0xffff_ffff } else { whole }
-            });
-            // A bit test's register operand moves it by whole operands, up or down.
-            let offset = match (insn.op(), insn.operand(1)) {
-                (Op::Bt | Op::Bts | Op::Btr | Op::Btc, Some(Operand::Reg(r))) => {
-                    let unused = 64 - 8 * r.size() as u32;
-                    let bit = (first.gpr[r.full_register().number()] << unused) as i64 >> unused;
-                    offset.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64)
-                }
-                _ => offset,
-            };
-            let last = offset.wrapping_add(u64::from(based.size.max(1)) - 1);
-            let canonical = |at| emu_x86walk::is_canonical(at, false);
-            (!canonical(offset) || !canonical(last)).then_some("an offset in FS or GS that isn't canonical itself")
-        }
         _ => None,
     }
+}
+
+/// An offset in FS or GS that isn't canonical is #GP before the base is added, which may make it so. Whatever the
+/// other engine did with the access, it went on from there.
+fn amd_checks_the_offset(case: &Case, insn: &Insn, first: &Outcome) -> bool {
+    if case.mode != Mode::Bits64 || !matches!(first.end, End::Vector { vector: GP, .. }) {
+        return false;
+    }
+    let Some(based) = insn.mem().filter(|m| matches!(m.seg, Reg::FS | Reg::GS)) else { return false };
+    let offset = based.offset(|r| {
+        let whole = if r.is_gpr() { first.gpr[r.full_register().number()] } else { 0 };
+        if r.size() == 4 { whole & 0xffff_ffff } else { whole }
+    });
+    // A bit test's register operand moves it by whole operands, up or down.
+    let offset = match (insn.op(), insn.operand(1)) {
+        (Op::Bt | Op::Bts | Op::Btr | Op::Btc, Some(Operand::Reg(r))) => {
+            let unused = 64 - 8 * r.size() as u32;
+            let bit = (first.gpr[r.full_register().number()] << unused) as i64 >> unused;
+            offset.wrapping_add((bit.div_euclid(8 * r.size() as i64) * r.size() as i64) as u64)
+        }
+        _ => offset,
+    };
+    let last = offset.wrapping_add(u64::from(based.size.max(1)) - 1);
+    [offset, last].iter().any(|&at| !emu_x86walk::is_canonical(at, false))
 }
 
 #[cfg(test)]
@@ -239,6 +246,9 @@ mod tests {
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=8a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=648a00 rax=7fff", (13, 14), same));
+        // The same where the other engine's access was a good one, and where it was the CPU's that was.
+        assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 3), |o| o.rip += 3));
+        assert!(!why("64 user code=648a00 rax=7ffffffffffffff", (3, 13), same));
         // repne stosq [edi], and [rdi]
         let upper: fn(&mut Outcome) = |o| o.gpr[7] ^= 1 << 32;
         assert!(why("64 user code=67f24fab", (3, 3), upper) && !why("64 user code=f24fab", (3, 3), upper));

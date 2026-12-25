@@ -50,7 +50,7 @@ pub(crate) use kvm::kvm_err;
 #[cfg(target_os = "linux")]
 pub use kvm::{Error, Kvm, Result, open};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use state::{CounterFile, Counters, MSRS, Registers};
+pub use state::{AllRegisters, CounterFile, Counters, MSRS};
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub use vcpu::{CoreReg, KVM_PSCI_0_2};
 #[cfg(target_os = "linux")]
