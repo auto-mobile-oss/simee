@@ -22,6 +22,9 @@ case "$1" in
   metadata) echo '{"packages":[{"name":"simee-a"},{"name":"simee-b"}]}' ;;
   clean)
     echo "clean $*" >>"$CARGO_LOG"
+    # As cargo does: a directory without the marker is refused.
+    while [ $# -gt 0 ] && [ "$1" != --target-dir ]; do shift; done
+    grep -qs '^Signature: 8a477f597d28d172789f06886806bc55' "$2/CACHEDIR.TAG" || exit 101
     [ -z "${CLEAN_FAILS:-}" ] || exit 101
     ;;
   *) exit 3 ;;
@@ -115,6 +118,19 @@ else
   fail "a failing cargo clean removes the profile dir"
 fi
 mkdir -p "$repo/target/ci"
+
+# An entry that lost its CACHEDIR.TAG (or holds a broken one) keeps its dependencies.
+for tag in missing broken; do
+  rm -rf "$stamp" "$repo/target/CACHEDIR.TAG"
+  [ $tag = missing ] || echo "not a signature" >"$repo/target/CACHEDIR.TAG"
+  mkdir -p "$repo/target/ci/deps"
+  run --stamp "$stamp" --save-if true target
+  if [ "$rc" = 0 ] && purged && [ -d "$repo/target/ci/deps" ] && [[ $out != *"cargo clean failed"* ]] && [[ $out == *"has no CACHEDIR.TAG"* ]]; then
+    pass "a $tag CACHEDIR.TAG is written before cargo clean"
+  else
+    fail "a $tag CACHEDIR.TAG is written before cargo clean"
+  fi
+done
 
 # A change to one source file: only it is new, every other tracked file is dated 2000.
 git -C "$repo" checkout -q -B t "$base"
