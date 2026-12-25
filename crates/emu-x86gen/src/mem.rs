@@ -23,10 +23,10 @@ use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
 use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
-use crate::emit::{A, Address, Alu, Asm, NE, Rm};
+use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flow::Cold;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
-use crate::{Gen, area};
+use crate::{Gen, Tally, area};
 
 /// `emu_x86math::tlb_mask`, which can't make a constant.
 pub(crate) const MASK: u32 = (area::TLB_ENTRIES - 1) * ENTRY;
@@ -58,6 +58,8 @@ pub(crate) enum Place {
     /// Known when the block is translated: relative to RIP, or absolute.
     Fixed(u64),
     Other(Sum),
+    /// The 4 or 8 bytes with the bit that a register numbers, from a sum on.
+    Bit(Sum, u8, u8),
 }
 
 /// A sum of guest registers, by number.
@@ -111,12 +113,27 @@ impl Place {
         if let Place::Fixed(va) = self { va % within + u64::from(access.size) <= within } else { true }
     }
 
-    /// Puts the address in [`SCRATCH`]. Leaves the flags, and changes [`SCRATCH2`].
+    /// Where bit `number` is, a register's value, counted from here in words of `size` bytes. `None` where this doesn't know a form.
+    pub fn bit(self, number: u8, size: u8) -> Option<Place> {
+        let sum = |base| Sum { base, index: None, disp: 0, segment: None, narrow: false };
+        Some(match self {
+            Place::Stack(disp) => Place::Bit(Sum { disp, ..sum(Some(RSP)) }, number, size),
+            Place::Fixed(va) => Place::Bit(Sum { disp: i32::try_from(va as i64).ok()?, ..sum(None) }, number, size),
+            Place::Other(s) => Place::Bit(s, number, size),
+            Place::Bit(..) => return None,
+        })
+    }
+
+    /// Puts the address in [`SCRATCH`]. Leaves the flags but for [`Place::Bit`], and changes [`SCRATCH2`].
     pub fn address(self, asm: &mut Asm) {
         match self {
             Place::Stack(disp) => add_constant(asm, STACK, disp),
             Place::Fixed(va) => asm.constant(SCRATCH, va),
             Place::Other(s) => s.address(asm),
+            Place::Bit(s, number, size) => {
+                s.address(asm);
+                bit_word(asm, number, size);
+            }
         }
     }
 
@@ -126,12 +143,25 @@ impl Place {
         match self {
             Place::Stack(disp) => asm.lea(to, Address { base: Some(STACK), index: None, disp }, size),
             Place::Fixed(va) => asm.constant(to, if size == 4 { va & 0xffff_ffff } else { va }),
-            Place::Other(s) => {
+            Place::Other(s) | Place::Bit(s, ..) => {
                 let sum = s.registers(asm);
                 asm.lea(to, sum, if s.narrow { 4 } else { size });
             }
         }
     }
+}
+
+/// Adds to [`SCRATCH`] the distance of the word that has bit `number`, which has a sign (SDM 2A, BT). Changes [`SCRATCH2`] and the flags.
+fn bit_word(asm: &mut Asm, number: u8, size: u8) {
+    let from = match home(number) {
+        Home::Host(r) => Rm::Reg(r),
+        Home::Area(m) => m,
+    };
+    // movsxd r11, r32 for a 32-bit one
+    asm.modrm(Opcode::sized(if size == 8 { 0x8b } else { 0x63 }, 8), SCRATCH2, from, Bytes::None, &[]);
+    let (bits, scale) = if size == 8 { (6, 3) } else { (5, 2) };
+    asm.modrm(Opcode::sized(0xc1, 8), 7, Rm::Reg(SCRATCH2), Bytes::None, &[bits]);
+    asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, scale)), disp: 0 }, 8);
 }
 
 /// `lea r10, [from + disp]`.
@@ -144,6 +174,11 @@ fn add_constant(asm: &mut Asm, from: u8, disp: i32) {
 }
 
 impl Sum {
+    /// The base register and the distance from it, if there is nothing else.
+    pub fn simple(self) -> Option<(u8, i32)> {
+        if self.index.is_some() || self.segment.is_some() || self.narrow { None } else { self.base.map(|b| (b, self.disp)) }
+    }
+
     /// Brings the registers kept in the area to the scratch ones. The segment's base is left out.
     fn registers(self, asm: &mut Asm) -> Address {
         let mut to = |guest: u8, scratch: u8| match home(guest) {
@@ -193,7 +228,20 @@ impl Gen<'_> {
     /// changed the guest's state. Changes both scratch registers and the host's flags.
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
         self.kept = matches!(place, Place::Stack(_));
-        self.flags.clobber(self.kept, &mut self.asm, self.counts);
+        self.tally(
+            match place {
+                Place::Stack(_) => Tally::Stack,
+                Place::Fixed(_) => Tally::Fixed,
+                Place::Other(_) | Place::Bit(..) => Tally::Table,
+            },
+            1,
+        );
+        // A bit's address is worked out with the flags gone, on the way out too: a point there needs a record, which a source without one
+        // whose host copy an earlier check has lost doesn't give.
+        if matches!(place, Place::Bit(..)) {
+            self.flags.recorded(&mut self.asm, self.counts);
+        }
+        self.flags.clobber(self.kept || matches!(place, Place::Bit(..)), &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as u32 - u32::from(access.size);
         let (at, operand) = match place {
@@ -201,7 +249,7 @@ impl Gen<'_> {
                 self.counts.stack += 1;
                 place.address(&mut self.asm);
                 self.in_a_line(access);
-                let entry = area::STACK_ENTRY[usize::from(self.key.mode.cpl() == 3)] as u32;
+                let entry = area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)] as u32;
                 // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
                 self.asm.template(
                     [
@@ -216,7 +264,7 @@ impl Gen<'_> {
                 self.counts.fixed += 1;
                 (self.fixed(va, tag), Rm::at(SCRATCH, (va % PAGE) as i32))
             }
-            Place::Other(_) => {
+            Place::Other(_) | Place::Bit(..) => {
                 self.counts.table += 1;
                 place.address(&mut self.asm);
                 self.in_a_line(access);
@@ -313,11 +361,17 @@ impl Gen<'_> {
         }
     }
 
-    /// The table this block's accesses use: user code has only user pages, and kernel code that may touch
-    /// them does so between `stac` and `clac`. `MISS` tries the other one.
-    fn table(&self) -> usize {
-        let mode = self.key.mode;
-        if mode.cpl() == 3 || mode.has(CodeMode::USER_PAGES) { area::USER_TLB } else { area::KERNEL_TLB }
+    /// The table this block's accesses use: user code has only user pages, and kernel code only its own, unless it is between `stac` and
+    /// `clac` or SMAP is off.
+    pub fn table(&self) -> usize {
+        let mode = self.mode;
+        if mode.cpl() == 3 {
+            area::USER_TLB
+        } else if mode.has(CodeMode::USER_PAGES) {
+            area::BOTH_TLB
+        } else {
+            area::KERNEL_TLB
+        }
     }
 
     /// The check of an address known now, whose access stays in its page: the tag is a constant, and so
@@ -341,7 +395,7 @@ impl Gen<'_> {
     pub fn missed(&mut self, m: &Miss) {
         m.place.address(&mut self.asm);
         let kept = matches!(m.place, Place::Stack(_));
-        let word = area::access(self.key.mode, m.access.size.into(), m.access.write, kept);
+        let word = area::access(self.mode, m.access.size.into(), m.access.write, kept);
         self.asm.constant(SCRATCH2, word.into());
         self.call(area::stub::MISS);
         if let Place::Fixed(_) = m.place {
