@@ -133,11 +133,11 @@ fn an_invalidation_finds_every_piece_of_a_large_page_under_every_space() {
     let load = load(&mut rig, USER);
     let large = Kind { size: Size::Large, ..USER_PAGE };
     for round in 0..40u64 {
-        let base = 0x7f00_0000_0000 + (round % 5 << 21);
+        let base = 0x7f00_0000_0000 + ((round % 5) << 21);
         for page in 0..3 * 512 {
             rig.insert(base + (page << 12), page, 0, large);
         }
-        rig.area.flush(Flush::Page { va: base + (512 + 13 * round << 12 | 0x123), pcid: 0 });
+        rig.area.flush(Flush::Page { va: base + ((512 + 13 * round) << 12) + 0x123, pcid: 0 });
         for page in 0..3 * 512 {
             let there = (page / 512 != 1).then_some(page);
             assert_eq!(reached(&mut rig, load, base + (page << 12)), there, "{page:#x} in round {round}");

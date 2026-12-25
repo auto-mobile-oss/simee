@@ -39,7 +39,7 @@ pub(crate) struct Second {
     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
     frames: Box<[u32; SLOTS]>,
     /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by [`bucket`] of the page's number. `invlpg` and a page fault look for
-    /// pieces only where there can be some: that is the whole table, and a kernel always has pieces of some large pages in here.
+    /// pieces only where there can be some: that is a quarter of the table, or all of it, and a kernel always has pieces of some large pages.
     large: Box<[u16; 1 << LARGE_BITS]>,
     huge: [u16; 1 << HUGE_BITS],
     /// Entries for supervisor pages that aren't global, and a bit for each slot that has one: the kernel has few, and a flush looks for them.

@@ -165,8 +165,8 @@ Three kinds of operand, chosen when the block is translated:
 ### A miss
 
 1. A hand-written stub probes a second table of 8,192 entries, 4 ways, tagged with the PCID. No Rust, no XMM saves.
-   Estimated at 20 to 30 cycles. Over the misses of two traced boots to zygote it lacks a fifth fewer than half as many entries
-   (EPYC 7763, Xeon 6975P-C). It is 288 KiB for each vCPU, all views together.
+   Estimated at 20 to 30 cycles. Over two traced boots to zygote it lacks a fifth fewer pages than 4,096 entries do
+   (19% on an EPYC 7763, 21% on a Xeon 6975P-C). It takes 288 KiB for each vCPU, all views together.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
    The vCPU keeps 64 tables of the last level at hand, so most walks read one entry. Any flush drops them, as `invlpg` has to
@@ -228,8 +228,8 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel, in sets of two: a new one
-  takes the first way, and the one that was there the second. Over the jumps of two traced boots to zygote that finds a block for a
-  third and a sixth of those that one way lacks; four ways, or twice the entries, add almost nothing (EPYC 7763, Xeon 6975P-C).
+  takes the first way, and the one that was there the second. Over the jumps of two traced boots to zygote that lacks
+  16% fewer than one way does (EPYC 7763) and 34% fewer (Xeon 6975P-C); four ways, or twice the entries, add almost nothing.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
 - **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
   million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
