@@ -277,7 +277,7 @@ fn need_qemu(why: &WhyQemu, found: Option<&str>, explicit: bool) -> String {
 const FIX_EMU_QEMU: &str = "EMU_QEMU names that one, and no other is tried while it is set: point it at a qemu-system-x86_64 that is 11.1 or newer, or unset it and fetch a prebuilt one with `emu -provision 36 -accel off` (docs/install.md, \"Linux: Android in software mode\")";
 
 /// How to get a QEMU. `-accel off` has `-provision` fetch it on every host: one with a usable KVM
-/// needs none otherwise ([`needs_qemu`]).
+/// needs none otherwise ([`why_no_qemu`]).
 const GET_QEMU: &str = "Distro packages don't ship one: fetch a prebuilt, patched one with `emu -provision 36 -accel off` (SHA-256 checked, installed beside the SDK; needs glibc 2.35 or newer), or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
 
 /// The QEMU for a guest that runs in one because of `why`, checked, with its version.
