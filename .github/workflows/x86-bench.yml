@@ -151,7 +151,9 @@ jobs:
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
       - name: Provision API 36
         run: |
-          bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
+          # Where KVM is usable it fetches no QEMU without this.
+          bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer -accel off
+          [ -n "$(find "$ANDROID_HOME/simee/qemu" -name 'qemu-system-x86_64*' -print -quit)" ] || { echo "::error::there is no QEMU to compare with"; exit 1; }
           bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
           bins/a/timed -provision-renderer
           "$ANDROID_HOME/platform-tools/adb" start-server
