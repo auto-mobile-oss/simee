@@ -37,6 +37,9 @@ jobs:
         run: |
           mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
           cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+      - name: The machine around it, as emu starts it
+        if: ${{ !cancelled() }}
+        run: timeout 15m cargo test --locked -p simee-emu-vmm --lib -- hv:: a_guest_
       - name: Several vCPUs, long enough for what is rare
         if: ${{ !cancelled() }}
         run: for _ in $(seq 10); do timeout 5m cargo test --locked --release -p simee-emu-x86soft --test smp || exit 1; done

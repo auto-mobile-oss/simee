@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds host ART's boot jar from the pinned sources: core-oj, core-libart, okhttp, ICU4J,
-conscrypt and Bouncy Castle as one dex jar (`<out>/framework/core-all.jar`), the way Soong's core-all compiles them
+conscrypt, Bouncy Castle and Apache XML as one dex jar (`<out>/framework/core-all.jar`), the way Soong's core-all compiles them
 (javac with --patch-module java.base, then D8), so the jar matches the runtime built from the
 same tag. Also lays out the runtime root dalvikvm reads (`<out>/root`: ICU data).
 
@@ -22,6 +22,7 @@ import bp as B  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILEGROUPS = ["core_oj_java_files", "core_libart_java_files", "okhttp_impl_files"]
 CONSCRYPT = "external/conscrypt"
+APACHE_XML = "external/apache-xml/src/main/java"
 OS_CONSTANTS = "libcore/luni/src/main/java/android/system/OsConstants.java"
 EXTRA_DIRS = [  # (dir, glob root) compiled in like Soong's srcs from other repos
     "external/icu/android_icu4j/src/main/java",
@@ -32,6 +33,7 @@ EXTRA_DIRS = [  # (dir, glob root) compiled in like Soong's srcs from other repo
     CONSCRYPT + "/repackaged/platform/src/main/java",
     CONSCRYPT + "/publicapi/src/main/java",
     "external/bouncycastle/repackaged/bcprov/src/main/java",
+    APACHE_XML,  # apache-xml.jar: what javax.xml.transform and javax.xml.xpath run on
 ]
 ANNOTATIONS = [
     "frameworks/libs/modules-utils/java/android/annotation",
@@ -50,6 +52,9 @@ ACONFIG = [
 RESOURCES = [
     ("libcore/luni/src/main/java", ["java/util/logging/logging.properties", "java/security/security.properties"]),
     ("libcore/ojluni/src/main/resources", None),
+    (APACHE_XML, [f"org/apache/xml/serializer/{f}.properties" for f in (
+        "Encodings", "HTMLEntities", "XMLEntities", "output_html", "output_text", "output_unknown", "output_xml")]
+     + ["org/apache/xalan/res/XSLTInfo.properties"]),
 ]
 ICU_DATA = "external/icu/icu4c/source/stubdata"
 # The time zone module's files, laid out as its APEX is (system/timezone/output_data/Android.bp).

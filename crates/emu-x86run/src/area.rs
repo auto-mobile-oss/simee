@@ -1026,14 +1026,16 @@ impl Area {
         // The mode is the one without RFLAGS.AC. SYSRET looks for that itself.
         let enters = there && s.msr.sfmask & rflags::AC != 0 && (s.msr.lstar as i64) << 16 >> 16 == s.msr.lstar as i64;
         let keeps = rflags::DEFINED & !(rflags::RF | s.msr.sfmask);
-        let (kernel, user) = ((s.msr.star >> 32) as u16 & !3, (s.msr.star >> 48) as u16 | 3);
+        // SYSCALL takes STAR's RPL out of CS alone.
+        let (kernel, user) = ((s.msr.star >> 32) as u16, (s.msr.star >> 48) as u16 | 3);
         let mut then = s.clone();
         then.rflags &= !rflags::AC;
         for (on, mode, at, code, stack) in [
-            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel, kernel.wrapping_add(8)),
+            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel & !3, kernel.wrapping_add(8)),
             (there, area::SYSRET_MODE, own::SYSRET_CS, user.wrapping_add(16), user.wrapping_add(8)),
         ] {
-            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (selector & 3) << 5, limit: u32::MAX, base: 0 };
+            // CS's RPL is the CPL.
+            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (code & 3) << 5, limit: u32::MAX, base: 0 };
             // 64-bit code, and data that may be written.
             (then.seg[seg::CS], then.seg[seg::SS]) = (flat(code, 0xa09b), flat(stack, 0xc093));
             self.put(mode, if on { then.code_mode().0.into() } else { 0 });

@@ -52,15 +52,6 @@ fn chosen(var: Option<&std::ffi::OsStr>) -> Result<Cpu, String> {
     }
 }
 
-/// Whether `cpu` can be a machine's `cpus` CPUs.
-#[cfg(any(hv_kvm_x86, test))]
-fn check_count(cpu: Cpu, cpus: u32) -> anyhow::Result<()> {
-    if matches!(cpu, Cpu::Soft(_)) && cpus != 1 {
-        anyhow::bail!("simee's own x86-64 CPU runs one vCPU so far, and this guest has {cpus}: start it with -cores 1");
-    }
-    Ok(())
-}
-
 pub enum Hypervisor {
     #[cfg(hv_kvm_x86)]
     Kvm(Arc<super::kvm_x86::Hypervisor>),
@@ -110,7 +101,6 @@ impl Hypervisor {
     /// The backend for `cpu`. It fails when that can't run here: neither stands in for the other.
     #[cfg(hv_kvm_x86)]
     pub fn on(cpu: Cpu, cpus: u32) -> anyhow::Result<Hypervisor> {
-        check_count(cpu, cpus)?;
         // What an earlier guest left of simee's own CPU isn't this one's.
         super::soft_x86::forget();
         Ok(match cpu {
@@ -263,11 +253,11 @@ mod tests {
         assert!(said.ends_with("use kvm, soft or interpreter"), "{said}");
     }
 
+    #[cfg(hv_kvm_x86)]
     #[test]
-    fn more_than_one_cpu_of_ours_is_refused_with_what_to_do() {
-        let soft = Cpu::Soft(Engine::Translate);
-        assert!(check_count(soft, 1).is_ok() && check_count(Cpu::Kvm, 4).is_ok());
-        let said = check_count(soft, 4).expect_err("one so far").to_string();
-        assert!(said.contains("has 4") && said.contains("-cores 1"), "{said}");
+    fn several_cpus_of_ours_are_no_reason_to_refuse() {
+        for engine in [Engine::Translate, Engine::Interpret] {
+            assert!(Hypervisor::on(Cpu::Soft(engine), 4).is_ok(), "{engine:?}");
+        }
     }
 }

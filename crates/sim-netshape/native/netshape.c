@@ -277,7 +277,11 @@ static pthread_mutex_t g_reload_lock = PTHREAD_MUTEX_INITIALIZER; // one thread 
 #define CHECK_NS 250000000LL
 static _Atomic int64_t g_next_check;
 static _Atomic int g_loaded;
+// The file last read. Its mtime alone doesn't tell: two profiles written in one tick of the filesystem's
+// clock share it. simee swaps a profile in with a rename, so the second is another file.
 static struct timespec g_mtime;
+static ino_t g_ino;
+static off_t g_size;
 static profile_t g_base;
 
 static void publish(const profile_t *base, const rule_t *rules, int nrules) {
@@ -324,7 +328,8 @@ static void check_profile(void) {
     const char *path = getenv("SIMEE_NETSHAPE");
     struct stat st;
     if (!path || stat(path, &st) != 0) {
-        // No file: the base profile is cleared, the rules stay.
+        // No file: the base profile is cleared, the rules stay. The same file, back again, is read again.
+        g_ino = 0;
         static const profile_t none;
         if (g_base.offline || g_base.latency_ms || g_base.down_bps || g_base.up_bps || g_base.loss_pct || g_base.port_base ||
             g_base.port_count) {
@@ -333,19 +338,21 @@ static void check_profile(void) {
         }
         return;
     }
-    if (MTIME(st).tv_sec == g_mtime.tv_sec && MTIME(st).tv_nsec == g_mtime.tv_nsec) return;
+    if (MTIME(st).tv_sec == g_mtime.tv_sec && MTIME(st).tv_nsec == g_mtime.tv_nsec && st.st_ino == g_ino && st.st_size == g_size) return;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    // Not readable now (the app has no descriptor left): the profile in force stays, and the next check tries again.
+    if (fd < 0) return;
     g_mtime = MTIME(st);
+    g_ino = st.st_ino;
+    g_size = st.st_size;
     static parser_t ps;
     parse_begin(&ps);
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        char buf[1024];
-        ssize_t n;
-        while ((n = read(fd, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR))
-            if (n > 0) parse_feed(&ps, buf, (size_t)n);
-        close(fd);
-        parse_end(&ps);
-    }
+    char buf[1024];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR))
+        if (n > 0) parse_feed(&ps, buf, (size_t)n);
+    close(fd);
+    parse_end(&ps);
     install(&ps);
 }
 
