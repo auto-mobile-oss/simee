@@ -19,7 +19,9 @@ minutes. On `ubuntu-latest` it:
    (the same pinned versions and cache keys as `software-mode.yml`), and fetches the renderer, so the
    first cold boot doesn't include a download;
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
-   the runner), then runs `scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate`;
+   the runner), then runs
+   `scripts/bench/linux-kvm.sh --arms "native emu" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
+   x86 board (column `emu-native`, `EMU_X86_BOARD=native`, no QEMU; #4812) and with QEMU (`emu-kvm`);
 4. boots the stock emulator against emu on the same runner (the stock arm, below);
 5. appends the table, `summarize.py check`'s verdict on both results and the runner's profile to
    the job summary, and uploads `bench/results/` and `bench/results-stock/` as the
@@ -203,6 +205,45 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 | warm boot: launch until adb lists the device, s | 6.3 (6.3, 6.3, 6.6) | 11.3 (11.9, 11.3, 11.3) |
 | warm boot: peak RSS of the process tree, MB | 1832 (1823, 1832, 1867) | 2029 (2035, 1943, 2029) |
 | guest 4x md5 of 64 MiB, s | 0.39 (0.42, 0.35, 0.39) | 0.50 (0.51, 0.43, 0.50) |
+
+### simee's own x86 board (research notes, not publishable)
+
+emu on its own x86_64 board (`EMU_X86_BOARD=native`, no QEMU), emu with the pinned QEMU (11.1.3, simee-2026.12.24.1) on the same KVM, and
+the stock emulator 37.3.10, taking turns on the same runner: two `ubuntu-24.04` runners at simee 0ccc6f4,
+2026-12-25 ([run 51689727635](https://github.com/auto-mobile-oss/simee/actions/runs/51689727635)). API 36
+`default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round, medians of 5 rounds. The quiet
+gate was off, as in every hosted run, so none of this is publishable.
+
+```bash
+scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5 --settle 30 --window 30 --shots 20 --jank 5 --port 5700 --no-quiet-gate
+```
+
+| Measure | EPYC 7763: native | QEMU | stock | EPYC 9V45: native | QEMU | stock |
+| --- | --- | --- | --- | --- | --- | --- |
+| cold boot: launch until sys.boot_completed, s | 21.18 | 32.57 | 33.93 | 11.26 | 18.31 | 23.78 |
+| cold boot: launch until adb lists the device, s | 13.51 | 21.77 | 21.76 | 7.35 | 13.11 | 16.33 |
+| cold boot: peak RSS of the process tree, MB | 2298 | 2394 | 3001 | 2258 | 2388 | 2998 |
+| warm boot: launch until sys.boot_completed, s | 10.61 | 16.29 | 21.2 | 6.18 | 10.21 | 16.42 |
+| warm boot: launch until adb lists the device, s | 5.66 | 8.17 | 11.5 | 3.93 | 5.61 | 10.25 |
+| warm boot: peak RSS of the process tree, MB | 1839 | 1967 | 2004 | 1601 | 1950 | 2070 |
+| memory: RSS of the process tree, MB | 2313 | 2399 | 2643 | 2320 | 2412 | 2649 |
+| memory: PSS of the process tree, MB | 2295 | 2335 | 2637 | 2302 | 2349 | 2643 |
+| idle host CPU over 30 s, % of one core | 6.2 | 8.7 | 8.9 | 3.4 | 4.4 | 5.4 |
+| screenshot via simee: p50, ms | 20 | 20.5 |  | 13 | 14 |  |
+| screenshot via simee: p95, ms | 22.1 | 22.1 |  | 15.2 | 16 |  |
+| screenshot via adb: p50, ms | 521 | 785.5 | 510.5 | 336.5 | 528.5 | 360.5 |
+| screenshot via adb: p95, ms | 527 | 824.5 | 517.1 | 354.7 | 564.1 | 370.6 |
+| janky frames, % | 27.4 | 29.19 | 95.13 | 8.99 | 11.52 | 77.41 |
+| frame time p50, ms | 15 | 15 | 109 | 6 | 7 | 61 |
+| frame time p90, ms | 57 | 57 | 200 | 22 | 25 | 129 |
+| frame time p99, ms | 97 | 101 | 300 | 44 | 53 | 150 |
+| frames rendered | 444 | 442 | 261 | 521 | 512 | 325 |
+
+On both runners the board is ahead of QEMU on boot, memory and idle CPU, and level with it or a little ahead on frame
+pacing, which the guest's software rendering decides. Frame time p50 with QEMU was over its noise
+budget on the 7763. The stock emulator reaches `adb exec-out screencap` 2% sooner than the board on the
+7763 and 7% later on the 9V45. Not measured yet (#4812): 4 devices at once, an Intel runner, disk and
+network throughput, and tap to first changed frame.
 
 ### The history so far
 
