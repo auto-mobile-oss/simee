@@ -641,6 +641,7 @@ mod tests {
     #[cfg(hv_kvm_x86)]
     mod kvm {
         use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::sync::{Mutex, MutexGuard, PoisonError};
         use std::time::{Duration, Instant};
 
         use super::super::{Running, X86Config, start};
@@ -649,6 +650,13 @@ mod tests {
         use crate::vcpu::StopReason;
         use crate::x86::layout::{PM1A_CNT, RESET_PORT, SLP_TYP_S5};
         use crate::x86::pm::{SLP_EN, SLP_TYP_SHIFT};
+
+        /// One test at a time: `cargo test` runs them as threads of one process, and [`held`] reads
+        /// what the whole process has.
+        fn alone() -> MutexGuard<'static, ()> {
+            static ONE: Mutex<()> = Mutex::new(());
+            ONE.lock().unwrap_or_else(PoisonError::into_inner)
+        }
 
         struct Console(Sender<u8>);
 
@@ -720,6 +728,7 @@ mod tests {
         #[test]
         #[ignore = "needs /dev/kvm (x86_64)"]
         fn it_stops_at_once_with_cpus_the_guest_never_started() {
+            let _alone = alone();
             // A CPU halted for good and one that never leaves the guest, each with idle siblings.
             for (cpus, park) in [(1, [0xf4, 0xeb, 0xfd]), (8, [0xf4, 0xeb, 0xfd]), (8, [0x90, 0xeb, 0xfe])] {
                 assert_eq!(stop(boot(cpus, &[&PRINT[..], &park].concat())), StopReason::Requested, "{cpus} CPUs");
@@ -731,6 +740,7 @@ mod tests {
         #[test]
         #[ignore = "needs /dev/kvm (x86_64)"]
         fn a_vcpu_thread_that_does_not_return_is_named_at_the_limit() {
+            let _alone = alone();
             let ((tx, rx), (go_on, held)) = (channel(), channel());
             let console = Box::new(Stuck(Console(tx), held));
             let mut running = boot_on(2, &[&PRINT[..], &[0xf4, 0xeb, 0xfd]].concat(), console, &rx);
@@ -772,6 +782,7 @@ mod tests {
         #[test]
         #[ignore = "needs /dev/kvm (x86_64)"]
         fn each_way_a_guest_ends_is_told_and_leaves_nothing() {
+            let _alone = alone();
             const PARK: [u8; 3] = [0xf4, 0xeb, 0xfd];
             let s5 = SLP_EN | u16::from(SLP_TYP_S5) << SLP_TYP_SHIFT;
             let ways: [(&str, Vec<u8>, Option<StopReason>); 4] = [
