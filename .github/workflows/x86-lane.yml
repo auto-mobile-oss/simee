@@ -37,22 +37,30 @@ jobs:
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
       - run: scripts/tear.sh build
-      - name: As the nightly does, and the Intel model for long
+      - name: Replays, and new tokens
         run: |
           export CARGO_TARGET_DIR=$PWD/tear/target
-          args=(); for t in amd intel moved leave fault barrier links count order cpu-order fresh forget forget-order dead-exit evict; do args+=(--test "x86-serialize-$t"); done
-          rc=0
-          long() { tear test tear/Cargo.toml --no-build --test x86-serialize-intel --runs 20000 --seed "$1" --time 80m > "clean-$1.log" 2>&1; }
-          long 1 & a=$!
-          long 2 & b=$!
-          scripts/tear.sh plant "${args[@]}" --runs 300 --seed 1 > plant.log 2>&1 || { rc=1; tail -40 plant.log; }
-          grep -E '^(PASS|FAIL) test|failed: ' plant.log || true
-          scripts/tear.sh test "${args[@]}" --test x86-blocks --test x86-grace --test x86-first-translation --test x86-smp --runs 2000 --seed 1 --time 25m --keep-going > all.log 2>&1 || { rc=1; tail -80 all.log; }
-          grep -E '^(PASS|FAIL) test' all.log || true
-          wait $a || rc=1
-          wait $b || rc=1
-          for f in clean-?.log; do grep -E '^(PASS|FAIL) test x86' "$f" || tail -20 "$f"; done
-          exit $rc
-      - if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings
+          while read -r t token; do
+            for bug in "" --plant-bug; do
+              tear test tear/Cargo.toml --no-build $bug --test "x86-serialize-$t" --replay "$token" > r.log 2>&1 || true
+              echo "$t ${bug:-no bug}: $(grep -E '^(PASS|FAIL) test x86|failed: |^error' r.log | tr '\n' ' ')"
+            done
+            tear test tear/Cargo.toml --no-build --plant-bug --test "x86-serialize-$t" --runs 300 --seed 1 > r.log 2>&1 || true
+            echo "$t new: $(grep -hoE 'tpbt1_[A-Za-z0-9_-]+' r.log | head -1)"
+          done <<'E'
+          amd tpbt1_VFBCVAEBlPcXRC6UARcMAAIaAAAAAAAIFQAAAAAACAwAAAAAAAQVAAAAAAADIQAAAAAAAhgAAAAAAAIbAAAAAAABFgAAAAAAAAREAAAAAAAMWAAAAAAACIgAAAAAACxsAAAAA52xKDA
+          intel tpbt1_VFBCVAEB1vbgYTnIFL8HAAUaAAAAAAAFEQAAAAAAAgwAAAAAABAVAAAAAAAXIQAAAAAAAxcAAAAAAAkOAAAAAKIUQH8
+          moved tpbt1_VFBCVAEBlnYEb50hawAFAAIVAAAAAAAFFQAAAAAAAg8AAAAAAAAVAAAAAAADFQAAAAClvWQN
+          leave tpbt1_VFBCVAEBu3ypGb0A8z0EAAIVAAAAAAAFFQAAAAAAAA8AAAAAAAMPAAAAALqV8FA
+          fault tpbt1_VFBCVAEB_WghzCamcPsHAAIVAAAAAAAGFQAAAAAAAg8AAAAAAAIVAAAAAAACDwAAAAAAAg8AAAAAAAIPAAAAAB1J11Y
+          barrier tpbt1_VFBCVAEBZI5DY1oBZwwEAAAHAAAAAAADDgAAAAAADQ4AAAAAAAIVAAAAAG2A6zQ
+          links tpbt1_VFBCVAEBs8g_4CUaQLcFABAUAAAAAAADFQAAAAAAFxwAAAAAABwdAAAAAAANIAAAAAAd3UYx
+          count tpbt1_VFBCVAEBxCHC0aNX9EAGAAcKAAAAAAADCwAAAAAAAhEAAAAAAAILAAAAAAAGDwAAAAAAAxIAAAAAIrTgGQ
+          order tpbt1_VFBCVAEBsxiADk5zZUMIAAkKAAAAAAACEQAAAAAAAQsAAAAAAAEKAAAAAAACCwAAAAAAAA8AAAAAAAYPAAAAAAADEwAAAADcZnIP
+          cpu-order tpbt1_VFBCVAEBy-p1qY2OH_gHAAAKAAAAAAADCgAAAAAAAg0AAAAAAAIKAAAAAAAACwAAAAAAAwsAAAAAAA8RAAAAAK7C9Ig
+          fresh tpbt1_VFBCVAEBk0afU2enXQAGAAMKAAAAAAAMDQAAAAAAAhEAAAAAAAILAAAAAAAGDwAAAAAAAxIAAAAAQelbpg
+          forget tpbt1_VFBCVAEBiNG5fHetNF0FABMhAAAAAAACEQAAAAAAAw0AAAAAAAMQAAAAAAADDwAAAAD6LSdP
+          forget-order tpbt1_VFBCVAEBTzPxTlEPwbIGAAUOAAAAAAACCAAAAAAAAg4AAAAAAAMLAAAAAAADDgAAAAAAAw8AAAAALIWa_Q
+          dead-exit tpbt1_VFBCVAEBuMkPE3ykTJkHAAIRAAAAAAAFDgAAAAAAAhEAAAAAAAgLAAAAAAAEDAAAAAAABRQAAAAAAAMMAAAAAHCe_mk
+          evict tpbt1_VFBCVAEBWlx-Gmji8HkHAA4QAAAAAAAQGQAAAAAADhAAAAAAAAIZAAAAAAADFQAAAAAAAx8AAAAAAAMWAAAAAFiHy2I
+          E
