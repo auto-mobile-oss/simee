@@ -143,14 +143,11 @@ impl Slot {
 }
 
 impl Bucket {
-    /// Looks at every slot: which one it is can't be predicted, and a wrong guess costs more.
+    /// Stops at the block. Which slot it is in can't be predicted, but it is most often one of the first two, and to look at the others
+    /// is to wait for the bucket's second line.
     fn find(&self, key: Packed) -> Option<Block> {
-        let found = self.slots.iter().fold(0, |found, s| {
-            let v = s.block.load(Relaxed);
-            let hit = (s.pc.load(Relaxed) == key.pc) & (s.place.load(Relaxed) == key.place);
-            found | if hit { v } else { 0 }
-        });
-        (found & 1 == 1).then(|| unpack(found))
+        let holds = |s: &&Slot| s.pc.load(Relaxed) == key.pc && s.place.load(Relaxed) == key.place && s.block.load(Relaxed) & 1 == 1;
+        self.slots.iter().find(holds).map(|s| unpack(s.block.load(Relaxed)))
     }
 
     fn fill(&self, entries: &[Entry]) {
@@ -273,6 +270,13 @@ impl Table {
             });
         }
         w.blocks -= gone;
+    }
+
+    /// Has the CPU fetch these keys' buckets, which are to be changed next: all at once, where each change would wait for its own.
+    pub fn touch(&self, keys: impl Iterator<Item = Packed>) {
+        let buckets = self.buckets.load(Relaxed);
+        let heads = keys.filter_map(|k| self.home.get(Self::index(k.hash(), buckets))).fold(0, |all, b| all ^ b.head.load(Relaxed));
+        std::hint::black_box(heads);
     }
 
     #[cfg(test)]

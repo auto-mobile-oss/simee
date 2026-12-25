@@ -35,6 +35,7 @@ mod books;
 mod cache;
 mod grace;
 mod host;
+mod known;
 mod lines;
 mod table;
 
@@ -43,18 +44,15 @@ pub use cache::{Block, BlockId, Cache, Evictions, PageId, Refused, Removed, Sett
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};
 pub use host::{Host, Patch};
+pub use known::Known;
 
+#[cfg(test)]
+mod finder;
 #[cfg(test)]
 mod old_table;
 #[cfg(test)]
 mod simd_speed;
 #[cfg(test)]
 mod speed;
-#[cfg(test)]
-mod t_early;
-#[cfg(test)]
-mod t_fixed;
-#[cfg(test)]
-mod t_round;
 #[cfg(test)]
 mod tests;
