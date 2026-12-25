@@ -1422,6 +1422,76 @@ fn a_locked_access_across_a_cache_line_is_the_interpreters() {
 /// Pages for the measurements: 16 of them in a row, all there.
 const WIDE: u64 = 0x7f00_0010_0000;
 
+/// What `iretq` looks at, in the last of those pages.
+fn segments(cpu: &mut Cpu, s: &mut CpuState) {
+    (s.msr.efer, s.msr.star, s.msr.sfmask) = (s.msr.efer | efer::SCE, 0x23_0010 << 32, rflags::AC);
+    s.gdt = emu_x86cpu::Table { base: WIDE + 0xf000, limit: 0x1f };
+    let table = [0x00af_9b00_0000_ffffu64, 0x00cf_9300_0000_ffff].map(u64::to_le_bytes).concat();
+    cpu.world.ram.write((47 << 12) + 0x10, &table).expect("in RAM");
+    cpu.area.hold_interrupt(false);
+}
+
+/// The one after it turns RF off, also when the jump there had to wait for what another thread wants done to the tables.
+#[test]
+fn an_order_that_comes_during_an_iretq_leaves_no_rf_behind() {
+    let mut cpu = Cpu::new();
+    let mut r = Random(1);
+    let mut s = state(&mut r, LOW);
+    while s.cpl() != 0 {
+        s = state(&mut r, LOW);
+    }
+    s.rflags &= !rflags::AC;
+    segments(&mut cpu, &mut s);
+    s.gpr[4] = WIDE + 2048;
+    let frame = [CODE + 2, 0x10, rflags::ONE | rflags::RF, WIDE + 2048, 0x18].map(u64::to_le_bytes).concat();
+    cpu.world.ram.write((32 << 12) + 2048, &frame).expect("in RAM");
+    // iretq; nop; hlt
+    let source = [0x48, 0xcf, 0x90, 0xf4];
+    let code = Page { frame: CODE, size: Size::Small, writable: false, user: false, no_execute: false, global: false, dirty: false };
+    let blocks = [0u64, 2].map(|at| {
+        let key = Key { pc: CODE + at, frame: CODE, mode: s.code_mode() };
+        let block = cpu.translate(key, &source[at as usize..]).expect("a block");
+        cpu.area.set_page(&key, entry(key.pc, 0, code), PageId(NUMBER));
+        cpu.area.set_jump(&key, block);
+        block
+    });
+    let (remote, done) = (cpu.area.remote(), std::sync::atomic::AtomicBool::new(false));
+    let mut waited = 0;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                remote.clear_write_tags(20 << 12);
+                std::hint::spin_loop();
+            }
+        });
+        let mut wrong = None;
+        for _ in 0..300_000 {
+            *cpu.area.state() = s.clone();
+            let mut left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, blocks[0]);
+            while let Left::Miss { va, .. } = left {
+                let frame = (((va - WIDE) >> 12) + 32) << 12;
+                let p = Page { frame, size: Size::Small, writable: true, user: false, no_execute: true, global: false, dirty: true };
+                cpu.area.insert(va, entry(va, 0, p), cpu.memory.page(frame).expect("RAM"), true);
+                left = cpu.area.resume(&cpu.code, &cpu.memory, &cpu.table).expect("where the miss was");
+            }
+            let s = cpu.area.registers();
+            let good = match left {
+                Left::Request => (s.rip, s.rflags & rflags::RF) == (CODE + 2, rflags::RF),
+                Left::Interpret => (s.rip, s.rflags & rflags::RF) == (CODE + 3, 0),
+                _ => false,
+            };
+            waited += u64::from(left == Left::Request);
+            if !good {
+                wrong = Some((left, s.rip, s.rflags));
+                break;
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(wrong, None);
+    });
+    assert!(waited > 0, "no order came at the right time");
+}
+
 /// Runs `source` in ring `cpl` until it asks for the interpreter, linked and with every page there. Nanoseconds.
 fn speed(cpl: u8, source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     let mut cpu = Cpu::new();
@@ -1431,12 +1501,7 @@ fn speed(cpl: u8, source: &[u8], gpr: &[(usize, u64)]) -> f64 {
         s = state(&mut r, LOW);
     }
     s.rflags &= !rflags::AC;
-    // What `iretq` looks at, in the last page.
-    (s.msr.efer, s.msr.star, s.msr.sfmask) = (s.msr.efer | efer::SCE, 0x23_0010 << 32, rflags::AC);
-    s.gdt = emu_x86cpu::Table { base: WIDE + 0xf000, limit: 0x1f };
-    let table = [0x00af_9b00_0000_ffffu64, 0x00cf_9300_0000_ffff].map(u64::to_le_bytes).concat();
-    cpu.world.ram.write((47 << 12) + 0x10, &table).expect("in RAM");
-    cpu.area.hold_interrupt(false);
+    segments(&mut cpu, &mut s);
     for &(n, v) in gpr {
         s.gpr[n] = v;
     }
