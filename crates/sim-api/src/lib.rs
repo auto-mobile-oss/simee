@@ -136,6 +136,7 @@ mod plan_runs;
 mod plan_suite;
 mod pool_runner;
 mod record_calls;
+mod record_touches;
 mod sdk_request;
 mod session_broker;
 mod share_sheet;
