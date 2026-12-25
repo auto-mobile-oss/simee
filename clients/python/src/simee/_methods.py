@@ -1154,6 +1154,12 @@ class Methods:
         params.update(extra)
         return self.call("pull_file", {k: v for k, v in params.items() if v is not None})
 
+    def manufacturer_profile(self, *, action: Literal["list", "describe", "apply", "reset"], device: str, bundle_id: Optional[str] = None, oem: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, requires: Optional[List[Any]] = None, **extra: Any) -> Any:
+        """A phone maker's Android on a stock device (#2484), as an app sees it: the keyboard's typing (`keyboard_profiles`, which needs CtrlProxy), what the battery manager does to bundle_id (`fault` kind kill_profile) and the cutout and navigation bar (`display_profile`). Not the maker's firmware or SystemUI. list answers all 13 and describe one oem: {oem, name, facets: [{facet, evidence, ...}], not_emulated: [{id, note}]}; evidence says how well each is known. apply sets them, putting back the one applied before first, and answers {status: applied|partial, steps: [{facet, status, value | detail}], replaced}; partial: a step failed and says why. bundle_id is needed by every oem but pixel-baseline, and its app may be stopped or lose permissions. requires names abilities the test needs (samsung-dex, knox, ...): one this oem can't show is refused before anything changes. reset puts everything back; the record is in the AVD, so it outlives the server. oem is as in `display_profile` Platforms: Android."""
+        params: Dict[str, Any] = {"action": action, "device": device, "bundle_id": bundle_id, "oem": oem, "package": package, "platform": platform, "requires": requires}
+        params.update(extra)
+        return self.call("manufacturer_profile", {k: v for k, v in params.items() if v is not None})
+
     def display_profile(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, cutout: Optional[Literal["none", "corner", "double", "hole", "tall", "waterfall"]] = None, force_dark: Optional[bool] = None, nav_mode: Optional[Literal["default", "gesture", "threebutton", "twobutton"]] = None, oem: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
         """Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default puts back what was in force before simee's first change to it, and does nothing if simee hasn't changed it), an OEM persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, oneplus-oxygenos, oppo-coloros, motorola, huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia, tecno-hios: a punch-hole cutout, One UI's three-button bar; it is the whole display, so unset facets are put back and one persona undoes the one before; cutout and nav_mode win over it) and force dark (`setprop debug.hwui.force_dark`). Returns {cutout, nav_mode, force_dark, previous: {cutout, nav_mode}, available: {cutout, nav_mode} (what the image ships), oem?, commands, backend_used}; an overlay the image lacks is an error. API 29+ (below it null). No Build props or SystemUI. None given only reads. backend: stock is `adb shell`; native isn't built, so auto runs stock. Not on iOS Platforms: Android."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "cutout": cutout, "force_dark": force_dark, "nav_mode": nav_mode, "oem": oem, "platform": platform}
@@ -2313,6 +2319,7 @@ METHOD_NAMES = (
     "alarms",
     "push_file",
     "pull_file",
+    "manufacturer_profile",
     "display_profile",
     "screen_lock",
     "haptics",
