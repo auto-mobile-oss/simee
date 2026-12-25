@@ -39,7 +39,6 @@ simee_library(
     ],
     dev_deps = [
         "//crates/sim-rtc:simee-rtc",
-        "//crates/sim-whep-tests:simee-whep-tests",
     ],
     test_data = [
         "//:simee_api_repo_files",

@@ -121,8 +121,8 @@ impl Board {
         let lines: [Arc<Line>; LINES] =
             std::array::from_fn(|_| Arc::new(Line { clock: clock.clone(), level: AtomicBool::new(false), rises: Mutex::default() }));
         let mut gsis: Vec<Arc<dyn IrqLine>> = (0..24).map(|_| Arc::new(Nowhere) as Arc<dyn IrqLine>).collect();
-        for n in 0..2 {
-            gsis[HPET_GSI + n] = lines[HPET + n].clone();
+        for (gsi, line) in gsis[HPET_GSI..].iter_mut().zip(&lines[HPET..HPET + 2]) {
+            *gsi = line.clone();
         }
         Board {
             pit: Arc::new(Pit::new(clock.clone(), lines[PIT].clone())),
@@ -325,9 +325,9 @@ impl Timing {
             return Err(Failure::assert("spin", format!("a deadline of now ({})", self.now())));
         }
         let mut rose = 0;
-        for i in 0..LINES {
+        for (i, name) in NAMES.iter().enumerate() {
             let of = |b: &Board| std::mem::take(&mut *b.lines[i].rises.lock().expect("rises"));
-            let (got, due, name) = (of(&self.board), of(&self.twin), NAMES[i]);
+            let (got, due) = (of(&self.board), of(&self.twin));
             rose += got.len();
             if self.stopped {
                 // A guest write may still raise what was due as it lands; the thread raises nothing.

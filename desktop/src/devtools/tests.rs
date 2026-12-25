@@ -276,7 +276,8 @@ fn devtools_scenes_can_be_written_as_pictures() {
     for (name, scene) in SCENES {
         let rt = runtime(*scene);
         let size = (2680u32, 1800u32);
-        let scene = rune::render::cpu_boot::Scene::new(&rt.instances, &rt.text.atlas, &rt.images, size, rt.clear_color());
+        let scene = rune::render::cpu_boot::Scene::new(&rt.instances, &rt.text.atlas, &rt.images, size, rt.clear_color())
+            .spatial_nodes(rt.spatial_nodes());
         let mut px = vec![0u8; size.0 as usize * size.1 as usize * 4];
         rune::render::cpu_boot::paint(&scene, &mut rune::render::cpu_boot::Target::new(&mut px, size.0, size.1), 1).expect("paint");
         let file = std::fs::File::create(dir.join(format!("{name}.png"))).expect("file");

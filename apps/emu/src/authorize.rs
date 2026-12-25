@@ -307,7 +307,7 @@ fn install_script() -> String {
 }
 
 /// `adb ARGS`' stdout, or what went wrong: its stderr, its status, or that it ran past `limit`.
-fn run(adb: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+pub(crate) fn run(adb: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     let what = format!("adb {}", args.join(" "));
     let mut child = Command::new(adb)
         .args(args)

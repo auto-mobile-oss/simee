@@ -168,22 +168,24 @@ struct ThreadState {
 
 struct Reader<R> {
     input: R,
+    /// The last item read. Kept from one to the next: a trace has millions, each a few bytes.
+    item: Vec<u8>,
 }
 
 impl<R: Read> Reader<R> {
     /// `n` bytes, or `None` when the input ends first (cleanly or mid-item).
-    fn take(&mut self, n: usize) -> Result<Option<Vec<u8>>, Error> {
-        let mut buf = vec![0u8; n];
+    fn take(&mut self, n: usize) -> Result<Option<&[u8]>, Error> {
+        self.item.resize(n, 0);
         let mut filled = 0;
         while filled < n {
-            match self.input.read(&mut buf[filled..]) {
+            match self.input.read(&mut self.item[filled..]) {
                 Ok(0) => return Ok(None),
                 Ok(k) => filled += k,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(Error::Io(e.to_string())),
             }
         }
-        Ok(Some(buf))
+        Ok(Some(&self.item))
     }
 }
 
@@ -211,21 +213,21 @@ fn parse_method(line: &str) -> Option<(u32, Method)> {
 
 /// Reads a trace, stopping after `max_records` records (the result says so: [`End::Capped`]).
 pub fn read(input: impl Read, max_records: u64) -> Result<Profile, Error> {
-    let mut r = Reader { input };
+    let mut r = Reader { input, item: Vec::new() };
     let header = r.take(HEADER_LEN)?.ok_or(Error::NotATrace)?;
     if &header[..4] != MAGIC {
         return Err(Error::NotATrace);
     }
-    let version = u16_at(&header, 4);
+    let version = u16_at(header, 4);
     // The low nibble is the format, the high one says the writer streams.
     if version & 0xf0 != 0xf0 || !(2..=3).contains(&(version & 0x0f)) {
         return Err(Error::Unsupported(format!(
             "method trace version {version:#x}: this reads the streaming format (0xf2 and 0xf3), which `am profile start --streaming` writes"
         )));
     }
-    let data_at = usize::from(u16_at(&header, 6));
+    let data_at = usize::from(u16_at(header, 6));
     let start_us = u64::from_le_bytes(header[8..16].try_into().expect("8 bytes"));
-    let record_len = usize::from(u16_at(&header, 16));
+    let record_len = usize::from(u16_at(header, 16));
     if record_len != RECORD_WITH_CPU && record_len != RECORD_WALL_ONLY {
         return Err(Error::Unsupported(format!(
             "method trace records of {record_len} bytes: this reads {RECORD_WALL_ONLY} and {RECORD_WITH_CPU}"
@@ -248,23 +250,23 @@ pub fn read(input: impl Read, max_records: u64) -> Result<Profile, Error> {
     let mut end = End::Cut;
 
     while let Some(tid) = r.take(2)? {
-        let tid = u16_at(&tid, 0);
+        let tid = u16_at(tid, 0);
         if tid == 0 {
             let Some(op) = r.take(1)? else { break };
             match op[0] {
                 OP_METHOD => {
                     let Some(len) = r.take(2)? else { break };
-                    let len = usize::from(u16_at(&len, 0));
+                    let len = usize::from(u16_at(len, 0));
                     let Some(text) = r.take(len)? else { break };
-                    if let Some((id, method)) = parse_method(&String::from_utf8_lossy(&text)) {
+                    if let Some((id, method)) = parse_method(&String::from_utf8_lossy(text)) {
                         methods.insert(id, method);
                     }
                 }
                 OP_THREAD => {
                     let Some(head) = r.take(4)? else { break };
-                    let (id, len) = (u16_at(&head, 0), usize::from(u16_at(&head, 2)));
+                    let (id, len) = (u16_at(head, 0), usize::from(u16_at(head, 2)));
                     let Some(text) = r.take(len)? else { break };
-                    names.insert(id, String::from_utf8_lossy(&text).trim_end_matches('\0').trim_end().to_owned());
+                    names.insert(id, String::from_utf8_lossy(text).trim_end_matches('\0').trim_end().to_owned());
                 }
                 // The summary (and anything this reader doesn't know) ends the data.
                 _ => {
@@ -280,10 +282,9 @@ pub fn read(input: impl Read, max_records: u64) -> Result<Profile, Error> {
             break;
         }
         records += 1;
-        let word = u32_at(&rest, 0);
+        let word = u32_at(rest, 0);
         let (id, action) = (word & !3, word & 3);
-        let (cpu, wall) =
-            if has_cpu { (u64::from(u32_at(&rest, 4)), u64::from(u32_at(&rest, 8))) } else { (0, u64::from(u32_at(&rest, 4))) };
+        let (cpu, wall) = if has_cpu { (u64::from(u32_at(rest, 4)), u64::from(u32_at(rest, 8))) } else { (0, u64::from(u32_at(rest, 4))) };
         window_us = window_us.max(wall);
         let t = threads.entry(tid).or_default();
         t.last_us = wall;

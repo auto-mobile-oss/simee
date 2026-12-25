@@ -256,6 +256,8 @@ pub struct Gpu {
     pub display: Arc<crate::display::FrameStore>,
     /// Renderer features the image's own list asks for, as `machine::GpuSpec::image_features`.
     pub image_features: Vec<&'static str>,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub verbose: bool,
 }
 
@@ -744,10 +746,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
     let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        let hit = |h: &vfio_user::AreaHandle| h.get().and_then(|m| m.host_range(gpa, 1));
-        hit(&ram).or_else(|| hit(&area)).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| devices::goldfish_as::dma_addr(ram.get(), area.get(), gpa));
     r.set_dma_translator(Some(translate))?;
     let reader = r.clone();
     spec.display.set_readback(Box::new(move |w, h, buf| reader.read_last_posted_to(w, h, buf).is_ok()));
@@ -759,6 +758,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         renderer: r.clone(),
         shm: (0, 8 << 30),
         window,
+        pages: spec.pages,
         display: spec.display.clone(),
         verbose: spec.verbose,
     });

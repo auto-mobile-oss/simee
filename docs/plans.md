@@ -150,7 +150,8 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
 - **`ensureChecked: true`** or `false` on a `tapOn` with a selector (#5109, both platforms) is `tap`'s `ensure_checked`: the
   toggle is read, tapped only when it is in the other state, and read again; a toggle that didn't flip fails the step.
   `preTapStability`, `ensureTap` and `retryIfNoChange` are not read beside it (a second tap would flip it back) and are
-  listed as ignored. It isn't read on a tap at `x` and `y`, a `doubleTap` or a `longPress`, and a run with `exact: true` refuses it.
+  listed as ignored; the call's `retry_if_no_change` skips such a tap. It isn't read on a tap at `x` and `y`, a `doubleTap`
+  or a `longPress`, and a run with `exact: true` refuses it.
 - **Ignored keys are in the record** (#5109): a step's `ignored` lists its parameters nothing read; it is absent when there are none.
 - **`retryIfNoChange: true`** on its own (#4639; Android, a selector) is read as AutoMobile reads it
   (`TapExecution.ts:788-789`), without `ensureTap`: the retry and no wait for stability. The retry is `tap`'s

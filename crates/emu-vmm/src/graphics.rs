@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
 use crate::config::GpuSpec;
+use crate::devices::goldfish_as::dma_addr;
 use crate::layout::slots;
 #[cfg(target_os = "macos")]
 use crate::pipe;
@@ -99,6 +100,7 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         image_features: Vec::new(),
         metal_present: false,
         vsync_hz: 60,
+        pages: Default::default(),
     };
     renderer(&spec)?;
     Ok(t.elapsed())
@@ -419,13 +421,13 @@ pub(crate) fn attach_gpu(
 ) -> Result<Renderers> {
     let Some(spec) = spec else { return Ok(Renderers::default()) };
     let make: GpuMaker = {
-        let (width, height, display, verbose) = (spec.width, spec.height, spec.display.clone(), spec.verbose);
+        let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
             #[cfg(hv_kvm_x86)]
             let window = blob_window(place, &renderer);
             #[cfg(not(hv_kvm_x86))]
             let window = Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page });
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, display, verbose })
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {
@@ -469,8 +471,7 @@ fn install_dma_translator(
     area: Option<Arc<GuestRam>>,
 ) -> Option<Arc<emu_gfxstream::Renderer>> {
     let elsewhere = OnceLock::new();
-    let translate: emu_gfxstream::DmaTranslator =
-        Box::new(move |gpa| dma_pointer(&ram, area.as_deref(), &elsewhere, gpa).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_pointer(&ram, area.as_ref(), &elsewhere, gpa));
     match r.set_dma_translator(Some(translate)) {
         Ok(()) => Some(r.clone()),
         Err(e) => {
@@ -480,7 +481,7 @@ fn install_dma_translator(
     }
 }
 
-/// How often the renderer asked for memory it may not have, since [`dma_refusals`] was last called.
+/// How often the renderer asked for memory it may not have, since `dma_refusals` was last called.
 static DMA_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// How often [`dma_pointer`] refused this boot's renderer.
@@ -489,20 +490,41 @@ pub(crate) fn dma_refusals() -> u64 {
     DMA_REFUSED.swap(0, Ordering::Relaxed)
 }
 
-/// The host memory at `gpa` for the renderer to use when it likes. It gets none of the RAM whose writes somebody has to hear
+/// How often the renderer looked up a place in the address-space area that is in no block, since
+/// `dma_without_block` was last called.
+static DMA_NO_BLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// How often this boot's renderer looked up a place in no block: its buffer was freed and no longer
+/// held back, as a rule.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn dma_without_block() -> u64 {
+    DMA_NO_BLOCK.swap(0, Ordering::Relaxed)
+}
+
+/// [`dma_addr`] for the renderer to use when it likes. It gets none of the RAM whose writes somebody has to hear
 /// of (a CPU translator, which may have code from there), since nobody would tell of these. The renderer uses a null pointer as
 /// it is, so it gets the same place in `elsewhere`: as much memory as the RAM, empty at first and never the guest's.
-fn dma_pointer(ram: &GuestRam, area: Option<&GuestRam>, elsewhere: &OnceLock<Option<GuestRam>>, gpa: u64) -> Option<emu_hvf::HostRange> {
-    let Some(range) = ram.host_range(gpa, 1) else { return area?.host_range(gpa, 1) };
-    if !ram.reports_writes() {
-        return Some(range);
+fn dma_pointer(
+    ram: &Arc<GuestRam>,
+    area: Option<&Arc<GuestRam>>,
+    elsewhere: &OnceLock<Option<GuestRam>>,
+    gpa: u64,
+) -> Option<emu_gfxstream::DmaAddr> {
+    let in_ram = ram.host_range(gpa, 1).is_some();
+    if !ram.reports_writes() || !in_ram {
+        let at = dma_addr(Some(ram), area, gpa);
+        if !in_ram && at.as_ref().is_some_and(|a| a.hold.is_none()) {
+            DMA_NO_BLOCK.fetch_add(1, Ordering::Relaxed);
+        }
+        return at;
     }
     if DMA_REFUSED.fetch_add(1, Ordering::Relaxed) == 0 {
         eprintln!(
             "emu: the renderer asked for guest RAM at {gpa:#x} to use directly, which simee's own CPU can't allow; it gets empty memory instead, so that image is wrong"
         );
     }
-    elsewhere.get_or_init(|| GuestRam::new(ram.base(), ram.len()).ok()).as_ref()?.host_range(gpa, 1)
+    let host = elsewhere.get_or_init(|| GuestRam::sparse(ram.base(), ram.len()).ok()).as_ref()?.host_range(gpa, 1)?;
+    Some(emu_gfxstream::DmaAddr { host, hold: None })
 }
 
 /// The GPU of a boot whose vCPUs started while its renderer was still initializing.
@@ -730,6 +752,7 @@ mod tests {
             image_features: Vec::new(),
             metal_present: false,
             vsync_hz: 60,
+            pages: Default::default(),
         }
     }
 
@@ -750,21 +773,23 @@ mod tests {
 
     #[test]
     fn the_renderer_gets_no_pointer_into_ram_that_is_listened_to() {
-        let [ram, area] = [0x4000_0000, 0x8000_0000].map(|at| GuestRam::new(at, 0x8000).expect("ram"));
+        let [ram, area] = [0x4000_0000, 0x8000_0000].map(|at| Arc::new(GuestRam::new(at, 0x8000).expect("ram")));
         let elsewhere = OnceLock::new();
-        let at = |gpa| dma_pointer(&ram, Some(&area), &elsewhere, gpa).map(|r| r.as_ptr());
+        let at = |gpa| dma_pointer(&ram, Some(&area), &elsewhere, gpa).map(|a| a.host.as_ptr());
         let of = |ram: &GuestRam, gpa| ram.host_range(gpa, 1).map(|r| r.as_ptr());
         assert_eq!(at(0x4000_1000), of(&ram, 0x4000_1000));
         dma_refusals();
+        assert_eq!(dma_without_block(), 0, "guest RAM has no blocks");
         ram.on_write(Box::new(|_, _| ())).expect("the first listener");
         let given = at(0x4000_1000);
         let empty = elsewhere.get_or_init(|| panic!("it isn't there yet"));
         assert_eq!(given, of(empty.as_ref().expect("memory"), 0x4000_1000));
         assert!(given.is_some() && given != of(&ram, 0x4000_1000), "neither null nor the guest's");
         assert_eq!(empty.as_ref().map(|e| (e.base(), e.len())), Some((ram.base(), ram.len())), "as much after it as in the RAM");
-        assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "the address space's area never holds translated code");
+        assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "nobody listens to the address space's area");
         assert_eq!(at(0x9000_0000), None);
         assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
+        assert_eq!(dma_without_block(), 1, "the one in the area");
     }
 
     #[test]
@@ -1000,8 +1025,7 @@ mod tests {
         .expect("caps thread");
         assert!(caps > 0, "no capability sets");
         let ram = Arc::new(GuestRam::new(RAM_BASE, 16 << 20).expect("ram"));
-        let translate: emu_gfxstream::DmaTranslator =
-            Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+        let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_addr(Some(&ram), None, gpa));
         assert!(r.set_dma_translator(Some(translate)).is_ok());
         let _ = r.set_dma_translator(None);
         println!("vulkan ok: {}, capsets: {caps}", emu_gfxstream::vulkan_ok());

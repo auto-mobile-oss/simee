@@ -47,6 +47,8 @@ use sim_camera::feed::Feed;
 use sim_camera::synth::{self, testcard_seq};
 use sim_camera::{CameraFrame, FrameSpec, HostOpener, Hub, Opener, Pattern, Source, SourceSpec, Tick};
 use sim_core::yuv::{self, CameraFormat};
+use simee_emu_vmm::bus::MmioDevice;
+use simee_emu_vmm::devices::goldfish_as::GoldfishAddressSpace;
 use simee_emu_vmm::pipe::camera::{CameraService, Cameras, Facing};
 use simee_emu_vmm::pipe::{HostMsg, PipeCtx, PipeHandler, PipeService, WorkerEvent};
 
@@ -393,6 +395,11 @@ fn first(g: &mut Guest, new: &Is) {
 fn cameras() -> (Arc<Cameras>, CameraService, Arc<GuestRam>) {
     let cameras = Arc::new(Cameras::default());
     let area = Arc::new(GuestRam::new(AREA_BASE, 4 << 20).expect("the address-space area"));
+    let ram = Arc::new(GuestRam::new(0x4000_0000, 0x4000).expect("ram"));
+    // The guest's buffer, as its driver asks for one: all of the area (size at 12, then ALLOCATE_BLOCK).
+    let device = GoldfishAddressSpace::new(ram, area.clone());
+    device.write(12, &(4u32 << 20).to_le_bytes());
+    device.write(0, &1u32.to_le_bytes());
     let svc = CameraService::with(cameras.clone(), Some(area.clone()));
     (cameras, svc, area)
 }
