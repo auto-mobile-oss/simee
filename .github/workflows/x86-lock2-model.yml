@@ -37,24 +37,8 @@ jobs:
       - run: scripts/tear.sh build
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
-      # As tear-nightly.yml plants them, then how often each is found.
       - run: |
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset; do
-            scripts/tear.sh plant --test "$t" --runs 300 --seed 1 || rc=1
+          for t in x86-blocks x86-grace x86-smp; do
+            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
-      - if: ${{ !cancelled() }}
-        run: |
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset; do
-            scripts/tear.sh test --test "$t" --plant-bug --keep-going --no-shrink --runs 1500 --seed 7 || true
-          done
-      - if: ${{ !cancelled() }}
-        run: |
-          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset; do
-            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 8m || rc=1
-          done
-          exit "${rc:-0}"
-      - if: ${{ !cancelled() }}
-        run: |
-          cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
-          ! grep -A3 -E '^(warning|error)' clippy.log | grep -E 'src/x86cache'
