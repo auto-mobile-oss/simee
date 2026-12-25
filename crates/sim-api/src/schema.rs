@@ -207,7 +207,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
         // tap and swipe (#4470): the observe frame the coordinates came from, {epoch, seq} or "epoch:seq".
-        "frame" if matches!(method, "tap" | "swipe") => Str,
+        "frame" if matches!(method, "tap" | "swipe") => Doc,
         "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
@@ -354,8 +354,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
         // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
-        "task" if method == "window_mode" => Int,
-        "bounds" if method == "window_mode" => Obj,
+        "task" | "bounds" if method == "window_mode" => Doc,
         "side" if method == "window_mode" => Str,
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
@@ -371,7 +370,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
         // screen-off timeout, and the clock's Unix time and signed offset in seconds.
-        "dnd" => Str,
+        "dnd" => Doc,
         // a11y_audit (#672): the WCAG level (aa, aaa) and a region of the screen's pixels.
         "level" if method == "a11y_audit" => Str,
         "animation_scale" | "time_s" | "offset_s" => Num,
@@ -1141,6 +1140,12 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Doc) if matches!(param.name.as_str(), "user" | "signal" | "android_keycode" | "state") => {
             json!({"type": ["string", "integer"]})
         }
+        // What each of these handlers reads (#4846).
+        Some(Ty::Doc) if param.name == "text_size" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if param.name == "task" => json!({"type": ["integer", "string"]}),
+        Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
+        Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
+        Some(Ty::Doc) if param.name == "bounds" => json!({"type": ["object", "array"]}),
         // `wait_settled` (#4465): a switch, or the wait's settings.
         Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
@@ -1239,6 +1244,19 @@ mod tests {
         assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
         assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
         assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+        // Every form a handler reads is let through to it.
+        for (method, p) in [
+            ("tap", json!({"x": 1, "y": 2, "frame": {"epoch": "e", "seq": 3}})),
+            ("swipe", json!({"frame": "e:3"})),
+            ("system", json!({"dnd": true})),
+            ("system", json!({"dnd": "priority"})),
+            ("accessibility", json!({"text_size": 8})),
+            ("accessibility", json!({"text_size": "large"})),
+            ("window_mode", json!({"bounds": [0, 0, 500, 800], "task": "12"})),
+            ("window_mode", json!({"bounds": {"left": 0, "top": 0, "right": 500, "bottom": 800}, "task": 12})),
+        ] {
+            assert_eq!(check_params(method, &p), Ok(()), "{method} {p}");
+        }
     }
 
     fn schema(method: &str) -> Value {

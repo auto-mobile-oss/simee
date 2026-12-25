@@ -286,6 +286,45 @@ fn a_dead_connection_is_reported_dropped_and_never_replayed() {
 }
 
 #[test]
+fn a_connection_closed_between_calls_is_replaced_and_only_what_is_still_shown_is_kept() {
+    let (client, seen) = fake(vec![], answering());
+    let mut state = state_with(client);
+    for id in ["home", "gone"] {
+        let mut spec = spec("one");
+        spec["id"] = json!(id);
+        call(&mut state, json!({"action": "show", "spec": spec})).unwrap();
+    }
+    state.adopt("emulator-5554", fake_closing());
+    thread::sleep(Duration::from_millis(300));
+    seen.join().unwrap();
+    // CtrlProxy restarted: its `inspect` still has "home" alone.
+    let (second, seen) = fake(vec![], answering());
+    let mut second = Some(second);
+    let plan = parse(&json!({"action": "inspect"})).unwrap();
+    run(&mut state, "emulator-5554", plan, || second.take().ok_or_else(|| "connected twice".to_owned()), 2_000).unwrap();
+    let status = call(&mut state, json!({"action": "status"})).unwrap();
+    assert_eq!((&status["connected"], status["prototypes"].as_array().unwrap().len()), (&json!(true), 1), "{status}");
+    assert_eq!(status["prototypes"][0]["id"], "home", "{status}");
+    let e = call(&mut state, json!({"action": "await_event", "id": "gone", "timeout_ms": 100})).unwrap_err();
+    assert!(e.contains("isn't shown"), "{e}");
+    drop(state);
+    assert_eq!(seen.join().unwrap().len(), 2, "one to ask what is there, one for the call");
+}
+
+#[test]
+fn status_says_a_closed_connection_is_closed() {
+    let (client, seen) = fake(vec![], answering());
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    state.adopt("emulator-5554", fake_closing());
+    thread::sleep(Duration::from_millis(300));
+    let status = call(&mut state, json!({"action": "status"})).unwrap();
+    assert_eq!((&status["connected"], &status["prototypes"][0]["shown"]), (&json!(false), &json!(false)), "{status}");
+    drop(state);
+    seen.join().unwrap();
+}
+
+#[test]
 fn a_ctrlproxy_that_doesnt_decode_the_request_is_told_so() {
     let (client, seen) = fake(vec!["request_tap_coordinates"], answering());
     let mut state = state_with(client);

@@ -71,6 +71,10 @@ struct Plan {
     filter: EventFilter,
 }
 
+/// How long a kept connection is read for what came since the last call, and how many frames of it.
+const PENDING_WAIT: Duration = Duration::from_millis(1);
+const PENDING_FRAMES: usize = 256;
+
 /// Each device's records, for the life of the process.
 static DEVICES: LazyLock<Mutex<HashMap<String, Arc<Mutex<State>>>>> = LazyLock::new(Mutex::default);
 
@@ -295,7 +299,44 @@ fn run(
     }
 }
 
-fn status(state: &State, device: &str, id: Option<&str>) -> Result<Value, String> {
+/// `device`'s connection when it still answers. One that closed since the last call (the emulator or
+/// CtrlProxy restarted) is dropped: nothing was sent on it, so a new one loses nothing.
+fn live(state: &mut State, device: &str) -> Option<Client> {
+    let mut client = state.clients.remove(device)?;
+    for _ in 0..PENDING_FRAMES {
+        match client.next_event(PENDING_WAIT) {
+            Ok(None) => return Some(client),
+            Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
+            Ok(Some(_)) => {}
+            Err(CtrlError::Closed(_) | CtrlError::Io(_)) => return None,
+            Err(_) => return Some(client),
+        }
+    }
+    Some(client)
+}
+
+/// [`live`], or a new connection from `connect`. What this server showed may be gone with the old
+/// one, so the device is asked which of it is still there.
+fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>) -> Result<Client, String> {
+    if let Some(client) = live(state, device) {
+        return Ok(client);
+    }
+    let mut client = connect()?;
+    if state.shown.get(device).is_some_and(|ids| !ids.is_empty())
+        && let Ok(reply) = Request::new("inspect_prototypes", json!({})).map_err(CtrlError::from).and_then(|r| client.call(r))
+        && let Some(there) = reply.body.get("prototypes").and_then(Value::as_array)
+        && let Some(ids) = state.shown.get_mut(device)
+    {
+        ids.retain(|id| there.iter().any(|p| p["id"] == id.as_str()));
+    }
+    Ok(client)
+}
+
+fn status(state: &mut State, device: &str, id: Option<&str>) -> Result<Value, String> {
+    if let Some(client) = live(state, device) {
+        state.clients.insert(device.to_owned(), client);
+    }
+    let connected = state.clients.contains_key(device);
     let ids: Vec<String> = match id {
         Some(id) => vec![id.to_owned()],
         None => state.shown.get(device).map(|ids| ids.iter().cloned().collect()).unwrap_or_default(),
@@ -309,7 +350,7 @@ fn status(state: &State, device: &str, id: Option<&str>) -> Result<Value, String
         let counts = state.events.get(&event_key(device, &id)).map(|b| b.status());
         prototypes.push(json!({
             "id": id,
-            "shown": state.shown.get(device).is_some_and(|ids| ids.contains(&id)),
+            "shown": connected && state.shown.get(device).is_some_and(|ids| ids.contains(&id)),
             "revision": kept.last().map(|r| r.revision),
             "revisions": kept.iter().map(|r| revision_json(r)).collect::<Vec<_>>(),
             "events": counts.map(|c| json!({"pending": c.pending, "last_sequence": c.last_sequence, "dropped": c.dropped})),
@@ -459,9 +500,11 @@ fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -
 
 fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
     let id = plan.id.ok_or("prototype: `await_event` needs `id`")?;
-    if !state.shown.get(device).is_some_and(|ids| ids.contains(&id)) {
-        return Err(format!("prototype: \"{id}\" isn't shown on this device by this server; `show` it first"));
-    }
+    let shown = |state: &State| match state.shown.get(device) {
+        Some(ids) if ids.contains(&id) => Ok(()),
+        _ => Err(format!("prototype: \"{id}\" isn't shown on this device by this server; `show` it first")),
+    };
+    shown(state)?;
     let key = event_key(device, &id);
     let started = Instant::now();
     let end = started + plan.wait;
@@ -475,14 +518,18 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
         if left.is_zero() {
             break Ok(Value::Null);
         }
-        let open = match client.as_mut() {
-            Some(open) => open,
-            None => client.insert(match state.clients.remove(device) {
-                Some(open) => open,
-                None => connect.take().ok_or("prototype: the connection was already tried")?()?,
-            }),
+        let reading = match client.as_mut() {
+            Some(reading) => reading,
+            None => {
+                let opened = open(state, device, connect.take().ok_or("prototype: the connection was already tried")?)?;
+                if let Err(gone) = shown(state) {
+                    state.clients.insert(device.to_owned(), opened);
+                    return Err(gone);
+                }
+                client.insert(opened)
+            }
         };
-        match open.next_event(left) {
+        match reading.next_event(left) {
             Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
             Ok(_) => {}
             Err(e @ (CtrlError::Closed(_) | CtrlError::Io(_))) => {
@@ -539,10 +586,7 @@ fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Cl
 
 /// [`exchange`] that also returns a refusal's reply, for what it says beside the reason.
 fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
-    let mut client = match state.clients.remove(device) {
-        Some(client) => client,
-        None => connect()?,
-    };
+    let mut client = open(state, device, connect)?;
     let supported = client.supported_commands();
     if !supported.is_empty() && !supported.iter().any(|c| c == request.kind) {
         let kind = request.kind;

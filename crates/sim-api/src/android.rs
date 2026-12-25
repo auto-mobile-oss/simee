@@ -2028,7 +2028,16 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 ),
                 (
                     |_: &mut ()| {
-                        tap_on_screen(&d, &samples)?;
+                        // `input` takes the points of a `wm size` override, which may be the larger.
+                        let overridden = || {
+                            let adb = d.adb(&android)?;
+                            let (_, size) = adb.shell_output("wm size", adb.deadlines.query)?;
+                            Ok::<_, String>(sim_core::android_settings::parse_display("", &size).override_resolution)
+                        };
+                        tap_on_screen(&d, &samples).or_else(|off| match overridden() {
+                            Ok(Some(_)) => Ok(()),
+                            _ => Err(off),
+                        })?;
                         input_stock_check(&d, &android, true, Ok(stock))
                     },
                     |_: &mut (), c| input_stock(&c),
