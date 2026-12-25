@@ -516,6 +516,9 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
+        if self.count.is_some() {
+            crate::count::new_block(place.key.pc, place.key.frame, place.key.pc >> 63 == 0);
+        }
         let before = self.bus.counters.spent.enter(Part::Translating);
         let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
         if let Copied::Block(block) = copied {

@@ -381,6 +381,7 @@ impl<'a> Vcpu<'a> {
         self.bus.counters.interpreted += 1;
         if let Some(count) = &mut self.count {
             count.interprets(Some(&known.insn));
+            count.crosses(&known.insn, known.pc, known.pc >> 63 == 0);
             self.bus.counters.spent.enter(Part::Interpreting);
             if known.insn.op() == Op::Pause {
                 self.bus.counters.spent.pause(&mut count.paused, known.pc, self.bus.counters.interpreted);
