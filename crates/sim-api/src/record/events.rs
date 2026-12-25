@@ -26,7 +26,7 @@ pub(crate) fn track_of(method: &str) -> Option<&'static str> {
         // method that acts is one (a test names any the catalog's input group adds without a track).
         "scroll" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" | "act" | "set_ui_state" | "nav_graph" | "navigate_to"
         | "explore" | "global_action" | "ime_action" | "focus_navigate" | "keyboard" | "system_alert" | "wake_and_unlock" | "siri"
-        | "clipboard_set" | "share_sheet" => "input",
+        | "clipboard_set" | "share_sheet" | "notification" => "input",
         "repair_input" | "motion_trace" => "device",
         "rotate" | "fold" | "boot" | "shutdown" | "park" | "unpark" | "appearance" | "location" | "network_shape" | "network_mock"
         | "network_inspect" | "network_clear" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast"

@@ -56,6 +56,7 @@ mod paste;
 mod privacy;
 mod prototype;
 mod ready;
+mod resources;
 mod rows;
 mod shake;
 mod siri;
@@ -135,6 +136,14 @@ fn device_proxy(device: &Device, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Whether the device's proxy is one simee set, by this process or another (one that exited leaves
+/// it): apps then connect to it, not to their servers.
+fn simee_proxy_set(device: &Device) -> Result<bool, String> {
+    let tool = sim_netshape::scproxy_tool(shaper_sdk(device)?)?;
+    let out = device.exec(&tool.display().to_string(), &["get".to_owned()], &[]).map_err(err)?;
+    Ok(sim_netshape::is_simee_proxy(&out.stdout))
+}
+
 /// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
 /// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
 fn trust_store(device: &Device) -> std::path::PathBuf {
@@ -159,6 +168,12 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
             return Err("boot the device first: inspection changes its trust store and proxy live".into());
         }
         let udid = d.info().udid;
+        if let Some(app) = sim_netshape::read_profile(&udid).bundle_id {
+            return Err(format!(
+                "the network is shaped for one app (`{app}`), which network_inspect would undo: apps connect to its proxy, not to \
+                 their servers. Call network_clear first"
+            ));
+        }
         let ca = crate::inspect::ca()?;
         let path = match sim_netshape::profile_path(&udid) {
             p if p.is_file() => p,
@@ -473,6 +488,16 @@ fn launchd_injected(device: &Device) -> bool {
                 .unwrap_or(false)
         },
     )
+}
+
+/// Whether launchd gives new processes this build's shaper: an older one ignores a profile for one
+/// app (#4969).
+fn launchd_injected_current(device: &Device) -> bool {
+    let Ok(dylib) = shaper_sdk(device).and_then(sim_netshape::dylib) else { return false };
+    // The whole value: the service cuts a long one short.
+    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+    crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
+        .is_ok_and(|(libraries, _)| libraries.trim().split(':').any(|l| Path::new(l) == dylib))
 }
 
 /// The device's injection as it is now; `removal_asked` when the call wanted it gone.
@@ -918,6 +943,29 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) `instruments` (xctrace's SwiftUI template; a device in the default set) or `uikit` (UIKit's update cycles from the device's signposts; any running app)"
         )),
     }
+}
+
+/// What a trace (#668) must know before it starts: the booted device's runtime, and whether it is
+/// in the default device set, the only one `xctrace` sees.
+pub(crate) fn trace_device(s: &mut Session, p: &Value) -> Result<(String, bool), String> {
+    let default_set = s.set()?.is_none();
+    Ok((booted_with_simctl(s, p)?.info().runtime_id, default_set))
+}
+
+/// What a trace records: the app `bundle_id` names, running (or, when the template `launches` it,
+/// its bundle, with a running instance terminated first), or everything.
+pub(crate) fn trace_subject(s: &mut Session, p: &Value, launches: bool) -> Result<crate::trace::Subject, String> {
+    use crate::trace::Subject;
+    let device = s.device(p)?;
+    let Some(app) = str_param(p, "bundle_id") else { return Ok(Subject::Everything) };
+    if !launches {
+        return app_pid(&device_tree(&device.info().udid)?, &json!({"bundle_id": app})).map(Subject::Pid);
+    }
+    let root = device.runtime_root().ok().map(std::path::PathBuf::from);
+    let bundle = crate::app_info::ios_app_find(Path::new(&device.data_path()), root.as_deref(), p)?;
+    // Not running is the state wanted.
+    let _ = device.terminate(app);
+    Ok(Subject::Launch(bundle))
 }
 
 static HANG_WATCHES: std::sync::LazyLock<crate::ios_hang::Watches> = std::sync::LazyLock::new(Default::default);
@@ -4934,9 +4982,9 @@ fn profile_param(p: &Value) -> Result<Option<&'static Profile>, String> {
     }
 }
 
-/// Each profile's name and labels, as [`sim_core::launchd::Ledger::undo`] takes them.
+/// Each profile's name and labels, `device_resources`' groups among them, as [`sim_core::launchd::Ledger::undo`] takes them.
 fn profile_table() -> Vec<(&'static str, &'static [&'static str])> {
-    PROFILES.iter().map(|p| (p.name, p.disabled)).collect()
+    PROFILES.iter().map(|p| (p.name, p.disabled)).chain(resources::profiles()).collect()
 }
 
 fn profile(name: &str) -> Result<&'static Profile, String> {
@@ -6184,6 +6232,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             out["relocated"] = relocated;
             Ok(out)
         }
+        "device_resources" => resources::call(s, p),
         "rename" => {
             // One rename at a time in this process, so two to one name can't both pass the check.
             // Other processes can still race it: CoreSimulator itself allows duplicate names.
@@ -6930,12 +6979,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let mut profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let mut profile = crate::params::app_shape_profile(p, sim_netshape::read_profile(&udid))?;
+            if let Some(app) = &profile.bundle_id
+                && d.installed_apps().is_ok_and(|apps| !apps.contains(app))
+            {
+                return Err(format!("`{app}` isn't installed on this device"));
+            }
             let fail = crate::params::network_fail(p)?;
             let failing = fail.as_ref().is_some_and(Option::is_some);
             let keeps_failing = failing || (fail.is_none() && profile.fail.is_some());
-            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's.
-            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none());
+            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's. One
+            // app's profile is the shaper's too: the proxy can't tell apps apart (#4969).
+            let for_app = p.get("bundle_id").is_some_and(|v| !v.is_null());
+            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none() && !for_app);
             // inject: false | true (launchd setenv: new processes) | "boot" (reboot: every process).
             let inject_mode = match p.get("inject") {
                 Some(Value::Bool(true)) => "launchd",
@@ -6944,20 +7000,27 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            if failing {
+            if failing || for_app {
+                let what = if failing { "`fail`" } else { "`bundle_id`" };
                 if crate::inspect::state(&udid).0 {
-                    return Err(crate::inspect::FAIL_INSPECTED.into());
+                    let why = "`bundle_id` can't shape one app while network_inspect is on: apps connect to its proxy, not to their servers. Turn it off";
+                    return Err(if failing { crate::inspect::FAIL_INSPECTED } else { why }.into());
                 }
-                if use_proxy || with_proxies(|m| m.contains_key(&udid)) {
-                    return Err("`fail` needs the shaping proxy off (apps would connect to it, not to their servers): \
-                        call network_clear, then network_shape with `inject`"
-                        .into());
+                let booted = d.state() == DeviceState::Booted;
+                if use_proxy || with_proxies(|m| m.contains_key(&udid)) || (booted && simee_proxy_set(&d)?) {
+                    return Err(format!(
+                        "{what} needs the shaping proxy off (apps would connect to it, not to their servers): \
+                         call network_clear, then network_shape with `inject`"
+                    ));
                 }
                 let now = injection_of(&d, false);
-                if inject_mode == "none" && !now.injected && !now.boot_injected {
-                    return Err("`fail` needs the shaper in the device's processes: pass `inject: true` (apps started from \
-                        now on) or \"boot\""
-                        .into());
+                let shapes = failing || profile.bundle_id.is_some();
+                let current = now.boot_injected || (now.injected && (!for_app || launchd_injected_current(&d)));
+                if inject_mode == "none" && shapes && !current {
+                    return Err(format!(
+                        "{what} needs the shaper in the device's processes: pass `inject: true` (apps started from \
+                         now on) or \"boot\""
+                    ));
                 }
             }
             if let Some(fail) = fail {
@@ -6987,6 +7050,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                         crate::inspect::set_owned(&udid, false);
                         port = Some(started);
                     }
+                    // Every process has the shaper already, and launchd doesn't take it a second time.
+                    ShapeStep::Inject if boot_injected(&d) => {}
                     ShapeStep::Inject if inject_mode == "boot" => boot_inject(&d)?,
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
@@ -7024,6 +7089,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = s.device(p)?.info().udid;
             crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
             crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
+        }
+        "network_stats" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
+            crate::inspect::stats(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_replay" => {
             let udid = s.device(p)?.info().udid;
@@ -8020,6 +8090,10 @@ mod tests {
                 "wait_for" => {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
+                "notification" => {
+                    p["action"] = json!("find");
+                    p.as_object_mut().map(|o| (o.remove("key"), o.remove("button"), o.remove("reply")));
                 }
                 "navigate_to" => p["screen"] = json!("Home"),
                 "nav_graph" => p["action"] = json!("read"),

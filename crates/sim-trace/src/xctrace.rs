@@ -48,26 +48,29 @@ pub fn runtime_version(runtime: &str) -> Option<(u32, u32)> {
     Some((numbers.next()?, numbers.next().unwrap_or(0)))
 }
 
-/// Why `xctrace` can't record a simulator of this runtime with this Xcode, when it is known not
-/// to: each entry was measured (docs/research/swiftui-updates.md, docs/automobile-tool-matrix.md).
-/// `None` means not known to fail, not known to work.
-pub fn refusal(xcode: Option<Version>, runtime: Option<(u32, u32)>, default_set: bool) -> Option<String> {
+/// Why `xctrace` can't record a simulator of this runtime with this Xcode, and what to do, when it
+/// is known not to: each entry was measured (docs/research/swiftui-updates.md,
+/// docs/automobile-tool-matrix.md). `None` means not known to fail, not known to work.
+pub fn unsupported(xcode: Option<Version>, runtime: Option<(u32, u32)>, default_set: bool) -> Option<&'static str> {
     if !default_set {
         return Some(
             "xctrace only sees the default device set: a device of another set is not in `xctrace list devices`, `--device <udid>` \
-             answers `No devices found`, and the app's host pid can't be attached to (measured with Xcode 27.2). Use source `trace`, \
-             or a device in the default set"
-                .into(),
+             answers `No devices found`, and the app's host pid can't be attached to (measured with Xcode 27.2). Use a device in the \
+             default set",
         );
     }
     if let (Some(Version { major: 26, minor: 6 }), Some((26, 5))) = (xcode, runtime) {
         return Some(
             "xctrace with Xcode 26.6 never finishes saving a trace on an iOS 26.5 simulator (docs/automobile-tool-matrix.md): \
-             select Xcode 27 or later, or use source `trace`"
-                .into(),
+             select Xcode 27 or later",
         );
     }
     None
+}
+
+/// [`unsupported`] as `ui_updates` says it, which has a source that needs no `xctrace`.
+pub fn refusal(xcode: Option<Version>, runtime: Option<(u32, u32)>, default_set: bool) -> Option<String> {
+    unsupported(xcode, runtime, default_set).map(|why| format!("{why}, or use source `trace`"))
 }
 
 /// `xctrace record`'s arguments: `template` on the device `udid`, attached to `pid`, for `seconds`,
@@ -156,19 +159,29 @@ pub fn ios_max_seconds(template: IosTemplate, requested: u64) -> u64 {
     requested.clamp(1, cap)
 }
 
-/// `xctrace record`'s arguments for a template: `target` is the pid to attach to, or the bundle id
-/// to launch when the template launches (App Launch).
-pub fn template_record_args(t: IosTemplate, udid: &str, target: &str, seconds: u64, output: &str) -> Vec<String> {
+/// What a template records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// A running process, by its host pid.
+    Attach(i32),
+    /// The app to launch: its `.app` bundle on the host. On a simulator a bundle id is refused with
+    /// `Path not found` (auto-mobile-oss/auto-mobile#18790).
+    Launch(&'a str),
+    AllProcesses,
+}
+
+/// `xctrace record`'s arguments for a template, stopping by itself after `limit_ms`.
+pub fn template_record_args(t: IosTemplate, udid: &str, target: Target<'_>, limit_ms: u64, output: &str) -> Vec<String> {
     let mut args: Vec<String> = ["record", "--template", t.template].into_iter().map(str::to_owned).collect();
     for i in t.instruments {
         args.extend(["--instrument".to_owned(), (*i).to_owned()]);
     }
-    args.extend(["--device".to_owned(), udid.to_owned(), "--time-limit".to_owned(), format!("{seconds}s")]);
+    args.extend(["--device".to_owned(), udid.to_owned(), "--time-limit".to_owned(), format!("{limit_ms}ms")]);
     args.extend(["--output".to_owned(), output.to_owned(), "--no-prompt".to_owned()]);
-    if t.launches {
-        args.extend(["--launch".to_owned(), "--".to_owned(), target.to_owned()]);
-    } else {
-        args.extend(["--attach".to_owned(), target.to_owned()]);
+    match target {
+        Target::Attach(pid) => args.extend(["--attach".to_owned(), pid.to_string()]),
+        Target::Launch(app) => args.extend(["--launch".to_owned(), "--".to_owned(), app.to_owned()]),
+        Target::AllProcesses => args.push("--all-processes".to_owned()),
     }
     args
 }
@@ -491,11 +504,15 @@ mod tests {
         assert_eq!(ios_max_seconds(system, 3), 3);
         assert_eq!(ios_max_seconds(ios_template(Template::Cpu).expect("template"), 30), 30);
         assert_eq!(ios_max_seconds(system, 0), 1);
-        let launch = template_record_args(ios_template(Template::AppLaunch).expect("template"), "U", "com.x", 5, "o.trace");
-        assert_eq!(&launch[launch.len() - 3..], ["--launch", "--", "com.x"]);
-        let attach = template_record_args(system, "U", "42", 3, "o.trace");
+        let launch =
+            template_record_args(ios_template(Template::AppLaunch).expect("template"), "U", Target::Launch("/a/X.app"), 5000, "o.trace");
+        assert_eq!(&launch[launch.len() - 3..], ["--launch", "--", "/a/X.app"]);
+        let attach = template_record_args(system, "U", Target::Attach(42), 3000, "o.trace");
         assert!(attach.windows(2).any(|w| w == ["--instrument", "Time Profiler"]));
+        assert!(attach.windows(2).any(|w| w == ["--time-limit", "3000ms"]));
         assert_eq!(&attach[attach.len() - 2..], ["--attach", "42"]);
+        let all = template_record_args(system, "U", Target::AllProcesses, 3000, "o.trace");
+        assert_eq!(all.last().map(String::as_str), Some("--all-processes"));
     }
 
     #[test]

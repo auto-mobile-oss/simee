@@ -196,6 +196,8 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let target = crate::stream::lookup(s, p, false)?;
     let (action, name, touches) = parse(p)?;
     outlives_the_call()?;
+    let (action, name) = parse(p)?;
+    outlives_the_call()?;
     let device = target.udid;
     match action {
         "begin" => {
