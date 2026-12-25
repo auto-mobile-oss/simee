@@ -2609,6 +2609,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   alerts and criticals print, and dmesg still has everything. Stock passes `console=0` then and
   prints nothing. Measured with `EMU_EXIT_PROFILE` (`scripts/farm-bench-android.sh`, details in
   docs/farm-android.md): exits to boot_completed 516k → 77–109k, idle 4.5k → 122–154 exits/s.
+- **adb's first connection.** The adb server connects before the guest's adbd listens, and a guest
+  refuses that vsock connection. emu asks again every 25 ms for the first 30 s, then every 500 ms
+  (one thread per waiting client), so adb has the device sooner after adbd starts: on a warm API 36
+  boot `adb get-state` says `device` 113 ms after init starts adbd instead of 210 ms (medians of
+  nine boots each, polled every 50 ms, M3 Max under other load, 2026-12-25). `sys.boot_completed`
+  doesn't move (#3933).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
