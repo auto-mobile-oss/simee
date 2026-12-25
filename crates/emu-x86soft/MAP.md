@@ -14,7 +14,6 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 - `mailbox.rs` (interrupts between vCPUs, without locks)
 - `mmu.rs` (`Bus`, all an instruction reaches: the interpreter's TLB, page walks, RAM, the board and the APIC's registers)
 - `mmu/leaf.rs` (a page, and what an access asks of it, in the bits of a table entry: one comparison for the walk's rules)
-- `mmu/replay.rs` (tests only: a boot's questions to the TLB and the shortcuts, asked again)
 - `mmu/shortcuts.rs` (the last tables and the large pages at hand, so that most misses need no walk)
 - `mmu/tlb.rs` (the interpreter's TLB, a table for each size of page)
 - `smc.rs` (code that changes: watched pages and device writes)
