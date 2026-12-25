@@ -254,6 +254,7 @@ pub struct Area {
     second: Second,
     /// The slot of the second table that [`Area::insert`] filled last.
     newest: usize,
+    flips: Flips,
     /// The return stack with its guard pages: `here` has the addresses.
     _returns: Mapping,
     views: [View; VIEWS],
@@ -321,6 +322,7 @@ impl Area {
             pages,
             second,
             newest: 0,
+            flips: Flips { calls: 0, same: 0, back: 0, back_jumps: 0, other: 0, last: vec![(0, 0); area::PAGES] },
             _returns: returns,
             views: std::array::from_fn(view),
             owners: Owners::default(),
@@ -881,8 +883,23 @@ impl Area {
         let slot = area::page_offset(page) / 4;
         let flags = flags_of(entry);
         let old = self.code_pages(table).at(slot).page;
+        let had = self.code_pages(table).at(slot).lines != 0;
         if old == page | flags && self.page_number(table, slot) == id.0 {
             return;
+        }
+        if table.is_none() {
+            let number = self.page_number(table, slot);
+            let same = old & PAGE_MASK == page && old != 0;
+            let f = &mut self.flips;
+            f.calls += 1;
+            if same { f.same += 1; }
+            if same && f.last[slot] == (page, id.0) { f.back += 1; if had { f.back_jumps += 1; } }
+            if old != 0 && !same { f.other += 1; }
+            if old != 0 { f.last[slot] = (old & PAGE_MASK, number); }
+            if f.calls % (1 << 17) == 0 {
+                eprintln!("emu: flips: {} changes of the kernel's page numbers, {} of the same page, {} of them back to the number before, {} of those lost jumps, {} from another page",
+                    f.calls, f.same, f.back, f.back_jumps, f.other);
+            }
         }
         if old != 0 {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
@@ -1141,6 +1158,16 @@ const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multip
 
 #[cfg(test)]
 mod model;
+
+#[derive(Debug)]
+struct Flips {
+    calls: u64,
+    same: u64,
+    back: u64,
+    back_jumps: u64,
+    other: u64,
+    last: Vec<(u64, u32)>,
+}
 
 #[cfg(test)]
 mod tests {
