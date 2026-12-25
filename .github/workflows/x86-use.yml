@@ -123,7 +123,12 @@ jobs:
           ROUNDS: ${{ fromJSON(steps.plan.outputs.settings).rounds }}
         run: |
           mkdir -p more
-          cp bins/load bins/libfresh.so bins/load.dex more/
+          cp bins/load bins/libfresh.so more/
+          # This commit's, which may be newer than the programs of `bins`.
+          mkdir classes-now
+          javac --release 8 -d classes-now .github/x86-use/Load.java
+          "$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)/d8" --min-api 31 --output . classes-now/*.class
+          mv classes.dex more/load.dex
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends nasm > /dev/null
           for emu in $EMUS; do

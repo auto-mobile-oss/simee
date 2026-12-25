@@ -45,9 +45,11 @@ HIDDEN = "avx avx2 fma f16c bmi1 bmi2 movbe abm rdrand rdseed adx vaes pclmulqdq
 def arm_of(arm):
     """How `arm` is started, and its emu. `soft-NAME` is the emu that the setting `emus` built from another branch."""
     emu = BIN / f"emu-{arm.removeprefix('soft-')}"
-    if arm in ARMS:
-        return *ARMS[arm], emu if arm == "soft-count" and emu.exists() else BIN / "emu"
+    if arm in ARMS and not (arm == "soft-count" and emu.exists()):
+        return *ARMS[arm], BIN / "emu"
     env = {"EMU_X86_BOARD": Path(f"{emu}.board").read_text().strip(), "EMU_X86_CPU": "soft"}
+    if arm == "soft-count":
+        env["EMU_X86_COUNT"] = "1"
     return env, [], False, ARMS["soft"][3], emu
 
 
@@ -452,6 +454,54 @@ class Use:
         self.add(arm, "memory: sum of the peaks of the resident sets, MB", peak)
         self.about(arm)
         self.screen(arm, f"{name}-second")
+        self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
+        self.stop(arm)
+
+    def part_ab(self, arm, name):
+        """A short comparison of two of simee's own: both boots, and commands by adb with the host CPU that each takes."""
+        for disk, what in (("virgin", "first boot"), ("kept", "second boot")):
+            self.disk(disk)
+            took = self.boot(f"{name}-{what[:5].strip()}", arm)
+            if took is None:
+                return self.stop(arm)
+            self.add(arm, f"{what}, s", took)
+            self.add(arm, f"{what}, host CPU seconds", cpu_seconds(self.emu.pid))
+            if disk == "virgin":
+                self.stop(arm)
+        self.quiet(arm)
+        self.add(arm, "idle for 20 s: host CPU, cores", self.cores(20))
+        java = "CLASSPATH=/data/local/tmp/load.dex app_process {} /data/local/tmp Load 2 {}"
+        for what, n, command in (
+            ("true, 50 times in a shell", 4, "i=0; while [ $i -lt 50 ]; do /system/bin/true; i=$((i+1)); done"),
+            ("echo", 40, "echo hi"),
+            ("getprop", 40, "getprop"),
+            ("pm list packages", 20, "pm list packages"),
+            ("am start of Settings", 8, f"am start -W -n {SETTINGS}; am force-stop com.android.settings"),
+            ("dumpsys activity", 10, "dumpsys activity > /dev/null"),
+        ):
+            def run(what=what, n=n, command=command):
+                shell(command)
+                each, used = [], cpu_seconds(self.emu.pid)
+                for _ in range(n):
+                    began = time.perf_counter()
+                    shell(command)
+                    each.append((time.perf_counter() - began) * 1000)
+                self.add(arm, f"{what}: ms", statistics.median(each))
+                self.add(arm, f"{what}: host CPU, ms", (cpu_seconds(self.emu.pid) - used) * 1000 / n)
+
+            self.trying(arm, what, run)
+        for what, flags, passes in (("ART's interpreter alone", "-Xusejit:false", 6), ("as it is", "", 1), ("as it is, 6 passes", "", 6)):
+            def passes_of(what=what, flags=flags, passes=passes):
+                first, last = [], []
+                for _ in range(5):
+                    each = [float(x) for x in re.findall(r"pass \d+\t([\d.]+)", shell(java.format(flags, passes)))]
+                    first.append(each[0])
+                    last.append(each[-1])
+                self.add(arm, f"java arrays, {what}: first pass, ms", statistics.median(first))
+                if passes > 1:
+                    self.add(arm, f"java arrays, {what}: last pass, ms", statistics.median(last))
+
+            self.trying(arm, f"java arrays, {what}", passes_of)
         self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
         self.stop(arm)
 
