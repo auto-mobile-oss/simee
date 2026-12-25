@@ -199,7 +199,7 @@ mod tests {
     /// A VM that keeps the memory's owner lets go of it when it unmaps, and then nobody has it.
     #[test]
     fn a_vm_that_keeps_the_memory_is_given_its_owner() {
-        let kept: Arc<Mutex<Option<Arc<dyn HostMemory>>>> = Arc::default();
+        let kept = Arc::new(Mutex::new(None::<Arc<dyn HostMemory>>));
         let (mut w, _, _) = window();
         let (at_map, at_unmap) = (kept.clone(), kept.clone());
         w.slots.map = Box::new(move |host, at| {
