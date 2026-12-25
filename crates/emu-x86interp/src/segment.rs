@@ -269,6 +269,12 @@ pub(crate) fn target(s: &CpuState, cs: &Segment, offset: u64, ext: u32) -> Resul
     if good { Ok(offset) } else { Err(Exception::protection(ext)) }
 }
 
+/// The same for a return to an outer level, which on Intel's CPUs refuses an offset that isn't canonical even
+/// where the code is 32-bit.
+pub(crate) fn outer_target(s: &CpuState, cs: &Segment, offset: u64) -> Result<u64, Exception> {
+    if canonical(s, offset) { target(s, cs, offset, 0) } else { Err(Exception::protection(0)) }
+}
+
 /// What every load of CS asks besides privilege: `bad` for a segment that isn't code, or in long mode one
 /// with both L and D.
 fn check_code(s: &CpuState, d: &Segment, privileged: bool, bad: Exception, ext: u32) -> Result<(), Exception> {
@@ -511,7 +517,7 @@ fn return_far<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
         let ss = stack.peek(s, env, size, 2)? as u16;
         let sp = stack.pop(s, env, size)?;
         let ss = return_stack(s, env, ss, &cs)?;
-        let rip = target(s, &cs, offset, 0)?;
+        let rip = outer_target(s, &cs, offset)?;
         go_back(s, cs, rip, ss, sp, room);
         return Ok(());
     }
