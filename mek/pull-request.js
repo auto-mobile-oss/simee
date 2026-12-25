@@ -1,9 +1,10 @@
 // What mek (tinkworks/mek) checks on a pull request to simee, beside ci.yml (tinkworks/mek#158).
 // `ci-ok` stays the required check, and nothing waits for this pipeline (the MEK_JOBS variable is unset).
 //
-// From January 2027 it runs ci.yml's Linux Rust jobs and nothing else on mek's machines, as shadows: a trial of
-// whether mek answers them sooner than ci.yml when each has a warm slot. The time of the `mek` check is then the
-// time of that set, so a job that isn't in it doesn't belong here while the trial runs. What was cut (the rest of
+// Since 2026-12-25 it runs ci.yml's Linux clippy, rustdoc and wasm jobs on mek's machines, as shadows: a trial of
+// whether mek answers them sooner than ci.yml when each has a warm slot. It runs no tests: those are for Bazel on
+// grotz (bazel.yml, docs/bazel.md), and mek runs only what grotz doesn't cover. The time of the `mek` check is then the
+// time of that set, so a job that isn't in it doesn't belong here while the trial runs. What was cut (the tests, the rest of
 // `checks`, `ondevice-android`, the Windows and KVM runs mek started on GitHub's runners) is in this file's history
 // and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
@@ -67,11 +68,9 @@ const { rust, desktop, reach } = await plan({
   reach: true,
 });
 
-// ci.yml's Linux Rust jobs, one mek job for each cargo command. Smart about what they build: tests only for the
-// crates the change reaches (reach.crates is every crate when the plan can't tell), the wasm and feature builds only
-// when a crate they cover is reached.
-const crates = reach.crates;
-const has = (name) => crates.includes(name);
+// ci.yml's Linux Rust jobs but its tests, one mek job for each cargo command. The wasm and feature builds run only
+// when a crate they cover is reached (reach.crates is every crate when the plan can't tell).
+const has = (name) => reach.crates.includes(name);
 const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
 const emuCodecs = ["simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"];
 // The macOS cross-lint's options: AGENTS.md's command, with no Apple SDK.
@@ -87,28 +86,6 @@ const jobs = [
   lint({ when: rust, profile: "ci" }),
   docs({ when: rust, profile: "ci" }),
   lint({ when: rust && has("simee"), profile: "ci", features: [...codecs, ...emuCodecs] }),
-  // linux: the reached crates' tests, with the codecs when the CLI is one of them, in two shares on two machines
-  // (every other test each, from one build). NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile
-  // retries a failed test once, so a test that fails once on a loaded machine shows as FLAKY, not red.
-  ...["1/2", "2/2"].map((partition) =>
-    test({
-      when: rust && crates.length > 0,
-      profile: "ci",
-      threads: 8,
-      partition,
-      env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
-      ...(reach.everything ? {} : { packages: crates }),
-      ...(has("simee") ? { features: codecs } : {}),
-    }),
-  ),
-  // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
-  test({
-    when: rust && ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"].some(has),
-    profile: "ci",
-    threads: 8,
-    env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
-    packages: ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"],
-  }),
   // wasm
   check({ when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
   // mac-cross-lint (root workspace, then the desktop's)
