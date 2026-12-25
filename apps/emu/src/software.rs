@@ -158,6 +158,11 @@ fn is_kvms_fault(fault: &str) -> bool {
     fault.contains("KVM") || fault.contains("entry failed (reason ")
 }
 
+/// A guest's fault as it is printed: with the way to QEMU when it is KVM's.
+fn fault_text(fault: String) -> String {
+    if is_kvms_fault(&fault) { with_qemu_hint(&fault, std::env::var(BOARD_VAR).ok().as_deref()) } else { fault }
+}
+
 /// `failure`, one of KVM's, with the way to QEMU. `named` is [`BOARD_VAR`]'s value: `native` refuses
 /// `-accel off`.
 fn with_qemu_hint(failure: &str, named: Option<&str>) -> String {
@@ -200,8 +205,7 @@ fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time:
                 cfg = inst.machine_config(opts, launched)?;
             }
             emu_vmm::StopReason::Fault(msg) => {
-                let msg = if is_kvms_fault(&msg) { with_qemu_hint(&msg, named.as_deref()) } else { msg };
-                eprintln!("emu: guest fault: {msg}");
+                eprintln!("emu: guest fault: {}", fault_text(msg));
                 return Ok(1);
             }
             _ => {
@@ -389,6 +393,8 @@ pub fn boot(
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
+    // The native board's; QEMU has a limit of its own.
+    crate::limit_stops(&held, opts.verbose, fault_text);
     {
         let stop = stop.clone();
         let held = held.clone();
