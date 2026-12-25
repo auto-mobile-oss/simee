@@ -223,6 +223,7 @@ def vcpus(n):
 class Bench:
     def __init__(self):
         self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
+        self.idle, self.why = {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -272,9 +273,13 @@ class Bench:
                 break
             time.sleep(0.05)
         if until == "completed" and until in took:
-            ask = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", "emulator-5554", "shell", "getprop ro.hw_timeout_multiplier"]
+            ask = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", "emulator-5554", "shell"]
             try:
-                self.stretched[name] = subprocess.run(ask, capture_output=True, text=True, timeout=30).stdout.strip() or "unset"
+                # The guest's own count of its CPUs' time since it started, in hundredths of a second (proc_stat(5)).
+                said = subprocess.run([*ask, "getprop ro.hw_timeout_multiplier; head -1 /proc/stat"], capture_output=True, text=True, timeout=30).stdout
+                stretched, _, stat = said.strip().partition("cpu ")
+                self.stretched[name] = stretched.strip() or "unset"
+                self.idle[name] = [int(n) / 100 for n in stat.split()[:7]]
             except subprocess.TimeoutExpired:
                 self.stretched[name] = "no answer"
         if settle and until in took:
@@ -297,6 +302,8 @@ class Bench:
         said = logcat.read_text(errors="replace") if logcat.exists() else ""
         self.anrs[name] = re.findall(r"ActivityManager: ANR in (\S+)", said)
         self.odd[name] = [line.strip()[:160] for line in text.splitlines() if re.search(r"unstable|soft lockup|rcu.*stall|Oops", line)]
+        # From a branch that measures more: "why: <what>: <ms> ms, <n> times".
+        self.why[name] = {what: f"{float(ms) / 1000:.2f} ({n})" for what, ms, n in re.findall(r"why: (.+): ([\d.]+) ms, (\d+) times", text)}
         # Milliseconds and times of all vCPUs.
         self.spent[name] = {}
         for ms, what, n in re.findall(r"([\d.]+) ([a-z]+) \((\d+)\)", " ".join(re.findall(r"spent: ([^}]*)", text))):
@@ -426,6 +433,12 @@ class Bench:
                 row(f"{NAMES[what]}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
         rounds = range(1, 1 + int(self.set["rounds"]))
         row("ro.hw_timeout_multiplier in the guest", lambda a: " ".join(self.stretched.get(f"{a}-{n}", "?") for n in rounds))
+        guest = lambda a: [t for n in rounds if len(t := self.idle.get(f"{a}-{n}", [])) == 7]
+        row("the guest's own count at completed, s of all vCPUs: busy", lambda a: " ".join(f"{sum(t) - t[3] - t[4]:.1f}" for t in guest(a)))
+        row("the guest's own count at completed, s of all vCPUs: idle", lambda a: " ".join(f"{t[3]:.1f}" for t in guest(a)))
+        row("the guest's own count at completed, s of all vCPUs: idle with I/O under way", lambda a: " ".join(f"{t[4]:.1f}" for t in guest(a)))
+        for what in dict.fromkeys(k for a in names for n in rounds for k in self.why.get(f"{a}-{n}", {})):
+            row(f"all vCPUs, why: {what}, s (times), each", lambda a, what=what: " ".join(self.why.get(f"{a}-{n}", {}).get(what, "-") for n in rounds), names)
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.spent.get(f"{a}-{n}", {})):
             each = lambda a, what=what: [self.spent.get(f"{a}-{n}", {}).get(what, (0, 0)) for n in rounds]
             row(f"all vCPUs: {what}, s (times), each", lambda a, each=each: " ".join(f"{ms / 1000:.2f} ({n})" for ms, n in each(a)), names)
