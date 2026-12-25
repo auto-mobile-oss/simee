@@ -1,0 +1,140 @@
+//! The crate on a host that can't run translated code: the constructors say so, and no value of these
+//! types can exist, so nothing else here can be called.
+
+use std::convert::Infallible;
+use std::time::Instant;
+
+use emu_x86cache::{Block, PageId, Patch};
+use emu_x86cpu::CpuState;
+use emu_x86gen::Key;
+use emu_x86walk::tlb::{Entry, Flush};
+
+use crate::{Blocks, Error, HostPage, Left, Memory};
+
+fn unavailable<T>() -> Result<T, Error> {
+    Err(Error::Unavailable("simee's own x86-64 CPU runs on x86-64 Linux only".into()))
+}
+
+#[derive(Debug)]
+pub struct CodeMemory {
+    never: Infallible,
+}
+
+impl CodeMemory {
+    pub fn new(_bytes: u32) -> Result<CodeMemory, Error> {
+        unavailable()
+    }
+
+    pub fn write(&self, _at: u32, _code: &[u8]) {
+        match self.never {}
+    }
+
+    pub fn patch(&self, _p: Patch) {
+        match self.never {}
+    }
+
+    pub fn serialize(&self) {
+        match self.never {}
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Remote {
+    never: Infallible,
+}
+
+impl Remote {
+    pub fn request(&self, _bits: u32) {
+        match self.never {}
+    }
+
+    pub fn clear_write_tags(&self, _frame: u64) {
+        match self.never {}
+    }
+
+    pub fn forget(&self) {
+        match self.never {}
+    }
+}
+
+#[derive(Debug)]
+pub struct Area {
+    never: Infallible,
+}
+
+impl Area {
+    pub fn new() -> Result<Area, Error> {
+        unavailable()
+    }
+
+    pub fn remote(&self) -> Remote {
+        match self.never {}
+    }
+
+    pub fn registers(&self) -> &CpuState {
+        match self.never {}
+    }
+
+    pub fn registers_mut(&mut self) -> &mut CpuState {
+        match self.never {}
+    }
+
+    pub fn state(&mut self) -> &mut CpuState {
+        match self.never {}
+    }
+
+    pub fn select(&mut self, _pcid: u16) {
+        match self.never {}
+    }
+
+    pub fn insert(&mut self, _va: u64, _entry: Entry, _host: HostPage, _writable: bool) {
+        match self.never {}
+    }
+
+    pub fn flush(&mut self, _what: Flush) {
+        match self.never {}
+    }
+
+    pub fn set_page(&mut self, _key: &Key, _entry: Entry, _id: PageId) {
+        match self.never {}
+    }
+
+    pub fn set_jump(&mut self, _key: &Key, _block: Block) {
+        match self.never {}
+    }
+
+    pub fn reset_returns(&mut self) {
+        match self.never {}
+    }
+
+    pub fn take_requests(&mut self) -> u32 {
+        match self.never {}
+    }
+
+    pub fn wait(&mut self, _until: Option<Instant>) {
+        match self.never {}
+    }
+
+    pub fn misses(&self) -> u64 {
+        match self.never {}
+    }
+
+    pub fn run(&mut self, _code: &CodeMemory, _memory: &Memory, _blocks: &dyn Blocks, _at: Block) -> Left {
+        match self.never {}
+    }
+
+    pub fn resume(&mut self, _code: &CodeMemory, _memory: &Memory, _blocks: &dyn Blocks) -> Option<Left> {
+        match self.never {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_starts_and_it_says_so() {
+        assert!(matches!(CodeMemory::new(1 << 20), Err(Error::Unavailable(_))));
+        assert!(matches!(Area::new(), Err(Error::Unavailable(_))));
+    }
+}
