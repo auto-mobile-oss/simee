@@ -2190,6 +2190,7 @@ dependencies = [
  "simee-emu-x86walk",
  "simee-hostclock",
  "simee-trace",
+ "simee-winpipe",
  "smoltcp",
  "thiserror 2.0.21",
 ]

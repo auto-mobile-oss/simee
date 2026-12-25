@@ -74,6 +74,8 @@ struct Opts {
     /// Hangs up the whole connection after taking the first guest-socket request, as adbd does
     /// when a write to its transport fails (#4276); later ones are answered.
     drop_first_abstract: bool,
+    /// Opens a live logcat, then says nothing more, the host's close included.
+    hang_logcat: bool,
 }
 
 #[derive(Default)]
@@ -217,7 +219,11 @@ impl Dev {
             }
             self.send(Message::new(wire::A_OKAY, local, remote, Vec::new()))?;
             let mut s = Svc { dev: &mut self, local, remote, inbox: Vec::new(), host_closed: false };
-            if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
+            if s.dev.opts.hang_logcat && service.starts_with("exec:'logcat'") {
+                // A guest that stopped (paused, or hung): it neither answers nor hangs up.
+                std::thread::sleep(Duration::from_secs(60));
+                return Ok(());
+            } else if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
                 s.shell_v2(cmd)?;
             } else if let Some(cmd) = service.strip_prefix("shell:") {
                 let (out, _, _) = s.dev.run(cmd);
@@ -875,6 +881,24 @@ fn a_live_logcat_and_a_kept_shell_need_no_adb_binary() {
     assert_eq!(shell.run("echo three"), Ok("three\n".to_owned()), "the same shell");
     let services = adbd.state().services.clone();
     assert_eq!(services, ["exec:'logcat' '-v' 'threadtime' '-T' '500' '*:I'", "exec:sh"]);
+}
+
+/// Stopping a live logcat ends its reader at once, whether or not the guest answers the close (#5045).
+#[test]
+fn stopping_a_logcat_ends_its_reader_when_the_guest_hangs() {
+    let adbd = FakeAdbd::start(Opts { hang_logcat: true, ..Opts::default() });
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let crate::logcat::LogcatStream { mut reader, handle } = adb.logcat_stream().expect("logcat");
+    let reading = std::thread::spawn(move || reader.read_to_end(&mut Vec::new()).map_err(|e| e.to_string()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!reading.is_finished(), "the logcat runs until it is stopped");
+    handle.stop();
+    let stopped = Instant::now();
+    while !reading.is_finished() {
+        assert!(stopped.elapsed() < Duration::from_secs(5), "the reader outlives the logcat");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
