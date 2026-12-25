@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use emu_hvf::HostMemory;
 pub use emu_hvf::HostRange;
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +44,8 @@ pub enum Error {
     AlreadyInitialized,
     #[error("unavailable in this renderer: {0}")]
     Unavailable(String),
+    #[error("blob {0} is mapped, and somebody may still use its memory")]
+    Mapped(u32),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -413,6 +416,39 @@ impl IovStore {
     }
 }
 
+/// A blob's memory in this process, in whole guest pages. The renderer keeps it as long as anybody has this:
+/// [`Renderer::unmap`] and [`Renderer::resource_unref`] refuse until then.
+pub struct BlobMapping(HostRange);
+
+// SAFETY: `Renderer::map` alone makes one, from a mapping that the renderer keeps until `resource_unmap` or
+// `resource_unref`, and `Mappings::release` lets neither happen while there is a clone.
+unsafe impl HostMemory for BlobMapping {
+    fn range(&self) -> HostRange {
+        self.0
+    }
+}
+
+/// The blobs that are mapped, by resource.
+#[derive(Default)]
+struct Mappings(Mutex<HashMap<u32, Arc<BlobMapping>>>);
+
+impl Mappings {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Arc<BlobMapping>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forgets `res`'s mapping, if it has one that nobody else has. The renderer may free it then.
+    fn release(&self, res: u32) -> Result<()> {
+        let mut mapped = self.lock();
+        // Nobody can make another clone meanwhile: this is the last one, and it is locked.
+        if mapped.get(&res).is_some_and(|m| Arc::strong_count(m) > 1) {
+            return Err(Error::Mapped(res));
+        }
+        mapped.remove(&res);
+        Ok(())
+    }
+}
+
 fn ok(name: &'static str, rc: c_int) -> Result<()> {
     if rc == 0 { Ok(()) } else { Err(Error::Call(name, rc)) }
 }
@@ -446,6 +482,7 @@ pub struct Renderer {
     gl_composed: AtomicBool,
     /// Iovec arrays the renderer may still point at.
     iovs: Mutex<IovStore>,
+    mappings: Mappings,
     /// The Metal present path ([`Renderer::last_posted_surface`]), set up on first use; `None`
     /// when this renderer doesn't have it in the expected shape.
     #[cfg(target_os = "macos")]
@@ -572,6 +609,7 @@ impl Renderer {
             gl: AtomicBool::new(true),
             gl_composed: AtomicBool::new(false),
             iovs: Mutex::new(IovStore::default()),
+            mappings: Mappings::default(),
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
             post: metal::LastPost::default(),
@@ -715,8 +753,12 @@ impl Renderer {
         ok("resource_create", rc)
     }
 
-    /// Unrefs a resource and then frees the iovec arrays kept for it.
+    /// Unrefs a resource and then frees the iovec arrays kept for it. One whose mapping somebody still has stays.
     pub fn resource_unref(&self, id: u32) {
+        if let Err(e) = self.mappings.release(id) {
+            eprintln!("emu: gpu: resource {id} is kept: {e}");
+            return;
+        }
         // SAFETY: plain call.
         unsafe { (self.api.resource_unref)(id) }
         self.iov_store().release(id);
@@ -813,16 +855,25 @@ impl Renderer {
         ok("create_blob", rc)
     }
 
-    /// Host mapping of a mappable blob.
-    pub fn map(&self, res: u32) -> Result<HostRange> {
+    /// Host mapping of a mappable blob, until [`Renderer::unmap`]. Renderer allocations are page-aligned and
+    /// page-granular, so the rest of the last guest page is part of the same allocation.
+    pub fn map(&self, res: u32) -> Result<Arc<BlobMapping>> {
+        let mut mapped = self.mappings.lock();
+        if mapped.contains_key(&res) {
+            return Err(Error::Mapped(res));
+        }
         let (mut p, mut size) = (std::ptr::null_mut(), 0u64);
         // SAFETY: out-pointers reference live locals.
         ok("resource_map", unsafe { (self.api.resource_map)(res, &mut p, &mut size) })?;
-        // SAFETY: the renderer keeps the mapping alive until resource_unmap/unref.
-        Ok(unsafe { HostRange::from_raw(p.cast(), size as usize) })
+        // SAFETY: the renderer keeps the mapping alive until resource_unmap/unref, with the page its end is in.
+        let mapping = Arc::new(BlobMapping(unsafe { HostRange::from_raw(p.cast(), (size as usize).next_multiple_of(4096)) }));
+        mapped.insert(res, mapping.clone());
+        Ok(mapping)
     }
 
+    /// Ends [`Renderer::map`]. Refused while somebody else has the mapping.
     pub fn unmap(&self, res: u32) -> Result<()> {
+        self.mappings.release(res)?;
         // SAFETY: plain call.
         ok("resource_unmap", unsafe { (self.api.resource_unmap)(res) })
     }
@@ -1951,15 +2002,22 @@ impl Renderer {
     }
 }
 
-/// A renderer mapping widened to `len` bytes (whole guest pages). Renderer allocations are
-/// page-aligned and page-granular, so the extra tail is part of the same allocation.
-pub fn page_range(host: HostRange, len: usize) -> HostRange {
-    // SAFETY: see above; the range starts at the renderer's page-aligned mapping.
-    unsafe { HostRange::from_raw(host.as_ptr(), len.max(host.len())) }
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_blob_stays_mapped_while_somebody_has_its_mapping() {
+        use super::{BlobMapping, Error, HostRange, Mappings};
+        // SAFETY: nobody reads or writes it.
+        let mapping = std::sync::Arc::new(BlobMapping(unsafe { HostRange::from_raw(std::ptr::dangling_mut(), 4096) }));
+        let mappings = Mappings::default();
+        mappings.lock().insert(7, mapping.clone());
+        assert!(matches!(mappings.release(7), Err(Error::Mapped(7))), "a guest may still reach it");
+        assert!(mappings.release(8).is_ok(), "one that was never mapped");
+        drop(mapping);
+        assert!(mappings.release(7).is_ok());
+        assert!(mappings.lock().is_empty());
+    }
+
     #[test]
     fn the_mangled_names_spell_uint64_as_the_host_does() {
         // `unsigned long long` (`y`) where `long` is 32 bits or the platform says so, `unsigned long` (`m`) on LP64 Linux.

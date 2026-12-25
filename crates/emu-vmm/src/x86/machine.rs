@@ -470,6 +470,12 @@ mod run {
             self.cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect()
         }
 
+        /// What the backend did for this guest, in a line for `-verbose`.
+        #[cfg(hv_kvm_x86)]
+        pub fn summary(&self) -> Option<String> {
+            self.hv.summary()
+        }
+
         /// Doorbell stores completed in the kernel.
         #[cfg(hv_kvm_x86)]
         pub(crate) fn kernel_notifies(&self) -> u64 {
@@ -842,8 +848,12 @@ mod tests {
                 ("a triple fault", vec![0x0f, 0x0b], None),
                 ("a stop from the host", Vec::new(), Some(StopReason::Requested)),
             ];
-            for (way, end, want) in ways {
-                let (running, console) = boot(Hypervisor::Stub(Default::default()), &guest(&end));
+            let backends: [fn() -> Hypervisor; 2] = [
+                || Hypervisor::Stub(Default::default()),
+                || Hypervisor::Soft(Arc::new(crate::hv::soft_x86::Hypervisor::new(1, crate::hv::soft_x86::Engine::Interpret))),
+            ];
+            for ((way, end, want), backend) in ways.iter().flat_map(|way| backends.map(|b| (way.clone(), b))) {
+                let (running, console) = boot(backend(), &guest(&end));
                 let said: Vec<u8> = (0..2).map(|_| console.recv_timeout(Duration::from_secs(10)).expect(way)).collect();
                 assert_eq!(said, b"k\n", "{way}");
                 if want != Some(StopReason::Requested) {
