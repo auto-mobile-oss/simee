@@ -472,6 +472,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("memory_sample", NEEDS_SIM_PROCESS),
     ("hang_watch", NEEDS_SIM_PROCESS),
     ("logs_watch", NEEDS_SIM_PROCESS),
+    ("failures_watch", "it follows the crash reports this Mac writes for its simulators, and a physical iPhone keeps its own"),
     ("ui_updates", NEEDS_SIM_PROCESS),
     ("audio_state", NEEDS_SIM_PROCESS),
     ("audio_volume", NEEDS_SIM_PROCESS),

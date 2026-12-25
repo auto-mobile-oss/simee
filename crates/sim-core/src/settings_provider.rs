@@ -355,7 +355,7 @@ pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
 /// `users`, a service dump, `appops get`, `ime list`, `ime current` and `ime editor`), a provider `put` or
 /// `delete` (the row ends with the value either way), and the service commands that set a state
 /// rather than add to one: `appops set`, `cmd notification allow_dnd`, `disallow_dnd`,
-/// `allow_listener` and `disallow_listener`, and `cmd package grant` and `revoke`. Anything else
+/// `allow_listener` and `disallow_listener`, `cmd package grant` and `revoke`, and its queries. Anything else
 /// (an intent, a notification post, a content insert or call, a log read that clears, `quit`) is
 /// never repeated.
 pub fn agent_repeatable(request: &serde_json::Value) -> bool {
@@ -368,7 +368,9 @@ pub fn agent_repeatable(request: &serde_json::Value) -> bool {
             ("dump", _) => true,
             ("shell", "appops") => matches!(verb, "get" | "set"),
             ("shell", "notification") => matches!(verb, "allow_dnd" | "disallow_dnd" | "allow_listener" | "disallow_listener"),
-            ("shell", "package") => matches!(verb, "grant" | "revoke"),
+            ("shell", "package") => {
+                matches!(verb, "grant" | "revoke" | "query-activities" | "resolve-activity" | "query-services" | "query-receivers")
+            }
             _ => false,
         },
         _ => false,
