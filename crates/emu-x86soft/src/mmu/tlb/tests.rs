@@ -63,34 +63,34 @@ fn it_answers_what_no_flush_dropped() {
     assert!(hits.iter().all(|n| *n > 10_000), "{hits:?} of {asked:?}");
 }
 
-/// The numbers of the address spaces run out after some thousand flushes, whichever way they are used up.
+/// The numbers of the address spaces run out after some thousand flushes, whichever way they are used up, and whatever goes in then.
 #[test]
 fn an_entry_goes_with_its_number_and_no_other_gets_it() {
-    let page = Page { frame: 0x5000, size: Size::Small, writable: true, user: true, no_execute: false, global: false, dirty: true };
+    let mut random = random_from(0x1234_5678_9abc_def1);
+    let page = Page { frame: 0, size: Size::Small, writable: true, user: true, no_execute: false, global: false, dirty: true };
     let global = Page { global: true, size: Size::Large, ..page };
     let mut tlb = Tlb::new();
-    for round in 0..3 * u64::from(SPACES) {
+    let mut kept = 0;
+    for round in 1..8 * u64::from(SPACES) {
         let frame = round << 21;
-        tlb.insert(0x7000, 1, Page { frame, ..page });
-        tlb.insert(0x9000, 2, Page { frame, ..page });
-        tlb.insert(0x40_0000, 2, Page { frame, ..global });
-        assert_eq!(tlb.find(0x7000, 1).map(|p| p.frame), Some(frame));
+        let mut left = vec![(0x7000, 1, page), (0x9000, 2, page), (0x40_0000, 2, global)];
+        while !left.is_empty() {
+            let (va, pcid, page) = left.swap_remove(random(left.len() as u64) as usize);
+            tlb.insert(va, pcid, Page { frame, ..page });
+            assert_eq!(tlb.find(va, if page.global { 7 } else { pcid }), Some(Page { frame, ..page }), "round {round}");
+        }
         assert_eq!((tlb.find(0x7000, 2), tlb.find(0x9000, 1)), (None, None));
-        match round % 3 {
-            0 => tlb.flush(Flush::Pcid(1)),
-            1 => tlb.flush(Flush::NotGlobal),
-            _ => tlb.flush(Flush::All),
-        }
+        let what = [Flush::Pcid(1), Flush::NotGlobal, Flush::All][random(3) as usize];
+        tlb.flush(what);
         assert_eq!(tlb.find(0x7000, 1), None, "round {round}");
-        if round % 3 != 0 {
-            assert_eq!(tlb.find(0x9000, 2), None, "round {round}");
-        }
-        if round % 3 == 2 {
-            assert_eq!(tlb.find(0x40_0000, 1), None, "round {round}");
-        } else if let Some(page) = tlb.find(0x40_0000, 1) {
-            assert_eq!(page.frame, frame, "round {round}");
+        // Only some go, but none is an older one's.
+        for (va, pcid, stays) in [(0x9000, 2, matches!(what, Flush::Pcid(_))), (0x40_0000, 1, what != Flush::All)] {
+            let found = tlb.find(va, pcid).map(|page| page.frame);
+            assert!(found.is_none() || stays && found == Some(frame), "round {round}: {va:#x} is {found:x?} after {what:?}");
+            kept += u32::from(found.is_some());
         }
     }
+    assert!(kept > 10_000, "{kept}");
 }
 
 #[test]

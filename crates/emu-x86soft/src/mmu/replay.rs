@@ -304,6 +304,49 @@ impl Pages for Tlb {
     }
 }
 
+/// What an access needs is worked out once there is a page.
+struct Later(tlb::Tlb);
+
+impl Pages for Later {
+    #[inline]
+    fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
+        if let Some((leaf, size)) = self.0.leaf(va, pcid)
+            && leaf::Needs::of_a_page(paging, access).met(leaf)
+        {
+            return Some(leaf.page(size));
+        }
+        None
+    }
+    #[inline]
+    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
+        self.0.insert(va, pcid, page);
+    }
+    #[inline]
+    fn flush(&mut self, what: Flush) {
+        self.0.flush(what);
+    }
+}
+
+/// The access's rights by the walk's own function.
+struct Plain(tlb::Tlb);
+
+impl Pages for Plain {
+    #[inline]
+    fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
+        let (leaf, size) = self.0.leaf(va, pcid)?;
+        let page = leaf.page(size);
+        usable(paging, page, access).then_some(page)
+    }
+    #[inline]
+    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
+        self.0.insert(va, pcid, page);
+    }
+    #[inline]
+    fn flush(&mut self, what: Flush) {
+        self.0.flush(what);
+    }
+}
+
 impl Pages for tlb::Tlb {
     #[inline]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
@@ -515,12 +558,15 @@ fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a, const APART: bool>(
 fn simd_speed_of_a_boots_questions() {
     const WINDOW: usize = 1 << 18;
     let Some(mut boot) = Boot::open() else { return };
-    let memories: Vec<Memory> = (0..9).map(|_| Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")))).collect();
+    let memories: Vec<Memory> = (0..11).map(|_| Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")))).collect();
     let m = |i: usize| &memories[i];
     let mut arms = vec![
         arm::<_, _, false>("nothing", Part::All, NoPages, NoFinds, m(0)),
         arm::<_, _, false>("as it was", Part::All, Tlb::new(), Shortcuts::new(), m(1)),
         arm::<_, _, true>("as it is", Part::All, tlb::Tlb::new(), shortcuts::Shortcuts::new(), m(2)),
+        arm::<_, _, true>("nothing", Part::All, NoPages, NoFinds, m(0)),
+        arm::<_, _, true>("the needs later", Part::All, Later(tlb::Tlb::new()), shortcuts::Shortcuts::new(), m(9)),
+        arm::<_, _, true>("the rights as the walk has them", Part::All, Plain(tlb::Tlb::new()), shortcuts::Shortcuts::new(), m(10)),
         arm::<_, _, false>("nothing", Part::Finds, NoPages, NoFinds, m(3)),
         arm::<_, _, false>("as it was", Part::Finds, NoPages, Shortcuts::new(), m(4)),
         arm::<_, _, false>("as it is", Part::Finds, NoPages, shortcuts::Shortcuts::new(), m(5)),
@@ -530,7 +576,7 @@ fn simd_speed_of_a_boots_questions() {
     ];
     let mut others = Others(vec![1; 1 << 18], 0);
     // What each part is asked, hot and with others' work.
-    let mut asked = [[0u64; 2]; 3];
+    let mut asked = [[0u64; 2]; 4];
     let mut window = 0;
     while boot.fill(WINDOW) {
         window += 1;
@@ -545,8 +591,8 @@ fn simd_speed_of_a_boots_questions() {
             arm.took[usize::from(cold)] += (arm.run)(&boot.events, &mut arm.log, cold.then_some(&mut others));
         }
         let flushes = boot.events.iter().filter(|e| matches!(e, Event::Flush(Flush::Page { .. }))).count();
-        for (part, asked) in arms.chunks_exact_mut(3).zip(&mut asked) {
-            let [_, old, new] = part else { unreachable!() };
+        for (part, asked) in arms.as_chunks_mut::<3>().0.iter_mut().zip(&mut asked) {
+            let [_, old, new] = part;
             asked[usize::from(cold)] += if old.part == Part::Flushes { flushes } else { old.log.len() } as u64;
             assert_eq!(new.log.len(), old.log.len());
             // The shortcuts have large pages now, where they had no answer.
@@ -555,7 +601,7 @@ fn simd_speed_of_a_boots_questions() {
             new.other += new.log.iter().zip(&old.log).filter(differ).count() as u64;
         }
     }
-    for (part, [hot, cold]) in arms.chunks_exact(3).zip(asked) {
+    for (part, [hot, cold]) in arms.as_chunks::<3>().0.iter().zip(asked) {
         println!("{} times {:?}", hot + cold, part[0].part);
         for arm in &part[1..] {
             let ns = |i: usize, n: u64| (arm.took[i].as_secs_f64() - part[0].took[i].as_secs_f64()) * 1e9 / n as f64;

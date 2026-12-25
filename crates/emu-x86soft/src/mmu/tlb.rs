@@ -86,8 +86,7 @@ impl Tlb {
     }
 
     #[inline]
-    fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
-        // In this order: the space may be a new one, and then the global pages' number may be another too.
+    pub fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
         let (space, global) = (u64::from(self.space(pcid)), u64::from(self.global));
         for size in [Size::Small, Size::Large, Size::Huge] {
             let slot = self.slot(size, va);
@@ -115,7 +114,7 @@ impl Tlb {
             // A smaller one for `va` would be found before it.
             self.drop_page(va, pcid, true);
         }
-        // Before `global` is read, as in `leaf`.
+        // First: when the numbers begin again, the global pages have another one too.
         let space = self.space(pcid);
         let whose = if page.global { self.global } else { space };
         *self.slot(page.size, va) = Slot { tag: va & !offset_mask(page.size) | u64::from(whose), leaf: Leaf::new(page) };
