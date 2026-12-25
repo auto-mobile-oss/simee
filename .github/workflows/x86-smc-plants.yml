@@ -1,0 +1,104 @@
+name: x86 code that changes
+
+# Lane branches only, dropped before a pull request: tests/coherence.rs in release, and whether it finds the mistakes in x86-smc-plants.
+on:
+  push:
+    branches: [work/x86-smc, work/x86-smc-tests]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-smc-plants-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  coherence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "1", times: 4 }
+          - { name: "2", times: 4 }
+          - { name: checked, times: 1, check: 1 }
+          - { name: long, times: 1, args: --ignored }
+    name: coherence, ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - env:
+          TIMES: ${{ matrix.times }}
+          ARGS: ${{ matrix.args }}
+          EMU_X86_CHECK: ${{ matrix.check || 0 }}
+        run: |
+          lscpu | grep 'Model name'
+          read -ra args <<< "$ARGS"
+          cargo test --locked --release -p simee-emu-x86soft --test coherence --no-run
+          for _ in $(seq "$TIMES"); do
+            cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 "${args[@]}" || rc=1
+          done
+          exit "${rc:-0}"
+  plants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - env:
+          SHARD: ${{ matrix.shard }}
+          # A mistake may leave something unused.
+          RUSTFLAGS: --cap-lints warn
+          # A guest that hangs says so sooner.
+          SIMEE_X86_PATIENCE: 30
+        run: |
+          lscpu | grep 'Model name'
+          mkdir caught
+          i=0
+          for patch in .github/x86-smc-plants/*.patch; do
+            name=$(basename "$patch" .patch)
+            if (( i++ % 6 != SHARD )); then continue; fi
+            echo "::group::$name"
+            git apply --check "$patch" && git apply "$patch" || exit 1
+            cargo test --locked --release -p simee-emu-x86soft --test coherence --no-run || exit 1
+            timeout 12m cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --test-threads=1 > log 2>&1 || true
+            grep -E '^(test |thread|check|the guest)|^\S+: |panicked|hangs' log | cut -c1-300 || true
+            echo '::endgroup::'
+            git apply -R "$patch"
+            tests=$(sed -n 's/^test \(\S*\) .*FAILED$/\1/p; ' log | sort -u | paste -sd' ' | sed 's/ /, /g')
+            if ! grep -q '^test result' log; then tests="${tests:+$tests, }and the rest never ended"; fi
+            echo "| $name | ${tests:-**nothing**} |" | tee "caught/$name"
+          done
+          git diff --exit-code
+          ! grep -lF '**nothing**' caught/*
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caught-${{ matrix.shard }}
+          path: caught
+          retention-days: 7
+  table:
+    needs: plants
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: caught
+          merge-multiple: true
+      - run: |
+          { echo '| Mistake | Tests that fail |'; echo '| --- | --- |'; cat caught/*; } | tee "$GITHUB_STEP_SUMMARY"

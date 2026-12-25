@@ -1,0 +1,11 @@
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -473,7 +473,7 @@
+         let Some(code) = self.code else { return };
+         self.counters.watched_writes += 1;
+         self.counters.invalidated += removed.gone().len() as u64;
+-        self.outside(|b| code.settle(removed, Some(b.cpu)));
++        self.outside(|b| _ = (code, b.cpu));
+     }
+ 
+     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.

@@ -1,0 +1,11 @@
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -271,7 +271,7 @@
+     /// Removed blocks stay in no vCPU's reach: not through a link it already fetched, nor through its own tables.
+     fn make_forget(&self, host: &dyn Host) {
+         host.serialize();
+-        (0..self.cpus).for_each(|c| host.forget(c));
++        (0..0).for_each(|c| host.forget(c));
+         // Release: who sees it gets to none of them. And before `unmark`: who finds a page without marks sees it.
+         self.removals.fetch_add(1, Release);
+     }

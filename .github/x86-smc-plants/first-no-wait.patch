@@ -1,0 +1,11 @@
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -416,7 +416,7 @@
+         match self.waiting.take() {
+             None => self.source,
+             Some(w) => {
+-                w.wait(&|c| host.poke(c));
++                drop((w, host));
+                 self.settled(cache)
+             }
+         }

@@ -1,0 +1,11 @@
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -132,7 +132,7 @@
+         self.large = [0; 2];
+         for slot in self.slots.iter_mut().filter(|s| s.space != 0 && s.page.size != Size::Small) {
+             let at = slot.number << 12;
+-            if (at ^ va) & !offset_mask(slot.page.size) == 0 && whose(slot) {
++            if (at ^ va) & !0xfff == 0 && whose(slot) {
+                 *slot = EMPTY;
+             } else {
+                 self.large[usize::from(slot.page.size == Size::Huge)] |= large_bit(slot.page.size, at);

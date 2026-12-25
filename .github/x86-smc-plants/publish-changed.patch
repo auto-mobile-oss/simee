@@ -1,0 +1,11 @@
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -205,7 +205,7 @@
+         }
+ 
+         let mut books = self.books();
+-        if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
++        if books.frames.get(&key.frame).is_none_or(|f| false && f.changed > source.changes) {
+             return Err(Refused::Changed);
+         }
+         if let Some(b) = self.table.find(packed) {
