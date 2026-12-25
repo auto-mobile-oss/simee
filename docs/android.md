@@ -1078,10 +1078,10 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   lowers the swiping cost and frame times, and the profile gets about a tenth less idle CPU and
   about 17% less swiping CPU, with no more frames and no faster boot or less memory. It is
   a created AVD stays 720x1280 at 60 Hz because apps see the smaller, slower display. **A
-  headless software-mode boot defaults to it** (#1655): with `-no-window`, `CI` set in the
+  headless boot on x86_64 Linux defaults to it** (#1655): with `-no-window`, `CI` set in the
   environment, or no `DISPLAY`/`WAYLAND_DISPLAY`, `emu -avd NAME` boots the guest at 540x960 and
   30 Hz for that boot only and prints which display it chose (`emu: display profile
-  software-lite (...): headless software mode by default (-no-window); -profile full keeps the
+  software-lite (...): the default for a headless boot on x86_64 Linux (-no-window); -profile full keeps the
   AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
   forces the profile on a phone's boot with a window (a TV, watch or other form factor keeps its
   screen and the banner says why), and an AVD that sets its own `hw.lcd.vsync` keeps

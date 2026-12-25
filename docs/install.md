@@ -162,8 +162,9 @@ feature is off the plan has exactly one elevated step,
 behind one UAC prompt that you approve (simee never elevates silently; declining stops the run
 and changes nothing). The downloads (platform-tools and the x86_64 system image, API 36
 google_apis unless `--api` and `--tag` say otherwise) run right after it, without waiting for the
-restart. The run then stops with `needs_restart`: simee never restarts the machine. After you
-restart, run the same command (or `tooling_setup` with the same `plan_token`): what is left runs
+restart. They need the Android SDK license: add `--accept-android-sdk-license` once you have
+[read it](https://developer.android.com/studio/terms), or the run stops with `needs_license`. After the
+downloads the run stops with `needs_restart`: simee never restarts the machine. After you restart, run the same command (or `tooling_setup` with the same `plan_token`): what is left runs
 and what ran reads `already_done`.
 
 Booting an Android guest on Windows isn't supported yet
@@ -185,16 +186,22 @@ sudo usermod -aG kvm $USER                                       # opens /dev/kv
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust; open a new shell after it
 cargo install --locked --git https://github.com/auto-mobile-oss/simee simee simee-emu
 emu -accel-check                                                 # says that KVM is usable, or what to fix
-simee tooling setup --platform android                           # asks once: platform-tools, API 36 google_apis, the renderer
+simee tooling setup --platform android --accept-android-sdk-license   # asks once: platform-tools, API 36 google_apis, the renderer
 simee create Pixel --platform android --system-image 36
 simee boot Pixel
 export PATH=$HOME/Android/Sdk/platform-tools:$PATH               # setup doesn't put adb on the PATH
 adb -s emulator-5554 shell
 ```
 
-CI boots API 36 this way on Ubuntu 24.04 runners, with `emu -provision` and `emu -create-avd` in place
-of the three `simee` commands (`.github/workflows/linux-x86-boot.yml`); this exact list hasn't been
-timed on a fresh host.
+`--accept-android-sdk-license` accepts the
+[Android Software Development Kit License](https://developer.android.com/studio/terms) for what setup
+downloads, so read it first. On an SDK where nobody has accepted it, setup without the flag stops at the
+first download and names the license.
+
+The `user` job of `.github/workflows/linux-x86-boot.yml` runs these `simee` commands on an Ubuntu 24.04
+runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
+`SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` in place of the flag; its other jobs use `emu -provision` and
+`emu -create-avd`. This exact list hasn't been timed on a fresh host.
 
 - No `/dev/kvm` at all: turn on virtualization (VT-x or AMD-V) in the firmware and load the module
   (`sudo modprobe kvm_intel` or `kvm_amd`); a VM needs nested virtualization on its host. Where that

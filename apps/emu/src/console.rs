@@ -58,7 +58,7 @@ pub struct ConsoleInfo {
     /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
     /// asks the balloon for more than this less its headroom, even before the guest says its own.
     pub guest_ram_bytes: u64,
-    /// Software mode (QEMU's TCG): no balloon device, whatever `-balloon` says.
+    /// An x86_64 guest, on simee's own board or QEMU's: no balloon device, whatever `-balloon` says.
     pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
@@ -924,7 +924,9 @@ fn memory(
     let Some(b) = balloon else {
         return match args {
             [] => format!("{}\r\nOK", Report { guest_ram_resident_bytes: guest_resident, ..Report::without_balloon(host_rss) }.to_line()),
-            ["target", ..] if software => "KO: no balloon: software mode has no balloon device (-balloon needs a hypervisor boot)".into(),
+            ["target", ..] if software => {
+                "KO: no balloon: an x86_64 guest has no balloon device; -balloon works only for arm64 guests".into()
+            }
             ["target", ..] => "KO: no balloon: start emu with -balloon to size the guest's memory".into(),
             _ => USAGE.into(),
         };
@@ -2635,9 +2637,9 @@ mod tests {
         let plain = parse(&memory(None, RAM, false, &[], Some(300 << 20), None));
         assert_eq!(plain, Report::without_balloon(Some(300 << 20)));
         assert!(memory(None, RAM, false, &["target", "256"], None, None).contains("start emu with -balloon"));
-        // Software mode takes -balloon but has no device: say so, not "start emu with -balloon".
+        // An x86_64 guest takes -balloon but has no device: say so, not "start emu with -balloon".
         let soft = memory(None, RAM, true, &["target", "256"], None, None);
-        assert!(soft.starts_with("KO: ") && soft.contains("software mode has no balloon"), "{soft}");
+        assert!(soft.starts_with("KO: ") && soft.contains("an x86_64 guest has no balloon device"), "{soft}");
         assert_eq!(parse(&memory(None, RAM, true, &[], None, None)).balloon, Balloon::None);
         // A balloon no driver has taken yet: the target is kept for when one does.
         let b = emu_vmm::virtio::balloon::Control::default();

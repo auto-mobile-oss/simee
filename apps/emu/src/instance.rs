@@ -1194,8 +1194,8 @@ pub struct BootPlan {
     /// The GLES encoder goes over the goldfish `opengles` pipe and the board has no virtio-gpu
     /// (API 32 and older, see [`pipe_gles`]).
     pub pipe_gles: bool,
-    /// An x86_64 image: stock's x86 board under QEMU's TCG (software mode, #55).
-    pub x86: bool,
+    /// An x86_64 image: the x86 board it gets. None for an arm64 image.
+    pub x86_board: Option<X86Board>,
     /// `-net-segment`: the second NIC on a link subnet (#539).
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
@@ -1221,6 +1221,31 @@ pub struct BootPlan {
     /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
     /// unless QEMU emulates the guest's CPU.
     pub timeout_multiplier: u32,
+}
+
+/// What runs an x86_64 image's guest. Finding out asks KVM, so only `-dry-run` does
+/// (`crate::software::x86_board`); the plan of a boot leaves it unpicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(soft), allow(dead_code))]
+pub enum X86Board {
+    /// Not asked, or not a host that boots x86_64 images.
+    #[default]
+    Unpicked,
+    /// simee's own, on KVM (`emu_vmm::x86::android`).
+    Native,
+    /// QEMU's, its CPU on KVM or in TCG (`emu_vmm::soft`).
+    Qemu { kvm: bool },
+}
+
+impl X86Board {
+    fn describe(self) -> &'static str {
+        match self {
+            X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux with KVM, QEMU's without",
+            X86Board::Native => "simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM",
+            X86Board::Qemu { kvm: true } => "QEMU's pc board (8250 UART, RTC), CPU on KVM",
+            X86Board::Qemu { kvm: false } => "QEMU's pc board (8250 UART, RTC), CPU in TCG",
+        }
+    }
 }
 
 impl BootPlan {
@@ -1301,7 +1326,7 @@ impl BootPlan {
             stylus: avd.stylus(),
             dual_mode_mouse: xr && avd.image_feature("VirtioDualModeMouse").unwrap_or(true),
             pipe_gles: pipe_gles(avd),
-            x86: avd.is_x86_64(),
+            x86_board: avd.is_x86_64().then(X86Board::default),
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
@@ -1309,7 +1334,7 @@ impl BootPlan {
             // may differ from the SDK's image (the guest's writes, or an image updated since).
             system_ca: system_ca(avd, &patch_source),
             vendor_fix: emu_avd::vendor_fix::for_image(avd, &patch_source),
-            // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
+            // Neither x86 board has a balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
             gpu_driver: avd.is_x86_64().then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose()).flatten(),
@@ -1496,7 +1521,7 @@ impl BootPlan {
         if self.wifi {
             out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
         }
-        out.push(if self.x86 { "QEMU's pc board (8250 UART, RTC), CPU in TCG" } else { "goldfish battery, PL011, PL031" });
+        out.push(self.x86_board.map_or("goldfish battery, PL011, PL031", X86Board::describe));
         out.extend(["qemud:sensors", "qemud:gps", "qemud:fingerprintlisten", "qemud:camera", "qemud:boot-properties", "clipboard"]);
         if self.xr {
             out.push("qemud:xr_service");
@@ -1546,8 +1571,8 @@ impl std::fmt::Display for BootPlan {
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
         }
         match &self.vendor_fix {
-            Some(Ok(p)) if !p.is_empty() && cfg!(soft) && !system_is_ephemeral(self) => {
-                writeln!(f, "vendor    fix not applied: software mode fixes only an image whose writes are discarded")?
+            Some(Ok(p)) if !p.is_empty() && matches!(self.x86_board, Some(X86Board::Qemu { .. })) && !system_is_ephemeral(self) => {
+                writeln!(f, "vendor    fix not applied: the QEMU board fixes only an image whose writes are discarded")?
             }
             Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
             Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
@@ -1594,7 +1619,7 @@ impl std::fmt::Display for BootPlan {
                 DiskMode::Persistent => "",
                 DiskMode::Ephemeral => " (writes discarded)",
             };
-            match emu_vmm::layout::x86::disk_slot(&d.serial).filter(|_| self.x86) {
+            match emu_vmm::layout::x86::disk_slot(&d.serial).filter(|_| self.x86_board.is_some()) {
                 Some(pci) => writeln!(f, "  {:<9} pci 00:{pci:02x}.0 {}{mode}", d.serial, d.path.display())?,
                 None => writeln!(f, "  {:<9} slot {:<2} {}{mode}", d.serial, d.slot, d.path.display())?,
             }
@@ -2488,7 +2513,7 @@ mod tests {
         // An x86_64 image is looked at too; this one has no vendor partition to fix.
         add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
         let mut p = plan(&s, "x86-35");
-        assert!(p.x86);
+        assert!(p.x86_board.is_some());
         assert!(matches!(&p.vendor_fix, Some(Ok(none)) if none.is_empty()));
         assert!(!software_vendor_fixed(&p));
         let fixed = |what| Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec![what] }));
@@ -4015,7 +4040,18 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         // Interrupt time counts against the thread it interrupts, so real-time throttling works (#5009).
         assert!(x86.cmdline.split(' ').any(|w| w == "tsc=noirqtime"), "{}", x86.cmdline);
         assert_eq!(boot_devices(&x86).as_deref(), Some(emu_vmm::layout::x86::BOOT_DEVICES));
-        assert!(x86.devices().iter().any(|d| d.contains("QEMU")), "{:?}", x86.devices());
+        // What `-dry-run` says runs the guest is what would.
+        let board = |b| {
+            let mut plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+            plan.x86_board = Some(b);
+            plan.devices().join(", ")
+        };
+        assert!(board(X86Board::Native).contains("simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM"));
+        assert!(!board(X86Board::Native).contains("QEMU") && !board(X86Board::Native).contains("TCG"));
+        assert!(board(X86Board::Qemu { kvm: false }).contains("QEMU's pc board (8250 UART, RTC), CPU in TCG"));
+        assert!(board(X86Board::Qemu { kvm: true }).contains("QEMU's pc board (8250 UART, RTC), CPU on KVM"));
+        assert!(x86.to_string().contains("simee's own on x86_64 Linux with KVM, QEMU's without"), "{x86}");
+        assert!(arm.to_string().contains("PL011") && !arm.to_string().contains("x86 board"), "{arm}");
         assert!(x86.to_string().contains("userdata  pci 00:05.0 "), "{x86}");
         assert_eq!(boot_devices(&arm).as_deref(), Some("a003600.virtio_mmio"));
         // The display's refresh rate is the AVD's `hw.lcd.vsync`, as stock reads it.

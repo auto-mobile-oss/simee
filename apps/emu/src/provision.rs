@@ -257,6 +257,9 @@ fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
     println!("installing QEMU {} {} ({}, {})", pin.qemu, pin.release, asset.file, emu_sdk::format_size(asset.size));
     let bin = sdk.install_qemu(&pin, host, &qemu::base_url())?;
     println!("installed QEMU at {}", bin.display());
+    if crate::software::env_qemu_set() {
+        eprintln!("emu: EMU_QEMU names another QEMU, which can't run the guest, and it wins over this one: unset EMU_QEMU");
+    }
     Ok(())
 }
 

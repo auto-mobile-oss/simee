@@ -60,12 +60,14 @@ watcher=$!
 echo "::group::Set up"
 run accel.txt 30 "$emu" -accel-check
 # As a person's yes to the plan it prints: the plan's token.
-timeout 60 "$simee" tooling setup --platform android --plan --json >"$out/plan.json" </dev/null || fail "no setup plan"
+timeout 60 "$simee" tooling setup --platform android --plan --json >"$out/plan.json" </dev/null || fail "no setup plan (exit $?)"
 cat "$out/plan.json"
 token=$(field "$out/plan.json" plan_token)
 [ -n "$token" ] || fail "the setup plan has no token"
-timeout 1200 "$simee" tooling setup --platform android --plan-token "$token" --json >"$out/setup.json" </dev/null || fail "setup failed"
+rc=0
+timeout 1200 "$simee" tooling setup --platform android --plan-token "$token" --json >"$out/setup.json" </dev/null || rc=$?
 cat "$out/setup.json"
+[ "$rc" = 0 ] || fail "setup exited $rc (124: not done in 1200 s)"
 # It exits 0 for a run that stopped, too.
 [ "$(field "$out/setup.json" status)" = complete ] || fail "setup didn't complete"
 # The other documented way to the same packages, and the one that can fetch a QEMU.

@@ -49,15 +49,15 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -renderer DIR     load the gfxstream renderer from DIR (a lib64 with libgfxstream_backend); also
                     SIMEE_RENDERER=DIR. Wins over the SDK's and simee's own; a DIR without the
                     library, or built for another architecture, is an error, not a fallback
-  -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
+  -profile NAME     software-lite: a phone whose frames are drawn on the CPU (x86_64 Linux), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
-                    explicit -lcd wins). At boot in software mode it is already the default when
-                    headless (-no-window, CI set, or no display), unless the AVD sets its own
-                    hw.lcd.vsync or screen; the AVD's files are never changed. -profile software-lite
-                    forces it on a phone (other form factors keep their screens), -profile full keeps
-                    the AVD's own display. A boot on the hypervisor (Apple silicon, arm64 Linux) uses
-                    the AVD's own display and refuses -profile software-lite
+                    explicit -lcd wins). At boot on x86_64 Linux, with KVM or without, it is
+                    already the default when headless (-no-window, CI set, or no display), unless
+                    the AVD sets its own hw.lcd.vsync or screen; the AVD's files are never changed.
+                    -profile software-lite forces it on a phone (other form factors keep their
+                    screens), -profile full keeps the AVD's own display. A boot on Apple silicon or
+                    arm64 Linux uses the AVD's own display and refuses -profile software-lite
   -no-golden        with -create-avd: don't boot the image once to keep a settled golden user data
                     (the new AVD first-boots fresh, as stock's does)
   -require-golden   with -create-avd: exit non-zero when the golden user data can't be built or started
