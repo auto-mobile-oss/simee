@@ -1153,7 +1153,10 @@ fn guest_pages(avd: &Avd) -> emu_gfxstream::capset::GuestPages {
     if !avd.is_x86_64() {
         return Default::default();
     }
-    emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), avd.api_level())
+    // Google's archives name minor releases here (`36.1`, `37.2`), which `Avd::api_level` doesn't read.
+    let props = emu_avd::parse_ini(&std::fs::read_to_string(avd.sysdir.join("source.properties")).unwrap_or_default());
+    let api = props.get("AndroidVersion.ApiLevel").and_then(|v| v.split('.').next()?.parse().ok());
+    emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), api)
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
@@ -2562,6 +2565,11 @@ mod tests {
         }
         assert_eq!(pages("x86-15"), (16384, false));
         assert_eq!(pages("x86-16"), (16384, true));
+        for (api, maps_at_start) in [("36.1", true), ("37.2", true), ("35.1", false), ("CANARY", false)] {
+            let props = cmdline("android-36/default/x86_64").with_file_name("source.properties");
+            std::fs::write(props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
+            assert_eq!(pages("x86-16"), (16384, maps_at_start), "{api}");
+        }
         assert_eq!(pages("arm"), (4096, true), "arm64 kernels have real 16 KiB pages");
     }
 
