@@ -81,8 +81,10 @@ mod tests {
         let r = tilted_pen(&samples, 0.5, Duration::from_millis(300)).expect("stroke");
         assert_eq!((r["tool"].as_u64(), r["buttons"].as_u64(), r["tilt"].as_f64()), (Some(2), Some(32), Some(0.5)));
         let events = r["events"].as_array().expect("events");
-        let seen: Vec<(u64, u64, u64)> =
-            events.iter().map(|e| (e["action"].as_u64().expect("action"), e["x"].as_u64().expect("x"), e["at_ms"].as_u64().expect("time"))).collect();
+        let seen: Vec<(u64, u64, u64)> = events
+            .iter()
+            .map(|e| (e["action"].as_u64().expect("action"), e["x"].as_u64().expect("x"), e["at_ms"].as_u64().expect("time")))
+            .collect();
         assert_eq!(seen, [(0, 0, 0), (2, 50, 100), (2, 100, 200), (1, 100, 300)]);
         assert_eq!(events[0]["pressure"], 1.0);
         let tap = tilted_pen(&stylus::tap(5, 6, false, true), 1.0, Duration::ZERO).expect("tap");

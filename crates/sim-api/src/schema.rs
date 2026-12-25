@@ -449,9 +449,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
-        | "display" | "coordinate_space" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
-        | "existing" | "model" => Str,
+        | "display" | "coordinate_space" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network"
+        | "wifi_mode" | "cellular_mode" | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern"
+        | "appearance" | "restore" | "to" | "from" | "existing" | "model" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
@@ -829,8 +829,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
 /// form needs.
-const REQUIRED: &[(&str, &[&str])] =
-    &[("touchpad", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
+const REQUIRED: &[(&str, &[&str])] = &[("touchpad", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
 
 /// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
 /// Android dispatcher reads `package` as `bundle_id` and refuses both at once.

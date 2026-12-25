@@ -100,9 +100,7 @@ fn unenroll_over(
     mut lock: impl FnMut(Value) -> Result<(), String>,
     sleep: fn(Duration),
 ) -> Result<Value, String> {
-    let answer = |before: u64, already: bool| {
-        json!({"action": "unenroll", "enrolled": false, "enrolled_before": before, "enrolled_count": 0, "already": already})
-    };
+    let answer = |before: u64, already: bool| json!({"action": "unenroll", "enrolled": false, "enrolled_before": before, "enrolled_count": 0, "already": already});
     let before = count(guest)?;
     if before == 0 {
         return Ok(answer(0, true));
@@ -361,11 +359,22 @@ mod tests {
             }
         }
         let go = |guest: &Lock| {
-            super::unenroll_over(guest, "4821", |l| { guest.0.borrow_mut().push(l); Ok(()) }, |_| {})
+            super::unenroll_over(
+                guest,
+                "4821",
+                |l| {
+                    guest.0.borrow_mut().push(l);
+                    Ok(())
+                },
+                |_| {},
+            )
         };
         let phone = Lock(RefCell::default(), 2);
         let out = go(&phone).expect("removed");
-        assert_eq!((out["enrolled_before"].as_u64(), out["enrolled_count"].as_u64(), out["already"].as_bool()), (Some(2), Some(0), Some(false)));
+        assert_eq!(
+            (out["enrolled_before"].as_u64(), out["enrolled_count"].as_u64(), out["already"].as_bool()),
+            (Some(2), Some(0), Some(false))
+        );
         assert!(!out.to_string().contains("4821"));
         assert_eq!(*phone.0.borrow(), [json!({"none": true, "old": "4821"}), json!({"pin": "4821"})]);
         let bare = Lock(RefCell::default(), 0);

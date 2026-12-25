@@ -26,7 +26,8 @@ pub fn to_pixels(p: &Value, max: f64, screen: Size) -> Result<Value, String> {
     for (keys, size) in [(["x", "x1", "x2"], screen.width), (["y", "y1", "y2"], screen.height)] {
         for key in keys {
             let Some(v) = p.get(key).filter(|v| !v.is_null()) else { continue };
-            let part = v.as_f64().filter(|n| (0.0..=max).contains(n)).ok_or_else(|| format!("`{key}` must be between 0 and {max}, not {v}"))?;
+            let part =
+                v.as_f64().filter(|n| (0.0..=max).contains(n)).ok_or_else(|| format!("`{key}` must be between 0 and {max}, not {v}"))?;
             out[key] = json!((part / max * size).round().clamp(0.0, (size - 1.0).max(0.0)));
         }
     }

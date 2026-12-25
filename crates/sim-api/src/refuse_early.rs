@@ -389,7 +389,10 @@ pub(crate) fn status_bar_values(p: &Value) -> Result<StatusBarValues, String> {
         sim_core::input_check::status_time(time)?;
     }
     if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
-        return Err("`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)".into());
+        return Err(
+            "`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)"
+                .into(),
+        );
     }
     Ok(StatusBarValues {
         data_network: pick("data_network", debug::DATA_NETWORKS)?,
