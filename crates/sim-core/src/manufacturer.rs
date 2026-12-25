@@ -80,7 +80,9 @@ impl Manufacturer {
         let mut facets = vec![json!({"facet": "keyboard", "profile": self.keyboard, "evidence": evidence})];
         if let Some(id) = self.kill {
             let kill = kill_profile::profile(id)?;
-            facets.push(json!({"facet": "kill", "profile": id, "evidence": kill.evidence.as_str(), "gaps": kill.gaps, "source": kill.source}));
+            facets.push(
+                json!({"facet": "kill", "profile": id, "evidence": kill.evidence.as_str(), "gaps": kill.gaps, "source": kill.source}),
+            );
         }
         if self.display() {
             facets.push(json!({"facet": "display", "cutout": persona.cutout, "nav_mode": persona.nav_mode,

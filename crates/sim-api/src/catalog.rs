@@ -787,7 +787,15 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "integrity" | "manufacturer_profile" | "app_compat" | "app_ops" | "notification_policy" | "notifications" | "notification_post" => Settings,
+        "fault"
+        | "fault_state"
+        | "integrity"
+        | "manufacturer_profile"
+        | "app_compat"
+        | "app_ops"
+        | "notification_policy"
+        | "notifications"
+        | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "screen_awake" => Settings,

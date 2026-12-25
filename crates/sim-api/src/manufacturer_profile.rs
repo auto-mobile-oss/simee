@@ -244,7 +244,10 @@ mod tests {
         phone.cutout = "tall".into();
         let r = phone.run(&dir, &json!({"action": "apply", "oem": "samsung-oneui", "bundle_id": "com.example"})).unwrap();
         assert_eq!((r["status"].as_str(), r["steps"].as_array().unwrap().len()), (Some("applied"), 3), "{r}");
-        assert_eq!((phone.keyboard.as_str(), phone.killed.as_deref(), phone.cutout.as_str()), ("samsung", Some("samsung-sleeping"), "hole"));
+        assert_eq!(
+            (phone.keyboard.as_str(), phone.killed.as_deref(), phone.cutout.as_str()),
+            ("samsung", Some("samsung-sleeping"), "hole")
+        );
         let r = phone.run(&dir, &json!({"action": "apply", "oem": "motorola", "bundle_id": "com.example"})).unwrap();
         assert_eq!(r["replaced"], "samsung-oneui");
         assert_eq!((phone.killed.as_deref(), phone.cutout.as_str()), (Some("motorola-adaptive"), "tall"), "One UI's display is gone");

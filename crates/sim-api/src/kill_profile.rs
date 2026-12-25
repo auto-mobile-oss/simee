@@ -33,7 +33,13 @@ pub(crate) fn catalog() -> Value {
 }
 
 /// Runs the profile's steps, stopping at the first that fails.
-pub(crate) fn run_profile(sh: &impl Shell, record_path: Option<&Path>, profile: &Profile, package: &str, on: bool) -> Result<Value, String> {
+pub(crate) fn run_profile(
+    sh: &impl Shell,
+    record_path: Option<&Path>,
+    profile: &Profile,
+    package: &str,
+    on: bool,
+) -> Result<Value, String> {
     let mut run_it = Run { sh, record_path, package, ran: Vec::new(), wait: std::thread::sleep };
     let (mut steps, mut results) = (Vec::new(), Vec::new());
     for act in profile.steps_for(on) {
