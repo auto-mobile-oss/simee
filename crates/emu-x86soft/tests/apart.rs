@@ -26,7 +26,17 @@ static ALONE: Mutex<()> = Mutex::new(());
 
 /// What the kernel lists as the CPUs this process may run on: "0-3,8".
 fn allowed() -> String {
-    let status = std::fs::read_to_string("/proc/self/status").expect("Linux");
+    listed("/proc/self/status")
+}
+
+/// Those that this thread may run on.
+fn own_cpus() -> String {
+    let list = cpus(&listed("/proc/thread-self/status"));
+    list.iter().map(usize::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn listed(status: &str) -> String {
+    let status = std::fs::read_to_string(status).expect("Linux");
     status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).expect("a list").trim().to_string()
 }
 
@@ -35,17 +45,18 @@ fn cpus(list: &str) -> Vec<usize> {
     list.split(',').flat_map(|r| r.split_once('-').map_or_else(|| number(r)..=number(r), |(a, b)| number(a)..=number(b))).collect()
 }
 
-/// The first vCPU is `ahead` counts ahead, and `cpus` of them read in turns, `rounds` times each. How often one read less than the one before it
-/// had, and by how much at most.
+/// The first vCPU is `ahead` counts ahead, and `cpus` of them read in turns, `rounds` times each. The least that a read was more than the one
+/// before it: below zero, time went back.
 ///
 /// Not under a lock: who gives it up takes it again before anybody else sees that, so hardly a read would follow another vCPU's.
-fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64, u64) {
-    let (turn, last, most, count) = (word(1), word(1) + 8, word(2), word(3));
+fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
+    // Each in a line of its own, so that who waits for its turn doesn't keep the value from who has it.
+    let (turn, last, least, changed) = (word(1), word(2), word(3), word(4));
     let g = smp(mode, Size::cpus(cpus), |a| {
-        let (mut again, mut good, mut less) = (a.create_label(), a.create_label(), a.create_label());
+        let (mut again, mut more) = (a.create_label(), a.create_label());
         meet(a, word(0), cpus)?;
         a.mov(r14d, rounds)?;
-        // No `pause`: the runtime's answer to it takes far longer than the two reads may be apart.
+        // No `pause`: the runtime's answer to it takes far longer than two reads may be apart.
         a.set_label(&mut again)?;
         a.cmp(dword_ptr(turn), r15d)?;
         a.jne(again)?;
@@ -58,23 +69,18 @@ fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64,
                 a.rdtsc()?;
                 a.mov(rsi, 0x1234_5678_9abc_def0u64)?;
                 a.sub(rcx, rsi)?;
-                a.add(qword_ptr(count + 8), rcx)?;
+                a.add(qword_ptr(changed), rcx)?;
             }
             Read::Rdtscp => a.rdtscp()?,
         }
         a.shl(rdx, 32)?;
         a.or(rax, rdx)?;
         a.mov(qword_ptr(last), rax)?;
-        a.cmp(rax, rbx)?;
-        a.jae(good)?;
-        a.inc(qword_ptr(count))?;
-        a.sub(rbx, rax)?;
-        a.cmp(rbx, qword_ptr(most))?;
-        a.jbe(less)?;
-        a.mov(qword_ptr(most), rbx)?;
-        a.set_label(&mut less)?;
-        a.nop()?;
-        a.set_label(&mut good)?;
+        a.sub(rax, rbx)?;
+        a.cmp(rax, qword_ptr(least))?;
+        a.jge(more)?;
+        a.mov(qword_ptr(least), rax)?;
+        a.set_label(&mut more)?;
         a.lea(ecx, dword_ptr(r15 + 1))?;
         a.xor(edx, edx)?;
         a.cmp(ecx, cpus as i32)?;
@@ -84,18 +90,23 @@ fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64,
         a.jnz(again)?;
         finish(a, cpus)
     });
+    g.word(least, i64::MAX as u64);
     let mut boot = boot_state();
     boot.msr.tsc_offset = ahead;
     g.machine.set_boot_state(boot).expect("before it runs");
     g.run();
-    assert_eq!(g.peek(count + 8), 0, "{mode:?}: rdtsc changed rcx");
-    (g.peek(count), g.peek(most))
+    assert_eq!(g.peek(changed), 0, "{mode:?}: rdtsc changed rcx");
+    g.peek(least) as i64
+}
+
+/// Lets a thread of this process run only on the CPUs of the list `on`.
+fn put(on: &str, thread: &str) {
+    Command::new("taskset").args(["-cp", on, thread]).output().expect("util-linux has it");
 }
 
 /// Runs `what` while this process's threads go from one CPU to the next, hundreds of times a second.
 fn while_moving<T>(what: impl FnOnce() -> T) -> T {
     let (stop, list) = (AtomicBool::new(false), allowed());
-    let put = |on: &str, thread: &str| Command::new("taskset").args(["-cp", on, thread]).output().expect("util-linux has it");
     let threads = || -> Vec<String> {
         let all = std::fs::read_dir("/proc/self/task").expect("Linux").flatten();
         all.filter_map(|t| t.file_name().into_string().ok()).collect()
@@ -131,23 +142,37 @@ fn stand_in(waits: bool) -> bool {
     true
 }
 
-/// By how much a vCPU has to be ahead for time to go back, without a wait; with it that is nowhere near enough.
+/// One vCPU is ahead by a little more than the least time from one's read to the other's. Without a wait time goes back then.
 #[test]
 fn a_wait_hides_that_cpus_are_apart() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let rounds = times(100_000);
+    if !stand_in(false) {
+        return;
+    }
+    // On two CPUs, always the same: how long a word takes is up to where the threads are, and the host's own may be apart. They get
+    // theirs from this one.
+    let two = cpus(&allowed())[..2].iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+    thread::scope(|scope| scope.spawn(|| on_two(&two)).join()).expect("it holds");
+}
+
+fn on_two(cpus: &str) {
+    let me = std::fs::read_link("/proc/thread-self").expect("Linux");
+    put(cpus, me.file_name().and_then(|n| n.to_str()).expect("a number"));
+    assert_eq!(own_cpus(), cpus, "taskset moved it");
     // The interpreter takes far longer from one read to the next.
     let mode = Mode { engine: Engine::Translate, mixed: false };
     for read in [Read::Fenced, Read::Rdtscp] {
-        if !stand_in(false) {
-            return;
-        }
-        let ahead = (0..100).map(|n| 8 * n).find(|&ahead| behind(mode, 4, read, rounds, ahead).0 != 0);
-        let ahead = ahead.expect("time doesn't go back however far a vCPU is ahead, so this test sees nothing");
-        stand_in(true);
-        let more = ahead + 24;
-        println!("{read:?}: goes back from {ahead} on; with a wait and {more}: {:?}", behind(mode, 4, read, rounds, more));
-        assert_eq!(behind(mode, 4, read, 4 * rounds, more), (0, 0), "{read:?}, {more} ahead");
+        // Each time with new threads, so each of them was on each of the CPUs.
+        let of = |waits, ahead| {
+            stand_in(waits);
+            (0..8).map(|_| least(mode, 2, read, times(100_000), ahead)).min().expect("eight")
+        };
+        let takes = of(false, 0);
+        let ahead = u64::try_from(takes).expect("the host's CPUs aren't that much apart") + 30;
+        let (without, with) = (of(false, ahead), of(true, ahead));
+        println!("{read:?}: {takes} counts from read to read; {ahead} ahead: {without} without a wait, {with} with it");
+        assert!(without < 0, "{read:?}: time doesn't go back with a vCPU {ahead} ahead, so this test sees nothing");
+        assert!(with >= 0, "{read:?}, {ahead} ahead: time goes back by {}", -with);
     }
 }
 
@@ -159,7 +184,8 @@ fn time_never_goes_back_in_any_mode() {
     }
     for (mode, vcpus) in modes().into_iter().flat_map(|mode| [(mode, 2), (mode, 4)]) {
         for read in [Read::Fenced, Read::Rdtscp] {
-            assert_eq!(behind(mode, vcpus, read, times(50_000), 60), (0, 0), "{mode:?}, {vcpus} vCPUs, {read:?}");
+            let least = least(mode, vcpus, read, times(50_000), 60);
+            assert!(least >= 0, "{mode:?}, {vcpus} vCPUs, {read:?}: time goes back by {}", -least);
         }
     }
 }
@@ -174,8 +200,8 @@ fn time_never_goes_back_on_a_thread_that_moves() {
         }
         for (mode, read) in modes().into_iter().flat_map(|mode| [(mode, Read::Fenced), (mode, Read::Rdtscp)]) {
             let rounds = times(if mode.engine == Engine::Translate { 2_000_000 } else { 100_000 });
-            let went = while_moving(|| behind(mode, 1, read, rounds, 0));
-            assert_eq!(went, (0, 0), "{mode:?}, {read:?}, waits: {waits}");
+            let least = while_moving(|| least(mode, 1, read, rounds, 0));
+            assert!(least >= 0, "{mode:?}, {read:?}, waits: {waits}: time goes back by {}", -least);
         }
     }
 }
