@@ -29,7 +29,7 @@ pub mod run;
 
 pub use cond::{DeviceFacts, Guard, When};
 pub use include::{FsLoader, Loader, MAX_INCLUDE_DEPTH};
-pub use map::{Call, MappedStep, Resolve, Section, Target};
+pub use map::{Call, MappedStep, Resolve, Section, Space, Target};
 
 /// The most steps and devices a plan may have. A plan is data from outside; these keep one file
 /// from making validation or mapping allocate without bound.

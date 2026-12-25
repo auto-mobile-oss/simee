@@ -304,7 +304,9 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
         // `network_state` answers the shape `profile` (outputs.rs); airplane mode is its `offline`.
         assert_eq!(state["profile"]["offline"], true, "airplane mode reads as offline: {state}");
         let off = run(&["--airplane", "false", "--wifi", "true", "--backend", backend]);
-        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), true.into()), "{off}");
+        // simee's emulator has no Wi-Fi radio by default: the call says so, and Wi-Fi stays off.
+        let radio = !off["warning"].as_str().is_some_and(|w| w.contains("no Wi-Fi radio"));
+        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), radio.into()), "{off}");
     }
 }
 
@@ -674,6 +676,13 @@ fn users_getprop_and_root_exec_by_either_backend() {
         assert!(all["count"].as_u64().is_some_and(|n| n > 100), "{backend}: {}", all["count"]);
     }
     assert_eq!(ok(&["getprop", &avd, "ro.build.version.sdk", "--value"]).trim(), sdk.trim());
+    // A Play Store image has no root: refused with the reason, never run as the shell user.
+    if ok(&["getprop", &avd, "ro.build.type", "--value"]).trim() == "user" {
+        let refused = sim(&["exec", &avd, "--root", "id", "-u"]);
+        let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(!refused.status.success() && refused.stdout.is_empty() && why.contains("ro.build.type=user"), "{why}");
+        return;
+    }
     assert_eq!(ok(&["exec", &avd, "--root", "id", "-u"]).trim(), "0");
 }
 
@@ -763,7 +772,8 @@ fn logs_buffers_since_and_clear_by_either_backend() {
     let auto = call(serde_json::json!({"device": avd, "buffer": "crash"})).expect("auto");
     assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30: {auto}");
     let plain = call(serde_json::json!({"device": avd, "lines": 5})).expect("plain");
-    assert!(plain.is_array(), "a call without backend, buffer, since or clear keeps its list: {plain}");
+    // One shape for every call (#4206).
+    assert!(plain["cleared"] == false && (1..=5).contains(&lines(&plain).len()), "a plain read is the last lines: {plain}");
 }
 
 /// `observe` and `watch` through simee's UiAutomation server (#2104), no APK installed, in the
@@ -1611,7 +1621,10 @@ fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, params: serde_json::Value| {
         let mut p = params;
-        p["device"] = serde_json::json!(avd);
+        // `devices` lists them all and takes no `device`.
+        if method != "devices" {
+            p["device"] = serde_json::json!(avd);
+        }
         sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
     };
     let skew = |c: &serde_json::Value| c["skew_s"].as_i64().unwrap_or_else(|| panic!("skew_s: {c}"));
@@ -1925,7 +1938,8 @@ fn launch_works_right_after_a_language_change() {
     let Some(avd) = avd() else { return };
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
-    let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"].clone();
+    // Read as the list of languages, set as one.
+    let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"][0].clone();
     for value in [json!("de-DE"), before] {
         let set = call("locale", json!({"device": avd, "setting": "language", "value": value})).expect("set the language");
         let opened = call("launch", json!({"device": avd, "bundle_id": "com.android.settings"}));

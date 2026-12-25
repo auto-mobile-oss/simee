@@ -57,7 +57,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
-         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), free \
+         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
          disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status. `simee doctor` renders it",
@@ -1328,6 +1328,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          it, most frequent first. Needs no device",
     ),
     (
+        "record_calls",
+        "device, action(begin|status|end), name?; iOS: set?",
+        "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device \
+         that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an \
+         element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the \
+         plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has \
+         no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the \
+         desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps",
+    ),
+    (
         "plan_cancel",
         "run",
         "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. \
@@ -1372,6 +1382,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Renders a demo clip (#3605, docs/demos.md) to the MP4 `out`, `quality` `final` (1280x720, 30 fps; default) or `draft` (320x180, 15 fps): the clip's `scene` steps on the software \
          scene renderer from the default scene (`spin`, `focus` and the other `scene_play` changes; a step's value is `with.value`, `degrees` for `spin`), `duration_s` long, with no device or GPU. \
          A clip that needs a device or macOS is refused, naming what it needs. The same clip and quality give the same bytes. `out` must be a new .mp4 (`overwrite: true` replaces one); a relative `out` or `clip` is from the server's directory. `dry_run` plans the frames and writes nothing. Answers {clip, frames, fps, path, bytes}",
+    ),
+    (
+        "build_app",
+        "project, tool?(auto|xcode|gradle|bazel), target_os?(ios|tvos|watchos|visionos|android), configuration?, timeout_s?(1200), scheme?, simulator?, derived_data?, module?, variant?, target?",
+        "Builds a project's app with its own build tool and answers the artifact, for `install` (#4784): {status: built|failed|timeout|no_artifact, built, tool, target_os, artifact, artifacts: [path], errors: [line], \
+         exit_code, duration_ms, command, output (its end), output_truncated}. A build that fails answers normally with `built: false`, `errors` (its first error lines, else its last lines) and the envelope's `failure`. \
+         `project` is the project's directory, or its .xcodeproj or .xcworkspace. The tool is the one `tool` names, else the one an option belongs to, else the only one the directory shows. \
+         Xcode (macOS) builds `scheme` unsigned for `target_os`'s (ios) simulator, any or the one whose UDID is `simulator`, in `configuration` (Debug), with derived data in `derived_data` (`build/SimeeDerivedData` beside the project). \
+         Gradle runs `<module>:assemble<Variant>` (module `app`, variant `debug`) with the project's wrapper and answers that variant's APKs, newest first (`debug` answers every flavor's; an unsigned one can't be installed and isn't answered). \
+         Bazel builds the label `target` with `--config=<configuration>` (default: `android` where the workspace defines it), and gives a `.app` when `target_os` is an Apple one. \
+         One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
     ),
     (
         "host_test",
@@ -1776,8 +1797,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("clear_status_bar", "device; iOS: set?", "Remove status bar overrides (Android: leaves demo mode)"),
     (
         "content_size",
-        "device, size; iOS: set?",
-        "Dynamic Type size (name or 0-11). Android: `settings put system font_scale` at the size's scale (large 1.0, \
+        "device, size?; iOS: set?",
+        "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, \
          extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to \
          delete it; returns {size, font_scale, commands} as read back",
     ),
@@ -1975,14 +1996,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "jobs",
-        "device, bundle_id?, run?, force?, backend?(auto|native|stock)",
-        "Android's scheduled jobs (#2513), from `dumpsys jobscheduler`: each job's id, user, package, service, whether WorkManager \
-         schedules it (the worker class isn't in the dump), periodic interval and flex, required and unsatisfied constraints, \
+        "device, bundle_id?, workers?, run?, run_worker?, namespace?, user?, force?, backend?(auto|native|stock)",
+        "Android's scheduled jobs (#2513), from `dumpsys jobscheduler`: each job's id, namespace (API 34+), user, package, service, whether WorkManager \
+         schedules it (with its worker_class when the log has WorkManager's diagnostics, which may be from an earlier call), periodic interval and flex, required and unsatisfied constraints, \
          network type, and the time until it may first run and its deadline in ms (negative: already eligible or overdue), and \
          whether it is pending or running. `bundle_id` limits the list to one app. With `run` (a job id; needs `bundle_id`) it \
          starts that job now with `cmd jobscheduler run` and returns once it started, not finished; `cmd` exits 0 when it refuses, \
          so the output is read: a job whose constraints aren't met is an error that names `force: true`, which runs it anyway \
-         (`-f`). Listing reads the dump the guest prints from API 29 on; older images may not parse. adb only so far (`backend: \
+         (`-f`). simee finds the job's namespace and user; `namespace` or `user` picks one when an id is used twice. `workers: true` (with `bundle_id`) asks \
+         the app's WorkManager (2.4+) for its work: workers, each {work_id, worker (the class), job_id, state, unique_name, tags}; the app runs a small \
+         diagnostics worker to answer. `run_worker` runs the job of one worker, named by its class, simple class name, tag or unique name. Listing reads the dump the guest prints from API 29 on; older images may not parse. adb only so far (`backend: \
          native`, the app_process server's JobScheduler reads, is refused). Not on iOS",
     ),
     (
@@ -2059,7 +2082,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
          and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is \
          required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before \
-         anything is sent. Returns {id, revision, device_revision}. A device's own conflict answer comes back as its error text. \
+         anything is sent. Returns {id, revision, device_revision}. A /state patch is refused when the user changed any value since, \
+         with what changed and the revision to rebuild on. \
          dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host \
          knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and \
          its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \
@@ -2135,14 +2159,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "accessibility",
         "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, \
-         magnification?, extra_dim?; iOS: voiceover?, set?",
+         magnification?, extra_dim?; Android: talkback?; iOS: voiceover?, set?",
         "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one \
-         back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: \
+         back, returning {blocking_prompt?, fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: \
          boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an \
          error. Android over adb: text_size (a name, 0-11 or reset, as content_size), bold_text (`font_weight_adjustment` \
          300, API 31+), increase_contrast (as the method of that name), reduce_motion (animation scales 0; partial: an app \
          reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the \
-         daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. \
+         daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency; \
+         talkback (the screen reader, beside any other accessibility service; it must run, or have ended, within 10 s; blocking_prompt: {package, activity} \
+         is the permission prompt it raised, which stays until answered: tap one of its buttons). \
          invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames \
          (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and \
          reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade) and voiceover (its service must run, or have ended, within 10 s; the first \
@@ -2695,6 +2721,46 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
+    // An app's screens and the ways between them, from its accessibility tree (#4035).
+    (
+        "nav_graph",
+        "device, action?(read|record|stop|clear), bundle_id?; iOS: set?",
+        "The screens of an app that simee has seen and the calls that led from one to the next, for the app in front or bundle_id. \
+         Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab, window or activity), not the app's own route. \
+         explore learns by itself; record starts learning from every tap, swipe, button, key, link and launch sent to this device by any caller, each \
+         taking two or three screen reads longer, until stop. clear forgets the app. Answers {app, current (the screen in front, null when it isn't known), start, recording, \
+         screens: [{id, source, activity, visits, first_seen_ms, last_seen_ms}], transitions: [{id, from, to, method, params, replayable, count, failures, \
+         last_seen_ms}]}. A tap at pixels is kept as the element's selector. Typed text and a link's query aren't kept, and such a transition isn't replayable. Kept per app \
+         under `<state dir>/nav/screens/`, for every device of the platform",
+    ),
+    (
+        "navigate_to",
+        "device, screen | via, bundle_id?, timeout_ms?(30000, at most 300000); iOS: set?",
+        "Goes to a screen nav_graph knows by replaying the calls that led there: the cheapest known way, which may go back the way a tap came or start the app again. \
+         Each step's screen is read; one that ends elsewhere is counted against that transition and the way is planned again from there. An element off the screen is scrolled to. \
+         via: a transition's id, to go to where it starts and through it alone. The app (bundle_id, else the one in front) is launched when it isn't in front. \
+         Answers {reached, screen, current, path: the screens passed, steps, duration_ms, error? when it wasn't reached}",
+    ),
+    (
+        "explore",
+        "device, bundle_id?, max_interactions?(50, at most 1000), timeout_ms?(300000, at most 3600000), strategy?(weighted|breadth-first|depth-first), \
+         mode?(hybrid|discover|validate), reset?, reset_every?, dry_run?; iOS: set?",
+        "Presses its way through an app and keeps the screens it finds for nav_graph and navigate_to. It really presses: a button that sends, buys or deletes does so. \
+         It leaves text fields and switches alone, answers permission prompts with accept, goes back from a screen with nothing left to press, and starts the app again when it leaves it. \
+         strategy: weighted (score, novelty and coverage), breadth-first (the best score) or depth-first (what was never pressed first). mode discover favors what is new; validate \
+         replays each known transition instead and says which still hold. reset starts the app again every reset_every interactions (15). dry_run sends nothing and answers what it would press \
+         first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, \
+         from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]}",
+    ),
+    // The open share sheet (#4100).
+    (
+        "share_sheet",
+        "device, action(list|select|dismiss), label?, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, \
+         suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id \
+         (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. \
+         Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
+    ),
     // A form in one call (#4776).
     (
         "set_ui_state",
@@ -2911,11 +2977,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
-        "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
+        "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: bundle_id?, port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
          host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, \
          and without host the system's own calls use up the limit too. \
          On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
+         bundle_id: shape only this app and its extensions (processes whose id starts with this one and a dot), in its own processes: it needs inject and no proxy (so proxy defaults to false with it), \
+         starts from an empty profile when the one in force is for another app or the whole device, and preset none ends it (for an app that isn't shaped it changes nothing). \
+         An app already running when the shaper is injected has to be launched again; a web view's pages and background URL sessions load in system processes, which it doesn't shape. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
          loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
@@ -3224,13 +3293,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, path?(.wav); iOS: mute?, set?",
         "Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host \
          meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file \
-         of simee's that the stop measures and removes); one capture per device; simee's emu only",
+         of simee's that the stop measures and removes); one capture per device; simee's emu only. iOS needs the System Audio \
+         Recording permission for the app that started simee; without it a tap starts and is silent, and macOS has no public way \
+         to read it, so `permission` {name, state: granted|likely_missing|unknown, note} is inferred: likely_missing (with a \
+         `warning` that says how to allow it) when the device played for 1 s and only digital silence came",
     ),
     (
         "audio_capture_stop",
         "capture_id",
         "Stop a capture: frames, sample_rate, duration_ms, rms, peak, dbfs, path. Android adds channels, dropped_frames, \
-         format and peak_hz (the strongest tone's frequency, null for silence)",
+         format and peak_hz (the strongest tone's frequency, null for silence). iOS: the file runs from the start to the stop, \
+         with silence for time no audio came (silence_ms; rms and dbfs leave it out); gaps [{start_ms, duration_ms}] (the first \
+         64; gap_count is all of them) are the times the tap didn't cover the device while it was rebuilt for a changed set of \
+         audio apps; degraded {since_ms, failures, message} when it couldn't be rebuilt; permission and warning as \
+         audio_capture_start's",
     ),
     (
         "audio_mute",
@@ -3287,7 +3363,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
          the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
          last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
-         nothing was)",
+         nothing was). warning says what was wrong with an iOS tap meanwhile: dropped audio, a tap that couldn't be rebuilt, or \
+         silence that looks like a missing System Audio Recording permission; null otherwise",
     ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
@@ -3955,7 +4032,11 @@ const ALL_PLATFORMS: &[&str] = &[
     "hit_test",
     // A wait on observe's reads (#4768).
     "wait_for",
+    "nav_graph",
+    "navigate_to",
+    "explore",
     "set_ui_state",
+    "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
     "act",
@@ -4027,6 +4108,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "plan_status",
     "plan_runs",
     "plan_cancel",
+    // The calls made on a device as such a plan (`record_calls.rs`, #4783).
+    "record_calls",
     // A folder of plans run in order with one report; `plan_list` names what is there (`plan_suite.rs`, #4118).
     "plan_suite",
     "plan_list",
@@ -4038,6 +4121,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
+    // A project's app from Xcode, Gradle or Bazel, no device (`build_app.rs`, #4784).
+    "build_app",
     "session_open",
     "session_close",
     "sessions",
@@ -6117,12 +6202,15 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // A folder of plans, each run as `plan_run` does; `plan_list` reads files and needs no device (#4118).
         m if crate::plan_runs::is_method(m) => crate::plan_runs::call(p),
+        // Keeps the calls made on a device, for a plan (#4783).
+        m if crate::record_calls::is_method(m) => crate::record_calls::call(s, p),
         m if crate::plan_suite::is_method(m) => crate::plan_suite::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
+        "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
@@ -6528,6 +6616,44 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// a retried tap, a system alert policy). A call that asks nothing, on a host with no policy set,
 /// goes straight through.
 fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // An app's screens (#4035): read by this session's `observe`, reached by its gestures.
+    if crate::navigation::is_method(method) {
+        let req = crate::navigation::Request::parse(method, p)?;
+        let (platform, _) = resolve(s, p)?;
+        let device = crate::lease::device_key(s, p)?;
+        let store = crate::navigation::Store::of_state_dir()?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::navigation::run(&mut live, platform, store, &device, p, req);
+    }
+    // A call on a device whose screens are being learned: sent as it is, and where it led is kept.
+    if let Some(store) = crate::navigation::recorded(method, || crate::lease::device_key(s, p).ok()) {
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::navigation::send_recorded(&mut live, platform, store, method, p);
+    }
+    // The caller's own calls on a device `record_calls` records (#4783), before an element becomes a point.
+    let _entered = crate::record_calls::enter();
+    let recorded = crate::record_calls::before(s, method, p);
+    let outcome = around(s, method, p);
+    crate::record_calls::after(recorded, method, p, outcome.is_ok());
+    outcome
+}
+
+fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // A wait on the screen (#4768): reads by this session's `observe`.
     if method == "wait_for" {
         let req = crate::wait_for::Request::parse(p)?;
@@ -6541,6 +6667,20 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: true,
         };
         return crate::wait_for::run(&mut live, &req);
+    }
+    // The open share sheet (#4100): read by this session's `observe`, worked by its gestures.
+    if method == "share_sheet" {
+        let req = crate::share_sheet::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        return crate::share_sheet::run(&mut live, platform, p, &req);
     }
     // A form (#4776): read by this session's `observe`, set by its gestures.
     if method == "set_ui_state" {
@@ -10086,6 +10226,10 @@ pub(crate) mod tests {
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
         (
+            "build_app",
+            "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
+        ),
+        (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",
         ),
@@ -10126,6 +10270,19 @@ pub(crate) mod tests {
         (
             "wait_for",
             "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
+        ),
+        (
+            "nav_graph",
+            "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
+        ),
+        (
+            "navigate_to",
+            "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
+        ),
+        ("explore", "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app"),
+        (
+            "share_sheet",
+            "reads through the device's UI reader, which the shared fake adb can't run: share_sheet_tests.rs runs it on a fake sheet",
         ),
         (
             "set_ui_state",

@@ -42,6 +42,33 @@ pub enum Resolve {
     /// Fill `shapes[0].bounds` (`x`, `y`, `width`, `height`) with the bounds of the element the
     /// selector finds in the `a11y_tree`: `highlight` circles an element, not a point.
     ShapeBounds { selector: Map<String, Value> },
+    /// The call's points (`x`, `y`, or a swipe's `x1`, `y1`, `x2`, `y2`) are in `space`: turn them into
+    /// pixels of the screen the step runs on (`tapAt`, `swipeAt`, #4783).
+    Points { space: Space },
+}
+
+/// What a `tapAt` or `swipeAt` step's coordinates count: AutoMobile's `coordinateSpace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    /// `absolute`, the default: Android's pixels, iOS's points.
+    Native,
+    /// 0 to 1 across the screen.
+    Normalized,
+    /// 0 to 100 across the screen.
+    Percent,
+}
+
+impl Space {
+    /// `v` along a side of `side` pixels, `scale` pixels to a point on iOS (1 on Android), as the
+    /// pixel it names; the far edge is the last pixel.
+    pub fn pixel(self, v: f64, side: i64, scale: f64) -> i64 {
+        let px = match self {
+            Space::Native => return (v * scale).round() as i64,
+            Space::Normalized => v * side as f64,
+            Space::Percent => v / 100.0 * side as f64,
+        };
+        (px.round() as i64).clamp(0, (side - 1).max(0))
+    }
 }
 
 /// One call of a `sim-api` method.
@@ -322,6 +349,8 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
             vec![call("terminate", object(json!({"bundle_id": id})))]
         }
         "tapOn" | "tapOnText" => tap(plan, target, &mut p)?,
+        "tapAt" => tap_at(&mut p)?,
+        "swipeAt" => swipe_at(&mut p)?,
         "observe" => observe(&mut p)?,
         "inputText" => input_text(plan, target, &mut p)?,
         "sendKeys" => send_keys(&mut p)?,
@@ -591,6 +620,80 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
         .collect())
 }
 
+/// `coordinateSpace` of a `tapAt` or `swipeAt`; a point on another display than the main one is refused.
+fn space(p: &mut Params) -> Result<Space, PlanError> {
+    if let Some(d) = p.text(&["display"])?.filter(|d| !matches!(d.as_str(), "active" | "main")) {
+        return Err(unsupported(
+            p.step.at,
+            &p.step.tool,
+            format!("{} on `display: {d}` is not supported: a plan runs on the main display", p.step.tool),
+        ));
+    }
+    match p.text(&["coordinateSpace"])?.as_deref() {
+        None | Some("absolute") => Ok(Space::Native),
+        Some("normalized") => Ok(Space::Normalized),
+        Some("percent") => Ok(Space::Percent),
+        Some(other) => Err(p.bad(format!("`coordinateSpace` is absolute, normalized or percent, not `{other}`"))),
+    }
+}
+
+/// A coordinate, checked against its space when it is written out.
+fn coordinate(p: &Params, key: &str, v: Option<Value>, space: Space) -> Result<Value, PlanError> {
+    let v = v.ok_or_else(|| p.bad(format!("needs `{key}`")))?;
+    let most = match space {
+        Space::Native => f64::MAX,
+        Space::Normalized => 1.0,
+        Space::Percent => 100.0,
+    };
+    match v.as_f64() {
+        Some(n) if !(0.0..=most).contains(&n) => Err(p.bad(match space {
+            Space::Native => format!("`{key}` is 0 or more"),
+            _ => format!("`{key}` is 0 to {most}"),
+        })),
+        _ => Ok(v),
+    }
+}
+
+/// AutoMobile's `tapAt`: a tap, double tap or long press (`durationMs`, 1000 by default) at a point.
+fn tap_at(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let space = space(p)?;
+    let mut args = Map::new();
+    for key in ["x", "y"] {
+        let v = p.number(&[key])?;
+        args.insert(key.into(), coordinate(p, key, v, space)?);
+    }
+    let held = p.number(&["durationMs"])?;
+    let taps = match p.text(&["action"])?.as_deref() {
+        None | Some("tap") if held.is_some() => return Err(p.bad("`durationMs` goes with `action: longPress`")),
+        None | Some("tap") => 1,
+        Some("doubleTap") => 2,
+        Some("longPress") => {
+            args.insert("hold_ms".into(), held.unwrap_or_else(|| 1000.into()));
+            1
+        }
+        Some(other) => return Err(p.bad(format!("`action` is tap, longPress or doubleTap, not `{other}`"))),
+    };
+    let tap = Call { method: "tap", args, resolve: Some(Resolve::Points { space }) };
+    Ok(vec![tap; taps])
+}
+
+/// AutoMobile's `swipeAt`: one stroke `from` a point `to` another.
+fn swipe_at(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let space = space(p)?;
+    let mut args = Map::new();
+    for (end, xk, yk) in [("from", "x1", "y1"), ("to", "x2", "y2")] {
+        let point = p.selector_field(end)?.ok_or_else(|| p.bad(format!("needs `{end}`: {{x, y}}")))?;
+        for (axis, key) in [("x", xk), ("y", yk)] {
+            let v = point.get(axis).filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.starts_with("${"))).cloned();
+            args.insert(key.into(), coordinate(p, &format!("{end}.{axis}"), v, space)?);
+        }
+    }
+    if let Some(ms) = p.number(&["durationMs"])? {
+        args.insert("duration_ms".into(), ms);
+    }
+    Ok(vec![Call { method: "swipe", args, resolve: Some(Resolve::Points { space }) }])
+}
+
 fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let wait = match p.take(&["waitFor"]) {
         None => None,
@@ -684,7 +787,10 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             }
             Some("key") => {
                 let key = field("key").ok_or_else(|| p.bad("a `key` command needs `key`"))?;
-                calls.extend(ime_key(p, key)?);
+                match sim_core::keys::plan_usage(key) {
+                    Some(usage) => calls.push(call("key", object(json!({"usage": usage})))),
+                    None => calls.extend(ime_key(p, key)?),
+                }
             }
             _ => return Err(p.bad("a command's `action` is type, key or clear")),
         }
@@ -724,15 +830,24 @@ fn press_button(p: &mut Params) -> Result<Vec<Call>, PlanError> {
         "volume_up" | "volume-up" => "volume-up",
         "volume_down" | "volume-down" => "volume-down",
         "power" | "lock" => "lock",
+        // The iPhone's Siri and Action buttons, and a TV remote's.
+        "siri" | "action" | "up" | "down" | "left" | "right" | "select" => b.as_str(),
+        "playPause" => "play-pause",
         other => {
             return Err(unsupported(
                 p.step.at,
                 "pressButton",
-                format!("pressButton `{other}` is not supported (home, back, menu, recents, volume_up, volume_down, power)"),
+                format!(
+                    "pressButton `{other}` is not supported (home, back, menu, recents, volume_up, volume_down, power, siri, action, up, down, left, right, select, playPause)"
+                ),
             ));
         }
     };
-    Ok(vec![call("button", object(json!({"button": button})))])
+    let mut args = object(json!({"button": button}));
+    if let Some(ms) = p.number(&["durationMs"])? {
+        args.insert("hold_ms".into(), ms);
+    }
+    Ok(vec![call("button", args)])
 }
 
 fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError> {

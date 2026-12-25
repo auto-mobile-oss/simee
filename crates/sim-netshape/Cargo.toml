@@ -25,6 +25,7 @@ inspect = ["dep:rustls", "dep:rcgen", "dep:aws-lc-rs", "dep:webpki-roots"]
 
 [dependencies]
 base64.workspace = true
+brotli-decompressor.workspace = true
 flate2.workspace = true
 serde.workspace = true
 # Mock rules (#708): their file, and a body given as JSON.

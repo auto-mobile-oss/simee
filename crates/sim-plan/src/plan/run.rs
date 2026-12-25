@@ -820,6 +820,8 @@ fn no_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<Stri
                 Resolve::Gesture { direction, container, look_for, .. } => {
                     first_unfilled(direction, params).or_else(|| container.iter().chain(look_for).find_map(map))
                 }
+                // Numbers of the screen's size: `args` holds them.
+                Resolve::Points { .. } => None,
             })
         })
         .or_else(|| step.expectations.iter().find_map(|e| unfilled(e, params)))
@@ -862,6 +864,7 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
         Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
+        Resolve::Points { space } => Resolve::Points { space: *space },
         Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
             direction: fill(direction, params),
             container: container.as_ref().map(map),

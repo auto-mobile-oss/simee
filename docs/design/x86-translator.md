@@ -299,6 +299,7 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | PCID, INVPCID, PGE, 1 GiB pages, NX | fewer entries dropped, shorter walks |
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
+| SHA and AES, where the host has both | a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)) |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
 | `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
 
@@ -312,8 +313,8 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 check would have refused, emu's own memory included. Architecturally the check holds. Masking every address
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
-AES-NI, PCLMUL, SHA, BMI and POPCNT's neighbors would run as they are where the host has them. They wait for #4832's
-result: whether an API 30 or 36 image uses them when offered. 32-bit code runs with flat segments; others go to the interpreter.
+SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
+1.5% in use, so they stay out. 32-bit code runs with flat segments; others go to the interpreter.
 
 ## 7. The interpreter, the generator and the truth
 
@@ -422,7 +423,7 @@ pub enum Event { Exception(Exception), /** `int n`, and the length of the instru
 pub struct CodeMode(pub u32);
 /// The CPUID answers and the instructions that go with them.
 #[derive(Clone, Debug)]
-pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64> }
+pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64>, pub sha_aes: bool }
 #[derive(Clone, Copy, Debug)]
 pub struct Leaf { pub leaf: u32, pub subleaf: Option<u32>, pub out: [u32; 4] }
 
@@ -434,6 +435,8 @@ impl CpuState {
 }
 impl CpuModel {
     pub fn android(physical_bits: u8, tsc_hz: Option<u64>) -> CpuModel;
+    /// For a host that has both. The decoder's model is then `Model::ANDROID_SHA_AES`.
+    pub fn with_sha_aes(self) -> CpuModel;
     pub fn cpuid(&self, leaf: u32, subleaf: u32, cpu: u32, cpus: u32) -> [u32; 4];
 }
 ```
@@ -441,14 +444,22 @@ impl CpuModel {
 ```rust
 // ---- emu-x86interp ----
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
+///
+/// No other CPU may see part of an aligned access of 1, 2, 4 or 8 bytes (SDM 11.1.1). A longer one is many elements
+/// of a string instruction: every aligned 8 bytes in it are copied whole, and at its ends the largest aligned pieces.
 pub trait Env {
     /// How many bytes at `at` could be fetched, up to 15 and at least 1.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception>;
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception>;
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception>;
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
-    /// before `f` runs. `f` runs again if another CPU got in between.
+    /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
+    /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
     fn update(&mut self, s: &CpuState, at: u64, size: usize, locked: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception>;
+    /// Whether the page at `at` is plain memory that such an access may touch. A string instruction then
+    /// reads or writes many elements at once in it, up to the page's end. Where the answer is no, which is always safe,
+    /// it makes one access for each element: a device sees them as the guest made them, and a fault is that element's.
+    fn plain(&mut self, _s: &CpuState, _at: u64, _write: bool) -> bool { false }
     fn port_read(&mut self, port: u16, into: &mut [u8]);
     fn port_write(&mut self, port: u16, from: &[u8]);
     /// The MSRs that aren't in `CpuState::msr`: the local APIC's and the TSC deadline.
@@ -469,7 +480,9 @@ pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shutdown;
 
-/// Runs `insn`, which is at RIP. After an error `s` is as before it.
+/// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
+/// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
+/// addresses in 64-bit code the upper halves of its registers are gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
 pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;

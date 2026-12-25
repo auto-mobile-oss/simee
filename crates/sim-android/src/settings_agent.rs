@@ -106,11 +106,12 @@ pub struct Call<'a> {
     pub value: Option<&'a str>,
 }
 
-/// The probe's shell line: the API level, whether this version's dex is on the device, and the
+/// The probe's shell line: the API level, whether this version's dex is on the device (one of 0 bytes
+/// was never written out before the guest stopped, so it isn't), and the
 /// pid file's pid when that process is an agent.
 fn probe_script() -> String {
     format!(
-        "echo api $(getprop ro.build.version.sdk); [ -f {DEVICE_TMP}/{dex} ] && echo pushed; \
+        "echo api $(getprop ro.build.version.sdk); [ -s {DEVICE_TMP}/{dex} ] && echo pushed; \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; \
          cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q {CLASS} && echo pid $p; fi; true",
         dex = dex_name()
@@ -162,7 +163,7 @@ fn unique() -> String {
 fn install_dex_script(pushed: &str) -> String {
     let name = dex_name();
     format!(
-        "mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-settings-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
+        "fsync {pushed} 2>/dev/null; mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-settings-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
     )
 }
 
@@ -598,7 +599,7 @@ mod tests {
     #[test]
     fn the_install_keeps_only_this_versions_dex() {
         let s = install_dex_script("/data/local/tmp/.x");
-        assert!(s.starts_with(&format!("mv -f /data/local/tmp/.x /data/local/tmp/{}", dex_name())), "{s}");
+        assert!(s.contains(&format!("; mv -f /data/local/tmp/.x /data/local/tmp/{}", dex_name())), "{s}");
         assert!(s.contains("simee-settings-*.dex"), "{s}");
     }
 

@@ -294,6 +294,35 @@ simee plan-runs --status failed --limit 20
 The runs are `plan_run`'s records under `<state dir>/broker/plans/`; delete a run's directory to
 forget it.
 
+## Recording calls as a plan (#4783)
+
+`record_calls` keeps the calls made on a device and answers them as a plan, AutoMobile's
+`recordToolCalls`. The calls go through a process that outlives them (`simee serve`, `simee mcp`):
+
+```
+simee record-calls <device> begin --name login
+simee tap <device> --on "Sign in"            # and whatever else the plan should do
+simee record-calls <device> end -o login.yaml
+simee plan-run <another device> login.yaml
+```
+
+- A call that worked and changed the device is a step. So is `wait_for` an element; other reads are
+  not. A call made by another call (a plan's own steps) is not.
+- An element's selector is kept, after an `observe` step that waits for it: 5 s, or the call's
+  `search_ms` when that is longer.
+- A `tap` or `swipe` at a point is a `tapAt` or `swipeAt` with `coordinateSpace: normalized`, a
+  fraction of the screen as it was turned. Prefer a selector: the same fraction of another screen can
+  hold something else.
+- `warnings` name each call a plan has no step for (`location`, `install`, `drag_and_drop`, ...) and
+  each option its step can't hold (`ensure_checked`), so a replay does without them.
+- Typed text is in the plan as it was typed. Before you share a plan, put a `${placeholder}` in place
+  of a password and name it in `secretParameters`.
+- A recording lives in memory: 2000 steps at most, and gone when the process exits.
+
+`plan_run` runs `tapAt` (`tap`, `doubleTap`, `longPress` with `durationMs`) and `swipeAt` whoever wrote
+them. Their `coordinateSpace` is `absolute` (Android's pixels, iOS's points, the default), `normalized`
+(0 to 1) or `percent`.
+
 ## Conditions, included plans and requirements (#4117)
 
 Three keys let one plan cover a phone and a tablet and keep its login steps in one place. `sim-plan`

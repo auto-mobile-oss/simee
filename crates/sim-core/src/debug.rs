@@ -74,6 +74,11 @@ pub const IOS_RADIO_MODES: &[(&str, u64)] = &[("not-supported", 0), ("searching"
 /// The same for [`BATTERY_STATES`].
 pub const IOS_BATTERY_STATES: &[(&str, u64)] = &[("discharging", 0), ("charging", 1), ("charged", 2)];
 
+/// A status bar value as the tables here spell it: `simctl` writes the first of [`RADIO_MODES`] `notSupported`.
+pub fn status_bar_name(name: &str) -> &str {
+    if name == "notSupported" { RADIO_MODES[0] } else { name }
+}
+
 /// Index of `name` in `table`.
 pub fn index_of(table: &[&str], name: &str) -> Option<u64> {
     table.iter().position(|s| *s == name).map(|i| i as u64)

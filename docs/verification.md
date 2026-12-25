@@ -68,7 +68,7 @@ Tools: Charon and Aeneas come from the Aeneas nightly release in `verify/aeneas-
 checked, cached in `target/tools/`); Charon needs the nightly Rust that release names, which the
 script installs with rustup. Lean comes from `verify/lean-toolchain` through
 [elan](https://github.com/leanprover/elan). The first `lake build` fetches Mathlib's prebuilt files
-with `lake exe cache get` and builds Aeneas's Lean library (a few minutes); without that cache
+with `lake exe cache get`, only the modules the proofs reach, and builds Aeneas's Lean library (a few minutes); without that cache
 Mathlib builds from source, which took about 45 minutes on a four-core Linux VM. `repo-rules.toml`'s `aeneas`
 rule keeps the release and `verify/lakefile.lean`'s Aeneas commit the same.
 

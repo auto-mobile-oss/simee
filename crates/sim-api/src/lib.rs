@@ -69,6 +69,7 @@ mod app_list;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
@@ -102,6 +103,7 @@ mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
@@ -131,8 +133,10 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod record_calls;
 mod sdk_request;
 mod session_broker;
+mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -243,6 +247,7 @@ mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

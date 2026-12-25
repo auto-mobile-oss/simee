@@ -129,7 +129,12 @@ impl Sdk {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
-    /// Refuse every new remote connection (`ENETUNREACH`).
+    /// The one app (and its extensions) it shapes; `None` for the whole device. Only the injected
+    /// shaper can tell apps apart, so no proxy goes with it (#4969).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    /// Refuse every new remote connection (`ENETUNREACH`) and end the TCP streams already open
+    /// (`ECONNRESET`).
     pub offline: bool,
     /// Added round-trip latency, applied to the handshake and to each request/response turnaround.
     pub latency_ms: u32,
@@ -257,6 +262,11 @@ impl Profile {
         if up { rule.and_then(|r| r.up_kbps).unwrap_or(self.up_kbps) } else { rule.and_then(|r| r.down_kbps).unwrap_or(self.down_kbps) }
     }
 
+    /// Whether `host` is offline, without building its whole profile.
+    pub fn offline_for(&self, host: &str) -> bool {
+        self.rules.iter().find(|r| r.matches(host)).and_then(|r| r.offline).unwrap_or(self.offline)
+    }
+
     /// The profile in effect for connections to `host`.
     pub fn for_host(&self, host: &str) -> Profile {
         let mut p = self.clone();
@@ -299,7 +309,11 @@ impl Profile {
             }
             s.push('\n');
         }
-        s
+        // A shaper from before #4969 ignores a line it doesn't know, rather than shape every app.
+        match &self.bundle_id {
+            Some(app) => s.lines().map(|l| format!("app {app} {l}\n")).collect(),
+            None => s,
+        }
     }
 
     /// Refuses a profile with an out-of-range value, or a rule without a pattern.
@@ -311,7 +325,11 @@ impl Profile {
     /// Parses the file format back (unknown keys ignored).
     pub fn from_conf(text: &str) -> Self {
         let mut p = Profile::default();
-        for line in text.lines() {
+        for mut line in text.lines() {
+            if let Some((app, rest)) = line.strip_prefix("app ").and_then(|l| l.split_once(' ')) {
+                p.bundle_id = Some(app.to_owned());
+                line = rest;
+            }
             if let Some(rest) = line.strip_prefix("fail ") {
                 p.fail = ProfileFail::from_conf(rest);
                 continue;
@@ -479,6 +497,19 @@ pub fn dylib(sdk: Sdk) -> Result<PathBuf, String> {
     )
 }
 
+/// Whether `scproxy get`'s output is a proxy simee set (`scproxy set`): this host, with one port for
+/// HTTP, HTTPS and SOCKS alike, which another tool's proxy doesn't have.
+pub fn is_simee_proxy(get: &str) -> bool {
+    let value = |key: &str| {
+        let line = get.lines().map(str::trim).find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('='))?;
+        Some(line.trim().trim_end_matches(';').trim_matches('"'))
+    };
+    let port = value("HTTPPort");
+    port.is_some()
+        && ["HTTPSPort", "SOCKSPort"].iter().all(|k| value(k) == port)
+        && ["HTTPProxy", "HTTPSProxy", "SOCKSProxy"].iter().all(|k| value(k) == Some("127.0.0.1"))
+}
+
 /// Builds (or reuses) the in-device proxy tool for `sdk`'s simulator. Run it inside a device with
 /// `set <host> <port>`, `clear` or `get`.
 pub fn scproxy_tool(sdk: Sdk) -> Result<PathBuf, String> {
@@ -599,18 +630,23 @@ mod tests {
         let p = Profile {
             down_kbps: 780,
             up_kbps: 330,
-            rules: vec![Rule { pattern: "example.com".into(), down_kbps: Some(50), ..Rule::default() }],
+            rules: vec![
+                Rule { pattern: "example.com".into(), down_kbps: Some(50), ..Rule::default() },
+                Rule { pattern: "off.org".into(), offline: Some(true), ..Rule::default() },
+            ],
             ..Profile::default()
         };
-        for host in ["example.com", "api.example.com", "other.org"] {
+        for host in ["example.com", "api.example.com", "other.org", "off.org"] {
             let full = p.for_host(host);
             assert_eq!((p.rate_kbps(host, true), p.rate_kbps(host, false)), (full.up_kbps, full.down_kbps), "{host}");
+            assert_eq!(p.offline_for(host), full.offline, "{host}");
         }
     }
 
     #[test]
     fn conf_round_trips_and_presets_exist() {
         let p = Profile {
+            bundle_id: None,
             offline: true,
             latency_ms: 250,
             down_kbps: 780,
@@ -622,7 +658,11 @@ mod tests {
             fail: None,
         };
         let back = Profile::from_conf(&p.to_conf());
-        assert_eq!(back, Profile { loss_pct: 100, ..p });
+        assert_eq!(back, Profile { loss_pct: 100, ..p.clone() });
+        // For one app, every line names it.
+        let one = Profile { bundle_id: Some("com.example.app".into()), loss_pct: 5, ..p };
+        assert!(one.to_conf().lines().all(|l| l.starts_with("app com.example.app ")), "{}", one.to_conf());
+        assert_eq!(Profile::from_conf(&one.to_conf()), one);
         assert_eq!(Profile::preset("offline").map(|p| p.offline), Some(true));
         assert_eq!(Profile::preset("3g").map(|p| p.latency_ms), Some(200));
         assert_eq!(Profile::preset("nope"), None);
@@ -652,5 +692,17 @@ mod tests {
     #[test]
     fn source_version_changes_the_cache_name() {
         assert_ne!(fnv1a("a"), fnv1a("b"));
+    }
+
+    #[test]
+    fn simees_own_device_proxy_is_told_from_another_tools() {
+        // As iOS 27.2 prints them.
+        let ours = "{\n    ExceptionsList =     (\n        localhost,\n        \"127.0.0.1\"\n    );\n    HTTPEnable = 1;\n    HTTPPort = 53666;\n    \
+                    HTTPProxy = \"127.0.0.1\";\n    HTTPSEnable = 1;\n    HTTPSPort = 53666;\n    HTTPSProxy = \"127.0.0.1\";\n    SOCKSEnable = 1;\n    \
+                    SOCKSPort = 53666;\n    SOCKSProxy = \"127.0.0.1\";\n}\nCFNetwork HTTPSEnable=1 HTTPSProxy=127.0.0.1\n";
+        assert!(is_simee_proxy(ours));
+        assert!(!is_simee_proxy("(none)\nCFNetwork HTTPSEnable=(null) HTTPSProxy=(null)\n"));
+        assert!(!is_simee_proxy(&ours.replace("SOCKSPort = 53666", "SOCKSPort = 8889")), "a debugging proxy's own ports");
+        assert!(!is_simee_proxy(&ours.replace("127.0.0.1", "proxy.example.com")));
     }
 }

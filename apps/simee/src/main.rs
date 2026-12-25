@@ -9,6 +9,7 @@
 
 mod a11y_cli;
 mod autostart;
+mod build_app_cli;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
@@ -1271,6 +1272,19 @@ enum Cmd {
         #[arg(long)]
         limit: Option<u64>,
     },
+    /// Keep the calls a server runs on a device and end with them as a plan (`plan-run` runs it): `begin`, `status`, `end`.
+    /// `end` prints the plan's YAML, or writes it to --output; what a replay will not do goes to stderr.
+    RecordCalls {
+        device: String,
+        #[arg(value_parser = ["begin", "status", "end"])]
+        action: String,
+        /// The plan's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// With `end`: the file to write the plan to.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
     /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },
     /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
@@ -1349,6 +1363,8 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id), or with --workers its
+    /// WorkManager work; --run `<id>` or --run-worker `<class>` (and --bundle-id) starts a job now.
     /// Android: the media sessions apps have open as JSON, or a transport key sent to the one that
     /// takes them (play, pause, play-pause, next, previous, stop, fast-forward, rewind)
     MediaSession {
@@ -1374,9 +1390,21 @@ enum Cmd {
         device: String,
         #[arg(long)]
         bundle_id: Option<String>,
+        /// List the app's WorkManager work by worker class instead (with --bundle-id).
+        #[arg(long)]
+        workers: bool,
         /// A job id to run now, with `cmd jobscheduler run`.
         #[arg(long, allow_negative_numbers = true)]
         run: Option<i64>,
+        /// Run a WorkManager worker's job now: its class, simple class name, tag or unique name.
+        #[arg(long, conflicts_with = "run")]
+        run_worker: Option<String>,
+        /// With --run: the job's namespace, when the app uses the id twice.
+        #[arg(long)]
+        namespace: Option<String>,
+        /// The Android user whose jobs to list or run.
+        #[arg(long)]
+        user: Option<u32>,
         /// With --run: run the job though its constraints aren't met.
         #[arg(long)]
         force: bool,
@@ -1479,6 +1507,58 @@ enum Cmd {
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
+    },
+    /// The screens of an app simee has seen and the calls between them, as JSON. `--record` starts
+    /// learning from every gesture sent to the device, `--stop` ends it, `--clear` forgets the app.
+    NavGraph {
+        device: String,
+        /// The app (default: the one in front).
+        bundle_id: Option<String>,
+        #[arg(long, conflicts_with_all = ["stop", "clear", "bundle_id"])]
+        record: bool,
+        #[arg(long, conflicts_with_all = ["clear", "bundle_id"])]
+        stop: bool,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Go to a screen `nav-graph` lists by replaying the calls that led there.
+    NavigateTo {
+        device: String,
+        /// The screen's id.
+        #[arg(required_unless_present = "via")]
+        screen: Option<String>,
+        /// Go through this transition, by its id, instead.
+        #[arg(long, conflicts_with = "screen")]
+        via: Option<u64>,
+        /// The app (default: the one in front).
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Press through an app and learn its screens. It really presses: buttons that send, buy or delete do so.
+    Explore {
+        device: String,
+        /// The app (default: the one in front).
+        bundle_id: Option<String>,
+        /// Interactions at most (default 50).
+        #[arg(long)]
+        max_interactions: Option<u64>,
+        /// Time at most (default 300000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// weighted (default), breadth-first or depth-first.
+        #[arg(long)]
+        strategy: Option<String>,
+        /// hybrid (default), discover, or validate: replay each known transition and say which still hold.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Start the app again every N interactions.
+        #[arg(long, value_name = "N")]
+        reset_every: Option<u64>,
+        /// Send nothing: print what would be pressed first.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
     BackgroundApp {
@@ -2215,6 +2295,10 @@ enum Cmd {
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
     /// summary; exits non-zero unless every test ran and passed.
     HostTest(host_test_cli::HostTestArgs),
+    /// Builds a project's app with Xcode (`--scheme`), Gradle (`--module`, `--variant`) or Bazel
+    /// (`--target`) and prints the artifact's path, for `simee install`. A failed build prints its
+    /// first errors and exits non-zero.
+    BuildApp(build_app_cli::BuildAppArgs),
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
@@ -2283,6 +2367,9 @@ enum Cmd {
     /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
     /// system process is only ever answered with Wait
     SystemAlert(observe_cli::SystemAlertArgs),
+    /// The share sheet an app has open, as one JSON line: `list` its targets, `select` one by
+    /// `--label` or `--bundle-id` (Android), or `dismiss` it
+    ShareSheet(observe_cli::ShareSheetArgs),
     /// Android: a device's opt-in answer to system alerts, applied around its `act`, `tap` and
     /// `swipe` calls and plan steps: `--mode report|allow|deny|allow_once` sets it, `off` clears it,
     /// no `--mode` reads it. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
@@ -4556,6 +4643,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
         }
+        Cmd::RecordCalls { device, action, name, output } => {
+            let r = call("record_calls", json!({"device": device, "action": action, "name": name}))?;
+            let Some(plan) = r["plan"].as_str() else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            };
+            for w in r["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                eprintln!("warning: {w}");
+            }
+            match output {
+                Some(path) => std::fs::write(&path, plan).with_context(|| format!("can't write {}", path.display()))?,
+                None => write!(out, "{plan}")?,
+            }
+        }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
             let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
@@ -4639,6 +4740,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if r["set"] != json!(true) {
                 anyhow::bail!("the form isn't as asked");
             }
+        }
+        Cmd::NavGraph { device, bundle_id, record, stop, clear } => {
+            let action = match (record, stop, clear) {
+                (true, ..) => "record",
+                (_, true, _) => "stop",
+                (.., true) => "clear",
+                _ => "read",
+            };
+            let r = call("nav_graph", json!({"device": device, "bundle_id": bundle_id, "action": action}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::NavigateTo { device, screen, via, app, timeout_ms } => {
+            let p = json!({"device": device, "screen": screen, "via": via, "bundle_id": app, "timeout_ms": timeout_ms});
+            let r = call("navigate_to", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["reached"] != json!(true) {
+                anyhow::bail!("the screen wasn't reached");
+            }
+        }
+        Cmd::Explore { device, bundle_id, max_interactions, timeout_ms, strategy, mode, reset_every, dry_run } => {
+            let mut p = json!({"device": device, "bundle_id": bundle_id, "max_interactions": max_interactions,
+                "timeout_ms": timeout_ms, "strategy": strategy, "mode": mode, "dry_run": dry_run});
+            if let Some(n) = reset_every {
+                p["reset"] = json!(true);
+                p["reset_every"] = json!(n);
+            }
+            let r = call("explore", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
         }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
             let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;
@@ -4740,14 +4869,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("connectivity", params)?;
             write_json_or(out, json, &r, text_out::connectivity)?;
         }
+        Cmd::Jobs { device, bundle_id, workers, run, run_worker, namespace, user, force, backend } => {
+            let mut params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
+            job_params(&mut params, workers, run_worker, namespace, user);
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("jobs", params)?)?)?;
+        }
         Cmd::MediaSession { device, action, bundle_id, state, timeout_ms, backend } => {
             let params = json!({"device": device, "action": action, "bundle_id": bundle_id, "state": state, "timeout_ms": timeout_ms,
                 "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("media_session", params)?)?)?;
-        }
-        Cmd::Jobs { device, bundle_id, run, force, backend } => {
-            let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("jobs", params)?)?)?;
         }
         Cmd::Alarms { device, bundle_id, backend } => {
             let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
@@ -5133,6 +5263,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
             host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
         }
+        Cmd::BuildApp(a) => {
+            // As `HostTest`: the build is in a group of its own, which a Ctrl-C reaches only through this call.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            build_app_cli::run(&a, &mut |method, params| transport.call_here(method, params), out, err)?;
+        }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
@@ -5169,6 +5304,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::FocusNavigate(a) => observe_cli::focus_navigate(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
+        Cmd::ShareSheet(a) => observe_cli::share_sheet(a, &mut call, out)?,
         Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
             let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
@@ -6532,6 +6668,21 @@ fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option
     params
 }
 
+/// Adds what only `jobs` takes to [`work_params`]'s.
+fn job_params(params: &mut Value, workers: bool, run_worker: Option<String>, namespace: Option<String>, user: Option<u32>) {
+    let given = [
+        ("workers", workers.then_some(json!(true))),
+        ("run_worker", run_worker.map(Value::from)),
+        ("namespace", namespace.map(Value::from)),
+        ("user", user.map(Value::from)),
+    ];
+    for (key, value) in given {
+        if let Some(value) = value {
+            params[key] = value;
+        }
+    }
+}
+
 /// `jobs`' and `alarms`' parameters: the app, the job to run, whether to force it, and the backend.
 fn work_params(device: &str, bundle_id: Option<&str>, run: Option<i64>, force: bool, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -7361,8 +7512,10 @@ mod tests {
     fn jobs_and_alarms_send_what_is_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         let jobs = |args: &[&str]| match parse(args) {
-            Ok(Cmd::Jobs { device, bundle_id, run, force, backend }) => {
-                work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref())
+            Ok(Cmd::Jobs { device, bundle_id, workers, run, run_worker, namespace, user, force, backend }) => {
+                let mut params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
+                job_params(&mut params, workers, run_worker, namespace, user);
+                params
             }
             _ => panic!("{args:?} didn't parse"),
         };
@@ -7371,6 +7524,12 @@ mod tests {
             jobs(&["jobs", "Pixel", "--bundle-id", "com.example.app", "--run", "7", "--force", "--backend", "stock"]),
             json!({"device": "Pixel", "bundle_id": "com.example.app", "run": 7, "force": true, "backend": "stock"})
         );
+        assert_eq!(
+            jobs(&["jobs", "Pixel", "--run-worker", "SyncWorker", "--user", "10", "--namespace", "n"]),
+            json!({"device": "Pixel", "run_worker": "SyncWorker", "user": 10, "namespace": "n"})
+        );
+        assert_eq!(jobs(&["jobs", "Pixel", "--workers"]), json!({"device": "Pixel", "workers": true}));
+        assert!(parse(&["jobs", "Pixel", "--run", "7", "--run-worker", "a"]).is_err());
         assert!(matches!(parse(&["alarms", "Pixel", "--bundle-id", "com.example.app"]), Ok(Cmd::Alarms { .. })));
         assert!(parse(&["jobs", "Pixel", "--run", "seven"]).is_err());
     }

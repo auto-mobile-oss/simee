@@ -133,6 +133,50 @@ fn the_first_read_after_a_launch_names_the_launched_app() {
     }
 }
 
+/// An app launched straight after a home press comes to the front, the home screen in front before
+/// the press or not: the press was acted on after the launch and hid the app (#4978).
+#[test]
+fn a_launch_right_after_a_home_press_shows_the_app() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    for round in 0..4 {
+        sim(&["terminate", &udid, "com.apple.Preferences"]);
+        if round % 2 == 1 {
+            ok(&["launch", &udid, "com.apple.mobilesafari"]);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        ok(&["button", &udid, "home"]);
+        ok(&["launch", &udid, "com.apple.Preferences"]);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+        assert_eq!(f["bundle_id"], "com.apple.Preferences", "round {round}: {f}");
+        sim(&["terminate", &udid, "com.apple.mobilesafari"]);
+    }
+    // A link's app too.
+    sim(&["terminate", &udid, "com.apple.Preferences"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    ok(&["button", &udid, "home"]);
+    ok(&["open-url", &udid, "App-prefs:"]);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+    assert_eq!(f["bundle_id"], "com.apple.Preferences", "{f}");
+    // The wait after a press is not between the two that open the App Switcher.
+    let r: serde_json::Value = serde_json::from_str(&ok(&["global-action", &udid, "recents"])).expect("json");
+    assert_eq!(r["showing"], true, "{r}");
+    ok(&["button", &udid, "home"]);
+}
+
+/// Refuses the system prompt over the screen, if there is one: once Maps may use the location
+/// (`system_alert_answers_the_location_prompt_both_ways`), iOS 27 asks about its widgets too, some
+/// time later and over whatever app is in front.
+fn refuse_prompt(udid: &str) {
+    let mut session = sim_api::Session::default();
+    let read = sim_api::call_method(&mut session, "system_alert", &serde_json::json!({"device": udid})).expect("system_alert");
+    if !read["alert"].is_null() {
+        sim_api::call_method(&mut session, "system_alert", &serde_json::json!({"device": udid, "press": "deny"})).expect("refused");
+    }
+}
+
 /// Text arrives as given under a German and a French keyboard, hardware keyboard connected or not,
 /// and emptying the field doesn't close the app (#4851: French's Cmd+Q is US Cmd+A). The device keeps
 /// both keyboards in its list, and ends on US English.
@@ -149,6 +193,7 @@ fn text_arrives_as_given_on_other_keyboard_layouts() {
         for connected in ["false", "true"] {
             ok(&["hardware-keyboard", "--device", &udid, "--on", connected]);
             for text in ["yes zoo 42", "az;q!m@x"] {
+                refuse_prompt(&udid);
                 let (window, key, _) = wait_node(&udid, field).unwrap_or_else(|| panic!("no search field: {}", screen(&udid)));
                 let acted = ok(&["act", &udid, &window.to_string(), &key, "set_text", "--text", text]);
                 let acted: serde_json::Value = serde_json::from_str(&acted).expect("json");
@@ -580,6 +625,8 @@ fn system_alert_answers_the_location_prompt_both_ways() {
             sim(&["button", self.0, "home"]);
         }
     }
+    // One an earlier run left would be answered in place of Maps' own.
+    refuse_prompt(&udid);
     let _restore = Restore(&udid);
     let mut call =
         |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
