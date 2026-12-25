@@ -731,3 +731,16 @@ mod ensure_tap {
         assert_eq!(element(&m, 0), (true, true));
     }
 }
+
+#[test]
+fn ensure_checked_is_read_with_a_selector_and_leaves_the_retry_keys_unread() {
+    let step = |body: &str| mapped(&format!("  - tool: tapOn\n{body}")).remove(0);
+    let m = step("    text: Wi-Fi\n    ensureChecked: true\n    retryIfNoChange: true\n");
+    assert!(matches!(&m.calls[0].resolve, Some(Resolve::Element { checked: Some(true), stable: false, retry: false, .. })));
+    assert_eq!(m.ignored, ["retryIfNoChange"], "`tap` checks the toggle itself");
+    let off = step("    text: Wi-Fi\n    ensureChecked: false\n");
+    assert!(matches!(&off.calls[0].resolve, Some(Resolve::Element { checked: Some(false), .. })));
+    // At a point there is no toggle to read.
+    let xy = step("    x: 1\n    y: 2\n    ensureChecked: true\n");
+    assert_eq!((xy.calls[0].resolve.is_none(), xy.ignored), (true, vec!["ensureChecked".to_owned()]));
+}

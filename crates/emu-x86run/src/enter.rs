@@ -8,11 +8,12 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 use emu_x86cache::Block;
-use emu_x86cpu::{CpuState, offset, rflags};
+use emu_x86cpu::{CpuState, Msrs, offset, rflags, seg};
 use emu_x86gen::area;
 use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
+use crate::code::Mark;
 use crate::{Blocks, CodeMemory, Left, Memory, fault, flags, second, sys};
 
 /// Which way translated code was left.
@@ -29,6 +30,10 @@ pub(crate) mod reason {
     pub const FAULT: u32 = 7;
     /// An access through a kept entry that holds nothing.
     pub const KEPT: u32 = 8;
+    /// The interpreter's turn, at the address in r11.
+    pub const LEAVE: u32 = 9;
+    /// A `call` that found the return stack full. It is empty now, and the call hasn't happened.
+    pub const FULL: u32 = 10;
 }
 
 unsafe extern "C" {
@@ -43,16 +48,24 @@ unsafe extern "C" {
     static simee_x86run_landing: u8;
     static simee_x86run_x87: u8;
     static simee_x86run_x87_here: u8;
+    static simee_x86run_syscall: u8;
+    static simee_x86run_sysret: u8;
+    static simee_x86run_string: u8;
+    static simee_x86run_leave: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 5] {
+pub(crate) fn stubs() -> [(usize, usize); 9] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
         (area::stub::INTERPRET, (&raw const simee_x86run_interpret).addr()),
         (area::stub::EXIT, (&raw const simee_x86run_exit).addr()),
         (area::stub::INDIRECT, (&raw const simee_x86run_indirect).addr()),
+        (area::stub::SYSCALL, (&raw const simee_x86run_syscall).addr()),
+        (area::stub::SYSRET, (&raw const simee_x86run_sysret).addr()),
+        (area::stub::STRING, (&raw const simee_x86run_string).addr()),
+        (area::stub::LEAVE, (&raw const simee_x86run_leave).addr()),
     ]
 }
 
@@ -75,9 +88,11 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
+    // So that a profile names them.
+    ".type simee_x86run_\\name, @function",
     ".endr",
     // extern "C" fn(): GS base is a view of the area. Loads the guest and jumps to ENTER_AT. Returns when a stub
     // leaves, with the registers the ABI has a callee keep (SysV x86-64 3.2.1) as they were, MXCSR included.
@@ -207,9 +222,14 @@ std::arch::global_asm!(
     "sbb rcx, rcx",
     "test dl, {WRITABLE}",
     "cmovnz rcx, rsi",
-    "test dl, {USER}",
+    // Which table: by what the code may use, not by the page.
+    "test r11d, {ACCESS_USER}",
     "jz 40f",
     "add eax, {USER_TLB} - {KERNEL_TLB}",
+    "test r11d, {ACCESS_KERNEL}",
+    "jz 40f",
+    "add eax, {BOTH_TLB} - {USER_TLB}",
+    "mov byte ptr gs:[{BOTH}], 1",
     "40:",
     "mov gs:[rax + {KERNEL_TLB}], rsi",
     "mov gs:[rax + {KERNEL_TLB} + 8], rcx",
@@ -301,6 +321,9 @@ std::arch::global_asm!(
     "mov [rsp], r10",
     "mov r10, gs:[{R10}]",
     "ret",
+    // Jumped to. r11: the guest address.
+    "simee_x86run_leave:",
+    "mov dword ptr gs:[{REASON}], {LEAVE}",
     // The fault handler's landing: it has stored REASON and SITE.
     "simee_x86run_landing:",
     "mov gs:[{GPR}], rax",
@@ -373,14 +396,16 @@ std::arch::global_asm!(
     "lahf",
     "seto al",
     "mov gs:[{FLAGS}], ax",
+    // rax and the flags are stored.
+    "73:",
     "cmp dword ptr gs:[{REQUEST}], 0",
     "jne 71f",
     "mov gs:[{SAVE} + 8], rcx",
     // rax: area::jump_offset, in the table for the CPL, bits 3:2 of the mode.
     "mov rax, r11",
-    "shr rax, 10",
+    "shr rax, 12",
     "xor eax, r11d",
-    "and eax, 0x3ff0",
+    "and eax, {JUMPS_MASK}",
     "mov ecx, r10d",
     "and ecx, 12",
     "cmp ecx, 12",
@@ -408,6 +433,180 @@ std::arch::global_asm!(
     "71:",
     "mov dword ptr gs:[{REASON}], {INDIRECT_POLL}",
     "jmp 95b",
+    // Jumped to by a guest's SYSCALL (SDM 2B), with rcx written and the flags in the CPU. `Area::learn_calls` has worked out what
+    // doesn't change from one to the next.
+    ".p2align 4",
+    "simee_x86run_syscall:",
+    "mov gs:[{GPR}], rax",
+    "lahf",
+    "seto al",
+    // LAHF's AH is RFLAGS' low byte. OF is bit 11.
+    "movzx r10d, al",
+    "shl r10d, 11",
+    "movzx eax, ah",
+    "or r10d, eax",
+    "mov rax, gs:[{RFLAGS}]",
+    "and rax, {OTHER_FLAGS}",
+    "or rax, r10",
+    "mov gs:[{GPR} + 8 * 11], rax",
+    "and rax, gs:[{SYSCALL_KEEPS}]",
+    "mov r10, gs:[{SYSCALL_CS}]",
+    "mov gs:[{CS}], r10",
+    "mov r10, gs:[{SYSCALL_SS}]",
+    "mov gs:[{SS}], r10",
+    "mov r11, gs:[{LSTAR}]",
+    "mov r10, gs:[{SYSCALL_MODE}]",
+    "jmp 74f",
+    // The same for a SYSRET with 64-bit operands. r11: guest rcx.
+    ".p2align 4",
+    "simee_x86run_sysret:",
+    "mov gs:[{GPR}], rax",
+    "mov r10, gs:[{SYSRET_CS}]",
+    "mov gs:[{CS}], r10",
+    "mov r10, gs:[{SYSRET_SS}]",
+    "mov gs:[{SS}], r10",
+    "mov rax, gs:[{GPR} + 8 * 11]",
+    "and rax, {SYSRET_KEEPS}",
+    "mov r10, gs:[{SYSRET_MODE}]",
+    // rax: the new flags. Both segments start at 0.
+    "74:",
+    "or rax, 2",
+    "mov gs:[{RFLAGS}], rax",
+    "mov qword ptr gs:[{CS} + {BASE}], 0",
+    "mov qword ptr gs:[{SS} + {BASE}], 0",
+    // The six flags as the way out and the jump below take them: the low byte in AH, OF in AL.
+    "bt eax, 11",
+    "mov ah, al",
+    "setc al",
+    "mov gs:[{FLAGS}], ax",
+    "jmp 73b",
+    // Called for a guest's `rep movs` or `rep stos`. r10: the first-level TLB's offset, r11d: area::access for an element. Each round does
+    // what is in one page on both sides, and has the guest's rcx, rsi and rdi right after it.
+    ".p2align 6",
+    "simee_x86run_string:",
+    "mov gs:[{KEEP}], rax",
+    "mov gs:[{KEEP} + 8], rdx",
+    "mov gs:[{KEEP} + 16], rbx",
+    "mov gs:[{KEEP} + 24], r8",
+    "mov gs:[{KEEP} + 32], r9",
+    "test dword ptr gs:[{RFLAGS}], {DF}",
+    "jnz 48f",
+    "41:",
+    "test rcx, rcx",
+    "jz 49f",
+    "cmp dword ptr gs:[{REQUEST}], 0",
+    "jne 48f",
+    // rax: the offset in the page at rdi, then its host address. edx: how much of the page is left there.
+    "mov rax, rdi",
+    "mov r8d, edi",
+    "shr r8d, 7",
+    "and r8d, {TLB_MASK}",
+    "add r8d, r10d",
+    "xor rax, gs:[r8 + 8]",
+    "cmp rax, 0x1000",
+    "jae 46f",
+    "mov edx, 0x1000",
+    "sub edx, eax",
+    "add rax, gs:[r8 + 16]",
+    // rbx: the same for rsi.
+    "test r11d, {MOVES}",
+    "jz 42f",
+    "mov rbx, rsi",
+    "mov r8d, esi",
+    "shr r8d, 7",
+    "and r8d, {TLB_MASK}",
+    "add r8d, r10d",
+    "xor rbx, gs:[r8]",
+    "cmp rbx, 0x1000",
+    "jae 47f",
+    "mov r9d, 0x1000",
+    "sub r9d, ebx",
+    "cmp r9d, edx",
+    "cmovb edx, r9d",
+    "add rbx, gs:[r8 + 16]",
+    "42:",
+    // rdx: the elements of this round, at least one. r8: their bytes. r9: how many are left after it.
+    "mov r9, rcx",
+    "bsf ecx, r11d",
+    "shr edx, cl",
+    "jz 45f",
+    "cmp r9, rdx",
+    "cmovb rdx, r9",
+    "sub r9, rdx",
+    "mov r8, rdx",
+    "shl r8, cl",
+    "mov ecx, edx",
+    "mov gs:[{KEEP} + 40], rdi",
+    "mov rdi, rax",
+    // The size of an element decides what is atomic, and for overlapping operands the result.
+    "test r11d, {MOVES}",
+    "jz 43f",
+    "mov gs:[{KEEP} + 48], rsi",
+    "mov rsi, rbx",
+    "cmp r11w, 2",
+    "ja 35f",
+    "je 34f",
+    "rep movsb",
+    "jmp 38f",
+    "34:",
+    "rep movsw",
+    "jmp 38f",
+    "35:",
+    "cmp r11w, 4",
+    "ja 36f",
+    "rep movsd",
+    "jmp 38f",
+    "36:",
+    "rep movsq",
+    "38:",
+    "mov rsi, gs:[{KEEP} + 48]",
+    "add rsi, r8",
+    "jmp 44f",
+    "43:",
+    "mov rax, gs:[{KEEP}]",
+    "cmp r11w, 2",
+    "ja 55f",
+    "je 54f",
+    "rep stosb",
+    "jmp 44f",
+    "54:",
+    "rep stosw",
+    "jmp 44f",
+    "55:",
+    "cmp r11w, 4",
+    "ja 56f",
+    "rep stosd",
+    "jmp 44f",
+    "56:",
+    "rep stosq",
+    "44:",
+    "mov rdi, gs:[{KEEP} + 40]",
+    "add rdi, r8",
+    "mov rcx, r9",
+    "jmp 41b",
+    // An element across the page's end.
+    "45:",
+    "mov rcx, r9",
+    "jmp 48f",
+    "46:",
+    "mov r10, rdi",
+    "or r11d, {WRITE}",
+    "jmp 57f",
+    "47:",
+    "mov r10, rsi",
+    "57:",
+    "and r11d, ~{MOVES}",
+    "jmp 49f",
+    "48:",
+    "xor r11d, r11d",
+    "cmp r11d, 1",
+    "49:",
+    "mov r9, gs:[{KEEP} + 32]",
+    "mov r8, gs:[{KEEP} + 24]",
+    "mov rbx, gs:[{KEEP} + 16]",
+    "mov rdx, gs:[{KEEP} + 8]",
+    "mov rax, gs:[{KEEP}]",
+    "ret",
     ".popsection",
     HOST_MXCSR = const own::HOST_MXCSR,
     HOST_RSP = const own::HOST_RSP,
@@ -432,9 +631,30 @@ std::arch::global_asm!(
     GPR = const area::STATE + offset::GPR,
     FPU = const area::STATE + offset::FPU,
     REQUEST = const area::REQUEST,
+    RFLAGS = const area::STATE + offset::RFLAGS,
+    OTHER_FLAGS = const !((rflags::ARITHMETIC | rflags::RF) as i32),
+    LSTAR = const area::STATE + offset::MSR + std::mem::offset_of!(Msrs, lstar),
+    CS = const area::STATE + offset::SEG + seg::CS * offset::SEGMENT_SIZE,
+    SS = const area::STATE + offset::SEG + seg::SS * offset::SEGMENT_SIZE,
+    BASE = const offset::SEGMENT_BASE,
+    SYSCALL_MODE = const area::SYSCALL_MODE,
+    SYSCALL_KEEPS = const own::SYSCALL_KEEPS,
+    SYSCALL_CS = const own::SYSCALL_CS,
+    SYSCALL_SS = const own::SYSCALL_CS + 8,
+    SYSRET_MODE = const area::SYSRET_MODE,
+    SYSRET_KEEPS = const (rflags::DEFINED & !(rflags::RF | rflags::VM)) as i32,
+    SYSRET_CS = const own::SYSRET_CS,
+    SYSRET_SS = const own::SYSRET_CS + 8,
     CODE_BASE = const area::CODE_BASE,
     KERNEL_TLB = const area::KERNEL_TLB,
     USER_TLB = const area::USER_TLB,
+    BOTH_TLB = const area::BOTH_TLB,
+    BOTH = const own::BOTH,
+    KEEP = const own::KEEP,
+    MOVES = const area::ACCESS_MOVES,
+    DF = const rflags::DF,
+    ACCESS_USER = const area::ACCESS_USER,
+    JUMPS_MASK = const (area::JUMPS - 1) << 4,
     KERNEL_JUMPS = const area::KERNEL_JUMPS,
     USER_JUMPS = const area::USER_JUMPS,
     STACK_KERNEL = const area::STACK_ENTRY[0],
@@ -451,6 +671,7 @@ std::arch::global_asm!(
     INTERPRET = const reason::INTERPRET,
     EXIT = const reason::EXIT,
     INDIRECT = const reason::INDIRECT,
+    LEAVE = const reason::LEAVE,
     INDIRECT_POLL = const reason::INDIRECT_POLL,
 );
 
@@ -503,11 +724,29 @@ impl Area {
     /// the guest's state is lost.
     pub fn run(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, at: Block) -> Left {
         self.adopt_code(code);
+        self.mark.found(at.id);
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.learn_calls();
         self.obey(memory);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
+    }
+
+    /// [`Area::run`] from the block that the jump cache has for RIP. `None` when it has none, or somebody wants the vCPU.
+    pub fn run_known(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks) -> Option<Left> {
+        self.adopt_code(code);
+        self.learn_calls();
+        // Before the look: it may be to forget the jump cache.
+        if self.obey(memory) {
+            return None;
+        }
+        let s = self.registers();
+        let entry = self.jump(s.rip, s.code_mode())?;
+        self.resume = None;
+        let ax = flags::to_ax(self.registers().rflags);
+        self.put(own::FLAGS, ax.into());
+        Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
     }
 
     /// Goes on after [`Left::Miss`] where the block was: the access is made if [`Area::insert`] has allowed it by now,
@@ -546,7 +785,7 @@ impl Area {
             self.put32(own::X87, x87.into());
             self.put(area::stub::X87, x87_stub(x87) as u64);
             self.put(own::ENTER_AT, at as u64);
-            code.entering(&self.pages);
+            code.entering(&self.pages, &mut self.mark);
             fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
                 // rest nothing here checks, and is the promise of whoever wrote the code (`CodeMemory::write`) and named the
@@ -555,7 +794,7 @@ impl Area {
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;
-            code.left(&self.pages);
+            code.left(&self.pages, &mut self.mark);
             x87 = self.used_x87();
             if x87 {
                 self.x87_out();
@@ -565,6 +804,8 @@ impl Area {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
+                // The signal's handler came back by a system call, maybe on another CPU: so through `entering`, as from any.
+                reason::FULL => at = self.get(own::SITE) as usize,
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
                 reason::MISS if self.filled(code, blocks, &mut last) => {
                     self.obey(memory);
@@ -619,6 +860,10 @@ impl Area {
                 jump(self);
                 return Left::Request;
             }
+            reason::LEAVE => {
+                jump(self);
+                return Left::Interpret;
+            }
             _ => {}
         }
         // A fault names its instruction; a call the one after it.
@@ -649,6 +894,9 @@ impl Area {
         }
         self.forget_code();
         self.code = code.stamp();
+        let done = self.mark.done;
+        self.mark = Mark::new();
+        self.mark.done = done;
         self.here.code = code.range();
         self.put(area::CODE_BASE, code.range().start as u64);
         code.add_vcpu(&self.pages);

@@ -2,8 +2,8 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 10, a machine with one vCPU on which an Android kernel boots to its first program. `emu` doesn't use
-it yet.
+[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 12 but for the group checks of section 2: a machine with
+one or several vCPUs on which an Android kernel boots to its first program. `emu` doesn't use it yet.
 
 Each claim is one of:
 
@@ -158,6 +158,8 @@ Three kinds of operand, chosen when the block is translated:
 - The stack entry is refilled from the table. It has no slot, so no tag of its own is safely empty. Its empty tag is
   `0x8000_0000_0000_0000`, a page that is never canonical, and its host page then points at a guard page: an access that
   matches faults on the host, and the interpreter runs the instruction, which raises #GP or #SS. Not tested yet.
+- Groups aren't built yet. An earlier check of the same block covers a third of the table's, 1.3 of 3.9 billion in a boot to zygote
+  (counted, section 7).
 - Later, if counts support it: one range entry for reads through the kernel's direct map (2 cycles, measured).
 
 ### A miss
@@ -166,20 +168,23 @@ Three kinds of operand, chosen when the block is translated:
    Estimated at 20 to 30 cycles.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
-3. The entry goes in both tables and the instruction runs again. An access that crosses a page is interpreted.
+   The vCPU keeps 64 tables of the last level at hand, so most walks read one entry. Any flush drops them, as `invlpg` has to
+   drop the upper levels of the whole PCID (SDM 5.10.4.1), and a fault is only believed after a walk from the root.
+3. The entry goes in the first and the second table and the instruction runs again. An access that crosses a page is interpreted.
+   The `movdqu` stores left to the interpreter are those: up to 0.7 million in a boot to zygote, about 0.1 s.
 
 **The write tag is set only if** the page is writable, its dirty bit is set, and it holds no translated code. So the first
 write to a clean page walks and sets the bit, as the manuals require.
 
 MMIO never gets an entry. The interpreter runs the instruction and calls the bus on the vCPU's thread; there is no
-"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, but has no write
-tags before piece 13: the cache keeps marks only for the pages of RAM, so each store there is the interpreter's.
+"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, with write tags
+that nobody has to take away: no block is made from it, so the cache isn't asked.
 
 ### Processes, kernel and user
 
 - **The kernel's table and each process's are separate**, and the generator knows which to use: user code has only user pages, and
-  kernel code touches user pages only between `stac` and `clac`, because the guest is offered SMAP. Inside those it tries
-  the user table, and the stub tries the other on a miss. While CR4.SMAP is off, all kernel code runs in that mode.
+  kernel code touches user pages only between `stac` and `clac`, because the guest is offered SMAP. Between those it is code of
+  another mode, with a third table that has pages of both kinds. While CR4.SMAP is off, all kernel code runs in that mode.
 - **A PCID gets a view**: the area's pages (state, kernel table, kernel jump cache) mapped at one more address, followed
   by that process's own table and jump cache. Changing process is one `wrgsbase`, and every offset stays the same. Eight
   views a vCPU, reused oldest first; Linux keeps six PCIDs a CPU.
@@ -221,14 +226,17 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   the displacement patched as one: a vCPU between the two could pass with the old number and take the new jump.)
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
-- **The jump cache** is 1,024 entries of (guest address, host address) in each view, and one for the kernel.
+- **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
+  With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
+- **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
+  million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
+  units: that would save little.
 - **Returns.** A guest call pushes the guest's return address on the guest's stack and runs a host `call`. A return
   reads the guest's, checks that it is canonical (a guest `ret` to another address is #GP before RIP changes; the same check goes with an
   indirect `jmp` and `call`), runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
   cache. The host stack is 64 KiB for each vCPU with a guard page; running off either end resets it.
 - **Patching.** A link's 32-bit displacement is aligned to 4 bytes (blocks start at multiples of 16, so an offset in the block is enough) and stored in one write through the writable mapping.
-  Before a link is *removed* counts as done, `membarrier(SYNC_CORE)` makes every running thread serialize: 1.8 to 3.3 µs
-  (measured). Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
+  Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
   defined, costs 0.2 to 0.4 cycles more warm (measured) and more when cold (estimated). The soak in piece 15 runs both.
 
@@ -240,7 +248,16 @@ stop-the-world request is seen**. A string instruction polls every page. Estimat
 under 1 ms when each of 4,096 instructions takes the slow path. A signal would cost 2.5 to 4.8 µs and could land between any two
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
 
-With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again.
+With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
+`popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
+
+`syscall`, `sysretq` and `swapgs` run there too. What the first two load is worked out when an MSR or control register they depend on changes.
+A `sysretq` that loads RFLAGS.TF is the interpreter's, and has its #DB before the user's first instruction. That is measured on AMD's EPYC
+7763 and 9V74. For Intel's CPUs, one of which the guest has, it is an assumption, as the manual doesn't say: `emu-x86diff`'s `tests/calls.rs`
+fails on the first Intel host that does otherwise.
+
+**An instruction for the interpreter** leaves by a stub that takes its address, so no point is looked up, and what follows it is
+entered by the jump cache when that has it.
 
 ## 4. The code cache
 
@@ -252,22 +269,65 @@ With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
   a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
   the cache full at the same time, the first evicts, and the others find that somebody has.
-- **New code in a used region**: Intel asks for a serializing instruction on each CPU between the store of new code and its first
-  run there. So from the first eviction on, `publish` runs `membarrier(SYNC_CORE)` between writing a block and letting it be
-  found, 1.8 to 3.3 µs (measured) for each block. In a region that never held code nothing old can have been fetched.
+- **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
+  (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
   many blocks run once is unknown. More than half running once, with translation over 5% of boot, would change it.
 - Slow paths sit apart from hot code: five bytes for each check, and the return address says which one it was.
+
+### 4.1 Old bytes in a CPU
+
+Every block counts, one in a region that never held code too: blocks begin at multiples of 16, so a CPU that runs one may have fetched the
+bytes behind it before the next is stored there. To stop every CPU for each block was 3.6 million `membarrier` calls and 15.8 s in a boot with
+4 vCPUs (measured), under the cache's lock. So **a vCPU sees to its own CPU**, on its way into translated code, and only links stop the others.
+
+- **Publish**: store the code, raise `stored` to the block's number (release), then insert the block in the table (release).
+- **Enter**, the last thing before translated code: load `serialized`, and go in if it is as the vCPU remembers, the CPU is the one it remembers, and
+  nothing is `wanted`. If not: load `stored` (acquire), serialize, and remember the two numbers from before the instruction and the CPU's from after it.
+- **Leave**, the first thing after translated code: on another CPU than the remembered one, forget which it was. The vCPU was moved inside, and the first CPU
+  hasn't serialized for what it reached since.
+- `wanted`: the vCPU found a block that isn't from before the `stored` it remembers, or took an order to forget blocks.
+- **Forget**: take the links away, then give the orders, then clear the marks. The order is taken before the vCPU serializes.
+- **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
+  serialized. Links to newer ones wait in a list of the vCPU's; when it has 64, or one of them was taken 8 times, the vCPU notes the newest block's
+  number, raises `serialized`, calls `membarrier(SYNC_CORE)` without the lock, and links what is still there.
+
+Why a vCPU can't find a block and go in with a `stored` from before it: the block's number is `stored`'s value when it was published, less one. It remembers a
+smaller one, so the block isn't from before it.
+
+| Way in | Why its CPU has serialized since the code was stored |
+|---|---|
+| A block that was looked up | its number |
+| The jump cache | filled only by the vCPU, with a block it found: `wanted` from then on |
+| The return stack, a landing, a stub | in a block that the vCPU was in, and an order to forget empties the stack |
+| Back in after an access that missed, or a poll | the test is on this way too |
+| A link | `membarrier` for a thread that was running; `serialized` for one that slept, as it is raised before the call |
+| A link that was taken away, fetched before | leads to the old block, which stays until everybody was out; the next poll takes the order |
+| A thread on another CPU | outside translated code the CPU's number; inside there is no system call, so it moves by an interrupt or a fault and comes back by `IRET`, which serializes |
+
+- **The CPU's number is read after the instruction.** Moved from A to B between a read and the instruction, a thread would serialize on B and remember A. It
+  comes from the thread's `rseq` area, as `sched_getcpu` may be a system call, from which a thread returns without serializing. Without that area it serializes each time.
+- **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
+- **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
+  that a thread that is moved inside translated code serializes.
+- **Another assumption**: where the host is a VM, its hypervisor may move a virtual CPU to another physical one. No number in the guest tells. We take it that
+  the physical CPU then has nothing old of the code: that the way into a guest serializes, or the hypervisor sees to it.
+- **A signal's handler** returns by a system call, maybe on another CPU. So it never goes back into translated code: a fault leaves through a stub, as does a `call` that
+  found the return stack full, which then goes in again through the test above.
 
 ### Code that changes
 
 x86 guests don't say when they write code. Each RAM page has a word of 64 bits, one for each 64-byte line that some
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
+- **Before either**, the store counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
+  the page meanwhile: its bytes may have been read before the store, which others can see before that second look.
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
-- **A bit under it**: remove every link into the blocks from that line, serialize, have every vCPU forget its jump cache and
-  return stack before it next uses them, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
-  must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
+  A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
+  to the line then finds nothing to remove, and clears it.
+- **A bit under it**: remove every link into the blocks from that line, order every vCPU to forget its jump cache and
+  return stack, clear the bit, then store. Each does what it was ordered to, and serializes, on its next way into translated code; the bit
+  doesn't wait for that. In that order: a vCPU that finds no bit goes on at once, and must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
   looks its block up again after every slow store it made from inside one, and after it got a write tag there. What the store
   removed doesn't tell: the block may have been retired before, and nobody watches a retired block's bytes.
 
@@ -296,8 +356,10 @@ never run has no translation, and code that was run is watched.
 
 ## 5. vCPUs, time and idle
 
-- **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so plain loads and stores need no
-  fences. `lock` instructions run as they are, on the host address. One that crosses a page runs with the others stopped.
+- **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so generated loads and stores need no
+  fences. `lock` instructions run as they are, on the host address, inside a cache line. The interpreter has to add what its own
+  code doesn't have: a fence after each serializing instruction (`mov cr3`, `invlpg`, `cpuid`), an exchange also for a `cmpxchg` that
+  fails, and one host `mov` for each access of 2, 4 or 8 bytes without alignment, which nobody may see in halves inside a line.
 - **The only shared state** is the code cache, the pages' code bits and the interrupt mailboxes. TLBs, jump caches, registers and the
   local APIC belong to one thread.
 - **Grace and exclusion** (`emu_x86cache::Grace`): each vCPU says when it is in translated code. `wait` returns once
@@ -312,8 +374,10 @@ never run has no translation, and code that was run is watched.
   `Inside::point`, and repeat until the word is 0. Who waits pokes once, so bits taken without a `point` could leave it waiting
   for ever. `point` says whether an exclusive step waits, and then the vCPU leaves: a poll isn't enough for that one. And a
   request that came between the swap and `point` is from somebody whose wait that `point` ended, so the vCPU has to see it first.
-- **Interrupts.** Each vCPU owns an `emu_lapic::Lapic`. Others leave vectors in a 256-bit atomic mailbox and set the
-  request word; the owner moves them into the local APIC. Senders read a small published copy of each APIC's address. No locks.
+- **Interrupts.** Each vCPU owns an `emu_lapic::Lapic`. Others leave vectors in an atomic mailbox and set the
+  request word; the owner moves them into the local APIC. Each vector has two bits there, one for an edge and one for a level: with one for the
+  vector and another for the mode, a level could be taken as an edge, and its I/O APIC would wait for the end for ever. NMI, INIT and startup
+  IPIs share one word that keeps their order, as an INIT undoes what came before it. Senders read a small published copy of each APIC's address. No locks.
 - **Time.** `rdtsc` is the host's, in line, plus the vCPU's offset: 9.5 to 12 ns (measured), against 1 to 1.8 µs for a
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
@@ -326,6 +390,11 @@ never run has no translation, and code that was run is watched.
 - **More vCPUs than CPUs.** A run of `pause` in one loop gives up the CPU after 64 rounds. On KVM, the
   paravirtual TLB flush made a protection change over 150 times faster there ([kvm-paravirt.md](../research/kvm-paravirt.md));
   offering the guest the same comes after the first boot.
+- **Where a vCPU's time went** (`Counters::spent`, in the line `emu -verbose` ends with): halts, CPUs given up, and each kind of
+  wait (a grace period, an exclusive step, another's exclusive step, the cache's lock, `membarrier`) with how often. A wait that is over
+  at once reads no clock and isn't counted. With `EMU_X86_COUNT=1` also translated code, translating, the interpreter, the devices and
+  all of a loop around a `pause`: that reads the clock twice for each way into translated code and each interpreted instruction. The
+  rest is one number.
 
 ## 6. The CPU the guest sees
 
@@ -371,6 +440,10 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
+  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. At the end it says how
+  many runs it compared only in part, and why.
+- `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
+  `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 
 ## 8. The crates
 
@@ -537,7 +610,7 @@ pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<()
 pub struct Key { pub pc: u64, /** The physical page's address. */ pub frame: u64, pub mode: CodeMode }
 /// Host instructions the generator may use besides x86-64-v2.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HostCpu { pub bmi2: bool }
+pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** Blocks count their runs. */ pub count: bool }
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
@@ -564,17 +637,18 @@ pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Optio
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
     pub const STATE: usize = 0;
-    pub const REQUEST: usize = 0x800;
+    pub const REQUEST: usize = 0x400;
     pub const SAVED_FLAGS: usize = 0x808;
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
     pub const KERNEL_TLB: usize = 0x1000;
     pub const KERNEL_PAGES: usize = 0x5000;
-    pub const KERNEL_JUMPS: usize = 0x6000;
-    pub const USER: usize = 0xa000;
+    pub const KERNEL_JUMPS: usize = 0x9000;
+    pub const USER: usize = 0x1_9000;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
-    pub const USER_JUMPS: usize = USER + 0x5000;
-    pub const LEN: usize = USER + 0x9000;
+    pub const USER_JUMPS: usize = USER + 0x8000;
+    pub const BOTH_TLB: usize = USER + 0x1_8000;
+    pub const LEN: usize = USER + 0x1_c000;
 }
 ```
 
@@ -591,10 +665,11 @@ pub struct Block { pub id: BlockId, pub entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch { pub at: u32, pub to: u32 }
-/// The code's memory and the vCPUs' tables. The first four are called with the cache's lock held, which keeps them in order.
+/// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
-    fn write(&self, at: u32, code: &[u8]);
+    fn write(&self, id: BlockId, at: u32, code: &[u8]);
     fn patch(&self, patch: Patch);
+    /// Every CPU that runs code. Without the lock.
     fn serialize(&self);
     /// `cpu` drops its jump cache and return stack before it next runs translated code, and at its next poll.
     fn forget(&self, cpu: usize);
@@ -630,7 +705,8 @@ impl Cache {
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only
     /// between `enter` and the next `point` or leave.
     pub fn allow_writes(&self, frame: u64, insert: impl FnOnce()) -> bool;
-    pub fn link(&self, from: BlockId, exit: u16, to: BlockId, host: &dyn Host) -> bool;
+    pub fn link(&self, link: Link, host: &dyn Host) -> Linked;
+    pub fn link_all(&self, links: &[Link], host: &dyn Host) -> usize;
     /// Every store that isn't made through a write tag. Forgets the blocks translated from those bytes. A vCPU that made it from
     /// inside a block goes on there only if `find` still has the block.
     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed);
@@ -694,8 +770,9 @@ pub struct CodeMemory { /* private */ }
 impl CodeMemory {
     pub fn new(bytes: u32) -> Result<CodeMemory, Error>;
     pub fn write(&self, at: u32, code: &[u8]);
+    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]);
     pub fn patch(&self, p: Patch);
-    /// Returns when no thread can still run what was patched before.
+    /// Returns when no thread can still run what was there before.
     pub fn serialize(&self);
 }
 /// Guest physical memory as the TLB sees it: RAM, and host memory mapped since.
@@ -787,12 +864,15 @@ impl Machine {
     /// No vCPU reaches the range once this returns.
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error>;
     pub fn counters(&self, cpu: usize) -> Counters;
+    /// What `EMU_X86_COUNT=1` counted, as text, once the vCPU has ended.
+    pub fn profile(&self, cpu: usize) -> String;
 }
 /// Counted always: each is one add on a slow path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
     pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
     pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
+    pub spent: Spent,
 }
 ```
 
@@ -828,6 +908,10 @@ comparison. Where the lab has an arm, the target is that arm plus about 20%, for
 | 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 60 ns |
 | 14 | Behind the seam (#4830) | `crates/emu-vmm/src/hv/soft_x86.rs` and the choice in section 10, by that crate's owner | 10 | the stub test on every host; the boot probe in `linux-x86-boot.yml` without KVM | zygote before uemulator's 12.4 s |
 | 15 | Android (#4841) | bench and soak scripts | 9 to 14 | 200 boots, 8 hours, the image matrix, both kinds of link | below |
+
+**Reached with piece 11:** a miss with a walk takes 65 ns instead of 117 on an EPYC 9V74 (57 to 87 on the other CPUs), and a null system call
+13 ns instead of 347. Finding blocks takes 6% of a boot, not yet under 5%. The measurements of a block's exit, a return and the
+longest poll gap come with their code in a later change.
 
 **Start at once: 1 to 5.** Piece 1 is types only and lands first. 2, 3, 4 and 5 then share no file, and each
 has a test that needs none of the others: 3 checks KVM against itself, 4 runs bytes written by hand, 5 compares and

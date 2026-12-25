@@ -20,6 +20,7 @@ mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
 mod counter;
+mod doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod elsewhere;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -42,6 +43,7 @@ pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
 pub use counter::Counter;
+pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
 pub use ram::{HostPage, Memory, aligned_pieces};
@@ -59,6 +61,17 @@ pub enum Error {
     Unavailable(String),
     #[error("{0}: {1}")]
     Os(&'static str, std::io::Error),
+}
+
+/// How often a vCPU's CPU serialized on its way into translated code, by the first reason there was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Serialized {
+    /// A block it found is newer than the last time, or it was told to forget some.
+    pub wanted: u64,
+    /// Every CPU had to, for links.
+    pub all: u64,
+    /// It is on another CPU, or on one that can't be told.
+    pub moved: u64,
 }
 
 /// Why generated code stopped. RIP is the instruction to go on with.

@@ -32,6 +32,8 @@ pub use emu_x86walk::{By, tlb::Flush};
 pub use turn::{takes_interrupt, takes_nmi, turn};
 pub use undefined::{undefined_flags, undefined_flags_in, undefined_result};
 
+use std::sync::atomic::{Ordering, fence};
+
 use emu_x86cpu::{CpuState, Exception, rflags};
 use emu_x86dec::{Insn, Op};
 
@@ -191,10 +193,19 @@ pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, 
 }
 
 /// The groups that a program hardly uses.
+///
+/// Every serializing instruction is in one of them: moves to control registers, `invlpg`, `invpcid`, `wrmsr`, `cpuid`, `iret`, the
+/// loads of descriptor tables, `wbinvd` (SDM 9.3). Other CPUs see the stores before one before any later load is made. A kernel
+/// that loads CR3 and then reads what others change counts on that. The others here don't mind the fence.
 #[cold]
 #[inline(never)]
 fn rare<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
-    system::step(s, env, insn).or_else(|| msr::step(s, env, insn)).or_else(|| segment::step(s, env, insn)).unwrap_or(Ok(Step::Unsupported))
+    let ran = system::step(s, env, insn)
+        .or_else(|| msr::step(s, env, insn))
+        .or_else(|| segment::step(s, env, insn))
+        .unwrap_or(Ok(Step::Unsupported));
+    fence(Ordering::SeqCst);
+    ran
 }
 
 /// What an instruction leaves of the hold that was on it, and of RF.
