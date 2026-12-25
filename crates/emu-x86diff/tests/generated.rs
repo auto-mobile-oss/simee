@@ -223,8 +223,7 @@ impl Generated {
     fn execute(&mut self, case: &Case) -> End {
         *self.area.state() = case.state(self.slot.at);
         let vectored = |e: Exception| End::Vector { vector: e.vector, code: e.code, address: e.address };
-        let mode = self.area.registers().code_mode();
-        let mut found: HashMap<u64, Block> = HashMap::new();
+        let mut found: HashMap<Key, Block> = HashMap::new();
         for _ in 0..10_000 {
             let s = self.area.registers().clone();
             // From a `popf` that crosses a page, which the interpreter runs.
@@ -239,16 +238,17 @@ impl Generated {
                 self.area.registers_mut().rip = insn.next_pc();
                 return End::Vector { vector: vector::BP, code: None, address: None };
             }
-            let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode };
+            // The mode too is new after such a `popf`: it may have set AC.
+            let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
-            if !found.contains_key(&s.rip) && generate(HostCpu::default(), &Model::ANDROID, &key, Some(1), &page, &mut unit).is_ok() {
+            if !found.contains_key(&key) && generate(HostCpu::default(), &Model::ANDROID, &key, Some(1), &page, &mut unit).is_ok() {
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
-                found.insert(s.rip, Block { id: BlockId(blocks.len() as u32), entry: self.next });
+                found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
                 blocks.push((self.next, key, unit.points));
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }
-            let Some(&block) = found.get(&s.rip) else {
+            let Some(&block) = found.get(&key) else {
                 if insn.len() <= page.len() {
                     return End::Unsupported("not generated".into());
                 }
