@@ -530,12 +530,12 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let (cpu, source) = (code.translator.cpu, &bytes[..len]);
-                let made = generate(cpu, code.inner.decodes, key, number, source, &mut ahead.unit);
+                let (host_cpu, own) = (code.translator.cpu, &bytes[..len]);
+                let made = generate(host_cpu, code.inner.decodes, key, number, own, &mut ahead.unit);
                 let made = match &beyond {
                     Some((page, host, next)) if made.is_err() => {
                         let beyond = Beyond { number: page.0, host: *host, bytes: next };
-                        generate_across(cpu, code.inner.decodes, key, number, source, beyond, &mut ahead.unit)
+                        generate_across(host_cpu, code.inner.decodes, key, number, own, beyond, &mut ahead.unit)
                     }
                     _ => made,
                 };
@@ -699,7 +699,6 @@ mod tests {
     /// Nobody tells its block when the second page changes, so it looks each time.
     #[test]
     fn an_instruction_across_two_pages_is_translated_and_always_the_one_that_is_there() {
-        const FIRST: u64 = 0x8_0000;
         const SECOND: u64 = 0x8_1000;
         const OTHER: u64 = 0x8_5000;
         const FLUSH: u64 = 0x8_8000;
