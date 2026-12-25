@@ -596,6 +596,81 @@ fn calls_go_to(a: &mut CodeAssembler, system: CodeLabel) -> Result<(), IcedError
     wrmsr(a, 0xc000_0084, 0x4_0200)
 }
 
+/// One page of user code at three addresses of one process, which adds up every RIP that it or the kernel gets to see. Then a store by
+/// one of the addresses changes it for all.
+#[test]
+fn a_page_of_user_code_at_three_addresses() {
+    const FRAME: u64 = 0x15_0000;
+    const AT: [u64; 3] = [FRAME + 0x40, 0x16_1040, 0x17_0040];
+    const ROUNDS: u32 = 700;
+    let code = assemble(64, CODE, |a| {
+        let (mut user, mut system) = (a.create_label(), a.create_label());
+        let (mut undefined, mut missing, mut end) = (a.create_label(), a.create_label(), a.create_label());
+        gate(a, 6, undefined, 0)?;
+        gate(a, 14, missing, 0)?;
+        gate(a, 13, end, 0)?;
+        wrmsr(a, 0xc000_0081, 0x18 << 48 | u64::from(KCODE) << 32)?;
+        calls_go_to(a, system)?;
+        to_user(a, user)?;
+
+        a.set_label(&mut user)?;
+        a.mov(esi, 0x4000_0000)?;
+        for again in [false, true] {
+            let mut round = a.create_label();
+            a.xor(edi, edi)?;
+            a.mov(ebx, ROUNDS)?;
+            a.set_label(&mut round)?;
+            for at in AT {
+                a.mov(eax, at as u32)?;
+                a.call(rax)?;
+            }
+            a.dec(ebx)?;
+            a.jne(round)?;
+            if !again {
+                a.mov(r12d, edi)?;
+                a.mov(dword_ptr(AT[1] + 37), 0x5_0000)?;
+                a.xor(eax, eax)?;
+                a.cpuid()?;
+            }
+        }
+        a.cli()?;
+
+        a.set_label(&mut system)?;
+        a.add(rdi, rcx)?;
+        a.sysretq()?;
+        a.set_label(&mut missing)?;
+        a.add(rsp, 8)?;
+        a.set_label(&mut undefined)?;
+        a.add(rdi, qword_ptr(rsp))?;
+        a.add(qword_ptr(rsp), 2)?;
+        a.iretq()?;
+        a.set_label(&mut end)?;
+        say(a, r12d)?;
+        say(a, edi)?;
+        exit(a)
+    });
+    #[rustfmt::skip]
+    let routine = [
+        0xe8, 0, 0, 0, 0, // call to the next
+        0x58, 0x48, 0x01, 0xc7, // pop rax; add rdi, rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x01, 0xc7, // lea rax, [rip]; add rdi, rax
+        0xb9, 3, 0, 0, 0, 0xff, 0xc9, 0x75, 0xfc, // mov ecx, 3; again: dec ecx; jne again
+        0x0f, 0x0b, 0x8b, 0x06, 0x0f, 0x05, // ud2; mov eax, [rsi]; syscall
+        0x48, 0x81, 0xc7, 0, 0, 1, 0, 0xc3, // add rdi, 10000h; ret
+    ];
+    let sum =
+        |more: u32| AT.iter().map(|&at| (5 * at as u32 + 5 + 16 + 28 + 30 + 34 + more).wrapping_mul(ROUNDS)).fold(0, u32::wrapping_add);
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        g.ram.write(AT[0], &routine).expect("in RAM");
+        for at in AT {
+            g.word(TABLE + 8 * (at >> 12), FRAME | 7);
+        }
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![sum(0x1_0000), sum(0x5_0000)]), "{engine:?}");
+    }
+}
+
 /// SS keeps the RPL of STAR's selector and CS doesn't (SDM 2B, SYSCALL), as on the CPUs that `emu-x86diff`'s tests/calls.rs asks.
 #[test]
 fn a_system_call_takes_the_stack_segment_as_star_has_it() {
