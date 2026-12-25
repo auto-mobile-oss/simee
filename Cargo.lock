@@ -3830,8 +3830,12 @@ version = "0.5.1"
 name = "simee-emu-x86run"
 version = "0.5.1"
 dependencies = [
+ "libc",
+ "simee-emu-hvf",
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
+ "simee-emu-x86gen",
+ "simee-emu-x86math",
  "simee-emu-x86walk",
  "thiserror 2.0.21",
 ]

@@ -1,1 +1,240 @@
-//! Host signals that are the guest's faults: a division, an SSE exception, a misaligned operand. Not built yet: piece 4 writes it.
+//! Host signals that are the guest's faults: a division, an SSE or x87 exception, a misaligned operand. And two
+//! that are the runtime's own: the return stack is full, and a stack access through a kept entry that holds nothing.
+//!
+//! The handler runs on a stack of its own, since rsp is the return stack in translated code. It claims a
+//! fault only when this thread is in translated code and RIP is in the code cache. Every other one goes to the
+//! handler that was there before, as the renderer's libraries and Rust's own have theirs.
+//!
+//! It is async-signal-safe: it reads a thread-local that needs no initialization, the signal's context and
+//! statics that were set before it was installed, stores to plain memory, and calls only `sigaction`,
+//! `pthread_sigmask` and `raise` (signal-safety(7)).
+
+use std::cell::RefCell;
+use std::ffi::{c_int, c_void};
+use std::io;
+use std::ops::Range;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering, compiler_fence};
+
+use emu_x86cpu::{CpuState, Exception, cr4};
+
+use crate::Error;
+use crate::area::own;
+use crate::enter::{self, reason};
+use crate::sys::Mapping;
+
+/// What the handler needs to know of the area whose code this thread runs.
+#[derive(Debug)]
+pub(crate) struct Here {
+    /// The area's shared pages.
+    pub state: *mut u8,
+    /// The guard page below the return stack.
+    pub low: Range<usize>,
+    /// Where the return stack starts, empty.
+    pub top: usize,
+    /// The inaccessible page of an empty kept entry.
+    pub kept: usize,
+}
+
+thread_local! {
+    /// The area whose code this thread is running, or null. Constant, and nothing to drop, so that reading it in a
+    /// signal handler does nothing but read it.
+    static HERE: AtomicPtr<Here> = const { AtomicPtr::new(std::ptr::null_mut()) };
+    static CODE: [AtomicUsize; 2] = const { [AtomicUsize::new(0), AtomicUsize::new(0)] };
+    static STACK: RefCell<Option<AltStack>> = const { RefCell::new(None) };
+}
+
+/// Vectors, as the signal's context has them (SDM volume 3A, table 7-1).
+mod trap {
+    pub const DE: i64 = 0;
+    pub const GP: i64 = 13;
+    pub const PF: i64 = 14;
+    pub const MF: i64 = 16;
+    pub const XM: i64 = 19;
+}
+
+/// The handlers that were there before.
+static BEFORE: [OnceLock<libc::sigaction>; 2] = [OnceLock::new(), OnceLock::new()];
+/// How often the return stack ran full, for the tests.
+pub(crate) static OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+
+fn slot(signal: c_int) -> usize {
+    usize::from(signal == libc::SIGFPE)
+}
+
+/// Installs the handlers, once for the process. A program that installs its own later has to pass on what it
+/// doesn't know, as this does.
+pub(crate) fn install() -> Result<(), Error> {
+    static DONE: OnceLock<Option<i32>> = OnceLock::new();
+    let failed = DONE.get_or_init(|| {
+        [libc::SIGSEGV, libc::SIGFPE].into_iter().find_map(|signal| install_one(signal).err()).map(|e| e.raw_os_error().unwrap_or(0))
+    });
+    match failed {
+        None => Ok(()),
+        Some(code) => Err(Error::Os("installing the translator's fault handler", io::Error::from_raw_os_error(*code))),
+    }
+}
+
+fn install_one(signal: c_int) -> io::Result<()> {
+    let check = |r: c_int| if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    // SAFETY: a zeroed sigaction is a valid one (SIG_DFL, no flags, no mask). The calls get pointers to locals.
+    unsafe {
+        let mut before: libc::sigaction = std::mem::zeroed();
+        check(libc::sigaction(signal, std::ptr::null(), &mut before))?;
+        // Before the handler can run and look for it.
+        let _ = BEFORE[slot(signal)].set(before);
+        let mut ours: libc::sigaction = std::mem::zeroed();
+        ours.sa_sigaction = on_fault as extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) as usize;
+        ours.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+        libc::sigemptyset(&mut ours.sa_mask);
+        check(libc::sigaction(signal, &ours, std::ptr::null_mut()))
+    }
+}
+
+/// A signal stack this module gave the thread.
+struct AltStack(#[allow(dead_code)] Mapping);
+
+impl Drop for AltStack {
+    fn drop(&mut self) {
+        let off = libc::stack_t { ss_sp: std::ptr::null_mut(), ss_flags: libc::SS_DISABLE, ss_size: 0 };
+        // SAFETY: takes the stack out of use before its mapping goes. The thread is ending, and not in a handler.
+        unsafe { libc::sigaltstack(&off, std::ptr::null_mut()) };
+    }
+}
+
+/// Gives this thread a signal stack that is large enough, unless it has one.
+///
+/// Rust's own is 8 KiB or little more, and the CPU's state on it alone can take most of that (AT_MINSIGSTKSZ).
+pub(crate) fn ready_thread() {
+    STACK.with_borrow_mut(|stack| {
+        if stack.is_some() {
+            return;
+        }
+        // SAFETY: reads the auxiliary vector.
+        let frame = unsafe { libc::getauxval(libc::AT_MINSIGSTKSZ) } as usize;
+        let size = (frame.max(libc::MINSIGSTKSZ) + (64 << 10)).next_multiple_of(crate::sys::PAGE);
+        let memory = Mapping::zeroed(size).expect("a stack for signals");
+        let new = libc::stack_t { ss_sp: memory.ptr().cast(), ss_flags: 0, ss_size: memory.len() };
+        // SAFETY: the mapping stays until `AltStack` is dropped, which first takes it out of use.
+        let r = unsafe { libc::sigaltstack(&new, std::ptr::null_mut()) };
+        assert!(r == 0, "sigaltstack: {}", io::Error::last_os_error());
+        *stack = Some(AltStack(memory));
+    });
+}
+
+/// Marks this thread as in translated code while `run` runs.
+pub(crate) fn guarded(here: &Here, code: Range<usize>, run: impl FnOnce()) {
+    CODE.with(|c| {
+        c[0].store(code.start, Ordering::Relaxed);
+        c[1].store(code.end, Ordering::Relaxed);
+    });
+    HERE.with(|h| {
+        // The handler runs on this thread, so the compiler is all that has to keep the order.
+        compiler_fence(Ordering::SeqCst);
+        h.store(std::ptr::from_ref(here).cast_mut(), Ordering::Relaxed);
+        compiler_fence(Ordering::SeqCst);
+        run();
+        compiler_fence(Ordering::SeqCst);
+        h.store(std::ptr::null_mut(), Ordering::Relaxed);
+        compiler_fence(Ordering::SeqCst);
+    });
+}
+
+extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    // SAFETY: the kernel passes a ucontext_t to a handler with SA_SIGINFO, for this handler to change.
+    let regs = unsafe { &mut (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs };
+    if !claim(signal, regs) {
+        pass_on(signal, info, context);
+    }
+}
+
+/// Handles a fault of translated code: afterwards the thread goes on in a stub, or tries again. False for
+/// any other fault.
+fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
+    let here = HERE.with(|h| h.load(Ordering::Relaxed));
+    // SAFETY: `guarded` stored a reference that lives until it clears this, on this same thread.
+    let Some(here) = (unsafe { here.as_ref() }) else { return false };
+    let rip = regs[libc::REG_RIP as usize] as usize;
+    if !CODE.with(|c| (c[0].load(Ordering::Relaxed)..c[1].load(Ordering::Relaxed)).contains(&rip)) {
+        return false;
+    }
+    let trap = regs[libc::REG_TRAPNO as usize];
+    let why = match (signal, trap) {
+        (libc::SIGSEGV, trap::PF) => {
+            let address = regs[libc::REG_CR2 as usize] as usize;
+            if here.low.contains(&address) {
+                // A `call` with no room for its return address. It hasn't happened yet: start the stack over and run it
+                // again. The calls that are forgotten return through a lookup.
+                regs[libc::REG_RSP as usize] = here.top as i64;
+                OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+            if !(here.kept..here.kept + crate::sys::PAGE).contains(&address) {
+                return false;
+            }
+            reason::KEPT
+        }
+        (libc::SIGSEGV, trap::GP) | (libc::SIGFPE, trap::DE | trap::MF | trap::XM) => reason::FAULT,
+        _ => return false,
+    };
+    let put = |at: usize, value: u64| {
+        // SAFETY: the area's own fields, which nobody uses while its thread is here.
+        unsafe { here.state.add(at).cast::<u64>().write(value) }
+    };
+    put(own::SITE, rip as u64);
+    put(own::TRAP, trap as u64);
+    // SAFETY: as above, 4 bytes.
+    unsafe { here.state.add(own::REASON).cast::<u32>().write(why) };
+    // Everything else stays as it is in the context: the stub stores it as the guest's.
+    regs[libc::REG_RIP as usize] = enter::landing() as i64;
+    true
+}
+
+/// The guest's exception for the host's vector `trap`.
+pub(crate) fn exception(trap: u64, state: &CpuState) -> Exception {
+    match trap as i64 {
+        trap::DE => Exception::divide(),
+        trap::MF => Exception::x87(),
+        // SDM volume 3A, 7.15, interrupt 19: without OSXMMEXCPT it is an invalid opcode.
+        trap::XM if state.cr4 & cr4::OSXMMEXCPT != 0 => Exception::simd(),
+        trap::XM => Exception::undefined(),
+        // A 16-byte operand that isn't aligned (SDM volume 2, MOVAPS: #GP(0), whatever the segment).
+        _ => Exception::protection(0),
+    }
+}
+
+/// Does what the handler before this one would have.
+fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    let Some(before) = BEFORE[slot(signal)].get() else { return };
+    // SAFETY: `info` is the kernel's.
+    let sent = unsafe { (*info).si_code } <= 0;
+    match before.sa_sigaction {
+        libc::SIG_IGN if sent => {}
+        libc::SIG_DFL | libc::SIG_IGN => {
+            // The default action, with the fault's own address in the core dump: the instruction faults again after the
+            // return. A signal somebody sent has to be sent again.
+            // SAFETY: a zeroed sigaction is SIG_DFL's.
+            unsafe {
+                let default: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, &default, std::ptr::null_mut());
+                if sent {
+                    libc::raise(signal);
+                }
+            }
+        }
+        handler => {
+            // SAFETY: the handler that `sigaction` returned, called as its flags say, with the signals blocked that it
+            // asked for. The mask goes back to the context's when this returns to the kernel.
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_BLOCK, &before.sa_mask, std::ptr::null_mut());
+                if before.sa_flags & libc::SA_SIGINFO != 0 {
+                    let f: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) = std::mem::transmute(handler);
+                    f(signal, info, context);
+                } else {
+                    let f: extern "C" fn(c_int) = std::mem::transmute(handler);
+                    f(signal);
+                }
+            }
+        }
+    }
+}
