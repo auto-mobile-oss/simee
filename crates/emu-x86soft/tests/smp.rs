@@ -835,9 +835,9 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.mov(r14d, 1)?;
             let mut again = a.create_label();
             a.set_label(&mut again)?;
-            // rbx: this round's frame.
+            // rbx: this round's frame. One is used again after four rounds, so what says that it is old stays for three.
             a.mov(ebx, r14d)?;
-            a.and(ebx, 1)?;
+            a.and(ebx, 3)?;
             a.shl(ebx, 12)?;
             a.mov(qword_ptr(rbx + FRAMES as i32), r14)?;
             a.mov(qword_ptr(round), r14)?;
@@ -847,7 +847,8 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             icr(a, 0, 0xc_4000 | u32::from(FLUSH))?;
             how.write(a, byte_ptr(VA))?;
             wait_for(a, answers, CPUS as i32 - 1)?;
-            a.xor(ebx, 0x1000)?;
+            a.sub(ebx, 0x1000)?;
+            a.and(ebx, 0x3000)?;
             a.mov(qword_ptr(rbx + FRAMES as i32), -1)?;
             a.inc(r14d)?;
             a.cmp(r14d, rounds)?;
