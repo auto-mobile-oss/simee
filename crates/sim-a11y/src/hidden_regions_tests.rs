@@ -227,6 +227,26 @@ fn the_frame_says_its_regions_and_leaves_the_member_out_when_there_is_none() {
     assert!(ios.get("hidden_regions").is_none());
 }
 
+/// AutoMobile's playground on API 35, its app window only: a video player (`PlayerView` in an
+/// `AndroidView`) playing full screen, whose picture the tree lacks, then the "IC Trace" screen, whose
+/// `AndroidView` is a small field that says its text.
+#[test]
+fn a_recorded_android_view_in_compose_is_a_region_when_the_tree_lacks_its_content() {
+    let recorded = include_str!("../testdata/a11y-observe-android-api35-compose-interop.jsonl");
+    let regions: Vec<Value> = recorded
+        .lines()
+        .map(|line| {
+            let mut f: Value = serde_json::from_str(line).expect("json");
+            assert!(line.contains("androidx.compose.ui.viewinterop"), "an AndroidView's holder");
+            f.as_object_mut().expect("a frame").remove("hidden_regions");
+            derive_into(&mut f).expect("derived");
+            f["hidden_regions"].take()
+        })
+        .collect();
+    let screen = json!({"x": 0, "y": 0, "width": 720, "height": 1280});
+    assert_eq!(regions, [json!([{"window": 13, "bounds": screen, "reason": COMPOSE_INTEROP, "area_percent": 100}]), Value::Null]);
+}
+
 #[test]
 fn a_watch_says_the_regions_when_they_change() {
     // The reader's diffs carry nodes only: the client works the regions out of what it holds.
