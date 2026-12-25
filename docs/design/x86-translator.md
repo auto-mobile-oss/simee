@@ -384,6 +384,8 @@ never run has no translation, and code that was run is watched.
   `GuestClock`; switching between the two empties the code cache.
   The board's timers (HPET, PIT, PM timer, RTC) count the same counter. On `CLOCK_MONOTONIC`, which the host's time daemon
   slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
+  With the host's clock set 1% fast 12 s into a boot, Linux gave up the TSC in 4 of 4 boots on `CLOCK_MONOTONIC` and in
+  0 of 4 on the counter, with 1 and 4 vCPUs (EPYC 9V74, 2026-12-25).
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -933,18 +935,19 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 
 ## 10. Choosing between KVM and the translator
 
-Described for the owner of `crates/emu-vmm`; nothing there changes with this design.
-
-- `hv/` picks a backend when emu is built. On x86_64 Linux it would have two, so its `Hypervisor` becomes an enum,
-  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine already calls. The machine,
-  the board and `Cpus` don't change.
+- `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
+  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
+  the board and `Cpus` are the same on both.
+- `emu` runs its guests on KVM or in QEMU and can't choose the translator yet: `Hypervisor::new` is KVM. A caller that wants
+  the translator names it, `x86::android::run_on` or `x86::machine::start_with`. The `x86_boot` example takes the name from
+  `EMU_X86_CPU`: `soft` is the translator, `interpreter` its interpreter alone, and `kvm` the default. Neither falls back to the other.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |
 |---|---|
-| `new(cpus)`, `map_ram` | collect the configuration; `Machine::new` at `start_vcpus` |
-| `guest_phys_bits` | the CPU model's, 39 at least |
+| `new(cpus)`, `map_ram` | `Machine::new` at the first `map_ram`, since `injector` is asked for before `start_vcpus`; `map_host` for the goldfish address space, mapped after it |
+| `guest_phys_bits` | the CPU model's: 40, for the graphics window above RAM |
 | `interrupt_controller` | `in_hypervisor: true`: the local APIC is the backend's |
 | `injector` | `Machine::interrupt`; `route` does nothing, since EOIs come back for every level-triggered vector |
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
@@ -962,10 +965,9 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
   GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
   and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
-  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted
-  (`Vcpu::make`), and a vCPU's stores there have write tags like any page's without code. An address in the main RAM gets one to empty memory
-  elsewhere while a translator runs (`graphics::dma_pointer`; the renderer doesn't check for a null pointer), and `-verbose` says how often that
-  happened: never, in first and second boots of API 36 to `sys.boot_completed`.
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is to be interpreted; `emu-x86soft` still
+  translates it, though no API 36 boot runs any. An address in the main RAM gets one to empty memory elsewhere while a
+  translator runs (`graphics::dma_pointer`; the renderer doesn't check for a null pointer), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
 - **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.

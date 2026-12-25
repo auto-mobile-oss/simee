@@ -291,7 +291,7 @@ impl Machine {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
         let Some(code) = self.inner.code() else { return };
         // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
-        if self.inner.memory.is_ram(at, len) {
+        if self.inner.memory.all_ram(at, len) {
             let removed = code.store(at, len, || ());
             if !removed.gone().is_empty() {
                 code.settle(&removed, None);

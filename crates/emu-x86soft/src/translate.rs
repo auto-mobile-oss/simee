@@ -160,7 +160,7 @@ impl Blocks for Found<'_, '_> {
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         // No block comes from anything else (`Vcpu::make`), so nobody has to know of stores there.
-        let watched = writable && bus.memory.is_ram_page(frame);
+        let watched = writable && bus.memory.is_ram(frame);
         if watched {
             writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
         }
@@ -509,7 +509,7 @@ impl Vcpu<'_> {
     /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
     /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
     fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
-        if !self.bus.memory.is_ram_page(key.frame) {
+        if !self.bus.memory.is_ram(key.frame) {
             // Not `Never`, which is about the instruction: RAM may be at this address next.
             return Made::NotNow;
         }
