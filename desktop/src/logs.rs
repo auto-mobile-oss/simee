@@ -703,10 +703,10 @@ mod tests {
     /// going back to the end follows, and trims, again.
     #[test]
     fn a_reader_scrolled_up_keeps_their_place_until_they_go_back_to_the_end() {
-        fn arrive(rt: &mut Runtime<State>, n: usize) {
+        fn arrive(rt: &mut Runtime<State>, batch: usize, n: usize) {
             rt.update(move |s, _| {
                 let v = &mut s.debug.log_view;
-                let fresh = (0..n).map(|i| format!("arrived {} {i}", v.logs.len())).collect();
+                let fresh = (0..n).map(|i| format!("arrived {batch} {i}")).collect();
                 v.logs = crate::data::follow_log(&v.logs, fresh, v.keeps());
             });
             settle(rt);
@@ -722,15 +722,15 @@ mod tests {
         });
         settle(&mut rt);
         assert!(!rt.state.debug.log_view.held, "it opens on the newest line");
-        arrive(&mut rt, 50);
+        arrive(&mut rt, 0, 50);
         assert_eq!((rt.state.debug.log_view.logs.len(), rt.state.debug.log_view.logs[0].as_str()), (LINES, "line 50"), "the oldest go");
 
         rt.update(|_, tx| tx.scroll_to_instant("pane-log-scroll", 0.0, 100.0 * ROW_H));
         settle(&mut rt);
         assert!(rt.state.debug.log_view.held);
         let (line, at) = (rt.state.debug.log_view.logs[102].clone(), rect(&rt, "pane-log-102"));
-        for _ in 0..8 {
-            arrive(&mut rt, 50);
+        for batch in 1..=8 {
+            arrive(&mut rt, batch, 50);
         }
         assert_eq!(rt.state.debug.log_view.logs.len(), LINES + 400);
         assert_eq!((&rt.state.debug.log_view.logs[102], rect(&rt, "pane-log-102")), (&line, at), "the line stays put");
@@ -740,7 +740,7 @@ mod tests {
             settle(&mut rt);
         }
         assert!(!rt.state.debug.log_view.held);
-        arrive(&mut rt, 1);
+        arrive(&mut rt, 9, 1);
         assert_eq!(rt.state.debug.log_view.logs.len(), LINES);
         assert!(rt.find(&format!("pane-log-{}", LINES - 1)).is_some(), "it follows the newest line again");
     }
