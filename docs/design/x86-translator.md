@@ -195,7 +195,7 @@ that nobody has to take away: no block is made from it, so the cache isn't asked
 - **An invalidation scans no table.** Nearly all of them are for one small page, about 580,000 in a boot of Android 36 with one vCPU, and
   a look at every slot cost more than everything else they do. So each table says where a page's entries can be: counts of the 4 KiB
   pieces of large pages by the page's number, apart for the kernel's half of the addresses, whose memory is in large pages at any time;
-  the set of filled slots; and for each page of code the lines of the jump cache that have jumps to it. The interpreter's TLB has a
+  the set of filled slots; and for each page of code the sets of the jump cache that have jumps to it. The interpreter's TLB has a
   table for each page size, so it looks at three slots. What these miss would be a stale translation or stale code, so a model with
   the plain scan is compared with them after each of thousands of random operations (`area/model.rs`, `mmu/tlb/tests.rs`).
 - **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
@@ -235,6 +235,10 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   executes an invalidation, which ends its block.
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
+  It has 2,048 sets of two ways: a new entry takes the first, and what was there the second. **Every bit of the address within its page
+  picks the set.** An interpreter's operations and a `switch`'s cases are a few bytes apart, and while bits 0 to 3 didn't count, those in
+  one 16 byte line had one place between them: a step of a bytecode interpreter written in C took 41 ns, against QEMU's 9.9, as two
+  steps in three missed. Now it takes 5.2 (one hosted runner, Xeon 8573C, 3 rounds, medians).
 - **What no link takes** in such a boot, beside 508 million arrivals from another page: 3.6 million first arrivals at an exit, 6.1
   million jumps that the smaller jump cache lacked, and 0.3 million misses (counted, Xeon 8573C). So blocks aren't joined into larger
   units: that would save little.

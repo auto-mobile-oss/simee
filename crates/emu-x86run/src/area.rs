@@ -17,7 +17,7 @@ use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
-use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
+use crate::held::{CodePages, Owners, page_size};
 use crate::second::{PAGE_MASK, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
@@ -870,34 +870,49 @@ impl Area {
         }
         self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(key.pc);
-        self.put_in(view, at, key.pc);
-        self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
+        let set = area::jump_offset(key.pc);
+        let at = jumps + set;
+        let new = [key.pc, u64::from(key.mode.0) | u64::from(block.entry) << 32];
+        // The first way has the newest, and the second the one before it.
+        let first = self.jump_entry(view, at);
+        // An empty one pushes nothing out.
+        if first[0] != empty_jump(set) && (first[0] != key.pc || first[1] as u32 != key.mode.0) {
+            self.put_in(view, at + 16, first[0]);
+            self.put_in(view, at + 24, first[1]);
+        }
+        self.put_in(view, at, new[0]);
+        self.put_in(view, at + 8, new[1]);
     }
 
     /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
     pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
         let (view, _, jumps) = self.code_tables(self.table_for(mode));
         let at = jumps + area::jump_offset(va);
+        let ways = (0..area::JUMP_WAYS).map(|way| self.jump_entry(view, at + 16 * way));
+        ways.into_iter().find(|[tag, block]| *tag == va && *block as u32 == mode.0).map(|[_, block]| (block >> 32) as u32)
+    }
+
+    /// The address and the block of the jump cache's entry at `at`.
+    fn jump_entry(&self, view: usize, at: usize) -> [u64; 2] {
+        assert!(at.is_multiple_of(16) && at + 16 <= area::LEN);
         // SAFETY: the 16 bytes of an entry, in a view of the area that only this thread uses.
-        let [tag, block] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
-        (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
+        unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() }
     }
 
     /// Why the jump cache has no block for `va` in `mode`, for a count.
     pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
         let table = self.table_for(mode);
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(va);
-        // SAFETY: as in `jump`.
-        let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        let set = area::jump_offset(va);
+        let tags = [0, 1].map(|way| self.jump_entry(view, jumps + set + 16 * way)[0]);
+        const { assert!(area::JUMP_WAYS == 2) };
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
         let page = code.at(area::page_offset(va) / 4).page;
         if page != 0 && (page ^ va) & PAGE_MASK != 0 {
             "no jump: another page has its page's place"
-        } else if tag == va {
+        } else if tags.contains(&va) {
             "no jump: it is there for another mode"
-        } else if tag != empty_jump(area::jump_offset(va) / 16) {
+        } else if tags.iter().all(|tag| *tag != empty_jump(set)) {
             "no jump: another address has its place"
         } else if page == 0 {
             "no jump: an empty place, and its page has no number"
@@ -925,12 +940,11 @@ impl Area {
     fn drop_jumps(&mut self, table: Option<usize>, slot: usize) {
         let was = self.code_pages(table).without_jumps(slot);
         let (view, _, jumps) = self.code_tables(table);
-        for line in was.lines() {
-            for entry in (line..).step_by(16).take(JUMPS_IN_LINE) {
-                // SAFETY: an entry's address, in a view of the area that only this thread uses.
-                let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
-                if (va ^ was.page) & PAGE_MASK == 0 {
-                    self.put_in(view, jumps + entry, empty_jump(entry / 16));
+        for set in was.sets() {
+            for way in 0..area::JUMP_WAYS {
+                let at = jumps + set + 16 * way;
+                if (self.jump_entry(view, at)[0] ^ was.page) & PAGE_MASK == 0 {
+                    self.put_in(view, at, empty_jump(set));
                 }
             }
         }
@@ -941,12 +955,14 @@ impl Area {
         let (view, _, jumps) = self.code_tables(table);
         let mut from = 0;
         while let Some(slot) = self.code_pages(table).next(from) {
-            for line in self.code_pages(table).without_jumps(slot).lines() {
-                self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
+            for set in self.code_pages(table).without_jumps(slot).sets() {
+                self.zero(view, jumps + set, 16 * area::JUMP_WAYS);
             }
             from = slot + 1;
         }
-        self.put_in(view, jumps, empty_jump(0));
+        for way in 0..area::JUMP_WAYS {
+            self.put_in(view, jumps + 16 * way, empty_jump(0));
+        }
     }
 
     /// Every jump cache: the kernel's and each view's.
@@ -1056,12 +1072,12 @@ impl Area {
     }
 }
 
-/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for entry 0, as with
+/// An address that never looks at the set at `offset` of a jump cache. A zeroed table is empty but for set 0, as with
 /// `emu_x86math::empty_tag`.
-fn empty_jump(i: usize) -> u64 {
+fn empty_jump(offset: usize) -> u64 {
     const ELSEWHERE: u64 = 0x10;
     const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) != 0);
-    if i == 0 { ELSEWHERE } else { 0 }
+    if offset == 0 { ELSEWHERE } else { 0 }
 }
 
 fn flags_of(entry: Entry) -> u64 {

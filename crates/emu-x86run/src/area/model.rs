@@ -51,7 +51,7 @@ fn tables(area: &Area) -> Tables {
             }
             // SAFETY: an entry of the area's tables, between two operations.
             let jump = unsafe { area.pages.view(view).add(from + 16 * i).cast::<[u64; 2]>().read() };
-            if jump[0] != empty_jump(i) {
+            if jump[0] != empty_jump(i / area::JUMP_WAYS * area::JUMP_WAYS * 16) {
                 jumps.insert((table, i), jump);
             }
         }
@@ -112,7 +112,7 @@ fn check(area: &Area, now: &Tables) {
         assert!(page & flag::GLOBAL != 0 || table.map_or(&area.kernel, |view| &area.views[view].code).local);
     }
     for ((table, i), [va, _]) in &now.jumps {
-        assert_eq!(area::jump_offset(*va) / 16, *i);
+        assert_eq!(area::jump_offset(*va) / 16, *i / area::JUMP_WAYS * area::JUMP_WAYS);
         let page = now.pages.get(&(*table, area::page_offset(*va) / 4));
         assert!(page.is_some_and(|(page, _)| (page ^ va) & PAGE_MASK == 0), "a jump to {va:#x}, whose page has no number");
     }
@@ -218,7 +218,14 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     let pc = va & PAGE_MASK | r.next(4096);
                     let block = Block { id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
-                    then.jumps.insert((table, area::jump_offset(pc) / 16), [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
+                    // The newest is in the first way, and pushes another one into the second.
+                    let first = area::jump_offset(pc) / 16;
+                    let new = [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32];
+                    if let Some(old) = then.jumps.insert((table, first), new)
+                        && (old[0], old[1] as u32) != (new[0], new[1] as u32)
+                    {
+                        then.jumps.insert((table, first + 1), old);
+                    }
                 }
                 // Not to a page without a number.
                 area.set_jump(&Key { pc: va ^ 1 << 40, ..key }, Block { id: BlockId(0), entry: 0 });

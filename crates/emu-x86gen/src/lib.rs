@@ -528,6 +528,8 @@ pub mod area {
     /// How many page numbers each table has, and how many jumps each jump cache.
     pub const PAGES: usize = 4096;
     pub const JUMPS: usize = 4096;
+    /// How many entries, side by side, an address may be in.
+    pub const JUMP_WAYS: usize = 2;
 
     /// How many entries each TLB has.
     pub const TLB_ENTRIES: u32 = 512;
@@ -563,14 +565,19 @@ pub mod area {
         (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
-    /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
+    /// Where the first of `va`'s [`JUMP_WAYS`] entries is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. All bits of the address in its
+    /// page count: a `switch`'s cases and an interpreter's operations are a few bytes apart. What a page's addresses have in common
+    /// changes the same bits in each, so that they have [`JUMP_SETS_IN_PAGE`] sets between them.
     pub const fn jump_offset(va: u64) -> usize {
-        (va ^ va >> 12) as usize & (JUMPS - 1) << 4
+        let mixed = va ^ va >> 12;
+        ((mixed ^ mixed << 8) << 1) as usize & JUMPS_MASK
     }
 
-    /// The addresses of a page are 16 bytes apart in as many entries.
-    pub const JUMPS_IN_PAGE: usize = 256;
+    /// The bits of a set's offset.
+    pub const JUMPS_MASK: usize = (JUMPS / JUMP_WAYS - 1) * 16 * JUMP_WAYS;
+
+    /// The addresses of a page that are 16 bytes apart are in as many sets, and its others in the same ones.
+    pub const JUMP_SETS_IN_PAGE: usize = 256;
 }
 
 #[cfg(test)]

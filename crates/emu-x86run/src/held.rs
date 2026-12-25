@@ -131,24 +131,31 @@ pub(crate) struct CodePages {
 pub(crate) struct Numbered {
     /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
     pub page: u64,
-    /// Which cache lines of the jump cache may have jumps to it: a bit for each [`JUMPS_IN_LINE`] of its entries.
+    /// Which sets of the jump cache may have jumps to it: a bit for each [`SETS_IN_BIT`] of those it has.
     lines: u64,
 }
 
-/// A jump cache's entries are 16 bytes.
-pub(crate) const JUMPS_IN_LINE: usize = 4;
-/// What of an address says which line of the jump cache, of those its page has, it is in.
-const _: () = assert!(area::JUMPS_IN_PAGE == 64 * JUMPS_IN_LINE && area::jump_offset(0x3f) == 0x30 && area::jump_offset(0x40) == 0x40);
+/// The sets of the jump cache that one page's addresses have, for each bit of [`Numbered`]'s.
+const SETS_IN_BIT: u64 = 4;
+const _: () = assert!(area::JUMP_SETS_IN_PAGE as u64 == 64 * SETS_IN_BIT);
+
+/// Which of a page's sets `va` has: what [`area::jump_offset`] makes of the bits within the page, without the page's own.
+const fn set_in_page(va: u64) -> u64 {
+    va >> 4 & 15 | ((va >> 8 ^ va) & 15) << 4
+}
 
 impl Numbered {
-    /// Where the lines of the jump cache are that may have jumps to it.
-    pub fn lines(self) -> impl Iterator<Item = usize> {
+    /// Where the sets of the jump cache are that may have jumps to it.
+    pub fn sets(self) -> impl Iterator<Item = usize> {
         let mut left = self.lines;
-        std::iter::from_fn(move || {
-            let line = (left != 0).then(|| u64::from(left.trailing_zeros()))?;
+        let bits = std::iter::from_fn(move || {
+            let bit = (left != 0).then(|| u64::from(left.trailing_zeros()))?;
             left &= left - 1;
-            // One page's addresses have the same bits changed, so a line's worth of them is a line.
-            Some(area::jump_offset((self.page & PAGE_MASK) + 64 * line) & !(16 * JUMPS_IN_LINE - 1))
+            Some(bit)
+        });
+        // A bit's sets have the same address bits 4 to 7, 10 and 11.
+        bits.flat_map(move |bit| {
+            (0..SETS_IN_BIT).map(move |n| area::jump_offset((self.page & PAGE_MASK) + ((bit & 15) << 4 | (bit >> 4) << 10 | n << 8)))
         })
     }
 }
@@ -182,7 +189,8 @@ impl CodePages {
         let it = &mut self.page[area::page_offset(va) / 4];
         let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0;
         if here {
-            it.lines |= 1 << (va >> 6 & 63);
+            let set = set_in_page(va);
+            it.lines |= 1 << (set & 15 | set >> 6 << 4);
         }
         here
     }
@@ -298,5 +306,26 @@ mod tests {
         }
         p.count(0, Size::Small, 1);
         assert!(!p.near(0));
+    }
+
+    #[test]
+    fn a_jumps_set_is_one_of_its_pages() {
+        let mut x = 1u64;
+        for _ in 0..2000 {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            let page = (x >> 12) as i64 as u64 & PAGE_MASK;
+            let mut pages = CodePages::new();
+            pages.put(area::page_offset(page) / 4, page | flag::USER);
+            let slot = area::page_offset(page) / 4;
+            let mut wanted = std::collections::BTreeSet::new();
+            for n in 0..1 + (x >> 60) {
+                let va = page | (x.rotate_left(n as u32 * 7) & 0xfff);
+                assert!(pages.note_jump(va));
+                wanted.insert(area::jump_offset(va));
+            }
+            let sets: std::collections::BTreeSet<usize> = pages.without_jumps(slot).sets().collect();
+            assert!(wanted.is_subset(&sets) && sets.len() <= 4 * wanted.len(), "{page:#x}: {wanted:x?} in {sets:x?}");
+            assert_eq!(pages.at(slot).sets().count(), 0);
+        }
     }
 }
