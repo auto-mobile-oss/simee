@@ -40,8 +40,11 @@ pub trait Source {
 /// An encoded screenshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shot {
+    /// The image's own size.
     pub width: u32,
     pub height: u32,
+    /// The size of the surface it was read from, before any turn or resize.
+    pub surface: (u32, u32),
     pub bytes: Arc<Vec<u8>>,
     /// Answered from the cache: nothing was encoded.
     pub cached: bool,
@@ -128,7 +131,7 @@ impl<K: PartialEq + Clone> ShotCache<K> {
         bytes: Vec<u8>,
         replaces: impl Fn(&K, &K) -> bool,
     ) -> Shot {
-        let shot = Shot { width, height, bytes: Arc::new(bytes), cached: false };
+        let shot = Shot { width, height, surface: (ticket.stamp.width, ticket.stamp.height), bytes: Arc::new(bytes), cached: false };
         self.entries.retain(|e| e.ticket.key != ticket.key && !replaces(&e.ticket.key, &ticket.key));
         self.entries.push(Entry { ticket, shot: shot.clone() });
         shot
@@ -516,7 +519,10 @@ mod tests {
         let second = cache.get(MAIN, 0, &mut d, encode_png).expect("second");
         assert_eq!((*first.bytes).clone(), direct);
         assert_eq!((*second.bytes).clone(), direct);
-        assert_eq!((first.width, first.height), (2, 1));
+        assert_eq!((first.width, first.height, first.surface), (2, 1, (2, 1)));
+        // An image smaller than its surface still says how big that was (#5152).
+        let Ok(Lookup::Miss(_, ticket)) = cache.lookup((0, "small"), 0, &mut d) else { panic!("nothing kept") };
+        assert_eq!(cache.store(ticket, 1, 1, vec![0]).surface, (2, 1));
     }
 
     #[test]

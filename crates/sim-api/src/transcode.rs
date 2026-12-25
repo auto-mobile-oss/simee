@@ -723,8 +723,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
                         AudioFate::Absent => Vec::new(),
                         AudioFate::Kept(why) => vec![why.clone()],
                         AudioFate::Muxed(warnings) => {
-                            m.audio =
-                                Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() });
+                            m.audio = Some(Audio::in_webm(m.audio.as_ref()));
                             warnings.clone()
                         }
                         AudioFate::Dropped(why) => {
@@ -802,11 +801,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
                     if let Some(v) = m.video.as_mut().filter(|_| bytes > 0) {
                         v.bytes = bytes;
                     }
-                    m.audio = if matches!(fate, AudioFate::Muxed(_)) {
-                        Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() })
-                    } else {
-                        None
-                    };
+                    m.audio = if matches!(fate, AudioFate::Muxed(_)) { Some(Audio::in_webm(m.audio.as_ref())) } else { None };
                     m.warnings.retain(|w| !w.starts_with(AUDIO_KEPT));
                     for w in warnings {
                         if !m.warnings.contains(&w) {
