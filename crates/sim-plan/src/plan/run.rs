@@ -820,6 +820,8 @@ fn no_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<Stri
                 Resolve::Gesture { direction, container, look_for, .. } => {
                     first_unfilled(direction, params).or_else(|| container.iter().chain(look_for).find_map(map))
                 }
+                // Numbers of the screen's size: `args` holds them.
+                Resolve::Points { .. } => None,
             })
         })
         .or_else(|| step.expectations.iter().find_map(|e| unfilled(e, params)))
