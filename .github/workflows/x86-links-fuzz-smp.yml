@@ -26,18 +26,53 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: lscpu | grep 'Model name'; nproc
-      - name: Diagnose
+      - run: time cargo test --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture
+      - name: Lint
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
         run: |
-          cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-' > "$RUNNER_TEMP/bin"
-          bin=$(cat "$RUNNER_TEMP/bin")
-          one() {
+          rustup component add clippy rustfmt
+          cargo fmt --all --check
+          cargo clippy --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- -D warnings
+      - name: Many seeds
+        timeout-minutes: 20
+        run: |
+          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-')
+          bad=0
+          for first in $(seq 1000 100 2900); do
             r=0
-            SIMEE_X86_PATIENCE=8 SIMEE_X86_INVALIDATE_SEED=$1 SIMEE_X86_INVALIDATE_SEEDS=$2 timeout -s KILL "$3" "$bin" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
-            echo "ONE $1 for $2: exit $r"
-            grep DIAG "$RUNNER_TEMP/out" | grep -v 'ran [0-9.]*[mµ]s, late false\|checked [0-9.]*[mµ]s' | cut -c1-6000 | tail -12
-            if [ $r != 0 ]; then grep -v DIAG "$RUNNER_TEMP/out" | cut -c1-300 | tail -30; fi
-          }
-          for n in 1 2 3 4 5 6; do one 2089 1 25; one 2399 1 25; done
-          one 2700 100 90
-          one 2000 100 90
-          one 2300 100 90
+            SIMEE_X86_INVALIDATE_SEED=$first SIMEE_X86_INVALIDATE_SEEDS=100 timeout -s KILL 120 "$bin" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
+            echo "BATCH $first: exit $r after $SECONDS s; $(grep 'walks through' "$RUNNER_TEMP/out")"
+            if [ $r != 0 ]; then bad=1; grep -v '^invalidate_smp: seed' "$RUNNER_TEMP/out" | cut -c1-300 | head -90; grep '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1; fi
+          done
+          exit $bad
+      - name: Checked
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture > "$RUNNER_TEMP/out" 2>&1 || { tail -90 "$RUNNER_TEMP/out" | cut -c1-300; exit 1; }
+          grep 'walks through\|test result' "$RUNNER_TEMP/out"
+      - name: Deliberate mistakes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
+          cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --test invalidate --no-run --message-format json | jq -r 'select(.executable != null) | .executable' > "$RUNNER_TEMP/bins"
+          for m in $(seq 0 29); do for t in invalidate_smp; do
+            bin=$(grep "/$t-" "$RUNNER_TEMP/bins")
+            grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
+            right=0; wrong=0; crashed=0; hung=0; first=; often=
+            n=100; case $m in 1|3|9|10|11|12|13|16|19|20|22|28) n=12;; esac
+            for seed in $(seq 1 $n); do
+              r=0
+              SIMEE_X86_MUTANT=$m SIMEE_X86_INVALIDATE_SEED=$seed SIMEE_X86_INVALIDATE_SEEDS=1 SIMEE_X86_ENGINE=translate timeout 30 "$bin" > "$RUNNER_TEMP/out" 2>&1 || r=$?
+              case $r in
+                0) right=$((right + 1));;
+                101) wrong=$((wrong + 1)); often="$often $(grep -o '[0-9]* times of [0-9]*' "$RUNNER_TEMP/out" | head -1 | cut -d' ' -f1)"; [ -n "$first" ] || { first=$seed; cp "$RUNNER_TEMP/out" "$RUNNER_TEMP/first"; };;
+                124) hung=$((hung + 1));;
+                *) crashed=$((crashed + 1)); [ -n "$first" ] || { first=$seed; cp "$RUNNER_TEMP/out" "$RUNNER_TEMP/first"; };;
+              esac
+            done
+            echo "MUTANT $m $t: right $right, wrong $wrong, crashed $crashed, hung $hung; first seed $first; of 20 more:$often"
+            if [ -n "$first" ]; then grep -m3 "after its answer\|it hangs\|ended early\|panicked" "$RUNNER_TEMP/first" | cut -c1-260 | sed 's/^/  > /'; fi
+          done; done

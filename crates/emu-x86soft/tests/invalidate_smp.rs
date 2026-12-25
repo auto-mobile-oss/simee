@@ -1186,7 +1186,7 @@ fn guest(mode: Mode, made: &Made) -> Guest {
     let setup = made.setup;
     let size = Size { cpus: setup.cpus, ram: RAM_SIZE, code_cache: setup.code_cache };
     let mut g = smp(mode, size, |a| code(a, setup.cpus));
-    g.patience = Duration::from_secs(number("SIMEE_X86_PATIENCE").unwrap_or(60));
+    g.patience = Duration::from_secs(60);
     for space in 0..SPACES {
         g.word(upper(space, 0), upper(space, 1) | 7);
         g.word(upper(space, 1), LARGE | 7);
@@ -1295,8 +1295,15 @@ struct Sums {
     midway: u64,
 }
 
-/// Where a walk may be: the function's address, or [`OVER`], and where it returns to.
-type Spot = (u64, Vec<u64>);
+/// Where a walk may be: the function's address, or [`OVER`], and all the ways it may return from there.
+///
+/// Those have their ends in common. Written out one by one they would double with each call while a page is at two addresses.
+type Spot = (u64, Vec<Rc<Return>>);
+
+struct Return {
+    to: u64,
+    then: Vec<Rc<Return>>,
+}
 
 const OVER: u64 = u64::MAX;
 
@@ -1357,7 +1364,10 @@ impl Made {
             let states = &self.states[before..=answered + usize::from(under_way)];
             let walk = self.walks[cpu][walks % WALK_COUNT];
             let (spots, fuel) = match &last {
-                None => (vec![(walk.entry, vec![OVER, walk.again])], walk.fuel as i32),
+                None => {
+                    let over = Rc::new(Return { to: OVER, then: Vec::new() });
+                    (vec![(walk.entry, vec![Rc::new(Return { to: walk.again, then: vec![over] })])], walk.fuel as i32)
+                }
                 Some((spots, fuel)) => (self.go_on(spots, *fuel, &walk, states), *fuel),
             };
             if last.is_some() {
@@ -1428,34 +1438,35 @@ impl Made {
     /// Where it may go from there. Every instruction may be the old or the new one.
     fn go_on(&self, spots: &[Spot], fuel: i32, walk: &Walk, states: &[State]) -> Vec<Spot> {
         let mut all: Vec<Spot> = Vec::new();
+        let mut add = |to: u64, returns: &[Rc<Return>]| match all.iter_mut().find(|(va, _)| *va == to) {
+            None => all.push((to, returns.to_vec())),
+            Some((_, others)) => {
+                for r in returns {
+                    if !others.iter().any(|other| Rc::ptr_eq(other, r)) {
+                        others.push(r.clone());
+                    }
+                }
+            }
+        };
         for (va, returns) in spots {
             let i = usize::from(self.layout.at[(va % PAGE) as usize].expect("a function"));
             let kind = self.layout.kinds[i];
+            let behind = || (va & !(PAGE - 1)) + self.layout.starts[i + 1] as u64;
+            let called = kind.goes_on().then(|| [Rc::new(Return { to: behind(), then: returns.clone() })]);
             for state in states {
                 let Some(frame) = state.frame(walk, *va) else { continue };
                 let f = &state.frames[frame][i];
                 let near = |n: usize| (va & !(PAGE - 1)).wrapping_add_signed(f.near[n].into());
-                let behind = || (va & !(PAGE - 1)) + self.layout.starts[i + 1] as u64;
-                let mut returns = returns.clone();
-                let to = match kind {
-                    _ if fuel < 0 => returns.pop(),
-                    Kind::Return => returns.pop(),
-                    Kind::Jump | Kind::Head | Kind::Count => Some(near(0)),
-                    Kind::Branch => Some(near(usize::from(fuel & 1 == 0))),
-                    Kind::JumpRegister | Kind::JumpMemory | Kind::PushReturn => Some(f.far),
-                    Kind::Fall => Some(behind()),
-                    Kind::Call | Kind::CallRegister | Kind::CallMemory => {
-                        returns.push(behind());
-                        Some(if kind == Kind::Call { near(0) } else { f.far })
-                    }
-                    Kind::Cross => unreachable!("it goes on in the next page"),
-                };
-                let spot = (to.unwrap_or(OVER), returns);
-                if all.len() > 1000 && all.len().is_power_of_two() {
-                    let _ = writeln!(std::io::stderr(), "DIAG {} places, fuel {fuel}, {} deep", all.len(), spot.1.len());
-                }
-                if !all.contains(&spot) {
-                    all.push(spot);
+                match (kind, &called) {
+                    _ if fuel < 0 => returns.iter().for_each(|r| add(r.to, &r.then)),
+                    (Kind::Return, _) => returns.iter().for_each(|r| add(r.to, &r.then)),
+                    (Kind::Jump | Kind::Head | Kind::Count, _) => add(near(0), returns),
+                    (Kind::Branch, _) => add(near(usize::from(fuel & 1 == 0)), returns),
+                    (Kind::JumpRegister | Kind::JumpMemory | Kind::PushReturn, _) => add(f.far, returns),
+                    (Kind::Fall, _) => add(behind(), returns),
+                    (Kind::Call, Some(called)) => add(near(0), called),
+                    (Kind::CallRegister | Kind::CallMemory, Some(called)) => add(f.far, called),
+                    _ => unreachable!("a part of a function goes on in the next page"),
                 }
             }
         }
@@ -1560,16 +1571,8 @@ fn whatever_others_invalidate_no_stale_block_runs() {
             let _ = writeln!(std::io::stderr(), "invalidate_smp: seed {seed}, {mode:?}");
             let run = |sums: &mut Sums| {
                 let g = guest(mode, &made);
-                let begin = std::time::Instant::now();
                 let (ran, late) = g.run_or_stop(|| ());
-                let took = begin.elapsed();
-                let _ = writeln!(std::io::stderr(), "DIAG seed {seed} {mode:?}: ran {took:?}, late {late}");
-                let what = made.compare(&g, &ran.ends, late, sums);
-                let _ = writeln!(std::io::stderr(), "DIAG checked {:?}", begin.elapsed() - took);
-                if late {
-                    let _ = writeln!(std::io::stderr(), "DIAG hang {what:?}");
-                }
-                (what, g)
+                (made.compare(&g, &ran.ends, late, sums), g)
             };
             let (what, g) = run(&mut sums);
             for cpu in 0..made.setup.cpus {
