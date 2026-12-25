@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: opaque copies, masks, icons and small solid blocks together, against the blended copies
-  BUILDS: over=51806406809 all=51813157364
+  # The first is what the others are compared with: the blended copy build, then fewer thread wake-ups
+  BUILDS: over=51806406809 wakes=51815253394
   MODE: ""
   ROUNDS: "3"
 
