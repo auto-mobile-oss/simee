@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs a job's lints beside its tests instead of before or after them (docs/build.md "Lints beside the
 # tests on Windows"). Cargo locks a target directory for a whole build, so two builds in one directory
-# take turns, though each leaves CPUs idle while one long crate compiles. The lints get a copy of the
+# take turns, though each leaves CPUs idle while one long crate compiles. It is for a job whose build is
+# a chain: `windows (big)` builds many crates that don't wait for each other, and gained nothing. The lints get a copy of the
 # restored target directory: about 1.1 GB, 2 to 3 s on a hosted Windows runner.
 #
 #   scripts/ci/lint-beside-tests.sh <lint command> [<lint command>...] -- <test command> [<arg>...]

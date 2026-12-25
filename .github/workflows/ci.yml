@@ -1074,16 +1074,18 @@ jobs:
           # The `big` half runs this clippy. It runs here too when this half is going to save its cache
           # entry (main, after a restore that was not an exact hit): the entry needs the check builds.
           SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.cache.outputs.cache-hit != 'true') && '0' || '1' }}
-      # `cargo xtask check`'s test command for the packages it leaves out above, and beside it `cargo xtask
-      # check`'s clippy, which it leaves to this half (scripts/ci/lint-beside-tests.sh: each runs whatever
-      # the other does, and either failing fails the step).
-      - name: Test the big packages, and clippy
+      # `cargo xtask check`'s test command for the packages it leaves out above.
+      - name: Test the big packages
         if: matrix.half == 'big'
         shell: bash
         run: |
           read -ra names <<<"$BIG"
-          scripts/ci/lint-beside-tests.sh 'cargo clippy --locked --all-targets -- -D warnings' \
-            -- cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
+          cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
+      # `cargo xtask check`'s clippy, which it leaves to this half. Runs after a failed test too.
+      - if: ${{ !cancelled() && matrix.half == 'big' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 
