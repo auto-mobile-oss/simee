@@ -32,7 +32,8 @@ DEFAULTS = {
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A reference, and its vCPUs: one without a number.
 # After the number, where the whole of `emu` may run: `o` on one core's two threads, `s` on the first thread of each core.
-REFERENCE = re.compile(r"(qemu|kvm)([1-9]\d?[os]?)?")
+# `h`: with large pages wherever the host can, which it is told as its administrator.
+REFERENCE = re.compile(r"(qemu|kvm)([1-9]\d?[os]?h?)?")
 INIT = b"init: starting service 'zygote'..."
 ZYGOTE = b"START com.android.internal.os.ZygoteInit"
 # A line that init writes to the kernel's log, and logcat's stream with the wall clock.
@@ -62,7 +63,7 @@ def settings(message):
     if found["references"] != "none" and not all(REFERENCE.fullmatch(r) for r in found["references"].split()):
         sys.exit("references: qemu or kvm, each with a number of vCPUs or none for one, as in qemu4; or none")
     cores = found["cores"].split()
-    if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?[os]?", c) for c in cores):
+    if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?[os]?h?", c) for c in cores):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
     if found["counts"] not in ("yes", "no", "profile", "waits"):
         sys.exit("counts: yes, no, profile or waits")
@@ -236,7 +237,27 @@ def pinned(cores):
     return cores[:-1], ",".join(map(str, threads[0] if where == "o" else [ids[0] for ids in threads]))
 
 
+PAGES = Path("/sys/kernel/mm/transparent_hugepage")
+
+
+def large_pages(settings):
+    """Sets the host's two settings for large pages, and answers what they were."""
+    was = {}
+    for name, value in settings.items():
+        was[name] = re.search(r"\[(\S+)\]", (PAGES / name).read_text())[1]
+        subprocess.run(["sudo", "tee", str(PAGES / name)], input=value, text=True, stdout=subprocess.DEVNULL, check=True)
+    return was
+
+
+def mapped(pid):
+    """MiB of the process in large pages, and of all it has."""
+    text = subprocess.run(["sudo", "cat", f"/proc/{pid}/smaps_rollup"], capture_output=True, text=True).stdout
+    return {k: int(n) // 1024 for k, n in re.findall(r"^(Rss|AnonHugePages|ShmemPmdMapped):\s+(\d+) kB", text, re.M)}
+
+
 def vcpus(n):
+    if n[-1] == "h":
+        return f"{vcpus(n[:-1])}, large pages forced on for the host"
     if n[-1] in "os":
         return f"{vcpus(n[:-1])} on {'one core' if n[-1] == 'o' else 'a thread of each core'}"
     return "one vCPU" if n == "1" else f"{n} vCPUs"
@@ -289,7 +310,9 @@ class Bench:
         binary, env, args = self.command(arm, kind)
         log, logcat = self.out / f"{name}.log", self.out / f"{name}.logcat"
         named = args.index("-cores") + 1
-        cores, cpus = pinned(args[named])
+        spec = args[named]
+        was = large_pages({"enabled": "always", "shmem_enabled": "always"}) if spec.endswith("h") else {}
+        cores, cpus = pinned(spec.removesuffix("h"))
         args = [*args[:named], cores, *args[named + 1 :]]
         cmd = ["taskset", "-c", cpus] if cpus else []
         cmd += [binary, "-avd", "bench", "-port", "5554", *args, "-no-audio", "-verbose", "-show-kernel"]
@@ -331,6 +354,10 @@ class Bench:
         emu = run.pid
         if profile and run.poll() is None:
             emu = int(Path(f"/proc/{run.pid}/task/{run.pid}/children").read_text().split()[0])
+        children = Path(f"/proc/{run.pid}/task/{run.pid}/children")
+        for pid in [run.pid, *(children.read_text().split() if children.exists() else [])]:
+            print(f"{name}: memory of {pid} {mapped(pid)}", flush=True)
+        large_pages(was)
         for sig in (signal.SIGINT, signal.SIGKILL):
             if run.poll() is None:
                 os.kill(emu, sig)

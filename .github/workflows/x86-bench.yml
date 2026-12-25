@@ -15,6 +15,7 @@ name: x86 bench
 #   rounds: 3                timed boots of each
 #   until: zygote            or `completed`, about four times as long
 #   cores: 1                 the vCPUs of what is compared; several numbers, as in `cores: 1 4`, are each an arm of their own
+#                            (`2o`: on one core, `2s`: on a thread of each core, `4h`: large pages forced on for the host)
 #   references: qemu qemu4   patched QEMU with one and four vCPUs; also `kvm` and `kvm4`, or `none`
 #   counts: yes              `profile` leaves out the counted boot, `waits` also the profile and keeps the boot that traces what
 #                            vCPUs sleep for, `no` leaves out all of them
