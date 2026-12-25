@@ -161,6 +161,8 @@ complaints() {
 check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
 # Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
 # Five times: a CPU caught in its timer interrupt, about to arm its next timer, is a matter of luck.
+# Without Android's framework, which restarts itself, or the device, after jumps of minutes (#5037).
+adb shell stop
 for day in 1 2 3 4 5; do
   from=$(host_ms)
   clock step 24h
@@ -203,9 +205,9 @@ check "complaints from the guest's kernel" "$(complaints)" 0 0
 cp "$out/dmesg-now.txt" "$out/dmesg.txt"
 tee -a "$out/report.txt" <"$out/rcu.txt"
 # RCU's tasks detector has no way to hear that the host stopped the guest, so its lines aren't counted. The
-# CPU detector has one, and still misses it now and then (2 steps in 150, 2026-12-25). More than one of
-# these six steps says the guest isn't told.
-check "steps in which RCU saw a CPU stall" "$(grep -c . "$out/rcu-steps.txt" || true)" 0 1
+# CPU detector has one, and still misses it now and then (10 steps in 240, 2026-12-25, up to 2 in a run). More
+# than half of these six steps says the guest isn't told.
+check "steps in which RCU saw a CPU stall" "$(grep -c . "$out/rcu-steps.txt" || true)" 0 3
 
 console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
 from=$(host_ms)
