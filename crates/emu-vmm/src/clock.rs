@@ -454,6 +454,7 @@ impl GuestClock {
         let _ops = locked(&self.ops);
         *locked(&self.bound) = None;
         *locked(&self.model) = GuestTime::new(1_000_000_000, 0, 0);
+        self.freq_hz.store(1_000_000_000, Ordering::SeqCst);
         *locked(&self.held_at) = None;
         self.plain.store(true, Ordering::SeqCst);
         self.set_frozen(false);

@@ -672,7 +672,7 @@ mod tests {
                 high_window: false,
                 acpi: Vec::new(),
                 console: Box::new(Console(tx)),
-                clock: Arc::default(),
+                clock: Default::default(),
             };
             let running = start(cfg).expect("start");
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'\n'), "the guest's byte on COM1");
