@@ -26,7 +26,7 @@
 //! A block can be freed while a host thread still copies into it for a process that was killed. The
 //! thread has it pinned ([`Pin`]), so it is held back, neither cleared nor handed out, until the
 //! thread is done. A copy can also be asked for before the free and look its address up after it, so
-//! every freed block is held back for [`FREED_WAIT`], where a lookup in that time still finds it to
+//! every freed block is held back for `FREED_WAIT`, where a lookup in that time still finds it to
 //! pin. The clearing thread ends the delay; an allocation with no other space to take ends it early.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
