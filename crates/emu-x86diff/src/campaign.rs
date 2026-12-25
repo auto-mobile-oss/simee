@@ -224,7 +224,9 @@ fn one_form(plan: &Plan, generator: &Generator, mode: Mode, form: Form, a: &mut 
         for (((case, seed), x), y) in cases.iter().zip(seeds).zip(&first).zip(&second) {
             *report.ends.entry(end_name(&x.end)).or_default() += 1;
             if let Some(why) = no_answer(x, y) {
-                *report.skipped.entry(why).or_default() += 1;
+                // KVM's own words after the first few are the instruction's bytes.
+                let why = why.split(" (").next().unwrap_or_default();
+                *report.skipped.entry(format!("{form:?}: {why}")).or_default() += 1;
                 continue;
             }
             let differences = compare(case, x, y);
@@ -257,12 +259,19 @@ fn failure(
     b: &mut dyn Engine,
     skip: &Skip,
 ) -> Failure {
-    let what = &differences[0].what;
     let mut both = |case: &Case| (a.run_one(case), b.run_one(case));
-    let small = shrink(original, |case| {
+    let mut ask = |case: &Case| {
         let (x, y) = both(case);
-        no_answer(&x, &y).is_none() && compare(case, &x, &y).first().is_some_and(|d| d.what == *what) && skip(case, &x, &y).is_none()
-    });
+        let none = no_answer(&x, &y).is_some() || skip(case, &x, &y).is_some();
+        if none { None } else { compare(case, &x, &y).into_iter().next().map(|d| d.what) }
+    };
+    // The fewest instructions from the start that differ at all: the last of them is the one to blame, and
+    // what it got wrong is what to hold on to. Later ones only make another difference of it.
+    let ends = original.instructions().into_iter().map(|i| ((i.next_pc() - original.at) as usize).min(original.code.len()));
+    let first = ends.map(|end| Case { code: original.code[..end].to_vec(), ..original.clone() });
+    let found = first.into_iter().find_map(|case| ask(&case).map(|what| (case, what)));
+    let (start, what) = found.unwrap_or_else(|| (original.clone(), differences[0].what.clone()));
+    let small = shrink(&start, |case| ask(case).is_some_and(|now| now == what));
     let (first, second) = both(&small);
     let differences = compare(&small, &first, &second);
     Failure { form, mode, seed, original: original.clone(), case: small, differences, first, second }

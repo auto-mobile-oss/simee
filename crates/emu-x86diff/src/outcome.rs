@@ -20,7 +20,7 @@ pub enum End {
     Halt,
     /// A triple fault. The registers mean nothing.
     Shutdown,
-    /// Still running after a second. The registers mean nothing.
+    /// Still running after half a second. The registers mean nothing.
     Hang,
     /// The engine can't run it.
     Unsupported(String),

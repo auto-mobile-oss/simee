@@ -13,6 +13,7 @@
 //! | `0xf000` | data, before the end of what 16 bits address |
 //! | `0x7fff_ffff_f000` | data, before the end of the canonical addresses |
 //! | `0xffff_8000_0000_0000` up | all physical memory, supervisor only: the monitor's view |
+//! | `0xffff_8080_0000_0000` | the slot's control page, supervisor only ([`FRAME`]) |
 //!
 //! Nothing else is mapped, and only code can be executed.
 
@@ -58,6 +59,10 @@ pub const MONITOR: u64 = HIGH + 0x1000;
 pub const STUBS: u64 = HIGH + 0x2000;
 const IDT: u64 = HIGH + 0x3000;
 const GDT: u64 = HIGH + 0x4000;
+/// Where each slot's own tables map its control page again. `iret` to a 16-bit stack segment loads only the low
+/// half of ESP and leaves the rest of RSP as the monitor had it, which a case can read: popping the frame from
+/// here, bits 16 to 31 are 0 in every slot.
+pub const FRAME: u64 = 0xffff_8080_0000_0000 + control::FRAME;
 const HIGH_PDPT: u64 = 0x5000;
 const HIGH_PD: u64 = 0x6000;
 /// The first slot. A slot is this long too.
@@ -99,6 +104,8 @@ const PML4: u64 = 0x1000;
 const PDPT: u64 = 0x2000;
 const PD: u64 = 0x3000;
 const PT: u64 = 0x4000;
+/// The three tables that map [`FRAME`].
+const FRAME_TABLES: [u64; 3] = [0xd000, 0xe000, 0xf000];
 
 /// A page a case can reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,6 +319,11 @@ pub fn build<R: Ram>(ram: &mut R, slots: u64) {
         ram.set_word(slot + PDPT + 8 * 511, (slot + PD) | table);
         ram.set_word(slot + PD + 8 * 511, (slot + PT) | table);
         ram.set_word(slot + PML4 + 8 * 256, HIGH_PDPT | PRESENT | WRITABLE | ACCESSED);
+        let [pdpt, pd, pt] = FRAME_TABLES.map(|t| slot + t);
+        for (entry, to) in [(slot + PML4 + 8 * 257, pdpt), (pdpt, pd), (pd, pt)] {
+            ram.set_word(entry, to | PRESENT | WRITABLE | ACCESSED);
+        }
+        ram.set_word(pt, slot | PRESENT | ACCESSED);
         for (n, page) in PAGES.iter().enumerate() {
             page.clean(ram, slot);
             ram.write(slot + page.frame, page.initial(n));
@@ -373,6 +385,8 @@ mod tests {
             }
             assert_eq!(mapped(MONITOR, Operation::Fetch, By::Supervisor), Some(MONITOR - HIGH));
             assert_eq!(mapped(MONITOR, Operation::Read, By::User), None);
+            assert_eq!(mapped(FRAME, Operation::Read, By::Supervisor), Some(slot + control::FRAME));
+            assert_eq!(mapped(FRAME, Operation::Read, By::User), None);
         }
         let page = PAGES[2];
         assert!(page.dirty(&memory.0, slot(1)));

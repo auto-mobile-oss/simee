@@ -110,10 +110,9 @@ fn plainer(case: &Case) -> Vec<Step> {
         // An address: its page's start, or the first data page's.
         if PAGES.iter().any(|page| page.linear == value & !0xfff) {
             simpler.extend([value & !0xfff, 0x4000, 0x4000 | value & 0xfff]);
-        } else {
-            simpler.extend([value & 0xff, value & 0xffff, value & 0xffff_ffff]);
-            simpler.extend((0..8).map(|b| value & !(0xff << (8 * b))));
         }
+        simpler.extend([value & 0xff, value & 0xffff, value & 0xffff_ffff]);
+        simpler.extend((0..8).map(|b| value & !(0xff << (8 * b))));
         out.extend(
             std::iter::once(p)
                 .chain(simpler)

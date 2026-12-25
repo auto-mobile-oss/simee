@@ -132,6 +132,10 @@ fn registers(case: &mut Case, rng: &mut Rng) {
         case.gpr.iter_mut().for_each(|r| *r &= 0xffff_ffff);
         case.gpr[8..].fill(0);
     }
+    if case.mode == Mode::Bits16 {
+        // What a 16-bit stack leaves above SP isn't the case's to choose (`layout::FRAME`).
+        case.gpr[4] &= 0xffff;
+    }
     use emu_x86cpu::rflags as f;
     case.rflags = f::ONE | rng.u64() & f::ARITHMETIC;
     for (flag, percent) in [(f::IF, 80), (f::DF, 20), (f::AC, 4), (f::TF, 2), (f::NT, 3), (f::ID, 5)] {

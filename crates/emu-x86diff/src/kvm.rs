@@ -26,6 +26,8 @@ use crate::outcome::{End, Outcome, Slot, System, port_value};
 const SLOTS: u64 = 64;
 /// How long a case may run. Nothing a case does takes a thousandth of this, but for one that never ends.
 const LIMIT: Duration = Duration::from_millis(500);
+/// The same for a batch. One that only waited for the host's CPU loses nothing: its cases run again alone.
+const BATCH_LIMIT: Duration = Duration::from_millis(50);
 
 struct Memory(Arc<GuestRam>);
 
@@ -44,6 +46,8 @@ struct Watch {
     kicks: Kicks,
     /// When the entry under way began, in ms since `since`, plus 1; 0 when there is none.
     began: AtomicU64,
+    /// How long it may take, in ms.
+    limit: AtomicU64,
     since: Instant,
     over: AtomicBool,
 }
@@ -51,11 +55,17 @@ struct Watch {
 impl Watch {
     fn start() -> Result<(Arc<Watch>, JoinHandle<()>)> {
         let kicks = Kicks::new(1).map_err(|err| Error::Kvm { call: "installing the kick signal", err })?;
-        let watch = Arc::new(Watch { kicks, began: AtomicU64::new(0), since: Instant::now(), over: AtomicBool::new(false) });
+        let watch = Arc::new(Watch {
+            kicks,
+            began: AtomicU64::new(0),
+            limit: AtomicU64::new(0),
+            since: Instant::now(),
+            over: AtomicBool::new(false),
+        });
         let own = watch.clone();
         let thread = std::thread::spawn(move || {
             while !own.over.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(20));
                 if own.late() {
                     own.kicks.kick_running();
                 }
@@ -70,7 +80,7 @@ impl Watch {
 
     fn late(&self) -> bool {
         let began = self.began.load(Ordering::Relaxed);
-        began != 0 && self.now().saturating_sub(began) > LIMIT.as_millis() as u64
+        began != 0 && self.now().saturating_sub(began) > self.limit.load(Ordering::Relaxed)
     }
 }
 
@@ -176,7 +186,8 @@ impl Kvm {
     }
 
     /// Runs the vCPU until the monitor is done or the guest left in another way.
-    fn enter(&mut self, ports: &mut Vec<(u16, Vec<u8>)>) -> Left {
+    fn enter(&mut self, limit: Duration, ports: &mut Vec<(u16, Vec<u8>)>) -> Left {
+        self.watch.limit.store(limit.as_millis() as u64, Ordering::Relaxed);
         let _running = self.watch.kicks.register(0);
         self.watch.began.store(self.watch.now(), Ordering::Relaxed);
         let left = loop {
@@ -215,7 +226,7 @@ impl Kvm {
         }
         self.aim(cases.len() as u64);
         let mut ports = Vec::new();
-        if matches!(self.enter(&mut ports), Left::Done) && ports.is_empty() {
+        if matches!(self.enter(BATCH_LIMIT, &mut ports), Left::Done) && ports.is_empty() {
             let done = |(slot, case): (&Slot, &&Case)| Outcome { writes: slot.writes(&self.ram, case), ..slot.record(&self.ram) };
             return self.slots.iter().zip(cases).map(done).collect();
         }
@@ -241,7 +252,7 @@ impl Kvm {
         let count = |c: &Option<CounterFile>| c.as_ref().and_then(|c| c.read().ok());
         let before = count(&self.counters);
         let mut ports = Vec::new();
-        let left = self.enter(&mut ports);
+        let left = self.enter(LIMIT, &mut ports);
         let after = count(&self.counters);
         // The monitor's own exit isn't the case's.
         let own = u64::from(matches!(left, Left::Done));

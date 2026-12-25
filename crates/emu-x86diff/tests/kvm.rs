@@ -13,7 +13,7 @@ use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::engine::{Engine, Planted};
 use simee_emu_x86diff::forms::Group;
-use simee_emu_x86diff::kvm::{Kvm, host_cpu};
+use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
 
 fn kvm() -> Option<Kvm> {
@@ -114,11 +114,13 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
         ("64 user code=0f05", None),
     ] {
         let case: Case = text.parse().unwrap();
-        let got = kvm.run(&[plain.clone(), case.clone(), plain.clone()]);
-        assert_eq!((&got[0], &got[2]), (&want, &want), "{text}");
-        assert!(!matches!(got[1].end, End::Unsupported(_)), "{text}: {}", got[1]);
+        let got: [Outcome; 3] = kvm.run(&[plain.clone(), case.clone(), plain.clone()]).try_into().unwrap();
+        // After a batch that didn't come back each ran alone, with the system registers read too.
+        let [first, second, third] = got.map(|o| Outcome { system: None, ..o });
+        assert_eq!((&first, &third), (&want, &want), "{text}");
+        assert!(!matches!(second.end, End::Unsupported(_)), "{text}: {second}");
         if let Some(end) = end {
-            assert_eq!(got[1].end, end, "{text}");
+            assert_eq!(second.end, end, "{text}");
         }
         assert_eq!(kvm.run_one(&plain), want, "after {text}");
     }
@@ -128,17 +130,55 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
     assert_eq!(system("64 kernel code=0f01f8 gsbase=4000").gs_base, 0x5100);
 }
 
+/// The real CPU, asked after every batch whether it still runs a plain case as at first.
+struct Checked {
+    inner: Kvm,
+    plain: Case,
+    want: Outcome,
+}
+
+impl Checked {
+    fn engine() -> Result<Box<dyn Engine>, String> {
+        let mut inner = Kvm::new().map_err(|e| e.to_string())?;
+        let plain: Case = "64 user code=4801c8 rax=1 rcx=2".parse()?;
+        let want = inner.run_one(&plain);
+        Ok(Box::new(Checked { inner, plain, want }))
+    }
+}
+
+impl Engine for Checked {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
+        let out = self.inner.run(cases);
+        let after = self.inner.run_one(&self.plain);
+        if after != self.want {
+            let all: Vec<String> = cases.iter().zip(&out).map(|(c, o)| format!("{c}\n    {o}")).collect();
+            panic!("a plain case went another way: {after}\nafter one of:\n{}", all.join("\n"));
+        }
+        out
+    }
+}
+
 /// Every form, in every mode, twice.
 #[test]
 fn a_cpu_agrees_with_itself() {
     if kvm().is_none() {
         return;
     }
-    let plan = Plan { cases: 24, threads: 4, ..Plan::default() };
-    let report = campaign::run(&plan, &real, &real, &campaign::all).expect("both engines");
-    println!("{}\n{report}", host_cpu());
-    assert!(report.failures.is_empty());
-    assert!(report.skipped.is_empty());
+    println!("{}", host_cpu());
+    let mut wrong = 0;
+    for mode in [Mode::Bits64, Mode::Bits32, Mode::Bits16] {
+        let plan = Plan { modes: vec![mode], cases: 24, threads: 4, ..Plan::default() };
+        let report = campaign::run(&plan, &Checked::engine, &real, &campaign::all).expect("both engines");
+        println!("{}-bit code:\n{report}", mode.bits());
+        wrong += report.failures.len();
+        // KVM can't emulate SYSENTER, which AMD's CPUs refuse in long mode, for a guest it told it has Intel's.
+        wrong += report.skipped.keys().filter(|why| !(is_amd() && why.starts_with("Sysenter"))).count();
+    }
+    assert_eq!(wrong, 0);
 }
 
 /// What `bug` does to the CPU's answer is found, and shrunk to one instruction of `op`.

@@ -34,7 +34,9 @@ impl<E: Engine, F: FnMut(&Insn, &Case, &mut Outcome)> Planted<E, F> {
         for _ in 0..64 {
             let Some(insn) = insns.iter().find(|i| i.pc() == now.at) else { break };
             let start = (insn.pc() - case.at) as usize;
-            let alone = Case { code: case.code[start..start + insn.len()].to_vec(), ..now.clone() };
+            // Bytes that end inside an instruction are finished by the `int3`s after them.
+            let end = case.code.len().min(start + insn.len());
+            let alone = Case { code: case.code[start..end].to_vec(), ..now.clone() };
             let mut outcome = self.inner.run_one(&alone);
             (self.bug)(insn, &alone, &mut outcome);
             for write in std::mem::take(&mut outcome.writes) {

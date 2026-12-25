@@ -24,6 +24,7 @@ pub mod interpreter;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod kvm;
 pub mod layout;
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code, reason = "only the KVM engine enters it"))]
 mod monitor;
 pub mod outcome;
 pub mod rng;
