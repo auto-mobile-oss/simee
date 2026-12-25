@@ -18,8 +18,8 @@ use emu_vmm::x86::ioapic::Ioapic;
 use emu_vmm::x86::machine::{Board as Devices, load};
 use emu_vmm::x86::pio::{ClockNanos, GuestNanos, PioBus};
 use emu_vmm::x86::probe::{PROBE_LINE, initramfs};
-use emu_x86cpu::{CpuModel, CpuState, Segment, Table, seg};
-use simee_emu_x86soft::{Board, Clock, Config, End, Engine, Machine, Message, tsc_hz};
+use emu_x86cpu::{CpuState, Segment, Table, seg};
+use simee_emu_x86soft::{Board, Clock, Config, End, Engine, Machine, Message, host_model};
 
 const RAM: u64 = 512 << 20;
 
@@ -146,7 +146,7 @@ fn boot(engine: Engine, expect: &[&str], patience: Duration) -> Vec<Duration> {
     let Devices { mmio, pio, ioapic, .. } = devices;
     let buses = Buses { mmio, pio, ioapic };
 
-    let model = CpuModel::android(40, Some(tsc_hz()));
+    let model = host_model(40);
     let machine = Machine::new(Config { cpus: 1, ram, model, engine, code_cache: 128 << 20, clock: Arc::new(Hosts) }).expect("a machine");
     wire.0.set(Arc::downgrade(&machine)).expect("set once");
     machine.set_boot_state(state(&loaded.entry));

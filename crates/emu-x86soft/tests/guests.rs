@@ -326,6 +326,37 @@ fn code_that_changes_itself() {
     assert_eq!(ran.said, [5050]);
 }
 
+/// A page table entry that is run as code: `add eax, 0x1500; add [rax], al`, a prefix, and `ret` in the next one. Its
+/// accessed bit makes the first an `and`.
+#[test]
+fn a_walk_changes_code() {
+    const PAGE: u64 = 0x188;
+    let code = assemble(64, CODE, |a| {
+        let mut again = a.create_label();
+        a.mov(esi, 3)?;
+        a.set_label(&mut again)?;
+        a.mov(eax, 0x10_0000)?;
+        a.mov(ecx, (TABLE + 8 * PAGE) as u32)?;
+        a.call(rcx)?;
+        say(a, eax)?;
+        a.dec(esi)?;
+        a.jnz(again)?;
+        a.mov(rbx, qword_ptr(PAGE << 12))?;
+        a.mov(eax, 0x10_0000)?;
+        a.call(rcx)?;
+        say(a, eax)?;
+        exit(a)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        g.word(TABLE + 8 * PAGE, 0x4100_0000_0015_0005);
+        g.word(TABLE + 8 * (PAGE + 1), 0xc3);
+        let ran = g.run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x10_1500, 0x10_1500, 0x10_1500, 0]), "{engine:?}");
+        assert_eq!(g.peek(TABLE + 8 * PAGE) & 0x60, 0x20);
+    }
+}
+
 #[test]
 fn a_triple_fault_ends_the_machine() {
     // No gate is present.

@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use emu_x86cpu::{CpuState, Exception, Fpu, rflags};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Model, Op, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
@@ -69,7 +69,7 @@ impl Trace {
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
-            let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, &bytes[..have], s.rip) else { break };
+            let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
             let before = aside.writes.len();
             // Each reads another time, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);

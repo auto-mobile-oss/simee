@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Model, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
 use emu_x86interp::{Env, Flush, Shutdown, deliver, step, turn};
 use emu_x86walk::physical;
 
@@ -71,7 +71,7 @@ impl Decoded {
                     CodeSize::Bits32 => Mode::Bits32,
                     CodeSize::Bits64 => Mode::Bits64,
                 };
-                let insn = decode(&Model::ANDROID, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
+                let insn = decode(bus.decodes, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
                 let mask = u128::MAX >> (128 - 8 * insn.len());
                 slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: false, bytes, mask, insn })
             }
@@ -182,16 +182,28 @@ impl<'a> Vcpu<'a> {
         self.bus.unsupported.map(|what| self.shutdown(what))
     }
 
+    /// Takes the request word and does what it asks for, until there is nothing in it.
+    ///
+    /// Whoever poked may be waiting for this vCPU to have been outside since, or for an exclusive step to
+    /// go out and stay there. It pokes once, so that comes after the word was taken, each time. The runtime's
+    /// own bits stay in the word: `Area::run` does what they ask before it uses the jump cache or the return stack.
     #[cold]
     fn requests(&mut self) -> Option<End> {
-        let mail = &self.inner.mail[self.cpu];
-        let bits = match &mut self.regs {
-            Registers::Own(_) => mail.bell.take(),
-            Registers::Area(area) => area.take_requests(),
-        };
-        if let Some(inside) = &self.bus.inside {
-            inside.point();
+        while self.is_rung() {
+            let bits = match &mut self.regs {
+                Registers::Own(_) => self.inner.mail[self.cpu].bell.take(),
+                Registers::Area(area) => area.take_requests(),
+            };
+            self.bus.outside(|_| ());
+            if let Some(end) = self.request(bits) {
+                return Some(end);
+            }
         }
+        None
+    }
+
+    fn request(&mut self, bits: u32) -> Option<End> {
+        let mail = &self.inner.mail[self.cpu];
         self.bus.counters.polls_taken += 1;
         self.publish_counters();
         if bits & request::STOP != 0 {
@@ -300,7 +312,7 @@ impl<'a> Vcpu<'a> {
             return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
-        turn(self.regs.get_mut(), &mut self.bus, &Model::ANDROID).map(|_| ())
+        turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ())
     }
 
     /// The same for one that is decoded, with no trap after it.

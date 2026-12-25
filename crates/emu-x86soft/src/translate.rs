@@ -10,7 +10,6 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
-use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Shutdown, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
@@ -131,6 +130,10 @@ impl Blocks for Found<'_, '_> {
         let mut bus = self.bus.borrow_mut();
         let s = area.registers();
         let Ok(Some(page)) = bus.page(s, va, access) else { return false };
+        // This very block may be one of them.
+        if bus.has_unsettled() {
+            return false;
+        }
         let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
         let frame = physical(page, va) & !(PAGE - 1);
         let Some(host) = bus.memory.page(frame) else { return false };
@@ -237,6 +240,7 @@ impl Vcpu<'_> {
         let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus) };
         let left = area.run(&code.translator.code, &code.inner.memory, &found, block);
         self.bus.inside = Some(inside);
+        self.bus.settle();
         left
     }
 
@@ -246,8 +250,15 @@ impl Vcpu<'_> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         let runs = self.ahead.checked.entry(block.id.0).or_default();
+        // It stays inside, or `block` might not be there afterwards.
+        let inside = self.bus.inside.take();
         let trace = (*runs < code.translator.check).then(|| Trace::new(area.state(), &mut self.bus));
+        self.bus.inside = inside;
         *runs = runs.saturating_add(1);
+        if self.bus.has_unsettled() {
+            self.bus.settle();
+            return Ok(());
+        }
         let left = self.start(code, block);
         if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left)) {
             panic!("{wrong}");
@@ -326,15 +337,21 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, &Model::ANDROID, key, number, &bytes[..len], &mut ahead.unit);
+                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
                 if made.is_err() {
                     return Made::Never;
                 }
                 match cache.publish(&source, key, &ahead.unit, &code) {
                     Ok(_) => break,
+                    Err(Refused::Full) => {}
+                    Err(_) => return Made::NotNow,
+                }
+                let stopped = grace.exclusive(cpu, &|c| code.poke(c));
+                // Another vCPU that found it full may have made room by now.
+                match cache.publish(&source, key, &ahead.unit, &code) {
+                    Ok(_) => break,
                     Err(Refused::Full) => {
                         bus.counters.evictions += 1;
-                        let stopped = grace.exclusive(cpu, &|c| code.poke(c));
                         // Nobody is in there, and whoever comes back forgets the way first.
                         let _ = cache.evict(&stopped, &code);
                     }

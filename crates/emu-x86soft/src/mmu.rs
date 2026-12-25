@@ -5,9 +5,9 @@
 //! loop takes the entries for that from here ([`Bus::translate`]) and passes on what [`Bus::flushes`] collected.
 
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
-use emu_x86cache::{Grace, Inside};
+use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
-use emu_x86dec::Insn;
+use emu_x86dec::{Insn, Model};
 use emu_x86interp::{By, Env, Flush};
 use emu_x86run::{Memory, Vector};
 use emu_x86walk::tlb::{current_pcid, usable};
@@ -133,6 +133,34 @@ impl Tlb {
     }
 }
 
+/// Memory for a page walk. The accessed and dirty bits it sets may be in a page that holds code, like any other store.
+struct Tables<'a, 'b> {
+    memory: &'a Memory,
+    code: Option<Code<'a>>,
+    unsettled: &'b mut Vec<Removed>,
+}
+
+impl emu_x86walk::Memory for Tables<'_, '_> {
+    fn read(&mut self, at: u64) -> Option<u64> {
+        emu_x86walk::Memory::read(&mut &*self.memory, at)
+    }
+
+    fn compare_exchange(&mut self, at: u64, old: u64, new: u64) -> bool {
+        let mut done = false;
+        let mut write = || done = emu_x86walk::Memory::compare_exchange(&mut &*self.memory, at, old, new);
+        match self.code {
+            None => write(),
+            Some(code) => {
+                let removed = code.store(at, 8, write);
+                if !removed.gone().is_empty() {
+                    self.unsettled.push(removed);
+                }
+            }
+        }
+        done
+    }
+}
+
 /// A page that may be fetched from: `linear` by 4 KiB, with everything that [`usable`] and the walk look at.
 struct Here {
     linear: u64,
@@ -146,6 +174,7 @@ pub(crate) struct Bus<'a> {
     pub board: &'a dyn Board,
     pub memory: &'a Memory,
     pub model: &'a CpuModel,
+    pub decodes: &'static Model,
     pub source: &'a Source,
     pub mail: &'a [Mail],
     grace: &'a Grace,
@@ -165,6 +194,8 @@ pub(crate) struct Bus<'a> {
     walks_as: Cpu,
     /// The page of the last fetch.
     here: Option<Here>,
+    /// Blocks that a walk took away, and that nobody has waited for yet: [`Bus::settle`].
+    unsettled: Vec<Removed>,
     /// Runs SSE, MMX and x87 instructions, where the host can.
     vectors: Option<Vector>,
 }
@@ -177,6 +208,7 @@ impl<'a> Bus<'a> {
             board,
             memory: &inner.memory,
             model,
+            decodes: inner.decodes,
             source: &inner.source,
             mail: &inner.mail,
             grace: &inner.grace,
@@ -190,6 +222,7 @@ impl<'a> Bus<'a> {
             unsupported: None,
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
             here: None,
+            unsettled: Vec::new(),
             vectors: Vector::new().ok(),
         }
     }
@@ -232,7 +265,13 @@ impl<'a> Bus<'a> {
         self.counters.tlb_misses += 1;
         loop {
             self.counters.walks += 1;
-            return match walk(&mut &*self.memory, &paging, va, access) {
+            let mut tables = Tables { memory: self.memory, code: self.code, unsettled: &mut self.unsettled };
+            let outcome = walk(&mut tables, &paging, va, access);
+            // In the middle of a block the vCPU leaves that first.
+            if self.inside.is_some() {
+                self.settle();
+            }
+            return match outcome {
                 Outcome::Mapped(page) => {
                     self.tlb.insert(va, pcid, page);
                     Ok(Some(page))
@@ -287,14 +326,30 @@ impl<'a> Bus<'a> {
         }
     }
 
+    /// Waits until nobody is in the blocks that a walk took away.
+    pub fn settle(&mut self) {
+        while let Some(removed) = self.unsettled.pop() {
+            self.taken_away(&removed);
+        }
+    }
+
+    pub fn has_unsettled(&self) -> bool {
+        !self.unsettled.is_empty()
+    }
+
+    fn taken_away(&mut self, removed: &Removed) {
+        let Some(code) = self.code else { return };
+        self.counters.watched_writes += 1;
+        self.counters.invalidated += removed.gone().len() as u64;
+        self.outside(|b| code.settle(removed, Some(b.cpu)));
+    }
+
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
         let Some(code) = self.code else { return write() };
         let removed = code.store(at, len as u64, write);
         if !removed.gone().is_empty() {
-            self.counters.watched_writes += 1;
-            self.counters.invalidated += removed.gone().len() as u64;
-            self.outside(|b| code.settle(&removed, Some(b.cpu)));
+            self.taken_away(&removed);
         }
     }
 

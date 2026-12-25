@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
-use emu_x86cpu::{CpuModel, CpuState, Segment, Table, cr0, cr4, efer, seg};
+use emu_x86cpu::{CpuState, Segment, Table, cr0, cr4, efer, seg};
 use iced_x86::code_asm::*;
-use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, tsc_hz};
+use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, host_model};
 
 /// Where a guest's code starts, which is also its address; the stack goes down from there.
 pub const CODE: u64 = 0x10_0000;
@@ -126,7 +126,7 @@ impl Guest {
     /// everyone, the first 2 MiB of it by 4 KiB pages, and so is the last one below 4 GiB, for the kernel.
     pub fn new(engine: Engine, code: &[u8]) -> Guest {
         let ram = Arc::new(GuestRam::new(0, RAM).expect("RAM"));
-        let model = CpuModel::android(40, Some(tsc_hz()));
+        let model = host_model(40);
         let config = Config { cpus: 1, ram: ram.clone(), model, engine, code_cache: 8 << 20, clock: Arc::new(Hosts) };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());

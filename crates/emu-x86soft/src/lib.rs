@@ -25,6 +25,7 @@ use emu_hvf::{GuestRam, HostRange};
 use emu_lapic::Lapic;
 use emu_x86cache::Grace;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
+use emu_x86dec::Model;
 pub use emu_x86run::Error;
 use emu_x86run::{Area, Counter, Memory};
 
@@ -69,6 +70,13 @@ pub enum Engine {
     Interpret,
 }
 
+/// The CPU to offer an Android guest on this host. With the SHA and AES instructions where the host has them: a first boot
+/// takes half the instructions then.
+pub fn host_model(physical_bits: u8) -> CpuModel {
+    let model = CpuModel::android(physical_bits, Some(tsc_hz()));
+    if emu_x86run::sha_aes() { model.with_sha_aes() } else { model }
+}
+
 /// How fast the counter behind the guest's TSC goes on this host, for [`CpuModel::android`].
 pub fn tsc_hz() -> u64 {
     Counter::new().hz()
@@ -102,6 +110,8 @@ pub struct Machine {
 struct Inner {
     memory: Arc<Memory>,
     model: CpuModel,
+    /// The instructions that `model` has.
+    decodes: &'static Model,
     source: Source,
     /// By vCPU, as are the next three.
     mail: Box<[Mail]>,
@@ -144,6 +154,7 @@ impl Inner {
         let source = Source::new(clock, &model);
         Inner {
             memory: Arc::new(Memory::new(ram)),
+            decodes: if model.sha_aes { &Model::ANDROID_SHA_AES } else { &Model::ANDROID },
             model,
             source,
             mail: (0..cpus).map(|cpu| Mail::new(&Lapic::new(cpu as u32, cpu == 0))).collect(),
@@ -180,6 +191,9 @@ impl Machine {
         let Config { cpus, ram, model, engine, code_cache, clock } = config;
         if cpus != 1 {
             return Err(unavailable("simee's own x86-64 CPU has one vCPU so far (#4840)"));
+        }
+        if model.sha_aes && !emu_x86run::sha_aes() {
+            return Err(unavailable("the CPU model has SHA and AES instructions, and this host's CPU doesn't"));
         }
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
