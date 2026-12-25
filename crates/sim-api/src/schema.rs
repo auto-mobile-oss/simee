@@ -442,6 +442,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
         "password" | "old" | "pattern" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
+        // keystore (#2517): the KeyStore alias to delete.
+        "alias" if method == "keystore" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -538,6 +540,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "wait_alive_ms" => Int,
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
+        "compilation" => Str,
+        "drop_caches" | "fully_drawn" => Bool,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
@@ -1569,7 +1573,11 @@ mod tests {
                     crate::ios::startup_options(p).map(|(settle, timeout)| (kind.name(), runs, settle, timeout))
                 }))
             }
-            (_, "startup_time") => text(crate::startup::options(&with_app(p)).map(|(_, kind, runs)| (kind.name(), runs))),
+            (_, "startup_time") => {
+                text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
+                    crate::startup::android_setup(p, kind).map(|setup| (kind.name(), runs, format!("{setup:?}")))
+                }))
+            }
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
