@@ -30,7 +30,7 @@ impl Default for Counter {
 }
 
 impl Counter {
-    /// Measures the host's counter the first time, for about 20 ms.
+    /// Measures the host's counter the first time, for about 20 ms, or up to 60 on a busy host.
     pub fn new() -> Counter {
         static ONE: OnceLock<Counter> = OnceLock::new();
         STAND_IN.get().unwrap_or_else(|| {
