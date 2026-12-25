@@ -74,7 +74,7 @@ for both is to match the stock tools exactly and then exceed them.
   std's own types on unix, documented stand-ins on Windows. What can't work there yet answers
   `ErrorKind::Unsupported` and says what is missing, and a test that needs a Unix socket,
   `/bin/sh` or a hypervisor is gated `#[cfg(unix)]`, never dropped. Check a change from any host
-  with `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  with `cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 - Code whose inputs a guest or a peer controls and that can be pure (ring and index arithmetic,
   bounds, parsers' length math) goes in a dependency-free crate Aeneas translates, and `verify/`
   proves it does not panic and does what its doc says (docs/verification.md, which ranks the next

@@ -802,6 +802,9 @@ impl Take {
                 .collect()
         };
         let audio = self.audio.lock().unwrap_or_else(|p| p.into_inner()).take().map(|tap| tap.finish());
+        for w in audio.iter().flat_map(|a| &a.warnings) {
+            self.warn(format!("audio: {w}"));
+        }
         if let Some(e) = audio.as_ref().and_then(|a| a.error.clone()) {
             self.warn(format!("error: audio: {e}"));
         }

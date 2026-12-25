@@ -291,6 +291,16 @@ fn authorization_status_inner() -> Result<Authorization> {
     Authorization::from_av_status(raw).ok_or_else(|| Error::Unavailable(format!("unknown AVAuthorizationStatus {raw}")))
 }
 
+/// `CGPreflightScreenCaptureAccess()`: whether the responsible app holds Screen & System Audio
+/// Recording. It never prompts; `None` when CoreGraphics can't be loaded.
+pub(crate) fn screen_capture_access() -> Option<bool> {
+    let lib = open(c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").ok()?;
+    let sym = symbol(lib, c"CGPreflightScreenCaptureAccess")?;
+    // SAFETY: the symbol is `bool CGPreflightScreenCaptureAccess(void)` (macOS 10.15 and later).
+    let call: extern "C" fn() -> bool = unsafe { std::mem::transmute(sym.as_ptr()) };
+    Some(call())
+}
+
 /// The process macOS holds responsible for `pid` (whose TCC grants it uses): the app that
 /// launched it, or `pid` itself for an app opened from Finder or `open`. Reached through
 /// libsystem's `responsibility_get_pid_responsible_for_pid`, looked up at runtime: `None` when
