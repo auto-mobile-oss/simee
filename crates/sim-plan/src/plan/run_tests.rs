@@ -213,6 +213,45 @@ fn expect_passes_on_a_match_and_not_contains_fails_on_one() {
     assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed);
 }
 
+/// #5110: `expect` and `when` looked for the text `${user}` itself, so a `notContains` always held.
+#[test]
+fn placeholders_are_filled_in_expect_and_when() {
+    let with = |user: &str| RunOptions { params: [("user".to_string(), user.to_string())].into(), ..RunOptions::default() };
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.results.insert("observe", json!({"text": "Hello Ada"}));
+
+    let has = steps("  - tool: observe\n    expect: { contains: 'Hello ${user}' }\n");
+    assert_eq!(exec(&has, &with("Ada"), &mut port, &clock).outcome, Outcome::Passed);
+    assert_eq!(exec(&has, &with("Bob"), &mut port, &clock).outcome, Outcome::Failed);
+    let lacks = steps("  - tool: observe\n    expect: { notContains: '${user}' }\n");
+    assert_eq!(exec(&lacks, &with("Ada"), &mut port, &clock).outcome, Outcome::Failed);
+    assert_eq!(exec(&lacks, &with("Bob"), &mut port, &clock).outcome, Outcome::Passed);
+
+    let mut second = |when: &str, user: &str| {
+        let s = steps(&format!("  - tool: observe\n  - tool: homeScreen\n    when: {{ {when}: 'Hello ${{user}}' }}\n"));
+        exec(&s, &with(user), &mut port, &clock).steps[1].status
+    };
+    assert_eq!((second("contains", "Ada"), second("contains", "Bob")), (StepStatus::Passed, StepStatus::Skipped));
+    assert_eq!((second("notContains", "Ada"), second("notContains", "Bob")), (StepStatus::Skipped, StepStatus::Passed));
+}
+
+#[test]
+fn a_placeholder_without_a_value_in_expect_or_when_fails_its_step() {
+    for yaml in [
+        "  - tool: homeScreen\n    expect: { contains: '${user}' }\n",
+        "  - tool: homeScreen\n    expect: { notContains: '${user}' }\n",
+        "  - tool: homeScreen\n    when: { contains: '${user}' }\n",
+        "  - tool: homeScreen\n    when: { notContains: '${user}' }\n",
+    ] {
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let rec = exec(&steps(yaml), &RunOptions::default(), &mut port, &clock);
+        assert_eq!((rec.outcome, log.borrow().len()), (Outcome::Failed, 0), "{yaml}");
+        assert!(format!("{rec:?}").contains("`${user}` has no value"), "{rec:?}");
+    }
+}
+
 #[test]
 fn observe_captures_when_asked() {
     let s = steps("  - tool: homeScreen\n");
