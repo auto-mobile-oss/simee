@@ -4,8 +4,7 @@
 # or `CARGO_*` change saves a new entry beside the old one, which otherwise stays until it has
 # gone 7 days unused or GitHub evicts something at the 10 GB cap. The rust-toolchain action's
 # `rustup-<channel>-<host>-<hash>` and the chrome action's `chrome-<OS>-<arch>-<version>` do the
-# same when the pinned toolchain or Chrome changes. So do the on-device Gradle cache
-# (`ondevice-gradle-<hash>`, 3.3 GB, saved under a new key whenever its inputs change), the Windows
+# same when the pinned toolchain or Chrome changes. So do the Windows
 # system image (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`) and QEMU
 # (`qemu-<version>-<arch>-<OS>-v<N>`). Per family (cache-prefix.jq: rust-cache's key without its
 # two hashes, rustup's host, Chrome's OS and arch, the system image's tag and ABI, QEMU's arch and

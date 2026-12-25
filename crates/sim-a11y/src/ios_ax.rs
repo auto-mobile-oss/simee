@@ -785,8 +785,15 @@ pub fn app_depth(bundle_id: &str) -> u8 {
     }
 }
 
-/// The focus: an element being edited (and its window); else an alert window (it takes the
-/// touches); else the first window of the first app on screen; else SpringBoard's first window
+/// Whether SpringBoard shows `w` over the apps, taking every touch: Control Center, whose window is
+/// there only while it is open (iOS 27.2, #4856). Notification Center needs no rule: under it the
+/// app is off the screen.
+pub fn covers_apps(w: &Window) -> bool {
+    w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")
+}
+
+/// The focus: Control Center over the apps, with no alert up; an element being edited (and its
+/// window); else an alert window (it takes the touches); else the first window of the first app on screen; else SpringBoard's first window
 /// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
@@ -797,7 +804,10 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
             .position(|w| w.kind == WindowKind::Application && w.bundle_id.as_deref().map_or(0, app_depth) == depth)
             .map(|i| (i, None))
     };
-    let found = edited
+    let covering = if windows.iter().any(|w| w.kind == WindowKind::Alert) { None } else { windows.iter().position(covers_apps) };
+    let found = covering
+        .map(|i| (i, None))
+        .or(edited)
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
         .or_else(|| (0..=2).find_map(app))
         .or_else(|| windows.iter().position(springboard).map(|i| (i, None)));
