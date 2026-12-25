@@ -204,7 +204,8 @@ fn moves<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excep
 /// `maskmovq` and `maskmovdqu`: the bytes whose mask byte has its top bit set go to DS:RDI. No alignment is asked for.
 ///
 /// Whether a byte that isn't written can fault is the CPU's choice (SDM 2B, MASKMOVDQU). Here all do but those of a low
-/// half with nothing to write, as on the Intel CPUs compared with, and the x87 is MMX's by then.
+/// half with nothing to write, and a high half with nothing to write does before the low one, as on the Intel CPUs
+/// compared with. The x87 is MMX's by then.
 fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     let (Some(Operand::Mem(m)), Some(Operand::Reg(data)), Some(Operand::Reg(mask))) = (insn.operand(0), insn.operand(1), insn.operand(2))
     else {
@@ -217,18 +218,21 @@ fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
     }
     let (n, offset) = address(s, &m);
     let chosen = |i: usize| mask[i] & 0x80 != 0;
-    // Where each half of 8 bytes is, but for a low one of 16 that has nothing to store.
+    // Where each half of 8 bytes is.
     let mut halves = [None; 2];
-    for (half, to) in halves.iter_mut().enumerate().take(size / 8) {
-        if half == 0 && size == 16 && !(0..8).any(chosen) {
-            continue;
-        }
+    let order: &[usize] = match (size, (0..8).any(chosen), (8..16).any(|i| i < size && chosen(i))) {
+        (8, ..) => &[0],
+        (_, true, true) => &[0, 1],
+        (_, true, false) => &[1, 0],
+        (_, false, _) => &[1],
+    };
+    for &half in order {
         let at = linear(s, n, offset.wrapping_add(8 * half as u64) & wrap(&m), 8, true)?;
         if misaligned(s, at, 8) {
             return Err(Exception::alignment());
         }
         probe_linear(s, env, at, 8)?;
-        *to = Some(at);
+        halves[half] = Some(at);
     }
     for i in (0..size).filter(|&i| chosen(i)) {
         let at = halves[i / 8].expect("a half with a byte to store").wrapping_add(i as u64 % 8);

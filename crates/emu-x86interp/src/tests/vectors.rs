@@ -309,6 +309,11 @@ fn a_masked_store_writes_the_chosen_bytes() {
         let ran = run(&mut s.clone(), &mut ram, &[0x66, 0x0f, 0xf7, 0xc1]);
         assert_eq!(ran.err(), at.map(|at| Exception::page_fault(2, DATA + 3 + at)), "{mask:x} {absent}");
     }
+    for (mask, at) in [(1 << 7 | 1 << 127, 0), (1 << 7, 8), (1 << 127, 8), (0, 8)] {
+        set_xmm(&mut s, 1, mask);
+        let ram = Ram { no_write: (DATA..DATA + 32).collect(), ..Ram::default() };
+        assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0xf7, 0xc1]), Exception::page_fault(2, DATA + 3 + at), "{mask:x}");
+    }
     // They are aligned, where that is checked: 8 bytes each.
     let mut s = user(s);
     s.cr0 |= cr0::AM;
