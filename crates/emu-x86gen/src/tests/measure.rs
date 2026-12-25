@@ -1,0 +1,93 @@
+//! Figures over real code: the host's C library, in order, block after block. Every block counts once
+//! here, not by how often it runs.
+
+use std::time::Instant;
+
+use emu_x86dec::{Mode, Model, decode};
+
+use super::user;
+use crate::*;
+
+/// The bytes of a 64-bit ELF file's executable segment (System V ABI, "Program Header").
+fn text(file: &[u8]) -> &[u8] {
+    let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().expect("8 bytes")) as usize;
+    let half = |at: usize| usize::from(u16::from_le_bytes([file[at], file[at + 1]]));
+    let (headers, size, count) = (word(32), half(54), half(56));
+    let load = (0..count).map(|n| headers + n * size).find(|&h| file[h] == 1 && file[h + 4] & 1 != 0).expect("code");
+    &file[word(load + 8)..word(load + 8) + word(load + 32)]
+}
+
+/// Each block of `code`, as a key and the rest of its page.
+fn blocks(code: &[u8], mut f: impl FnMut(&Key, &[u8]) -> usize) {
+    let mut at = 0;
+    while at < code.len() {
+        let page = &code[at..code.len().min((at & !4095) + 4096)];
+        at += f(&Key { pc: user().pc & !4095 | (at & 4095) as u64, ..user() }, page);
+    }
+}
+
+#[test]
+#[ignore = "a measurement, on Linux"]
+fn speed_translate() {
+    let path = "/lib/x86_64-linux-gnu/libc.so.6";
+    let Ok(file) = std::fs::read(path) else { return println!("no {path}") };
+    let code = text(&file);
+    let (mut unit, mut counts) = (Unit::default(), Counts::default());
+    let (mut host, mut guest, mut exits, mut points, mut skipped) = (0, 0, 0, 0, 0);
+    // What a block can't start with is passed over by its length, or by a byte.
+    let past = |key: &Key, page: &[u8]| decode(&Model::EVERY, Mode::Bits64, page, key.pc).map_or(1, |i| i.len());
+    blocks(code, |key, page| {
+        if generate_counting(HostCpu::default(), &Model::ANDROID, key, page, &mut unit, &mut counts).is_err() {
+            skipped += 1;
+            return past(key, page);
+        }
+        host += unit.code.len();
+        exits += unit.exits.len();
+        points += unit.points.len();
+        guest += usize::from(unit.source_len);
+        unit.source_len.into()
+    });
+    let n = counts.instructions as f64;
+    println!("{} KiB of {path}: {counts:?}", code.len() >> 10);
+    println!("{skipped} instructions left to the interpreter by a block that starts with them");
+    println!(
+        "a block: {:.1} instructions, {:.1} guest bytes, {:.0} host bytes, {:.1} exits, {:.1} points; {:.1} host bytes an instruction",
+        n / counts.blocks as f64,
+        guest as f64 / counts.blocks as f64,
+        host as f64 / counts.blocks as f64,
+        exits as f64 / counts.blocks as f64,
+        points as f64 / counts.blocks as f64,
+        host as f64 / n
+    );
+    let kept = (counts.saved + counts.recoverable) as f64;
+    println!(
+        "a check or poll finds the flags elsewhere {:.1}%, saves them {:.1}%",
+        100.0 * counts.recoverable as f64 / kept,
+        100.0 * counts.saved as f64 / kept
+    );
+
+    let mut best = [f64::MAX; 2];
+    for _ in 0..9 {
+        let start = Instant::now();
+        let mut count = 0u64;
+        blocks(code, |key, page| {
+            let done = generate(HostCpu::default(), &Model::ANDROID, key, page, &mut unit);
+            count += 1;
+            if done.is_ok() { unit.source_len.into() } else { past(key, page) }
+        });
+        std::hint::black_box(count);
+        best[0] = best[0].min(start.elapsed().as_nanos() as f64);
+        let start = Instant::now();
+        let mut at = 0;
+        while at + 15 < code.len() {
+            at += decode(&Model::ANDROID, Mode::Bits64, &code[at..at + 15], at as u64).map_or(1, |i| std::hint::black_box(i).len());
+        }
+        best[1] = best[1].min(start.elapsed().as_nanos() as f64);
+    }
+    println!(
+        "{:.0} ns a block, {:.0} ns an instruction; decoding alone {:.0} ns",
+        best[0] / counts.blocks as f64,
+        best[0] / n,
+        best[1] / n
+    );
+}

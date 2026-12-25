@@ -32,7 +32,7 @@ fn every(mut f: impl FnMut(&[u8])) {
                         if rex != 0 {
                             bytes.push(rex);
                         }
-                        bytes.extend(&[&[][..], &[0x0f], &[0x0f, 0x38]][map]);
+                        bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38]][map]);
                         // SIB with an index and base, then a displacement or a constant.
                         bytes.extend([opcode, modrm, 0x8c, 0x10, 2, 3, 4, 5, 6, 7, 8]);
                         bytes.truncate(15);

@@ -66,7 +66,7 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut ends = false;
     for i in &all {
         ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch);
-        if i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jrcxz() {
+        if i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
             let to = i.near_branch64();
             rule!(starts.contains_key(&to), "a jump into the middle of something at {:#x}", i.ip());
         }
@@ -156,7 +156,7 @@ pub fn check(unit: &Unit, key: &Key) {
         }
         if allowed.is_some() && i.memory_base() == Register::R10 {
             // An access through the kept entry has a point at itself.
-            let through = all.iter().take_while(|b| b.ip() < i.ip()).filter(|b| b.op0_register() == Register::R10).next_back();
+            let through = all.iter().take_while(|b| b.ip() < i.ip()).filter(|b| b.op0_register() == Register::R10).last();
             let kept = through.and_then(area_word).is_some_and(|w| area::STACK_ENTRY.contains(&(w & !31)));
             rule!(!kept || point(i.ip()).is_some_and(|p| u64::from(p.host) <= i.ip()), "no point for the stack access at {:#x}", i.ip());
         }

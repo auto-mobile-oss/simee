@@ -307,7 +307,7 @@ impl Shape {
             0x8f if size != 2 && !raw.is_memory() => {
                 (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(8), bit(RSP));
             }
-            0x90 if raw.rex & 1 == 0 => {
+            0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
                 if insn.op() == Op::Pause {
                     (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
                 } else {

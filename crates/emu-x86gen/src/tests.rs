@@ -2,6 +2,8 @@
 //! keep, and the bytes of a few. `emu-x86run`'s tests run blocks on a CPU.
 
 mod area;
+mod golden;
+mod measure;
 mod rules;
 mod sweep;
 
