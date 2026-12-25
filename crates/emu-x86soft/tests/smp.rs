@@ -801,7 +801,7 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
     const CPUS: usize = 4;
     const VA: u64 = 0x1e_0000;
     const FRAMES: u64 = 0x20_0000;
-    let rounds = times(10_000);
+    let rounds = meetings(10_000);
     let (round, answers, quit, wrong) = (word(0), word(1), word(2), word(3));
     for (mode, how) in modes().into_iter().flat_map(|m| [Forget::Invlpg, Forget::Cr3, Forget::Global, Forget::Invpcid].map(|d| (m, d))) {
         let flags = if matches!(how, Forget::Global) { 0x103 } else { 3 };
@@ -861,10 +861,12 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.mov(qword_ptr(wrong + 16), r10)?;
             a.lock().inc(dword_ptr(wrong))?;
             a.set_label(&mut reader)?;
+            // In a register: `mov rax, [VA]` is the form with a 64-bit address, which translated code leaves to the interpreter.
+            a.mov(r14d, VA as i32)?;
             a.sti()?;
             a.set_label(&mut read)?;
             a.mov(r10, r11)?;
-            a.mov(rax, qword_ptr(VA))?;
+            a.mov(rax, qword_ptr(r14))?;
             a.cmp(rax, -1)?;
             a.je(bad)?;
             a.cmp(rax, r10)?;
@@ -1069,7 +1071,7 @@ fn code_that_another_vcpu_changed_is_seen_in_order() {
 #[test]
 fn an_instruction_is_patched_behind_a_breakpoint() {
     const CPUS: usize = 4;
-    let rounds = times(5_000);
+    let rounds = meetings(5_000);
     let (answers, wrong, quit) = (word(1), word(2), word(3));
     for (mode, function) in modes().into_iter().flat_map(|m| [IN_A_PAGE, OVER_TWO].map(|f| (m, f))) {
         let g = smp(mode, Size::cpus(CPUS), |a| {
