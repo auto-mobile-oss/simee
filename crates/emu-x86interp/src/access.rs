@@ -177,11 +177,30 @@ pub(crate) fn read_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, in
     if rest.is_empty() { Ok(()) } else { env.read(s, 0, by, rest) }
 }
 
+/// Whether nothing is wrong with an address in this CPU's canonical form (SDM 4.5).
+pub(crate) fn canonical(s: &CpuState, at: u64) -> bool {
+    is_canonical(at, s.cr4 & CR4_LA57 != 0)
+}
+
+/// Reads from a descriptor table or the TSS, as the CPU itself. Long mode has all 64 bits of an address
+/// here even while it runs 32-bit code; elsewhere addresses wrap at 4 GiB.
+pub(crate) fn read_system<const N: usize, E: Env>(s: &CpuState, env: &mut E, at: u64) -> Result<[u8; N], Exception> {
+    let mut bytes = [0; N];
+    if !s.in_long_mode() {
+        read_linear(s, env, at & 0xffff_ffff, By::Implicit, &mut bytes)?;
+    } else if canonical(s, at) && canonical(s, at.wrapping_add(N as u64 - 1)) {
+        env.read(s, at, By::Implicit, &mut bytes)?;
+    } else {
+        return Err(Exception::protection(0));
+    }
+    Ok(bytes)
+}
+
 /// Writes at a linear address, all of it or nothing.
 pub(crate) fn write_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
     let (first, rest) = from.split_at(before_wrap(s, at, from.len()));
     if !rest.is_empty() {
-        probe_linear(s, env, at, from.len())?;
+        probe_linear(s, env, at, by, from.len())?;
     }
     env.write(s, at, by, first)?;
     if rest.is_empty() { Ok(()) } else { env.write(s, 0, by, rest) }
@@ -204,13 +223,13 @@ pub(crate) fn write<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, si
 /// Raises what a write of `size` bytes (1 to 16) at `offset` in segment `n` would, and writes nothing.
 pub(crate) fn probe<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, size: usize) -> Result<(), Exception> {
     let at = aligned(s, n, offset, size, true)?;
-    probe_linear(s, env, at, size)
+    probe_linear(s, env, at, by(s), size)
 }
 
-fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize) -> Result<(), Exception> {
+fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, size: usize) -> Result<(), Exception> {
     let first = before_wrap(s, at, size);
-    env.update(s, at, first, false, &mut |_| None)?;
-    if first == size { Ok(()) } else { env.update(s, 0, size - first, false, &mut |_| None) }
+    env.update(s, at, by, first, false, &mut |_| None)?;
+    if first == size { Ok(()) } else { env.update(s, 0, by, size - first, false, &mut |_| None) }
 }
 
 /// Reads `size` bytes (1 to 16) at `offset` in segment `n` and stores what `f` makes of them, if
@@ -227,9 +246,9 @@ pub(crate) fn update<E: Env>(
 ) -> Result<(), Exception> {
     let at = aligned(s, n, offset, size, true)?;
     if before_wrap(s, at, size) == size {
-        return env.update(s, at, size, locked, f);
+        return env.update(s, at, by(s), size, locked, f);
     }
-    probe_linear(s, env, at, size)?;
+    probe_linear(s, env, at, by(s), size)?;
     let mut bytes = [0; 16];
     read_linear(s, env, at, by(s), &mut bytes[..size])?;
     match f(u128::from_le_bytes(bytes)) {
@@ -320,14 +339,13 @@ pub(crate) fn check_port<E: Env>(s: &CpuState, env: &mut E, port: u16, size: usi
     if matches!(s.tr.kind(), 1 | 3) || limit < MAP + 1 {
         return Err(Exception::protection(0));
     }
-    let mut word = [0; 2];
-    read_linear(s, env, s.tr.base.wrapping_add(MAP), By::Implicit, &mut word)?;
+    let word = read_system(s, env, s.tr.base.wrapping_add(MAP))?;
     let start = u64::from(u16::from_le_bytes(word)) + u64::from(port / 8);
     // Two bytes always, both inside the segment.
     if start + 1 > limit {
         return Err(Exception::protection(0));
     }
-    read_linear(s, env, s.tr.base.wrapping_add(start), By::Implicit, &mut word)?;
+    let word = read_system(s, env, s.tr.base.wrapping_add(start))?;
     let used = ((1 << size) - 1) << (port % 8);
     if u16::from_le_bytes(word) & used == 0 { Ok(()) } else { Err(Exception::protection(0)) }
 }
@@ -369,6 +387,15 @@ impl Stack {
         probe(s, env, seg::SS, self.sp, size)
     }
 
+    /// Pushes each of `values`, `size` bytes of it, or none of them.
+    pub(crate) fn push_all<E: Env>(&mut self, s: &CpuState, env: &mut E, size: usize, values: &[u64]) -> Result<(), Exception> {
+        let mut probe = *self;
+        for _ in values {
+            probe.probe_push(s, env, size)?;
+        }
+        values.iter().try_for_each(|value| self.push(s, env, size, *value))
+    }
+
     pub(crate) fn pop<E: Env>(&mut self, s: &CpuState, env: &mut E, size: usize) -> Result<u64, Exception> {
         let value = read(s, env, seg::SS, self.sp, size)?;
         self.skip(size as u64);
@@ -385,7 +412,7 @@ impl Stack {
 /// be there: not canonical, or past CS's limit (SDM 2A, JMP). RIP hasn't moved then.
 pub(crate) fn near(s: &CpuState, target: u64, size: usize) -> Result<u64, Exception> {
     let target = target & mask(size);
-    let good = if s.is_64bit() { is_canonical(target, s.cr4 & CR4_LA57 != 0) } else { target <= u64::from(s.seg[seg::CS].limit) };
+    let good = if s.is_64bit() { canonical(s, target) } else { target <= u64::from(s.seg[seg::CS].limit) };
     if good { Ok(target) } else { Err(Exception::protection(0)) }
 }
 

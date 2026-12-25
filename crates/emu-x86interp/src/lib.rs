@@ -6,7 +6,9 @@
 //! It shares the decoder with the code generator and nothing else: no description of what an
 //! instruction does. `emu-x86diff` compares the two with a real CPU.
 //!
-//! Not built yet: the system instructions, [`deliver`], and SSE, MMX and x87. [`step`] panics on them.
+//! [`turn`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
+//!
+//! Not built yet: SSE, MMX and x87. [`step`] panics on them, and on a task switch, which long mode doesn't have.
 
 mod access;
 mod alu;
@@ -20,11 +22,13 @@ mod string;
 mod system;
 #[cfg(test)]
 mod tests;
+mod turn;
 mod undefined;
 mod vector;
 
 pub use deliver::deliver;
 pub use emu_x86walk::{By, tlb::Flush};
+pub use turn::{takes_interrupt, takes_nmi, turn};
 pub use undefined::{undefined_flags, undefined_flags_in, undefined_result};
 
 use emu_x86cpu::{CpuState, Exception, rflags};
@@ -32,8 +36,8 @@ use emu_x86dec::{Insn, Op};
 
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
 ///
-/// `s` is the state the access is made in: its CPL, control registers and RFLAGS.AC decide what is
-/// allowed, with `by`.
+/// `by` says who makes the access, whatever `s`'s CPL is: a delivery to the kernel pushes as it while the
+/// state is still the user's. `s`'s control registers and RFLAGS.AC decide the rest of what is allowed.
 pub trait Env {
     /// How many bytes at `at` could be fetched, up to 15 and at least 1.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception>;
@@ -45,6 +49,7 @@ pub trait Env {
         &mut self,
         s: &CpuState,
         at: u64,
+        by: By,
         size: usize,
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
@@ -63,6 +68,7 @@ pub trait Env {
     fn cr8(&mut self) -> u8;
     fn set_cr8(&mut self, value: u8);
     fn flush(&mut self, s: &CpuState, what: Flush);
+    /// The counter that `Msrs::tsc_offset` is added to.
     fn tsc(&mut self) -> u64;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
@@ -86,11 +92,17 @@ pub struct Shutdown;
 type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it; after a string instruction's, as
-/// after its last whole iteration, with RIP still on it.
+/// after its last whole iteration, with RIP still on it. Two things stay from an instruction that failed:
+/// IRET has let NMIs in again (SDM 7.7.2), and a guarded debug register has set DR6.BD.
 ///
-/// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
-/// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the
-/// caller: the trap after an instruction that began with RFLAGS.TF, and ending the hold when a fault is delivered.
+/// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), but for a
+/// string instruction with more to do, where it goes on; and the hold on interrupts that an `sti` or a
+/// load of SS put on this one instruction ends. `int n` and its kin enter their handler here.
+///
+/// Left to the caller, and done by [`turn`]: delivering the error, with RIP where it is; the traps after
+/// an instruction, a single step's and data breakpoints'; instruction breakpoints before it.
+///
+/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver`] brings an interrupt.
 ///
 /// Each group of instructions is a module with a `step` of its own, asked in turn, so that the pieces
 /// that write them share no file.
@@ -113,6 +125,9 @@ pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, 
         if s.rflags & rflags::RF != 0 && !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
             s.rflags &= !rflags::RF;
         }
+    } else {
+        // What interrupts it here returns to the middle: its breakpoint has had its turn.
+        s.rflags |= rflags::RF;
     }
     Ok(ran)
 }
