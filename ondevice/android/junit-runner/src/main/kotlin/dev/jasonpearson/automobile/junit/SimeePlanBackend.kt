@@ -28,6 +28,7 @@ internal class SimeePlanBackend(
   private val env: (String) -> String? = System::getenv,
   private val nowMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
   private val sleep: (Long) -> Unit = Thread::sleep,
+  private val heartbeatMs: Long = SimeeSessionHeartbeat.EVERY_MS,
 ) : PlanBackend {
 
   override fun execute(
@@ -78,7 +79,9 @@ internal class SimeePlanBackend(
     val session = open(requirements(plan.text, options.apps), timeoutMs)
     val id = session.text("session")
     try {
-      return runOn(Target(session.text("device"), session.text("owner")), plan, parameters, options)
+      return SimeeSessionHeartbeat(api, id, heartbeatMs).use {
+        runOn(Target(session.text("device"), session.text("owner")), plan, parameters, options)
+      }
     } finally {
       close(id)
     }
@@ -92,11 +95,6 @@ internal class SimeePlanBackend(
       val params = buildJsonObject {
         put("requirements", requirements)
         put("timeout_s", TimeUnit.MILLISECONDS.toSeconds(left).coerceIn(1, MAX_SESSION_S))
-        // Nothing renews the lease, so it outlasts the plan's own time limit.
-        put(
-          "ttl_s",
-          TimeUnit.MILLISECONDS.toSeconds(timeoutMs + STOP_MS + CALL_MS).coerceIn(1, MAX_SESSION_S),
-        )
       }
       try {
         return api.call("session_open", params, left + CALL_MS) as JsonObject
@@ -218,7 +216,7 @@ internal class SimeePlanBackend(
   }
 
   internal companion object {
-    /** The longest `ttl_s` and `timeout_s` of `session_open`. */
+    /** The longest `timeout_s` of `session_open`. */
     private const val MAX_SESSION_S = 3600L
     private const val MIN_OPEN_MS = 1_000L
     private const val CALL_MS = 30_000L

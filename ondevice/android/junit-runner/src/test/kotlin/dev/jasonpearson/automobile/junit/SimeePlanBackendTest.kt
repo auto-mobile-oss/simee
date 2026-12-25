@@ -76,7 +76,7 @@ class SimeePlanBackendTest {
     val open = api.params("session_open").single()
     assertEquals("""{"platform":"android","apps":["/apps/a.apk"]}""".json(), open["requirements"])
     assertEquals(JsonPrimitive(600L), open["timeout_s"])
-    assertEquals("the lease outlasts the plan", JsonPrimitive(690L), open["ttl_s"])
+    assertEquals("heartbeats keep the session, not a time", setOf("requirements", "timeout_s"), open.keys)
     val run = api.params("plan_run").single()
     assertEquals(JsonPrimitive("pixel"), run["device"])
     assertEquals(JsonPrimitive("session:s1"), run["owner"])
