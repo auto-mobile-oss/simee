@@ -79,6 +79,13 @@ pub struct Reply {
     pub body: Map<String, Value>,
 }
 
+impl Reply {
+    /// Why the device refused the request (`success: false`); `None` when it did what was asked.
+    pub fn refusal(&self) -> Option<String> {
+        Incoming::Message { kind: self.kind.clone(), request_id: None, body: self.body.clone() }.failure()
+    }
+}
+
 /// A connection to one device's CtrlProxy.
 pub struct Client {
     socket: WebSocket<TcpStream>,
@@ -157,15 +164,22 @@ impl Client {
         self.skipped
     }
 
-    /// Sends `request` (given an id if it has none) and waits for the reply that echoes it.
+    /// Sends `request` (given an id if it has none) and waits for the reply that echoes it. A reply
+    /// that says the request failed is an error.
     pub fn call(&mut self, request: Request) -> Result<Reply, Error> {
-        let request = match request.request_id {
-            Some(_) => request,
-            None => {
-                self.next_id += 1;
-                request.with_id(format!("simee-{}", self.next_id - 1))
-            }
-        };
+        let request = self.identified(request);
+        let request_id = request.request_id.clone();
+        let reply = self.answer(request)?;
+        match reply.refusal() {
+            Some(message) => Err(Error::Remote { request_id, message }),
+            None => Ok(reply),
+        }
+    }
+
+    /// [`Client::call`] that returns a refusal's reply too ([`Reply::refusal`]), for what it says
+    /// beside the reason.
+    pub fn answer(&mut self, request: Request) -> Result<Reply, Error> {
+        let request = self.identified(request);
         let id = request.request_id.clone().unwrap_or_default();
         self.socket.send(Message::text(request.encode())).map_err(|e| io_error(&format!("sending {}", request.kind), e))?;
         let end = Instant::now() + self.timeouts.call;
@@ -177,14 +191,21 @@ impl Client {
                 self.keep(message);
                 continue;
             }
-            if let Some(message) = message.failure() {
-                return Err(Error::Remote { request_id: Some(id), message });
-            }
             return match message {
                 Incoming::Message { kind, body, .. } => Ok(Reply { kind, body }),
+                Incoming::Error { error, .. } => Err(Error::Remote { request_id: Some(id), message: error }),
                 other => Err(Error::Io(format!("unexpected answer: {other:?}"))),
             };
         }
+    }
+
+    /// `request` with an id of its own when it has none.
+    fn identified(&mut self, request: Request) -> Request {
+        if request.request_id.is_some() {
+            return request;
+        }
+        self.next_id += 1;
+        request.with_id(format!("simee-{}", self.next_id - 1))
     }
 
     fn keep(&mut self, message: Incoming) {

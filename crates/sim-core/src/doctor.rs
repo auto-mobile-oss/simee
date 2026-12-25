@@ -130,6 +130,15 @@ pub struct Apple {
     pub xcode_core_simulator: Option<String>,
 }
 
+/// The permission an iOS audio capture needs (#4103).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioPermission {
+    /// The app holds Screen & System Audio Recording, which covers audio taps.
+    pub screen_access: bool,
+    /// The app macOS holds responsible for simee (`Terminal (com.apple.Terminal)`), when known.
+    pub app: Option<String>,
+}
+
 /// Free space on the volume holding something simee writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Disk {
@@ -154,6 +163,8 @@ pub struct Facts {
     pub android: Android,
     /// Xcode's state; `None` off a Mac or with no Xcode selected.
     pub apple: Option<Apple>,
+    /// `None` off a Mac, or when it can't be read.
+    pub audio: Option<AudioPermission>,
     pub disk: Vec<Disk>,
     pub ports: Vec<Port>,
 }
@@ -184,6 +195,7 @@ pub fn findings(facts: &Facts) -> Vec<Finding> {
     let mut out = features(facts);
     android(facts, &mut out);
     apple(facts, &mut out);
+    audio(facts, &mut out);
     disk(facts, &mut out);
     ports(facts, &mut out);
     out
@@ -440,6 +452,27 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
             None => out.push(unread(format!("CoreSimulator {sys} and the selected Xcode's {xc} can't be compared"))),
         },
     }
+}
+
+/// Whether an iOS audio capture will hear anything. An app allowed System Audio Recording Only reads
+/// the same as one allowed nothing (macOS has no public call for it), so that is never a warning.
+fn audio(facts: &Facts, out: &mut Vec<Finding>) {
+    let Some(a) = &facts.audio else { return };
+    let app = a.app.as_deref().unwrap_or("the app that started simee");
+    out.push(if a.screen_access {
+        row("host", "audio_permission", Level::Ok, format!("iOS audio capture: {app} has Screen & System Audio Recording"), None)
+    } else {
+        row(
+            "host",
+            "audio_permission",
+            Level::Info,
+            format!(
+                "iOS audio capture needs System Audio Recording for {app}. Whether it has it can't be told here: macOS has no public way to \
+                 read it, and without it a capture is silent. audio_capture_start says so when a playing device sounds silent"
+            ),
+            doc("docs/ios.md#audio-capture-on-a-headless-mac"),
+        )
+    });
 }
 
 /// Whether this build can encode H.264 (`simee_encode::available()`), and what a person does when
