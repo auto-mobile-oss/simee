@@ -66,6 +66,17 @@ pub fn host_devices() -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("bad helper output: {e}"))
 }
 
+/// Refuses a route's `uid` that is neither `default` nor one of `devices` ([`host_devices`]): the
+/// settings file keeps any text, and the device then plays to nothing (#4858).
+pub fn check_route(devices: &Value, uid: &str) -> Result<(), String> {
+    let Some(list) = devices.as_array().filter(|l| !l.is_empty()) else { return Ok(()) };
+    let known: Vec<&str> = list.iter().filter_map(|d| d["uid"].as_str()).collect();
+    if uid == "default" || uid == HOST_DEFAULT_UID || known.contains(&uid) {
+        return Ok(());
+    }
+    Err(format!("no host audio device has the uid `{uid}`; give `default` or one of {known:?}"))
+}
+
 /// The device's audio settings file.
 pub fn settings_path(data_path: &Path) -> PathBuf {
     data_path.join("var/run/simulatoraudio/audiosettings.plist")
@@ -263,6 +274,15 @@ mod tests {
     }
 
     // Settings are read and edited in process, so this runs on any host.
+    #[test]
+    fn a_route_names_a_host_device() {
+        let devices = serde_json::json!([{"id": 1, "uid": "BuiltInSpeakerDevice"}, {"id": 2, "uid": "BlackHole2ch_UID"}]);
+        assert_eq!(check_route(&devices, "BlackHole2ch_UID"), Ok(()));
+        assert_eq!(check_route(&devices, "default"), Ok(()));
+        assert!(check_route(&devices, "nope").is_err_and(|e| e.contains("BuiltInSpeakerDevice")));
+        assert_eq!(check_route(&Value::Null, "nope"), Ok(()), "an unread list refuses nothing");
+    }
+
     #[test]
     fn route_and_volume_edit_a_settings_file() {
         let root = std::env::temp_dir().join(format!("sim-audio-test-{}", std::process::id()));

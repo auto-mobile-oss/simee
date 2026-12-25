@@ -2,40 +2,43 @@
 
 _PREFIX = "maven_coordinates="
 
-_MavenArtifactsInfo = provider(
-    "The Maven artifacts a target brings to an app that packages it.",
-    fields = {"coordinates": "depset of `group:artifact:version`, with the packaging after an @"},
+PackagedInfo = provider(
+    "What a target brings to an app that packages it.",
+    fields = {
+        "coordinates": "depset of the Maven artifacts, `group:artifact:version` with the packaging after an @",
+        "packages": "depset of this repository's packages",
+    },
 )
 
-def _collect_impl(_target, ctx):
+def _collect_impl(target, ctx):
     own = [tag[len(_PREFIX):] for tag in ctx.rule.attr.tags if tag.startswith(_PREFIX)]
     if getattr(ctx.rule.attr, "neverlink", False):
-        return [_MavenArtifactsInfo(coordinates = depset())]
+        return [PackagedInfo(coordinates = depset(), packages = depset())]
     deps = []
     for name in ["deps", "exports", "runtime_deps", "actual"]:
         value = getattr(ctx.rule.attr, name, None) or []
         deps += value if type(value) == "list" else [value]
-    return [_MavenArtifactsInfo(coordinates = depset(
-        own,
-        # Only compiled against, so not packaged (neverlink.bzl).
-        transitive = [] if ctx.rule.kind == "neverlink" else
-                     [d[_MavenArtifactsInfo].coordinates for d in deps if type(d) == "Target" and _MavenArtifactsInfo in d],
-    ))]
+    # A `neverlink` target is only compiled against, so not packaged (neverlink.bzl).
+    infos = [] if ctx.rule.kind == "neverlink" else [d[PackagedInfo] for d in deps if type(d) == "Target" and PackagedInfo in d]
+    return [PackagedInfo(
+        coordinates = depset(own, transitive = [i.coordinates for i in infos]),
+        packages = depset([] if target.label.workspace_name else [target.label.package], transitive = [i.packages for i in infos]),
+    )]
 
-_collect = aspect(
+packaged = aspect(
     implementation = _collect_impl,
     attr_aspects = ["deps", "exports", "runtime_deps", "actual"],
 )
 
 def _maven_artifacts_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".txt")
-    lines = depset(transitive = [d[_MavenArtifactsInfo].coordinates for d in ctx.attr.deps]).to_list()
+    lines = depset(transitive = [d[PackagedInfo].coordinates for d in ctx.attr.deps]).to_list()
     ctx.actions.write(out, "".join([line + "\n" for line in sorted(lines)]))
     return [DefaultInfo(files = depset([out]))]
 
 maven_artifacts = rule(
     implementation = _maven_artifacts_impl,
-    attrs = {"deps": attr.label_list(aspects = [_collect])},
+    attrs = {"deps": attr.label_list(aspects = [packaged])},
     doc = "A text file of the Maven artifacts `deps` package, one coordinate a line.",
 )
 

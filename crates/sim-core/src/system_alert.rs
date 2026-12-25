@@ -263,8 +263,40 @@ fn front_alert_view(n: &Node) -> Option<&Node> {
     if crate::a11y::ios_ax::is_alert_node(&n.native) { Some(n) } else { n.children.iter().rev().find_map(front_alert_view) }
 }
 
+/// The app iOS 18 and later ask the second half of the contacts question with ("Select Contacts" or
+/// "Share All 6 Contacts"), after "Continue" on the prompt itself (#4854).
+const CONTACTS_STEP: &str = "com.apple.ContactsUI.LimitedAccessPromptView";
+
+/// A privacy prompt's first page's "Continue", which grants nothing: it leads to the page that does.
+const NEXT_STEP: &str = "-learn-more-button";
+
+/// Whether pressing `button` only opens the prompt's next page.
+pub fn opens_next_step(button: &Button) -> bool {
+    button.id.as_deref().is_some_and(|id| id.starts_with("kTCCService") && id.ends_with(NEXT_STEP))
+}
+
+/// The contacts prompt's second page: a whole screen, whose last button shares every contact in
+/// every language; the one above it opens a picker. It has no refusal.
+fn contacts_step(w: &Window, nodes: &[&Node]) -> Option<Alert> {
+    let mut buttons = buttons_of(w, nodes);
+    buttons.retain(|b| b.bounds.is_some_and(|b| b.width > 0 && b.height > 0));
+    buttons.sort_by_key(|b| b.bounds.map(|b| b.y));
+    if buttons.len() < 2 {
+        return None;
+    }
+    let last = buttons.len() - 1;
+    for (i, b) in buttons.iter_mut().enumerate() {
+        b.kind = if i == last { ButtonKind::Allow } else { ButtonKind::Other };
+    }
+    let (title, message) = (first_text(nodes, 0), first_text(nodes, 1));
+    Some(Alert { kind: Kind::Permission, title, message, buttons, window: Some(w.id), process: w.app.clone(), system_process: false })
+}
+
 fn detect_ios(w: &Window) -> Option<Alert> {
     let root = w.root.as_ref()?;
+    if w.app.as_deref() == Some(CONTACTS_STEP) {
+        return contacts_step(w, &root.walk());
+    }
     // An app's own alert shares the app's window: only its view is the alert, not the page behind
     // it. SpringBoard's staged prompts have no such view, and their window holds nothing else.
     let nodes = front_alert_view(root).unwrap_or(root).walk();
@@ -284,7 +316,7 @@ fn detect_ios(w: &Window) -> Option<Alert> {
         match service(b) {
             Some(id) if id.ends_with("-deny-button") => b.kind = ButtonKind::Deny,
             // The first page's "Continue", which leads to the page that grants.
-            Some(id) if id.ends_with("-learn-more-button") => b.kind = ButtonKind::Allow,
+            Some(id) if id.ends_with(NEXT_STEP) => b.kind = ButtonKind::Allow,
             _ => {}
         }
     }
@@ -313,6 +345,7 @@ fn detect_ios(w: &Window) -> Option<Alert> {
     } else {
         Kind::Other
     };
+    let buttons = open_in(buttons);
     // The paste prompt's other button refuses it, whatever its label says.
     let buttons = if paste {
         buttons
@@ -326,6 +359,18 @@ fn detect_ios(w: &Window) -> Option<Alert> {
         buttons
     };
     Some(Alert { kind, title, message, buttons, window: Some(w.id), process: w.app.clone(), system_process: false })
+}
+
+/// "Open in “Maps”?", which iOS asks before a link of an app's own scheme reaches it (#4858): Open
+/// lets it through and Cancel drops it. Only an alert with exactly those two buttons is that one.
+fn open_in(mut buttons: Vec<Button>) -> Vec<Button> {
+    let is = |b: &Button, label: &str| b.label.as_deref().is_some_and(|l| normalize(l) == label);
+    if buttons.len() == 2 && buttons.iter().any(|b| is(b, "open")) && buttons.iter().any(|b| is(b, "cancel")) {
+        for b in &mut buttons {
+            b.kind = if is(b, "open") { ButtonKind::Allow } else { ButtonKind::Deny };
+        }
+    }
+    buttons
 }
 
 /// A permission prompt's "OK" or "Continue" grants when no other button does; on any other alert it
@@ -468,9 +513,9 @@ pub fn pick(alert: &Alert, press: &Press) -> Result<ButtonRef, String> {
     found.cloned().ok_or_else(|| {
         let labels: Vec<&str> = alert.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
         let what = match press {
-            Press::Accept => "an accept button".to_owned(),
-            Press::Deny => "a deny button".to_owned(),
-            Press::Label(l) => format!("a button labeled `{l}`"),
+            Press::Accept => "accept button".to_owned(),
+            Press::Deny => "deny button".to_owned(),
+            Press::Label(l) => format!("button labeled `{l}`"),
         };
         format!("the {:?} alert has no {what}; its buttons: {labels:?}", alert.kind)
     })

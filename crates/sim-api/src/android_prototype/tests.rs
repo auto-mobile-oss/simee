@@ -413,3 +413,32 @@ fn save_sends_its_files_first_then_pins_and_a_refused_pin_keeps_the_save() {
     assert_eq!((&seen[1]["size"], &seen[3]["offset"]), (&json!(clip.len()), &json!(sim_prototype::asset::CHUNK_BYTES)));
     assert_eq!((&seen[5]["label"], &seen[5]["icon"]), (&json!("home"), &json!("logo")));
 }
+
+/// #4874: an MCP client's calls each run on a thread and session of their own. What one shows, the
+/// next patches, and a patch gets in while another call waits for an event.
+#[test]
+fn calls_on_other_threads_share_the_prototype_and_a_wait_lets_a_patch_in() {
+    let (client, seen) = fake(vec![], |request| match request["type"].as_str().unwrap() {
+        "patch_prototype" => Some(vec![result(request, json!({"revision": 7})), event(1, "emit", "tapped")]),
+        _ => Some(vec![result(request, json!({}))]),
+    });
+    lock(&device_state("emulator-4874")).adopt("emulator-4874", client);
+    let on = |p: Value| {
+        std::thread::spawn(move || {
+            let plan = parse(&p)?;
+            run_shared(&device_state("emulator-4874"), "emulator-4874", &plan, || Err("no CtrlProxy to connect to".into()))
+        })
+    };
+    on(json!({"action": "show", "spec": spec("one")})).join().unwrap().expect("shown");
+    let waiting = on(json!({"action": "await_event", "id": "home", "timeout_ms": 20_000}));
+    std::thread::sleep(Duration::from_millis(50));
+    let ops = json!([{"op": "replace", "path": "/data/title", "value": "Hello"}]);
+    let patched = on(json!({"action": "patch", "id": "home", "patch": ops})).join().unwrap().expect("patched");
+    assert_eq!(patched["revision"], 2, "{patched}");
+    let got = waiting.join().unwrap().expect("an event");
+    assert_eq!(got["event"]["name"], "tapped", "{got}");
+    let gone = on(json!({"action": "dismiss", "id": "home"})).join().unwrap().expect("dismissed");
+    assert_eq!(gone["dismissed"], json!(["home"]));
+    lock(&DEVICES).clear();
+    seen.join().unwrap();
+}

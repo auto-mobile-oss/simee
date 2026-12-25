@@ -3,7 +3,8 @@
 //! `dismiss_prototype`, `inspect_prototypes`), with the spec checked by `sim_prototype`'s validator
 //! before anything is sent and every landed spec kept in its revision store.
 //!
-//! One [`sim_android::ctrlproxy::Client`] per device lives in the session's [`State`], opened over
+//! One [`sim_android::ctrlproxy::Client`] per device lives in the process's [`State`] for that device,
+//! shared by every session (an MCP client's calls run on several, #4874), opened over
 //! an `adb forward` on the first call that needs the device. A dead connection is reported and
 //! dropped, never replayed: the request may have run, and the next call connects afresh. `status`
 //! answers from the host's own records; `await_event` reads the prototype's pushed events, kept in
@@ -18,6 +19,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -41,6 +43,12 @@ pub(crate) const METHODS: [&str; 1] = ["prototype"];
 const AWAIT_DEFAULT: Duration = Duration::from_secs(10);
 /// The longest `timeout_ms` an `await_event` takes.
 const AWAIT_MAX: Duration = Duration::from_secs(300);
+
+/// How long a wait holds the device's state before it lets another call in: an event to await often
+/// follows a patch made from a second call.
+const AWAIT_SLICE: Duration = Duration::from_millis(200);
+/// How long the state is free between two slices, so a waiting call gets it.
+const AWAIT_YIELD: Duration = Duration::from_millis(5);
 
 /// What `backend: stock` answers.
 const STOCK_UNSUPPORTED: &str = "prototype has no stock path: adb has no command that shows, patches or inspects a prototype; \
@@ -109,7 +117,19 @@ struct Plan {
     pin: bool,
 }
 
-/// The session's prototype records: revisions and events per device and prototype, which
+/// Each device's records, for the life of the process.
+static DEVICES: LazyLock<Mutex<HashMap<String, Arc<Mutex<State>>>>> = LazyLock::new(Mutex::default);
+
+fn device_state(device: &str) -> Arc<Mutex<State>> {
+    lock(&DEVICES).entry(device.to_owned()).or_default().clone()
+}
+
+/// The records are whole between calls, so a panic elsewhere doesn't spoil them.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The prototype records of a device: revisions and events per device and prototype, which
 /// prototypes are shown where, and the open connections.
 #[derive(Default)]
 pub(crate) struct State {
@@ -127,19 +147,20 @@ impl State {
     }
 }
 
-pub(crate) fn call(android: &Android, d: &Device, state: &mut State, p: &Value) -> Result<Value, String> {
+pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let plan = parse(p)?;
     if str_param(p, "backend") == Some("stock") {
         return Err(STOCK_UNSUPPORTED.into());
     }
+    let shared = device_state(&d.info.udid);
     crate::backend::run(
         "prototype",
         Platform::Android,
         p,
-        state,
+        &mut (),
         |_| None,
-        (|_: &mut State| Ok(plan), |state: &mut State, plan: Plan| run(state, &d.info.udid, plan, || connect(android, d), now_ms())),
-        (|_: &mut State| Ok(()), |_: &mut State, ()| Err::<Value, String>(STOCK_UNSUPPORTED.into())),
+        (|_: &mut ()| Ok(plan), |_: &mut (), plan: Plan| run_shared(&shared, &d.info.udid, &plan, || connect(android, d))),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, String>(STOCK_UNSUPPORTED.into())),
     )
 }
 
@@ -372,6 +393,25 @@ fn store_key(device: &str, id: &str) -> String {
 
 fn event_key(device: &str, id: &str) -> EventKey {
     EventKey { session: None, device: device.to_owned(), prototype: id.to_owned() }
+}
+
+/// [`run`] on state other calls use too. A wait takes it in slices, so a `patch`, a `status` or a
+/// `dismiss` from another call runs while it waits.
+fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Client, String>) -> Result<Value, String> {
+    if plan.action != Action::AwaitEvent {
+        return run(&mut lock(shared), device, plan.clone(), connect, now_ms());
+    }
+    let started = Instant::now();
+    loop {
+        let left = plan.wait.saturating_sub(started.elapsed());
+        let slice = Plan { wait: left.min(AWAIT_SLICE), ..plan.clone() };
+        let mut answer = run(&mut lock(shared), device, slice, &connect, now_ms())?;
+        if answer["timed_out"] == false || left <= AWAIT_SLICE || crate::call_canceled() {
+            answer["waited_ms"] = json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            return Ok(answer);
+        }
+        std::thread::sleep(AWAIT_YIELD);
+    }
 }
 
 /// Runs one call on `device`'s state, opening the connection with `connect` when it needs one.
@@ -630,7 +670,7 @@ fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -
 fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
     let id = plan.id.ok_or("prototype: `await_event` needs `id`")?;
     if !state.shown.get(device).is_some_and(|ids| ids.contains(&id)) {
-        return Err(format!("prototype: \"{id}\" isn't shown on this device by this session; `show` it first"));
+        return Err(format!("prototype: \"{id}\" isn't shown on this device by this server; `show` it first"));
     }
     let key = event_key(device, &id);
     let started = Instant::now();
