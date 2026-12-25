@@ -151,6 +151,9 @@ jobs:
       - name: Provision API 36
         run: |
           bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer
+          # Newer ones leave QEMU out without it.
+          bins/a/timed -provision 36 -tag default -abi x86_64 -no-renderer -accel off
+          ls "$ANDROID_HOME"/simee/qemu/*/bin/qemu-system-x86_64
           bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
           bins/a/timed -provision-renderer
           "$ANDROID_HOME/platform-tools/adb" start-server
