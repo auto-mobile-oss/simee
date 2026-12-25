@@ -4,7 +4,7 @@
 //! console (`frames stats`, [`sim_android::Device::frame_rollup`]), stamped as the guest posts;
 //! on iOS this process's own, fed by the framebuffer's frame callback. An iOS monitor starts on
 //! the first `frames` call for a device (the call then waits a second for frames to count) and
-//! runs while the device stays booted and something reads it ([`ios::IDLE`]): a parked thread that
+//! runs while the device stays booted and something reads it (`ios::IDLE`, two minutes): a parked thread that
 //! looks at the device every 2 s, and a callback that records each frame. Neither reads pixels or
 //! runs anything in the device.
 //!
