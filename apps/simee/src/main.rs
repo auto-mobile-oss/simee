@@ -1025,6 +1025,18 @@ enum Cmd {
         /// How long to look for it, in milliseconds (default 0: once).
         #[arg(long, requires = "on")]
         search_ms: Option<u64>,
+        /// Android: keys, paste, auto (default), or ime: committed by CtrlProxy's input method, as a soft keyboard does (ime_keys: as its key events).
+        #[arg(long)]
+        mode: Option<String>,
+        /// With --mode ime: the keyboard to type like for this call (see keyboard-profiles).
+        #[arg(long)]
+        keyboard_profile: Option<String>,
+    },
+    /// Android: how CtrlProxy's input method types, as JSON; --set makes one profile active.
+    KeyboardProfiles {
+        device: String,
+        #[arg(long)]
+        set: Option<String>,
     },
     /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
     /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
@@ -1999,6 +2011,25 @@ enum Cmd {
         #[arg(long)]
         user: Option<String>,
         /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Android: fill the device's contacts, calendar, call log and message inbox with made-up entries
+    /// from a JSON plan (`contacts`, `calendar`, `call_log` and `sms_inbox` lists; `simee api help seed`
+    /// has their fields): `seed <device> plan.json --reset`. `--reset` first removes what an earlier
+    /// `seed` put there, and alone removes all of it.
+    Seed {
+        device: String,
+        /// The plan's file, `-` for stdin.
+        plan: Option<std::path::PathBuf>,
+        /// The tag its rows carry (default seed).
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        reset: bool,
+        /// native, stock or auto (default).
         #[arg(long)]
         backend: Option<String>,
         #[arg(long)]
@@ -4572,9 +4603,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("button", json!({"device": device, "button": button, "hold_ms": hold}))?;
             input = true;
         }
-        Cmd::Type { device, text, on, search_ms } => {
+        Cmd::KeyboardProfiles { device, set } => {
+            let r = call("keyboard_profiles", json!({"device": device, "set": set}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
             let mut params = json!({"device": device, "text": text});
-            put(&mut params, [("selector", json!(on)), ("search_ms", json!(search_ms))]);
+            put(
+                &mut params,
+                [
+                    ("selector", json!(on)),
+                    ("search_ms", json!(search_ms)),
+                    ("mode", json!(mode)),
+                    ("keyboard_profile", json!(keyboard_profile)),
+                ],
+            );
             let said = text_out::summary("type", &params);
             call("type", params)?;
             if let Some(said) = said {
@@ -5240,6 +5283,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             } else {
                 writeln!(out, "{}", r["result"].as_str().or(r["output"].as_str()).unwrap_or("ok"))?;
+            }
+        }
+        Cmd::Seed { device, plan, namespace, reset, backend, json } => {
+            let text = match &plan {
+                None => "{}".to_owned(),
+                Some(p) if p.as_os_str() == "-" => std::io::read_to_string(std::io::stdin())?,
+                Some(p) => std::fs::read_to_string(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+            };
+            let mut params: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("the plan is not JSON: {e}"))?;
+            let Some(fields) = params.as_object_mut() else { anyhow::bail!("the plan is not a JSON object") };
+            fields.insert("device".to_owned(), json!(device));
+            for (key, value) in [("namespace", namespace), ("backend", backend)] {
+                fields.extend(value.map(|v| (key.to_owned(), json!(v))));
+            }
+            if reset {
+                fields.insert("reset".to_owned(), json!(true));
+            }
+            let r = call("seed", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                for (verb, counts) in [("removed", &r["removed"]), ("added", &r["inserted"])] {
+                    for (kind, n) in counts.as_object().into_iter().flatten() {
+                        writeln!(out, "{verb} {n} {kind}")?;
+                    }
+                }
+                for note in r["notes"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                    writeln!(out, "{note}")?;
+                }
             }
         }
         Cmd::Clock { device, time_s, offset_s, host, backend, json } => {
@@ -8178,6 +8250,7 @@ mod tests {
             "system",
             "clock",
             "content",
+            "seed",
             "device_resources",
             "ime",
             "app_compat",

@@ -11,7 +11,8 @@
 //! - [`connect`]: opens a pipe's client end at `SECURITY_IDENTIFICATION`, so a server can learn
 //!   who the client is but can't act as it (`ImpersonateNamedPipeClient` yields a token that
 //!   can't open objects). Without the flags `CreateFile` allows full impersonation.
-//! - [`cancel_io`]: wakes a blocked read, behind [`pipe::Stream::shutdown`].
+//! - [`cancel_io`]: wakes a blocked read, behind [`pipe::Stream::shutdown`]. [`cancel_socket_io`] does it for a
+//!   socket, whose own `shutdown` leaves a blocked read waiting.
 //! - [`pipe`]: the safe blocking `Stream` and `Listener` over interprocess's named pipes.
 //! - [`dacl`]: a pipe's discretionary access list, from its handle with `GetSecurityInfo`: what
 //!   the kernel checks the next caller against. [`path_dacl`] reads a file's or a directory's.
@@ -31,7 +32,7 @@ pub mod pipe;
 
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, AsRawSocket, BorrowedHandle, BorrowedSocket, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -204,6 +205,14 @@ pub fn owner_sid(handle: BorrowedHandle<'_>) -> io::Result<String> {
 pub fn cancel_io(handle: BorrowedHandle<'_>) -> io::Result<()> {
     // SAFETY: the handle is open for the borrow; a null `OVERLAPPED` cancels every request.
     if unsafe { CancelIoEx(handle.as_raw_handle(), null()) } == 0 { Err(last_error()) } else { Ok(()) }
+}
+
+/// [`cancel_io`] for a socket, through any of its clones: a blocked `recv` or `send` in another
+/// thread fails with `WSAEINTR`. `shutdown` alone doesn't wake them on Windows, so a thread reading
+/// a connection waits until the peer closes. Shut the socket first, so that no later read waits.
+pub fn cancel_socket_io(socket: BorrowedSocket<'_>) -> io::Result<()> {
+    // SAFETY: a socket is a kernel handle, open for the borrow; a null `OVERLAPPED` cancels every request.
+    if unsafe { CancelIoEx(socket.as_raw_socket() as HANDLE, null()) } == 0 { Err(last_error()) } else { Ok(()) }
 }
 
 /// Opens the client end of the pipe `path` (`\\.\pipe\<name>`) for reading and writing,

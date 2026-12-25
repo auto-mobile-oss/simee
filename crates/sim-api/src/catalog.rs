@@ -335,6 +335,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
         "prototype_export" => Act,
+        "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -347,6 +348,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "device_resources" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
+        "seed" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
         "ime" => Set,
         // A bind adds an id each time; a remove deletes one.
@@ -474,6 +476,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "prototype"
         && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event" | "list_saved"))
     {
+        return Some(Effect::Read);
+    }
+    if method == "keyboard_profiles" && params.get("set").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
     // Allowed to, `install` uninstalls the app that is there, with its data (#4780).
@@ -854,6 +859,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_awake" => Settings,
         "device_resources" => Settings,
         "content" => Settings,
+        "seed" => Settings,
         "connectivity" => Settings,
         "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,
@@ -861,6 +867,8 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_lock" => Settings,
         "haptics" => Debug,
         "prototype" | "prototype_export" => Debug,
+        "prototype" => Debug,
+        "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

@@ -872,6 +872,14 @@ fn lost(e: &CtrlError) -> String {
     format!("prototype: {e}. The connection was dropped and nothing was replayed (the request may have run); the next call connects afresh")
 }
 
+/// One request on the device's CtrlProxy connection, for another module's method.
+pub(crate) fn ask(android: &Android, d: &Device, request: Request) -> Result<Map<String, Value>, String> {
+    let shared = device_state(&d.info.udid);
+    exchange(&mut lock(&shared), &d.info.udid, || connect(android, d), request)
+        .map(|r| r.body)
+        .map_err(|e| e.strip_prefix("prototype: ").unwrap_or(&e).to_owned())
+}
+
 /// Sends `request` on `device`'s connection (opened with `connect` when there is none) and waits
 /// for its reply. A connection that broke is dropped and reported.
 fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
