@@ -398,7 +398,7 @@ not given.
 A method with no subcommand of its own runs by its hyphenated name, its parameters as flags typed by the
 schema: `simee status-bar --device booted --time 9:41` is `status_bar`. A first bare word is the `device`,
 and `simee status-bar --help` lists the flags. Six take their main parameters as bare words after it:
-`simee kill <device> <pid|bundle-id> [signal]`, `write <device> <path> <text>`, `rm <device> <path>`, `clear-container <device> <path|bundle-id>`,
+`simee kill <device> <pid|bundle-id> [signal]`, `write <device> <path> <text>`, `rm <device> <path>`, `clear-container <device> <path|bundle-id>` (a bundle id on iOS only),
 `ca-debug <device> <option> <on|off>` and `select <device> [extent] [count]`. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
 (`booted <device>`, `erased <device>`, `wrote <path>`, `no devices`).
 

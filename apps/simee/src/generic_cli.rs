@@ -75,10 +75,12 @@ pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
     let props = schema["properties"].as_object().cloned().unwrap_or_default();
     let mut out = Map::new();
     let mut slots = positional(method).iter();
+    // A `--device` anywhere: the bare words are the rest.
+    let named = args.iter().any(|a| a == "--device" || a.starts_with("--device="));
     let mut words = args.iter().peekable();
     while let Some(word) = words.next() {
         let Some(flag) = word.strip_prefix("--") else {
-            if props.contains_key("device") && !out.contains_key("device") {
+            if props.contains_key("device") && !named && !out.contains_key("device") {
                 out.insert("device".into(), json!(word));
                 continue;
             }
@@ -111,6 +113,10 @@ pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
             let hint = near_key(&key, &props).map(|k| format!(" (did you mean `--{}`?)", k.replace('_', "-"))).unwrap_or_default();
             return Err(format!("`{}` has no `--{name}`{hint}; it takes {}", cli_name(method), flags(&props)));
         };
+        // Never the second in place of the first: a `rm` of one path must not quietly be of another.
+        if out.contains_key(&key) {
+            return Err(format!("`--{name}` was already given"));
+        }
         let ty = prop["type"].as_str().unwrap_or("string");
         let raw = match inline {
             Some(v) => Some(v),
@@ -230,6 +236,10 @@ mod tests {
         assert_eq!(p("clear_container", &["x", "data/data/com.a.b"]), Ok(json!({"device": "x", "path": "data/data/com.a.b"})));
         assert_eq!(p("ca_debug", &["x", "slow_animations", "on"]), Ok(json!({"device": "x", "option": "slow_animations", "on": true})));
         assert_eq!(p("select", &["x", "--extent", "left", "3"]), Ok(json!({"device": "x", "extent": "left", "count": 3})));
+        assert_eq!(p("kill", &["812", "9", "--device", "x"]), Ok(json!({"device": "x", "pid": 812, "signal": "9"})));
+        assert_eq!(p("rm", &["/a", "--device=x"]), Ok(json!({"device": "x", "path": "/a"})));
+        assert!(p("rm", &["phone", "/a", "--device", "tablet"]).is_err(), "two devices");
+        assert!(p("rm", &["x", "/a", "--path", "/b"]).expect_err("two paths").contains("already given"));
         assert!(p("rm", &["x", "/a", "/b"]).expect_err("one path").contains("unexpected `/b`"));
         assert!(p("ca_debug", &["x", "y", "maybe"]).expect_err("on or off").contains("true or false"));
         assert!(help("kill").contains("simee kill <device> [pid|bundle-id] [signal]"));

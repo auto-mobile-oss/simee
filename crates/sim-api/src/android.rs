@@ -605,7 +605,11 @@ fn kill_request(p: &Value) -> Result<Kill<'_>, String> {
     let force = opt_bool(p, "force")?.unwrap_or(false);
     match (pid, str_param(p, "bundle_id")) {
         (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
-        (None, Some(package)) => Ok(Kill::Stop(package)),
+        // A stop ends the app, as only these two signals do: STOP or 0 must not.
+        (None, Some(package)) => match sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)? {
+            9 | 15 => Ok(Kill::Stop(package)),
+            _ => Err("on Android `bundle_id` stops the app: any `signal` but SIGTERM and SIGKILL goes with `pid`".into()),
+        },
         (Some(pid), None) => {
             let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
             Ok(Kill::Signal { pid, signal, force })
@@ -5427,6 +5431,10 @@ mod tests {
         assert_eq!(run(&mut s, "kill", json!({"pid": 612, "force": true})), Ok(Value::Null));
         // An app stop rather than a signal.
         assert_eq!(run(&mut s, "kill", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
+        for signal in [json!("STOP"), json!(0)] {
+            let err = run(&mut s, "kill", json!({"bundle_id": "com.example.app", "signal": signal})).expect_err("not a stop");
+            assert!(err.contains("goes with `pid`"), "{err}");
+        }
         let signals: Vec<String> = adb.calls().into_iter().filter(|c| !c.starts_with("shell ps ")).collect();
         assert_eq!(signals, ["shell kill -15 4321", "shell kill -9 4400", "shell kill -15 612", "shell am force-stop com.example.app"]);
         assert_eq!(
