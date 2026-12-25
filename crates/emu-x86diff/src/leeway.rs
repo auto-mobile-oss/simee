@@ -75,7 +75,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             if amd_checks_the_offset(case, last, first) {
                 return Some("an offset in FS or GS that isn't canonical itself");
             }
-            amd_faults_differently(case, last, first, second, differences)
+            amd_faults_differently(last, first, second, differences)
         });
         why.map(|why| format!("AMD: {why}"))
     })
@@ -129,7 +129,7 @@ fn amd_keeps_upper_halves(
 }
 
 /// Faults of the instruction that both engines stopped at.
-fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn amd_faults_differently(insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     if first.rip != second.rip {
         return None;

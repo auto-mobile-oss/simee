@@ -77,15 +77,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4]
+        n: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: cpu
+        run: |
+          lscpu | grep 'Model name'
+          if lscpu | grep -q 9V45; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: steps.cpu.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - uses: ./.github/actions/enable-kvm
-      - run: cargo build --locked --release -p simee-emu-x86diff
+      - if: steps.cpu.outputs.yes
+        uses: ./.github/actions/rust-toolchain
+      - if: steps.cpu.outputs.yes
+        uses: ./.github/actions/enable-kvm
+      - if: steps.cpu.outputs.yes
+        run: cargo build --locked --release -p simee-emu-x86diff
       - name: overlap
+        if: steps.cpu.outputs.yes
         run: |
           lscpu | grep -E 'Model name|^Model:|^CPU family|Stepping'
           grep -m1 microcode /proc/cpuinfo; grep -m1 -oE 'fsrm|erms' /proc/cpuinfo || true
@@ -126,6 +135,14 @@ jobs:
               if target/release/x86-diff case "$c" > "$RUNNER_TEMP/out"; then echo "same: $c"; else echo "DIFFERS: $c"; grep -E '^ *(memory|first|second)' "$RUNNER_TEMP/out" | cut -c1-900 | head -3; fi
             done
           done
+          for mode in 16 32 64; do for op in a4 a5; do
+            pre=f3; [ $mode$op = 16a5 ] && pre=f366
+            for d in 1 2 3 4 5 7 8 12 15 16 17 24 31 32 33 40 48 56 63 64 65 72 80; do for si in 4e00 4e08 4e0d 4ffd; do for c in 4 9 c 11 25 47; do
+              di=$(printf %x $((0x$si + d)))
+              target/release/x86-diff case "$mode user code=$pre$op rcx=$c rsi=$si rdi=$di" > /dev/null || echo "sweep $mode $op distance $d si $si count $c"
+            done; done; done
+          done; done > "$RUNNER_TEMP/sweep"
+          wc -l "$RUNNER_TEMP/sweep"; head -150 "$RUNNER_TEMP/sweep"
 
   forms:
     if: github.event_name != 'push'
