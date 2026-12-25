@@ -227,7 +227,8 @@ fn speed_of_what_a_kernel_does() {
             a.mov(rbx, qword_ptr(0x20_0000))?;
             a.invlpg(byte_ptr(0x820_0000))
         }),
-        ("iretq to where it is, with its frame", |a| {
+        // The interpreter's here, as in every kernel without SMAP. `speed_of_generated_code` in emu-x86run has the other way.
+        ("an interpreted iretq to where it is, with its frame", |a| {
             let mut next = a.create_label();
             a.lea(rbx, qword_ptr(next))?;
             a.mov(rax, rsp)?;
