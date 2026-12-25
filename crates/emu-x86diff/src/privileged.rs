@@ -602,7 +602,7 @@ mod tests {
     fn a_far_call_may_push_before_it_looks_at_its_target() {
         // call [59c0] to 53:b3c03e7f, past 64 KiB, from 64-bit code: the slot is below 4 GiB.
         let call = "64 user code=ff1c25c0590000 rsp=0 mem=59c0:7f3ec0b35300";
-        assert!(any(call, ends(page(6, 0xffff_fffc))) && !any(call, ends(page(6, 0xffff_fff0))));
+        assert!(any(call, ends(page(6, 0xffff_fffc))) && !any(call, ends(page(6, 0xffff_fff4))));
         // call [rbx] through the gate, whose slots are 8 bytes whatever the prefix says: the first is written, and the byte above.
         let gate = "64 kernel code=66ff1b rsp=4008 rbx=4c2c mem=4c2c:76119800";
         let wrote = |at: u64| {
