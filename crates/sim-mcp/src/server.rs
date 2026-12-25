@@ -172,7 +172,7 @@ impl Server {
 
     /// A server that stops taking calls, and counts the ones it runs, with `drain` (the default,
     /// [`Drain::shared`], is the process's, which `simee mcp`'s signal handler finishes). It
-    /// heartbeats the broker sessions opened through it ([`Keeper`]).
+    /// heartbeats the broker sessions opened through it (`Keeper`).
     pub fn with_drain(
         backend: Arc<dyn Backend>,
         sink: Sink,

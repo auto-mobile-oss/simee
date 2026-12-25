@@ -17,7 +17,7 @@
 //! when the session ends any other way, or when the server stops.
 //!
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
-//! does for as long as it runs ([`Keeper`]): the session ends 2 minutes after the client's last call.
+//! does for as long as it runs (`Keeper`): the session ends 2 minutes after the client's last call.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
