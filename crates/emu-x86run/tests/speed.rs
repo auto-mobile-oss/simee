@@ -1205,16 +1205,22 @@ fn speed_of_ways_to_return() {
     let sum = &[0x48, 0x01, 0xd6][..];
     let sums = [ADD, sum, &[0x48, 0x01, 0xd7], &[0x49, 0x01, 0xd0]].concat();
     let function = [&[0x55, 0x41, 0x54], &*sums, &sums, &[0x83, 0xfa, 1, 0x0f, 0x85, 0x40, 0, 0, 0, 0x41, 0x5c, 0x5d]].concat();
-    let guests: [(&str, u64, &[u8], Vec<u8>, &[u8]); 8] = [
-        ("alone", 1, &[], vec![], sum),
-        ("function", 2, &[], vec![], &function),
+    let guests = [
+        ("alone", 1u64, &[][..], vec![], sum),
+        ("function", 2, &[][..], vec![], &function[..]),
         // mov r8, [rsp + 8]
-        ("function, a load", 2, &[], vec![0x4c, 0x8b, 0x44, 0x24, 8], &function),
-        ("beside 40", 1, &[], lea(0x3c, 0x17), sum),
-        ("40 and rax", 1, &[], lea(0x04, 0x10), sum),
-        ("40 and rcx", 1, &[], lea(0x0c, 0x11), sum),
-        ("40 and rsp", 1, &[], same_rsp, sum),
-        ("40 and flags", 1, &[0x48, 0x01, 0xd7], [&[0x48, 0x83, 0xd7, 0][..], &lea(0x3c, 0x17)].concat(), &[0x48, 0x8d, 0x34, 0x16]),
+        ("function, a load", 2, &[][..], vec![0x4c, 0x8b, 0x44, 0x24, 8], &function[..]),
+        ("beside 40", 1, &[][..], lea(0x3c, 0x17), sum),
+        ("40 and rax", 1, &[][..], lea(0x04, 0x10), sum),
+        ("40 and rcx", 1, &[][..], lea(0x0c, 0x11), sum),
+        ("40 and rsp", 1, &[][..], same_rsp, sum),
+        (
+            "40 and flags",
+            1,
+            &[0x48, 0x01, 0xd7][..],
+            [&[0x48, 0x83, 0xd7, 0][..], &lea(0x3c, 0x17)].concat(),
+            &[0x48, 0x8d, 0x34, 0x16][..],
+        ),
     ];
     let mut arms = Vec::new();
     let mut native = Vec::new();
