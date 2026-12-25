@@ -21,9 +21,10 @@
 //
 // Going offline also ends the TCP streams that are already open (#4102). An idle app makes no call
 // that would notice, so one thread per process, started by its first remote connect and asleep while
-// no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep). The same
-// thread tells an app that was told it has no network path that it has one again (path_back, #5005), so
-// it also looks, at the profile alone, for as long as such an app is offline.
+// no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep). It also
+// matches the open sockets again after new rules, which can give a rule's index to another host (#4979).
+// The same thread tells an app that was told it has no network path that it has one again (path_back,
+// #5005), so it also looks, at the profile alone, for as long as such an app is offline.
 //
 // NETSHAPE_HOST_TEST builds the portable core into a host program (native/netshape_test.c): no
 // interposing and none of the Apple-only hooks.
@@ -265,6 +266,8 @@ static int g_nrules;
 static _Atomic int g_nrules_hint; // g_nrules, readable without the lock (0: nothing to match)
 // Bumped whenever a match could come out differently (new rules, a newly learned name).
 static _Atomic unsigned g_match_gen;
+// Bumped with each new set of rules only: what a matched rule's index means changed.
+static _Atomic unsigned g_rules_gen;
 
 // What fails now, under g_lock, and its kind, readable without it (almost always none).
 static fail_t g_fail;
@@ -311,6 +314,7 @@ static void install(const parser_t *ps) {
     pthread_mutex_unlock(&g_lock);
     g_base = ps->base;
     publish(&g_base, g_rules, g_nrules);
+    atomic_fetch_add_explicit(&g_rules_gen, 1, memory_order_release);
     atomic_fetch_add_explicit(&g_match_gen, 1, memory_order_release);
 }
 
@@ -1038,11 +1042,11 @@ static void pace(int fd, ssize_t bytes, int sending) {
     if (rate > 0) bucket_wait(&g_free_at[sending != 0], bytes, rate);
 }
 
-// ---- Open sockets while offline (#4102) ----
+// ---- Open sockets while offline (#4102) and after new rules (#4979) ----
 
-/// Ends the stream on `fd` if its peer is offline now. The rules may have changed since it
-/// connected (and with them what its state's rule index means), so its peer is matched afresh; that
-/// also leaves alone a number closed and reused where we couldn't see it.
+/// Ends the stream on `fd` if its peer is offline now, else keeps the rule it matches now. The rules
+/// may have changed since it connected (and with them what its state's rule index means), so its peer
+/// is matched afresh; that also leaves alone a number closed and reused where we couldn't see it.
 static void check_open(int fd) {
     if (!fd_hold(fd)) return;
     uint32_t st = fd_get(fd);
@@ -1051,11 +1055,9 @@ static void check_open(int fd) {
     // Still connecting (ENOTCONN): looked at again on the next sweep.
     if (NETSHAPE_PEERNAME(fd, (struct sockaddr *)&peer, &len) == 0 && is_remote((struct sockaddr *)&peer)) {
         int rule = match_peer((struct sockaddr *)&peer, st & FD_NAMED ? g_stream_name[fd] : NULL);
-        int offline = effective(rule).offline;
-        if (st & FD_DGRAM) {
-            // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
-            if (offline != effective(fd_rule(st)).offline) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
-        } else if (offline) {
+        if (rule != fd_rule(st)) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
+        // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
+        if (!(st & FD_DGRAM) && effective(rule).offline) {
             fd_update(fd, 0, FD_CUT); // first, so a call the shutdown wakes sees it
 #ifdef SO_NOSIGPIPE
             int on = 1; // a write we don't hook, or one blocked now, mustn't kill the app
@@ -1067,18 +1069,23 @@ static void check_open(int fd) {
     fd_release(fd);
 }
 
-/// Checks every shaped socket while the profile or a rule is offline, not only when that changes: a
-/// socket may still have been connecting, or its host's name unknown. Returns how many there are.
+/// Checks every shaped socket after new rules, and while the profile or a rule is offline, not only
+/// when that changes: a socket may still have been connecting, or its host's name unknown. Returns
+/// how many there are.
 static int sweep(void) {
+    static unsigned swept; // the g_rules_gen of the last sweep, under g_reload_lock
     int offline = 0, shaped = 0;
     // No reload meanwhile: a rule's index must mean the same when it is matched and when it is read.
     pthread_mutex_lock(&g_reload_lock);
     for (int rule = atomic_load_explicit(&g_nrules_hint, memory_order_relaxed); rule >= 0; rule--) offline |= effective(rule).offline;
+    unsigned gen = atomic_load_explicit(&g_rules_gen, memory_order_acquire);
+    int check = offline || gen != swept;
+    swept = gen;
     for (int fd = 0; fd < MAX_FD; fd++) {
         uint32_t st = fd_get(fd);
         if (!(st & FD_SHAPED)) continue;
         shaped++;
-        if (offline && !(st & FD_CUT)) check_open(fd);
+        if (check && !(st & FD_CUT)) check_open(fd);
     }
     pthread_mutex_unlock(&g_reload_lock);
     return shaped;

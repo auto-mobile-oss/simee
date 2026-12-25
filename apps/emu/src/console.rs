@@ -5,7 +5,7 @@
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
 #![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -853,6 +853,7 @@ const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)
 /// Commands this console implements (stock names first, then simee extensions).
 const HELP: &[(&str, &str)] = &[
     ("help|h|?", "print a list of commands"),
+    ("help-verbose", "print a list of commands with descriptions"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
     ("event", "simulate hardware events"),
@@ -1135,7 +1136,7 @@ impl Slots {
             let at =
                 held.iter().position(|h| !h.authed.load(Ordering::Acquire) && now.saturating_duration_since(h.since) >= limits.grace)?;
             // Its thread ends on the closed socket; its own release then finds nothing to remove.
-            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+            emu_vmm::end_connection(&held.remove(at).sock);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let authed = Arc::new(AtomicBool::new(false));
@@ -1298,7 +1299,10 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
     let Some(&cmd) = words.first() else { return String::new() };
     match cmd {
         // Lists what simee implements, in stock's format (tools probe it, e.g. for "finger").
-        "help" | "h" | "?" => {
+        "help" | "h" | "?" | "help-verbose" => {
+            if let Some(help) = words.get(1).and_then(|name| crate::stock_console::help(name)) {
+                return help;
+            }
             let mut s = String::from("Android console commands:\r\n\r\n");
             for (name, what) in HELP {
                 s.push_str(&format!("    {name:<16} {what}\r\n"));
@@ -1481,7 +1485,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
-        other => not_dispatched(other),
+        other => crate::stock_console::answer(words).unwrap_or_else(|| not_dispatched(other)),
     }
 }
 
@@ -2031,6 +2035,37 @@ mod tests {
         assert!(slots.held().is_empty());
     }
 
+    /// An evicted session's thread ends though its client stays connected and says nothing (#5045).
+    #[test]
+    fn an_evicted_sessions_thread_ends_while_its_silent_client_stays() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-evicted-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        token_at(&token_file).expect("token");
+        let limits = Limits { unauthed: 1, sessions: 64, grace: Duration::ZERO };
+        let slots = Arc::new(Slots::default());
+        let connected = std::thread::spawn(move || greeted(port));
+        let (served, _) = listener.accept().expect("accept");
+        let slot = slots.take(&served, limits, Instant::now()).expect("free");
+        let thread = std::thread::spawn(move || drop(session(served, &console(FormFactor::Phone), Some(&token_file), &slot)));
+        let (_silent, greeting) = connected.join().expect("client");
+        assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
+        // Greeted: let its thread get to the read.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "the session waits for its client");
+        let _second = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let (newer, _) = listener.accept().expect("accept");
+        let evicted = Instant::now();
+        let _slot = slots.take(&newer, limits, evicted).expect("evicts the silent one");
+        while !thread.is_finished() {
+            assert!(evicted.elapsed() < Duration::from_secs(5), "the evicted session still holds its thread");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the
     /// largest clipboard the guest can hold.
     #[test]
@@ -2321,6 +2356,10 @@ mod tests {
                 assert!(!run(&info, name).contains("is not implemented"), "{name} is listed but not dispatched");
             }
         }
+        assert_eq!(run(&info, "help-verbose"), help);
+        assert_eq!(run(&info, "help proxy").lines().next(), Some("manage network proxy server settings"));
+        assert_eq!(run(&info, "help ping"), help, "simee has no help of its own for one command");
+        assert_eq!(run(&info, "proxy set"), "KO: Argument missing");
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");

@@ -547,7 +547,9 @@ fn a_bad_injection_or_asset_is_refused_before_the_device() {
     assert!(bad(save(json!({"icon": "logo"}))).contains("isn't one"));
     assert!(bad(save(json!({"label": ""}))).contains("1 to 120"));
     assert!(bad(save(json!({"assets": [{"id": "a", "path": "rel.png"}]}))).contains("absolute"));
-    assert!(bad(save(json!({"assets": [{"id": "a", "path": "/no/such.png"}]}))).contains("can't read asset"));
+    // Absolute on every host: `/no/such.png` has no drive on Windows.
+    let missing = std::env::temp_dir().join("simee-no-such-asset.png");
+    assert!(bad(save(json!({"assets": [{"id": "a", "path": missing}]}))).contains("can't read asset"));
     assert!(bad(json!({"action": "delete_saved"})).contains("needs `id`"));
     assert!(bad(json!({"action": "list_saved", "id": "x"})).contains("lists every prototype"));
 }

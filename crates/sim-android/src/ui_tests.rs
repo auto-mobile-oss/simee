@@ -2760,6 +2760,43 @@ public final class SimeeUiFrameHarness {
         SimeeUi.watchers.clear();
         SimeeUi.Watch.recheck();
         System.out.println("nobody " + delays);
+
+        // A client that stops reading, with replies already queued.
+        int most = SimeeUi.MAX_QUEUED;
+        SimeeUi.Client slow = new SimeeUi.Client(null);
+        slow.send("reply 1");
+        int taken = 0;
+        for (int i = 0; i < most; i++) {
+            taken += slow.push("diff " + i) ? 1 : 0;
+            if (i == 0) {
+                slow.send("reply 2");
+            }
+        }
+        System.out.println("behind " + (taken == most) + " " + (queued(slow).size() == most + 2) + " " + resyncs(slow));
+        System.out.println("overflow " + slow.push("one more") + " " + queued(slow) + " " + resyncs(slow));
+        System.out.println("after " + slow.push("next") + " " + queued(slow) + " " + resyncs(slow));
+        // Replies are never dropped: too many unread end the connection. Its socket is a stub, whose
+        // every method throws.
+        SimeeUi.Client deaf = new SimeeUi.Client(blank(android.net.LocalSocket.class));
+        int unread = SimeeUi.MAX_REPLIES + most;
+        taken = 0;
+        for (int i = 0; i < unread; i++) {
+            taken += deaf.send("reply") ? 1 : 0;
+        }
+        System.out.println("replies " + (taken == unread) + " " + deaf.closed);
+        try {
+            deaf.send("one more");
+        } catch (RuntimeException stub) {
+            // As said.
+        }
+        System.out.println("too many " + deaf.closed + " " + queued(deaf) + " " + deaf.send("late") + " " + deaf.push("late"));
+    }
+
+    /** Whether `c` is to be sent the whole screen once its queue drains. */
+    static boolean resyncs(SimeeUi.Client c) throws Exception {
+        java.lang.reflect.Field f = SimeeUi.Client.class.getDeclaredField("resync");
+        f.setAccessible(true);
+        return f.getBoolean(c);
     }
 }
 "#;
@@ -3040,6 +3077,11 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "same [500, 500] 0 current false",
             "changed [500, 500, 500] 1 stale current",
             "nobody [500, 500, 500]",
+            "behind true true false",
+            "overflow false [reply 1, reply 2] true",
+            "after true [reply 1, reply 2, next] true",
+            "replies true false",
+            "too many true [] false false",
         ],
         "{text}"
     );
