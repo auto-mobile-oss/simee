@@ -107,6 +107,8 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "text num_args=1 action=Set index=2",
             "on long=on num_args=1 action=Set",
             "search_ms long=search-ms num_args=1 action=Set",
+            "mode long=mode num_args=1 action=Set",
+            "keyboard_profile long=keyboard-profile num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),

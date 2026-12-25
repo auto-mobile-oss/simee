@@ -7968,7 +7968,7 @@ pub(crate) mod tests {
         assert!(refused.contains("character 3 has no key on the US layout"), "{refused}");
         // What the caller typed is a password to the log: the refusal says where, not what.
         assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !refused.contains(leak)), "the refusal repeats typed text");
-        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
+        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "nope"})).contains("keys, paste or auto"));
         // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
         for (method, params) in
             [("type", json!({"device": FOLD, "text": "a", "backend": "stock"})), ("select", json!({"device": FOLD, "backend": "native"}))]
