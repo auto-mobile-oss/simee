@@ -5,9 +5,9 @@ use std::sync::PoisonError;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeMode, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
-use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
-use emu_x86walk::physical;
+use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, Op, decode};
+use emu_x86interp::{By, Env, Flush, Step, Stop, deliver, step, turn};
+use emu_x86walk::{Access, Operation, physical};
 
 use crate::count::{Count, Why};
 use crate::idle::Spin;
@@ -50,14 +50,14 @@ impl Decoded {
         Decoded { at: vec![None; KNOWN].into() }
     }
 
-    /// What is known of the instruction at RIP, if it is all in one page and nothing is wrong with it. [`turn`] finds out about the others.
+    /// What is known of the instruction at RIP, if nothing is wrong with it or with fetching it. [`turn`] finds out about the others.
     fn next(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
         let mode = s.code_size();
         // Outside 64-bit mode CS has a base and a limit.
         let at = if mode == CodeSize::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
         // Sixteen bytes in one page. The end of a page, and code without paging, take longer.
         let direct = bus.code_page(s, at).and_then(|page| bus.memory.read_16(physical(page, at)));
-        let (bytes, have) = match direct {
+        let (mut bytes, mut have) = match direct {
             Some(bytes) => (bytes, MAX_LEN),
             None => {
                 let mut bytes = [0; MAX_LEN];
@@ -67,15 +67,28 @@ impl Decoded {
         };
         let n = s.rip as usize % KNOWN;
         let slot = &mut self.at[n];
+        let size = match mode {
+            CodeSize::Bits16 => Mode::Bits16,
+            CodeSize::Bits32 => Mode::Bits32,
+            CodeSize::Bits64 => Mode::Bits64,
+        };
+        // Instructions that go on in the next page are in loops too, and no block has one. That page is looked at for these alone.
+        debug_assert!((1..=MAX_LEN).contains(&have), "a fetch gives a byte or more");
+        if have < MAX_LEN {
+            let here = u128::MAX >> (128 - 8 * have);
+            let goes_on = match slot {
+                Some(k) if k.pc == s.rip && k.mode == mode && (k.bytes ^ bytes) & k.mask & here == 0 => k.len > have,
+                _ => decode(bus.decodes, size, &bytes.to_le_bytes()[..have], s.rip) == Err(Fault::NeedMore),
+            };
+            if goes_on {
+                bytes |= next_page(s, bus, at)? << (8 * have);
+                have = MAX_LEN;
+            }
+        }
         let same = |k: &Known| k.pc == s.rip && k.mode == mode && (k.bytes ^ bytes) & k.mask == 0 && k.len <= have;
         let known = match slot {
             Some(known) if same(known) => known,
             _ => {
-                let size = match mode {
-                    CodeSize::Bits16 => Mode::Bits16,
-                    CodeSize::Bits32 => Mode::Bits32,
-                    CodeSize::Bits64 => Mode::Bits64,
-                };
                 let insn = decode(bus.decodes, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
                 let mask = u128::MAX >> (128 - 8 * insn.len());
                 slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: None, bytes, mask, insn })
@@ -98,6 +111,16 @@ impl Decoded {
     pub fn refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
         self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().and_then(|known| known.refused).is_some_and(|mode| mode == s.code_mode()))
     }
+}
+
+/// The first bytes of the page behind that of `at`, for a fetch. `None` when they can't be fetched, and when they aren't RAM.
+fn next_page(s: &CpuState, bus: &mut Bus<'_>, at: u64) -> Option<u128> {
+    let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+    let next = (at | 0xfff).wrapping_add(1);
+    // Outside 64-bit mode addresses have 32 bits, and what is behind the last of them is at 0 (SDM 3A, 3.3).
+    let next = if s.code_size() == CodeSize::Bits64 { next } else { next & 0xffff_ffff };
+    let from = physical(bus.page(s, next, Access { kind: Operation::Fetch, by }).ok()??, next);
+    if bus.is_apic(from) { None } else { bus.memory.read_16(from) }
 }
 
 /// DR7's bits that turn a breakpoint on (SDM 20.2.4).
@@ -413,10 +436,173 @@ impl<'a> Vcpu<'a> {
 #[cfg(test)]
 mod tests {
     use emu_lapic::Delivery;
-    use emu_x86interp::By;
+    use emu_x86cpu::{Segment, cr4};
+    use emu_x86walk::{NO_EXECUTE, PRESENT, USER, WRITABLE};
 
     use super::*;
     use crate::mmu::tests::{Rig, kernel};
+
+    /// `mov eax, 0x4030201`, of which the first page has two bytes.
+    const MOV: [u8; 5] = [0xb8, 1, 2, 3, 4];
+    const AT: u64 = 0x8_0ffe;
+    const SECOND: u64 = 0x8_1000;
+
+    /// The entry of the page at `at`, one of the first 512, in the page table that `Rig` has.
+    fn map(r: &Rig, at: u64, entry: u64) {
+        assert!(r.inner.memory.write(0x4000 + (at >> 12) * 8, &entry.to_le_bytes()));
+    }
+
+    /// A vCPU that has run `MOV` at `AT`, so that it is known, and is there again.
+    fn has_run(r: &Rig, s: CpuState) -> Vcpu<'_> {
+        assert!(r.inner.memory.write(AT, &MOV));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, CpuState { rip: AT, ..s });
+        cpu.instruction().expect("it runs");
+        again(&mut cpu);
+        assert!(known(&mut cpu));
+        cpu
+    }
+
+    fn known(cpu: &mut Vcpu<'_>) -> bool {
+        cpu.decoded.next(cpu.regs.get(), &mut cpu.bus).is_some()
+    }
+
+    fn again(cpu: &mut Vcpu<'_>) {
+        let s = cpu.regs.get_mut();
+        assert_eq!((s.gpr[0], s.rip), (0x403_0201, AT + 5));
+        (s.gpr[0], s.rip) = (0, AT);
+    }
+
+    /// It raises the page fault of its second page. There are no handlers here, so that ends the vCPU.
+    fn faults(cpu: &mut Vcpu<'_>) {
+        assert!(!known(cpu));
+        assert!(cpu.instruction().is_err());
+        let s = cpu.regs.get();
+        assert_eq!((s.gpr[0], s.cr2), (0, SECOND));
+    }
+
+    /// A page may be taken from under an instruction that is known: it counts from the INVLPG on.
+    #[test]
+    fn a_second_page_that_cant_be_run_any_more_faults_after_an_invlpg() {
+        let (all, user) = (SECOND | PRESENT | WRITABLE | USER, 0x60);
+        for (dpl, entry) in [(0, 0), (0, all | NO_EXECUTE), (user, all & !USER), (user, all | NO_EXECUTE)] {
+            let r = Rig::new(1);
+            let mut s = kernel();
+            s.seg[seg::SS].attrs |= dpl;
+            s.seg[seg::CS].attrs |= dpl;
+            let mut cpu = has_run(&r, s);
+            map(&r, SECOND, entry);
+            cpu.bus.flush(cpu.regs.get(), Flush::Page { va: SECOND, pcid: 0 });
+            faults(&mut cpu);
+        }
+    }
+
+    /// Without an INVLPG the entry stays, and says who may run the page.
+    #[test]
+    fn who_may_run_the_second_page_is_asked_each_time() {
+        let r = Rig::new(1);
+        map(&r, SECOND, SECOND | PRESENT | WRITABLE);
+        let mut cpu = has_run(&r, kernel());
+        cpu.regs.get_mut().seg[seg::SS].attrs |= 0x60;
+        cpu.regs.get_mut().seg[seg::CS].attrs |= 0x60;
+        faults(&mut cpu);
+
+        // The first page is a kernel's, and the second a program's.
+        let r = Rig::new(1);
+        map(&r, AT, (AT & !0xfff) | PRESENT | WRITABLE);
+        let mut cpu = has_run(&r, kernel());
+        cpu.regs.get_mut().cr4 |= cr4::SMEP;
+        faults(&mut cpu);
+    }
+
+    /// Other bytes in either page are another instruction, whoever wrote them.
+    #[test]
+    fn an_instruction_over_two_pages_is_known_by_all_its_bytes() {
+        let r = Rig::new(1);
+        let mut cpu = has_run(&r, kernel());
+        for (at, byte, rax) in [(SECOND + 2, 9, 0x903_0201), (AT + 1, 8, 0x903_0208), (SECOND, 7, 0x903_0708)] {
+            assert!(r.inner.memory.write(at, &[byte]));
+            cpu.regs.get_mut().rip = AT;
+            cpu.instruction().expect("it runs");
+            assert_eq!((cpu.regs.get().gpr[0], cpu.regs.get().rip), (rax, AT + 5));
+        }
+        // nop: the second page is no part of it.
+        map(&r, SECOND, 0);
+        cpu.bus.flush(cpu.regs.get(), Flush::Page { va: SECOND, pcid: 0 });
+        assert!(r.inner.memory.write(AT, &[0x90]));
+        cpu.regs.get_mut().rip = AT;
+        assert!(known(&mut cpu));
+        cpu.instruction().expect("it runs");
+        assert_eq!(cpu.regs.get().rip, AT + 1);
+    }
+
+    #[test]
+    fn a_breakpoint_at_an_instruction_over_two_pages_comes_before_it() {
+        let r = Rig::new(1);
+        let mut cpu = has_run(&r, kernel());
+        // For code, one byte long (SDM 3B, 19.2.4). It is about the first byte.
+        cpu.regs.get_mut().dr[7] |= 1;
+        cpu.regs.get_mut().dr[0] = SECOND;
+        cpu.instruction().expect("it runs");
+        again(&mut cpu);
+        cpu.regs.get_mut().dr[0] = AT;
+        assert!(cpu.instruction().is_err(), "there is no handler");
+        let s = cpu.regs.get();
+        assert_eq!((s.gpr[0], s.dr[6] & 0xf), (0, 1));
+    }
+
+    /// 32-bit code under a 64-bit kernel.
+    fn compatibility(base: u64, rip: u64) -> CpuState {
+        let mut s = CpuState { rip, ..kernel() };
+        s.seg[seg::CS] = Segment { selector: 8, attrs: 0xc09b, limit: u32::MAX, base };
+        s
+    }
+
+    /// Addresses have 32 bits there: behind the last page is the first, not the one at 4 GiB.
+    #[test]
+    fn in_compatibility_mode_an_instruction_goes_on_at_address_0() {
+        let r = Rig::new(1);
+        let entry = |at: u64, value: u64| assert!(r.inner.memory.write(at, &(value | 7).to_le_bytes()));
+        // The last page below 4 GiB is at 90000H, with a page table in place of a large page, and the next, at 4 GiB, at A0000H.
+        entry(0x5000 + 511 * 8, 0x6000);
+        entry(0x6000 + 511 * 8, 0x9_0000);
+        entry(0x2000 + 4 * 8, 0x7000);
+        entry(0x7000, 0xb000);
+        entry(0xb000, 0xa_0000);
+        for (at, bytes) in [(0x9_0ffe, &MOV[..2]), (0, &MOV[2..]), (0xa_0000, &[9, 9, 9][..])] {
+            assert!(r.inner.memory.write(at, bytes));
+        }
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, compatibility(0xffff_f000, 0xffe));
+        for _ in 0..2 {
+            assert!(known(&mut cpu));
+            cpu.instruction().expect("it runs");
+            let s = cpu.regs.get_mut();
+            assert_eq!((s.gpr[0], s.rip), (0x403_0201, 0x1003));
+            (s.gpr[0], s.rip) = (0, 0xffe);
+        }
+        // From 0 on, RIP is over CS's limit there.
+        let s = compatibility(0, 0xffff_fffe);
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, s);
+        assert!(!known(&mut cpu) && cpu.instruction().is_err());
+        assert_eq!((cpu.regs.get().gpr[0], cpu.regs.get().cr2), (0, 0));
+    }
+
+    /// That is #GP, and comes before the page fault of a page that isn't there (SDM 3A, 7.15).
+    #[test]
+    fn the_part_of_an_instruction_in_the_next_page_is_subject_to_cs_limit() {
+        let r = Rig::new(1);
+        assert!(r.inner.memory.write(AT, &MOV));
+        for (limit, there, runs) in [(AT + 4, true, true), (AT + 3, true, false), (AT + 1, true, false), (AT + 1, false, false)] {
+            map(&r, SECOND, if there { SECOND | 7 } else { 0 });
+            let mut s = compatibility(0, AT);
+            s.seg[seg::CS].limit = limit as u32;
+            let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, s);
+            for _ in 0..2 {
+                assert_eq!(known(&mut cpu), runs, "{limit:x}");
+            }
+            assert_eq!(cpu.instruction().is_ok(), runs, "{limit:x}");
+            assert_eq!((cpu.regs.get().gpr[0], cpu.regs.get().cr2), (if runs { 0x403_0201 } else { 0 }, 0), "{limit:x}");
+        }
+    }
 
     /// The way up from an INIT turns paging on, which empties the TLB as well. So this looks at the TLB before that.
     #[test]
