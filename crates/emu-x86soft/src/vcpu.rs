@@ -369,10 +369,15 @@ impl<'a> Vcpu<'a> {
                 b.counters.spent.back_to(before);
             });
         }
-        let done = match step(s, &mut self.bus, &known.insn) {
-            Ok(Step::Unsupported) => Err(Stop::Unsupported),
-            Ok(_) => Ok(()),
-            Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+        // Unlike a POPF or an IRET, one that turns TF on has its trap at once.
+        let done = if matches!(known.insn.op(), Op::Sysret | Op::Sysretq) && s.gpr[11] & rflags::TF != 0 {
+            turn(s, &mut self.bus, self.inner.decodes).map(|_| ())
+        } else {
+            match step(s, &mut self.bus, &known.insn) {
+                Ok(Step::Unsupported) => Err(Stop::Unsupported),
+                Ok(_) => Ok(()),
+                Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
+            }
         };
         self.bus.counters.spent.leave(Part::Rest);
         done
