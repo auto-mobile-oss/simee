@@ -1,5 +1,6 @@
 //! The comparison with the CPU.
 
+use emu_x86cpu::rflags;
 use emu_x86dec::{Insn, Mode};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
@@ -127,6 +128,57 @@ fn an_x87_exception_that_waits_is_raised_where_the_cpu_raises_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a compare leaves in the flags when its exception isn't masked, behind flags that the check of a memory access took from
+/// the host. `fcomi` and its kind set none by the manual (SDM 2A, FCOMI); a Xeon 8573C and an EPYC 9V74 set them as if it were
+/// masked. `comisd` and `ucomisd` fault, with the flags as they were.
+#[test]
+fn a_compare_whose_exception_is_not_masked_has_the_cpus_flags() {
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host_cpu());
+    let (mut generated, mut interpreter) = (Generated::new(), Interpreter::new(40).on_amd(is_amd()));
+    let (nan, one, tiny) = ("00000000000000c0ff7f", "0000000000000080ff3f", "01000000000000000000");
+    let x87 = [("fcomi", "dbf1"), ("fcomip", "dff1"), ("fucomi", "dbe9"), ("fucomip", "dfe9")];
+    let sse = [("comisd", "660f2fc1"), ("ucomisd", "660f2ec1")];
+    let mut operands = Vec::new();
+    for (what, st0) in [("a NaN", nan), ("1", one), ("a denormal", tiny)] {
+        // All masked, #I not, #D not.
+        operands.extend(["7f03", "7e03", "7d03"].map(|fcw| (what, format!("fcw={fcw} ftw=03 st0={st0} st1={one}"))));
+    }
+    operands.extend(["7f03", "7e03"].map(|fcw| ("nothing", format!("fcw={fcw}"))));
+    // A signaling NaN and a quiet one.
+    let nans = ["010000000000f07f", "000000000000f87f"];
+    let doubles: Vec<_> = nans
+        .iter()
+        .flat_map(|n| ["801f0000", "001f0000"].map(|mxcsr| ("a NaN", format!("mxcsr={mxcsr} xmm0={n}0000000000000000"))))
+        .collect();
+    let (mut wrong, mut seen) = (Vec::new(), 0);
+    for (compares, operands) in [(&x87[..], &operands), (&sse[..], &doubles)] {
+        for (name, code) in compares {
+            for (what, state) in operands {
+                // cmp rax, rbx; sbb rax, rbx, whose flags no register gives again: both set CF, and leave none undefined.
+                // Then mov rcx, [rdx]; the compare; jc over 2 bytes.
+                for flags in ["4839d8", "4819d8"] {
+                    let case = format!("64 user code={flags}488b0a{code}720231c9 rax=1 rbx=2 rdx=4000 mem=4000:0700000000000000 {state}");
+                    let case: Case = case.parse().unwrap();
+                    let real = kvm.run_one(&case);
+                    // RF is set in the frame of a fault, which these engines don't make.
+                    let tag = |o: &Outcome| (o.end.clone(), o.rip, o.rflags & !rflags::RF, o.gpr[1], o.fpu.0[2..5].to_vec());
+                    let waits = real.fpu.0[2] & 0x80 != 0;
+                    seen += u32::from(waits);
+                    println!("{name} of {what}, {flags}: {:?}, flags {:x}, an exception waits: {waits}", real.end, real.rflags);
+                    for (engine, own) in [("generated code", generated.run_one(&case)), ("the interpreter", interpreter.run_one(&case))] {
+                        if tag(&own) != tag(&real) {
+                            wrong.push(format!("{case}: {:x?} by {engine}, not {:x?}", tag(&own), tag(&real)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(seen > 0, "no exception waited");
 }
 
 #[test]
