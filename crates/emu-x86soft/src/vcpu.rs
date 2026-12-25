@@ -310,10 +310,11 @@ impl<'a> Vcpu<'a> {
             Registers::Area(area) => area.wait(until),
         }
         self.bus.counters.spent.back_to(before);
-        self.publish_counters();
         self.bus.enter();
         if self.inner.source.now() >= self.deadline {
             self.expire();
+            // A request does that itself.
+            self.publish_counters();
         }
         self.forget_timer();
     }

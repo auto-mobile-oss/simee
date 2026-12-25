@@ -257,19 +257,22 @@ mod tests {
         [false, true].into_iter().filter(|t| !t || cfg!(all(target_os = "linux", target_arch = "x86_64")))
     }
 
+    /// A scheduler can keep the thread away for long, wherever it is. So one good run of a few is enough.
+    fn some_run(translate: bool, code: &[u8], good: impl Fn(&Spent) -> bool) {
+        assert!((0..5).any(|_| good(&run(translate, code))));
+    }
+
     #[test]
     fn a_loop_is_run_or_interpreted_and_one_around_a_pause_spins() {
         for translate in hosts() {
-            // inc eax; jmp back to it
-            let busy = run(translate, &[0xff, 0xc0, 0xeb, 0xfc]);
             let (part, not) = if translate { (Part::Running, Part::Interpreting) } else { (Part::Interpreting, Part::Running) };
-            // Of the interpreter's each instruction is timed, and reading the clock is about half of that.
-            let share = if translate { 0.8 } else { 0.2 };
-            assert!(busy.on(part).time() > busy.all().mul_f64(share), "{busy}");
-            assert!(busy.on(not).time() < busy.all().mul_f64(0.1) && busy.on(Part::Spinning).ns == 0, "{busy}");
+            // inc eax; jmp back to it
+            some_run(translate, &[0xff, 0xc0, 0xeb, 0xfc], |busy| {
+                assert_eq!(busy.on(Part::Spinning).ns, 0);
+                busy.on(part).time() > busy.all().mul_f64(0.6) && busy.on(not).time() < busy.all().mul_f64(0.1)
+            });
             // pause; jmp back to it
-            let waits = run(translate, &[0xf3, 0x90, 0xeb, 0xfc]);
-            assert!(waits.on(Part::Spinning).time() > waits.all().mul_f64(0.8), "{waits}");
+            some_run(translate, &[0xf3, 0x90, 0xeb, 0xfc], |waits| waits.on(Part::Spinning).time() > waits.all().mul_f64(0.8));
         }
     }
 

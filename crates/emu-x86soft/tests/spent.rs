@@ -36,69 +36,78 @@ fn leave_since(a: &mut CodeAssembler, since: AsmRegister64, at: u64) -> Result<(
     a.mov(qword_ptr(at), rax)
 }
 
-/// The guest halts until the test sends it an interrupt, and the test looks on.
+/// The guest halts until the test sends it an interrupt, or for [`HELD`] by its own timer, and the test looks on.
 #[test]
 fn a_halt_is_as_long_as_the_guest_and_the_test_find_it() {
     let (halt, all) = (word(0), word(1));
-    let code = assemble(64, CODE, |a| {
-        let (mut handler, mut over) = (a.create_label(), a.create_label());
-        now(a)?;
-        a.mov(r12, rax)?;
-        a.jmp(over)?;
-        a.set_label(&mut handler)?;
-        eoi(a)?;
-        a.iretq()?;
-        a.set_label(&mut over)?;
-        gate(a, VECTOR, handler, 0)?;
-        apic_on(a)?;
-        delay(a, held())?;
-        now(a)?;
-        a.mov(r13, rax)?;
-        a.sti()?;
-        a.hlt()?;
-        leave_since(a, r13, halt)?;
-        say(a, eax)?;
-        let mut wait = a.create_label();
-        a.set_label(&mut wait)?;
-        a.mov(edx, TOLD)?;
-        a.in_(al, dx)?;
-        a.test(al, al)?;
-        a.jz(wait)?;
-        leave_since(a, r12, all)?;
-        exit(a)
-    });
-    for engine in engines() {
+    for (engine, timer) in engines().into_iter().flat_map(|e| [(e, false), (e, true)]) {
+        let code = assemble(64, CODE, |a| {
+            let (mut handler, mut over, mut wait) = (a.create_label(), a.create_label(), a.create_label());
+            now(a)?;
+            a.mov(r12, rax)?;
+            a.jmp(over)?;
+            a.set_label(&mut handler)?;
+            eoi(a)?;
+            a.iretq()?;
+            a.set_label(&mut over)?;
+            gate(a, VECTOR, handler, 0)?;
+            apic_on(a)?;
+            delay(a, held())?;
+            now(a)?;
+            a.mov(r13, rax)?;
+            if timer {
+                // By 1, once, at the crystal's rate of 1 MHz.
+                a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
+                a.mov(dword_ptr(rsi + 0x320), i32::from(VECTOR))?;
+                a.mov(dword_ptr(rsi + 0x380), HELD.as_micros() as i32)?;
+            }
+            a.sti()?;
+            a.hlt()?;
+            leave_since(a, r13, halt)?;
+            say(a, eax)?;
+            a.set_label(&mut wait)?;
+            a.mov(edx, TOLD)?;
+            a.in_(al, dx)?;
+            a.test(al, al)?;
+            a.jz(wait)?;
+            leave_since(a, r12, all)?;
+            exit(a)
+        });
         let g = Guest::new(engine, &code);
-        let halted = || g.machine.counters(0).spent.on(Part::Halted);
+        let on = |part| g.machine.counters(0).spent.on(part);
         let mut slept = Duration::ZERO;
         let begin = Instant::now();
+        let until = |done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(begin.elapsed() < g.patience, "the guest doesn't get on");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
         g.run_beside(|| {
-            while halted().times == 0 {
-                assert!(begin.elapsed() < g.patience, "it never halts");
-                std::thread::sleep(Duration::from_millis(1));
+            if !timer {
+                until(&|| on(Part::Halted).times > 0);
+                let (before, from) = (on(Part::Halted).time(), Instant::now());
+                std::thread::sleep(HELD);
+                slept = from.elapsed();
+                assert!(on(Part::Halted).time() - before >= slept, "it is still in there");
+                let message = Message { vector: VECTOR, dest: 0, logical: false, delivery: 0, level: false };
+                assert!(g.machine.interrupt(message));
             }
-            let (before, from) = (halted().time(), Instant::now());
-            std::thread::sleep(HELD);
-            slept = from.elapsed();
-            assert!(halted().time() - before >= slept, "it is still in there");
-            let message = Message { vector: VECTOR, dest: 0, logical: false, delivery: 0, level: false };
-            assert!(g.machine.interrupt(message));
-            while g.ports.said.lock().expect("no panic").is_empty() {
-                assert!(begin.elapsed() < g.patience, "it never wakes");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let (before, rest) = (halted(), g.machine.counters(0).spent.on(Part::Rest));
+            until(&|| !g.ports.said.lock().expect("no panic").is_empty());
+            let (halted, rest) = (on(Part::Halted), on(Part::Rest).time());
             std::thread::sleep(HELD / 4);
-            assert_eq!(halted(), before, "it runs");
-            assert!(g.machine.counters(0).spent.on(Part::Rest).time() - rest.time() >= HELD / 4);
+            assert_eq!(on(Part::Halted), halted, "it runs");
+            assert!(on(Part::Rest).time() - rest >= HELD / 4);
             g.ports.told.store(1, Ordering::SeqCst);
         });
         let outside = begin.elapsed();
         let spent = g.machine.counters(0).spent;
         println!("{engine:?}: {spent}, of {outside:?}");
-        let halted = spent.on(Part::Halted).time();
-        assert!(slept <= halted && halted <= at_most(time(&g, halt)), "{engine:?}: {slept:?}, {:?}, {spent}", time(&g, halt));
-        assert!(time(&g, all) <= at_most(spent.all()) && spent.all() <= outside, "{engine:?}: {:?}, {outside:?}, {spent}", time(&g, all));
+        let (halted, halt, all) = (spent.on(Part::Halted).time(), time(&g, halt), time(&g, all));
+        // The timer began to count a little before the halt.
+        let least = if timer { HELD / 2 } else { slept };
+        assert!(least <= halted && halted <= at_most(halt), "{engine:?}: {least:?}, {halt:?}, {spent}");
+        assert!(all <= at_most(spent.all()) && spent.all() <= outside, "{engine:?}: {all:?}, {outside:?}, {spent}");
         assert_eq!(g.machine.counters(0).spent.all(), spent.all(), "it is over");
     }
 }
