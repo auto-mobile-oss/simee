@@ -183,6 +183,35 @@ fn a_page_keeps_its_number_and_no_other_gets_it() {
     assert_eq!(seen.len(), count);
 }
 
+/// Without that the block compares a number that the page never has again.
+#[test]
+fn the_page_after_a_block_that_goes_on_there_keeps_its_number_as_long_as_the_block() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let numbers = || (r.cache.page(&k).expect("a number"), r.cache.page(&next).expect("a number"));
+    let publish = |(own, beyond)| r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), Some((&next, beyond)), &u, &r.m);
+    let held = numbers();
+    // Between two that fill a region each, so that it is in the second.
+    r.publish(&key(3, 0), &unit(1024, 0, 5, &[])).expect("room");
+    publish(held).expect("room");
+    r.publish(&key(4, 0), &unit(1024, 0, 5, &[])).expect("room");
+    let _ = r.evict();
+    assert!(r.find(&k).is_some() && r.find(&key(3, 0)).is_none());
+    assert_eq!(numbers(), held);
+    let _ = r.evict();
+    assert_eq!(r.find(&k), None);
+    let now = numbers();
+    assert!(now.0 != held.0 && now.1 != held.1, "nothing holds them any more");
+    assert_eq!(publish(held), Err(Refused::Changed), "the pages have others now");
+    assert_eq!(publish((now.0, held.1)), Err(Refused::Changed), "the second has another now");
+
+    // The bytes of its own page change, and it goes.
+    publish(now).expect("room");
+    let _ = r.cache.written(k.frame, 1 << 63, &r.m);
+    let _ = r.evict();
+    assert_ne!(numbers().1, now.1);
+}
+
 #[test]
 fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);

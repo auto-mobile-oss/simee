@@ -533,17 +533,18 @@ impl Vcpu<'_> {
                 }
                 let (host_cpu, number, own) = (code.translator.cpu, page.map(|id| id.0), &bytes[..len]);
                 let made = generate(host_cpu, code.inner.decodes, key, number, own, &mut ahead.unit);
-                let made = match &beyond {
-                    Some((page, host, next)) if made.is_err() => {
+                let across = beyond.as_ref().filter(|_| made.is_err());
+                let made = match across {
+                    Some((_, page, host, next)) => {
                         let beyond = Beyond { number: page.0, host: *host, bytes: next };
                         generate_across(host_cpu, code.inner.decodes, key, number, own, beyond, &mut ahead.unit)
                     }
-                    _ => made,
+                    None => made,
                 };
                 if made.is_err() {
                     return Made::Never;
                 }
-                match cache.publish(&source, key, page, &ahead.unit, &code) {
+                match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
@@ -563,9 +564,9 @@ impl Vcpu<'_> {
         })
     }
 
-    /// For an instruction at RIP that goes on in the next page: that page's number, where it is in the host, and its first bytes. `None` for
-    /// another one, and where the fetch fails or isn't from RAM: that is the interpreter's.
-    fn beyond(&mut self, code: Code<'_>, key: &Key, len: usize) -> Option<(PageId, u64, [u8; MAX_LEN])> {
+    /// For an instruction at RIP that goes on in the next page: where, that page's number, where it is in the host, and its first bytes.
+    /// `None` for another one, and where the fetch fails or isn't from RAM: that is the interpreter's.
+    fn beyond(&mut self, code: Code<'_>, key: &Key, len: usize) -> Option<(Key, PageId, u64, [u8; MAX_LEN])> {
         let mut bytes = [0; MAX_LEN];
         let first = bytes.get_mut(..len).filter(|_| len < MAX_LEN)?;
         // The guest's CPU fetches from the next page only if it has to, and so does this. The bytes are read again once they are watched.
@@ -579,7 +580,8 @@ impl Vcpu<'_> {
         let frame = physical(page, next) & !(PAGE - 1);
         let host = self.bus.memory.words(frame)?.as_ptr().addr() as u64;
         self.bus.memory.read(frame, &mut bytes).then_some(())?;
-        Some((code.translator.cache.page(&Key { pc: next, frame, mode: key.mode })?, host, bytes))
+        let next = Key { pc: next, frame, mode: key.mode };
+        Some((next, code.translator.cache.page(&next)?, host, bytes))
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
