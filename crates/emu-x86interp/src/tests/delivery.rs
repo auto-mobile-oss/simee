@@ -394,7 +394,6 @@ fn iret_checks_what_it_returns_to() {
         (UCODE, UCODE, CODE, gp(UCODE)),
         (KCODE, ABSENT, CODE, Some(Exception::stack(ABSENT.into()))),
         (UCODE, UDATA, 1 << 47, Some(GP0)),
-        (UCODE32, UDATA, 1 << 32, Some(GP0)),
     ] {
         let (mut s, mut ram) = kernel();
         frame(&s, &mut ram, [rip, cs.into(), 2, 0x7770, ss.into()]);
@@ -406,6 +405,11 @@ fn iret_checks_what_it_returns_to() {
             assert_eq!(s.cpl(), (cs & 3) as u8);
         }
     }
+    // Only the low half of the offset counts in 32-bit code.
+    let (mut s, mut ram) = kernel();
+    frame(&s, &mut ram, [1 << 32 | CODE, UCODE32.into(), 2, 0x7770, UDATA.into()]);
+    goes(&mut s, &mut ram, &IRETQ);
+    assert_eq!(s.rip, CODE);
     // Not to a more privileged level.
     let (s, mut ram) = user_mode();
     frame(&s, &mut ram, [CODE, KCODE.into(), 2, STACK, KDATA.into()]);

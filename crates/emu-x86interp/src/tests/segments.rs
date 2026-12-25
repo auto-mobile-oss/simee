@@ -473,13 +473,17 @@ fn a_far_return_reads_two_bytes_of_a_selector_and_frees_on_the_new_codes_stack()
     ram.poke(STACK, &0x5000u32.to_le_bytes());
     ram.poke(STACK + 4, &UCODE.to_le_bytes());
     ram.no_read.extend(STACK + 6..STACK + 16);
-    let mut wide = s.clone();
+    let from = s.clone();
     goes(&mut s, &mut ram, &[0xcb]);
     assert_eq!((s.rip, s.gpr[4], s.is_64bit()), (0x5000, STACK + 8, true));
-    // retf 0xfff0 from a 16-bit stack to 64-bit code: the pointer passes 64 KiB.
-    wide.seg[seg::SS] = Segment { selector: USTACK16, attrs: 0xf3, limit: 0xffff, base: 0 };
-    goes(&mut wide, &mut ram, &[0xca, 0xf0, 0xff]);
-    assert_eq!(wide.gpr[4], STACK + 8 + 0xfff0);
+    // From a 16-bit stack to 64-bit code the pointer passes 64 KiB, but what is freed doesn't.
+    for (room, sp) in [(0xffe0, STACK + 0xffe8), (0xffff, STACK + 7)] {
+        let mut s = from.clone();
+        s.seg[seg::SS] = Segment { selector: USTACK16, attrs: 0xf3, limit: 0xffff, base: 0 };
+        let [low, high] = u16::to_le_bytes(room);
+        goes(&mut s, &mut ram, &[0xca, low, high]);
+        assert_eq!(s.gpr[4], sp);
+    }
 }
 
 #[test]

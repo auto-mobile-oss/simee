@@ -504,11 +504,10 @@ fn return_far<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
     let mut stack = Stack::of(s);
     // Intel's and AMD's CPUs read the selector first, and only its two bytes.
     let selector = stack.peek(s, env, size, 2)? as u16;
-    let offset = stack.pop(s, env, size)?;
-    stack.skip(size as u64);
+    let offset = stack.peek(s, env, 0, size)?;
     let cs = if unprotected(s) { plain_code(s, selector) } else { return_code(s, env, selector)? };
     if !unprotected(s) && rpl(selector) > s.cpl() {
-        stack.skip(room);
+        stack.skip(2 * size as u64 + room);
         let ss = stack.peek(s, env, size, 2)? as u16;
         let sp = stack.pop(s, env, size)?;
         let ss = return_stack(s, env, ss, &cs)?;
@@ -517,11 +516,12 @@ fn return_far<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
         return Ok(());
     }
     let rip = target(s, &cs, offset, 0)?;
-    stack.commit(s);
+    // What it frees wraps at the old stack's width. The pointer wraps at the new code's, which may be 64-bit code
+    // that a 16-bit stack returns to.
+    let freed = (2 * size as u64).wrapping_add(room) & mask(stack.width);
     enter(s, cs, rip);
-    // In 64-bit code this no longer wraps at the 16 bits an old stack may have had.
     let mut stack = Stack::of(s);
-    stack.skip(room);
+    stack.skip(freed);
     stack.commit(s);
     Ok(())
 }
