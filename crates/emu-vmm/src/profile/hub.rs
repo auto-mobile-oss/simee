@@ -237,7 +237,7 @@ impl Hub {
         }
         let Some(vcpus) = self.bound.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|b| b.vcpus()) else {
             return Err(
-                "no vCPU sampler here: the backend doesn't profile (Hypervisor.framework and simee's x86 board on KVM do), or the guest isn't running"
+                "no vCPU sampler here: the backend doesn't profile (Hypervisor.framework and simee's x86 board on KVM do; simee's own x86-64 CPU doesn't), or the guest isn't running"
                     .into(),
             );
         };

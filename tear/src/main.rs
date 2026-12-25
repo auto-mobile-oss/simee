@@ -46,6 +46,7 @@ mod virtio_pci;
 mod ws;
 mod x86_clocks;
 mod x86_ioapic;
+mod x86_ioapic_refused;
 mod x86_timers;
 mod x86cache;
 mod x86smp;
@@ -67,6 +68,7 @@ fn main() {
         Box::new(virtio_pci::VirtioPciTest),
         Box::new(x86_timers::X86TimersTest),
         Box::new(x86_ioapic::X86IoapicTest),
+        Box::new(x86_ioapic_refused::X86IoapicRefusedTest),
         Box::new(x86_clocks::X86ClocksTest),
         Box::new(kvm_slots::KvmSlotsTest),
         Box::new(vcpu_stop::VcpuStopTest),

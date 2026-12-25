@@ -61,7 +61,9 @@ pub struct Interrupt {
 
 /// Delivers interrupt messages to the local APICs.
 pub trait Inject: Send + Sync {
-    fn inject(&self, irq: Interrupt);
+    /// Whether a CPU took it: an IOAPIC input waits for the EOI of a level-triggered one only then. An injector that
+    /// doesn't know says yes.
+    fn inject(&self, irq: Interrupt) -> bool;
 
     /// The guest set IOAPIC input `pin` to send the level-triggered `irq`, or something that needs
     /// no EOI (`None`). For a hypervisor that reports only the EOIs it was told to expect (KVM).
@@ -71,15 +73,16 @@ pub trait Inject: Send + Sync {
     fn route(&self, _pin: u32, _irq: Option<Interrupt>) {}
 }
 
-/// Test double: records every injection.
+/// Test double: records every injection, and takes them unless told to refuse.
 #[cfg(test)]
 #[derive(Default)]
-pub struct Recorder(pub std::sync::Mutex<Vec<Interrupt>>, pub std::sync::Mutex<Vec<(u32, Option<u8>)>>);
+pub struct Recorder(pub std::sync::Mutex<Vec<Interrupt>>, pub std::sync::Mutex<Vec<(u32, Option<u8>)>>, pub std::sync::atomic::AtomicBool);
 
 #[cfg(test)]
 impl Inject for Recorder {
-    fn inject(&self, irq: Interrupt) {
+    fn inject(&self, irq: Interrupt) -> bool {
         self.0.lock().expect("recorder lock").push(irq);
+        !self.2.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn route(&self, pin: u32, irq: Option<Interrupt>) {

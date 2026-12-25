@@ -41,7 +41,7 @@ mod tests {
     fn the_runner_sets_build_properties_while_the_native_library_loads() {
         let has = |needle: &[u8]| DEX.windows(needle.len()).any(|w| w == needle);
         assert!(has(b"graphics_native_classes") && has(b"props"), "the Seed answer is in the dex");
-        assert!(SOURCE.contains("graphics_native_classes") && SOURCE.contains("loadNative(nativeLib, props)"));
+        assert!(SOURCE.contains("graphics_native_classes") && SOURCE.contains("loadNative(nativeLibs.get(0), props)"));
     }
 
     #[test]
