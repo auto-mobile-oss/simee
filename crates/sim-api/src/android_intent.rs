@@ -43,8 +43,22 @@ fn intent_limit(adb: &Adb, intent: &Intent) -> Duration {
     if intent.wait { adb.deadlines.start } else { adb.deadlines.query }
 }
 
+/// An error for a broadcast to a package that isn't installed or a receiver that doesn't exist, which
+/// Android answers as it does any other (#5133).
+fn reaches_somebody(adb: &Adb, intent: &Intent) -> Result<(), String> {
+    if intent.kind != sim_core::intent::Kind::Broadcast {
+        return Ok(());
+    }
+    match (&intent.component, &intent.package) {
+        (Some(component), _) => adb.receiver_exists(component, intent.user.as_ref()),
+        (None, Some(package)) => adb.can_receive(sim_android::apps::package_name(package)?),
+        (None, None) => Ok(()),
+    }
+}
+
 /// Sends `intent` through the agent and reads its reply as `am`'s output is read.
 pub(crate) fn send_native(adb: &Adb, android: &Android, intent: &Intent) -> Result<Value, String> {
+    reaches_somebody(adb, intent)?;
     let call = intent.agent_call();
     let reply = adb
         .agent_request(&|| sim_android::settings_agent::local_dex(android), &intent.agent_request(), intent_limit(adb, intent))
@@ -85,6 +99,7 @@ pub(crate) fn links_check(d: &Device, android: &Android, p: &Value) -> Result<(C
 
 /// Sends `intent` and reads what `am` printed.
 pub(crate) fn send(adb: &Adb, intent: &Intent) -> Result<Value, String> {
+    reaches_somebody(adb, intent)?;
     let command = intent.command();
     let limit = if intent.wait { adb.deadlines.start } else { adb.deadlines.query };
     let (_, out) = adb.shell_output(&command, limit)?;

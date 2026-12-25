@@ -49,12 +49,13 @@ impl State {
     }
 }
 
-/// The state of an app whose process is `pid` (`None`: none runs), in front or not, and whose
-/// process is `suspended` (`None`: the read didn't say, which counts as scheduled).
+/// The state of an app whose process is `pid` (`None`: none was found), in front or not, and whose
+/// process is `suspended` (`None`: the read didn't say, which counts as scheduled). An app in front
+/// runs, whatever its process is called (#5132).
 pub fn classify(pid: Option<i32>, foreground: bool, suspended: Option<bool>) -> State {
     match (pid, foreground, suspended) {
-        (None, _, _) => State::Terminated,
-        (Some(_), true, _) => State::Foreground,
+        (_, true, _) => State::Foreground,
+        (None, false, _) => State::Terminated,
         (Some(_), false, Some(true)) => State::Suspended,
         (Some(_), false, _) => State::Background,
     }
@@ -274,16 +275,24 @@ const MARK: &str = "@@simee-app-state:activities";
 /// The marker line before the freezer state.
 const FROZEN: &str = "@@simee-app-state:frozen";
 
-/// The one `adb shell` [`android`] reads for `package` (a checked package name): `pidof -s`, the
+/// Shell words that print the pids of `package`'s other processes (`com.example.app:search`), which
+/// `pidof` doesn't match by the package's name.
+fn other_pids(package: &str) -> String {
+    format!("ps -A -o PID,NAME 2>/dev/null | sed -n 's/^ *\\([0-9][0-9]*\\)  *{}:.*/\\1/p'", package.replace('.', "[.]"))
+}
+
+/// The one `adb shell` [`android`] reads for `package` (a checked package name): `pidof -s`, else
+/// the first of the package's other processes ([`other_pids`]), the
 /// `cgroup.freeze` of the process's cgroup v2 group (its `0::` line in `/proc/<pid>/cgroup`:
 /// `/apps/uid_<uid>/pid_<pid>` on API 36, `/uid_<uid>/pid_<pid>` before; the cached-app freezer's,
 /// API 30+; nothing where there is none), then `dumpsys activity activities`. Every part runs
 /// whatever the one before did, and it ends with the dump.
 pub fn android_command(package: &str) -> String {
     format!(
-        "p=$(pidof -s {package}); echo \"$p\"; echo {FROZEN}; [ -n \"$p\" ] && c=$(sed -n 's/^0:://p' /proc/\"$p\"/cgroup \
+        "p=$(pidof -s {package}); [ -n \"$p\" ] || p=$({} | head -n 1); echo \"$p\"; echo {FROZEN}; [ -n \"$p\" ] && c=$(sed -n 's/^0:://p' /proc/\"$p\"/cgroup \
          2>/dev/null) && [ -n \"$c\" ] && cat /sys/fs/cgroup\"$c\"/cgroup.freeze 2>/dev/null; echo {MARK}; dumpsys -t 3 \
-         activity activities"
+         activity activities",
+        other_pids(package)
     )
 }
 
@@ -312,12 +321,15 @@ const SIGNALED: &str = "@@simee-crash:signaled";
 const REUSED: &str = "@@simee-crash:reused";
 
 /// The one `adb shell` line that sends `signal` (its Linux number) to `pid` only while `pid` is
-/// still one of `package`'s (a checked package name) processes: `pidof` and `kill` in one shell,
+/// still one of `package`'s (a checked package name) processes: the look and `kill` in one shell,
 /// so a pid that exited and was reused between `crash_app`'s read and its signal (by another app,
 /// a HAL, a daemon) is never signaled. Wrapped in `su 0 sh -c` for root, the check runs as root
 /// too. [`android_signal_outcome`] reads what it printed.
 pub fn android_signal_command(package: &str, pid: i32, signal: i32) -> String {
-    format!("case \" $(pidof {package}) \" in *\" {pid} \"*) kill -{signal} {pid} && echo {SIGNALED};; *) echo {REUSED};; esac")
+    format!(
+        "case \" $(echo $(pidof {package}; {})) \" in *\" {pid} \"*) kill -{signal} {pid} && echo {SIGNALED};; *) echo {REUSED};; esac",
+        other_pids(package)
+    )
 }
 
 /// What [`android_signal_command`] did.
@@ -405,8 +417,7 @@ mod tests {
     #[test]
     fn a_state_follows_from_the_pid_the_front_and_the_freezer() {
         assert_eq!(classify(None, false, None), State::Terminated);
-        // A front app with no process is a stale read: no process wins.
-        assert_eq!(classify(None, true, Some(true)), State::Terminated);
+        assert_eq!(classify(None, true, None), State::Foreground, "its process has a name the read didn't look for");
         assert_eq!(classify(Some(7), true, Some(true)), State::Foreground);
         assert_eq!(classify(Some(7), false, Some(true)), State::Suspended);
         assert_eq!(classify(Some(7), false, Some(false)), State::Background);
@@ -518,8 +529,9 @@ mod tests {
         let c = android_signal_command("com.example.app", 4321, 6);
         assert_eq!(
             c,
-            "case \" $(pidof com.example.app) \" in *\" 4321 \"*) kill -6 4321 && echo @@simee-crash:signaled;; *) echo \
-             @@simee-crash:reused;; esac"
+            "case \" $(echo $(pidof com.example.app; ps -A -o PID,NAME 2>/dev/null | sed -n \
+             's/^ *\\([0-9][0-9]*\\)  *com[.]example[.]app:.*/\\1/p')) \" in *\" 4321 \"*) kill -6 4321 && echo \
+             @@simee-crash:signaled;; *) echo @@simee-crash:reused;; esac"
         );
         assert_eq!(android_signal_outcome(true, "@@simee-crash:signaled\n"), Signaled::Sent);
         assert_eq!(android_signal_outcome(true, "@@simee-crash:reused\n"), Signaled::Reused);
@@ -569,9 +581,11 @@ mod tests {
         // No freezer file (an image without the cached-app freezer): running behind is background.
         let out = format!("4321\n{FROZEN}\n{MARK}\n{}", activities("com.google.android.apps.nexuslauncher"));
         assert_eq!(android(&out, "com.example.app"), Ok((State::Background, Some(4321), None)));
-        // pidof printed nothing: terminated, whatever the dump's history says.
-        let out = format!("\n{FROZEN}\n{MARK}\n{}", activities("com.example.app"));
+        // No process found: terminated behind another app, but in front whatever its process is called.
+        let out = format!("\n{FROZEN}\n{MARK}\n{}", activities("com.google.android.apps.nexuslauncher"));
         assert_eq!(android(&out, "com.example.app"), Ok((State::Terminated, None, None)));
+        let out = format!("\n{FROZEN}\n{MARK}\n{}", activities("com.example.app"));
+        assert_eq!(android(&out, "com.example.app"), Ok((State::Foreground, None, None)));
         assert!(android("/system/bin/sh: pidof: inaccessible", "com.example.app").expect_err("no mark").contains("pidof"));
     }
 
