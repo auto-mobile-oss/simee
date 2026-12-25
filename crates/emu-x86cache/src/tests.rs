@@ -490,8 +490,9 @@ fn a_store_to_a_retired_block_removes_nothing_and_the_block_is_not_found() {
 fn a_store_to_a_block_of_a_retirement_under_way_tells_the_vcpus_before_the_marks_go() {
     let r = Rig::new(1 << 16);
     let k = |i: u64| key(1 + i % 7, i / 7 * 64);
-    for i in 0..16 {
-        r.publish(&k(i), &unit(1024, 0, 64, &[])).expect("room");
+    // A region each, but for blocks 1 and 2, which share one.
+    for i in 0..17 {
+        r.publish(&k(i), &unit(if i == 1 || i == 2 { 512 } else { 1024 }, 0, 64, &[])).expect("room");
     }
     let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
     let (mut retiring, removals) = (Retiring::new(1), r.cache.removals());
@@ -505,7 +506,7 @@ fn a_store_to_a_block_of_a_retirement_under_way_tells_the_vcpus_before_the_marks
     r.publish(&key(7, 0x800), &unit(1024, 0, 64, &[])).expect("room");
     told();
 
-    // Block 1 is the only one of its page.
+    // Nothing else was made from block 1's line.
     let (mut retiring, removals) = (Retiring::new(2), r.cache.removals());
     let page = k(1).frame;
     assert!(r.store(page + 0x800, 1) == 0 && r.find(&k(1)).is_some());
@@ -538,11 +539,11 @@ fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
         let vcpu = s.spawn(|| {
             let mut given = 0;
             for i in 0..ROUNDS {
-                wait(2 * i + 1);
+                wait(4 * i + 1);
                 let (host, before) = (at.load(Relaxed), r.cache.removals());
                 let inside = r.grace.enter(1).expect("nobody stops it");
                 assert!(r.cache.still_has(&inside, host));
-                turn.store(2 * i + 2, Release);
+                turn.store(4 * i + 2, Release);
                 // It tries until it gets one.
                 while !r.cache.allow_writes(0x1000, || ()) {
                     std::hint::spin_loop();
@@ -551,7 +552,7 @@ fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
                 assert_ne!(r.cache.removals(), before, "round {i}: it has no reason to ask");
                 assert!(!r.cache.still_has(&inside, host), "round {i}: a store to its own bytes would go unseen");
                 drop(inside);
-                turn.store(2 * i + 3, Release);
+                turn.store(4 * i + 3, Release);
             }
             given
         });
@@ -565,10 +566,10 @@ fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
                 }
             }
             at.store(r.entry(&k) + 9, Relaxed);
-            turn.store(2 * i + 1, Release);
-            wait(2 * i + 2);
+            turn.store(4 * i + 1, Release);
+            wait(4 * i + 2);
             assert_eq!(r.store(k.frame + k.pc % 4096, 1), 1);
-            wait(2 * i + 3);
+            wait(4 * i + 3);
         }
         vcpu.join().expect("no panic")
     });

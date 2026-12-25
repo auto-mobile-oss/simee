@@ -470,7 +470,7 @@ mod tests {
                         told.fetch_add(1, Release);
                     }
                     // Another round is another region's, as far as the reader can tell.
-                    while told.load(Acquire) % 512 != 0 {
+                    while !told.load(Acquire).is_multiple_of(512) {
                         std::hint::spin_loop();
                     }
                 }
