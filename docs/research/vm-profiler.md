@@ -136,6 +136,13 @@ miss a vCPU), and each vCPU answers at the `EINTR` exit the kick makes.
 - **Frames:** the RBP chain has arm64's record layout. An interrupt's or a system call's entry
   leaves RBP at its saved registers with bit 0 set; the walk goes on from the RIP and RBP saved
   there, so an x86 stack can pass from the kernel into the process that called it.
+- **Measured** (2026-12-25, API 36 `default`, 4 vCPUs, a hosted runner whose KVM is itself in a VM,
+  [run](https://github.com/auto-mobile-oss/simee/actions/runs/51690715453)): with `dd if=/dev/zero
+  of=/dev/null bs=64k` running, 4,990 of 5,000 rounds in 5 s at 1 kHz ran and 6 of 19,960 reads had no
+  answer. All 1,951 stacks through `read_iter_zero` reached `entry_SYSCALL_64_after_hwframe`, one of
+  them through a timer interrupt, and 72% of the samples were idle. A sample kept its vCPU out of the
+  guest for 1.3 µs, which leaves out the exit and the entry: the same `dd` took a median 284 ms
+  profiled and 274 ms alone (5 rounds in turn, overlapping). Not a benchmark: the host wasn't quiet.
 - **Limits:** code without frame pointers ends a stack early. A caller is looked up 4 bytes before
   its return address, as on arm64, so an interrupted instruction in a function's first 4 bytes is
   named after the function before it.
