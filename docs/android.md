@@ -466,7 +466,7 @@ lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU Gi
 each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
 `-gpu swiftshader` goes back.
 
-With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
+With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed or not loading) on x86_64, only
 `-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
 (#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
 
@@ -916,13 +916,30 @@ newest two tags are kept; `Sdk::prune` removes older ones.
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else the fork's on Linux (its lavapipe is
 much faster than SwiftShader, #4160) and on arm64 Windows, and Google's prebuilt elsewhere. Google
 ships none for arm64 Linux or arm64 Windows, so there the overlay holds the backend alone. A preferred source that isn't installed
-falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
+falls back to the other, and `Choice::skipped` says so, unless `SIMEE_RENDERER_SOURCE` names it: then a boot is refused with the reason; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
 The Windows archives carry `lib64/libgfxstream_backend.dll` (MinGW/clang, Itanium-mangled C++
 exports without a leading underscore, `uint64_t` as `unsigned long long`), the name
 `emu-gfxstream` opens on Windows; `emu_sdk::renderer::file_arch` reads the PE machine of x86_64
 and arm64 DLLs. `emu-gfxstream`'s `FrameBuffer` lookups use the same names on Windows as on
 macOS, read from the release's DLLs; they are untested on a Windows host (no Windows run yet).
+
+**Google's in its place when it doesn't run (#2102).** Where the fork is the default and Google's renderer is
+installed too, a boot checks the fork before it derives anything from it (`apps/emu/src/renderer_check.rs`):
+
+| What is wrong with the fork's library | What a boot does |
+|---|---|
+| Not installed, its file is missing, or it is built for another architecture | Google's loads (`emu_sdk::renderer::choose_pinned`) |
+| The download fails its size or SHA-256 | nothing is installed; `emu -provision` warns and Google's loads. An installed library isn't hashed again |
+| It doesn't load: damaged, blocked by macOS, a missing dependency or symbol | a child process (`emu -probe-load <lib64>`) finds out, and Google's loads when it passes the same check |
+| It loads but doesn't start on a Mac's GPU, or crashes there | the MoltenVK probe finds out, and Google's loads when its own probe passes |
+| It loads but doesn't start on lavapipe or SwiftShader (all of Linux; `-gpu lavapipe` on a Mac) | the boot fails with the renderer's error: no fallback |
+
+One line on stderr names the renderer that runs and why. When both renderers fail a check, the fork is kept: the
+host is at fault. The checks run in children because a renderer has no teardown, so a second one is never loaded into a
+process that loaded a first. A pass is recorded per library and emu in `~/Library/Caches/simee`, so later boots
+start no child; a library that breaks without changing size, time or inode after that ends the boot with its load error.
+A renderer named by `-renderer`, `SIMEE_RENDERER` or `SIMEE_RENDERER_SOURCE` is never replaced.
 
 #### lavapipe in the overlay (#4158)
 
@@ -949,8 +966,8 @@ is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: by 
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
 Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
 install is a warning while another renderer can load, and an error when none can or `SIMEE_RENDERER_SOURCE` names one. A boot that loads the
-fork, or passed a source over (`SIMEE_RENDERER_SOURCE=fork` with no fork installed boots on
-Google's), says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
+fork, or passed a source over (the fork is the default and isn't installed, so Google's runs),
+says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
 the source selected (`prebuilt`, `fork` or `override`), the preference, what was passed over and
 the sources installed beside the pinned tag. The fork's `simee/exports.txt` is checked in as
 `crates/emu-gfxstream/exports.txt` and a test keeps it equal to the `stream_renderer_*` names

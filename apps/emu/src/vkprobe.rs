@@ -32,7 +32,8 @@ pub enum Verdict {
     Unclear(String),
 }
 
-fn cache_dir() -> Option<PathBuf> {
+/// Where emu keeps verdicts between boots.
+pub fn cache_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/simee"))
 }
 
@@ -56,7 +57,7 @@ fn driver_library(icd: Icd) -> &'static str {
 
 /// One file of a build: its size, mtime (ns) and inode. Builds installed within the same second
 /// (or copied with preserved mtimes) still differ by size or inode.
-fn stamp(meta: &std::fs::Metadata) -> String {
+pub fn stamp(meta: &std::fs::Metadata) -> String {
     use std::os::unix::fs::MetadataExt;
     format!("{}.{:09}-{}-{}", meta.mtime(), meta.mtime_nsec(), meta.len(), meta.ino())
 }
@@ -117,14 +118,19 @@ fn read_verdict(cache: &Path) -> Option<Verdict> {
     }
 }
 
-/// Records a clean verdict in `cache` (written beside it and renamed over it, so a reader sees
-/// the old file or the new one); an unclear one is not recorded, and the next boot probes again.
+/// Records a clean verdict in `cache`; an unclear one is not recorded, and the next boot probes again.
 fn record(cache: &Path, v: &Verdict) {
     let text = match v {
         Verdict::Pass => "ok",
         Verdict::Fail => "fail",
         Verdict::Unclear(_) => return,
     };
+    write_whole(cache, text);
+}
+
+/// Writes `text` to `cache`, beside it first and then renamed over it, so a reader sees the old file
+/// or the new one. A cache that can't be written is only slower.
+pub fn write_whole(cache: &Path, text: &str) {
     let _ = cache.parent().map(std::fs::create_dir_all);
     let mut tmp = cache.as_os_str().to_owned();
     tmp.push(format!(".tmp-{}", std::process::id()));
@@ -158,7 +164,7 @@ fn probe_command(exe: &Path, flag: &str, lib64: &Path, icd: Icd, inherited: impl
 /// Runs a probe child for at most `timeout` and reads its verdict from how it exited: 0 passes,
 /// [`PROBE_FAILED`] fails, and anything else (another status, a signal, the deadline, at which
 /// the child is killed by its PID and reaped) is unclear.
-fn run(mut probe: Command, timeout: Duration) -> Verdict {
+pub fn run(mut probe: Command, timeout: Duration) -> Verdict {
     let mut child = match probe.spawn() {
         Ok(c) => c,
         Err(e) => return Verdict::Unclear(format!("couldn't start ({e})")),
@@ -214,6 +220,7 @@ pub fn warm(lib64: &Path) -> (bool, bool, std::time::Duration) {
 /// Child side of [`warm`]: the renderer's init exactly as an API 36 boot makes it, host ANGLE
 /// included (`instance::host_angle`), on the driver `ANDROID_EMU_VK_ICD` names (MoltenVK by
 /// default: [`warm`] sets it, and scripts/bench/renderers.sh names each arm's).
+#[cfg(hv_hvf)]
 pub fn warm_child(lib64: &Path) -> bool {
     let Some(emulator_dir) = lib64.parent() else { return false };
     emu_gfxstream::link_beside_exe(lib64);
@@ -243,7 +250,7 @@ fn probe_on(lib64: &Path, icd: Icd) -> bool {
     r.init(320, 240, flags, false, std::sync::Arc::new(|_| {})).is_ok() && emu_gfxstream::vulkan_ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, hv_hvf))]
 mod tests {
     use super::*;
 

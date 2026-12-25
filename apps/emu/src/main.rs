@@ -37,6 +37,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg(boots)]
+mod renderer_check;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod report_console;
 #[cfg(test)]
@@ -44,7 +46,10 @@ mod sdk_root;
 #[cfg(soft)]
 mod software;
 mod stock_console;
-#[cfg(hv_hvf)]
+// The driver probes are Apple silicon's; every host that boots runs its load check on this module's
+// child runner (`renderer_check`).
+#[cfg(boots)]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 mod vkprobe;
 
 #[cfg(windows)]
@@ -494,6 +499,13 @@ fn real_main() -> Result<ExitCode> {
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.
     raise_nofile();
+    // Internal: `emu -probe-load <lib64>` (see renderer_check.rs).
+    #[cfg(boots)]
+    if let [_, flag, lib64] = raw.as_slice()
+        && flag == renderer_check::FLAG
+    {
+        renderer_check::child(std::path::Path::new(lib64));
+    }
     // Internal: `emu -probe-vulkan <lib64>`, `emu -probe-kosmickrisp <lib64>` and
     // `emu -warm-renderer <lib64>` (see vkprobe.rs).
     #[cfg(hv_hvf)]

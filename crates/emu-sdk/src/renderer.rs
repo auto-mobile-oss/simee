@@ -381,6 +381,28 @@ pub fn check_override(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// A source asked for by name (`named`, [`crate::fork::named`]) must be the one `choice` loads: like a
+/// bad override, one that can't is an error, never a quiet other renderer. An override wins over the
+/// name, and no choice at all is for the caller to refuse.
+pub fn check_named_source(named: Option<crate::fork::Preference>, choice: Option<&Choice>) -> Result<(), String> {
+    use crate::fork::{Preference, SOURCE_ENV};
+    let (Some(want), Some(c)) = (named, choice) else { return Ok(()) };
+    let loads = match c.source {
+        Source::Override => return Ok(()),
+        Source::Fork => Preference::Fork,
+        Source::SdkPackage | Source::Simee => Preference::Prebuilt,
+    };
+    if loads == want {
+        return Ok(());
+    }
+    let why = if c.skipped.is_empty() { "it is not installed".to_owned() } else { c.skipped.join("; ") };
+    Err(format!(
+        "{SOURCE_ENV}={want} names a renderer that can't be used: {why}. emu -provision-renderer installs what this host has; without \
+         {SOURCE_ENV} the one in {} runs",
+        c.lib64.display()
+    ))
+}
+
 static FLAG_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Records `emu -renderer <dir>`, which wins over [`OVERRIDE_ENV`]. Doesn't validate it: a mode

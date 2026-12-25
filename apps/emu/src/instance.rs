@@ -376,9 +376,25 @@ impl Instance {
         } else if cfg!(boots) && gpu_lib64.is_none() {
             eprintln!("emu: {NO_RENDERER_SDK}");
         }
-        if let Some(lib64) = &gpu_lib64 {
+        // Before anything is derived from the renderer's directory: Google's, when simee's own is
+        // the default and doesn't run here.
+        let fallback = gpu_lib64
+            .as_ref()
+            .and(avd.sdk_root.as_deref())
+            .and_then(|root| crate::renderer_check::fallback(root, draws_on_host_gpu(avd, opts)));
+        let fell_back = fallback.is_some();
+        let gpu_lib64 = match fallback {
+            Some(google) => {
+                eprintln!("{}", google.notice);
+                Some(google.lib64)
+            }
+            None => gpu_lib64,
+        };
+        if let Some(lib64) = &gpu_lib64
+            && !fell_back
+        {
             // The choice is said without -verbose when it is the fork's, or when a source was
-            // passed over (SIMEE_RENDERER_SOURCE=fork with the fork not installed: Google's loads).
+            // passed over (the fork is the default and isn't installed: Google's loads).
             let choice = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient).filter(|c| &c.lib64 == lib64);
             match choice {
                 Some(c) if opts.verbose || !c.skipped.is_empty() || c.source == emu_sdk::renderer::Source::Fork => {
@@ -1149,17 +1165,27 @@ const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 
      emu -provision-renderer";
 
 /// Refuses a boot that can't reach `sys.boot_completed` for want of the renderer
-/// ([`emu_avd::gpu::renderer_gap`]), before anything is created, unless `-no-renderer` asks for
-/// one that stops short (#2363). The error is the last line launchers show.
+/// ([`emu_avd::gpu::renderer_gap`]), or whose renderer isn't the one `SIMEE_RENDERER_SOURCE` names,
+/// before anything is created, unless `-no-renderer` asks for one that stops short (#2363). The
+/// error is the last line launchers show.
 #[cfg(boots)]
 pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     if opts.no_renderer {
         return Ok(());
     }
-    match emu_avd::gpu::renderer_gap(renderer(avd).is_some(), host_gl_missing(avd), avd.sdk_root.as_deref()) {
-        Some(why) => bail!(why),
-        None => Ok(()),
+    if let Some(why) = emu_avd::gpu::renderer_gap(renderer(avd).is_some(), host_gl_missing(avd), avd.sdk_root.as_deref()) {
+        bail!(why);
     }
+    // A source asked for by name runs or the boot fails, never another in its place (#2102).
+    let choice = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient);
+    emu_sdk::renderer::check_named_source(emu_sdk::fork::named(), choice.as_ref()).map_err(anyhow::Error::msg)
+}
+
+/// Whether the renderer draws on the host's GPU in this boot (Apple silicon, unless `-gpu` or the
+/// AVD asks for software).
+#[cfg(boots)]
+fn draws_on_host_gpu(avd: &Avd, opts: &Opts) -> bool {
+    cfg!(hv_hvf) && emu_avd::gpu::resolve(opts.gpu.as_deref(), avd.get("hw.gpu.mode")).backend == emu_avd::gpu::Backend::Host
 }
 
 /// Whether the guest draws with the host's GL where the renderer runs without it, so it serves only
@@ -2471,8 +2497,8 @@ mod tests {
 
     use super::*;
 
-    /// A fallback says what was passed over: SIMEE_RENDERER_SOURCE=fork with no fork installed
-    /// boots on Google's and the plan line says why.
+    /// A fallback says what was passed over: where the fork is the default and isn't installed, a
+    /// boot runs Google's and the plan line says why.
     #[test]
     fn renderer_why_names_what_was_passed_over() {
         let mut c = emu_sdk::renderer::Choice {

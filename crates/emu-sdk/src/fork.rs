@@ -11,7 +11,8 @@
 //!
 //! Which one loads is [`Preference`]: what `SIMEE_RENDERER_SOURCE` says, else the fork's on Linux and
 //! arm64 Windows and Google's elsewhere. A preferred source that isn't installed
-//! falls back to the other ([`crate::renderer::choose`]).
+//! falls back to the other ([`crate::renderer::choose`]), except that a boot refuses to replace one
+//! named by `SIMEE_RENDERER_SOURCE` ([`crate::renderer::check_named_source`]).
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -288,6 +289,17 @@ pub fn preference_from(value: Option<&str>, host: Host) -> (Preference, Option<S
         Some(Err(e)) => (default_preference(host), Some(e)),
         None => (default_preference(host), None),
     }
+}
+
+/// The source `value` (the text of [`SOURCE_ENV`]) asks for by name; `None` when it is unset, empty or
+/// invalid (then the host's default is in force, [`preference_from`]).
+pub fn named_in(value: Option<&str>) -> Option<Preference> {
+    value?.parse().ok()
+}
+
+/// The source [`SOURCE_ENV`] asks for by name.
+pub fn named() -> Option<Preference> {
+    named_in(std::env::var(SOURCE_ENV).ok().as_deref())
 }
 
 /// The preference in force on this host ([`SOURCE_ENV`], else the default).
@@ -1280,5 +1292,41 @@ mod tests {
             assert!(!c.skipped.iter().any(|s| s.contains(SOURCE_ENV)), "{ok:?}: {:?}", c.skipped);
         }
         let _ = std::fs::remove_dir_all(work);
+    }
+
+    /// A source named by `SIMEE_RENDERER_SOURCE` that another would replace is an error; the host's
+    /// default (nothing named, or an invalid value) falls back as before.
+    #[test]
+    fn a_named_source_is_never_replaced_by_the_other() {
+        let names = [None, Some(""), Some("both"), Some("fork"), Some("prebuilt")].map(named_in);
+        assert_eq!(names, [None, None, None, Some(Preference::Fork), Some(Preference::Prebuilt)]);
+        let work = scratch("named");
+        let sdk = work.join("sdk");
+        let google = sdk.join("emulator/lib64");
+        std::fs::create_dir_all(&google).expect("mkdir");
+        std::fs::write(google.join(BACKEND), b"").expect("backend");
+        let check = |named: Option<Preference>, dir: Option<&Path>| {
+            let c = renderer::choose_with(&sdk, dir, named.unwrap_or(Preference::Fork)).expect("ok");
+            renderer::check_named_source(named, c.as_ref())
+        };
+        // Only Google's is installed.
+        assert_eq!(check(None, None), Ok(()));
+        assert_eq!(check(Some(Preference::Prebuilt), None), Ok(()));
+        let why = check(Some(Preference::Fork), None).expect_err("no fork");
+        assert!(why.contains("SIMEE_RENDERER_SOURCE=fork") && why.contains("not installed"), "{why}");
+        assert!(why.contains(&google.display().to_string()), "names the one that would run: {why}");
+        // An override wins over the name.
+        assert_eq!(check(Some(Preference::Fork), Some(&google)), Ok(()));
+        // Only the fork's is installed.
+        let tag = pin().expect("pin").release;
+        let fork = dir(&sdk, &tag);
+        std::fs::create_dir_all(fork.join("lib64")).expect("mkdir");
+        std::fs::write(fork.join("lib64").join(BACKEND), b"").expect("backend");
+        let m = Marker { release: tag, asset: "a".into(), sha256: "0".repeat(64), base: "none".into(), lavapipe: None };
+        std::fs::write(fork.join(MARKER), m.to_string()).expect("marker");
+        std::fs::remove_dir_all(sdk.join("emulator")).expect("rm");
+        assert_eq!(check(Some(Preference::Fork), None), Ok(()));
+        assert!(check(Some(Preference::Prebuilt), None).is_err());
+        assert_eq!(renderer::check_named_source(Some(Preference::Fork), None), Ok(()), "no renderer at all is refused elsewhere");
     }
 }
