@@ -327,18 +327,18 @@ impl Pages for Plain {
     }
 }
 
-impl Pages for tlb::Tlb {
+impl<const S: usize> Pages for tlb::Tlb<S> {
     #[inline(always)]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
-        tlb::Tlb::usable(self, va, pcid, paging, access)
+        tlb::Tlb::<S>::usable(self, va, pcid, paging, access)
     }
     #[inline]
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-        tlb::Tlb::insert(self, va, pcid, page);
+        tlb::Tlb::<S>::insert(self, va, pcid, page);
     }
     #[inline]
     fn flush(&mut self, what: Flush) {
-        tlb::Tlb::flush(self, what);
+        tlb::Tlb::<S>::flush(self, what);
     }
 }
 
@@ -543,16 +543,16 @@ fn simd_speed_of_a_boots_questions() {
     let mut arms = vec![
         arm::<_, _, false>("nothing", Part::All, NoPages, NoFinds, m(0)),
         arm::<_, _, false>("as it was", Part::All, Tlb::new(), Shortcuts::new(), m(1)),
-        arm::<_, _, true>("as it is", Part::All, tlb::Tlb::new(), shortcuts::Shortcuts::new(), m(2)),
+        arm::<_, _, true>("as it is", Part::All, <tlb::Tlb>::new(), shortcuts::Shortcuts::new(), m(2)),
         arm::<_, _, true>("nothing", Part::All, NoPages, NoFinds, m(0)),
-        arm::<_, _, false>("as it is, misses in line", Part::All, tlb::Tlb::new(), shortcuts::Shortcuts::new(), m(9)),
-        arm::<_, _, true>("the rights as the walk has them", Part::All, Plain(tlb::Tlb::new()), shortcuts::Shortcuts::new(), m(10)),
+        arm::<_, _, false>("as it is, misses in line", Part::All, <tlb::Tlb>::new(), shortcuts::Shortcuts::new(), m(9)),
+        arm::<_, _, true>("the rights as the walk has them", Part::All, Plain(<tlb::Tlb>::new()), shortcuts::Shortcuts::new(), m(10)),
         arm::<_, _, false>("nothing", Part::Finds, NoPages, NoFinds, m(3)),
         arm::<_, _, false>("as it was", Part::Finds, NoPages, Shortcuts::new(), m(4)),
         arm::<_, _, false>("as it is", Part::Finds, NoPages, shortcuts::Shortcuts::new(), m(5)),
         arm::<_, _, false>("nothing", Part::Flushes, NoPages, NoFinds, m(6)),
         arm::<_, _, false>("as it was", Part::Flushes, Tlb::new(), NoFinds, m(7)),
-        arm::<_, _, false>("as it is", Part::Flushes, tlb::Tlb::new(), NoFinds, m(8)),
+        arm::<_, _, false>("as it is", Part::Flushes, <tlb::Tlb>::new(), NoFinds, m(8)),
     ];
     let mut others = Others(vec![1; 1 << 18], 0);
     // What each part is asked, hot and with others' work.
@@ -590,4 +590,111 @@ fn simd_speed_of_a_boots_questions() {
         }
         assert_eq!(part[2].other, 0, "other answers");
     }
+}
+
+/// Why a TLB with half the slots has other answers. The record tells what the tables hold only where the boot's own TLB missed. Where that
+/// one hit and a smaller one misses, the smaller one reads tables that nobody brought up to date.
+///
+/// `Fed` puts the old one's page there in that case, and in no other, so every question has an answer that the record knows.
+#[test]
+#[ignore = "needs a record"]
+fn why_a_smaller_tlb_differs() {
+    let Some(mut boot) = Boot::open() else { return };
+    let memory = Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")));
+    let paging_of = |s: &CpuState| Paging::new(Cpu { physical_bits: 40, huge_pages: true }, s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags);
+    let mut s = super::tests::kernel();
+    s.cr4 |= emu_x86cpu::cr4::PCIDE;
+    let mut old = Tlb::new();
+    let mut half = [tlb::Tlb::<512>::new(), tlb::Tlb::<512>::new()];
+    let mut finds = [shortcuts::Shortcuts::new(), shortcuts::Shortcuts::new()];
+    let mut old_finds = Shortcuts::new();
+    // Pages that came from tables while the old one hit: an answer from one of them is that read's, however late.
+    let mut unknown: std::collections::HashSet<(u64, u16)> = std::collections::HashSet::new();
+    let (mut asked, mut differ, mut of_unknown, mut fed_differ, mut fed, mut at_once, mut wrong_walk) =
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    while boot.fill(1 << 18) {
+        for (at, value) in &boot.before {
+            memory.words(*at).expect("RAM")[*at as usize / 8 % 512].store(*value, Ordering::Release);
+        }
+        for event in &boot.events {
+            let (va, cr3, write, area) = match *event {
+                Event::Page { va, cr3, write, .. } => (va, cr3, write, false),
+                Event::Area { va, cr3, write } => (va, cr3, write, true),
+                Event::Insert { .. } => continue,
+                Event::Flush(what) => {
+                    old.flush(what);
+                    old_finds.forget();
+                    for (tlb, finds) in half.iter_mut().zip(&mut finds) {
+                        tlb.flush(what);
+                        finds.forget();
+                    }
+                    continue;
+                }
+                Event::Store { at, value } => {
+                    memory.words(at).expect("RAM")[at as usize / 8 % 512].store(value, Ordering::Release);
+                    continue;
+                }
+            };
+            let access = Access { kind: if write { Operation::Write } else { Operation::Read }, by: By::Supervisor };
+            s.cr3 = cr3;
+            let (paging, pcid) = (paging_of(&s), current_pcid(s.cr3, s.cr4));
+            let walked = || match walk(&mut &memory, &paging, va, access) {
+                Outcome::Mapped(page) => Some(page),
+                _ => None,
+            };
+            asked += 1;
+            let mut from_old_tlb = false;
+            let first = if area { old_finds.find(&memory, &paging, va, access) } else { None };
+            let answer = first.or_else(|| {
+                if let Some(page) = old.find(va, pcid).filter(|page| usable(&paging, *page, access)) {
+                    from_old_tlb = true;
+                    return Some(page);
+                }
+                let page = old_finds.find(&memory, &paging, va, access).or_else(walked)?;
+                old.insert(va, pcid, page);
+                Some(page)
+            });
+            let key = (va >> 12, pcid);
+            let mut news = [None; 2];
+            for (i, (tlb, finds)) in half.iter_mut().zip(&mut finds).enumerate() {
+                let first = if area { finds.find(&memory, &paging, va, access) } else { None };
+                news[i] = first.or_else(|| {
+                    if let Some(page) = tlb.usable(va, pcid, &paging, access) {
+                        return Some(page);
+                    }
+                    let page = if i == 1 && from_old_tlb {
+                        fed += 1;
+                        answer
+                    } else {
+                        finds.find(&memory, &paging, va, access).or_else(walked)
+                    };
+                    if i == 0 {
+                        // What the tables say at this moment, from the root.
+                        wrong_walk += u64::from(page.map(|p| physical(p, va)) != walked().map(|p| physical(p, va)));
+                        if from_old_tlb {
+                            unknown.insert(key);
+                            at_once += u64::from(page.map(|p| physical(p, va)) != answer.map(|p| physical(p, va)));
+                        } else {
+                            unknown.remove(&key);
+                        }
+                    }
+                    let page = page?;
+                    tlb.insert(va, pcid, page);
+                    Some(page)
+                });
+            }
+            let [plain, fed] = news.map(|page| page.map(|p| physical(p, va)));
+            let answer = answer.map(|p| physical(p, va));
+            if plain != answer {
+                differ += 1;
+                of_unknown += u64::from(unknown.contains(&key));
+            }
+            fed_differ += u64::from(fed != answer);
+        }
+    }
+    println!(
+        "WHY: {asked} questions; 512 slots: {differ} other answers, {of_unknown} of them of a page that it read while the old TLB still had it, {at_once} at that read, {wrong_walk} that a walk of the tables doesn't give"
+    );
+    println!("WHY: 512 slots, given the old TLB's page in those {fed} cases: {fed_differ} other answers");
+    assert_eq!(fed_differ, 0);
 }

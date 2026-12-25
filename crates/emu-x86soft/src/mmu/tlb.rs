@@ -34,8 +34,8 @@ impl<const N: usize> Pages<N> {
     }
 }
 
-struct Slots {
-    small: Pages<SMALL>,
+struct Slots<const S: usize> {
+    small: Pages<S>,
     large: Pages<LARGE>,
     huge: Pages<HUGE>,
 }
@@ -47,8 +47,8 @@ struct Slots {
 ///
 /// Each PCID's entries carry a number that is given out once, so dropping all of them is giving the PCID another number. When the numbers
 /// run out every entry goes, and they begin again. What may be answered, and what an instruction drops, are `emu_x86walk::tlb`'s rules.
-pub(crate) struct Tlb {
-    slots: Box<Slots>,
+pub(crate) struct Tlb<const S: usize = SMALL> {
+    slots: Box<Slots<S>>,
     /// By PCID; one below `floor` is no number any more.
     spaces: Box<[u16; 4096]>,
     floor: u16,
@@ -56,9 +56,9 @@ pub(crate) struct Tlb {
     global: u16,
 }
 
-impl Tlb {
-    pub fn new() -> Tlb {
-        let slots = Slots { small: Pages([EMPTY; SMALL]), large: Pages([EMPTY; LARGE]), huge: Pages([EMPTY; HUGE]) };
+impl<const S: usize> Tlb<S> {
+    pub fn new() -> Self {
+        let slots = Slots { small: Pages([EMPTY; S]), large: Pages([EMPTY; LARGE]), huge: Pages([EMPTY; HUGE]) };
         Tlb { slots: Box::new(slots), spaces: Box::new([0; 4096]), floor: 2, newest: 1, global: 1 }
     }
 
@@ -70,7 +70,7 @@ impl Tlb {
     #[cold]
     fn another(&mut self, pcid: u16) -> u16 {
         if self.newest == SPACES - 1 {
-            *self = Tlb::new();
+            *self = Self::new();
         }
         self.newest += 1;
         self.spaces[usize::from(pcid & 0xfff)] = self.newest;
@@ -130,7 +130,7 @@ impl Tlb {
     pub fn flush(&mut self, what: Flush) {
         match what {
             Flush::Nothing => {}
-            Flush::All if self.newest == SPACES - 1 => *self = Tlb::new(),
+            Flush::All if self.newest == SPACES - 1 => *self = Self::new(),
             Flush::All => {
                 self.newest += 1;
                 self.global = self.newest;

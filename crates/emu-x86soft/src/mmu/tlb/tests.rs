@@ -16,7 +16,7 @@ pub(in crate::mmu) fn random_from(mut state: u64) -> impl FnMut(u64) -> u64 {
 #[test]
 fn it_answers_what_no_flush_dropped() {
     let mut random = random_from(0x9e37_79b9_7f4a_7c15);
-    let (mut fast, mut slow, mut hits, mut asked) = (Tlb::new(), Vec::new(), [0; 3], [0; 3]);
+    let (mut fast, mut slow, mut hits, mut asked) = (<Tlb>::new(), Vec::new(), [0; 3], [0; 3]);
     for step in 0..600_000u64 {
         // Pages of each size over each other, some that share a slot, and addresses that no page can have.
         let va = [0, 0x40_0000, 0x8000_0000, 0xffff_8000_0000_0000, 0x1000_0000_0000_0000][random(5) as usize]
@@ -69,7 +69,7 @@ fn an_entry_goes_with_its_number_and_no_other_gets_it() {
     let mut random = random_from(0x1234_5678_9abc_def1);
     let page = Page { frame: 0, size: Size::Small, writable: true, user: true, no_execute: false, global: false, dirty: true };
     let global = Page { global: true, size: Size::Large, ..page };
-    let mut tlb = Tlb::new();
+    let mut tlb = <Tlb>::new();
     let mut kept = 0;
     for round in 1..8 * u64::from(SPACES) {
         let frame = round << 21;
@@ -98,7 +98,7 @@ fn an_entry_goes_with_its_number_and_no_other_gets_it() {
 #[test]
 fn a_flush_of_a_page_drops_it_whole_whatever_its_size() {
     let page = |size, global| Page { frame: 0, size, writable: true, user: true, no_execute: false, global, dirty: true };
-    let mut tlb = Tlb::new();
+    let mut tlb = <Tlb>::new();
     for (size, last) in [(Size::Small, 0xfff), (Size::Large, 0x1f_ffff), (Size::Huge, 0x3fff_ffff)] {
         for global in [false, true] {
             for at in [0, last] {

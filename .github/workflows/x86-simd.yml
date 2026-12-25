@@ -4,7 +4,7 @@ name: x86 simd
 # ignored tests named `simd_speed`, three rounds, with what a boot asked of the tables (a run of `x86 simd trace`) to ask again.
 on:
   push:
-    branches: [work/x86-simd-table, work/x86-simd-area, work/x86-simd-mmu]
+    branches: [work/x86-simd-table, work/x86-simd-area, work/x86-simd-mmu, work/x86-simd-mmu512]
 
 permissions:
   contents: read
@@ -36,7 +36,7 @@ jobs:
           case "$GITHUB_REF_NAME" in
             *-table) c=cache r=table ;;
             *-area) c=run r=area ;;
-            *-mmu) c=soft r=mmu ;;
+            *-mmu|*-mmu512) c=soft r=mmu ;;
           esac
           echo "CRATE=simee-emu-x86$c" >> "$GITHUB_ENV"
           echo "RECORD=$r" >> "$GITHUB_ENV"
@@ -52,24 +52,7 @@ jobs:
         run: |
           zstd -d --rm "record/$RECORD.zst" -o "$RUNNER_TEMP/record.bin"
           ls -l "$RUNNER_TEMP/record.bin"
-      - name: Tests
-        run: cargo test --locked -p "$CRATE" --all-targets
-      - name: Speed
-        if: ${{ !cancelled() }}
+      - name: Why
         env:
           SIMEE_X86_RECORD_FILE: ${{ runner.temp }}/record.bin
-        run: |
-          cargo test --locked --profile dist -p "$CRATE" --lib --no-run
-          for round in 1 2 3; do
-            echo "== round $round"
-            cargo test -q --locked --profile dist -p "$CRATE" --lib -- --ignored --nocapture --test-threads=1 simd_speed
-          done
-      - name: Lints
-        if: ${{ !cancelled() }}
-        run: |
-          cargo fmt --all --check
-          cargo clippy --locked -p "$CRATE" --all-targets -- -D warnings
-          rustup target add aarch64-apple-darwin
-          cargo clippy --locked -p "$CRATE" --all-targets --target aarch64-apple-darwin -- -D warnings
-          python3 scripts/check-map.py
-          scripts/repo-rules.sh
+        run: cargo test --locked --profile dist -p "$CRATE" --lib -- --ignored --nocapture --test-threads=1 why_a_smaller_tlb_differs
