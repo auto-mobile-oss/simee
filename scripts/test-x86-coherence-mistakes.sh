@@ -64,4 +64,11 @@ check "two halves are all of them" "$first $(grep -c "coherence remap" <<<"$out"
 printf 'mine\n' >"$repo/code"
 run found
 check "with changes that aren't committed" "$rc" 2
+run --check
+check "--check with changes that aren't committed" "$rc $(grep -c "^[a-z]*: error: " <<<"$out")" "1 4"
+printf 'good\n' >"$repo/code"
+run --check
+check "--check names the one whose code has moved" "$rc $(grep -o "^moved: error: \|^1 of 4" <<<"$out" | tr -d '\n')" "1 moved: error: 1 of 4"
+run --check found missed
+check "--check of those that apply" "$rc $out" "0 0 of 2 patches don't apply"
 exit "$failed"
