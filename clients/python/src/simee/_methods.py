@@ -896,9 +896,9 @@ class Methods:
         params.update(extra)
         return self.call("button", {k: v for k, v in params.items() if v is not None})
 
-    def type(self, *, device: str, text: str, backend: Optional[Literal["auto", "native", "stock"]] = None, clear: Optional[bool] = None, clipboard_settle_ms: Optional[int] = None, mode: Optional[Literal["keys", "paste", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, repair: Optional[bool] = None, restore_clipboard: Optional[bool] = None, search_ms: Optional[int] = None, selector: Optional[Dict[str, Any]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "text": text, "backend": backend, "clear": clear, "clipboard_settle_ms": clipboard_settle_ms, "mode": mode, "platform": platform, "repair": repair, "restore_clipboard": restore_clipboard, "search_ms": search_ms, "selector": selector, "set": set}
+    def type(self, *, device: str, text: str, backend: Optional[Literal["auto", "native", "stock"]] = None, clear: Optional[bool] = None, clipboard_settle_ms: Optional[int] = None, keyboard_profile: Optional[str] = None, mode: Optional[Literal["keys", "paste", "auto", "ime", "ime_keys"]] = None, platform: Optional[Literal["ios", "android"]] = None, repair: Optional[bool] = None, restore_clipboard: Optional[bool] = None, search_ms: Optional[int] = None, selector: Optional[Dict[str, Any]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "text": text, "backend": backend, "clear": clear, "clipboard_settle_ms": clipboard_settle_ms, "keyboard_profile": keyboard_profile, "mode": mode, "platform": platform, "repair": repair, "restore_clipboard": restore_clipboard, "search_ms": search_ms, "selector": selector, "set": set}
         params.update(extra)
         return self.call("type", {k: v for k, v in params.items() if v is not None})
 
@@ -1171,6 +1171,12 @@ class Methods:
         params: Dict[str, Any] = {"action": action, "device": device, "backend": backend, "bundle_id": bundle_id, "package": package, "platform": platform}
         params.update(extra)
         return self.call("haptics", {k: v for k, v in params.items() if v is not None})
+
+    def keyboard_profiles(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """How CtrlProxy's input method types on Android (#2516): {active, profiles: [{id, name, version, evidence, note, behavior}]}. Each imitates a keyboard (direct, gboard, samsung) in how it composes words, deletes and sends Return; `evidence` says how far that was checked against the real one. set makes one active until it is changed again, and answers previous; `type`'s keyboard_profile uses one for a single call. Needs CtrlProxy on the device (`ctrlproxy`); there is no stock path Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("keyboard_profiles", {k: v for k, v in params.items() if v is not None})
 
     def keystore(self, *, action: Literal["list", "reset", "attestation"], device: str, alias: Optional[str] = None, all: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
         """Android only (#2517): an app's KeyStore keys, and a key attestation chain, with no code in the app. list: bundle_id's key aliases; returns {bundle_id, aliases}. reset: deletes the key named alias, or every key with all: true, then lists again, and fails naming what is still there; returns {bundle_id, deleted}. Data encrypted with a deleted key can't be read again. Both run the image's `keystore_cli_v2` as the app's uid (user 0's app), which needs a debuggable app (`run-as`) or an image with root (google_apis); any other app is unsupported, since the keystore serves an app's keys to that app only. An alias that isn't ASCII or ends in a space is listed and can't be deleted. native is simee's own adb client, stock the `adb` binary. attestation: the CtrlProxy app (`ctrlproxy` installs it) makes a temporary key and exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain` Platforms: Android."""
@@ -2298,6 +2304,7 @@ METHOD_NAMES = (
     "display_profile",
     "screen_lock",
     "haptics",
+    "keyboard_profiles",
     "keystore",
     "prototype",
     "clipboard_get",
