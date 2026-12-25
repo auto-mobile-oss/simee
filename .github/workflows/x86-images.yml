@@ -8,6 +8,7 @@ name: x86 images
 # The harness job runs AutoMobile's harness (scripts/automobile-harness-android.sh) on that board, one
 # job a form factor, and fails on a step that scripts/ci/x86-harness-expected.tsv doesn't expect to fail.
 # Dispatched with `board: qemu` it runs on QEMU's board instead: a failure there too isn't the board's.
+# That run is red anyway: emu has no gRPC service on QEMU, so the two audio steps fail.
 #
 # Weekly: too much for each pull request. Dispatch it on a branch that changes the board.
 

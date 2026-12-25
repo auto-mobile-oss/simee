@@ -182,12 +182,14 @@ reason for each one. 2026-12-25, 2 vCPUs and 2 GB, gate off:
 | Phone | API 36 `google_apis` | 54 | 53 | `deviceSnapshot` ([#173](https://github.com/auto-mobile-oss/simee/issues/173)), which fails on every form factor |
 | Tablet | the same | 54 | 53 | none other |
 | Foldable | the same, as a Pixel Fold | 61 | 56 | `setPosture` (3) and simee's `fold`: the console says `Device is not foldable` on x86. Moving the hinge sensor does reach the guest (`dumpsys device_state` goes CLOSED, HALF_OPENED, OPENED) |
-| TV | API 36 `android-tv` | 54 | 44 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it; the image's `appops set` ignores the first set |
+| TV | API 36 `android-tv` | 54 | 44 | rotation (2), `recentApps`, `phoneCall` (2), `openLink` and the lock screen, which a TV doesn't have; `systemTray` opens the panel and AutoMobile doesn't see it; the image puts the `SCHEDULE_EXACT_ALARM` op back to `default` as soon as it is set, so simee's `app_ops` step mostly fails |
 | Watch | API 36 `android-wear-signed` | 54 | 48 | rotation (2), `recentApps` and `openLink`, which a watch doesn't have; `systemTray`: AutoMobile takes the watch face for an app |
 | Car | API 36.1 `android-automotive` | 54 | 49 | rotation (2); `recentApps` and `systemTray` open and AutoMobile doesn't see it |
 
 A step is one of the 45 AutoMobile calls or 9 method steps of the harness.
-([Run](https://github.com/auto-mobile-oss/simee/actions/runs/51852504348).)
+([Run](https://github.com/auto-mobile-oss/simee/actions/runs/51852504348).) On QEMU's board (`board: qemu`) the same steps
+fail, and `captureAudio` and `injectAudioInput` too, since emu has no gRPC service there
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/51854348415)); a foldable's tap also timed out once.
 
 ### Older runs
 
