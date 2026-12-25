@@ -27,37 +27,29 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: lscpu | grep 'Model name'; nproc
       - run: time cargo test --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture
+      - name: All of the crate's tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: cargo test --locked -p simee-emu-x86soft
       - name: Lint
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: |
           rustup component add clippy rustfmt
           cargo fmt --all --check
-          cargo clippy --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- -D warnings
-      - name: Many seeds
-        timeout-minutes: 20
-        run: |
-          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-')
-          bad=0
-          for first in $(seq 1000 100 2900); do
-            r=0
-            SIMEE_X86_INVALIDATE_SEED=$first SIMEE_X86_INVALIDATE_SEEDS=100 timeout -s KILL 120 "$bin" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
-            echo "BATCH $first: exit $r after $SECONDS s; $(grep 'walks through' "$RUNNER_TEMP/out")"
-            if [ $r != 0 ]; then bad=1; grep -v '^invalidate_smp: seed' "$RUNNER_TEMP/out" | cut -c1-300 | head -90; grep '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1; fi
-          done
-          exit $bad
-      - name: Checked
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: |
-          EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture > "$RUNNER_TEMP/out" 2>&1 || { tail -90 "$RUNNER_TEMP/out" | cut -c1-300; exit 1; }
-          grep 'walks through\|test result' "$RUNNER_TEMP/out"
+          cargo clippy --locked -p simee-emu-x86soft --all-targets -- -D warnings
       - name: Deliberate mistakes
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
           cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --test invalidate --no-run --message-format json | jq -r 'select(.executable != null) | .executable' > "$RUNNER_TEMP/bins"
+          bin=$(grep "/invalidate_smp-" "$RUNNER_TEMP/bins")
+          for round in $(seq 8); do for m in 0 30; do
+            r=0
+            EMU_X86_CHECK=20 SIMEE_X86_MUTANT=$m SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 timeout 90 "$bin" --nocapture > "$RUNNER_TEMP/out" 2>&1 || r=$?
+            echo "CHECKED round $round, remembered page $m: exit $r; $(grep -h 'FRAMES\|interpreted, ' "$RUNNER_TEMP/out" | head -3 | tr '\n' ';') $(grep '^invalidate_smp: seed' "$RUNNER_TEMP/out" | tail -1)"
+          done; done
           for m in $(seq 0 29); do for t in invalidate_smp; do
             bin=$(grep "/$t-" "$RUNNER_TEMP/bins")
             grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue

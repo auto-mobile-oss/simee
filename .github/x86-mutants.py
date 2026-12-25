@@ -80,4 +80,7 @@ r(K,'} else if serialized != mark.serialized {','} else if serialized != mark.se
 r(K,'} else if mark.cpu.is_none() || sys::cpu_number() != mark.cpu {','} else if (mark.cpu.is_none() || sys::cpu_number() != mark.cpu) && !%s(27) {'%M)
 r(V,'            area.select(pcid);','            if !%s(28) {\n                area.select(pcid);\n            }'%M)
 r(L,'let same = how != Go::Returned &&','let same = (how != Go::Returned || crate::mutant(29)) &&')
+# Not a mistake: the check's interpreter fetches from the page that the block was looked up in.
+r('emu-x86soft/src/mmu.rs','        let from = self.translate(s, at, Access { kind: Operation::Fetch, by })?;','        let known = if %s(30) { self.code_page(s, at) } else { None };\n        let from = match known {\n            Some(page) => physical(page, at),\n            None => self.translate(s, at, Access { kind: Operation::Fetch, by })?,\n        };'%M)
+r(V,'            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");','            if alone {\n                let by = if key.mode.cpl() == 3 { emu_x86walk::By::User } else { emu_x86walk::By::Supervisor };\n                let access = emu_x86walk::Access { kind: emu_x86walk::Operation::Fetch, by };\n                let now = self.bus.translate(self.regs.get(), key.pc, access);\n                eprintln!("FRAMES of {:x}: the block\'s {:x}, the TLB\'s {now:x?}", key.pc, key.frame);\n            }\n            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");')
 for p,s in files.items(): open(p,'w').write(s)
