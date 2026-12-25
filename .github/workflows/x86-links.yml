@@ -53,7 +53,7 @@ jobs:
           END
           for m in $(seq 0 60); do
             grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
-            seq 1 48 | xargs -P 4 -I{} bash "$RUNNER_TEMP/one.sh" "$bin" "$m" {} | sort | uniq -c | awk -v m="$m" '{ n[$3] = $1 } END { printf "MUTANT %s: right %d, wrong %d, crashed %d, hung %d\n", m, n[0], n[101], 48 - n[0] - n[101] - n[124], n[124] }'
+            seq 1 96 | xargs -P 4 -I{} bash "$RUNNER_TEMP/one.sh" "$bin" "$m" {} | sort | uniq -c | awk -v m="$m" '{ n[$3] = $1 } END { printf "MUTANT %s: right %d, wrong %d, crashed %d, hung %d\n", m, n[0], n[101], 96 - n[0] - n[101] - n[124], n[124] }'
           done
 
   kernel:
