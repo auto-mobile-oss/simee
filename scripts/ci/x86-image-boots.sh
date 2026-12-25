@@ -16,8 +16,6 @@ adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 port=5554 bad=0 pid=
 # An image whose GL needs a host GLES, which emu has none of on Linux (#2239, #2270).
 refused="this image draws with the host's GL"
-# Images neither board boots, by issue: 36's 16 KB page image (#4968).
-known=' 36:google_apis_ps16k '
 mkdir -p "$out"
 adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
@@ -109,12 +107,8 @@ for spec in "$@"; do
     fi
     printf '%s:%s\t%s\t%s\t%s\n' "$api" "$tag" "$shape" "$board" "$row" | tee -a "$out/boots.tsv"
     if [ "$ok$board" = 1native ] && ! grep -q "$refused" <<<"$row"; then
-      if [[ $known = *" $api:$tag "* ]]; then
-        echo "::warning::$spec: the native board failed, as it is known to"
-      else
-        echo "::error::$spec: the native board failed"
-        bad=1
-      fi
+      echo "::error::$spec: the native board failed"
+      bad=1
     fi
     rm -rf "${ANDROID_AVD_HOME:?}/$avd.avd" "${ANDROID_AVD_HOME:?}/$avd.ini"
   done

@@ -215,6 +215,7 @@ fn gpu(
         renderer: r.clone(),
         shm: (0, 8 << 30),
         window,
+        pages: Default::default(),
         display: store.clone(),
         verbose: std::env::var_os("EMU_VERBOSE").is_some(),
     });
