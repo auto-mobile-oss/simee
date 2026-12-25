@@ -11,7 +11,7 @@ PIECES = "an_invalidation_finds_every_piece_among_hundreds_of_large_pages"
 CHANGES = [
     ("the user's stack displaced", RUN + "area.rs", " && !(slot.has(flag::USER) && access & area::ACCESS_KERNEL != 0)", "", TABLES, "a_filled_miss_keeps_the_stack"),
     ("a user page kept for the kernel", RUN + "area.rs", " && !(slot.has(flag::USER) && access & area::ACCESS_KERNEL != 0) {\n            let at = area::STACK_ENTRY[usize::from(slot.has(flag::USER))]", " {\n            let at = area::STACK_ENTRY[usize::from(access & area::ACCESS_KERNEL == 0)]", TABLES, "a_filled_miss_keeps_the_stack"),
-    ("kept without a write tag", RUN + "area.rs", "ACCESS_KEPT != 0 && writable && ", "ACCESS_KEPT != 0 && ", TABLES, "."),
+    ("kept without a write tag", RUN + "area.rs", "ACCESS_KEPT != 0 && writable && ", "ACCESS_KEPT != 0 && ", TABLES, "a_filled_pop_keeps_no_page"),
 ]
 
 unnoticed = 0
