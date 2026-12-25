@@ -16,6 +16,8 @@ pub use adbd::{Answer, FakeAdbd};
 #[path = "testing_perfetto.rs"]
 mod perfetto;
 pub use perfetto::PerfettoGuest;
+#[path = "testing_display.rs"]
+pub mod display;
 
 /// What a fake emulator received.
 pub struct FakeEmulator {

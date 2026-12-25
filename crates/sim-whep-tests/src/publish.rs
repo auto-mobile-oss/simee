@@ -1,4 +1,4 @@
-//! The stream under test: a device's frames (here, a [`crate::display::FakeDisplay`]) through
+//! The stream under test: a device's frames (here, a [`sim_android::testing::display::FakeDisplay`]) through
 //! `AndroidSource`, the host's H.264 encoder, and `simee-rtc`'s WHIP publisher into MediaMTX. It
 //! is the loop `stream_start` runs (`sim-api`'s stream worker) with the stages timed and a way to
 //! stall the network: the same crates, the same pacing, the same keyframe and bitrate feedback.

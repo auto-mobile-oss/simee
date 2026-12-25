@@ -22,9 +22,9 @@ use sim_mcp::http::{Config, Running};
 use sim_mcp::rpc::{META_CLIENT_CAPS, META_VERSION, MODERN};
 
 use crate::chrome::{Chrome, Page};
-use crate::display::FakeDisplay;
 use crate::publish::host_encoder;
 use crate::{Artifacts, SERIAL, chrome, skip};
+use sim_android::testing::display::{BLUE, FakeDisplay};
 
 /// A 1×1 PNG: the fake host's answer to `screenshot`.
 const PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -96,7 +96,7 @@ pub struct ViewRig {
 
 impl ViewRig {
     /// Starts everything, or prints why the test can't run here: no encoder in this build, or no
-    /// Chromium. The device is `size` at `fps`, showing [`crate::display::BLUE`].
+    /// Chromium. The device is `size` at `fps`, showing [`BLUE`].
     pub fn start(artifacts: &str, test: &str, size: (u32, u32), fps: u32) -> Option<ViewRig> {
         if !sim_encode::available() {
             skip("no H.264 encoder in this build (Linux needs --features openh264)");
@@ -107,7 +107,7 @@ impl ViewRig {
             return None;
         };
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let display = FakeDisplay::start(size.0, size.1, fps, crate::display::BLUE);
+        let display = FakeDisplay::start(size.0, size.1, fps, BLUE);
         let config = EncoderConfig { fps, keyframe_interval: Duration::from_secs(2), bitrate_bps: 1_500_000, ..EncoderConfig::default() };
         let dir = display.dir().to_owned();
         // A still screen re-encoded every 500 ms, as `sim-api`'s streams and recordings run it.

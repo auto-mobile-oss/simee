@@ -2,7 +2,7 @@
 //!
 //! The pieces, each testable alone:
 //!
-//! - [`display`]: a synthetic device, an emulator's display socket serving a screen the test
+//! - `simee-android`'s `testing::display`: a synthetic device, an emulator's display socket serving a screen the test
 //!   controls (a color that can change, a bar that can animate, or stillness).
 //! - [`publish`]: the stream under test: that display through `AndroidSource`, the host's H.264
 //!   encoder and `simee-rtc`'s WHIP publisher into MediaMTX, the loop `stream_start` runs, with
@@ -26,7 +26,6 @@ use std::time::Duration;
 
 pub mod cdp;
 pub mod chrome;
-pub mod display;
 pub mod mcp_view;
 pub mod publish;
 pub mod timeline;
@@ -38,9 +37,9 @@ pub mod viewer;
 pub mod mediamtx;
 
 use chrome::Chrome;
-use display::FakeDisplay;
 use mediamtx::MediaMtx;
 use publish::{Options, Publishing};
+use sim_android::testing::display::{self, FakeDisplay};
 
 /// Prints why a test is skipped, or fails it when CI said everything must be there.
 pub fn skip(reason: &str) {

@@ -118,8 +118,6 @@ tungstenite.workspace = true
 emu-avd = { workspace = true, features = ["testing"] }
 # `tooling_stage` and `tooling_apply` tests build local archives.
 emu-sdk = { workspace = true, features = ["testing"] }
-# `record_*` tests: the synthetic device display.
-sim-whep-tests.workspace = true
 
 [lints]
 workspace = true

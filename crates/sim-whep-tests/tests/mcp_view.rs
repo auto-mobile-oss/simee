@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use simee_whep_tests::display::{BLUE, ORANGE};
+use sim_android::testing::display::{BLUE, ORANGE};
 use simee_whep_tests::mcp_view::ViewRig;
 use simee_whep_tests::timeline::color_distance;
 
