@@ -31,7 +31,7 @@ use crate::x86::pio::GuestNanos;
 /// The guest's MAXPHYADDR, with room for the graphics window above any RAM a guest gets.
 const PHYSICAL_BITS: u8 = 40;
 /// Bytes of translated code to keep. Committed as used.
-const CODE_CACHE: u32 = 256 << 20;
+const CODE_CACHE: u32 = 1024 << 20;
 
 /// The running machine, for host memory mapped from any thread ([`current`]).
 static CURRENT: Mutex<Weak<Machine>> = Mutex::new(Weak::new());
