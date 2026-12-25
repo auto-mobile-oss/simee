@@ -638,6 +638,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     for path in &missing {
         eprintln!("emu: missing {}", path.display());
     }
+    if let Some(line) = instance::dry_run_timeouts(opts)? {
+        println!("{line}");
+    }
     let unsupported = instance::unsupported(&avd).filter(|_| !instance::allow_old_images());
     if let Some(why) = &unsupported {
         eprintln!("emu: {why}");

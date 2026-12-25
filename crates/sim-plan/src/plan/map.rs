@@ -20,7 +20,9 @@ pub enum Resolve {
     /// the runner asks the tap to tap once more when it changed nothing (`retry_if_no_change`); a
     /// `doubleTap`'s first call carries it and the runner retries the pair. Where the device isn't
     /// Android the key is left off the call.
-    Element { selector: Map<String, Value>, stable: bool, retry: bool },
+    /// With `checked` (AutoMobile's `ensureChecked`, #5109) the element is a toggle and the call is
+    /// `tap`'s own lookup with `ensure_checked`: no coordinates are filled in.
+    Element { selector: Map<String, Value>, stable: bool, retry: bool, checked: Option<bool> },
     /// Poll `observe` until the selector matches (with `gone`, until nothing on screen does), at most
     /// `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64, gone: bool },
@@ -564,7 +566,12 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     // AutoMobile reads `preTapStability` of a `tapOn` on Android only: its iOS strategy never runs it, and
     // a tap at `x` and `y` is another tool that doesn't take the key. Elsewhere the key stays unread, in
     // the step's `ignored`, and the tap goes as it would without it.
-    let reads_stable = !selector.is_empty() && platform(plan, p.step, target).is_none_or(|x| x == PlanPlatform::Android);
+    //
+    // `ensureChecked` (#5109): `tap` finds the toggle, taps it once at most and checks it, so the keys
+    // about a second tap or a wait before the first are left unread beside it.
+    let checked = if selector.is_empty() || action != "tap" { None } else { p.flag(&["ensureChecked"])? };
+    let reads_stable =
+        checked.is_none() && !selector.is_empty() && platform(plan, p.step, target).is_none_or(|x| x == PlanPlatform::Android);
     let stable = if reads_stable { p.flag(&["preTapStability"])?.unwrap_or(false) } else { false };
     // AutoMobile's `ensureTap: true` replaces both keys, whatever the step set them to
     // (`TapExecution.ts:223-225`); `false` is as absent. It reads the key where it reads
@@ -585,7 +592,7 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
             args.insert("x".into(), x);
             args.insert("y".into(), y);
         }
-        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable, retry }),
+        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable, retry, checked }),
         (None, None) => return Err(p.bad("needs a selector (`text`, `id`, ...) or `x` and `y`")),
         _ => return Err(p.bad("takes a selector, or both `x` and `y`")),
     }
@@ -611,7 +618,7 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
         .map(|i| {
             let resolve = match &resolve {
                 Some(Resolve::Element { selector, .. }) if i > 0 => {
-                    Some(Resolve::Element { selector: selector.clone(), stable: false, retry: false })
+                    Some(Resolve::Element { selector: selector.clone(), stable: false, retry: false, checked: None })
                 }
                 other => other.clone(),
             };
@@ -755,7 +762,11 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     };
     let mut calls = Vec::new();
     if !selector.is_empty() {
-        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector, stable: false, retry: false }) });
+        calls.push(Call {
+            method: "tap",
+            args: Map::new(),
+            resolve: Some(Resolve::Element { selector, stable: false, retry: false, checked: None }),
+        });
     }
     let mut clear = false;
     for (i, c) in commands.iter().enumerate() {

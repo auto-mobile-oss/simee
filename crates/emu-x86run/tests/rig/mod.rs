@@ -154,12 +154,13 @@ impl Rig {
     pub fn block(&mut self, key: Key, code: &[u8], points: Vec<Point>) -> Block {
         let entry = self.next;
         self.next += (code.len() as u32).next_multiple_of(16);
-        self.code.write(entry, code);
+        let mut blocks = self.blocks.0.lock().expect("the blocks");
+        let id = BlockId(blocks.len() as u32);
+        self.code.write_block(id, entry, code);
         self.written.resize(entry as usize, 0xcc);
         self.written.extend(code);
-        let mut blocks = self.blocks.0.lock().expect("the blocks");
         blocks.push(Entered { start: entry, len: code.len() as u32, key, points });
-        Block { id: BlockId(blocks.len() as u32 - 1), entry }
+        Block { id, entry }
     }
 
     /// How much code there is.
@@ -247,7 +248,14 @@ pub fn first_word(frame: u64) -> u64 {
 
 /// A block that loads 8 bytes from [rcx] into rax and asks for the interpreter. The guest's load is at 0, the rest at 3.
 pub fn load(rig: &mut Rig, mode: CodeMode) -> Block {
-    let code: &[u8] = if mode.cpl() == 3 || mode.has(CodeMode::USER_PAGES) {
+    let code: &[u8] = if mode.cpl() < 3 && mode.has(CodeMode::USER_PAGES) {
+        let word = area::access(mode, 8, false, false);
+        let mut code = code!(check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"), mark!(1), "call qword ptr gs:[{INTERPRET}]";
+            TABLE = area::BOTH_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+        .to_vec();
+        put_word(&mut code, word);
+        code.leak()
+    } else if mode.cpl() == 3 {
         let word = area::access(mode, 8, false, false);
         let mut code = code!(check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"), mark!(1), "call qword ptr gs:[{INTERPRET}]";
             TABLE = area::USER_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)

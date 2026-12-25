@@ -37,15 +37,15 @@ use crate::virtio::pci::VirtioPci;
 /// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
 /// ([`start_renderer`](crate::start_renderer)) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
-    graphics::settled(boot_and_run(Hypervisor::new, cfg, stop))
+    run_on(Cpu::Kvm, cfg, stop)
 }
 
-/// [`run`], with the guest's CPU chosen by the caller and not by the environment.
+/// [`run`], with the guest's CPU chosen by the caller.
 pub fn run_on(cpu: Cpu, cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
-    graphics::settled(boot_and_run(|cpus| Hypervisor::on(cpu, cpus), cfg, stop))
+    graphics::settled(boot_and_run(cpu, cfg, stop))
 }
 
-fn boot_and_run(hv: impl FnOnce(u32) -> Result<Hypervisor>, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let started = Instant::now();
     if cfg.hda.is_some() {
         bail!("the x86 board has no Intel HDA card yet");
@@ -74,7 +74,7 @@ fn boot_and_run(hv: impl FnOnce(u32) -> Result<Hypervisor>, mut cfg: MachineConf
     let mut drawn = Drawn::default();
     // Unbound however this boot ends, a failed start included.
     let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
-    let running = start_on(hv(cfg.cpus)?, board, |board, host| {
+    let running = start_on(Hypervisor::on(cpu, cfg.cpus)?, board, |board, host| {
         for (hint, err) in host.ram.advise(cfg.ram_advice) {
             eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
         }
@@ -124,7 +124,8 @@ fn boot_and_run(hv: impl FnOnce(u32) -> Result<Hypervisor>, mut cfg: MachineConf
         eprintln!("emu: {line}");
     }
     let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
-    // The devices are gone, so nothing draws: the renderer lets go of guest memory last.
+    // The devices are gone, but the renderer's threads outlive the boot: from here they get no address
+    // in guest memory, and one still using an address keeps that memory until it is done.
     for r in renderers.dma.into_iter().chain(late_dma) {
         let _ = r.set_dma_translator(None);
     }
