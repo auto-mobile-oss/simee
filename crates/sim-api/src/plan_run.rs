@@ -928,7 +928,7 @@ impl StepPort for Port<'_> {
                 }
                 Ok(())
             }
-            Resolve::Wait { selector, timeout_ms } => {
+            Resolve::Wait { selector, timeout_ms, gone } => {
                 let query = self.query(selector)?;
                 let start = self.clock.now_ms();
                 loop {
@@ -941,13 +941,22 @@ impl StepPort for Port<'_> {
                     let left = timeout_ms.saturating_sub(self.clock.now_ms().saturating_sub(start));
                     let frame = self.observe_within(Some(left), "waiting")?;
                     match lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect) {
-                        Ok(_) => return Ok(()),
+                        Ok(_) if !gone => return Ok(()),
+                        Err(lookup::Error::NotFound) if *gone => return Ok(()),
+                        // Several matches are still there, whichever is meant.
+                        Err(lookup::Error::Ambiguous { .. }) if *gone => {}
                         // A selector that can't be used, or one that names several nodes, won't
                         // change by waiting: say so now rather than at the timeout.
                         Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(selector, &e)),
-                        Err(_) => {}
+                        Ok(_) | Err(_) => {}
                     }
                     if self.clock.now_ms().saturating_sub(start) >= *timeout_ms {
+                        if *gone {
+                            return Err(PortError::Failed(format!(
+                                "selector {}: still on screen after {timeout_ms} ms",
+                                Value::Object(selector.clone())
+                            )));
+                        }
                         return Err(PortError::Failed(format!("{} within {timeout_ms} ms", no_match(selector))));
                     }
                     self.clock.sleep_ms(POLL_MS);

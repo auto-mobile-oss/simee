@@ -1,8 +1,8 @@
-"""Module macros for the on-device Android build: the Bazel side of build-logic's convention plugins.
+"""Module macros for the on-device Android build.
 
-Every module keeps the Gradle source layout (src/main/kotlin, src/debug/kotlin, src/test/kotlin,
-src/main/res, src/main/AndroidManifest.xml), so Gradle and Bazel build the same files. Bazel builds
-the debug variant, as CI's Gradle job did.
+Every module keeps AutoMobile's (Gradle's) source layout (src/main/kotlin, src/debug/kotlin, src/test/kotlin,
+src/main/res, src/main/AndroidManifest.xml), so an import from AutoMobile applies as it is. Bazel
+builds the debug variant.
 
     android_jvm_module   automobile.kotlin-common + kotlin("jvm")  a Kotlin/JVM library
     android_lib_module   automobile.android-library                an Android library
@@ -43,13 +43,12 @@ _PLUGINS = {
     "serialization": "//bazel/android/kotlin:serialization",
 }
 
-# build-android-minSdk, build-android-targetSdk.
 MIN_SDK = 24
 TARGET_SDK = 37
 
 _RUNNER = "dev.simee.bazel.testing.ModuleTestRunner"
 
-# org.gradle.testWorker.jvmargs (ondevice/android/gradle.properties).
+# The test JVMs' flags.
 _TEST_JVM_FLAGS = [
     "-Dfile.encoding=UTF-8",
     "-Dsun.jnu.encoding=UTF-8",
@@ -60,7 +59,7 @@ _TEST_JVM_FLAGS = [
     "-Xms512m",
 ]
 
-# Robolectric 4.18.1's android-all-instrumented jars (build-logic's RobolectricAndroidAll):
+# Robolectric 4.18.1's android-all-instrumented jars:
 # SDK -> (rules_robolectric repository, version).
 _ROBOLECTRIC = {
     24: ("org_robolectric_android_all_instrumented_7_0_0_r1_robolectric_r1_i7", "7.0.0_r1-robolectric-r1-i7"),
@@ -235,7 +234,7 @@ def _unit_tests(
     classes = test_class_list("test_classes", ":test_lib")
 
     flags = _TEST_JVM_FLAGS + ["-Dsimee.test.classes=$(rlocationpath %s)" % classes] + jvm_flags
-    data = [classes, "//:ondevice_test_data"] + native.glob(["**"], exclude = ["build/**", ".gradle/**", ".kotlin/**", "BUILD.bazel"]) + test_data
+    data = [classes, "//:ondevice_test_data"] + native.glob(["**"], exclude = ["build/**", "BUILD.bazel"]) + test_data
     tags = ["manual"] if manual else []
     if android:
         props, jars = _robolectric_deps("robolectric_deps", robolectric_sdks or [MIN_SDK])
@@ -312,7 +311,7 @@ def android_jvm_module(
         shards = 1,
         tests_manual = False,
         visibility = ["//visibility:public"]):
-    """A Kotlin/JVM module (automobile.kotlin-common with kotlin("jvm")).
+    """A Kotlin/JVM module.
 
     Args:
       name: the library's name; defaults to the package's directory name.
@@ -329,7 +328,7 @@ def android_jvm_module(
       junit_platform: whether Gradle's test task uses the JUnit Platform (useJUnitPlatform()),
         which picks kotlin-test's JUnit 5 flavor.
       shards: how many JVMs run the tests.
-      tests_manual: run the tests only when named (CI's Gradle job didn't run them).
+      tests_manual: run the tests only when named (CI doesn't).
       visibility: who may depend on the library.
     """
     name = name or _module_name()
@@ -413,7 +412,7 @@ def android_lib_module(
         shards = 1,
         tests_manual = False,
         visibility = ["//visibility:public"]):
-    """An Android library module (automobile.android-library).
+    """An Android library module.
 
     Args:
       package: the module's namespace (its R and BuildConfig package).
@@ -438,7 +437,7 @@ def android_lib_module(
       test_data: files outside the module its tests read.
       test_jvm_flags: extra JVM flags for the tests.
       shards: how many JVMs run the tests.
-      tests_manual: run the tests only when named (CI's Gradle job didn't run them).
+      tests_manual: run the tests only when named (CI doesn't).
       visibility: who may depend on the library.
     """
     name = name or _module_name()
@@ -546,7 +545,7 @@ def android_app_module(
       test_data: files outside the module its tests read.
       test_jvm_flags: extra JVM flags for the tests.
       shards: how many JVMs run the tests.
-      tests_manual: run the tests only when named (CI's Gradle job didn't run them).
+      tests_manual: run the tests only when named (CI doesn't).
     """
     name = name or _module_name()
     plugins = _plugins(compose, serialization)
