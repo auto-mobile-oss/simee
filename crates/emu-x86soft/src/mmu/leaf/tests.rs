@@ -65,8 +65,8 @@ fn what_an_entry_needs_is_what_the_walk_does() {
             let bits = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
             // Two tables on the way, with each right or without.
             for way in all(&[1, 2, 4, 8, 16, 32]) {
-                let above =
-                    [way & 7, way >> 3].map(|n| (n & 1) * WRITABLE | (n >> 1 & 1) * USER | (n >> 2) * NO_EXECUTE | PRESENT | ACCESSED);
+                let some = |n: u64| [WRITABLE, USER, NO_EXECUTE].iter().enumerate().map(|(i, bit)| (n >> i & 1) * bit).sum::<u64>();
+                let above = [way & 7, way >> 3].map(|n| some(n) | PRESENT | ACCESSED);
                 let (mut at, mut rights) = (Cursor { table: 0x1000, level: 3, writable: true, user: true, no_execute: false }, Way::ROOT);
                 for entry in above {
                     // An entry with XD may be a reserved one, and then no way leads through it.

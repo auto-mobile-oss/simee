@@ -60,12 +60,12 @@ fn compare(huge_pages: bool) -> ([u32; 3], u32) {
         let directory = tree + (3 + gib) * TOP;
         match random(14) {
             0..=2 => {
-                let value = 0x4_0000 + (random(16) << 12) | bits(&mut random);
+                let value = (0x4_0000 + (random(16) << 12)) | bits(&mut random);
                 word(LEAVES[random(3) as usize] + small * 8).store(value, Ordering::Release);
             }
             3 => {
                 let up = |random: &mut dyn FnMut(u64) -> u64| {
-                    if random(12) == 0 { bits(random) } else { PRESENT | WRITABLE | USER | ACCESSED | random(2) * GLOBAL }
+                    if random(12) == 0 { bits(random) } else { PRESENT | WRITABLE | USER | ACCESSED | (random(2) * GLOBAL) }
                 };
                 word(tree).store(pml4 | up(&mut random), Ordering::Release);
                 word(pml4).store(pdpt | up(&mut random), Ordering::Release);

@@ -346,8 +346,8 @@ enum Way {
     Counts,
     /// A word for each slot, compared one by one.
     Words,
-    /// By two.
-    Sse2,
+    /// Without a branch, which the compiler makes SSE2 of.
+    Lanes,
 }
 
 struct Scan<const WAY: usize> {
@@ -358,7 +358,7 @@ struct Scan<const WAY: usize> {
 }
 
 impl<const WAY: usize> Scan<WAY> {
-    const WAY: Way = [Way::Half, Way::Counts, Way::Words, Way::Sse2][WAY];
+    const WAY: Way = [Way::Half, Way::Counts, Way::Words, Way::Lanes][WAY];
 
     fn new() -> Self {
         Scan { tlb: Tlb::new(), counts: Box::new([0; 4096]), larger: Box::new([0; SLOTS]) }
@@ -384,7 +384,7 @@ impl<const WAY: usize> Scan<WAY> {
                     self.counts[Self::count(page.size, va)] += 1;
                 }
             }
-            Way::Words | Way::Sse2 => {
+            Way::Words | Way::Lanes => {
                 let huge = u64::from(page.size == Size::Huge) << 20;
                 let space = self.tlb.slots[at].space;
                 assert!(space < 1 << 20);
@@ -420,15 +420,12 @@ impl<const WAY: usize> Scan<WAY> {
                     *slot = EMPTY;
                 }
             }
-            Way::Words | Way::Sse2 => {
+            Way::Words | Way::Lanes => {
                 let global = if global_too { global } else { space };
                 let (large, huge) = (va & !offset_mask(Size::Large), va & !offset_mask(Size::Huge) | 1 << 20);
                 let wanted = [large | space, large | global, huge | space, huge | global];
                 for (words, slots) in self.larger.chunks_exact_mut(8).zip(self.tlb.slots.chunks_exact_mut(8)) {
-                    #[cfg(target_arch = "x86_64")]
-                    let any = if Self::WAY == Way::Sse2 { any_of_sse2(words, wanted) } else { any_of(words, wanted) };
-                    #[cfg(not(target_arch = "x86_64"))]
-                    let any = any_of(words, wanted);
+                    let any = if Self::WAY == Way::Lanes { any_of(words, wanted) } else { first_of(words, wanted) };
                     if any {
                         for (word, slot) in words.iter_mut().zip(slots).filter(|(w, _)| wanted.contains(w)) {
                             (*word, *slot) = (0, EMPTY);
@@ -448,20 +445,8 @@ fn any_of(words: &[u64], wanted: [u64; 4]) -> bool {
     words.iter().fold(false, |any, w| any | (*w == wanted[0]) | (*w == wanted[1]) | (*w == wanted[2]) | (*w == wanted[3]))
 }
 
-#[cfg(target_arch = "x86_64")]
-fn any_of_sse2(words: &[u64], wanted: [u64; 4]) -> bool {
-    use std::arch::x86_64::*;
-    let wanted = wanted.map(|w| _mm_set1_epi64x(w as i64));
-    let mut any = _mm_setzero_si128();
-    for two in words.chunks_exact(2) {
-        let two = _mm_set_epi64x(two[1] as i64, two[0] as i64);
-        for w in wanted {
-            // Both halves of a word have to be equal.
-            let halves = _mm_cmpeq_epi32(two, w);
-            any = _mm_or_si128(any, _mm_and_si128(halves, _mm_shuffle_epi32::<0b10_11_00_01>(halves)));
-        }
-    }
-    _mm_movemask_epi8(any) != 0
+fn first_of(words: &[u64], wanted: [u64; 4]) -> bool {
+    words.iter().any(|w| wanted.contains(w))
 }
 
 trait Finds<'a> {
@@ -682,7 +667,7 @@ fn simd_speed_of_a_boots_questions() {
         arm("half of the slots", Part::Tlb, Scan::<0>::new(), NoFinds, small),
         arm("4096 counts", Part::Tlb, Scan::<1>::new(), NoFinds, small),
         arm("words", Part::Tlb, Scan::<2>::new(), NoFinds, small),
-        arm("words, SSE2", Part::Tlb, Scan::<3>::new(), NoFinds, small),
+        arm("words, without branches", Part::Tlb, Scan::<3>::new(), NoFinds, small),
         arm("a table for each size", Part::Tlb, tlb::Tlb::new(), NoFinds, small),
         arm("a table for each size, in turn", Part::Tlb, InTurn(tlb::Tlb::new()), NoFinds, small),
     ];
