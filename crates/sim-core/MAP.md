@@ -207,6 +207,7 @@
 - `logcat.rs` (logcat filter specs (`tag:priority ... *:priority`) as logcat reads them: a tag's own rule wins, then `*`'s, and with no `*` every priority shows)
 - `logline.rs` (a recording's log lines: logcat `-v threadtime,monotonic|epoch,usec` and `log stream --style ndjson` parsed, multi-line messages joined, stamps mapped onto the recording clock with the 2 s skew rule, the tap's bounded staging queue; #1042)
 - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468)
+- `manufacturer.rs` (phone makers as `manufacturer_profile` composes them, #2484: keyboard, kill profile and display by oem, the evidence for each and what no stock device shows)
 - `media.rs` (`add_media`, #163: photos and videos from host files put into a device's library; which files are images or videos (extension and first bytes agree), which formats each platform takes, safe file names and the Android album directory)
 - `media_session.rs` (`dumpsys media_session`, #3638: sessions with package, tag, user, active flag, playback state and code, position, speed and action bits (u64), metadata description, and the media button session, from API 30's bare codes and API 33+'s names; the dispatch outcome rule: whether a transport key changed the handling session's state and the key that undoes it, none for `next`/`previous`)
 - `motion_inject.rs` (the guest agent's `motion` requests, #4785: a mouse hover, and a pen tap or stroke with a tilt)

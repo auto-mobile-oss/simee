@@ -1044,6 +1044,20 @@ enum Cmd {
         #[arg(long)]
         set: Option<String>,
     },
+    /// A phone maker's keyboard, battery manager and display on a stock Android device: `manufacturer-profile
+    /// <device> apply samsung-oneui --app com.example.app`; `list`, `describe <oem>`, `reset`.
+    ManufacturerProfile {
+        device: String,
+        /// list, describe, apply or reset.
+        action: String,
+        oem: Option<String>,
+        /// The app the battery manager acts on.
+        #[arg(long)]
+        app: Option<String>,
+        /// An ability the test needs, such as knox; repeat for more. One a stock device lacks is refused.
+        #[arg(long)]
+        requires: Vec<String>,
+    },
     /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
     /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
     Key {
@@ -4616,6 +4630,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Button { device, button, hold } => {
             call("button", json!({"device": device, "button": button, "hold_ms": hold}))?;
             input = true;
+        }
+        Cmd::ManufacturerProfile { device, action, oem, app, requires } => {
+            let requires = (!requires.is_empty()).then_some(requires);
+            let params = json!({"device": device, "action": action, "oem": oem, "bundle_id": app, "requires": requires});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("manufacturer_profile", params)?)?)?;
         }
         Cmd::KeyboardProfiles { device, set } => {
             let r = call("keyboard_profiles", json!({"device": device, "set": set}))?;
@@ -8265,6 +8284,7 @@ mod tests {
             "system",
             "clock",
             "content",
+            "manufacturer_profile",
             "seed",
             "device_resources",
             "ime",

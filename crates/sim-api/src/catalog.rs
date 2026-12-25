@@ -298,7 +298,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" | "port_reverse" => Set,
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
-        "fault" | "integrity" => Danger,
+        // `manufacturer_profile` runs a kill profile (#2484), as `fault` does.
+        "fault" | "integrity" | "manufacturer_profile" => Danger,
         "fault_state" => Read,
         // Overrides an app's compat changes (and stops it); `action: list` only reads.
         "app_compat" => Set,
@@ -478,6 +479,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "prototype"
         && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event" | "list_saved"))
     {
+        return Some(Effect::Read);
+    }
+    if method == "manufacturer_profile" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("list" | "describe")) {
         return Some(Effect::Read);
     }
     if method == "keyboard_profiles" && params.get("set").is_none_or(serde_json::Value::is_null) {
@@ -851,6 +855,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault"
         | "fault_state"
         | "integrity"
+        | "manufacturer_profile"
         | "app_compat"
         | "app_ops"
         | "notification_policy"

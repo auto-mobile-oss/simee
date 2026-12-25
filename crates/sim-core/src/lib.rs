@@ -223,6 +223,7 @@ pub mod log_stream;
 pub mod logcat;
 pub mod logline;
 pub mod logview;
+pub mod manufacturer;
 pub mod media;
 pub mod media_session;
 // Not on wasm: it builds on the perf store's records.

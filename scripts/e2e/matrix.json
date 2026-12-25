@@ -83,6 +83,7 @@
     {"method": "fault_state", "phase": "read", "params": {"device": "{device}"}},
     {"method": "integrity", "phase": "read", "params": {"device": "{device}"}},
     {"method": "connectivity", "phase": "read", "params": {"device": "{device}"}},
+    {"method": "manufacturer_profile", "phase": "read", "params": {"device": "{device}", "action": "list"}},
     {"method": "display_profile", "phase": "read", "params": {"device": "{device}"}},
     {"method": "system", "phase": "read", "params": {"device": "{device}"}},
     {"method": "audio_state", "phase": "read", "params": {"device": "{device}"}},

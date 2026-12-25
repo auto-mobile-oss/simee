@@ -168,6 +168,7 @@ mod launchctl_helper;
 mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
+mod manufacturer_profile;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
