@@ -41,6 +41,22 @@ struct State {
     id: u8,
     regsel: u8,
     pins: [Pin; PINS],
+    sends: [Sends; PINS],
+}
+
+/// What an input needs to know when a CPU's no to its interrupt arrives, which others may have overtaken.
+#[derive(Clone, Copy, Default)]
+struct Sends {
+    count: u64,
+    /// The guest wrote the entry or the device set the line since the last send.
+    changed: bool,
+}
+
+/// An interrupt on its way to a CPU: the `nth` of input `pin`.
+struct Sent {
+    pin: usize,
+    nth: u64,
+    irq: Interrupt,
 }
 
 /// The IOAPIC. Shared by the MMIO bus and every [`gsi`](Ioapic::gsi) line into it.
@@ -94,7 +110,10 @@ impl State {
 impl Ioapic {
     /// An IOAPIC with every entry masked (its reset state), delivering through `out`.
     pub fn new(out: Arc<dyn Inject>) -> Ioapic {
-        Ioapic { state: Mutex::new(State { id: IOAPIC_ID, regsel: 0, pins: [emu_ioapic::reset(); PINS] }), out }
+        Ioapic {
+            state: Mutex::new(State { id: IOAPIC_ID, regsel: 0, pins: [emu_ioapic::reset(); PINS], sends: [Sends::default(); PINS] }),
+            out,
+        }
     }
 
     /// A device's line into input `n`: the x86 counterpart of the GIC's `spi(intid)`.
@@ -111,7 +130,7 @@ impl Ioapic {
         let out = {
             let mut s = locked(&self.state);
             let step = emu_ioapic::set_line(s.pins[pin], level);
-            s.take(pin, step)
+            s.change(pin, step)
         };
         self.deliver(out);
     }
@@ -163,7 +182,7 @@ impl MmioDevice for Ioapic {
                         self.out.route(u32::from(pin), irq.level.then_some(irq));
                     }
                     // Unmasking can send what is pending.
-                    let out = s.take(i, emu_ioapic::service(written));
+                    let out = s.change(i, emu_ioapic::service(written));
                     drop(s);
                     self.deliver(out);
                 }
