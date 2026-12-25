@@ -367,7 +367,7 @@ impl Drop for Claim<'_> {
 /// The steps of [`Grace::exclusive`] one at a time, for the Tear models (`tear/src/x86cache.rs`).
 #[cfg(feature = "tear")]
 impl<'a> Grace {
-    pub fn startclaim(&'a self, cpu: Option<usize>) -> Claim<'a> {
+    pub fn start_claim(&'a self, cpu: Option<usize>) -> Claim<'a> {
         self.claim(cpu)
     }
 
