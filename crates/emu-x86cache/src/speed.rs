@@ -27,7 +27,7 @@ const PAGES: u64 = 1 << 16;
 /// Block `n` of many: 20 a page of 48 bytes each, as an Android guest's pages of code are.
 fn key(n: u64) -> Key {
     let page = n / 20 % PAGES;
-    Key { pc: 0x7f12_0000_0000 + (n / 20 << 12) + n % 20 * 48, frame: page << 12, mode: CodeMode(0x4e) }
+    Key { pc: 0x7f12_0000_0000 + ((n / 20) << 12) + n % 20 * 48, frame: page << 12, mode: CodeMode(0x4e) }
 }
 
 fn unit(next: u64) -> Unit {

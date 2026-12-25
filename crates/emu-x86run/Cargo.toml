@@ -27,6 +27,10 @@ thiserror.workspace = true
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
+emu-x86dec.workspace = true
+emu-x86interp.workspace = true
+
 # The translator's unsafe boundary: every block carries a SAFETY comment.
 [lints.rust]
 unused_must_use = "deny"

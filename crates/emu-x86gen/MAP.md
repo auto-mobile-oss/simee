@@ -3,8 +3,9 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The code generator of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 1 to 3
-and 8): guest code in, host bytes out, run nowhere here. Not built yet: `generate` leaves every block to
-the interpreter, and all modules but `lib.rs` are empty, for the piece that owns each.
+and 8): guest code in, host bytes out, run nowhere here. 64-bit code only. Not built yet: `group.rs` and
+`vector.rs`, which are empty, for the piece that owns each. `crates/emu-x86run/tests/generated.rs` runs what it makes
+against the interpreter.
 
 - `alu.rs` (integer arithmetic, logic, shifts, multiply and divide)
 - `emit.rs` (host instructions as bytes, labels and the block being built)

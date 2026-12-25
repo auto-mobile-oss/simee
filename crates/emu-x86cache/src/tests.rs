@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
@@ -53,8 +53,8 @@ impl Machine {
 
 impl Host for Machine {
     fn write(&self, at: u32, code: &[u8]) {
-        for (i, w) in code.chunks_exact(4).enumerate() {
-            self.code[at as usize / 4 + i].store(u32::from_le_bytes(w.try_into().expect("4 bytes")), Relaxed);
+        for (i, w) in code.as_chunks().0.iter().enumerate() {
+            self.code[at as usize / 4 + i].store(u32::from_le_bytes(*w), Relaxed);
         }
     }
     fn patch(&self, p: Patch) {
@@ -271,7 +271,7 @@ fn eviction_empties_the_oldest_region_only() {
     let more = Key { pc: VA + 0x1000 + 17, ..k(0) };
     assert_eq!(r.cache.publish(&source, &more, &u(0), &r.m), Err(Refused::Full));
 
-    assert_eq!(r.evict().gone(), &[0..4096]);
+    assert!(r.evict().gone().iter().eq(std::iter::once(&(0..4096))));
     assert_eq!(r.find(&k(0)), None);
     for i in 1..16 {
         let at = r.entry(&k(i));
@@ -402,6 +402,57 @@ fn a_tag_set_late_is_not_forgotten() {
     assert!(!tag.load(Relaxed), "a store through it would go unseen");
 }
 
+/// The page's marks go while a translation still waits, and a vCPU gets a tag again.
+#[test]
+fn a_tag_set_during_a_wait_is_not_forgotten() {
+    let r = Rig::new(1 << 16);
+    let tag = &r.m.tags[1][1];
+    assert!(r.cache.allow_writes(0x1000, || ()));
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let Err(first) = r.cache.watch(0x1000, 1).clear(&r.cache, &r.grace, Some(0), &r.m).done(&r.cache) else {
+        panic!("vCPU 1 may have a store on its way")
+    };
+    let _ = r.cache.store(0x1000, 1, &r.m, || ());
+    assert!(r.cache.allow_writes(0x1000, || tag.store(true, Relaxed)), "nothing there is code");
+    drop(inside);
+    assert!(first.done(&r.cache).is_ok());
+    let _source = r.source(0x1000, 1);
+    assert!(!tag.load(Relaxed), "a store through it would go unseen");
+}
+
+/// Runs `a(i)` and `b(i)` at the same moment on two threads, for each round `i`. What they return beside the answer is
+/// dropped when both are through. In how many rounds both answers were "no": each writes, then looks for
+/// what the other wrote, and without a fence between the two neither may see it.
+pub fn both_missed<A, B>(a: impl Fn(usize) -> (bool, A) + Sync, b: impl Fn(usize) -> (bool, B) + Sync) -> usize {
+    fn run<T>(at: &[AtomicUsize; 2], me: usize, f: impl Fn(usize) -> (bool, T)) -> Vec<bool> {
+        let meet = |n: usize| {
+            at[me].store(n, Release);
+            let mut spins = 0;
+            while at[1 - me].load(Acquire) < n {
+                spins += 1;
+                if spins % 10_000 == 0 { std::thread::yield_now() } else { std::hint::spin_loop() }
+            }
+        };
+        let round = |i: usize| {
+            meet(2 * i + 1);
+            // Neither is always first.
+            (0..i / [1, 16][me] % 16).for_each(|n| _ = std::hint::black_box(n));
+            let (saw, _held) = f(i);
+            meet(2 * i + 2);
+            saw
+        };
+        (0..ROUNDS).map(round).collect()
+    }
+    let at = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| run(&at, 0, a));
+        (run(&at, 1, b), a.join().expect("no panic"))
+    });
+    a.iter().zip(&b).filter(|(a, b)| !**a && !**b).count()
+}
+
+pub const ROUNDS: usize = 300_000;
+
 /// What the cache should be, kept the slow way.
 #[derive(Clone)]
 struct Known {
@@ -454,7 +505,7 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                             let region = order.remove(0);
                             evictions += 1;
                             all_retired += std::mem::take(&mut retired);
-                            assert_eq!(r.evict().gone(), &[region * 4096..(region + 1) * 4096]);
+                            assert!(r.evict().gone().iter().eq(std::iter::once(&(region * 4096..(region + 1) * 4096))));
                             let gone: Vec<BlockId> = known.iter().filter(|b| b.entry / 4096 == region).map(|b| b.id).collect();
                             known.retain(|b| b.entry / 4096 != region);
                             unlink(&mut known, &gone);
@@ -662,9 +713,9 @@ fn no_vcpu_enters_an_old_block() {
         }
     });
     let inside = grace.enter(0).expect("nobody is left to stop it");
-    for l in 0..LINES {
+    for (l, stored) in ram.iter().enumerate() {
         if let Some(b) = cache.find(&inside, &key(l)) {
-            assert_eq!(u64::from(m.word(b.entry + 12)), ram[l].load(Relaxed), "line {l}: a store went unseen");
+            assert_eq!(u64::from(m.word(b.entry + 12)), stored.load(Relaxed), "line {l}: a store went unseen");
         }
     }
     let counts = [&evictions, &fast, &linked_up].map(|c| c.load(Relaxed));

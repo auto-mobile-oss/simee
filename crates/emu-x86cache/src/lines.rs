@@ -118,3 +118,42 @@ impl Lines {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{ROUNDS, both_missed};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_tag_or_a_mark_is_seen_by_the_other_side() {
+        let lines = Lines::new(ROUNDS);
+        let frame = |i: usize| i as u64 * 4096;
+        let tags: Vec<AtomicBool> = (0..ROUNDS).map(|_| AtomicBool::new(false)).collect();
+        // The `tagged` bit is there already: setting it would be a fence of its own on x86.
+        assert!((0..ROUNDS).all(|i| lines.allow_writes(frame(i), || ())));
+        let translator = |i| {
+            lines.mark(frame(i), 1);
+            (tags[i].load(Relaxed), ())
+        };
+        let vcpu = |i| (!lines.allow_writes(frame(i), || tags[i].store(true, Relaxed)), ());
+        assert_eq!(both_missed(translator, vcpu), 0, "tags stayed on pages of code");
+    }
+
+    #[test]
+    fn a_store_or_a_mark_is_seen_by_the_other_side() {
+        let lines = Lines::new(ROUNDS);
+        let frame = |i: usize| i as u64 * 4096;
+        let ram: Vec<AtomicBool> = (0..ROUNDS).map(|_| AtomicBool::new(false)).collect();
+        lines.get(frame(ROUNDS - 1));
+        let translator = |i| {
+            lines.mark(frame(i), 1);
+            (ram[i].load(Relaxed), ())
+        };
+        let vcpu = |i: usize| {
+            ram[i].store(true, Relaxed);
+            (lines.get_after_store(frame(i)) != 0, ())
+        };
+        assert_eq!(both_missed(translator, vcpu), 0, "stores went unseen");
+    }
+}
