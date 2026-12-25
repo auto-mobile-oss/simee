@@ -26,9 +26,11 @@ const RECORD_FILE: &str = "haptics.json";
 /// What a recording can't see, on every image.
 const LIMITS: &[&str] = &[
     "the vibrator service keeps a bounded history (per usage from API 31), so a long recording loses its oldest events",
-    "API 30 prints times to the second: at_ms is rounded down to it, and an event in the mark's own second counts",
     "the dump prints no year or UTC offset: the year is the latest one that puts an event no later than the read, and a zone or DST change since start is corrected by the offset at start",
 ];
+
+/// What an API 30 answer adds when its times are the text dump's.
+const TO_THE_SECOND: &str = "these times are to the second: at_ms is rounded down to it, and an event in the mark's own second counts";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -86,10 +88,17 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, action: Action, app: Opti
     if code.is_some_and(|c| c != 0) || out.starts_with("Can't find service") {
         return Err(format!("haptics: `{source}` failed: {}", out.lines().next().unwrap_or("").trim()));
     }
-    // Read after the dump, so no event in it is later than this clock.
-    let now = guest_now(sh)?;
-    let dump = haptics::parse_dump(&out);
     let mut limits: Vec<String> = LIMITS.iter().map(|l| (*l).to_owned()).collect();
+    let (now, dump) = if api <= 30 {
+        let (now, timed) = with_exact_times(sh, &out)?;
+        if timed.is_none() {
+            limits.push(TO_THE_SECOND.to_owned());
+        }
+        (now, timed.unwrap_or_else(|| haptics::parse_dump(&out)))
+    } else {
+        // Read after the dump, so no event in it is later than this clock.
+        (guest_now(sh)?, haptics::parse_dump(&out))
+    };
     if dump.unparsed > 0 {
         let first = dump.unparsed_lines.join(" // ");
         if dump.events.is_empty() {
@@ -129,6 +138,15 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, action: Action, app: Opti
         answer["unparsed_lines"] = json!(dump.unparsed_lines);
     }
     Ok(answer)
+}
+
+/// API 30's history `text` with the exact times of the service's binary dump, and the guest's clock
+/// after both; None when the service has no such dump or vibrated in between.
+fn with_exact_times(sh: &impl Shell, text: &str) -> Result<(Mark, Option<haptics::Parsed>), String> {
+    let (out, code) = sh.run(&["sh".to_owned(), "-c".to_owned(), haptics::TIMES_SCRIPT.to_owned()])?;
+    let now = guest_now(sh)?;
+    let times = haptics::exact_times(&out).filter(|_| code == Some(0));
+    Ok((now, times.and_then(|t| haptics::parse_timed(text, &t, &now))))
 }
 
 /// The guest's clock and UTC offset now.
@@ -183,11 +201,13 @@ mod tests {
         now: &'static str,
         later: &'static str,
         dump: &'static str,
+        /// API 30's binary dump.
+        times: &'static str,
     }
 
     impl Guest {
         fn new(now: &'static str, later: &'static str, dump: &'static str) -> Guest {
-            Guest { seen: RefCell::default(), now, later, dump }
+            Guest { seen: RefCell::default(), now, later, dump, times: "" }
         }
     }
 
@@ -201,6 +221,7 @@ mod tests {
                 }
                 "dumpsys" => Ok((self.dump.to_owned(), Some(0))),
                 "getprop" => Ok(("36\n".into(), Some(0))),
+                "sh" => Ok((self.times.to_owned(), Some(0))),
                 other => Err(format!("unexpected {other}")),
             }
         }
@@ -252,6 +273,26 @@ mod tests {
         assert_eq!(g.seen.borrow()[0], "getprop ro.build.version.sdk", "an unknown API level is read first");
         let read = apply(&g, Some(30), Action::Read, None, &record).expect("read");
         assert_eq!(read["source"], "dumpsys vibrator");
+    }
+
+    #[test]
+    fn api_30_reads_a_guest_in_french_to_the_millisecond() {
+        let d = dir("french");
+        let record = d.join(RECORD_FILE);
+        let (dump, rest) = include_str!("../../sim-core/testdata/dumpsys-vibrator-api30-fr.txt").split_once("--proto\n").expect("dumps");
+        let times = rest.lines().next().expect("times");
+        let start = "2026-12-25T09:27:20.000-0600";
+        let g = Guest { times, ..Guest::new(start, "2026-12-25T09:40:00.000-0600", dump) };
+        apply(&g, Some(30), Action::Start, None, &record).expect("start");
+        let read = apply(&g, Some(30), Action::Read, None, &record).expect("read");
+        assert_eq!((read["count"].as_u64(), read["unparsed"].as_u64()), (Some(2), Some(0)), "{read}");
+        assert!(read["events"][0]["at_ms"].as_u64().is_some_and(|ms| (3000..4000).contains(&ms) && ms != 3000), "{read}");
+        assert!(!read["limits"].to_string().contains("to the second"));
+        // Without the binary dump the text is all there is, and it can't be read.
+        let g = Guest { times: "", ..Guest::new(start, "2026-12-25T09:40:00.000-0600", dump) };
+        apply(&g, Some(30), Action::Start, None, &record).expect("start");
+        let err = apply(&g, Some(30), Action::Read, None, &record).expect_err("not count: 0");
+        assert!(err.contains("3 history line"), "{err}");
     }
 
     #[test]
