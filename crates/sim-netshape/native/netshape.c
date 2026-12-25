@@ -1471,6 +1471,38 @@ static int my_getaddrinfo(const char *node, const char *service, const struct ad
 }
 DYLD_INTERPOSE(my_getaddrinfo, getaddrinfo)
 
+// DNSServiceGetAddrInfo (dns_sd), used by CFNetwork/Network.framework resolvers in some paths.
+typedef void *DNSServiceRef;
+typedef void (*DNSServiceGetAddrInfoReply)(DNSServiceRef, uint32_t, uint32_t, int32_t, const char *, const struct sockaddr *, uint32_t, void *);
+typedef struct {
+    DNSServiceGetAddrInfoReply reply;
+    void *context;
+    double delay; // seconds to hold the first answer (one round trip)
+    char asked[]; // the name looked up, "" when there was none
+} dns_ctx_t;
+/// What dns_reply needs of a lookup of `host`, or NULL. Lives as long as the query; small and rare.
+static dns_ctx_t *dns_ask(const char *host, DNSServiceGetAddrInfoReply reply, void *context, double delay) {
+    size_t len = host ? strlen(host) : 0;
+    dns_ctx_t *c = reply ? malloc(sizeof *c + len + 1) : NULL;
+    if (!c) return NULL;
+    c->reply = reply;
+    c->context = context;
+    c->delay = delay;
+    memcpy(c->asked, host ? host : "", len + 1);
+    return c;
+}
+/// `host` is the name the address belongs to: for an alias (CNAME) the one it leads to, not the one the
+/// app asked for, which is what rules name (#5072).
+static void dns_reply(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t err, const char *host, const struct sockaddr *addr, uint32_t ttl, void *ctx) {
+    dns_ctx_t *c = ctx;
+    if (c->delay > 0) {
+        sleep_s(c->delay);
+        c->delay = 0;
+    }
+    if (err == 0) learn(*c->asked ? c->asked : host, addr);
+    c->reply(ref, flags, ifi, err, host, addr, ttl, c->context);
+}
+
 #ifdef NETSHAPE_INJECTED
 
 static int my_connectx(int fd, const sa_endpoints_t *ep, sae_associd_t aid, unsigned int flags, const struct iovec *iov,
@@ -1560,24 +1592,7 @@ static ssize_t my_recvmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, 
 }
 DYLD_INTERPOSE(my_recvmsg_x, recvmsg_x)
 
-// DNSServiceGetAddrInfo (dns_sd), used by CFNetwork/Network.framework resolvers in some paths.
-typedef void *DNSServiceRef;
-typedef void (*DNSServiceGetAddrInfoReply)(DNSServiceRef, uint32_t, uint32_t, int32_t, const char *, const struct sockaddr *, uint32_t, void *);
 extern int32_t DNSServiceGetAddrInfo(DNSServiceRef *, uint32_t, uint32_t, uint32_t, const char *, DNSServiceGetAddrInfoReply, void *);
-typedef struct {
-    DNSServiceGetAddrInfoReply reply;
-    void *context;
-    double delay; // seconds to hold the first answer (one round trip)
-} dns_ctx_t;
-static void dns_reply(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t err, const char *host, const struct sockaddr *addr, uint32_t ttl, void *ctx) {
-    dns_ctx_t *c = ctx;
-    if (c->delay > 0) {
-        sleep_s(c->delay);
-        c->delay = 0;
-    }
-    if (err == 0) learn(host, addr);
-    c->reply(ref, flags, ifi, err, host, addr, ttl, c->context);
-}
 #define kDNSServiceErr_NoSuchName (-65538)
 /// Offline or failing (for this name): the query fails up front, as with no network.
 static int dns_blocked(const char *host, uint32_t proto, double *delay) {
@@ -1591,11 +1606,8 @@ static int32_t my_DNSServiceGetAddrInfo(DNSServiceRef *ref, uint32_t flags, uint
     double delay = 0;
     ifi = dns_scope(ifi);
     if (host && ifi != LOCAL_ONLY && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
-    dns_ctx_t *c = malloc(sizeof *c); // lives as long as the query; small and rare
-    if (!c || !reply) return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, reply, ctx);
-    c->reply = reply;
-    c->context = ctx;
-    c->delay = delay;
+    dns_ctx_t *c = dns_ask(host, reply, ctx, delay);
+    if (!c) return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, reply, ctx);
     return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, dns_reply, c);
 }
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfo, DNSServiceGetAddrInfo)
@@ -1606,11 +1618,8 @@ static int32_t my_DNSServiceGetAddrInfoEx(DNSServiceRef *ref, uint32_t flags, ui
     double delay = 0;
     ifi = dns_scope(ifi);
     if (host && ifi != LOCAL_ONLY && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
-    dns_ctx_t *c = malloc(sizeof *c);
-    if (!c || !reply) return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, reply, ctx);
-    c->reply = reply;
-    c->context = ctx;
-    c->delay = delay;
+    dns_ctx_t *c = dns_ask(host, reply, ctx, delay);
+    if (!c) return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, reply, ctx);
     return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, dns_reply, c);
 }
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfoEx, DNSServiceGetAddrInfoEx)

@@ -101,8 +101,16 @@ impl Env for Machine {
         Ok(())
     }
 
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
-        let access = Access { kind: Operation::Write, by: by(s) };
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
+        let access = Access { kind: Operation::Write, by };
         let mut bytes = [0; 16];
         self.get(s, at, access, &mut bytes[..size])?;
         match f(u128::from_le_bytes(bytes)) {
@@ -134,6 +142,9 @@ impl Env for Machine {
         unreachable!()
     }
     fn tsc(&mut self) -> u64 {
+        unreachable!()
+    }
+    fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
