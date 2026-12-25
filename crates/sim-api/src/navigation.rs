@@ -32,8 +32,9 @@ const START_MS: u64 = 300;
 const POLL_MS: u64 = 150;
 /// How long a screen has to stop changing.
 const SETTLE_MS: u64 = 4_000;
-/// How long a started app has to come to the front.
+/// How long a started app has to come to the front, and how long another may stay there first.
 const LAUNCH_MS: u64 = 15_000;
+const COVERED_MS: u64 = 3_000;
 /// AutoMobile's limits: `navigate_to`'s whole call, and the search for a step's element.
 const NAVIGATE_MS: u64 = 30_000;
 const SEARCH: Limits = Limits { max_swipes: Some(8), max_time_ms: 10_000, max_unchanged: 2 };
@@ -259,18 +260,28 @@ impl Nav<'_> {
         Ok((seen, Some(id)))
     }
 
-    /// Brings `app` to the front, started again, and waits for a screen of it.
+    /// Brings `app` to the front, started again, and waits for a screen of it. Android brings the app's
+    /// task forward as it is, with another package's screen on top when the app had opened one
+    /// (Settings' search): that one is closed with Back.
     fn launch(&mut self, app: &str) -> Result<(Seen, String), String> {
         let p = json!({"bundle_id": app, "restart": true});
         self.send("launch", p.as_object().unwrap_or(&Map::new()))?;
         let start = self.io.now_ms();
+        let mut backs = 0;
         loop {
             if let (seen, Some(id)) = self.led_to(None, "launch", &p)?
                 && seen.app() == app
             {
                 return Ok((seen, id));
             }
-            if self.io.now_ms().saturating_sub(start) >= LAUNCH_MS {
+            let waited = self.io.now_ms().saturating_sub(start);
+            if self.platform == Platform::Android && waited >= COVERED_MS * (backs + 1) {
+                backs += 1;
+                if let Some((method, params)) = self.back(None) {
+                    self.send(&method, &params)?;
+                }
+            }
+            if waited >= LAUNCH_MS {
                 return Err(format!("{app} was launched, and isn't in front {} s later", LAUNCH_MS / 1000));
             }
         }
@@ -641,7 +652,14 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
                     if seen.app().is_empty() { "no app" } else { seen.app() }
                 );
             }
-            seen = nav.launch(&app)?.0;
+            // Back closes what the last press opened; a restart is for what that doesn't bring back.
+            seen = match nav.back(Some(&seen.frame)).filter(|_| outside == 1) {
+                Some((method, params)) if nav.send(&method, &params).is_ok() => nav.led_to(None, &method, &json!(params))?.0,
+                _ => match nav.launch(&app) {
+                    Ok((again, _)) => again,
+                    Err(e) => break e,
+                },
+            };
             continue;
         }
         let Some(at) = seen.at.clone() else { continue };
@@ -652,7 +670,10 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
         }
         if e.reset_every.is_some_and(|n| since_reset >= n) {
             since_reset = 0;
-            seen = nav.launch(&app)?.0;
+            seen = match nav.launch(&app) {
+                Ok((again, _)) => again,
+                Err(e) => break e,
+            };
             continue;
         }
         let all = candidates(&seen.frame);
@@ -666,7 +687,10 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
             }
             seen = match nav.back(Some(&seen.frame)) {
                 Some((method, params)) if nav.send(&method, &params).is_ok() => nav.led_to(Some(&seen.frame), &method, &json!(params))?.0,
-                _ => nav.launch(&app)?.0,
+                _ => match nav.launch(&app) {
+                    Ok((again, _)) => again,
+                    Err(e) => break e,
+                },
             };
             continue;
         };

@@ -53,6 +53,11 @@ impl App {
             "Item" => all.push(button("Buy", 300)),
             _ => {}
         }
+        if *top == "Search" {
+            let mut s = screen(all);
+            s["windows"][0]["app"] = json!("search.app");
+            return s;
+        }
         if self.bare {
             all.remove(0);
         }
@@ -91,6 +96,8 @@ impl Io for App {
         }
         self.sent.push((method.to_owned(), call.clone()));
         match method {
+            // The task comes forward with another package's screen still on it.
+            "launch" if self.stack.last() == Some(&"Search") => {}
             "launch" => (self.stack, self.scrolled) = (vec!["Home"], false),
             "button" => drop(self.stack.pop()),
             "swipe" => self.scrolled = !self.scrolled,
@@ -252,4 +259,13 @@ fn a_screen_with_no_title_is_named_by_the_activity_in_front_whatever_the_window_
         "{g}"
     );
     assert_eq!(g["current"], "ListActivity", "{g}");
+}
+
+#[test]
+fn another_packages_screen_on_the_apps_task_is_closed_after_a_launch() {
+    let mut r = Rig::new("nav-covered", &["Home", "Search"]);
+    let found = r.call("explore", json!({"bundle_id": "a.b"})).expect("explored");
+    assert_eq!(found["stopped"], "everything found was tried", "{found}");
+    assert_eq!(found["new_screens"].as_array().map(Vec::len), Some(4), "{found}");
+    assert_eq!(r.sent()[..2], ["launch", "button"]);
 }
