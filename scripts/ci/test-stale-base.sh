@@ -126,6 +126,24 @@ class Explain(unittest.TestCase):
         self.assertIn("at main's head", out)
         self.assertEqual(writes[0][1], "issues/7/comments")
 
+    def test_same_test_in_another_job_and_step_is_mains(self):
+        s = Saved()
+        s.main_run(101, 4, "failure", [("linux-coverage", [EXPORT], "Test under coverage")])
+        s.pr_run([("linux", [EXPORT], "Every workspace test (pull request)")])
+        self.assertIn("red-from-main", explain(s)[0])
+
+    def test_named_tests_with_none_shared_are_unrelated(self):
+        s = Saved()
+        s.main_run(101, 4, "failure", [("linux", [EXPORT], "Test")])
+        s.pr_run([("linux", ["simee-core other::test"], "Test")])
+        self.assertNotIn("red-from-main #7", explain(s)[0])
+
+    def test_a_cut_list_of_tests_leaves_it_to_the_step(self):
+        s = Saved()
+        s.main_run(101, 4, "failure", [("linux", [EXPORT], "Test")])
+        s.pr_run([("linux", [f"simee-a t{n}" for n in range(10)], "Test")])
+        self.assertIn("red-from-main #7", explain(s)[0])
+
     def test_different_job_is_unrelated(self):
         s = main_red_at_base()
         s.pr_run([("lint-test", [])])

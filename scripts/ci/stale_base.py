@@ -14,8 +14,10 @@ failure it didn't cause, and "Re-run failed jobs" tests the same broken base aga
                           the workflow's token starts no CI, so the branch is not updated here.
 
 The unit compared is a job name without its matrix values, plus the steps that failed in it (a
-clippy step failing in `linux` is not main's failing test step). Where both runs have `failed test`
-annotations the failures must also share a test. Main's state at a commit is the verdict of main's
+clippy step failing in `linux` is not main's failing test step). `failed test` annotations
+(scripts/ci/slow-tests.py) come first: a test that failed in both runs is a match whatever its job and step
+are called (main runs most tests in `linux-coverage`, a pull request in `linux`), and a job whose tests are
+all named on both sides with none in common is not one. Main's state at a commit is the verdict of main's
 first finished run that included that commit (runs are coalesced).
 
 Env: REPO, GH_TOKEN, WORKFLOW (default ci.yml); explain: RUN_ID (the PR run); refresh: RUN_ID (the
@@ -39,6 +41,7 @@ PER_PAGE = 100
 MAX_PAGES = 10  # a listing is read this many pages deep: 1000 commits, runs or comments
 VERDICTS = ("success", "failure")
 FAILED = ("failure", "timed_out")
+MAX_NOTES = 10  # GitHub keeps this many errors of a step: that many tests may not be all of them
 AGGREGATE = "ci-ok"  # the job that reports the others; never compared
 
 
@@ -156,22 +159,25 @@ def failures(gh, run_id):
 
 
 def shared(mine, theirs):
-    """The failures of `mine` that `theirs` has too: {job: tests in both}. A job matches only
-    through evidence: a failed step both name, and a failed test both name. Where either side
-    names no steps (or no tests) that evidence is missing and the job name alone decides."""
+    """The failures of `mine` that `theirs` has too: {job: tests in both}. A test that failed in both
+    runs is a match in any job and step. Otherwise the job must be the same one: with every failed
+    test named on both sides none is shared, so it isn't a match; else a failed step both name
+    decides, and where either side names no steps the job name alone."""
     out = {}
+    their_tests = set().union(*(f.tests for f in theirs.values()))
     for job, a in mine.items():
+        both = a.tests & their_tests
+        if both:
+            out[job] = both
+            continue
         b = theirs.get(job)
         if b is None:
             continue
+        if a.tests and b.tests and max(len(a.tests), len(b.tests)) < MAX_NOTES:
+            continue
         if a.steps and b.steps and not a.steps & b.steps:
             continue
-        if a.tests and b.tests:
-            both = a.tests & b.tests
-            if both:
-                out[job] = both
-        else:
-            out[job] = set()
+        out[job] = set()
     return out
 
 
