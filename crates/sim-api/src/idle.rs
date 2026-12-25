@@ -12,6 +12,11 @@
 //! a different app coming to the front is activity: the wait follows it
 //! ([`sim_core::idle::StockCount`], #2622).
 //!
+//! Frames only a system bar drew are not the screen changing (#3938): when a native wait hasn't
+//! ended [`LOOK_AFTER`] in, a thread asks the guest every [`LOOK_EVERY`] which windows drew
+//! ([`sim_core::idle_layers`]), and the wait ends once the bars alone did, naming them in
+//! `ignored`. A wait that times out names what was drawing.
+//!
 //! `criterion: jank` (#4477) swaps what counts as still: not "no frames for `quiet_ms`" but
 //! AutoMobile's reading of the app's `dumpsys gfxinfo` ([`sim_core::frames::JankCriterion`]) held
 //! for `quiet_ms` (60 ms by default), after zeroing the app's stats. It reads gfxinfo, so it is
@@ -20,11 +25,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::idle::{COUNTED, Counted, FirstFrame, HostClock, Still, StockCount};
+use sim_core::idle_layers::{self, Layers};
 
 use crate::params::{opt_bool, opt_u64, str_param};
 
@@ -187,6 +194,120 @@ pub(crate) fn answer(still: &Still) -> Value {
     v
 }
 
+/// How long a native wait goes on before it asks which windows draw: above an ordinary transition,
+/// and [`sim_core::idle::FIRST_FRAME_CAP`], so an input's first frame is never taken for a bar's.
+const LOOK_AFTER: Duration = Duration::from_millis(600);
+
+/// How long between two looks (each runs about 100 ms of `dumpsys` in the guest).
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// The shortest time the bars alone must have drawn: a bar's icon draws a few times a second, so a
+/// 200 ms window holds too few frames to tell it from a slow animation.
+const BARS_ALONE: Duration = Duration::from_millis(500);
+
+/// Reads which windows drew lately; `None` where the guest can't say. Shared with a thread the wait
+/// doesn't join, so a look under way never holds up its end.
+pub(crate) type Look = Arc<dyn Fn() -> Option<Layers> + Send + Sync>;
+
+/// [`Look`] over simee's own adb client.
+pub(crate) fn look(d: &sim_android::Device) -> Look {
+    let d = d.clone();
+    Arc::new(move || {
+        let limits = sim_android::apps::ExecLimits { timeout: Duration::from_secs(5), max_bytes: 1 << 20 };
+        let ran = d.adb_native().ok()?.exec("sh", &["-c".to_owned(), idle_layers::SCRIPT.to_owned()], &[], limits).ok()?;
+        Layers::parse(&ran.stdout)
+    })
+}
+
+/// The frames the guest had posted at each time the count moved.
+#[derive(Default)]
+struct Posted(Vec<(Instant, u64)>);
+
+impl Posted {
+    fn note(&mut self, at: Instant, count: u64) {
+        if self.0.last().is_none_or(|(_, n)| *n != count) {
+            self.0.push((at, count));
+        }
+    }
+
+    /// How many were posted in the `window` before `at`; `None` when it began before the first read.
+    fn within(&self, at: Instant, window: Duration) -> Option<u64> {
+        let count = |t: Instant| self.0.iter().rev().find(|(then, _)| *then <= t).map(|(_, n)| *n);
+        Some(count(at)?.saturating_sub(count(at.checked_sub(window)?)?))
+    }
+}
+
+/// What a wait and the thread that looks for it share.
+#[derive(Default)]
+struct Shared {
+    posted: Mutex<Posted>,
+    /// The bars, once they alone draw.
+    bars: Mutex<Option<Vec<String>>>,
+}
+
+impl Shared {
+    fn posted(&self) -> std::sync::MutexGuard<'_, Posted> {
+        self.posted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bars(&self) -> std::sync::MutexGuard<'_, Option<Vec<String>>> {
+        self.bars.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks until the bars alone draw or the wait is over (`done` hangs up).
+    fn watch(&self, look: &Look, window: Duration, done: &Receiver<()>) {
+        let mut pause = LOOK_AFTER;
+        while done.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+            pause = LOOK_EVERY;
+            let at = Instant::now();
+            let Some(layers) = look() else { continue };
+            // Counted up to when the look began: the guest's clock was read first.
+            let Some(n) = self.posted().within(at, window) else { continue };
+            if let Some(bars) = layers.only_bars(window, n) {
+                *self.bars() = Some(bars);
+                return;
+            }
+        }
+    }
+}
+
+/// The native path's wait: `read` polled until still, or until only the system's bars draw.
+/// Answers the bars it ignored (none when the screen was still).
+fn wait_past_bars(
+    mut read: Reader<'_>,
+    look: &Look,
+    (every, quiet, timeout): (Duration, Duration, Duration),
+    input: Option<Instant>,
+) -> Result<(Still, Vec<String>), String> {
+    const BARS: &str = "only the system bars draw";
+    let begun = Instant::now();
+    let shared = Arc::new(Shared::default());
+    let (over, done) = std::sync::mpsc::channel::<()>();
+    let (looker, theirs) = (look.clone(), shared.clone());
+    std::thread::spawn(move || theirs.watch(&looker, quiet.max(BARS_ALONE), &done));
+    let counted = || {
+        let n = read()?;
+        shared.posted().note(Instant::now(), n);
+        Ok(n)
+    };
+    let stop = || canceled().or_else(|| shared.bars().is_some().then(|| BARS.to_owned()));
+    let ended = sim_core::idle::wait_idle_after(&mut Counted::new(counted, stop, HostClock, every), quiet, timeout, COUNTED, input);
+    drop(over);
+    match ended {
+        Ok(still) => Ok((still, Vec::new())),
+        Err(e) if e == BARS => {
+            let frames = shared.posted().0.len().saturating_sub(1) as u64;
+            let still = Still { waited: begun.elapsed(), frames, hashes: 0, first_frame: FirstFrame::NotAwaited };
+            Ok((still, shared.bars().take().unwrap_or_default()))
+        }
+        Err(e) if e.contains("kept changing") => match look().map(|l| l.drawing(Duration::from_secs(1))) {
+            Some(drew) if !drew.is_empty() => Err(format!("{e}; drawing in the last second: {}", drew.join(", "))),
+            _ => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
 /// Why a wait should end early: the call was canceled.
 fn canceled() -> Option<String> {
     crate::progress::call_canceled().then(|| "canceled: wait_idle was canceled".to_owned())
@@ -266,10 +387,21 @@ pub(crate) fn stock_pick<'a>(
 
 /// Android's `wait_idle` on the path picked: `stamp` is what [`crate::backend::run`] answered
 /// (`backend_used`, `fallback_reason`), carried into the result.
-pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value, input: Option<Instant>) -> Result<Value, String> {
+pub(crate) fn android_wait(picked: Picked<'_>, look: &Look, stamp: Value, p: &Value, input: Option<Instant>) -> Result<Value, String> {
     // Only the stock path names an app whose frames it counts.
     let (quiet, timeout, _) = options(if picked.bundle_id.is_some() { QUIET } else { NATIVE_QUIET }, p)?;
     let read = picked.read.ok_or("wait_idle: no path was picked")?;
+    if picked.bundle_id.is_none() {
+        let (still, ignored) = wait_past_bars(read, look, (picked.every, quiet, timeout), input)?;
+        let mut v = answer(&still);
+        if !ignored.is_empty() {
+            v["ignored"] = json!(ignored);
+        }
+        if let (Value::Object(o), Value::Object(stamp)) = (&mut v, stamp) {
+            o.extend(stamp);
+        }
+        return Ok(v);
+    }
     let mut probe = Counted::new(read, canceled, HostClock, picked.every);
     let still = sim_core::idle::wait_idle_after(&mut probe, quiet, timeout, COUNTED, input).map_err(|e| {
         match (&picked.bundle_id, &picked.missing) {
@@ -307,6 +439,66 @@ mod tests {
         for left in [1, 92, 3000] {
             assert_eq!(read_error("adb: device offline".into(), ms(left), ms(10_000)), Failed("adb: device offline".into()));
         }
+    }
+
+    /// A counter that moves every `step`, from now.
+    fn ticking<'a>(step: Duration) -> Reader<'a> {
+        let begun = Instant::now();
+        Box::new(move || Ok(begun.elapsed().as_millis() as u64 / step.as_millis() as u64))
+    }
+
+    /// What a look sees when `name` shows a frame every 200 ms.
+    fn drawn_by(name: &str) -> Look {
+        let out = format!("10.00 5.00\nL {name}\n{}", [9_500, 9_700, 9_900].map(|t| format!("1 {t}000000 1\n")).concat());
+        Arc::new(move || Layers::parse(&out))
+    }
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_wait_ends_when_only_the_status_bar_draws() {
+        let (still, ignored) =
+            wait_past_bars(ticking(MS(150)), &drawn_by("StatusBar#7"), (MS(5), MS(200), MS(5_000)), None).expect("still");
+        assert_eq!(ignored, ["StatusBar"]);
+        assert!(still.waited >= LOOK_AFTER && still.waited < MS(4_000), "{still:?}");
+        assert!(still.frames > 0, "{still:?}");
+    }
+
+    #[test]
+    fn an_app_that_keeps_drawing_times_out_and_is_named() {
+        let e =
+            wait_past_bars(ticking(MS(150)), &drawn_by("com.example.app/.Main#7"), (MS(5), MS(200), MS(1_200)), None).expect_err("moving");
+        assert!(e.contains("kept changing") && e.contains("com.example.app/.Main (3 frames)"), "{e}");
+        // The bar's frames don't explain a count that moves every 10 ms.
+        let e = wait_past_bars(ticking(MS(10)), &drawn_by("StatusBar#7"), (MS(5), MS(200), MS(1_200)), None).expect_err("moving");
+        assert!(e.contains("StatusBar (3 frames)"), "{e}");
+    }
+
+    #[test]
+    fn a_still_screen_never_asks_the_guest_and_a_guest_that_cannot_say_changes_nothing() {
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = asked.clone();
+        let look: Look = Arc::new(move || {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
+        });
+        let (still, ignored) = wait_past_bars(Box::new(|| Ok(7)), &look, (MS(5), MS(50), MS(1_000)), None).expect("still");
+        assert!(ignored.is_empty() && still.waited < LOOK_AFTER, "{still:?}");
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+        let e = wait_past_bars(ticking(MS(20)), &(Arc::new(|| None) as Look), (MS(5), MS(100), MS(900)), None).expect_err("moving");
+        assert!(e.contains("kept changing") && !e.contains("drawing"), "{e}");
+    }
+
+    #[test]
+    fn posted_frames_are_counted_back_from_a_time_the_reads_cover() {
+        let t = Instant::now();
+        let mut p = Posted::default();
+        for (ms, n) in [(0, 5), (100, 5), (300, 6), (600, 8)] {
+            p.note(t + MS(ms), n);
+        }
+        assert_eq!(p.within(t + MS(700), MS(500)), Some(3));
+        assert_eq!(p.within(t + MS(550), MS(200)), Some(0));
+        assert_eq!(p.within(t + MS(300), MS(500)), None, "it began before the first read");
     }
 
     #[test]

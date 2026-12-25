@@ -186,6 +186,7 @@ pub mod hostfs;
 pub use sim_trace::hprof;
 pub mod http_body;
 pub mod idle;
+pub mod idle_layers;
 pub mod image_features;
 pub mod indigo;
 pub mod initramfs;

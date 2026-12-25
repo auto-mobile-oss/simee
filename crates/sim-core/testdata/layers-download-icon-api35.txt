@@ -1,0 +1,77 @@
+4087.44 15983.09
+L DefaultTaskDisplayArea#632
+
+L ImePlaceholder:13:14#634
+
+L ImeContainer#635
+
+L Display 0 name="Built-in Screen"#667
+
+L Display Overlays#668
+
+L Input Overlays#669
+
+L Accessibility Overlays#670
+
+L home_task_overlay_container#672
+
+L 59b0254 ShellDropTarget#679
+
+L Dim layer#680
+
+L TaskFragment{961958e mode=fullscreen}#741
+
+L Wallpaper BBQ wrapper#689
+2522466930993	2522473628847	2522470115743
+
+L Dim layer#685
+
+L WallpaperWindowToken{47cae7b token=android.os.Binder@6b6660a}#686
+
+L ab15304 com.android.systemui.wallpapers.ImageWallpaper#687
+
+L com.android.systemui.wallpapers.ImageWallpaper#688
+
+L ca0cf92 ScreenDecorOverlay#691
+
+L 7154eef ScreenDecorOverlayBottom#693
+
+L d4df8cd EdgeBackGestureHandler0#697
+
+L 33ba883 NotificationShade#699
+
+L 5a9962c StatusBar#701
+
+L Taskbar#725
+2570778242600	2570806960247	2570778698058
+2570809462183	2570823626913	2570809558016
+2570820188516	2570840293579	2570821215683
+2570873552391	2570873626911	2570873697350
+2570875665141	2570890293577	2570876013558
+
+L StatusBar#703
+4086563276281	4086573566283	4086563938447
+4086709528489	4086723566277	4086710164989
+4086910106989	4086923566269	4086910715281
+4087110034864	4087123566261	4087110870114
+4087311119989	4087323566253	4087311646989
+
+L cb7c148 InputMethod#711
+
+L 25c5266 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity#716
+
+L Input Consumer recents_animation_input_consumer#717
+
+L 2ef4604 Taskbar#719
+
+L edaf1f9 com.android.settings/com.android.settings.Settings#782
+
+L 9d42f9a com.google.android.googlequicksearchbox/com.google.android.googlequicksearchbox.VoiceSearchActivity#792
+
+L com.android.settings/com.android.settings.Settings#811
+3791326410432	3791340244759	3791326717473
+3791343025807	3791356911425	3791343344973
+3791359738848	3791373578091	3791360042932
+3791377125307	3791390244757	3791377438307
+3791392810307	3791406911423	3791393129807
+

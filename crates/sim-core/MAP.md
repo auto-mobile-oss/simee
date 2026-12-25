@@ -166,6 +166,7 @@
 - `host_test.rs` (`host_test`'s results, #4486: the runner's JSON lines read tolerantly, a test that started and never finished, how the process ended (`Completed`, a timeout, an exit with no `done`, a crash), the run in `am instrument`'s shape with its summary line, filter globs and the split of classes over shards; tests in `host_test_tests.rs`)
 - `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows; `hostfs::Unlocking`, a lock file guard that unlocks before it closes)
 - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap)
+- `idle_layers.rs` (#3938: which windows drew an Android screen's last frames, from `SurfaceFlinger`'s per-layer times: whether the system's bars alone did, and the names for a wait that ran out)
 - `idle.rs` (waiting for a still screen (`wait_idle`, #114): returns once no frame has changed the picture for a quiet period, or fails at a timeout)
 - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them)
 - `indigo.rs` (the simulator HID channel's (Indigo) messages simee writes itself because SimulatorKit has no builder: the iPad pointer's motion and buttons and an Apple Pencil contact, each patch checked against SimulatorKit's layout)
