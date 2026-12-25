@@ -54,6 +54,11 @@ def vcpu_thread(emu):
     return best[1:] if best[0] > 100 else None
 
 
+def quota(percent):
+    """1 ms, the least there is, of a period that makes it this share."""
+    return f"1000 {100000 // percent}" if percent < 100 else "max 100000"
+
+
 def slow_down(emu, percent):
     pid, tid = vcpu_thread(emu) or (0, 0)
     if not tid:
@@ -61,7 +66,7 @@ def slow_down(emu, percent):
     if not SLOW.exists():
         subprocess.run(["sudo", "mkdir", str(SLOW)], check=True)
         root(SLOW / "cgroup.type", "threaded")
-    root(SLOW / "cpu.max", f"{percent * 100} 10000")
+    root(SLOW / "cpu.max", quota(percent))
     root("/sys/fs/cgroup/cgroup.procs", pid)
     root(SLOW / "cgroup.threads", tid)
     print(f"  thread {tid} of {pid} has {percent}% of a CPU", flush=True)
@@ -76,7 +81,7 @@ def adb(*args, to=None, seconds=60):
         return "timed out"
 
 
-def boot(name, arm, after):
+def boot(name, arm, after, then=None):
     kind, _, percent = arm.partition("@")
     log, logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
     cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "1", "-no-audio", "-verbose", "-show-kernel"]
@@ -96,6 +101,8 @@ def boot(name, arm, after):
     if took:
         adb("root")
         time.sleep(3)
+        if then:
+            then(emu.pid, kind, logcat)
         with (OUT / f"{name}.dropbox").open("wb") as to:
             adb("shell", "dumpsys dropbox --print | head -c 4000000", to=to, seconds=120)
         for what in ("tombstones", "anr"):
@@ -122,14 +129,124 @@ def boot(name, arm, after):
     print(f"RESULT {json.dumps({'arm': arm, 'boot': name, 'completed': took, **seen})}", flush=True)
 
 
+def lines_after(logcat, at):
+    with logcat.open("rb") as f:
+        f.seek(at)
+        return f.read().decode(errors="replace").splitlines()
+
+
+def await_line(logcat, at, pattern, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        for line in lines_after(logcat, at):
+            if found := re.search(pattern, line):
+                return found
+        time.sleep(0.05)
+    return None
+
+
+def stamp(line):
+    h, m, s = re.match(r"\S+ (\d+):(\d+):([\d.]+)", line).groups()
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def cycle(logcat, setting, look=False):
+    """Starts the boot animation, ends it as SurfaceFlinger does, and says how long it took to go and whether it aborted.
+
+    Times are the guest's, in seconds from the property that ends it."""
+    at = logcat.stat().st_size
+    adb("shell", "setprop service.bootanim.exit 0; setprop ctl.start bootanim")
+    shown = await_line(logcat, at, r" (\d+) +\d+ D BootAnimation: BootAnimationShownTiming", 120)
+    if not shown:
+        print(f"CYCLE {json.dumps({**setting, 'failed': 'never shown'})}", flush=True)
+        adb("shell", "setprop service.bootanim.exit 1")
+        time.sleep(10)
+        return None
+    pid = shown[1]
+    # Longer than the 4 s of a save that starting the animation may have set off.
+    time.sleep(8)
+    maps = adb("shell", f"grep -A1 -E 'libEGL|libGLES|bootanimation' /proc/{pid}/maps")
+    adb("shell", "log -t CRASH ending; setprop service.bootanim.exit 1")
+    if look:
+        with (OUT / f"stacks-{pid}.txt").open("wb") as to:
+            to.write(maps.encode())
+            adb("shell", f"sleep 1; debuggerd -b {pid}", to=to, seconds=120)
+    await_line(logcat, at, rf"Service 'bootanim' \(pid {pid}\) (exited|received)", 180)
+    time.sleep(1)
+    seen, began = {}, None
+    for line in lines_after(logcat, at):
+        if " CRASH " in line and "ending" in line:
+            began = stamp(line)
+        if began is None:
+            continue
+        for what, pattern in (("stop", rf" {pid} +\d+ D BootAnimation: BootAnimationStopTiming"),
+                              ("abort", rf" {pid} +\d+ F libc +: FORTIFY: .*destroyed mutex"),
+                              ("gone", rf"Service 'bootanim' \(pid {pid}\) (exited|received)")):
+            if re.search(pattern, line):
+                seen[what] = round(stamp(line) - began, 3)
+                if what == "gone":
+                    seen["how"] = re.search(r"\) (.*?)( oneshot|$)", line)[1]
+                if what == "abort":
+                    address = int(re.search(r"\((0x[0-9a-f]+)\)", line)[1], 16)
+                    seen["thread"] = int(line.split()[3])
+                    for region in maps.splitlines():
+                        m = re.match(r"([0-9a-f]+)-([0-9a-f]+) (\S+) ([0-9a-f]+) \S+ \d+ *(.*)", region)
+                        if m and int(m[1], 16) <= address < int(m[2], 16):
+                            seen["mutex"] = f"{m[5] or 'no name'} {m[3]}"
+                    bases = [int(m[1], 16) for m in re.finditer(r"(?m)^([0-9a-f]+)-\S+ \S+ 0+ .*/libEGL\.so$", maps)]
+                    if bases:
+                        seen["from libEGL"] = hex(address - bases[0])
+    print(f"CYCLE {json.dumps({**setting, **seen})}", flush=True)
+    return "abort" in seen
+
+
+def hogs(count):
+    adb("shell", "pkill -9 -f [c]rash_hog")
+    if count:
+        adb("shell", f"for i in $(seq {count}); do nohup sh -c 'while :; do :; done' crash_hog < /dev/null > /dev/null 2>&1 & done")
+
+
+def cycles(emu, kind, logcat):
+    """Ends of the boot animation at several speeds, then at the one that aborts most, with and without libEGL's delayed save."""
+    adb("pull", "/system/lib64/libEGL.so", str(OUT / "libEGL.so"))
+    print("  " + adb("shell", "getprop ro.build.fingerprint; getprop ro.egl.blobcache.multifile").strip(), flush=True)
+    settings = [(p, h) for p in ((100, 12, 8, 5) if kind == "kvm" else (100,)) for h in ((0, 4) if kind == "kvm" else (0, 2, 4, 8))]
+    aborts = {}
+
+    def at(percent, load):
+        if kind == "kvm":
+            if percent < 100 and not SLOW.exists():
+                slow_down(emu, percent)
+            if SLOW.exists():
+                root(SLOW / "cpu.max", quota(percent))
+        hogs(load)
+        time.sleep(3)
+
+    for percent, load in settings:
+        at(percent, load)
+        for n in range(6):
+            got = cycle(logcat, {"arm": kind, "percent": percent, "hogs": load}, look=n == 5)
+            aborts[percent, load] = aborts.get((percent, load), 0) + bool(got)
+    percent, load = max(aborts, key=aborts.get)
+    at(percent, load)
+    for n in range(20):
+        multifile = "true" if n % 2 else ""
+        adb("shell", f"setprop debug.egl.blobcache.multifile '{multifile}'")
+        cycle(logcat, {"arm": kind, "percent": percent, "hogs": load, "multifile": bool(multifile)})
+    hogs(0)
+
+
 def main(arm, pairs):
     OUT.mkdir(exist_ok=True)
     avd = Path(os.environ["ANDROID_AVD_HOME"]) / "crash.avd"
-    for n in range(1, pairs + 1):
+    for n in range(1, max(pairs, 1) + 1):
         for stale in (avd, avd.with_suffix(".ini")):
             shutil.rmtree(stale) if stale.is_dir() else stale.unlink(missing_ok=True)
         create = ["./emu", "-create-avd", "crash", "-sysdir", "system-images/android-36/default/x86_64", "-no-golden"]
         subprocess.run(create, check=True, stdout=subprocess.DEVNULL)
+        if not pairs:
+            boot(f"{arm}-cycles", arm, 60, cycles)
+            continue
         for which in ("first", "second"):
             boot(f"{arm.replace('@', '-')}-{which}-{n}", arm, 75)
 
