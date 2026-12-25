@@ -527,7 +527,11 @@ impl Instance {
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(boots)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
-        let plan = self.plan(opts);
+        let mut plan = self.plan(opts);
+        // TEMPORARY, the benchmarks' (#4841): Android's timeouts stretched on simee's own board too, when asked.
+        if let Ok(var) = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV) {
+            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(Some(&var)).map_err(anyhow::Error::msg)?;
+        }
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
