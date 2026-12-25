@@ -230,7 +230,7 @@ impl CodePages {
         }
         // Neighbors are side by side, so the pieces of a page are too.
         let pieces = if self.large >> place(va, 21, 32) & 1 != 0 { 512 } else { 1 };
-        let first = area::page_offset(va) / 4 & !(pieces - 1);
+        let first = (area::page_offset(va) / 4) & !(pieces - 1);
         first..first + pieces
     }
 }
@@ -258,7 +258,12 @@ mod tests {
         for round in 0..20_000 {
             x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
             // Few and then many, and the ends of words often.
-            let i = (x >> 40) as usize % SLOTS & if x >> 60 == 0 { !63 } else { !0 } | if x >> 60 == 1 { 63 } else { 0 };
+            let i = (x >> 40) as usize % SLOTS;
+            let i = match x >> 60 {
+                0 => i & !63,
+                1 => i | 63,
+                _ => i,
+            };
             if (x >> 33) % 20_000 > round {
                 set.add(i);
                 plain.insert(i);

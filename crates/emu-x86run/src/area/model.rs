@@ -148,7 +148,7 @@ fn miss(area: &mut Area, va: u64, user: bool, both: bool, kept: bool) {
 fn address(r: &mut Random) -> u64 {
     let region = [0, 0x7f12_3440_0000, 0x7f12_3460_0000, 0x7f12_7440_0000, KERNEL, KERNEL | 0x20_0000, KERNEL | 0x4000_0000, !0 << 21];
     let region = region[r.next(8) as usize];
-    region | [0, 0x1000, 0x2000, 0x5000, 0x10_0000, 0x1f_f000][r.next(6) as usize] | r.next(64) * 0x41
+    region | [0, 0x1000, 0x2000, 0x5000, 0x10_0000, 0x1f_f000][r.next(6) as usize] | (r.next(64) * 0x41)
 }
 
 fn page(r: &mut Random, va: u64, globals: bool) -> Page {

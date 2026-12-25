@@ -683,21 +683,27 @@ fn simd_speed_owners() {
     }
 }
 
-/// 16 or 32 bytes at a time, as another agent.
+/// 16 bytes at a time, as another agent.
 #[inline(always)]
-unsafe fn copy_wide<const WIDE: bool>(from: *const u8, to: &mut [u8]) {
-    let (end, len) = (to.as_mut_ptr(), to.len());
+unsafe fn copy_16(from: *const u8, to: &mut [u8]) {
     // SAFETY: the bench's memory, and lengths that are a multiple of 32.
     unsafe {
-        if WIDE {
-            asm!("2:", "vmovdqu {v}, [{f} + {i}]", "vmovdqu [{t} + {i}], {v}", "add {i}, 32", "cmp {i}, {n}", "jb 2b", "vzeroupper",
-                 v = out(ymm_reg) _, f = in(reg) from, t = in(reg) end, i = inout(reg) 0usize => _, n = in(reg) len, options(nostack));
-        } else {
-            asm!("2:", "movdqu {v}, [{f} + {i}]", "movdqu {w}, [{f} + {i} + 16]", "movdqu [{t} + {i}], {v}", "movdqu [{t} + {i} + 16], {w}",
-                 "add {i}, 32", "cmp {i}, {n}", "jb 2b",
-                 v = out(xmm_reg) _, w = out(xmm_reg) _, f = in(reg) from, t = in(reg) end, i = inout(reg) 0usize => _, n = in(reg) len, options(nostack));
-        }
+        asm!("2:", "movdqu {v}, [{f} + {i}]", "movdqu {w}, [{f} + {i} + 16]", "movdqu [{t} + {i}], {v}", "movdqu [{t} + {i} + 16], {w}",
+             "add {i}, 32", "cmp {i}, {n}", "jb 2b",
+             v = out(xmm_reg) _, w = out(xmm_reg) _, f = in(reg) from, t = in(reg) to.as_mut_ptr(), i = inout(reg) 0usize => _,
+             n = in(reg) to.len(), options(nostack));
     }
+}
+
+/// And 32.
+#[target_feature(enable = "avx")]
+unsafe fn copy_32(from: *const u8, to: &mut [u8]) {
+    // SAFETY: as above.
+    unsafe {
+        asm!("2:", "vmovdqu {v}, [{f} + {i}]", "vmovdqu [{t} + {i}], {v}", "add {i}, 32", "cmp {i}, {n}", "jb 2b",
+             v = out(ymm_reg) _, f = in(reg) from, t = in(reg) to.as_mut_ptr(), i = inout(reg) 0usize => _, n = in(reg) to.len(), options(nostack));
+    }
+    _mm256_zeroupper();
 }
 
 /// The translator's bytes for a block.
@@ -732,8 +738,8 @@ fn simd_speed_source_bytes() {
                             // SAFETY: inside a page of guest memory, and the bench asks for what the CPU has.
                             unsafe {
                                 match way {
-                                    1 => copy_wide::<false>(from as *const u8, &mut to[..bytes]),
-                                    2 => copy_wide::<true>(from as *const u8, &mut to[..bytes]),
+                                    1 => copy_16(from as *const u8, &mut to[..bytes]),
+                                    2 => copy_32(from as *const u8, &mut to[..bytes]),
                                     _ => {
                                         asm!("rep movsb", inout("rsi") from => _, inout("rdi") to.as_mut_ptr() => _, inout("rcx") bytes => _, options(nostack, preserves_flags))
                                     }

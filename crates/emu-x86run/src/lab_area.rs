@@ -943,8 +943,9 @@ impl Area {
         let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
         let first = (area::page_offset(va) / 4) & !(pieces - 1);
         if self.arm.code != 0 && pieces == 512 {
+            let way = self.arm.code;
             let page = &self.code_pages(table).page;
-            let some = crate::area::speed::pieces(self.arm.code, page[first..first + 512].try_into().expect("512"), va);
+            let some = crate::area::speed::pieces(way, page[first..first + 512].try_into().expect("512"), va);
             if !some {
                 return;
             }
