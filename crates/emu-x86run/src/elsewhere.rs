@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::time::Instant;
 
-use emu_x86cache::{Block, PageId, Patch};
+use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception};
 use emu_x86dec::{Insn, Model};
 use emu_x86gen::{Key, Tally};
@@ -27,6 +27,10 @@ impl CodeMemory {
     }
 
     pub fn write(&self, _at: u32, _code: &[u8]) {
+        match self.never {}
+    }
+
+    pub fn write_block(&self, _id: BlockId, _at: u32, _code: &[u8]) {
         match self.never {}
     }
 

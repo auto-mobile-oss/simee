@@ -42,7 +42,7 @@ mod waited;
 
 #[cfg(feature = "tear")]
 pub use cache::Retiring;
-pub use cache::{Block, BlockId, Cache, Evictions, PageId, Refused, Removed, Settling, Source, Watched};
+pub use cache::{Block, BlockId, Cache, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched};
 #[cfg(feature = "tear")]
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};
