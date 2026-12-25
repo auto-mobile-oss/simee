@@ -1299,11 +1299,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("audio_state", "{settings: object|null, muted: boolean, host_devices: [object]|null}"),
     ("audio_volume", "null"),
     ("audio_route", "null"),
-    ("audio_capture_start", "{capture_id: string, started: object}"),
+    (
+        "audio_capture_start",
+        r#"{capture_id: string, started: object, permission?: {name: string, state: "granted"|"likely_missing"|"unknown", note: string|null}, warning?: string}"#,
+    ),
     (
         "audio_capture_stop",
-        "{frames?: number, sample_rate?: number, duration_ms?: number, rms?: number, peak?: number, dbfs?: number, path?: string|null,
-            error?: string, channels?: number, dropped_frames?: number, format?: string|null, peak_hz?: number|null}",
+        r#"{frames?: number, sample_rate?: number, duration_ms?: number, rms?: number, peak?: number, dbfs?: number, path?: string|null,
+            error?: string, channels?: number, dropped_frames?: number, format?: string|null, peak_hz?: number|null,
+            silence_ms?: number, gaps?: [{start_ms: number, duration_ms: number}], gap_count?: number,
+            degraded?: {since_ms: number, failures: number, message: string},
+            permission?: {name: string, state: "granted"|"likely_missing"|"unknown", note: string|null}, warning?: string}"#,
     ),
     ("audio_mute", "{muted: boolean}"),
     (
@@ -1437,7 +1443,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "audio_wait",
         r#"{matched: boolean, until: "sound"|"silence"|"tone", waited_ms: number, at_ms: number|null, duration_ms: number|null,
             rms_dbfs: number, loudest_dbfs: number, peak: number, peak_dbfs: number, peak_hz: number|null, threshold_dbfs: number,
-            min_ms: number, device: string, platform: "android"|"ios"}"#,
+            min_ms: number, warning: string|null, device: string, platform: "android"|"ios"}"#,
     ),
     (
         "camera_sources",
