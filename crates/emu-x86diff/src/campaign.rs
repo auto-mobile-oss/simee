@@ -227,6 +227,9 @@ impl fmt::Display for Report {
     }
 }
 
+/// More parts than there are forms: a shard of so many is one form.
+const ALONE: usize = 1_000_000;
+
 /// The forms a plan covers, in an order that shards and seeds don't change.
 pub fn covered(plan: &Plan) -> Vec<(Mode, Form)> {
     let mut all = Vec::new();
@@ -264,9 +267,12 @@ pub fn run(plan: &Plan, first: &Make, second: &Make, skip: &Skip) -> Result<Repo
             if stop.load(Ordering::Relaxed) || plan.limit.is_some_and(|limit| start.elapsed() > limit) {
                 return Ok(());
             }
-            let Some(&(mode, form)) = work.get(next.fetch_add(1, Ordering::Relaxed)) else { return Ok(()) };
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&(mode, form)) = work.get(at) else { return Ok(()) };
+            // These options and the plan's groups and modes give this form alone.
+            let place = format!("--seed {} --shard {}/{ALONE}", plan.seed, plan.shard.0 + at * plan.shard.1.max(1));
             let Some((_, generator)) = generators.iter().find(|(m, _)| *m == mode) else { continue };
-            let report = one_form(plan, generator, mode, form, a.as_mut(), b.as_mut(), skip)?;
+            let report = one_form(plan, &place, generator, mode, form, a.as_mut(), b.as_mut(), skip)?;
             total.lock().unwrap_or_else(|e| e.into_inner()).add(report);
         }
     };
@@ -306,8 +312,10 @@ fn no_answer(a: &Outcome, b: &Outcome) -> Option<String> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn one_form(
     plan: &Plan,
+    place: &str,
     generator: &Generator,
     mode: Mode,
     form: Form,
@@ -328,23 +336,26 @@ fn one_form(
     let mut n = 0;
     while n < plan.cases && report.failures.len() < plan.failures {
         let started = Instant::now();
-        let seeds: Vec<u64> = (n..plan.cases.min(n + TOGETHER)).map(|n| case_seed(plan.seed, mode, form, n)).collect();
-        n += seeds.len() as u64;
-        let whole = seeds.into_iter().filter_map(|s| Some((s, generator.case(form, s)?)));
-        let mut seeds = Vec::new();
+        let some = n..plan.cases.min(n + TOGETHER);
+        n = some.end;
+        let seed = |n: u64| case_seed(plan.seed, mode, form, n);
+        let whole = some.filter_map(|n| Some((n, generator.case(form, seed(n))?)));
+        let mut numbers = Vec::new();
         let mut cases = Vec::new();
-        for (seed, case) in whole {
+        for (number, case) in whole {
             let (case, cut) = shortened(case, plan.cut);
             if let Some(why) = cut {
                 count(&mut report.skipped, why.into());
                 because.get_or_insert(why.to_string());
             }
             if !case.code.is_empty() {
-                seeds.push(seed);
+                numbers.push(number);
                 cases.push(case);
             }
         }
         let made = Instant::now();
+        a.begins(place, &numbers);
+        b.begins(place, &numbers);
         let first = a.run(&cases);
         let between = Instant::now();
         let second = b.run(&cases);
@@ -353,7 +364,7 @@ fn one_form(
             return Err(format!("{name}: an engine no longer answers: {why}"));
         }
         report.cases += cases.len() as u64;
-        for (((case, seed), x), y) in cases.iter().zip(seeds).zip(&first).zip(&second) {
+        for (((case, number), x), y) in cases.iter().zip(numbers).zip(&first).zip(&second) {
             *report.ends.entry(end_name(&x.end)).or_default() += 1;
             let differences = compare(case, x, y);
             let panicked = differences.first().is_some_and(|d| d.what == PANIC);
@@ -384,6 +395,9 @@ fn one_form(
                 seen = seen || case.instructions().iter().any(|i| i.form() == form);
                 continue;
             }
+            // What runs from here on is this one, whole or in part.
+            a.begins(place, &[number]);
+            b.begins(place, &[number]);
             // One of them may only have waited for the host's CPU.
             let hung = [x, y].iter().any(|o| o.end == End::Hang);
             if hung && !panicked && compare(case, &a.run_one(case), &b.run_one(case)).is_empty() {
@@ -396,7 +410,7 @@ fn one_form(
             if report.failures.len() >= plan.failures {
                 break;
             }
-            report.failures.push(failure(form, mode, seed, case, &differences, [x, y], a, b, skip, plan.cut));
+            report.failures.push(failure(form, mode, seed(number), case, &differences, [x, y], a, b, skip, plan.cut));
         }
         let parts = [made - started, between - made, ran - between, ran.elapsed()];
         report.spent.iter_mut().zip(parts).for_each(|(all, part)| *all += part);

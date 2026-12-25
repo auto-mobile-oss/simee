@@ -5,8 +5,10 @@
 //! next one starts from ([`crate::forms::runs_alone`]) gets an entry of its own, with every register of the vCPU
 //! set before it.
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -42,7 +44,20 @@ impl Ram for Memory {
     }
 }
 
-/// Interrupts a vCPU that runs too long.
+/// How long a vCPU may take to come out once it was interrupted. After that nothing in this process gets its thread back.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The cases of the entry under way.
+#[derive(Default)]
+struct Numbered {
+    /// The seed and the form's number in the plan.
+    place: String,
+    /// Of the cases that a campaign is about to run, and then of those in the slots.
+    given: Vec<u64>,
+    numbers: Vec<Option<u64>>,
+}
+
+/// Interrupts a vCPU that runs too long, and ends the process, with the case's number and the thread's state, when it stays in.
 struct Watch {
     kicks: Kicks,
     /// When the entry under way began, in ms since `since`, plus 1; 0 when there is none.
@@ -51,12 +66,18 @@ struct Watch {
     limit: AtomicU64,
     since: Instant,
     over: AtomicBool,
+    /// [`PATIENCE`] in ms.
+    patience: AtomicU64,
+    running: Mutex<Numbered>,
+    /// The vCPU's thread, in `/proc`.
+    thread: PathBuf,
+    ram: Arc<GuestRam>,
 }
 
 impl Watch {
     /// The vCPU borrows it for as long as it lives, so it is never freed: a few bytes for each VM, of which a run has
     /// one a thread.
-    fn start() -> Result<(&'static Watch, JoinHandle<()>)> {
+    fn start(ram: Arc<GuestRam>) -> Result<(&'static Watch, JoinHandle<()>)> {
         let kicks = Kicks::new(1).map_err(|err| Error::Kvm { call: "installing the kick signal", err })?;
         let watch: &'static Watch = Box::leak(Box::new(Watch {
             kicks,
@@ -64,12 +85,21 @@ impl Watch {
             limit: AtomicU64::new(0),
             since: Instant::now(),
             over: AtomicBool::new(false),
+            patience: AtomicU64::new(PATIENCE.as_millis() as u64),
+            running: Mutex::default(),
+            thread: Path::new("/proc").join(std::fs::read_link("/proc/thread-self").unwrap_or_default()),
+            ram,
         }));
         let thread = std::thread::spawn(move || {
             while !watch.over.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
                 if watch.late() {
                     watch.kicks.kick_running();
+                }
+                if watch.stays_in() {
+                    // Not through `eprintln!`, which a test would keep to itself. There is nobody to tell if this fails.
+                    let _ = std::io::stderr().write_all(watch.report().as_bytes());
+                    std::process::exit(2);
                 }
             }
         });
@@ -80,10 +110,50 @@ impl Watch {
         self.since.elapsed().as_millis() as u64 + 1
     }
 
-    fn late(&self) -> bool {
+    /// How long the entry under way takes already, in ms.
+    fn taken(&self) -> u64 {
         let began = self.began.load(Ordering::Relaxed);
-        began != 0 && self.now().saturating_sub(began) > self.limit.load(Ordering::Relaxed)
+        if began == 0 { 0 } else { self.now().saturating_sub(began) }
     }
+
+    fn late(&self) -> bool {
+        self.taken() > self.limit.load(Ordering::Relaxed)
+    }
+
+    fn stays_in(&self) -> bool {
+        self.taken() > self.patience.load(Ordering::Relaxed)
+    }
+
+    /// Which case the vCPU runs, by its number alone, and what the kernel says of its thread: which signals wait for it, and
+    /// how many rescheduling interrupts its CPU has had, before and after another second of kicks.
+    fn report(&self) -> String {
+        let mut text = format!("x86-diff: the vCPU on {} isn't back after {} ms: ", host_cpu(), self.taken());
+        let slot = Memory(self.ram.clone()).word(CURRENT - HIGH).wrapping_sub(HIGH + layout::slot(0)) / layout::SLOT;
+        {
+            let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            let number = running.numbers.get(slot as usize).copied().flatten();
+            text += &number.map_or("a case without a number\n".into(), |n| format!("{}, case {n}\n", running.place));
+        }
+        let read = |name: &str| std::fs::read_to_string(self.thread.join(name)).unwrap_or_default();
+        let told = |l: &&str| ["State:", "SigPnd:", "ShdPnd:", "SigBlk:"].iter().any(|name| l.starts_with(name));
+        read("status").lines().filter(told).for_each(|l| text += &format!("  {l}\n"));
+        // The 39th field, and the 37th after the name, which may have spaces (proc_pid_stat(5)).
+        let cpu = read("stat").rsplit(')').next().and_then(|rest| rest.split_whitespace().nth(36)?.parse().ok());
+        let count = || rescheduled(&std::fs::read_to_string("/proc/interrupts").unwrap_or_default(), cpu?);
+        let before = count();
+        for _ in 0..50 {
+            self.kicks.kick_running();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        text + &format!("  CPU {cpu:?}, rescheduling interrupts {before:?}, a second later {:?}\n", count())
+    }
+}
+
+/// How many rescheduling interrupts `cpu` has had, from `/proc/interrupts`.
+fn rescheduled(interrupts: &str, cpu: usize) -> Option<u64> {
+    let mut lines = interrupts.lines();
+    let column = lines.next()?.split_whitespace().position(|name| name == format!("CPU{cpu}"))?;
+    lines.find_map(|l| l.trim_start().strip_prefix("RES:"))?.split_whitespace().nth(column)?.parse().ok()
 }
 
 pub struct Kvm {
@@ -186,7 +256,7 @@ impl Kvm {
         let ready = ready();
         vcpu.set_registers(&ready)?;
         let counters = vcpu.counters()?;
-        let (watch, watcher) = Watch::start()?;
+        let (watch, watcher) = Watch::start(ram.0.clone())?;
         let vcpu = watch.kicks.register(0, vcpu);
         let slots = (0..SLOTS).map(Slot::new).collect();
         let watcher = Some(watcher);
@@ -206,6 +276,21 @@ impl Kvm {
 
     fn count(&self) -> Result<Option<Counters>> {
         self.counters.as_ref().map(CounterFile::read).transpose()
+    }
+
+    /// How long the vCPU may take to come out, for a test of what happens then.
+    pub fn set_patience(&mut self, patience: Duration) {
+        self.watch.patience.store(patience.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn running(&self) -> MutexGuard<'static, Numbered> {
+        self.watch.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next entry runs these of the cases that `run` was given.
+    fn number(&self, cases: &[usize]) {
+        let mut running = self.running();
+        running.numbers = cases.iter().map(|&n| running.given.get(n).copied()).collect();
     }
 
     /// Runs the vCPU until the monitor is done or the guest left in another way.
@@ -280,7 +365,12 @@ impl Kvm {
             self.batches_lost += 1;
         }
         self.recover()?;
-        cases.iter().map(|case| Ok(self.try_alone(case)?.0)).collect()
+        let numbers = std::mem::take(&mut self.running().numbers);
+        let alone = |(n, case): (usize, &&Case)| {
+            self.running().numbers = numbers.get(n).copied().into_iter().collect();
+            Ok(self.try_alone(case)?.0)
+        };
+        cases.iter().enumerate().map(alone).collect()
     }
 
     /// Runs `case` in an entry of its own, and says how often the vCPU left the guest for it and how many
@@ -327,7 +417,11 @@ impl Kvm {
         let counters =
             before.zip(after).map(|(a, b)| Counters { exits: (b.exits - a.exits).saturating_sub(own), emulated: b.emulated - a.emulated });
         let mut outcome = match left {
-            Left::Done => Outcome { system: Some(self.system()?), ..self.slots[0].record(&self.ram) },
+            Left::Done => {
+                // The monitor has changed them since.
+                let (cr0, cr4) = self.slots[0].controls(&self.ram);
+                Outcome { system: Some(Box::new(System { cr0, cr4, ..*self.system()? })), ..self.slots[0].record(&self.ram) }
+            }
             Left::Halt => self.halted()?,
             Left::Shutdown => Outcome::only(End::Shutdown),
             Left::Hang => Outcome::only(End::Hang),
@@ -417,11 +511,13 @@ impl Engine for Kvm {
         let (alone, together): (Vec<usize>, Vec<usize>) = (0..cases.len()).partition(|&n| cases[n].instructions().iter().any(runs_alone));
         for part in together.chunks(SLOTS as usize) {
             let batch: Vec<&Case> = part.iter().map(|&n| &cases[n]).collect();
+            self.number(part);
             for (&n, outcome) in part.iter().zip(self.batch(&batch)) {
                 out[n] = Some(outcome);
             }
         }
         for n in alone {
+            self.number(&[n]);
             out[n] = Some(self.alone(&cases[n]).0);
         }
         out.into_iter().map(|o| o.unwrap_or_else(|| Outcome::only(End::Unsupported("not run".into())))).collect()
@@ -429,5 +525,10 @@ impl Engine for Kvm {
 
     fn broken(&self) -> Option<String> {
         self.broken.clone()
+    }
+
+    fn begins(&mut self, place: &str, numbers: &[u64]) {
+        let mut running = self.running();
+        (running.place, running.given) = (place.into(), numbers.into());
     }
 }

@@ -4,8 +4,9 @@
 //! For each slot (`layout.rs`) it loads CR3, points IST1 of the TSS at the slot's record, loads the
 //! registers and enters the case with `iretq`. Every vector of the IDT leads back to it on that stack, so
 //! the CPU itself writes the frame into the record, whatever the case did to RSP; the stub adds the
-//! vector and the general registers. After the last slot it writes [`DONE`] to a port, which is the
-//! only exit.
+//! vector and the general registers. It clears TS and EM before it saves the registers, and sets the bits of CR4 it
+//! needs, so that it can't fault into itself; the case's own CR0 and CR4 are in the record. After the last slot it
+//! writes [`DONE`] to a port, which is the only exit.
 //!
 //! The bytes were assembled with clang from the text beside them; a test decodes them again.
 
@@ -29,7 +30,7 @@ pub const TSS: u64 = MONITOR + 0x900;
 const ENTER: &[(&[u8], &str)] = &[
     (&[0x4c, 0x8b, 0x3d, 0xf9, 0x07, 0x00, 0x00], "mov r15, [cur]"),
     (&[0x48, 0xff, 0x0d, 0xfa, 0x07, 0x00, 0x00], "dec [left]"),
-    (&[0x0f, 0x88, 0x6a, 0x01, 0x00, 0x00], "js done"),
+    (&[0x0f, 0x88, 0x95, 0x01, 0x00, 0x00], "js done"),
     (&[0x49, 0x8b, 0x07], "mov rax, [r15]"),
     (&[0x0f, 0x22, 0xd8], "mov cr3, rax"),
     (&[0x49, 0x8d, 0x87, 0x00, 0x08, 0x00, 0x00], "lea rax, [r15+0x800]"),
@@ -84,6 +85,23 @@ const LEAVE: &[(&[u8], &str)] = &[
     (&[0x49, 0x89, 0xa7, 0x00, 0x06, 0x00, 0x00], "mov [r15+0x600], rsp"),
     (&[0x0f, 0x20, 0xd0], "mov rax, cr2"),
     (&[0x49, 0x89, 0x87, 0x08, 0x06, 0x00, 0x00], "mov [r15+0x608], rax"),
+    (&[0x0f, 0x20, 0xc0], "mov rax, cr0"),
+    (&[0x49, 0x89, 0x87, 0x28, 0x06, 0x00, 0x00], "mov [r15+0x628], rax"),
+    // FXSAVE raises #NM with EM or TS (SDM 2A, FXSAVE).
+    (&[0xa8, 0x0c], "test al, 0xc"),
+    (&[0x74, 0x05], "je usual0"),
+    (&[0x24, 0xf3], "and al, 0xf3"),
+    (&[0x0f, 0x22, 0xc0], "mov cr0, rax"),
+    // usual0:
+    (&[0x0f, 0x20, 0xe0], "mov rax, cr4"),
+    (&[0x49, 0x89, 0x87, 0x30, 0x06, 0x00, 0x00], "mov [r15+0x630], rax"),
+    // Without OSFXSR it may leave the XMM registers out, and without FSGSBASE RDFSBASE raises #UD.
+    (&[0x89, 0xc1], "mov ecx, eax"),
+    (&[0x0d, 0x00, 0x02, 0x01, 0x00], "or eax, 0x10200"),
+    (&[0x39, 0xc1], "cmp ecx, eax"),
+    (&[0x74, 0x03], "je usual4"),
+    (&[0x0f, 0x22, 0xe0], "mov cr4, rax"),
+    // usual4:
     (&[0x49, 0x0f, 0xae, 0x87, 0x00, 0x04, 0x00, 0x00], "fxsave64 [r15+0x400]"),
     (&[0xf3, 0x48, 0x0f, 0xae, 0xc0], "rdfsbase rax"),
     (&[0x49, 0x89, 0x87, 0x10, 0x06, 0x00, 0x00], "mov [r15+0x610], rax"),
@@ -94,13 +112,13 @@ const LEAVE: &[(&[u8], &str)] = &[
     (&[0x41, 0x8c, 0xa7, 0x24, 0x06, 0x00, 0x00], "mov [r15+0x624], fs"),
     (&[0x41, 0x8c, 0xaf, 0x26, 0x06, 0x00, 0x00], "mov [r15+0x626], gs"),
     (&[0x49, 0x81, 0xc7, 0x00, 0x00, 0x01, 0x00], "add r15, 0x10000"),
-    (&[0x4c, 0x89, 0x3d, 0x87, 0x06, 0x00, 0x00], "mov [rip+0x687], r15 # 0x800 <cur>"),
-    (&[0xe9, 0x82, 0xfe, 0xff, 0xff], "jmp again"),
+    (&[0x4c, 0x89, 0x3d, 0x5c, 0x06, 0x00, 0x00], "mov [cur], r15"),
+    (&[0xe9, 0x57, 0xfe, 0xff, 0xff], "jmp again"),
     // done:
     (&[0xb8, 0x44, 0x4f, 0x4e, 0x45], "mov eax, 0x454e4f44"),
     (&[0xba, 0xe1, 0x05, 0x00, 0x00], "mov edx, 0x5e1"),
     (&[0xef], "out dx, eax"),
-    (&[0xe9, 0x72, 0xfe, 0xff, 0xff], "jmp again"),
+    (&[0xe9, 0x47, 0xfe, 0xff, 0xff], "jmp again"),
     (&[0x00, 0x00], "add byte ptr [rax], al"),
 ];
 
@@ -128,7 +146,13 @@ mod tests {
 
     use super::*;
 
-    /// Every row is one instruction, and the rip-relative ones name what their text says.
+    /// The address of a row of `LEAVE`.
+    fn row(rows: &[(&[u8], &str)], text: &str) -> u64 {
+        let n = rows.iter().position(|(_, t)| *t == text).expect("a row");
+        MONITOR + LEAVE_AT + rows[..n].iter().map(|(b, _)| b.len() as u64).sum::<u64>()
+    }
+
+    /// Every row is one instruction, and those that name an address have the one their text says.
     #[test]
     fn each_row_is_the_one_instruction_it_says() {
         for (start, rows) in [(MONITOR, ENTER), (MONITOR + LEAVE_AT, LEAVE)] {
@@ -145,7 +169,13 @@ mod tests {
                 }
                 for operand in insn.operands() {
                     if let Operand::Near(target) = operand {
-                        assert!(target == MONITOR || text.contains("done"), "{text}: {target:#x}");
+                        let to = match text.split_once(' ').map(|(_, label)| label) {
+                            Some("done") => row(LEAVE, "mov eax, 0x454e4f44"),
+                            Some("usual0") => row(LEAVE, "mov rax, cr4"),
+                            Some("usual4") => row(LEAVE, "fxsave64 [r15+0x400]"),
+                            _ => MONITOR,
+                        };
+                        assert_eq!(target, to, "{text}");
                     }
                 }
                 pc += bytes.len() as u64;

@@ -272,6 +272,11 @@ impl Slot {
         }
     }
 
+    /// CR0 and CR4 as the case left them.
+    pub fn controls<R: Ram>(&self, ram: &R) -> (u64, u64) {
+        (ram.word(self.at + control::END_CR0), ram.word(self.at + control::END_CR4))
+    }
+
     /// The bytes `case` changed, given that it ran in this slot since [`Slot::fill`].
     pub fn writes<R: Ram>(&self, ram: &R, case: &Case) -> Vec<(u64, Vec<u8>)> {
         let mut out: Vec<(u64, Vec<u8>)> = Vec::new();

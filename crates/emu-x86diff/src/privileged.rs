@@ -3,7 +3,7 @@
 //! that make the difference; one that holds for any CPU was still seen on one.
 
 use emu_x86cpu::vector::{AC, DB, GP, PF, SS, UD};
-use emu_x86cpu::{cr0, cr4, rflags};
+use emu_x86cpu::{cr0, rflags};
 use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
 
 use crate::accesses::{self, Access, accesses, prefixes};
@@ -175,12 +175,6 @@ impl Seen<'_> {
     /// What the monitor can't show, with the control registers or the memory that the case leaves it.
     fn of_the_monitor(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
-        // FXSAVE and RDFSBASE in the handler fault for ever.
-        let stuck =
-            |cr0: u64, cr4: u64| cr0 & (cr0::EM | cr0::TS) != 0 || cr4 & (cr4::FSGSBASE | cr4::OSFXSR) != cr4::FSGSBASE | cr4::OSFXSR;
-        if real.end == End::Hang && ours.system.as_ref().is_some_and(|s| stuck(s.cr0, s.cr4)) {
-            return Some("the monitor can't save the registers with this CR0 or CR4");
-        }
         let given = |i: &Insn| register(i, 1).map_or(PAGING, |r| self.case.gpr[r.full_register().number()]);
         let unpaged = self.insns.iter().any(|i| loads(i, Reg::CR0) && given(i) & PAGING != PAGING);
         if unpaged && real.end != ours.end && [real, ours].iter().any(|o| o.end == End::Shutdown) {
@@ -653,8 +647,8 @@ mod tests {
 
     #[test]
     fn the_monitor_and_kvm_are_excused_where_they_stand_in_the_way() {
-        // mov cr0, rax with TS, and without; then with PG off
-        assert!(any("64 kernel code=0f22c0 rax=8005003b", ends(End::Hang)) && !any("64 kernel code=0f22c0 rax=80050033", ends(End::Hang)));
+        // mov cr0, rax with TS: the monitor ends that case as any other; then with PG off
+        assert!(!any("64 kernel code=0f22c0 rax=8005003b", ends(End::Hang)));
         assert!(!any("64 kernel code=0f22c0 rax=80050033", ends(End::Shutdown)));
         // rdmsr and a nop with TF: the trap comes one instruction later, but not after the nop.
         let later = |o: &mut Outcome| o.rip += 1;

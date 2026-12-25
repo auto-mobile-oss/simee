@@ -98,6 +98,9 @@ pub mod control {
     pub const END_FS_BASE: u64 = 0x610;
     pub const END_GS_BASE: u64 = 0x618;
     pub const END_SELECTORS: u64 = 0x620;
+    /// As the case left them, before the monitor made them usable for itself.
+    pub const END_CR0: u64 = 0x628;
+    pub const END_CR4: u64 = 0x630;
     /// IST1: the frame is pushed down from here.
     pub const TOP: u64 = 0x800;
 }

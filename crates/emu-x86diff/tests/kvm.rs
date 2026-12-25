@@ -4,16 +4,17 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use emu_x86cpu::rflags;
+use emu_x86cpu::{cr0, cr4, rflags};
 use emu_x86dec::{Insn, Mode, Op, Operand};
 use simee_emu_x86diff::campaign::{self, Failure, Plan};
-use simee_emu_x86diff::case::Case;
+use simee_emu_x86diff::case::{CR0, CR4, Case};
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::engine::{Engine, Planted};
 use simee_emu_x86diff::forms::Group;
-use simee_emu_x86diff::kvm::{Kvm, host_cpu};
+use simee_emu_x86diff::interpreter::Interpreter;
+use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
 
 fn kvm() -> Option<Kvm> {
@@ -113,6 +114,8 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
         // swapgs; mov cr0 without WP; wrmsr LSTAR; in al, dx; out dx, eax
         ("64 kernel code=0f01f8 gsbase=4000", None),
         ("64 kernel code=0f22c0 rax=80000033", None),
+        // mov cr0 with TS
+        ("64 kernel code=0f22c0 rax=8005003b", Some(vector(3, None, None))),
         ("64 kernel code=0f30 rcx=c0000082 rax=5000", None),
         ("64 kernel code=ec rdx=60", None),
         ("64 kernel code=ef rdx=60 rax=1234", None),
@@ -134,6 +137,57 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
     assert_eq!(system("64 kernel code=ef rdx=60 rax=12345678").ports, [(0x60, vec![0x78, 0x56, 0x34, 0x12])]);
     assert_eq!(system("64 kernel code=0f30 rcx=c0000082 rax=5000").system.unwrap().msrs[1], 0x5000);
     assert_eq!(system("64 kernel code=0f01f8 gsbase=4000").gs_base, 0x5100);
+}
+
+/// The monitor saves the x87 and SSE state and the bases of FS and GS whatever a case left in CR0 and CR4, and shows those as they
+/// were left.
+#[test]
+fn a_case_may_leave_any_cr0_and_cr4() {
+    let Some(mut kvm) = kvm() else { return };
+    let mut interpreter = Interpreter::new(kvm.physical_bits).on_amd(is_amd());
+    let state = "ftw=81 st0=0100000000000080ff3f xmm0=0102030405060708090a0b0c0d0e0f10 xmm15=1122334455667788 fsbase=4123 gsbase=5123";
+    let (usual, fxsr, bases) = (CR4, cr4::OSFXSR, cr4::FSGSBASE);
+    for (cr0, cr4) in [
+        (CR0, usual),
+        (CR0 | cr0::TS, usual),
+        (CR0 | cr0::EM, usual),
+        (CR0 | cr0::TS | cr0::EM, usual),
+        (CR0 & !cr0::MP | cr0::TS, usual),
+        (CR0, usual & !bases),
+        (CR0, usual & !fxsr),
+        (CR0 | cr0::TS | cr0::EM, usual & !(bases | fxsr)),
+    ] {
+        // mov cr4, rcx; mov cr0, rax
+        let case: Case = format!("64 kernel code=0f22e10f22c0 rax={cr0:x} rcx={cr4:x} {state}").parse().unwrap();
+        let (real, ours) = (kvm.run_one(&case), interpreter.run_one(&case));
+        assert_eq!(real.end, vector(3, None, None), "{case}");
+        assert_eq!(real.system.as_ref().map(|s| (s.cr0, s.cr4)), Some((cr0, cr4)), "{case}");
+        assert_eq!((real.fpu.0[160..176].to_vec(), real.fs_base, real.gs_base), (case.fpu.0[160..176].to_vec(), 0x4123, 0x5123), "{case}");
+        assert_eq!(compare(&case, &real, &ours).iter().map(ToString::to_string).collect::<Vec<_>>(), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// A vCPU that stays in the guest ends the run, which says which case it was in. This test runs itself again for that, with
+/// less patience than a case that never ends is given.
+#[test]
+fn a_vcpu_that_stays_in_ends_the_run() {
+    const AGAIN: &str = "EMU_X86DIFF_STAYS_IN";
+    let Some(mut kvm) = kvm() else { return };
+    if std::env::var_os(AGAIN).is_some() {
+        kvm.set_patience(Duration::from_millis(40));
+        kvm.begins("--seed 5 --shard 6/1000000", &[7]);
+        // jmp to itself
+        kvm.run_one(&"64 user code=ebfe".parse().unwrap());
+        return;
+    }
+    drop(kvm);
+    let me = std::env::current_exe().unwrap();
+    let ran = std::process::Command::new(me).args(["--exact", "a_vcpu_that_stays_in_ends_the_run"]).env(AGAIN, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{said}");
+    for part in ["--seed 5 --shard 6/1000000, case 7", "State:", "SigPnd:", "ShdPnd:", "SigBlk:", "rescheduling interrupts Some("] {
+        assert!(said.contains(part), "no {part} in {said}");
+    }
 }
 
 /// What only a case of its own shows: CR8, and what a data segment register keeps of its descriptor.
