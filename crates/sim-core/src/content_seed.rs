@@ -267,7 +267,9 @@ impl Plan {
             reset,
         };
         if plan.reset.is_empty() && Kind::ALL.iter().all(|k| plan.count(*k) == 0) {
-            return Err("give `contacts`, `calendar`, `call_log` or `sms_inbox` records, or `reset` to remove them".to_owned());
+            return Err(
+                "nothing to seed: give `contacts`, `calendar`, `call_log` or `sms_inbox` records, or `reset` to remove them".to_owned()
+            );
         }
         Ok(plan)
     }
