@@ -283,11 +283,21 @@ pub(crate) fn write_request(p: &Value) -> Result<(Vec<u8>, &str), String> {
     Ok((bytes, need_str(p, "path")?))
 }
 
-/// `location`'s latitude and longitude, in range (iOS and Android).
-pub(crate) fn location_request(p: &Value) -> Result<(f64, f64), String> {
+/// `location`'s latitude and longitude, in range, or `None` for `clear: true` (iOS and Android).
+pub(crate) fn location_request(p: &Value) -> Result<Option<(f64, f64)>, String> {
+    if opt_bool(p, "clear")? == Some(true) {
+        let alone = ["latitude", "longitude"].iter().all(|k| p.get(k).is_none_or(Value::is_null));
+        return if alone { Ok(None) } else { Err("give `clear: true` alone, or a `latitude` and `longitude`".into()) };
+    }
+    if p.get("latitude").is_none_or(Value::is_null) {
+        return Err("give `latitude` and its longitude, or `clear`".into());
+    }
+    if p.get("longitude").is_none_or(Value::is_null) {
+        return Err("a `latitude` needs its `longitude`".into());
+    }
     let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
     sim_core::input_check::location(latitude, longitude)?;
-    Ok((latitude, longitude))
+    Ok(Some((latitude, longitude)))
 }
 
 /// iOS `push`'s payload and app.
