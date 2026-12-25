@@ -54,6 +54,7 @@ mod android_net;
 mod android_notify;
 mod android_park;
 mod android_prototype;
+mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
@@ -74,7 +75,9 @@ mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
+mod ble_peripheral;
 mod by_selector;
+mod integrity;
 mod ui_state;
 mod wait_for;
 pub(crate) use sim_api_camera as camera;
@@ -129,12 +132,14 @@ mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod kill_profile;
 mod lease;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
 mod record_calls;
+mod record_touches;
 mod sdk_request;
 mod session_broker;
 mod share_sheet;
@@ -171,6 +176,7 @@ mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
+mod notification;
 mod observe;
 mod observe_handoff;
 #[cfg(target_os = "macos")]
@@ -237,6 +243,7 @@ pub mod tear_seams;
 mod thumbnail;
 mod tooling_host;
 mod touch_latency;
+mod trace;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -883,11 +890,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// files, every on-demand trace, so no `perfetto` or `xctrace` outlives the server (#668), and
+/// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    trace::stop_all();
     ios::stop_log_streams();
     // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
     observe::close_kept();

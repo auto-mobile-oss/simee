@@ -597,7 +597,7 @@ impl Adb {
 
     /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
     /// passes that on: a failure with no output is "no process (yet)", not an error.
-    pub(crate) fn pid(&self, package: &str) -> Result<Option<u32>, String> {
+    pub fn pid(&self, package: &str) -> Result<Option<u32>, String> {
         let command = format!("pidof -s {package}");
         match self.run(&["shell", &command], self.deadlines.query)? {
             (true, text) => Ok(parse_pid(&text)),
@@ -761,10 +761,11 @@ impl Adb {
         sim_core::input::check_output(command, &out)
     }
 
-    /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
-    pub fn open_url(&self, url: &str) -> Result<(), String> {
+    /// Opens `url` in `package`, or with whatever handles it (`am start -a android.intent.action.VIEW -d`).
+    pub fn open_url(&self, url: &str, package: Option<&str>) -> Result<(), String> {
         let url = checked_url(url)?;
-        let started = self.shell(&format!("am start -a android.intent.action.VIEW -d {}", shell_quote(url)), self.deadlines.start)?;
+        let only = package.map(|p| format!(" -p {}", shell_quote(p))).unwrap_or_default();
+        let started = self.shell(&format!("am start -a android.intent.action.VIEW -d {}{only}", shell_quote(url)), self.deadlines.start)?;
         match am_error(&started) {
             Some(error) => Err(format!("opening {url}: {error}")),
             None => Ok(()),
@@ -1568,9 +1569,11 @@ mod tests {
         assert_eq!(f.adb.terminate("com.example.app"), Ok(()));
         assert_eq!(f.adb.apps(false), Ok(vec!["com.example.app".to_owned(), "com.example.zeta".to_owned()]));
         assert_eq!(f.adb.apps(true).expect("all"), ["android", "com.android.settings", "com.example.app", "com.example.zeta"]);
-        assert_eq!(f.adb.open_url("https://example.com/"), Ok(()));
-        assert!(f.adb.open_url("nowhere://x").expect_err("no handler").starts_with("opening nowhere://x: Error: Activity not started"));
-        assert!(f.adb.open_url("example.com").expect_err("no scheme").contains("isn't a URL"));
+        assert_eq!(f.adb.open_url("https://example.com/", None), Ok(()));
+        assert!(
+            f.adb.open_url("nowhere://x", None).expect_err("no handler").starts_with("opening nowhere://x: Error: Activity not started")
+        );
+        assert!(f.adb.open_url("example.com", None).expect_err("no scheme").contains("isn't a URL"));
         assert_eq!(
             f.calls.calls(),
             [

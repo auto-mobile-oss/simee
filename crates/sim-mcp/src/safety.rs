@@ -92,10 +92,11 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads), and
-/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does `kill_profile` with
-/// `recents-swipe-kill`), `kind: storage_fill` filling `/data` (the device's apps lose their free
-/// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use),
-/// and `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
+/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does a `kill_profile`
+/// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
+/// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
+/// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
+/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
@@ -156,7 +157,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
-            "for `kind: kill` (the app's processes are killed; also `kind: kill_profile` with `recents-swipe-kill`), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
+            "for `kind: kill` (the app's processes are killed; also a `kind: kill_profile` whose recipe stops, hibernates or revokes), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
         }
         _ => "every time",
     };
@@ -1374,9 +1375,10 @@ fn fault_destroys(args: &Value) -> bool {
         Some("storage_fill" | "readonly_data" | "package_disable" | "package_hide" | "hibernate") => {
             args.get("on") != Some(&Value::Bool(false))
         }
-        // The profile that ends the app's processes, as `kill` does.
+        // A profile that ends the app's processes, as `kill` does.
         Some("kill_profile") => {
-            args.get("profile").and_then(Value::as_str) == Some("recents-swipe-kill") && args.get("on") != Some(&Value::Bool(false))
+            let ends = |id: &str| sim_core::kill_profile::profile(id).is_ok_and(|p| p.ends_app());
+            args.get("profile").and_then(Value::as_str).is_some_and(ends) && args.get("on") != Some(&Value::Bool(false))
         }
         _ => false,
     }
@@ -1541,7 +1543,7 @@ impl Guard {
         queries.dedup();
         sources.sort();
         sources.dedup();
-        if matches!(method, "streams" | "camera_links") && params.get("device").is_none_or(Value::is_null) {
+        if matches!(method, "streams" | "camera_links" | "traces") && params.get("device").is_none_or(Value::is_null) {
             return Err(format!(
                 "{REFUSED}`{method}` without `device` lists every device's, and this client may touch only some: name a device"
             ));
@@ -1572,6 +1574,16 @@ impl Guard {
             let streams = self.inner.call("streams", &json!({}))?;
             let owner = streams.as_array().into_iter().flatten().find(|s| s["stream_id"] == id).and_then(|s| s["device"].as_str());
             if let Some(device) = owner {
+                self.permit(method, device, set, None, false)?;
+            }
+        }
+        // So is a trace. One that isn't listed has ended: its record is read as `perf_record` reads it.
+        if method == "trace_stop"
+            && let Some(id) = params.get("trace_id").and_then(Value::as_str)
+        {
+            let traces = self.inner.call("traces", &json!({}))?;
+            let live = traces["traces"].as_array().into_iter().flatten().find(|t| t["trace_id"] == id);
+            if let Some(device) = live.and_then(|t| t["device"].as_str()) {
                 self.permit(method, device, set, None, false)?;
             }
         }

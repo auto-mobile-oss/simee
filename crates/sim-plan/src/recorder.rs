@@ -127,11 +127,16 @@ fn steps(method: &str, args: &Map<String, Value>, platform: Platform, screen: Op
     let out = match method {
         "tap" => {
             let hold = a.take("hold_ms").and_then(|v| v.as_u64()).filter(|ms| *ms > 0);
+            // Only [`crate::touches`] says it: no call taps twice.
+            let double = a.take("double") == Some(json!(true));
             if let Some(selector) = a.selector("selector") {
                 let mut tap = selector.clone();
                 if let Some(ms) = hold {
                     tap.insert("action".into(), json!("longPress"));
                     tap.insert("duration".into(), json!(ms));
+                }
+                if double {
+                    tap.insert("action".into(), json!("doubleTap"));
                 }
                 if a.take("retry_if_no_change") == Some(json!(true)) {
                     tap.insert("retryIfNoChange".into(), json!(true));
@@ -140,6 +145,9 @@ fn steps(method: &str, args: &Map<String, Value>, platform: Platform, screen: Op
             } else {
                 let mut tap = fraction(&mut a, ("x", "y"), screen)?;
                 tap["coordinateSpace"] = json!("normalized");
+                if double {
+                    tap["action"] = json!("doubleTap");
+                }
                 match hold {
                     Some(ms) if ms >= LONG_PRESS_MS => {
                         tap["action"] = json!("longPress");
@@ -305,6 +313,11 @@ impl Recorder {
 
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// Something done on the device that no step holds.
+    pub fn left_out(&mut self, what: String) {
+        self.warn(what);
     }
 
     fn warn(&mut self, warning: String) {
