@@ -115,6 +115,9 @@ labelled_by = "labelled_by"
 organisationUrl = "organisationUrl"
 # KVM's flag, misspelled in the kernel's own header (crates/emu-kvm/src/x86.rs).
 KVM_CPUID_FLAG_SIGNIFCANT_INDEX = "KVM_CPUID_FLAG_SIGNIFCANT_INDEX"
+# x87 instructions in hex (crates/emu-x86diff): FUCOMI, and FSTP before FNCLEX.
+dbe9 = "dbe9"
+dd10dbe2 = "dd10dbe2"
 
 [default.extend-words]
 # simee's own x86-64 CPU (crates/emu-x86*): DAA and AAS, the decimal adjustments; ENTERD and SETP, as iced-x86 names

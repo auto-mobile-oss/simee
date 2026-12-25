@@ -119,7 +119,8 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         eprintln!("emu: {line}");
     }
     let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
-    // The devices are gone, so nothing draws: the renderer lets go of guest memory last.
+    // The devices are gone, but the renderer's threads outlive the boot: from here they get no address
+    // in guest memory, and one still using an address keeps that memory until it is done.
     for r in renderers.dma.into_iter().chain(late_dma) {
         let _ = r.set_dma_translator(None);
     }

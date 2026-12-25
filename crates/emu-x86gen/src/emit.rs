@@ -70,11 +70,14 @@ pub(crate) enum Bytes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alu {
     Add = 0,
+    Or = 1,
+    And = 4,
     Sub = 5,
     Cmp = 7,
 }
 
 /// Condition codes (SDM 2D table B-10, tttn).
+pub(crate) const E: u8 = 4;
 pub(crate) const NE: u8 = 5;
 pub(crate) const A: u8 = 7;
 

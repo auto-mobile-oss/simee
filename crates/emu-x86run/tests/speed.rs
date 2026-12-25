@@ -186,5 +186,35 @@ fn speed_of_the_runtime() {
     measure("a division that faults", 5_000, || {
         assert!(matches!(rig.run(faulting), Left::Exception(_)));
     });
-    measure("serialize", 5_000, || rig.code.serialize());
+    measure("every CPU serializes", 5_000, || rig.code.serialize());
+}
+
+/// What a vCPU could serialize its own CPU with, and ways to tell which CPU it is on.
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_serializing() {
+    // SAFETY: returns to the next instruction with everything as it is, but for the stack below its pointer.
+    measure("iretq to itself", 100_000, || unsafe {
+        asm!("mov {sp}, rsp", "mov {t:e}, ss", "push {t}", "push {sp}", "pushfq", "mov {t:e}, cs", "push {t}",
+             "lea {t}, [rip + 2f]", "push {t}", "iretq", "2:", sp = out(reg) _, t = out(reg) _);
+    });
+    // SAFETY: changes nothing.
+    measure("mfence", 100_000, || unsafe { asm!("mfence", options(nostack, preserves_flags)) });
+    let (seven, extended) = (std::arch::x86_64::__cpuid_count(7, 0), std::arch::x86_64::__cpuid(0x8000_0001));
+    if seven.edx & 1 << 14 != 0 {
+        // SAFETY: SERIALIZE, which the CPU has.
+        measure("serialize", 100_000, || unsafe { asm!(".byte 0x0f, 0x01, 0xe8", options(nostack, preserves_flags)) });
+    }
+    if seven.ecx & 1 << 22 != 0 {
+        // SAFETY: RDPID, which the CPU has.
+        measure("rdpid", 100_000, || unsafe { asm!("rdpid {}", out(reg) _, options(nomem, nostack, preserves_flags)) });
+    }
+    if extended.edx & 1 << 27 != 0 {
+        // SAFETY: RDTSCP, which the CPU has.
+        measure("rdtscp", 100_000, || unsafe {
+            asm!("rdtscp", out("rax") _, out("rcx") _, out("rdx") _, options(nomem, nostack, preserves_flags))
+        });
+    }
+    // SAFETY: takes nothing.
+    measure("sched_getcpu", 100_000, || _ = black_box(unsafe { libc::sched_getcpu() }));
 }
