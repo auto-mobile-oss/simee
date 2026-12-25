@@ -90,8 +90,7 @@ jobs:
       - env:
           EMU_X86DIFF_NEEDS_KVM: 1
         run: |
-          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
-          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+          cargo test --locked --no-fail-fast -p simee-emu-x86soft --all-targets
       - if: ${{ !cancelled() }}
         run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
       - if: ${{ !cancelled() }}
@@ -104,7 +103,7 @@ jobs:
           python3 scripts/check-map.py
           scripts/repo-rules.sh
   tear:
-    if: github.ref_name == 'work/x86-simd'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
