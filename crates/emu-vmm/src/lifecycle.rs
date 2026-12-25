@@ -1,6 +1,7 @@
 //! A machine's life in the process, whichever board it is: why it ended ([`Outcome`]), asking it to
 //! stop ([`request_stop`]), its exit counters while it tears down and what the teardown is at.
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -81,31 +82,72 @@ pub fn teardown_status() -> Option<(String, Duration)> {
     TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(w, since)| (w.clone(), since.elapsed()))
 }
 
-/// How long the threads of a machine that stopped, for whatever reason, get to end before
-/// [`on_vcpu_overrun`]'s hook runs. They leave the guest in milliseconds and save nothing: what a stop
-/// writes out (a disk's sync, a WAV's sizes) comes after them, with no limit here.
-pub const VCPU_STOP_LIMIT: Duration = Duration::from_secs(10);
+/// How long one teardown step of a machine that stopped, for whatever reason, may take before
+/// [`on_teardown_overrun`]'s hook runs. Healthy ones take milliseconds. A disk's release has no limit:
+/// it writes out what the guest wrote ([`has_limit`]).
+pub const TEARDOWN_STEP_LIMIT: Duration = Duration::from_secs(10);
+
+/// How often the watcher looks at the step. It counts looks, not time, so a process that was
+/// suspended meanwhile isn't late.
+const WATCH_TICK: Duration = Duration::from_millis(100);
 
 type OverrunHook = Box<dyn Fn(&StopReason) + Send + Sync>;
 
-/// [`on_vcpu_overrun`]'s hook. One per process, as the machine is.
-static VCPU_OVERRUN: OnceLock<OverrunHook> = OnceLock::new();
+/// [`on_teardown_overrun`]'s hook. One per process, as the machine is.
+static OVERRUN: OnceLock<OverrunHook> = OnceLock::new();
 
-/// Sets what runs, on the machine's own thread, when one of its threads hasn't ended
-/// [`VCPU_STOP_LIMIT`] after it stopped for the reason given ([`teardown_status`] names the thread).
-/// It should end the process: the machine can't be released under that thread, so if it returns, or
-/// none is set, the wait goes on. The first one set stays.
-pub fn on_vcpu_overrun(hook: impl Fn(&StopReason) + Send + Sync + 'static) {
-    let _ = VCPU_OVERRUN.set(Box::new(hook));
+/// Sets what runs, on a thread of its own, when a machine that stopped for the reason given is stuck in
+/// one teardown step for [`TEARDOWN_STEP_LIMIT`] ([`teardown_status`] names it). It should end the
+/// process: the teardown waits on, since nothing can be released under a thread that still runs. The
+/// first one set stays.
+pub fn on_teardown_overrun(hook: impl Fn(&StopReason) + Send + Sync + 'static) {
+    let _ = OVERRUN.set(Box::new(hook));
 }
 
-/// Waits for the `threads` of a machine that stopped for `reason`, up to [`VCPU_STOP_LIMIT`].
-pub(crate) fn join_threads(threads: Vec<JoinHandle<()>>, reason: &StopReason, verbose: bool) {
-    crate::vcpu::join_stopped(threads, VCPU_STOP_LIMIT, &|step| teardown_step(Some(step), verbose), &|_| {
-        if let Some(hook) = VCPU_OVERRUN.get() {
-            hook(reason);
+/// Whether teardown step `what` has a limit: any but a disk's release.
+fn has_limit(what: &str) -> bool {
+    !what.starts_with("releasing virtio-blk")
+}
+
+/// Holds the teardown of a machine that stopped for `reason` to [`TEARDOWN_STEP_LIMIT`] a step, until
+/// the answer is dropped.
+pub(crate) fn limit_teardown(reason: &StopReason) -> Sender<()> {
+    let reason = reason.clone();
+    let ticks = (TEARDOWN_STEP_LIMIT.as_millis() / WATCH_TICK.as_millis()) as u32;
+    watch_teardown(ticks, move |_| {
+        if let Some(hook) = OVERRUN.get() {
+            hook(&reason);
+        }
+    })
+}
+
+/// Calls `overrun` with the first step seen under way for `ticks` looks in a row, until the answer is
+/// dropped. A host that can't start the thread tears down without a limit.
+pub(crate) fn watch_teardown(ticks: u32, overrun: impl FnOnce(&str) + Send + 'static) -> Sender<()> {
+    let (watched, over) = channel::<()>();
+    let _ = std::thread::Builder::new().name("teardown-watch".into()).spawn(move || {
+        let (mut at, mut looks) = (None, 0);
+        while over.recv_timeout(WATCH_TICK) == Err(RecvTimeoutError::Timeout) {
+            let step = TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            looks = if step == at { looks + 1 } else { 0 };
+            at = step;
+            if let Some((what, _)) = &at
+                && has_limit(what)
+                && looks >= ticks
+            {
+                return overrun(what);
+            }
         }
     });
+    watched
+}
+
+/// Joins the `threads` of a machine asked to stop, each a teardown step.
+pub(crate) fn join_threads(threads: Vec<JoinHandle<()>>, verbose: bool) {
+    for t in threads {
+        teardown_step(Some(&format!("joining {}", t.thread().name().unwrap_or("a machine thread"))), verbose);
+        let _ = t.join();
+    }
 }
 
 /// How often the stop loop wakes on its own to look at the flag: a stop set without
@@ -145,8 +187,64 @@ mod tests {
         Arc::new(Cpus::new(Bus::new(), 1, Arc::new(crate::vcpu::NoVcpus)))
     }
 
+    /// Serializes the tests that use the process-wide `TEARDOWN` step.
+    static STEP_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A vCPU thread that doesn't return is named while the stop still waits for it, and the wait ends
+    /// only with the thread (#5170).
+    #[test]
+    fn a_machine_whose_vcpu_does_not_return_is_told_which_one() {
+        let _slot = STEP_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let cpus = idle_cpus();
+        let (go_on, held) = channel::<()>();
+        let vcpu = {
+            let cpus = cpus.clone();
+            let body = move || {
+                while !cpus.is_stopping() {
+                    std::thread::yield_now();
+                }
+                let _ = held.recv();
+            };
+            std::thread::Builder::new().name("vcpu0".into()).spawn(body).expect("vcpu0")
+        };
+        let (named, stuck) = channel();
+        let _watch = watch_teardown(2, move |step| {
+            named.send(step.to_owned()).expect("the test listens");
+            go_on.send(()).expect("the vCPU still waits");
+        });
+        cpus.request_stop(StopReason::Reset);
+        join_threads(vec![vcpu], false);
+        assert_eq!(stuck.try_recv().as_deref(), Ok("joining vcpu0"));
+        teardown_step(None, false);
+    }
+
+    /// A disk's release may take as long as it needs; a device stuck after it may not.
+    #[test]
+    fn a_slow_disk_is_not_cut_off_and_a_stuck_device_is() {
+        let _slot = STEP_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let (named, stuck) = channel();
+        let watch = watch_teardown(2, move |step| drop(named.send(step.to_owned())));
+        let name = |slot| crate::bus::region_name(crate::layout::virtio_slot_addr(slot));
+        teardown_step(Some(&format!("releasing {}", name(crate::layout::slots::USERDATA))), false);
+        assert!(stuck.recv_timeout(WATCH_TICK * 6).is_err(), "still writing");
+        teardown_step(Some(&format!("releasing {}", name(crate::layout::slots::GPU))), false);
+        assert_eq!(stuck.recv_timeout(Duration::from_secs(30)).as_deref(), Ok("releasing virtio-gpu"));
+        drop(watch);
+        teardown_step(None, false);
+    }
+
+    /// Once the machine is gone, nothing watches what the process does next.
+    #[test]
+    fn the_watch_ends_with_the_teardown() {
+        let _slot = STEP_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let (named, stuck) = channel::<String>();
+        drop(watch_teardown(u32::MAX, move |step| drop(named.send(step.to_owned()))));
+        assert_eq!(stuck.recv_timeout(Duration::from_secs(30)), Err(RecvTimeoutError::Disconnected));
+    }
+
     #[test]
     fn the_gap_after_the_machine_is_a_named_step() {
+        let _slot = STEP_SLOT.lock().unwrap_or_else(|e| e.into_inner());
         teardown_step(Some("releasing guest RAM"), false);
         teardown_step(Some(RETURNING_STEP), false);
         let (what, _) = teardown_status().expect("a step is under way");

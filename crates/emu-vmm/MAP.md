@@ -21,7 +21,7 @@
 - `irq.rs` (interrupt lines from devices to the interrupt controller: level and edge wires, and message-signaled interrupts (address and data))
 - `launch.rs` (`-verbose`'s launch timeline: `emu: launch +N ms: <stage>` from the process's start; `scripts/bench/android-boot-timeline.py` reads it) (#2724)
 - `layout.rs`
-- `lifecycle.rs` (a machine's life, whichever board it is: `Outcome`, `request_stop`, the exit counters, the teardown step under way and the limit on the wait for its threads)
+- `lifecycle.rs` (a machine's life, whichever board it is: `Outcome`, `request_stop`, the exit counters, the teardown step under way and each step's limit)
 - `machine.rs` (`run`)
 - `modem/`
 - `net/` (the user-mode NAT behind virtio-net on 10.0.2.0/24: `engine.rs` the net thread, `host.rs` host sockets and resolver, `packet.rs` Ethernet/ARP/IPv4/UDP/ICMP framing, `redirect.rs` inbound port forwarding (#3149), `segment.rs` the second NIC between linked emu processes (#539), `shape.rs` rate and delay shaping, `wifi/` the mac80211_hwsim AP and DHCP)

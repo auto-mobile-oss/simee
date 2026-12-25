@@ -101,6 +101,10 @@ const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(hv)]
 const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How long an overrun stop's own exit may take, its messages and logcat's drain included.
+#[cfg(boots)]
+const FORCED_EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`), and the start of each
 /// of [`exit_after_stop`]'s steps' names (`Shutdown`), so `-verbose` names a slow one (#838).
 #[cfg_attr(not(boots), allow(dead_code))]
@@ -123,10 +127,21 @@ fn overrun_line(limit: std::time::Duration, step: Option<(String, std::time::Dur
     }
 }
 
-/// Ends a process whose stop overran `limit`: says what it waited for, and with `-verbose` the exit
+/// Ends a process whose stop overran `limit`: says `why` it stopped and what it waited for, and with `-verbose` the exit
 /// counts, unless the orderly path, which prints them once the machine is down, got that far.
 #[cfg(boots)]
-fn exit_overrun(limit: std::time::Duration, code: i32, held: &Held, verbose: bool) -> ! {
+fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held: &std::sync::Arc<Held>, verbose: bool) -> ! {
+    // What follows writes to stderr, which can be a pipe nobody reads: that doesn't keep emu alive.
+    let last = held.clone();
+    let _ = std::thread::Builder::new().name("exit-overrun".into()).spawn(move || {
+        std::thread::sleep(FORCED_EXIT_LIMIT);
+        let mut steps = Forced(&last);
+        steps.remove_advertisement();
+        steps.exit(code)
+    });
+    if let Some(why) = why {
+        eprintln!("emu: {why}");
+    }
     let step = emu_vmm::teardown_status();
     let counts = verbose && step.as_ref().is_none_or(|(s, _)| !exiting(s));
     eprintln!("emu: {}", overrun_line(limit, step));
@@ -138,18 +153,19 @@ fn exit_overrun(limit: std::time::Duration, code: i32, held: &Held, verbose: boo
     exit_forced(code, &mut Forced(held))
 }
 
-/// Gives every stop a limit on the wait for the machine's threads, whatever started it: a signal, the
-/// console's `kill`, `-quit-after-boot`, or the guest's own power-off, reset or fault (#5170).
+/// Gives each step of taking a stopped machine down a limit, a disk's last writes aside, whatever
+/// stopped it: a signal, the console's `kill`, `-quit-after-boot`, or the guest's own power-off, reset
+/// or fault (#5170). `fault` is what to print for a fault's message.
 #[cfg(boots)]
-fn limit_vcpu_stops(held: &std::sync::Arc<Held>, verbose: bool) {
+fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: fn(String) -> String) {
     let held = held.clone();
-    emu_vmm::on_vcpu_overrun(move |reason| {
-        match reason {
-            emu_vmm::StopReason::Fault(msg) => eprintln!("emu: guest fault: {msg}"),
-            emu_vmm::StopReason::Reset => eprintln!("emu: the guest can't reboot: the machine it ran on didn't stop"),
-            _ => {}
-        }
-        exit_overrun(emu_vmm::VCPU_STOP_LIMIT, overrun_code(on_signal::stopped_code()), &held, verbose)
+    emu_vmm::on_teardown_overrun(move |reason| {
+        let why = match reason {
+            emu_vmm::StopReason::Fault(msg) => Some(format!("guest fault: {}", fault(msg.clone()))),
+            emu_vmm::StopReason::Reset => Some("the guest can't reboot: the machine it ran on didn't stop".into()),
+            _ => None,
+        };
+        exit_overrun(emu_vmm::TEARDOWN_STEP_LIMIT, overrun_code(on_signal::stopped_code()), why, &held, verbose)
     });
 }
 
@@ -869,7 +885,7 @@ fn boot(
     // A foldable, once there is one: it resets a size it forced before the guest stops.
     let foldable: Arc<std::sync::OnceLock<Arc<fold::Foldable>>> = Arc::default();
     let held = Arc::new(Held::default());
-    limit_vcpu_stops(&held, opts.verbose);
+    limit_stops(&held, opts.verbose, std::convert::identity);
     {
         let stop = stop.clone();
         let foldable = foldable.clone();
@@ -897,7 +913,7 @@ fn boot(
                 // that long rather than racing it with a spurious overrun.
                 std::thread::sleep(instance::LOGCAT_DRAIN_LIMIT + EXIT_GRACE);
             }
-            exit_overrun(SHUTDOWN_LIMIT, on_signal::exit_code(sig), &held, verbose);
+            exit_overrun(SHUTDOWN_LIMIT, on_signal::exit_code(sig), None, &held, verbose);
         })?;
     }
 

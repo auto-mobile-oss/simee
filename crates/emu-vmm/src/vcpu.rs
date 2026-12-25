@@ -48,30 +48,6 @@ pub fn spawn_vcpus(cpus: &Cpus, mut spawn: impl FnMut(usize) -> std::io::Result<
     Ok(threads)
 }
 
-/// How often [`join_stopped`] looks whether a thread has ended.
-const JOIN_POLL: Duration = Duration::from_millis(1);
-
-/// Joins the `threads` of a machine asked to stop, telling `step` before each. Once `limit` has passed
-/// with one still running, `overrun` gets its name, once, and may end the process. If it returns, the
-/// wait goes on: that thread can still use guest memory, so nothing may be released under it.
-pub fn join_stopped(threads: Vec<JoinHandle<()>>, limit: Duration, step: &dyn Fn(&str), overrun: &dyn Fn(&str)) {
-    let asked = Instant::now();
-    let mut overran = false;
-    for t in threads {
-        let name = t.thread().name().unwrap_or("a machine thread").to_owned();
-        step(&format!("joining {name}"));
-        while !overran && !t.is_finished() {
-            if asked.elapsed() >= limit {
-                overran = true;
-                overrun(&name);
-            } else {
-                std::thread::sleep(JOIN_POLL);
-            }
-        }
-        let _ = t.join();
-    }
-}
-
 /// Per-vCPU exit counters, each vCPU's alone in its cache line (128 bytes on Apple silicon):
 /// one is bumped on every exit, and neighbors sharing the line would bounce it between cores.
 #[derive(Default)]
@@ -531,52 +507,6 @@ mod tests {
             t.join().expect("thread");
         }
         assert_eq!(joined.load(Ordering::SeqCst), 3);
-    }
-
-    /// The second of three vCPUs doesn't see the stop (#5170): it is named once the limit has passed,
-    /// while it still runs, and the call returns only after it ended.
-    #[test]
-    fn a_vcpu_that_does_not_return_is_named_at_the_limit_and_still_waited_for() {
-        let cpus = Arc::new(cpus(3));
-        let joined = Arc::new(AtomicUsize::new(0));
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let mut held = Some(held);
-        let threads = spawn_vcpus(&cpus, |idx| {
-            let (cpus, joined, held) = (cpus.clone(), joined.clone(), held.take_if(|_| idx == 1));
-            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
-                while !cpus.is_stopping() {
-                    std::thread::yield_now();
-                }
-                if let Some(held) = held {
-                    let _ = held.recv();
-                }
-                joined.fetch_add(1, Ordering::SeqCst);
-            })
-        })
-        .expect("all start");
-        cpus.request_stop(StopReason::Reset);
-        let (steps, stuck) = (std::cell::RefCell::new(Vec::new()), std::cell::RefCell::new(Vec::new()));
-        let limit = Duration::from_millis(20);
-        let asked = Instant::now();
-        join_stopped(threads, limit, &|s| steps.borrow_mut().push(s.to_owned()), &|name| {
-            assert!(asked.elapsed() >= limit, "after {:?}", asked.elapsed());
-            assert!(joined.load(Ordering::SeqCst) < 3, "the thread is still running");
-            stuck.borrow_mut().push(name.to_owned());
-            release.send(()).expect("the thread waits");
-        });
-        assert_eq!(*stuck.borrow(), ["vcpu1"]);
-        assert_eq!(*steps.borrow(), ["joining vcpu0", "joining vcpu1", "joining vcpu2"]);
-        assert_eq!(joined.load(Ordering::SeqCst), 3, "every thread ended before the call returned");
-    }
-
-    #[test]
-    fn vcpus_that_return_never_reach_the_limit() {
-        let cpus = Arc::new(cpus(2));
-        let joined = Arc::new(AtomicUsize::new(0));
-        let threads = spawn_vcpus(&cpus, |_| spin_until_stopped(&cpus, &joined)).expect("all start");
-        cpus.request_stop(StopReason::Requested);
-        join_stopped(threads, Duration::from_secs(600), &|_| {}, &|name| panic!("{name} is in time"));
-        assert_eq!(joined.load(Ordering::SeqCst), 2);
     }
 
     fn cpus(n: usize) -> Cpus {

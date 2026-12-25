@@ -640,13 +640,13 @@ mod tests {
     /// they wait in the kernel for an INIT and SIPI that don't come.
     #[cfg(hv_kvm_x86)]
     mod kvm {
-        use std::cell::RefCell;
         use std::sync::mpsc::{Receiver, Sender, channel};
         use std::time::{Duration, Instant};
 
         use super::super::{Running, X86Config, start};
         use super::bzimage;
-        use crate::vcpu::{StopReason, join_stopped};
+        use crate::lifecycle::{join_threads, watch_teardown};
+        use crate::vcpu::StopReason;
         use crate::x86::layout::{PM1A_CNT, RESET_PORT, SLP_TYP_S5};
         use crate::x86::pm::{SLP_EN, SLP_TYP_SHIFT};
 
@@ -734,14 +734,14 @@ mod tests {
             let ((tx, rx), (go_on, held)) = (channel(), channel());
             let console = Box::new(Stuck(Console(tx), held));
             let mut running = boot_on(2, &[&PRINT[..], &[0xf4, 0xeb, 0xfd]].concat(), console, &rx);
-            let stuck = RefCell::new(Vec::new());
-            running.stop_threads(StopReason::Reset, |threads| {
-                join_stopped(threads, Duration::from_millis(50), &|_| {}, &|name| {
-                    stuck.borrow_mut().push(name.to_owned());
-                    go_on.send(()).expect("the console waits");
-                });
+            let (named, stuck) = channel();
+            // 2 s: the timers' thread, joined first, ends well within it.
+            let _watch = watch_teardown(20, move |step| {
+                named.send(step.to_owned()).expect("the test listens");
+                go_on.send(()).expect("the console waits");
             });
-            assert_eq!(*stuck.borrow(), ["vcpu0"]);
+            running.stop_threads(StopReason::Reset, |threads| join_threads(threads, false));
+            assert_eq!(stuck.try_recv().as_deref(), Ok("joining vcpu0"));
             assert_eq!(running.release(&|_| {}), StopReason::Reset);
         }
 

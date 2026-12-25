@@ -295,6 +295,15 @@ pub fn region_name(base: u64) -> String {
         };
         return format!("virtio-{name}");
     }
+    // The x86 board's virtio devices, each at two BARs of its PCI slot.
+    if let Some(slot) = (0..VIRTIO_MMIO_SLOTS).find(|&slot| {
+        x86::virtio_slot(slot).is_some_and(|pci| {
+            let (msix, cfg) = crate::x86::layout::pci_slot_bars(pci);
+            [msix, cfg].contains(&base)
+        })
+    }) {
+        return region_name(virtio_slot_addr(slot));
+    }
     format!("mmio@{base:#x}")
 }
 
@@ -453,6 +462,11 @@ mod tests {
         assert_eq!(region_name(virtio_slot_addr(slots::SYSTEM)), "virtio-blk-system");
         assert_eq!(region_name(virtio_slot_addr(3)), "virtio3");
         assert_eq!(region_name(0x1234_5000), "mmio@0x12345000");
+        // The x86 board's: a disk is told from the rest by its name when the machine is torn down.
+        for (slot, name) in [(slots::USERDATA, "virtio-blk-userdata"), (slots::GPU, "virtio-gpu")] {
+            let (msix, cfg) = crate::x86::layout::pci_slot_bars(x86::virtio_slot(slot).expect("a slot"));
+            assert_eq!([msix, cfg].map(region_name), [name, name]);
+        }
         assert_eq!(register_name("virtio-gpu", 0x50), "QueueNotify");
         assert_eq!(register_name("virtio-gpu", 0x108), "config+0x8");
         assert_eq!(register_name("pl011", 0x18), "FR");

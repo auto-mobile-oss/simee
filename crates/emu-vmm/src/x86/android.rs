@@ -27,7 +27,7 @@ use crate::guest_devices::{self, Slots};
 use crate::hv::QueueNotify;
 use crate::layout::x86::virtio_slot;
 use crate::layout::{GOLDFISH_PIPE_SIZE, PERIPH_SIZE};
-use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, publish_exits, teardown_step, wait_for_stop};
+use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, limit_teardown, publish_exits, teardown_step, wait_for_stop};
 use crate::pipe::adb::AdbService;
 use crate::virtio::VirtioDevice;
 use crate::virtio::pci::VirtioPci;
@@ -100,9 +100,9 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     }
 
     let (reason, _) = wait_for_stop(running.cpus(), &stop);
+    let _limit = limit_teardown(&reason);
     teardown_step(Some("stopping the vCPUs"), verbose);
-    // Before anything that may take its time: only these threads have a limit.
-    running.stop_threads(reason.clone(), |threads| join_threads(threads, &reason, verbose));
+    running.stop_threads(reason.clone(), |threads| join_threads(threads, verbose));
     drop(profiler_bound);
     // Done once the renderer is; it holds guest RAM until then.
     let late_dma = late.and_then(|h| {
