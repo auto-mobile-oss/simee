@@ -72,3 +72,12 @@ jobs:
             target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 40 --cpus "$n" --expect simee-x86-boot-ok --expect "Brought up 1 node, $n CPU" > kvm.log 2>&1 || { cat kvm.log; exit 1; }
             grep '^x86_boot:' kvm.log
           done
+      - name: On our own CPU
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          EMU_X86_CPU: soft
+        run: |
+          target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 120 --cpus 1 --mem 1024 --expect simee-x86-boot-ok --expect 'ttyS0 at I/O 0x3f8' > soft.log 2>&1 || { tail -60 soft.log; exit 1; }
+          grep '^x86_boot:\|^emu:' soft.log
+          tail -5 soft.log
