@@ -27,10 +27,39 @@ pub struct DexClass {
     pub run_with: Option<String>,
 }
 
-/// `Ljava/lang/Object;` as `java.lang.Object`.
+/// `Ljava/lang/Object;` as `java.lang.Object`, by the name the class has in its source ([`original`]).
 fn binary_name(descriptor: &[u8]) -> String {
     let inner = descriptor.strip_prefix(b"L").and_then(|t| t.strip_suffix(b";")).unwrap_or(descriptor);
-    String::from_utf8_lossy(inner).replace('/', ".")
+    mutf8(inner).chars().map(|c| if c == '/' { '.' } else { original(c) }).collect()
+}
+
+/// A dex string: UTF-8 but for U+0000 in two bytes and a character past U+FFFF as its two surrogates.
+fn mutf8(mut bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len());
+    while let Some((&a, rest)) = bytes.split_first() {
+        let low = |b: u8| u16::from(b & 0x3f);
+        let (unit, rest) = match (a, rest) {
+            (0..=0x7f, _) => (u16::from(a), rest),
+            (0xc0..=0xdf, [b, rest @ ..]) => (u16::from(a & 0x1f) << 6 | low(*b), rest),
+            (0xe0..=0xef, [b, c, rest @ ..]) => (u16::from(a & 0x0f) << 12 | low(*b) << 6 | low(*c), rest),
+            _ => (0xfffd, rest),
+        };
+        units.push(unit);
+        bytes = rest;
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// The character of a source's name for one in the dex: `test-dex.py` and `HostArtDexer.kt` change each
+/// one a dex name can't hold, as in Kotlin's `` `a, b` ``, to U+F000 plus it (docs/host-test.md).
+fn original(c: char) -> char {
+    let refused = |c: &char| {
+        matches!(*c,
+            '\0'..='#' | '%'..=',' | ':' | '<'..='@' | '\\'..='^' | '`' | '{'..='\u{a0}'
+            | '\u{1680}' | '\u{2000}'..='\u{200f}' | '\u{2028}'..='\u{202f}' | '\u{205f}' | '\u{3000}'
+            | '\u{feff}' | '\u{fff0}'..='\u{ffff}')
+    };
+    u32::from(c).checked_sub(0xf000).and_then(char::from_u32).filter(refused).unwrap_or(c)
 }
 
 /// The class `@RunWith` names in the class annotations of the directory at `ann_dir`.
@@ -141,6 +170,26 @@ mod tests {
         let mut got = robolectric(&classes(FIXTURE).expect("reads"));
         got.sort();
         assert_eq!(got, ["t.CustomTest", "t.DirectTest", "t.ExtTest", "t.InheritsTest"]);
+    }
+
+    #[test]
+    fn a_class_has_its_sources_name_not_the_dexs() {
+        // `a.T$b, c('👩<U+200D>💻)` as the dexers change it, in a dex's encoding, and names they leave.
+        let dex = b"La/T$b\xef\x80\xac c\xef\x80\xa8\xef\x80\xa7\xed\xa0\xbd\xed\xb1\xa9\xed\xa0\x84\xed\xb0\x8d\xed\xa0\xbd\xed\xb2\xbb\xef\x80\xa9;";
+        assert_eq!(binary_name(dex), "a.T$b, c('\u{1f469}\u{200d}\u{1f4bb})");
+        for name in ["a.B-c_1 d$\u{e9}", "a.\u{f0ff}\u{f1ff}\u{f041}\u{11041}"] {
+            let units: Vec<u16> = name.replace('.', "/").encode_utf16().collect();
+            let bytes: Vec<u8> = units
+                .iter()
+                .flat_map(|u| match *u {
+                    0..=0x7f => vec![*u as u8],
+                    0x80..=0x7ff => vec![0xc0 | (u >> 6) as u8, 0x80 | (u & 0x3f) as u8],
+                    _ => vec![0xe0 | (u >> 12) as u8, 0x80 | (u >> 6 & 0x3f) as u8, 0x80 | (u & 0x3f) as u8],
+                })
+                .collect();
+            assert_eq!(binary_name(&[b"L", bytes.as_slice(), b";"].concat()), name);
+        }
+        assert_eq!(binary_name(b"L\xef\x80;"), "\u{fffd}\u{fffd}", "a string cut short");
     }
 
     #[test]
