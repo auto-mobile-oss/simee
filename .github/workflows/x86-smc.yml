@@ -113,6 +113,8 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      # Beside a soak.
+      max-parallel: 2
       matrix:
         shard: [0, 1, 2]
     steps:
