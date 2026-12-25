@@ -1,0 +1,5 @@
+12-25 10:18:17.241  1666  2122 E ActivityManager: ANR in system
+12-25 10:18:17.241  1666  2122 E ActivityManager: PID: 1666
+12-25 10:18:17.241  1666  2122 E ActivityManager: Reason: Broadcast of Intent { act=android.intent.action.USER_STARTING flg=0x40000010 cmp=android/com.android.server.locksettings.LockSettingsService$2 (has extras) }
+12-25 10:18:17.241  1666  2122 E ActivityManager: ErrorId: 33d65d2f-4c92-4aa3-93f3-c5d365221b38
+12-25 10:18:17.241  1666  2122 E ActivityManager: Frozen: false

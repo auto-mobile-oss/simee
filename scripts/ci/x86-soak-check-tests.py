@@ -121,7 +121,7 @@ class Soak(Case):
             (d / name).parent.mkdir(exist_ok=True)
             (d / name).write_text(text)
         whole = {"kind": "soak", "arm": arm, "image": "36:default", "cores": 1, "shard": n, "asked": {"minutes": 20}, "host_cpu": "A | B"}
-        whole |= {"emu": "abc", "began": 1000, "ended": 2210, "rounds": 4, "boots": 1, **run}
+        whole |= {"timeouts": 10, "emu": "abc", "began": 1000, "ended": 2210, "rounds": 4, "boots": 1, **run}
         (d / "run.json").write_text(json.dumps(whole))
         return d
 
@@ -152,26 +152,71 @@ class Soak(Case):
 
     # Real logs.
 
-    def test_the_known_crash(self):
+    def test_the_known_crash_is_seen_and_not_the_translators(self):
         # Without the other crash of that boot, which has a test of its own.
         logcat = "".join(line for line in real("soft-bootanim.logcat").splitlines(True) if "droid.bluetooth" not in line)
-        out = self.fails("native-crash", "pthread_mutex_lock called on a destroyed mutex", logcat=logcat, log=real("soft-bootanim.log"))
-        self.assertIn("(bootanimation)", out)
+        self.shard("kvm")
+        self.shard("soft", logcat=logcat, log=real("soft-bootanim.log"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 1, the image's own | 0 ok |", self.row(out, "**bootanimation-mutex**"))
+        self.assertIn("| seen | bootanimation-mutex | soft | 1 |", out)
+        self.assertIn("pthread_mutex_lock called on a destroyed mutex", out)
+        self.assertIn("| no; QEMU has, in other runs |", out)
 
-    def test_the_known_crash_as_logged_has_two(self):
+    def test_the_other_crash_of_that_boot_fails(self):
         self.shard("kvm")
         self.shard("soft", logcat=real("soft-bootanim.logcat"), log=real("soft-bootanim.log"))
         code, out = self.check("soak")
         self.assertEqual(code, 1)
-        self.assertIn("| 2 **FAIL** | 0 ok |", self.row(out, "**native-crash**"))
+        self.assertIn("| 1 **FAIL** | 0 ok |", self.row(out, "**native-crash**"))
         self.assertIn("droid.bluetooth", out)
+
+    def test_the_same_abort_in_another_process_isnt_the_known_one(self):
+        self.fails("native-crash", "pthread_mutex_lock called on a destroyed mutex", logcat=real("kvm-screencap.logcat"))
 
     def test_the_same_cause_in_another_process_on_kvm_is_told_but_no_excuse(self):
         self.shard("kvm", logcat=real("kvm-screencap.logcat"))
-        self.shard("soft", logcat=real("soft-bootanim.logcat"))
+        self.shard("soft", logcat=real("kvm-screencap.logcat").replace("screencap", "wallpaper"))
         code, out = self.check("soak")
         self.assertEqual(code, 1)
         self.assertIn("no, but for the same reason in screencap", out)
+
+    def test_a_service_timeout_the_lost_network_stack_and_what_dies_of_it(self):
+        self.shard("kvm")
+        self.shard("soft", logcat=real("soft-network-stack.logcat"))
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        for rule in ("service-timeout", "network-stack", "system-server"):
+            self.assertIn("| 1 **FAIL** | 0 ok |", self.row(out, f"**{rule}**"))
+        for rule in ("anr", "java-crash"):
+            self.assertIn("| 0 ok | 0 ok |", self.row(out, f"**{rule}**"), "each is told once, by the rule of its own")
+        self.assertIn("com.android.networkstack.tethering/.TetheringService, waited 22233ms; killed for it at 08:42:21: bg anr", out)
+        self.assertIn("started again: Lost network stack", out)
+
+    def test_a_service_timeout_that_qemu_has_too(self):
+        lines = real("soft-network-stack.logcat").splitlines(True)[:12]
+        self.shard("kvm")
+        self.shard("qemu", logcat="".join(lines).replace(" 933", " 940").replace("22233", "21000"))
+        self.shard("soft", logcat="".join(lines))
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| seen | service-timeout | soft | 1 |", out)
+        self.assertIn("| qemu x1 |", out)
+
+    def test_bluetooths_controller_is_late(self):
+        out = self.fails("bluetooth-hci", "Timed out waiting for SET_EVENT_MASK(0x0c01) for 2000ms", logcat=real("qemu-hci.logcat"))
+        self.assertIn("for 5000ms", out)
+
+    def test_the_tsc_is_called_unstable(self):
+        self.fails("tsc-unstable", "Marking clocksource 'tsc' as unstable", log=real("soft-tsc.log"))
+
+    def test_timeouts_that_werent_stretched_are_told(self):
+        self.shard("kvm")
+        self.shard("soft", timeouts=1)
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("any slow guest has ANRs and service timeouts: logs-soft-1.", out)
 
     def test_a_crash_that_kvm_has_too_is_the_images_own(self):
         self.shard("kvm", logcat=real("kvm-surfaceflinger.logcat"))
@@ -206,7 +251,7 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 1)
         self.assertIn("| 2 **FAIL** |", self.row(out, "**anr**"))
-        self.assertIn("| seen | anr | soft | 1 |", out, "slowed KVM has systemui's")
+        self.assertNotIn("| seen | anr | soft |", out, "KVM with a part of a CPU is told, and excuses nothing")
         self.assertIn("ANR in com.android.phone: Process ProcessRecord", out)
         self.assertIn("| kvm@12 x1 |", out)
 
@@ -341,7 +386,7 @@ class Soak(Case):
         self.shard("soft", events=[wrong])
         code, out = self.check("soak")
         self.assertEqual(code, 0, out)
-        self.assertIn("camera, which never worked on KVM", out)
+        self.assertIn("camera, which never worked on the control", out)
 
     def test_an_anr_of_a_process_that_gave_no_stacks(self):
         self.shard("kvm")
@@ -349,6 +394,17 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 1)
         self.assertIn("ANR in com.android.phone: Process ProcessRecord", out)
+        self.assertNotIn("can't be read", out)
+
+    def test_a_receivers_anr_without_stacks_is_logcats_own(self):
+        name = "anr/1-anr_2026-12-25-10-17-34-770"
+        line = real("kvm12-anr-receiver.logcat")
+        self.shard("kvm")
+        self.shard("soft", logcat=START + line, files={name: real("kvm12-anr-receiver.txt")})
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("| 1 **FAIL** | 0 ok |", self.row(out, "**anr**"))
+        self.assertIn("ANR in system: Broadcast of Intent", out)
         self.assertNotIn("can't be read", out)
 
     def test_the_time_kept_for_logs_isnt_missing(self):
@@ -521,7 +577,8 @@ class Images(Case):
         self.assertIn("| 18 | 151 | yes, yes | none | ok |", self.row(out, "35:default"))
         self.assertIn("| 21 | never | yes, no | none | **FAIL** | `no boot in 1200 s; the kernel ran`", self.row(out, "36:default"))
         self.assertIn("| none | ok |", self.row(out, "37.0:default"), "KVM has the same two crashes")
-        self.assertIn("1 x bootanimation (native-crash)", self.row(out, "37.2:default"))
+        self.assertIn("1 x bootanimation (bootanimation-mutex)", self.row(out, "37.2:default"))
+        self.assertIn("**FAIL** | `native-crash: Fatal signal 6", self.row(out, "37.2:default"))
         self.assertIn("the image's own", self.row(out, "36:google_apis_ps16k"))
 
     def test_pass(self):

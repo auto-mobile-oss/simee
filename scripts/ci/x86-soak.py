@@ -8,8 +8,9 @@
 camera, and files that must come back the same. The guest reboots every fifth round, and emu stops and starts once.
 --boots: that many starts and stops of emu on one disk, with an app launched in each.
 
-An arm is soft (the translator), interpreter, check (every block compared with the interpreter), kvm, or kvm@12, which
-gives each vCPU's thread 12% of a CPU.
+An arm is soft (the translator), interpreter, check (every block compared with the interpreter), kvm, kvm@12, which gives each
+vCPU's thread 12% of a CPU, or qemu, the patched one without KVM. Every arm asks for Android's timeouts stretched ten times
+(EMU_TIMEOUT_MULTIPLIER): without that any slow guest misses them. run.json says what the guest got.
 
 It notes a failure and goes on: scripts/ci/x86-soak-check.py judges. A device that doesn't answer for five minutes is looked
 at, killed and booted again. Being slow is no failure: the limits grow with the arm's slowness, and what the end of the run cuts
@@ -35,14 +36,16 @@ import time
 from pathlib import Path
 
 # A path that can't run: the native board must not look for QEMU.
-NATIVE = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64"}
+STRETCHED = {"EMU_TIMEOUT_MULTIPLIER": "10"}
+NATIVE = STRETCHED | {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64"}
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
     "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
     "kvm": NATIVE | {"EMU_X86_CPU": "kvm"},
+    "qemu": STRETCHED | {"EMU_X86_BOARD": "qemu"},
 }
-SLOWER = {"soft": 6, "interpreter": 60, "check": 60}
+SLOWER = {"soft": 6, "qemu": 6, "interpreter": 60, "check": 60}
 COMPLETED = b"emu: boot completed in"
 PORT = 5554
 APP = "dev.simee.soak"
@@ -177,6 +180,7 @@ class Soak:
         self.boot_took = 0
         self.rebooted = self.restarted = False
         self.is_root = False
+        self.timeouts = None
         self.installed = False
         self.kept = None
         self.apps = []
@@ -215,10 +219,12 @@ class Soak:
             "arm": a.arm,
             "image": a.image,
             "cores": a.cores,
+            "memory": a.memory,
             "shard": a.shard,
             "asked": {"boots": a.boots} if a.boots else {"minutes": a.minutes},
             "host_cpu": cpu[1] if cpu else "unknown",
             "emu": commit.read_text().strip() if commit.exists() else "",
+            "timeouts": self.timeouts,
             "began": round(self.began),
             "ended": ended,
             "rounds": self.rounds,
@@ -313,7 +319,7 @@ class Soak:
         said = ""
         for channel in ("stable", "stable", "canary"):
             cmd = [self.emu_bin, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", self.avd]
-            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", "4096"]
+            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)]
             got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
             said = got.stdout.decode(errors="replace")
             (self.out / "provision.log").write_text(said)
@@ -343,8 +349,10 @@ class Soak:
         a = self.args
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
-        cmd += ["-logcat-output", str(self.path("logcat"))]
-        env = {**os.environ, **ARMS[a.arm.partition("@")[0]]}
+        cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if a.arm == "qemu" else [])
+        ours = ARMS[a.arm.partition("@")[0]]
+        env = {**os.environ, **ours}
+        print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
         with self.path("log").open("wb") as to:
             self.emu = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=to, stderr=to, env=env)
@@ -373,6 +381,10 @@ class Soak:
             time.sleep(2)
             self.answers(60 * self.slow)
             self.is_root = self.shell("id -u", seconds=30 * self.slow).strip() == "0"
+            got = self.shell("getprop ro.hw_timeout_multiplier", seconds=30 * self.slow).strip()
+            self.timeouts = int(got) if got.isdigit() else 1
+            print(f"Android's timeouts are stretched {self.timeouts} times", flush=True)
+            self.write_run()
             self.shell(
                 "settings put global stay_on_while_plugged_in 7; settings put global hide_error_dialogs 1;"
                 " settings put system accelerometer_rotation 0; settings put system user_rotation 0;"
@@ -427,6 +439,9 @@ class Soak:
             if self.emu.poll() is None:
                 self.emu.kill()
             self.emu.wait()
+            if self.args.arm == "qemu":
+                # Its QEMU ends after it, and holds the disks until then.
+                time.sleep(5)
         self.emu = None
         self.installed = False
 
@@ -796,13 +811,14 @@ def main():
     parse.add_argument("--arm", required=True)
     parse.add_argument("--image", default="36:default")
     parse.add_argument("--cores", type=int, default=1)
+    parse.add_argument("--memory", type=int, default=4096)
     parse.add_argument("--shard", type=int, default=1)
     much = parse.add_mutually_exclusive_group(required=True)
     much.add_argument("--minutes", type=int)
     much.add_argument("--boots", type=int)
     args = parse.parse_args()
-    if not re.fullmatch(r"soft|interpreter|check|kvm(@[1-9]\d?)?", args.arm):
-        parse.error("--arm: soft, interpreter, check, kvm or kvm@<percent>")
+    if not re.fullmatch(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?)?", args.arm):
+        parse.error("--arm: soft, interpreter, check, qemu, kvm or kvm@<percent>")
     if (args.minutes or args.boots or 0) < 1:
         parse.error("--minutes or --boots: at least 1")
     # Before anything is started or written: it isn't for a developer's Mac, nor beside another emulator.

@@ -1,0 +1,18 @@
+[    0.000000] Command line: 8250.nr_uarts=1 no_timer_check console=ttyS0,38400 keep_bootcon ndns=2 loop.max_part=7 printk.devkmsg=on bootconfig mac80211_hwsim.radios=0 kfence.sample_interval=0 tsc=noirqtime 8250.nr_uarts=1 clocksource=pit
+[    0.175203] clocksource: refined-jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645519600211568 ns
+[    0.180958] Kernel command line: console=ttynull stack_depot_disable=on cgroup_disable=pressure bootconfig 8250.nr_uarts=1 no_timer_check console=ttyS0,38400 keep_bootcon ndns=2 loop.max_part=7 printk.devkmsg=on bootconfig mac80211_hwsim.radios=0 kfence.sample_interval=0 tsc=noirqtime 8250.nr_uarts=1 clocksource=pit
+[    0.451204] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604467 ns
+[    0.460564] clocksource: tsc-early: mask: 0xffffffffffffffff max_cycles: 0x233fdf4f8c5, max_idle_ns: 440795226840 ns
+[    1.290551] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+[    1.480717] clocksource: Switched to clocksource tsc-early
+[    1.539623] clocksource: tsc: mask: 0xffffffffffffffff max_cycles: 0x233fdf4f8c5, max_idle_ns: 440795226840 ns
+[    1.542271] clocksource: Switched to clocksource tsc
+[  487.494303] clocksource: timekeeping watchdog on CPU0: Marking clocksource 'tsc' as unstable because the skew is too large:
+[  487.494520] clocksource:                       'hpet' wd_nsec: 512726490 wd_now: 571cc782 wd_last: 540e6bb9 mask: ffffffff
+[  487.494625] clocksource:                       'tsc' cs_nsec: 512007687 cs_now: 27038b36b1f cs_last: 26fee122d85 mask: ffffffffffffffff
+[  487.494752] clocksource:                       Clocksource 'tsc' skewed -718803 ns (0 ms) over watchdog 'hpet' interval of 512726490 ns (512 ms)
+[  487.494896] clocksource:                       'tsc' is current clocksource.
+[  487.495076] tsc: Marking TSC unstable due to clocksource watchdog
+[  487.495627] TSC found unstable after boot, most likely due to broken BIOS. Use 'tsc=unstable'.
+[  487.497673] clocksource: Not enough CPUs to check clocksource 'tsc'.
+[  487.498831] clocksource: Switched to clocksource hpet

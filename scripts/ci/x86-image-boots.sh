@@ -114,6 +114,9 @@ boot() {
   for_board "$board"
   mkdir -p "$dir"
   start=$(ms)
+  # Beside a slow CPU, every board gets Android's timeouts stretched, as QEMU's does by itself.
+  [ -z "${ARMS:-}" ] || vars+=(EMU_TIMEOUT_MULTIPLIER=10)
+  echo "${vars[*]}" >"$dir/environment"
   env "${vars[@]}" "$emu" -avd "$avd" -port "$port" -profile full -no-audio -verbose -show-kernel -logcat-output "$dir/logcat" >"$dir/log" 2>&1 &
   pid=$!
   # emu's line can follow the guest kernel's text on one line, so it isn't looked for at the start.
@@ -131,6 +134,8 @@ boot() {
   done
   if [ "$took" != - ]; then
     sleep "$settle"
+    echo "the guest's ro.hw_timeout_multiplier: $(adb shell getprop ro.hw_timeout_multiplier 2>/dev/null | tr -d '\r')" >>"$dir/environment"
+    [ -z "${ARMS:-}" ] || echo "$board: $(xargs <"$dir/environment")"
     until=$((SECONDS + looks))
     while [ $((tries += 1)) -le 5 ] || [ "$SECONDS" -lt "$until" ]; do
       # In the guest: exec-out would put screencap's warning about a second display before the PNG.

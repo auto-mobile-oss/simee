@@ -7,11 +7,14 @@
 Settings, a line each:
 
   what: soak               or `images`: one boot of each image
-  ref: work/4830-seam      the branch or commit emu is built from
+  ref: work/4830-seam      the branch or commit emu is built from. Every arm asks for Android's timeouts stretched ten times;
+                           until the seam does that on simee's own board, x86-soak-ref/timeouts is that seam with it
   arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
-                           interpreter) and `kvm@12`, KVM with 12% of a CPU for each vCPU, as slow as the translator
+                           interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
+                           KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
   cores: 1                 the guest's CPUs
-  jobs: 6                  how many run at once
+  memory: 4096             its RAM in MiB
+  jobs: 3                  how many run at once: these runners are shared with every pull request
 
 For a soak:
   minutes: 20              or `boots: 200`: how much each arm does in all
@@ -34,7 +37,8 @@ DEFAULTS = {
     "ref": "work/4830-seam",
     "arms": "soft kvm",
     "cores": "1",
-    "jobs": "6",
+    "memory": "4096",
+    "jobs": "3",
     "minutes": "",
     "boots": "",
     "shard": "240",
@@ -48,7 +52,7 @@ DEFAULTS = {
     " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
     " 34:default,34:google_apis,34:android-wear,33:android-automotive",
 }
-ARM = re.compile(r"soft|interpreter|check|kvm(@[1-9]\d?)?")
+ARM = re.compile(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?)?")
 IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
 # A boot of the translator and its stop, with room: no shard may end by the runner's clock.
 BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
@@ -74,7 +78,7 @@ def settings(message):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", found["ref"]) or ".." in found["ref"]:
         sys.exit(f"not a branch or commit: {found['ref']!r}")
     if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
-        sys.exit("arms: soft, interpreter, check, kvm or kvm@<percent>")
+        sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
     if found["what"] == "images" and "@" in found["arms"]:
         sys.exit("kvm@<percent> is for a soak")
     if found["minutes"] and found["boots"]:
@@ -85,6 +89,7 @@ def settings(message):
     else:
         number("boots", 1, 2000)
     number("cores", 1, 8)
+    number("memory", 1024, 12288)
     number("jobs", 1, 20)
     number("shard", 10, 300)
     number("limit", 60, 15000)
@@ -104,7 +109,7 @@ def runs(found):
     arms = found["arms"].split()
     if found["what"] == "images":
         return [
-            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"], "limit": found["limit"]}
+            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"], "memory": found["memory"], "limit": found["limit"]}
             for images in found["images"].split()
         ]
     out = []
@@ -116,7 +121,7 @@ def runs(found):
             unit, parts = "minutes", shares(found["minutes"], found["shard"])
         for n, much in enumerate(parts, 1):
             name = f"{arm.replace('@', '-')}-{n}"
-            out.append({"name": name, "arm": arm, "shard": n, unit: much, "image": found["image"], "cores": found["cores"]})
+            out.append({"name": name, "arm": arm, "shard": n, unit: much, "image": found["image"], "cores": found["cores"], "memory": found["memory"]})
     # An arm's first shards first: a run that is cancelled has compared something.
     return sorted(out, key=lambda r: r["shard"])
 
@@ -133,11 +138,11 @@ def plan():
 
 def command(run):
     if "images" in run:
-        specs = [f"{image}:{run['cores']}x4096" for image in run["images"]]
+        specs = [f"{image}:{run['cores']}x{run['memory']}" for image in run["images"]]
         env = {"ARMS": " ".join(run["arms"]), "BOOT_LIMIT": str(run["limit"])}
         return ["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs], env
     much = ["--minutes", str(run["minutes"])] if "minutes" in run else ["--boots", str(run["boots"])]
-    args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--shard", str(run["shard"]), *much]
+    args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--memory", str(run["memory"]), "--shard", str(run["shard"]), *much]
     return [sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", "--out", "out", *args], {}
 
 

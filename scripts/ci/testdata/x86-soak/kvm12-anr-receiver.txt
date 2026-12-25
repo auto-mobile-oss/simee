@@ -1,0 +1,12 @@
+Subject: Broadcast of Intent { act=android.intent.action.USER_STARTING flg=0x40000010 cmp=android/com.android.server.locksettings.LockSettingsService$2 (has extras) }
+RssHwmKb: 389552
+RssKb: 379712
+RssAnonKb: 110816
+RssShmemKb: 1712
+VmSwapKb: 0
+
+
+--- CriticalEventLog ---
+capacity: 20
+events <
+  timestamp_ms: 1798193657167
