@@ -2099,6 +2099,22 @@ fn ensure_checked_goes_to_tap_with_the_selector_and_ignored_keys_are_in_the_reco
 }
 
 #[test]
+fn the_runs_retry_is_not_asked_of_a_tap_with_ensure_checked() {
+    // `tap` refuses the two together: a second tap would flip the toggle back.
+    let retry = |run: &str, key: &str| {
+        let yaml = format!("name: c\nsteps:\n  - tool: tapOn\n    text: Save\n{key}");
+        let mut f = Shots::new(vec![save_at(200, false)]);
+        let d = dir(run);
+        let req = parse_request(&json!({"plan": yaml, "run": run, "retry_if_no_change": true})).expect("request");
+        let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+        assert_eq!(rec["status"], "passed", "{rec}");
+        f.sent("tap")[0].get("retry_if_no_change").cloned()
+    };
+    assert_eq!(retry("retry_toggle", "    ensureChecked: true\n"), None);
+    assert_eq!(retry("retry_plain", ""), Some(json!(true)), "any other tap is asked");
+}
+
+#[test]
 fn a_wait_for_absence_needs_a_read_of_the_app() {
     // The app's window comes back without its elements: nothing says "Save" is gone (#5111).
     let mut blank = save_at(200, false);

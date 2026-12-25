@@ -529,6 +529,12 @@ mod run {
         start_with(cfg, |_, _| Ok(()))
     }
 
+    /// [`start`], with the guest's CPU chosen by the caller.
+    #[cfg(hv_kvm_x86)]
+    pub fn start_with(cpu: crate::hv::x86::Cpu, cfg: X86Config) -> anyhow::Result<Running> {
+        start_on(Hypervisor::on(cpu, cfg.cpus)?, cfg, |_, _| Ok(()))
+    }
+
     /// What a device needs of the machine it joins. On Windows nothing joins one yet.
     #[cfg_attr(hv_whpx, allow(dead_code))]
     pub(crate) struct Host<'a> {

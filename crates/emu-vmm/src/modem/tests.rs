@@ -654,6 +654,19 @@ fn sim_and_identity_queries() {
     assert_eq!(two_ints(&r.cmd("AT+CUSATD?", "CUSATD")), Some((0, 1)));
 }
 
+#[test]
+fn a_phone_without_a_sim_answers_not_inserted() {
+    let mut r = Rig::up();
+    r.modem.remove_sim();
+    for cmd in ["AT+CPIN?", "AT+CICCID", "AT+CIMI", "AT+CRSM=176,12258,0,0,10", "AT+CLCK=\"SC\",2,\"\",7", "AT+CPINR=\"SIM PIN\""] {
+        assert_eq!(r.cmd(cmd, "CME ERROR"), "10", "{cmd}");
+    }
+    r.modem.set_reference_ril(true);
+    assert_eq!(r.cmd("AT+CPIN?", "CPIN"), "ABSENT", "as the stock modem tells the reference RIL");
+    // The phone itself still answers.
+    assert!(matches!(r.send("AT+CGSN=2").as_slice(), [Resp::Raw(v)] if v.len() == 17));
+}
+
 /// Every request the HAL sends, with the response its conversation filter waits for.
 #[test]
 fn hal_requests_get_the_shape_their_filters_wait_for() {

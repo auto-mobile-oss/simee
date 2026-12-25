@@ -1880,35 +1880,60 @@ fn loaded_uuid(handle: *mut c_void) -> Option<[u8; 16]> {
     macho::image_uuid(image)
 }
 
-/// Resolves a guest-physical address to the host address backing it (null if unmapped). It owns
+/// The host memory behind a guest-physical address.
+pub struct DmaAddr {
+    pub host: HostRange,
+    /// Dropped when the render thread is done with the address: what keeps the guest's buffer there
+    /// from becoming another's meanwhile. Dropped on that thread, with no lock held.
+    pub hold: Option<Box<dyn std::any::Any>>,
+}
+
+/// Resolves a guest-physical address to the host memory backing it (`None` if unmapped). It owns
 /// the memory it answers with, or a share of it: an address stays good while the translator lives.
-pub type DmaTranslator = Box<dyn Fn(u64) -> *mut u8 + Send + Sync>;
+pub type DmaTranslator = Box<dyn Fn(u64) -> Option<DmaAddr> + Send + Sync>;
 static DMA: std::sync::RwLock<Option<Arc<DmaTranslator>>> = std::sync::RwLock::new(None);
+
+/// What a render thread holds of the address it uses. The fields drop in order: the hold may be on
+/// something in the translator's memory.
+struct DmaLease {
+    _hold: Option<Box<dyn std::any::Any>>,
+    _translator: Arc<DmaTranslator>,
+}
 
 thread_local! {
     /// The translator behind the address this thread was last given, which keeps that memory
-    /// mapped while the thread uses it, whatever [`Renderer::set_dma_translator`] does meanwhile.
+    /// mapped while the thread uses it, whatever [`Renderer::set_dma_translator`] does meanwhile,
+    /// and the address's [`DmaAddr::hold`].
     /// A render thread uses one address at a time. It gives the lease back with the unlock; the
     /// decoder's GL buffer copies never unlock, so theirs ends with the thread's next request or
     /// with the thread.
-    static DMA_LEASE: std::cell::RefCell<Option<Arc<DmaTranslator>>> = const { std::cell::RefCell::new(None) };
+    static DMA_LEASE: std::cell::RefCell<Option<DmaLease>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Makes `lease` this thread's, and lets the one it had go. False when the thread is ending and
 /// can hold none.
-fn lease_dma(lease: Option<Arc<DmaTranslator>>) -> bool {
-    // Dropped out here: the last lease unmaps guest RAM, which needs no borrow held.
+fn lease_dma(lease: Option<DmaLease>) -> bool {
+    // Dropped out here: the last lease unmaps guest RAM and a hold takes its owner's lock, which
+    // need no borrow held.
     DMA_LEASE.try_with(|l| l.replace(lease)).map(drop).is_ok()
 }
 
 extern "C" fn dma_get_host_addr(gpa: u64) -> *mut c_void {
     let translator = DMA.read().ok().and_then(|t| t.clone());
-    let at = translator.as_ref().map_or(std::ptr::null_mut(), |t| t(gpa));
-    if lease_dma(translator.filter(|_| !at.is_null())) { at.cast() } else { std::ptr::null_mut() }
+    let (at, lease) = match translator.and_then(|t| Some((t(gpa)?, t))) {
+        Some((a, t)) => (a.host.as_ptr().cast(), Some(DmaLease { _hold: a.hold, _translator: t })),
+        None => (std::ptr::null_mut(), None),
+    };
+    if lease_dma(lease) { at } else { std::ptr::null_mut() }
 }
 
 extern "C" fn dma_unlock(_gpa: u64) {
     lease_dma(None);
+}
+
+fn replace_dma_translator(translate: Option<DmaTranslator>) {
+    let last = std::mem::replace(&mut *DMA.write().unwrap_or_else(|e| e.into_inner()), translate.map(Arc::new));
+    drop(last);
 }
 
 /// gfxstream's `gfxstream_window_ops`: what the renderer asks of the host window.
@@ -1980,8 +2005,7 @@ impl Renderer {
     /// guest is gone: the renderer gets no address after that, and the translator, with the memory
     /// it owns, is dropped once no render thread uses an address it was given before.
     pub fn set_dma_translator(&self, translate: Option<DmaTranslator>) -> Result<()> {
-        let last = std::mem::replace(&mut *DMA.write().unwrap_or_else(|e| e.into_inner()), translate.map(Arc::new));
-        drop(last);
+        replace_dma_translator(translate);
         let h = self.handle;
         let set_addr: SetDmaGetHostAddr = sym!(h, @mangled::SET_DMA_GET_HOST_ADDR);
         let set_unlock: SetDmaUnlock = sym!(h, @mangled::SET_DMA_UNLOCK);
@@ -2344,7 +2368,7 @@ mod tests {
     /// Guest RAM as a translator owns it, and whether it is still mapped.
     fn translator(ram: Arc<emu_hvf::GuestRam>) -> (Option<Arc<DmaTranslator>>, std::sync::Weak<emu_hvf::GuestRam>) {
         let alive = Arc::downgrade(&ram);
-        let t: DmaTranslator = Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |r| r.as_ptr()));
+        let t: DmaTranslator = Box::new(move |gpa| Some(DmaAddr { host: ram.host_range(gpa, 1)?, hold: None }));
         (Some(Arc::new(t)), alive)
     }
 

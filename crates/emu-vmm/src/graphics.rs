@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
 use crate::config::GpuSpec;
+use crate::devices::goldfish_as::dma_addr;
 use crate::layout::slots;
 #[cfg(target_os = "macos")]
 use crate::pipe;
@@ -384,8 +385,8 @@ fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<
     let renderer = renderer.clone();
     let export = Box::new(move |id| renderer.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
     let slots = virtio::blob_window::Slots {
-        map: Box::new(|host, at| crate::hv::map_raw(host, at).map_err(|e| format!("KVM memory slot: {e}"))),
-        unmap: Box::new(|at, len| crate::hv::unmap_raw(at, len).map_err(|e| e.to_string())),
+        map: Box::new(|host, at| crate::hv::map_memory(host, at).map_err(|e| e.to_string())),
+        unmap: Box::new(|at, len| crate::hv::unmap_memory(at, len).map_err(|e| e.to_string())),
     };
     Arc::new(virtio::blob_window::BlobWindow::new(place.shm.0, place.page, export, slots))
 }
@@ -954,8 +955,7 @@ mod tests {
         .expect("caps thread");
         assert!(caps > 0, "no capability sets");
         let ram = Arc::new(GuestRam::new(RAM_BASE, 16 << 20).expect("ram"));
-        let translate: emu_gfxstream::DmaTranslator =
-            Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+        let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_addr(Some(&ram), None, gpa));
         assert!(r.set_dma_translator(Some(translate)).is_ok());
         let _ = r.set_dma_translator(None);
         println!("vulkan ok: {}, capsets: {caps}", emu_gfxstream::vulkan_ok());
