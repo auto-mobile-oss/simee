@@ -2250,6 +2250,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   software-drawn windows never post and its watchdog restarts it; stock doesn't offer slots to
   these images either (its `HostComposition ext` line, 2026-11-26).
 
+- **Over virtio-gpu, a guest process gets no process number (#5285).** From API 33 on, GL objects
+  belong to the virtio-gpu context that made them, and the renderer frees them when the context is
+  destroyed. The guest still asks for a number over a `GLProcessPipe` on virtio-gpu and sends it
+  with `rcSetPuid`. Google's renderers 37.2.13 and 37.3.10 answer with a count of their own from 1,
+  and file the process's objects under it: when context 21 went, the app numbered 21 lost its GL
+  contexts and drew black (API 33, 2026-12-25). `virtio::gpu` answers -1, which `rcSetPuid`
+  ignores, as gfxstream itself does since 3e2c11b7 (in simee's fork release).
+
 - **API 29's first boot runs the host GLES on SwiftShader (#94).** On ANGLE's Metal backend a
   fresh API 29 `default` AVD (or `-wipe-data`) stops before the launcher: `sys.boot_completed`
   comes, then system_server's watchdog fires and restarts it, again and again (5 of 5 first
