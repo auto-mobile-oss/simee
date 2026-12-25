@@ -361,6 +361,8 @@ pub fn generate_counting(
         g.guest += d.insn.len() as u16;
     }
     out.source_len = g.guest;
+    // What follows is in no region: a poll on the way to the next page would go back into the last instruction's.
+    g.plan.begin(u16::MAX);
     // What an `sti` holds back waits for the next instruction, which isn't here.
     if unknown || g.held {
         g.tally(Tally::Interpret, 1);

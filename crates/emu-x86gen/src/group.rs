@@ -207,7 +207,7 @@ impl Values {
         }
         // What comes after an `sti` is kept apart too: the block then has something to undo.
         let held = std::mem::replace(&mut self.held, s.kind == Kind::Release);
-        if held || matches!(s.kind, Kind::Access(_) | Kind::String { .. } | Kind::Release) {
+        if held || matches!(s.kind, Kind::Access(_) | Kind::String { .. } | Kind::Release | Kind::SwapGs) {
             self.end_proofs(at + 1);
         }
     }

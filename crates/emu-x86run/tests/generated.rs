@@ -1318,6 +1318,20 @@ fn neighbors_do_what_the_interpreter_does() {
                 ),
             }
             assert_eq!(decode(&offered(), Mode::Bits64, &b, CODE).map(|i| i.len()), Ok(b.len()), "{b:02x?}");
+            // Or any other one off those registers, or without memory.
+            if r.one_in(4) {
+                b = loop {
+                    let any = instruction(&mut r);
+                    let Ok(insn) = decode(&offered(), Mode::Bits64, &any, CODE) else { continue };
+                    let near = |m: emu_x86dec::Mem| {
+                        let base = m.base.filter(|b| b.is_gpr()).map(|b| b.number());
+                        m.index.is_none() && base.is_some_and(|b| [3, 4, 5, 6, 7, 11].contains(&b)) && (m.disp as i64).abs() <= 128
+                    };
+                    if insn.mem().map_or_else(|| r.one_in(4), near) {
+                        break any;
+                    }
+                };
+            }
             // Some are the interpreter's.
             let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
             if generate(host(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
@@ -1326,6 +1340,10 @@ fn neighbors_do_what_the_interpreter_does() {
         }
         if parts.is_empty() {
             continue;
+        }
+        // Often into the next page, where the block ends without a branch.
+        if r.one_in(3) {
+            s.rip += 4096 - r.below(40);
         }
         if r.one_in(3) {
             joined(&mut r, &mut parts, s.rip);
