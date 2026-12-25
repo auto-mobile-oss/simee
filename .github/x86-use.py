@@ -189,6 +189,7 @@ class Use:
         self.set = json.loads(os.environ["SETTINGS"])
         self.arms = self.set["arms"].split()
         self.rounds = int(self.set["rounds"])
+        self.cpus = 4
         self.samples, self.notes, self.broken = [], {}, []
         self.round = 0
         OUT.mkdir(exist_ok=True)
@@ -268,7 +269,7 @@ class Use:
         plain_qemu(arm == "qemu-plain")
         answer = kvm(usable)
         self.log, self.logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
-        cmd = [str(emu), "-avd", "bench", "-port", "5554", *args, *more, "-no-window", "-no-audio", "-no-boot-anim"]
+        cmd = [str(emu), "-avd", "bench", "-port", "5554", *args, *more, "-cores", str(self.cpus), "-no-window", "-no-audio", "-no-boot-anim"]
         cmd += ["-no-snapshot-save", "-profile", "full", "-verbose", "-show-kernel", "-logcat-output", str(self.logcat)]
         self.cpu_began, self.steal_began = None, steal()
         with self.log.open("wb") as to:
@@ -461,7 +462,16 @@ class Use:
         self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
         self.stop(arm)
 
-    def part_ab(self, arm, name):
+    def part_one(self, arm, name):
+        """`short` with one vCPU."""
+        self.cpus = 1
+        self.part_short(arm, name)
+
+    def part_short(self, arm, name):
+        """Both boots, memory, and what starts programs."""
+        self.part_ab(arm, name, 3)
+
+    def part_ab(self, arm, name, commands=None):
         """A short comparison of two of simee's own: both boots, and commands by adb with the host CPU that each takes."""
         for disk, what in (("virgin", "first boot"), ("kept", "second boot")):
             self.disk(disk)
@@ -471,6 +481,10 @@ class Use:
             self.add(arm, f"{what}, s", took)
             self.add(arm, f"{what}, host CPU seconds", cpu_seconds(self.emu.pid))
             if disk == "virgin":
+                pss, peak = memory(self.emu.pid)
+                self.add(arm, "memory at the end of the first boot: proportional set of all processes, MB", pss)
+                self.add(arm, "memory at the end of the first boot: sum of the peaks of the resident sets, MB", peak)
+                self.lived(arm, name)
                 self.stop(arm)
         self.quiet(arm)
         self.add(arm, "idle for 20 s: host CPU, cores", self.cores(20))
@@ -482,7 +496,7 @@ class Use:
             ("pm list packages", 20, "pm list packages"),
             ("am start of Settings", 8, f"am start -W -n {SETTINGS}; am force-stop com.android.settings"),
             ("dumpsys activity", 10, "dumpsys activity > /dev/null"),
-        ):
+        )[:commands]:
             def run(what=what, n=n, command=command):
                 shell(command)
                 each, used = [], cpu_seconds(self.emu.pid)
@@ -494,7 +508,8 @@ class Use:
                 self.add(arm, f"{what}: host CPU, ms", (cpu_seconds(self.emu.pid) - used) * 1000 / n)
 
             self.trying(arm, what, run)
-        for what, flags, passes in (("ART's interpreter alone", "-Xusejit:false", 6), ("as it is", "", 1), ("as it is, 6 passes", "", 6)):
+        java_runs = (("ART's interpreter alone", "-Xusejit:false", 6), ("as it is", "", 1), ("as it is, 6 passes", "", 6))
+        for what, flags, passes in () if commands else java_runs:
             def passes_of(what=what, flags=flags, passes=passes):
                 first, last = [], []
                 for _ in range(5):
@@ -506,8 +521,19 @@ class Use:
                     self.add(arm, f"java arrays, {what}: last pass, ms", statistics.median(last))
 
             self.trying(arm, f"java arrays, {what}", passes_of)
+        pss, peak = memory(self.emu.pid)
+        self.add(arm, "memory at the end: proportional set of all processes, MB", pss)
+        self.add(arm, "memory at the end: sum of the peaks of the resident sets, MB", peak)
+        self.lived(arm, name)
         self.add(arm, "the host's own other guests took, s of CPU", steal() - self.steal_began)
         self.stop(arm)
+
+    def lived(self, arm, name):
+        """Says which programs of the guest ended badly."""
+        bad = r"F DEBUG *: .*?>>> .*? <<<|E AndroidRuntime: FATAL EXCEPTION.*|Kernel panic.*|Fatal signal.*"
+        text = self.logcat.read_text(errors="replace") + self.log.read_text(errors="replace")
+        for line in sorted(set(re.findall(bad, text)))[:20]:
+            self.broken.append((self.round, arm, name, line[:200]))
 
     def used(self, arm, name, what):
         """A second boot that has settled, for `what`."""
