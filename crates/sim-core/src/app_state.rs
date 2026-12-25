@@ -284,7 +284,7 @@ fn other_pids(package: &str) -> String {
 }
 
 /// The one `adb shell` [`android`] reads for `package` (a checked package name): `pidof -s`, else
-/// the first of the package's other processes ([`other_pids`]), the
+/// the first of the package's other processes (`other_pids`), the
 /// `cgroup.freeze` of the process's cgroup v2 group (its `0::` line in `/proc/<pid>/cgroup`:
 /// `/apps/uid_<uid>/pid_<pid>` on API 36, `/uid_<uid>/pid_<pid>` before; the cached-app freezer's,
 /// API 30+; nothing where there is none), then `dumpsys activity activities`. Every part runs

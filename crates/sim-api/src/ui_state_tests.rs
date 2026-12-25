@@ -218,13 +218,43 @@ fn text_the_app_reformats_is_right_and_said() {
     let r = f.fill(json!([{"selector": on("Name"), "value": "5551234"}]));
     let field = &r["fields"][0];
     assert_eq!((&field["ok"], &field["normalized"], &field["observed"]), (&json!(true), &json!(true), &json!("(555) 1234")));
-    assert_eq!(f.fill(json!([{"selector": on("Name"), "value": "5551234"}]))["changed"], json!(0));
+    let again = f.fill(json!([{"selector": on("Name"), "value": "5551234"}]));
+    assert_eq!((&again["set"], &again["changed"]), (&json!(true), &json!(1)), "formatted isn't equal, so it is typed again");
+    assert_eq!(f.fill(json!([{"selector": on("Name"), "value": "(555) 1234"}]))["changed"], json!(0));
     let r = f.fill(json!([{"selector": on("Name"), "value": ""}]));
     assert_eq!(
         (&r["set"], &r["changed"], f.sent.last().expect("sent").1["action"].as_str()),
         (&json!(true), &json!(1), Some("clear_text"))
     );
     assert_eq!(f.fill(json!([{"selector": on("Name"), "value": ""}]))["changed"], json!(0), "a hint is not text");
+}
+
+/// #5108: a field that held `15` counted as already set to `1.5`.
+#[test]
+fn a_value_that_only_looks_alike_is_typed_and_never_passes_as_formatting() {
+    let pairs =
+        [("1.5", "15"), ("5", "-5"), ("johndoe@example.com", "john.doe@example.com"), ("password", "Password"), ("$5", "5"), ("1,5", "15")];
+    for (want, held) in pairs {
+        let mut f = Form::default();
+        f.fill(json!([{"selector": on("Name"), "value": held}]));
+        let r = f.fill(json!([{"selector": on("Name"), "value": want}]));
+        assert_eq!((&r["set"], &r["changed"]), (&json!(true), &json!(1)), "{want} over {held}: {r}");
+        assert!(r["fields"][0].get("normalized").is_none(), "{r}");
+        assert_eq!((matches(want, held), matches(held, want)), (None, None), "{want} and {held}");
+    }
+    for (want, holds) in [
+        ("5551234", "(555) 1234"),
+        ("+15551234567", "+1 (555) 123\u{2013}4567"),
+        ("4242424242424242", "4242 4242 4242 4242"),
+        ("1000000", "1,000,000"),
+        ("1000", "1\u{202f}000"),
+        ("-1234567", "-1,234,567"),
+    ] {
+        assert_eq!(matches(want, holds), Some(true), "{want} shown as {holds}");
+    }
+    for (want, holds) in [("-1234567", "1234567"), ("123456", "123-456"), ("10000", "1,0000"), ("", " ")] {
+        assert_eq!(matches(want, holds), None, "{want} shown as {holds}");
+    }
 }
 
 #[test]
