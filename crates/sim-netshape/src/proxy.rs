@@ -353,6 +353,10 @@ impl Drop for OpenConn<'_> {
 /// A profile file's mtime and length: what [`Shared::profile`] compares to see a rewrite.
 type FileStamp = (SystemTime, u64);
 
+/// How old an mtime must be when its file is read for a later write to be sure to have another one:
+/// the coarsest tick a filesystem keeps (FAT's 2 s).
+const MTIME_TICK: Duration = Duration::from_secs(2);
+
 pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
     profile: Mutex<(Arc<Profile>, Option<FileStamp>, Instant)>,
@@ -432,7 +436,8 @@ impl Drop for Live<'_> {
 
 impl Shared {
     /// The current profile, re-read at most every [`Shared::recheck_ms`] (250 ms) when the file
-    /// changed (its mtime or length, so two writes inside one mtime tick still reload).
+    /// changed (its mtime or length). A file written less than [`MTIME_TICK`] ago is read again at the
+    /// next look: a second write of the same length can have the same mtime (#5010).
     /// Shared, not copied: flows ask for every chunk they move.
     pub(crate) fn profile(&self) -> Arc<Profile> {
         let Ok(mut guard) = self.profile.lock() else { return Arc::default() };
@@ -443,7 +448,8 @@ impl Shared {
             let stamp = std::fs::metadata(&self.profile_path).and_then(|m| Ok((m.modified()?, m.len()))).ok();
             // With no throttle the file is read every time: a same-length rewrite in one mtime tick is seen.
             if recheck == 0 || stamp != *mtime {
-                *mtime = stamp;
+                let now = SystemTime::now();
+                *mtime = stamp.filter(|(at, _)| now.duration_since(*at).is_ok_and(|age| age >= MTIME_TICK));
                 *profile = Arc::new(std::fs::read_to_string(&self.profile_path).map(|t| Profile::from_conf(&t)).unwrap_or_default());
                 // One app's profile is the injected shaper's: a proxy can't tell apps apart.
                 if profile.bundle_id.is_some() {
@@ -2398,6 +2404,30 @@ mod tests {
         assert_eq!(flows.iter().filter(|f| f.outcome == "ok" && f.method == "SOCKS").count(), 1);
         assert!(flows.iter().filter(|f| f.outcome == "ok").all(|f| f.bytes_down >= 20_000));
         assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Two profiles of one length written in one mtime tick (offline, then back with a latency): the
+    /// proxy kept the first and stayed offline (#5010).
+    #[test]
+    fn a_second_write_in_one_mtime_tick_is_read() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-tick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("p.conf");
+        let tick = SystemTime::now();
+        let write = |p: Profile| {
+            let text = p.to_conf();
+            std::fs::write(&conf, &text).expect("conf");
+            std::fs::File::options().write(true).open(&conf).and_then(|f| f.set_modified(tick)).expect("mtime");
+            text.len()
+        };
+        let offline = write(Profile { offline: true, ..Profile::default() });
+        let proxy = Proxy::start(conf.clone()).expect("proxy");
+        assert!(proxy.shared.profile().offline);
+        assert_eq!(write(Profile { latency_ms: 1, ..Profile::default() }), offline, "the same length");
+        std::thread::sleep(Duration::from_millis(proxy.shared.recheck_ms.load(Ordering::Relaxed) + 50));
+        let now = proxy.shared.profile();
+        assert_eq!((now.offline, now.latency_ms), (false, 1));
         std::fs::remove_dir_all(dir).ok();
     }
 
