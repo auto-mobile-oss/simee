@@ -1,6 +1,6 @@
 //! An x86_64 vCPU's state before it first runs: the CPUID it answers with, 64-bit mode at the
 //! kernel's entry point, and the registers firmware would have set.
-use kvm_bindings::{CpuId, KVM_CPUID_FLAG_SIGNIFCANT_INDEX, KVM_MAX_CPUID_ENTRIES, KVM_MP_STATE_RUNNABLE, Msrs};
+use kvm_bindings::{CpuId, KVM_CPUID_FLAG_SIGNIFCANT_INDEX, KVM_MAX_CPUID_ENTRIES, Msrs};
 use kvm_bindings::{kvm_cpuid_entry2, kvm_dtable, kvm_fpu, kvm_msr_entry, kvm_regs, kvm_segment};
 
 use crate::cpuid::{CpuidLeaf, for_vcpu};
@@ -76,19 +76,6 @@ fn segment(s: Segment) -> kvm_segment {
     }
 }
 
-/// What a profiler reads of a stopped vCPU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Registers {
-    pub rip: u64,
-    pub rbp: u64,
-    /// The privilege level, 0 to 3.
-    pub cpl: u8,
-    pub cr0: u64,
-    pub cr3: u64,
-    pub cr4: u64,
-    pub efer: u64,
-}
-
 impl Kvm {
     /// The CPUID leaves this host's KVM can give a guest. One list serves every vCPU:
     /// [`Vcpu::set_cpuid`] edits it for each.
@@ -149,19 +136,6 @@ impl Vcpu {
             n if n == msrs.len() => Ok(()),
             _ => Err(Error::Unsupported("the MSRs firmware sets (IA32_MISC_ENABLE, MTRR_DEF_TYPE)")),
         }
-    }
-
-    /// The vCPU's registers, or `None` while it doesn't run: halted, or not started by the guest yet.
-    /// Meant for right after an [`crate::Exit::Interrupted`]; any other exit can leave an access
-    /// half done, with RIP still at it.
-    pub fn registers(&self) -> Result<Option<Registers>> {
-        if self.fd.get_mp_state().map_err(kvm_err("KVM_GET_MP_STATE"))?.mp_state != KVM_MP_STATE_RUNNABLE {
-            return Ok(None);
-        }
-        let r = self.fd.get_regs().map_err(kvm_err("KVM_GET_REGS"))?;
-        let s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
-        // SS's DPL is the CPL (SDM 25.4.1), also where the guest loaded a null SS.
-        Ok(Some(Registers { rip: r.rip, rbp: r.rbp, cpl: s.ss.dpl & 3, cr0: s.cr0, cr3: s.cr3, cr4: s.cr4, efer: s.efer }))
     }
 
     /// Puts the vCPU at a 64-bit entry point. The local APIC base and the task priority stay as KVM

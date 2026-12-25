@@ -287,7 +287,7 @@ impl Kvm {
     }
 
     fn system(&self) -> Result<Box<System>> {
-        let r = self.vcpu.all_registers()?;
+        let r = self.vcpu.registers()?;
         let table = |t: emu_kvm::Table| emu_x86cpu::Table { base: t.base, limit: t.limit };
         Ok(Box::new(System {
             cr0: r.cr0,
@@ -305,7 +305,7 @@ impl Kvm {
 
     /// The state after `hlt`, which the monitor never saw.
     fn halted(&self) -> Result<Outcome> {
-        let r = self.vcpu.all_registers()?;
+        let r = self.vcpu.registers()?;
         Ok(Outcome {
             gpr: r.gpr,
             rip: r.rip,
@@ -321,7 +321,7 @@ impl Kvm {
 
     /// The registers, for a message.
     pub fn describe(&self) -> String {
-        match self.vcpu.all_registers() {
+        match self.vcpu.registers() {
             Ok(r) => {
                 let gpr: Vec<String> = NAMES.iter().zip(r.gpr).map(|(n, v)| format!("{n}={v:x}")).collect();
                 format!("rip={:x} cs={:x} cr2={:x} {}", r.rip, r.seg[1].selector, r.cr2, gpr.join(" "))
