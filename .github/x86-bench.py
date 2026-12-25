@@ -29,6 +29,7 @@ DEFAULTS = {
     "references": "qemu qemu4",
     "counts": "yes",
     "cores": "1",
+    "details": "1",
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A reference, and its vCPUs: one without a number.
@@ -66,6 +67,8 @@ def settings(message):
     cores = found["cores"].split()
     if not cores or len(set(cores)) != len(cores) or not all(re.fullmatch(r"[1-9]\d?[os]?h?", c) for c in cores):
         sys.exit("cores: one or more numbers of vCPUs, 1 to 99")
+    if not re.fullmatch(r"[1-9]", found["details"]):
+        sys.exit("details: 1 to 9")
     if found["counts"] not in ("yes", "no", "profile", "waits"):
         sys.exit("counts: yes, no, profile or waits")
     return found
@@ -320,10 +323,60 @@ def guest_counts(said):
     return found
 
 
+def mean_waits(all_of):
+    """The mean of each time and number, over repeated boots."""
+    n = len(all_of)
+    print(f"traced: {all_of}", flush=True)
+    found = {}
+    for what in dict.fromkeys(k for one, _ in all_of for k in one):
+        each = [one.get(what, (0, None)) for one, _ in all_of]
+        times = [t for _, t in each if t is not None]
+        found[what] = (sum(s for s, _ in each) / n, round(sum(times) / n) if times else None)
+    took = [t for _, t in all_of if t]
+    return found, sum(took) / len(took) if took else None
+
+
+def mean_profile(all_of):
+    """The same of the samples: by group, by symbol, by vCPU, and the boot's time."""
+    n = len(all_of)
+
+    def mean(each):
+        total = Counter()
+        for one in each:
+            total.update(one)
+        return {k: v / n for k, v in total.items()}
+
+    top = mean({(what, symbol): k for k, what, symbol in top} for _, top, _, _ in all_of)
+    took = [t for *_, t in all_of if t]
+    return (
+        mean(groups for groups, *_ in all_of),
+        [(k, *at) for at, k in sorted(top.items(), key=lambda i: -i[1])[:90]],
+        mean(busy for _, _, busy, _ in all_of),
+        sum(took) / len(took) if took else None,
+    )
+
+
+def threads(pid):
+    """Seconds that the vCPUs' threads and the others of `emu` and its children ran, and that they waited for a host CPU."""
+    found = {}
+    children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    for process in [str(pid), *children]:
+        for task in Path(f"/proc/{process}/task").iterdir():
+            try:
+                comm = (task / "comm").read_text().strip()
+                ran, waited, _ = map(int, (task / "schedstat").read_text().split())
+            except (OSError, ValueError):
+                continue
+            what = "vCPUs" if re.match(r"vcpu|CPU \d", comm) else "other threads"
+            for how, ns in (("ran", ran), ("waited", waited)):
+                found[f"{what} {how}"] = found.get(f"{what} {how}", 0) + ns / 1e9
+    return {k: round(v, 2) for k, v in found.items()}
+
+
 class Bench:
     def __init__(self):
         self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
-        self.idle, self.why, self.guest, self.hardware, self.jit = {}, {}, {}, {}, {}
+        self.idle, self.why, self.guest, self.hardware, self.jit, self.threads = {}, {}, {}, {}, {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -385,6 +438,9 @@ class Bench:
             if until in took:
                 break
             time.sleep(0.05)
+        if kind == "timed" and not profile and until in took:
+            self.threads[name] = threads(run.pid)
+            print(f"{name}: threads {self.threads[name]}", flush=True)
         if counter:
             subprocess.run(["sudo", "pkill", "-INT", "-x", "perf"], check=False)
             counter.wait(30)
@@ -484,7 +540,7 @@ class Bench:
                 busy[comm] = busy.get(comm, 0) + n
             # Of all vCPUs together.
             top[what, symbol] += n
-        return groups, [(n, *at) for at, n in top.most_common(40)], busy
+        return groups, [(n, *at) for at, n in top.most_common(400)], busy
 
     def waits(self, arm, until):
         """Seconds and times, of all vCPUs, for each thing their threads did in the kernel or waited for; and the boot's seconds."""
@@ -537,14 +593,22 @@ class Bench:
                 times[arm].append(took)
         profiles, counted, waits = {}, {}, {}
         if self.set["cpu"] == "soft" and self.set["counts"] != "no":
+            repeats = int(self.set["details"])
+            for n in range(repeats):
+                for arm in names if n % 2 == 0 else reversed(names):
+                    self.restore()
+                    waits.setdefault(arm, []).append(self.waits(arm, until))
+                    if self.set["counts"] == "waits":
+                        continue
+                    self.restore()
+                    took = self.boot(f"{arm}-profile", arm, until, profile=True)[0]
+                    profiles.setdefault(arm, []).append((*self.profile(f"{arm}-profile"), took.get(until)))
+            waits = {a: mean_waits(w) for a, w in waits.items()}
+            for arm, all_of in profiles.items():
+                for groups, _, busy, took in all_of:
+                    print(f"{arm}: a profile {took} {busy} { {k: round(n / HERTZ, 1) for k, n in groups.items()} }", flush=True)
+            profiles = {a: mean_profile(p) for a, p in profiles.items()}
             for arm in names:
-                self.restore()
-                waits[arm] = self.waits(arm, until)
-                if self.set["counts"] == "waits":
-                    continue
-                self.restore()
-                took = self.boot(f"{arm}-profile", arm, until, profile=True)[0]
-                profiles[arm] = *self.profile(f"{arm}-profile"), took.get(until)
                 if self.set["counts"] == "yes":
                     self.restore()
                     counted[arm] = self.boot(f"{arm}-counted", arm, until, kind="counted")[1]
@@ -574,6 +638,8 @@ class Bench:
         row("the guest's own count at completed, s of all vCPUs: idle with I/O under way", lambda a: " ".join(f"{t[4]:.1f}" for t in guest(a)))
         for key, title in (("ctxt", "context switches"), ("processes", "processes and threads made"), ("softirq", "soft interrupts"), ("LOC", "timer interrupts"), ("RES", "reschedule IPIs"), ("CAL", "function call IPIs"), ("TLB", "TLB shootdowns")):
             row(f"the guest's own count at completed: {title}", lambda a, key=key: " ".join(str(self.guest.get(f"{a}-{n}", {}).get(key, "?")) for n in rounds))
+        for what in ("vCPUs ran", "vCPUs waited", "other threads ran", "other threads waited"):
+            row(f"host, s: {what}, each", lambda a, what=what: " ".join(str(self.threads.get(f"{a}-{n}", {}).get(what, "-")) for n in rounds))
         for what in dict.fromkeys(k for a in order for n in rounds for k in self.hardware.get(f"{a}-{n}", {})):
             row(f"the host's CPUs, 10^9 of {what}, each", lambda a, what=what: " ".join(self.hardware.get(f"{a}-{n}", {}).get(what, "-") for n in rounds))
         for what in dict.fromkeys(k for a in order for n in rounds for k in self.jit.get(f"{a}-{n}", {})):
