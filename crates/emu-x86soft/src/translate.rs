@@ -1062,7 +1062,10 @@ mod tests {
                             *to = s.clone();
                             to.rip = second + 0x40;
                             cpu.ahead.missed = true;
-                            assert!(cpu.translated(code).is_ok());
+                            // Twice if it asks for its own form.
+                            while cpu.regs.get().rip == second + 0x40 {
+                                assert!(cpu.translated(code).is_ok());
+                            }
                             assert_eq!(cpu.regs.get().rip, second + 0x53);
                             *cpu.regs.get_mut() = s.clone();
                             let before = cpu.bus.counters.interpreted;

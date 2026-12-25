@@ -2,6 +2,8 @@
 //! to the interpreter, and an instruction that crosses a page take the interpreter's answer.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
@@ -183,6 +185,9 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
 /// Room for one case's blocks, which are translated for it alone.
 const CODE: u32 = 1 << 20;
 
+/// How many blocks for every address there were.
+pub static MADE_SHARED: AtomicU64 = AtomicU64::new(0);
+
 pub struct Generated {
     area: Area,
     code: CodeMemory,
@@ -192,9 +197,7 @@ pub struct Generated {
     table: Table,
     next: u32,
     /// User code gets blocks for every address where it can.
-    shared: bool,
-    /// How many such there were.
-    made_shared: u64,
+    pub shared: bool,
 }
 
 impl Generated {
@@ -214,7 +217,6 @@ impl Generated {
             table: Table::default(),
             next: 0,
             shared: false,
-            made_shared: 0,
         }
     }
 
@@ -269,7 +271,7 @@ impl Generated {
             let known = found.contains_key(&key);
             let in_table = if known { None } else { shared.filter(|k| made(k)).or_else(|| made(&key).then_some(key)) };
             if let Some(name) = in_table {
-                self.made_shared += u64::from(name != key);
+                MADE_SHARED.fetch_add(u64::from(name != key), Relaxed);
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
                 found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
@@ -367,21 +369,6 @@ impl Engine for Generated {
     }
 
     fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
-        let one = |c| {
-            self.shared = false;
-            let own = self.one(c);
-            self.shared = true;
-            let shared = self.one(c);
-            assert_eq!(
-                own,
-                shared,
-                "a block for every address differs: {:02x?}",
-                c.instructions().iter().map(Insn::bytes).collect::<Vec<_>>()
-            );
-            own
-        };
-        let all = cases.iter().map(one).collect();
-        eprintln!("{} blocks for every address so far", self.made_shared);
-        all
+        cases.iter().map(|c| self.one(c)).collect()
     }
 }

@@ -1,5 +1,7 @@
 //! The comparison with the CPU.
 
+use std::sync::atomic::Ordering::Relaxed;
+
 use emu_x86dec::{Insn, Mode};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
@@ -12,7 +14,7 @@ use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::leeway::{amd_cut, intel_cut, leeway, on_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
 
-use crate::engine::Generated;
+use crate::engine::{Generated, MADE_SHARED};
 use crate::{GROUPS, LEFT, left, other_mode};
 
 fn kvm() -> Option<Kvm> {
@@ -55,10 +57,21 @@ fn compare(cases: u64) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let plan = Plan { modes: vec![Mode::Bits64], groups: GROUPS.to_vec(), cases, threads, cut, ..Plan::default() };
     let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
-    let generated = || Ok(Box::new(Generated::new()) as Box<dyn Engine>);
-    let report = campaign::run(&plan, &real, &generated, if is_amd() { &on_amd } else { &leeway }).expect("both engines");
-    println!("{}\n{report}", host_cpu());
-    assert!(report.passed());
+    let run = |shared: bool| {
+        let generated = || {
+            let mut engine = Generated::new();
+            engine.shared = shared;
+            Ok(Box::new(engine) as Box<dyn Engine>)
+        };
+        let report = campaign::run(&plan, &real, &generated, if is_amd() { &on_amd } else { &leeway }).expect("both engines");
+        println!("{}, blocks for every address: {}\n{report}", host_cpu(), MADE_SHARED.load(Relaxed));
+        assert!(report.passed());
+        report
+    };
+    let report = run(false);
+    let before = MADE_SHARED.load(Relaxed);
+    run(true);
+    assert!(MADE_SHARED.load(Relaxed) > before, "no block for every address");
     // A case that is cut short excuses its form, so ask which were.
     let listed: Vec<&str> = LEFT.split_whitespace().collect();
     let excused = |name: &str| {
