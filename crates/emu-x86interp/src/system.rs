@@ -394,9 +394,9 @@ fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Except
         unimplemented!("a return to the task that called this one: simee's x86 CPU has no task switches");
     }
     let mut stack = Stack::of(s);
-    // The flags are read first, by which page a fault names on Intel's CPUs.
-    let image = stack.peek(s, env, size, 2)?;
-    let selector = stack.peek(s, env, size, 1)? as u16;
+    // The flags are read first, by which page a fault names on Intel's CPUs, and only two bytes of a selector.
+    let image = stack.peek(s, env, 2 * size, size)?;
+    let selector = stack.peek(s, env, size, 2)? as u16;
     let rip = stack.pop(s, env, size)?;
     stack.skip(2 * size as u64);
     let flags = iret_flags(s, size, image);
@@ -414,8 +414,8 @@ fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Except
     let cs = return_code(s, env, selector)?;
     // 64-bit mode always has the stack in the frame (SDM 7.14.3).
     if s.is_64bit() || rpl(selector) > s.cpl() {
+        let ss = stack.peek(s, env, size, 2)? as u16;
         let sp = stack.pop(s, env, size)?;
-        let ss = stack.pop(s, env, size)? as u16;
         let ss = return_stack(s, env, ss, &cs)?;
         let rip = target(s, &cs, rip, 0)?;
         go_back(s, cs, rip, ss, sp, 0);

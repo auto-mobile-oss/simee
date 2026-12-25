@@ -260,9 +260,12 @@ fn far_load<E: Env>(s: &mut CpuState, env: &mut E, n: usize, insn: &Insn) -> Res
     store(s, env, &to, offset)
 }
 
-/// Whether code can be at `offset` in `cs`: #GP(`ext`) if not.
+/// Where code is that begins at `offset` in `cs`, or #GP(`ext`) if none can. Of an offset into 32-bit code only
+/// the low half counts.
 pub(crate) fn target(s: &CpuState, cs: &Segment, offset: u64, ext: u32) -> Result<u64, Exception> {
-    let good = if s.in_long_mode() && cs.long() { canonical(s, offset) } else { offset <= cs.limit.into() };
+    let long = s.in_long_mode() && cs.long();
+    let offset = if long { offset } else { offset & 0xffff_ffff };
+    let good = if long { canonical(s, offset) } else { offset <= cs.limit.into() };
     if good { Ok(offset) } else { Err(Exception::protection(ext)) }
 }
 
@@ -499,23 +502,27 @@ fn return_far<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
     };
     let room = if let Some(Operand::Imm(bytes)) = insn.operand(0) { bytes } else { 0 };
     let mut stack = Stack::of(s);
-    // Intel's and AMD's CPUs read the selector first.
-    let selector = stack.peek(s, env, size, 1)? as u16;
-    let offset = stack.pop(s, env, size)?;
-    stack.skip(size as u64);
+    // Intel's and AMD's CPUs read the selector first, and only its two bytes.
+    let selector = stack.peek(s, env, size, 2)? as u16;
+    let offset = stack.peek(s, env, 0, size)?;
     let cs = if unprotected(s) { plain_code(s, selector) } else { return_code(s, env, selector)? };
-    stack.skip(room);
     if !unprotected(s) && rpl(selector) > s.cpl() {
+        stack.skip(2 * size as u64 + room);
+        let ss = stack.peek(s, env, size, 2)? as u16;
         let sp = stack.pop(s, env, size)?;
-        let ss = stack.pop(s, env, size)? as u16;
         let ss = return_stack(s, env, ss, &cs)?;
         let rip = target(s, &cs, offset, 0)?;
         go_back(s, cs, rip, ss, sp, room);
         return Ok(());
     }
     let rip = target(s, &cs, offset, 0)?;
-    stack.commit(s);
+    // What it frees wraps at the old stack's width. The pointer wraps at the new code's, which may be 64-bit code
+    // that a 16-bit stack returns to.
+    let freed = (2 * size as u64).wrapping_add(room) & mask(stack.width);
     enter(s, cs, rip);
+    let mut stack = Stack::of(s);
+    stack.skip(freed);
+    stack.commit(s);
     Ok(())
 }
 
@@ -628,7 +635,8 @@ fn set_zero(s: &mut CpuState, on: bool) {
     s.rflags = s.rflags & !rflags::ZF | if on { rflags::ZF } else { 0 };
 }
 
-/// LAR and LSL (SDM 2A, each, with their tables of the system types they take).
+/// LAR and LSL (SDM 2A, each, with their tables of the system types they take). Compatibility mode takes a
+/// TSS's and an LDT's descriptor for 8 bytes long, but a call gate's for 16.
 fn describe<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     protected(s)?;
     let (to, from) = pair(insn);
@@ -646,8 +654,8 @@ fn describe<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
             }
     });
     if let Some((d, segment)) = &found
-        && long
         && !segment.code_or_data()
+        && (s.is_64bit() || long && segment.kind() == 0xc)
         && (find(s, env, selector, 16)?.is_none() || upper(s, env, *d)?.is_none())
     {
         found = None;

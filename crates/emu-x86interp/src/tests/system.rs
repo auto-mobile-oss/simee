@@ -470,7 +470,7 @@ fn msrs_hold_what_they_take_and_refuse_the_rest() {
     let (mut s, mut ram) = kernel();
     const KERNEL: u64 = 0xffff_8000_1234_5678;
     for (number, good, bad) in [
-        (msr::IA32_STAR, u64::MAX, None),
+        (msr::IA32_STAR, u64::MAX << 32, Some(1)),
         (msr::IA32_LSTAR, KERNEL, Some(1 << 47)),
         (msr::IA32_CSTAR, KERNEL, Some(1 << 47)),
         (msr::IA32_FMASK, 0x4_7700, Some(1 << 32)),
