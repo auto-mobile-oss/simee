@@ -38,7 +38,9 @@ method_steps=(
 # the window manager committed, and the size the display is laid out at (docs/form-factors.md "Foldables").
 # shellcheck disable=SC2034 # read by the harness that sources this
 foldable_method_steps=(
-  "fold,exec|fold {device} closed ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*'?CLOSED ;; exec {device} /system/bin/wm size ;; expect 1080x2092$ ;; fold {device} half-opened ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*HALF_OPENED ;; fold {device} opened ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*[^_]OPENED"
+  "fold,exec|fold {device} closed ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*CLOSED ;; exec {device} /system/bin/wm size ;; expect 1080x2092$ ;; fold {device} half-opened ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*HALF_OPENED ;; fold {device} opened ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*[^_]OPENED"
+  # The hinge sensor alone, which is what the guest folds by.
+  'sensor,exec|call sensor {"device":"{device}","name":"hinge-angle0","values":[0]} ;; exec {device} /system/bin/sleep 2 ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*CLOSED ;; call sensor {"device":"{device}","name":"hinge-angle0","values":[90]} ;; exec {device} /system/bin/sleep 2 ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*HALF_OPENED ;; call sensor {"device":"{device}","name":"hinge-angle0","values":[180]} ;; exec {device} /system/bin/sleep 2 ;; exec {device} /system/bin/dumpsys device_state ;; expect CommittedState=.*[^_]OPENED'
 )
 
 # Whether the previous call's output matches an `expect` line's regex.

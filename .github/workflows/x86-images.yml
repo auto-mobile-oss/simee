@@ -233,8 +233,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 ripgrep ffmpeg
           bin/emu -provision-renderer
-          # simee's settings agent is dexed with d8.
+          # simee compiles its settings agent on the host, with javac, android.jar and d8.
           bin/emu -provision-package 'build-tools;36.0.0'
+          bin/emu -provision-package 'platforms;android-36'
       - name: AutoMobile
         run: |
           npm install -g bun@1.4.4 # AutoMobile's packageManager

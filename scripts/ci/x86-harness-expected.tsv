@@ -16,3 +16,15 @@ tv	phoneCall --action cancel --phoneNumber 5551234	always	no current call to/fro
 tv	openLink --url https://example.com	always	resolves only to the framework stub	no browser on the TV image
 watch	openLink --url https://example.com	always	Wear OS has no browser	no browser on a watch
 tv	simee:screen_lock,foreground	always	The device does not support lock screen	a TV has no lock screen
+
+# It opens, and the harness's screenshot shows it, but AutoMobile doesn't know this device's screen for it.
+tv	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the TV's notification panel is open
+auto	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the car's notification screen is open
+auto	recentApps	always	recent apps overview could not be verified	AutoMobile doesn't see that the car's recent apps are open
+
+# emu's gap on x86, on both boards (docs/android.md, "Linux hosts with KVM"): the console refuses every
+# posture. The hinge sensor does reach the guest (the step simee:sensor,exec).
+foldable	setPosture --posture closed	always	Device is not foldable	emu's x86 boards don't take folding postures
+foldable	setPosture --posture half_opened	always	Device is not foldable	emu's x86 boards don't take folding postures
+foldable	setPosture --posture opened	always	Device is not foldable	emu's x86 boards don't take folding postures
+foldable	simee:fold,exec	always	Device is not foldable	emu's x86 boards don't take folding postures

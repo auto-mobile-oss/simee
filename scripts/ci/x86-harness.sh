@@ -78,6 +78,22 @@ done
 echo "[$ff] booted in $boot_s s on the $EMU_X86_BOARD board"
 # The first boot's own work, which the first steps would otherwise time out behind.
 sleep 30
+# A boot that completed has a working adbd. One that adb still calls offline is a failure of emu's adb
+# bridge or the guest's adbd, so say what adb had to say and whether a new connection helps, and stop.
+state() { "$adb" -s "emulator-$port" get-state 2>&1 | tail -1; }
+for _ in $(seq 30); do
+  [ "$(state)" != device ] || break
+  sleep 1
+done
+if [ "$(state)" != device ]; then
+  "$adb" devices -l | tee "$out/adb-devices.txt"
+  was=$(state)
+  "$adb" reconnect offline || true
+  sleep 5
+  echo "after adb reconnect offline: $(state)"
+  cp "${TMPDIR:-/tmp}/adb.$(id -u).log" "$out/adb-server.log" || true
+  fail "adb has no device a minute after the boot: $was; after adb reconnect offline: $(state)"
+fi
 
 harness=0
 TMPDIR=$out/tmp SIMEE=$simee ADB=$adb HARNESS_FORM_FACTOR=$ff HARNESS_FAIL_SHOT=emulator-$port \
