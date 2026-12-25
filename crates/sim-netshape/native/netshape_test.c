@@ -22,6 +22,7 @@ static _Atomic long long test_said; // when another process last did
 
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/wait.h>
 #ifdef __APPLE__
@@ -620,6 +621,38 @@ static void test_same_mtime(void) {
     unsigned seq = atomic_load(&g_pub_seq);
     reload_now();
     CHECK(atomic_load(&g_pub_seq) == seq); // unchanged: not read again
+    set_conf("");
+}
+
+/// A profile that can't be opened, as the app has no descriptor left, isn't taken for an empty one: the last stays
+/// in force and the new one is read once it can be.
+static void test_no_descriptor_left(void) {
+    set_conf("offline=1\n");
+    swap_conf("latency_ms=6\n");
+    struct rlimit was, none;
+    CHECK(getrlimit(RLIMIT_NOFILE, &was) == 0);
+    none = was;
+    none.rlim_cur = 0;
+    CHECK(setrlimit(RLIMIT_NOFILE, &none) == 0);
+    reload_now();
+    CHECK(effective(0).offline);
+    CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+    reload_now();
+    CHECK(!effective(0).offline && effective(0).latency_ms == 6);
+    set_conf("");
+}
+
+/// A profile file that goes away and comes back as it was is read again.
+static void test_file_comes_back(void) {
+    char away[300];
+    snprintf(away, sizeof away, "%s.away", conf_path);
+    set_conf("latency_ms=6\n");
+    CHECK(rename(conf_path, away) == 0);
+    reload_now();
+    CHECK(effective(0).latency_ms == 0);
+    CHECK(rename(away, conf_path) == 0);
+    reload_now();
+    CHECK(effective(0).latency_ms == 6);
     set_conf("");
 }
 
@@ -1237,6 +1270,8 @@ int main(int argc, char **argv) {
         test_parse();
         test_reload_and_effective();
         test_same_mtime();
+        test_no_descriptor_left();
+        test_file_comes_back();
         test_fail();
         test_app();
         test_match();

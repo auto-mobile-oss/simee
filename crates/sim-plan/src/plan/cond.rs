@@ -71,6 +71,11 @@ impl Guard {
 const WHEN_KEYS: &[&str] = &["platform", "formFactor", "form_factor", "contains", "notContains"];
 
 impl When {
+    /// The texts it looks for in the previous output.
+    pub(super) fn texts(&self) -> impl Iterator<Item = &String> {
+        self.contains.iter().chain(&self.not_contains)
+    }
+
     /// Read a `when:` mapping.
     pub fn parse(at: Pos, v: &Value) -> Result<When, PlanError> {
         let Value::Object(o) = v else { return Err(invalid(at, "`when` is a mapping (platform, formFactor, contains, notContains)")) };

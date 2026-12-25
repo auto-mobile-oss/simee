@@ -808,6 +808,30 @@ mod tests {
             boot_with(hv, &[(ENTRY, code)], |_, _| ())
         }
 
+        /// A port of the tests' own: each byte the guest writes there is told at once, while COM1's wait for the end of the line.
+        const SAY: u16 = 0xe9;
+
+        struct Say(Mutex<std::sync::mpsc::Sender<u8>>);
+
+        impl crate::x86::pio::PioDevice for Say {
+            fn read(&self, _: u16, data: &mut [u8]) {
+                data.fill(0);
+            }
+            fn write(&self, _: u16, data: &[u8]) {
+                let _ = self.0.lock().expect("no panic").send(data[0]);
+            }
+        }
+
+        /// [`boot_with`], and what the guest writes to [`SAY`].
+        fn boot_to_say(hv: Hypervisor, parts: &[(usize, &[u8])], attach: impl FnOnce(&mut Board, &Host)) -> (Running, Receiver<u8>) {
+            let (tx, said) = channel();
+            let (running, _) = boot_with(hv, parts, |board, host| {
+                board.pio.insert(SAY, 1, Arc::new(Say(Mutex::new(tx))));
+                attach(board, host);
+            });
+            (running, said)
+        }
+
         /// Where the kernel's payload is, and where its first instruction is in that.
         const PAYLOAD: u64 = 0x100_0000;
         const ENTRY: usize = 0x200;
@@ -854,7 +878,7 @@ mod tests {
         fn code_that_a_device_writes_is_what_runs_next() {
             let code = [
                 0x31, 0xc9, // xor ecx, ecx
-                0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+                0x66, 0xba, 0xe9, 0, // mov dx, SAY
                 0xe8, 0x09, 0, 0, 0, // again: call function
                 0x38, 0xc8, // cmp al, cl
                 0x74, 0xf7, // je again
@@ -866,12 +890,12 @@ mod tests {
             ];
             for hv in soft() {
                 let mut ram = None;
-                let (running, console) = boot_with(hv, &[(ENTRY, &code)], |_, host| ram = Some(host.ram.clone()));
+                let (running, said) = boot_to_say(hv, &[(ENTRY, &code)], |_, host| ram = Some(host.ram.clone()));
                 let ram = ram.expect("attached");
-                assert_eq!(console.recv_timeout(PATIENCE), Ok(b'a'));
+                assert_eq!(said.recv_timeout(PATIENCE), Ok(b'a'));
                 for letter in b'b'..=b'z' {
                     ram.write(PAYLOAD + ENTRY as u64 + 21, &[letter]).expect("in RAM");
-                    assert_eq!(console.recv_timeout(PATIENCE), Ok(letter), "{}", char::from(letter));
+                    assert_eq!(said.recv_timeout(PATIENCE), Ok(letter), "{}", char::from(letter));
                 }
                 running.stop(StopReason::Requested);
             }
@@ -898,7 +922,7 @@ mod tests {
                 0xeb, 0xfd, // jmp again
                 0x1f, 0x03, 0, 0x08, 0, 0x01, 0, 0, 0, 0, // table: the limit and address of the IDT
                 0x50, 0x52, // push rax; push rdx
-                0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+                0x66, 0xba, 0xe9, 0, // mov dx, SAY
                 0xb0, b'i', // mov al, 'i'
                 0xee, // out dx, al
                 0xc7, 0x83, 0xb0, 0, 0, 0, 0, 0, 0, 0, // mov dword [rbx + 0xb0], 0: EOI
@@ -914,16 +938,16 @@ mod tests {
             for hv in soft() {
                 let mut ioapic = None;
                 let parts: [(usize, &[u8]); 2] = [(ENTRY, &code), (IDT + VECTOR * 16, &gate)];
-                let (running, console) = boot_with(hv, &parts, |board, _| ioapic = Some(board.ioapic.clone()));
+                let (running, said) = boot_to_say(hv, &parts, |board, _| ioapic = Some(board.ioapic.clone()));
                 let line = ioapic.expect("attached").gsi(11);
                 for _ in 0..3 {
                     line.set(true);
                     for n in 0..5 {
-                        assert_eq!(console.recv_timeout(PATIENCE), Ok(b'i'), "{n}");
+                        assert_eq!(said.recv_timeout(PATIENCE), Ok(b'i'), "{n}");
                     }
                     line.set(false);
                     // What was sent before that, and then silence.
-                    while console.recv_timeout(Duration::from_millis(200)).is_ok() {}
+                    while said.recv_timeout(Duration::from_millis(200)).is_ok() {}
                 }
                 assert!(running.wait_stop(Duration::ZERO).is_none(), "it still runs");
                 running.stop(StopReason::Requested);
@@ -946,7 +970,7 @@ mod tests {
             let code = [
                 0xbb, 0, 0, 0, 0xd0, // mov ebx, 0xd0000000
                 0x31, 0xc9, // xor ecx, ecx
-                0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+                0x66, 0xba, 0xe9, 0, // mov dx, SAY
                 0x8a, 0x03, // again: mov al, [rbx]
                 0x38, 0xc8, // cmp al, cl
                 0x74, 0xfa, // je again
@@ -958,7 +982,7 @@ mod tests {
             for (i, hv) in soft().into_iter().enumerate() {
                 let Hypervisor::Soft(cpu) = &hv else { panic!("ours") };
                 let (cpu, on_unmap) = (cpu.clone(), cpu.clone());
-                let (running, console) = boot_with(hv, &[(ENTRY, &code)], |_, _| ());
+                let (running, said) = boot_to_say(hv, &[(ENTRY, &code)], |_, _| ());
                 let path = std::env::temp_dir().join(format!("emu-window-{}-{i}", std::process::id()));
                 let mut blob = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
                 std::fs::remove_file(&path).expect("unlinked");
@@ -977,17 +1001,17 @@ mod tests {
                         }),
                     },
                 );
-                for letter in [b'x', b'y', b'z'] {
+                for letter in *b"xyz" {
                     blob.write_all_at(&[letter, 0], 0).expect("fill");
                     window.map(7, None, 0, LEN).expect("mapped");
-                    assert_eq!(console.recv_timeout(PATIENCE), Ok(letter));
-                    // The byte on the console comes after the store.
+                    assert_eq!(said.recv_timeout(PATIENCE), Ok(letter));
+                    // The guest says it after the store.
                     let mut stored = [0];
                     blob.read_exact_at(&mut stored, 1).expect("read");
                     assert_eq!(stored, [letter]);
                     window.unmap(0, LEN).expect("unmapped");
                     // Nothing is there, which reads as 0 on the bus.
-                    assert_eq!(console.recv_timeout(PATIENCE), Ok(0));
+                    assert_eq!(said.recv_timeout(PATIENCE), Ok(0));
                     let mut stored = [0];
                     blob.read_exact_at(&mut stored, 1).expect("read");
                     assert_eq!(stored, [letter], "the store after the unmapping isn't the blob's");
@@ -1032,8 +1056,8 @@ mod tests {
                 || Hypervisor::Soft(Arc::new(crate::hv::soft_x86::Hypervisor::new(1, crate::hv::soft_x86::Engine::Interpret))),
             ];
             for ((way, end, want), backend) in ways.iter().flat_map(|way| backends.map(|b| (way.clone(), b))) {
-                let (running, console) = boot(backend(), &guest(&end));
-                let said: Vec<u8> = (0..2).map(|_| console.recv_timeout(Duration::from_secs(10)).expect(way)).collect();
+                let (running, said) = boot(backend(), &guest(&end));
+                let said: Vec<u8> = (0..2).map(|_| said.recv_timeout(Duration::from_secs(10)).expect(way)).collect();
                 assert_eq!(said, b"k\n", "{way}");
                 if want != Some(StopReason::Requested) {
                     assert!(running.wait_stop(Duration::from_secs(10)).is_some(), "{way}: still running");
