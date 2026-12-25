@@ -6885,6 +6885,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "logs" => logs(s, p),
         "logs_watch" => logs_watch(s, p),
+        "failures_watch" => {
+            let request = crate::ios_failures::Request::parse(p)?;
+            crate::ios_failures::watch(&s.device(p)?.info().udid, request)
+        }
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
         "kill" => {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).

@@ -353,7 +353,7 @@ impl std::fmt::Display for ClockError {
         match self {
             ClockError::NotApplied(s) => write!(
                 f,
-                "nothing was applied: no hypervisor clock drives this guest (Hypervisor.framework does, and simee's x86 board on KVM; arm64 KVM and QEMU don't); the model says {}",
+                "nothing was applied: no hypervisor clock drives this guest (Hypervisor.framework does, and simee's x86 board on KVM; arm64 KVM, simee's own x86-64 CPU and QEMU don't); the model says {}",
                 s.to_line()
             ),
             ClockError::Failed(why) => f.write_str(why),
