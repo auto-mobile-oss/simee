@@ -58,16 +58,19 @@ jobs:
               sys.exit(f"adjtimex: errno {ctypes.get_errno()}")
           P
           sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
-          for tick in 10000 10100; do
-            sudo python3 -I tick.py "$tick"
+          for late in 10000 10100; do
             for cpus in 1 4; do
-              for emu in before fixed; do
-                log="$emu-$cpus-$tick.log"
-                # It waits for the kernel to give up the TSC, or the time is over.
-                EMU_X86_CPU=soft "./$emu" "$RUNNER_TEMP/kernel-ranchu" --cpus "$cpus" --timeout 60 --expect 'simee-x86-boot-ok' --expect 'as unstable' > "$log" 2>&1 || true
+              for emu in before fixed before fixed; do
+                log="$emu-$cpus-$late.log"
+                sudo python3 -I tick.py 10000
+                # Until the kernel gives up the TSC, or the time is over. The guest measures its TSC first; then the host's clock changes.
+                EMU_X86_CPU=soft "./$emu" "$RUNNER_TEMP/kernel-ranchu" --cpus "$cpus" --timeout 32 --expect 'simee-x86-boot-ok' --expect "' as unstable" > "$log" 2>&1 &
+                sleep 12
+                sudo python3 -I tick.py "$late"
+                wait || true
                 grep -q simee-x86-boot-ok "$log" || { echo "$log: it didn't boot"; tail -20 "$log"; }
-                echo "== $emu, $cpus vCPUs, tick $tick: $(grep -c 'as unstable' "$log" || true) times unstable"
-                grep -aE 'unstable|skew|cs_nsec|wd_nsec|Switched to clocksource' "$log" | cut -c1-200 || true
+                echo "== $emu, $cpus vCPUs, tick $late after 12 s: $(grep -v '^x86_boot' "$log" | grep -c "Marking clocksource 'tsc' as unstable" || true) times unstable"
+                grep -v '^x86_boot' "$log" | grep -aE 'unstable|skew|cs_nsec|wd_nsec|tsc:|clocksource to' | cut -c1-200 || true
               done
             done
           done
