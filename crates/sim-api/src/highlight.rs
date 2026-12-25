@@ -85,17 +85,13 @@ fn shot_with(
             }
         }
         let shape = crate::params::shot_shape(p)?;
-        let mut shot = crate::params::inline_bytes(|| shoot(&plain))?;
-        let png = shot["png"].as_str().ok_or("the screenshot has no PNG to draw on")?;
-        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).map_err(|e| e.to_string())?;
-        let mut frame = sim_core::frame::decode_png(&png)?;
+        let (mut shot, mut frame) = crate::params::shot_frame(|| shoot(&plain))?;
         let (width, height) = (frame.width, frame.height);
         let mut canvas = highlight::Canvas { width, height, pixels: &mut frame.rgba, order: highlight::Order::Rgba };
         highlight::draw(&mut canvas, &shapes, 1.0)?;
         let drawn = crate::params::shaped_result(&frame, &shape, p)?;
-        // The drawn image replaces the PNG; what the call said about its path stays.
+        // The drawn image goes in; what the call said about its path stays.
         if let (Value::Object(shot), Value::Object(drawn)) = (&mut shot, drawn) {
-            shot.remove("png");
             shot.extend(drawn);
         }
         shot
