@@ -757,7 +757,7 @@ mod tests {
         let place = cpu.place().expect("mapped");
         let block = cpu.find(code, &place, false).ok().expect("a block").entry;
         let marked = code.translator.cache.watched(CODE);
-        assert_eq!(marked, 0xffff, "what the translator may have read");
+        assert_eq!(marked, (1 << (FIRST / 64)) - 1, "what the translator may have read");
 
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
@@ -766,11 +766,12 @@ mod tests {
         // The first walk sets bits in the table, which is RAM.
         let _ = found.fill(area, block, CODE + 0x800, access, None);
         let mut fill = |offset, len| found.fill(area, block, CODE + offset, access, len);
-        for (offset, len) in [(0x400, 1), (0x7fc, 8), (0xff0, 16)] {
+        let end = FIRST as u64;
+        for (offset, len) in [(end, 1), (0x7fc, 8), (0xff0, 16)] {
             assert!(matches!(fill(offset, Some(len)), Filled::Once(_)), "{offset:#x}");
         }
         assert!(matches!(fill(0x800, None), Filled::No), "it needs an entry");
-        assert!(matches!(fill(0x3fc, Some(8)), Filled::No), "the first half may be code");
+        assert!(matches!(fill(end - 4, Some(8)), Filled::No), "the first half may be code");
         assert_eq!(found.bus.borrow().counters.beside_code, 3);
         // Nobody would notice a store to the block it is in once that is forgotten. A store to the other page's code says so to all.
         assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
