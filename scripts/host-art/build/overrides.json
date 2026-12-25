@@ -162,6 +162,15 @@
   "no_reexport": [
     "libicu"
   ],
+  "drop_whole_static": {
+    "libicu": {
+      "darwin": [
+        "libicuuc",
+        "libicui18n",
+        "libicuuc_stubdata"
+      ]
+    }
+  },
   "extra_cflags": {
     "libart-runtime": [
       "-include",
