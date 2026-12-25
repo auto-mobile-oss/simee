@@ -302,6 +302,8 @@ pub struct Area {
     both: u32,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
+    /// The slot of the second table that [`Area::insert`] filled last.
+    newest: usize,
     pub(crate) resume: Option<Resume>,
     /// What [`Area::learn_calls`] last went by.
     calls: Option<[u64; 6]>,
@@ -363,6 +365,7 @@ impl Area {
             kernel: CodePages::new(),
             both: (1 << VIEWS) - 1,
             memory: 0,
+            newest: 0,
             resume: None,
             calls: None,
             here: Box::new(here),
@@ -620,6 +623,49 @@ impl Area {
             flags |= flag::WRITABLE;
         }
         self.second.put(slot, va, space, host.address as u64, flags, physical(entry.page, va));
+        self.newest = slot;
+    }
+
+    /// Does for the access that missed what the miss stub does when it finds an entry: copies it to the first table, or keeps it for
+    /// the stack, and leaves the offset in the page and the host's page where the way in takes r10 and r11 from. So the block goes on
+    /// right behind its call.
+    ///
+    /// It looks at the entry that [`Area::insert`] added last, and after [`Area::obey`], which may have taken its write tag. False when that
+    /// one doesn't allow the access: then the stub has to look for another.
+    pub(crate) fn hand_over(&mut self) -> bool {
+        // The stub has found that the access ends in the page it begins in.
+        let (va, access) = (self.get(own::R10), self.get(own::R11) as u32);
+        let Some(slot) = self.second.get(self.newest) else { return false };
+        let answers = slot.va() == va & PAGE_MASK && (slot.has(flag::GLOBAL) || u64::from(slot.space()) == self.get(own::SPACE));
+        // The flags for whose page it is are where these are, 16 bits down.
+        let by = access & (area::ACCESS_KERNEL | area::ACCESS_USER);
+        let writable = slot.has(flag::WRITABLE);
+        if !answers || !slot.has(u64::from(by >> 16)) || access & area::ACCESS_WRITE != 0 && !writable {
+            return false;
+        }
+        let table = match by {
+            area::ACCESS_KERNEL => area::KERNEL_TLB,
+            area::ACCESS_USER => area::USER_TLB,
+            _ => {
+                self.both |= 1 << self.view;
+                area::BOTH_TLB
+            }
+        };
+        let offset = tlb_offset(va, TLB_MASK);
+        let (at, page, host) = (table + offset as usize, slot.va(), slot.host & PAGE_MASK);
+        self.put(at, page);
+        self.put(at + 8, if writable { page } else { empty_tag(offset / emu_x86math::ENTRY) });
+        self.put(at + 16, host);
+        // Not a user page that the kernel reached with AC set: it would stay within its reach after `clac`.
+        if access & area::ACCESS_KEPT != 0 && writable && !(slot.has(flag::USER) && access & area::ACCESS_KERNEL != 0) {
+            let at = area::STACK_ENTRY[usize::from(slot.has(flag::USER))];
+            self.put(at, page);
+            self.put(at + 8, page);
+            self.put(at + 16, host);
+        }
+        self.put(own::R10, va & !PAGE_MASK);
+        self.put(own::R11, host);
+        true
     }
 
     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
