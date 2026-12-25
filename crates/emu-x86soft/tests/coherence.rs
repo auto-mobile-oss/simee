@@ -1385,8 +1385,9 @@ fn retired(rounds: u32) {
                 a.test(r14d, 7)?;
                 a.jnz(quiet)?;
                 next(a)?;
-                a.mov(edi, r12d)?;
-                a.and(edi, PAGES as i32 - 1)?;
+                // One of the pages in no order: in turn, each would always be written at the same age.
+                a.imul_3(edi, r12d, 0x9e37_79b1u32 as i32)?;
+                a.shr(edi, 32 - PAGES.ilog2())?;
                 a.shl(edi, 12)?;
                 a.add(edi, VA as i32)?;
                 renumber(a, rdi.into(), r12d)?;
