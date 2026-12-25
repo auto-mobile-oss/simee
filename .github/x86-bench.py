@@ -27,7 +27,8 @@ DEFAULTS = {
     "counts": "yes",
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
-ZYGOTE = b"START com.android.internal.os.ZygoteInit"
+# init's word on the kernel's console. Not logcat's: its stream starts after zygote, the later the slower the CPU.
+ZYGOTE = b"init: starting service 'zygote'..."
 COMPLETED = b"emu: boot completed in"
 HERTZ = 499
 TIMEOUT = 420
@@ -199,8 +200,8 @@ class Bench:
             perf = subprocess.Popen(record, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         took = {}
         while time.monotonic() - began < TIMEOUT and emu.poll() is None:
-            for what, file, words in (("zygote", logcat, ZYGOTE), ("completed", log, COMPLETED)):
-                if what not in took and file.exists() and words in file.read_bytes():
+            for what, words in (("zygote", ZYGOTE), ("completed", COMPLETED)):
+                if what not in took and words in log.read_bytes():
                     took[what] = round((time.monotonic() - began) * 1000)
             if until in took:
                 break

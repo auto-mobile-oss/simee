@@ -34,7 +34,7 @@ jobs:
         run: |
           cargo test --locked --no-run -p simee-emu-vmm --lib
           bad=0
-          for n in $(seq 1 400); do
+          for _ in $(seq 1 400); do
             cargo test -q --locked --no-fail-fast -p simee-emu-vmm --lib x86::machine::tests::kvm -- --ignored > one.log 2>&1 || { bad=$((bad + 1)); grep -A1 panicked one.log; }
           done
           echo "KVM's tests: $bad of 400 runs failed"
