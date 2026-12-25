@@ -109,7 +109,8 @@ while [ "$(date +%s)" -lt "$end" ]; do
   if [ $(($(date +%s) - noted)) -ge 60 ]; then
     noted=$(date +%s)
     # The mappings of 512 MiB and more are the guest's RAM, which it has touched all of by now, and the
-    # 16 GiB area it takes graphics buffers from; the rest is emu's own.
+    # 16 GiB area it takes graphics buffers from (one mapping: GuestRam::discard keeps it whole); the
+    # rest is emu's own.
     cat "/proc/$pid/smaps" >"$out/smaps.txt"
     awk -v round="$round" -v threads="$(find "/proc/$pid/task" -mindepth 1 -maxdepth 1 | wc -l)" -v files="$(find "/proc/$pid/fd" -mindepth 1 | wc -l)" \
       '/^Size:/ { big = $2 >= 524288 } /^Rss:/ { if (big) ram += $2; else rest += $2 }

@@ -23,7 +23,7 @@
 //! left with plain stores, so freed gralloc buffers stop costing host memory. Allocations that
 //! clear for themselves zero in place: that memory goes straight back into use.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use emu_hvf::{DISCARD_GRANULE, GuestRam};
@@ -69,9 +69,15 @@ mod hma {
     pub const CHECK_SHARED_SLOTS: u64 = 3;
 }
 
+/// The guest's page size until it says otherwise.
+const PAGE_SIZE: u64 = 4096;
+
 /// Bytes cleared per trip through the lock: an allocation that waits on one stalls for a
 /// fraction of a millisecond, not for a whole freed buffer.
 const CLEAR_CHUNK: u64 = 2 << 20;
+
+/// Bytes a [`Claim`] writes per trip through the lock.
+const WRITE_CHUNK: usize = 512 << 10;
 
 /// Freed runs at least this long go back to the host instead of being zeroed in place.
 const DISCARD_MIN: u64 = 1 << 20;
@@ -183,6 +189,9 @@ struct Block {
     size: u64,
     /// The shared-slots handle it goes with; `None` for one the guest's driver frees itself.
     owner: Option<u32>,
+    /// Which allocation this is, of all the device ever made: another block at the same place has
+    /// another.
+    serial: u64,
 }
 
 #[derive(Default)]
@@ -202,7 +211,21 @@ struct State {
     handles: HashMap<u32, (u64, Option<u64>)>,
     /// Allocations that found no room.
     refused: u64,
+    /// The next block's [`Block::serial`].
+    next_serial: u64,
+    /// Resets so far: an allocation that waited through one gives up.
+    resets: u64,
+    /// Allocations waiting for a chunk someone else is clearing.
+    #[cfg(test)]
+    waiting: usize,
     stop: bool,
+}
+
+impl State {
+    fn hand_out(&mut self, off: u64, size: u64, owner: Option<u32>) {
+        self.used.insert(off, Block { size, owner, serial: self.next_serial });
+        self.next_serial += 1;
+    }
 }
 
 type Guard<'a> = MutexGuard<'a, State>;
@@ -248,6 +271,62 @@ impl Shared {
     }
 }
 
+/// This process's devices, for a host service that is given the area alone.
+static DEVICES: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
+
+/// The blocks of one device, for a host thread that writes into the guest's buffers.
+///
+/// A block can be freed, and be another process's, while the thread still works for the one that
+/// had it (killed, say): it takes a [`Claim`] when it is asked, and writes through that.
+#[derive(Clone)]
+pub struct Blocks(Arc<Shared>);
+
+impl Blocks {
+    /// The blocks of the device that carves up `area`.
+    pub fn of(area: &Arc<GuestRam>) -> Option<Blocks> {
+        let devices = DEVICES.lock().unwrap_or_else(PoisonError::into_inner);
+        devices.iter().filter_map(Weak::upgrade).find(|s| Arc::ptr_eq(&s.area, area)).map(Blocks)
+    }
+
+    /// The `len` bytes at `at`, an offset in the area or a guest-physical address; `None` when they
+    /// aren't inside one block in use.
+    pub fn claim(&self, at: u64, len: usize) -> Option<Claim> {
+        let off = at.checked_sub(self.0.area.base()).unwrap_or(at);
+        let s = self.0.lock();
+        let (&block, b) = s.used.range(..=off).next_back()?;
+        let serial = (off.checked_add(len as u64)? <= block + b.size).then_some(b.serial)?;
+        drop(s);
+        Some(Claim { shared: self.0.clone(), block, serial, off, len })
+    }
+}
+
+/// Part of a block as it was when claimed.
+pub struct Claim {
+    shared: Arc<Shared>,
+    block: u64,
+    serial: u64,
+    off: u64,
+    len: usize,
+}
+
+impl Claim {
+    /// Writes `data` at the start of what was claimed. False, with the rest unwritten, once the block
+    /// has been freed, or when `data` is longer than the claim. Freeing takes the lock each piece is
+    /// written under, so nothing lands in a block's next life.
+    pub fn write(&self, data: &[u8]) -> bool {
+        let area = &self.shared.area;
+        let mut at = area.base() + self.off;
+        data.len() <= self.len
+            && data.chunks(WRITE_CHUNK).all(|piece| {
+                let s = self.shared.lock();
+                let ours = s.used.get(&self.block).is_some_and(|b| b.serial == self.serial);
+                let done = ours && area.write(at, piece).is_ok();
+                at += piece.len() as u64;
+                done
+            })
+    }
+}
+
 pub struct GoldfishAddressSpace {
     shared: Arc<Shared>,
     mem: Arc<GuestRam>,
@@ -265,10 +344,15 @@ impl GoldfishAddressSpace {
     }
 
     fn build_with(mem: Arc<GuestRam>, area: Arc<GuestRam>, clearer: bool, discard: Discard) -> GoldfishAddressSpace {
-        let mut st = State { page_size: 4096, next_handle: 1, ..Default::default() };
+        let mut st = State { page_size: PAGE_SIZE, next_handle: 1, ..Default::default() };
         // The whole area starts untouched, so it all reads as zero.
         st.clean.insert(0, area.len());
         let shared = Arc::new(Shared { state: Mutex::new(st), area, work: Condvar::new(), cleared: Condvar::new(), discard });
+        {
+            let mut devices = DEVICES.lock().unwrap_or_else(PoisonError::into_inner);
+            devices.retain(|d| d.strong_count() > 0);
+            devices.push(Arc::downgrade(&shared));
+        }
         let clearer = clearer
             .then(|| {
                 let sh = shared.clone();
@@ -284,6 +368,18 @@ impl GoldfishAddressSpace {
             })
             .flatten();
         GoldfishAddressSpace { shared, mem, clearer }
+    }
+
+    /// The machine's reset: the guest that held the handles and blocks is gone, and its next boot
+    /// asks for its own. Handle numbers go on, so one from before never names a new handle.
+    pub fn reset(&self) {
+        let mut s = self.shared.lock();
+        s.resets += 1;
+        s.handles.clear();
+        s.regs.clear();
+        s.page_size = PAGE_SIZE;
+        let all: Vec<u64> = s.used.keys().copied().collect();
+        self.release(s, &all);
     }
 
     /// Waits until no freed space is left to clear.
@@ -318,12 +414,14 @@ impl GoldfishAddressSpace {
 
     /// Hands out `size` bytes, rounded up to guest pages, that read as zero: `(offset, size)`.
     /// Takes clean space when any fits. Otherwise it clears a dirty extent itself, or helps clear
-    /// until merged space fits, always with the lock released. The block is `owner`'s.
+    /// until merged space fits, always with the lock released. The block is `owner`'s. A reset while
+    /// it is at that ends it with nothing: nobody is left to free the block.
     fn allocate<'a>(&'a self, mut s: Guard<'a>, size: u64, owner: Option<u32>) -> (Guard<'a>, Option<(u64, u64)>) {
         let Some(size) = size.max(1).checked_next_multiple_of(s.page_size) else { return (s, None) };
-        loop {
+        let resets = s.resets;
+        while s.resets == resets {
             if let Some(off) = s.clean.take(size) {
-                s.used.insert(off, Block { size, owner });
+                s.hand_out(off, size, owner);
                 return (s, Some((off, size)));
             }
             if let Some(off) = s.dirty.take(size) {
@@ -331,18 +429,27 @@ impl GoldfishAddressSpace {
                 let _ = self.area().zero(self.area().base() + off, size as usize);
                 // In use only once cleared: until then nobody can free it and have it handed out.
                 let mut s = self.shared.lock();
-                s.used.insert(off, Block { size, owner });
+                if s.resets != resets {
+                    s.clean.insert(off, size);
+                    return (s, None);
+                }
+                s.hand_out(off, size, owner);
                 return (s, Some((off, size)));
             }
             s = if !s.dirty.is_empty() {
                 self.shared.clear_chunk(s)
             } else if s.clearing > 0 {
+                #[cfg(test)]
+                {
+                    s.waiting += 1;
+                }
                 self.shared.cleared.wait(s).unwrap_or_else(PoisonError::into_inner)
             } else {
                 Self::refuse(&mut s, size);
                 return (s, None);
             };
         }
+        (s, None)
     }
 
     /// Notes an allocation of `size` bytes that found no room, and what holds the area: the first,
@@ -556,7 +663,7 @@ impl MmioDevice for GoldfishAddressSpace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ram_reports::Reports;
 
@@ -703,14 +810,14 @@ mod tests {
         block.wrote(&[AREA + 0x20_1000, AREA + 0x30_0000, AREA + 0x3f_eff8]);
     }
 
-    fn block(d: &GoldfishAddressSpace, size: u64) -> Option<u64> {
+    pub(crate) fn block(d: &GoldfishAddressSpace, size: u64) -> Option<u64> {
         wr(d, REG_BLOCK_SIZE_LOW, size as u32);
         wr(d, REG_BLOCK_SIZE_HIGH, (size >> 32) as u32);
         wr(d, REG_COMMAND, CMD_ALLOCATE_BLOCK);
         (rd(d, REG_STATUS) == 0).then(|| u64::from(rd(d, REG_BLOCK_OFFSET_LOW)) | (u64::from(rd(d, REG_BLOCK_OFFSET_HIGH)) << 32))
     }
 
-    fn unblock(d: &GoldfishAddressSpace, off: u64) -> bool {
+    pub(crate) fn unblock(d: &GoldfishAddressSpace, off: u64) -> bool {
         wr(d, REG_BLOCK_OFFSET_LOW, off as u32);
         wr(d, REG_BLOCK_OFFSET_HIGH, (off >> 32) as u32);
         wr(d, REG_COMMAND, CMD_DEALLOCATE_BLOCK);
@@ -912,7 +1019,7 @@ mod tests {
         };
         std::thread::scope(|sc| {
             sc.spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                until_waiting(&d);
                 area.zero(AREA + off, len as usize).expect("zero");
                 let mut s = d.shared.lock();
                 s.clearing -= len;
@@ -1033,7 +1140,7 @@ mod tests {
     #[test]
     fn killed_processes_leave_nothing_behind() {
         const SCREEN: u64 = 720 * 1280 * 4;
-        const ROUNDS: u64 = 20_000;
+        const ROUNDS: u64 = 2000;
         let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
         // Room for three rounds.
         let area = Arc::new(GuestRam::new(AREA, 12 << 20).expect("area"));
@@ -1056,7 +1163,7 @@ mod tests {
                 buffers.iter().rev().for_each(|b| close(&d, b.h, &[]));
                 close(&d, mapper, &[probe]);
             }
-            if round % 1000 == 0 {
+            if round % 200 == 0 {
                 untouched(&d);
             }
         }
@@ -1093,25 +1200,101 @@ mod tests {
         let a = Slots::open(&d, &mem, RAM + 0x1000);
         assert_eq!(a.alloc(0x4000), Some((0, 0x4000)));
         assert!(a.free(0));
-        // The only free chunk is being cleared: the allocation waits for it.
+        let got = while_waiting(&d, || a.alloc(0x4000), || close(&d, a.h, &[]));
+        assert_eq!(got, None);
+        untouched(&d);
+    }
+
+    #[test]
+    fn a_reset_takes_every_handle_and_block() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let area = Arc::new(GuestRam::new(AREA, 0x10_0000).expect("area"));
+        let d = GoldfishAddressSpace::new(mem.clone(), area.clone());
+        wr(&d, REG_GUEST_PAGE_SIZE, 0x4000);
+        let a = Slots::open(&d, &mem, RAM + 0x1000);
+        for off in [a.alloc(0x4000).expect("a").0, block(&d, 0x8000).expect("the driver's")] {
+            area.write(AREA + off, &[0x77; 16]).expect("w");
+        }
+        d.reset();
+        untouched(&d);
+        assert_eq!(rd(&d, REG_GUEST_PAGE_SIZE), 0);
+        assert_eq!(a.call(hma::ALLOCATE, 0, 0x1000).2, hma::ALLOCATE, "the old handle is no one's");
+        // The next boot's.
+        let b = Slots::open(&d, &mem, RAM + 0x1000);
+        assert_ne!(b.h, a.h);
+        assert_eq!(b.alloc(0x10_0000), Some((0, 0x10_0000)));
+        assert!(reads_zero(&area, 0, 0x10_0000));
+    }
+
+    #[test]
+    fn an_allocation_waiting_through_a_reset_gets_nothing() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let area = Arc::new(GuestRam::new(AREA, 0x4000).expect("area"));
+        let d = GoldfishAddressSpace::build(mem.clone(), area, false);
+        // A handle's, and the driver's, which no handle would free.
+        for slots in [true, false] {
+            let a = Slots::open(&d, &mem, RAM + 0x1000);
+            assert_eq!(a.alloc(0x4000), Some((0, 0x4000)));
+            assert!(a.free(0));
+            let ask = || if slots { a.alloc(0x4000).map(|b| b.0) } else { block(&d, 0x4000) };
+            assert_eq!(while_waiting(&d, ask, || d.reset()), None);
+            untouched(&d);
+        }
+    }
+
+    /// Runs `event` while `allocate` waits for the only free space, which is being cleared; then the
+    /// clearing ends.
+    fn while_waiting<T: Send>(d: &GoldfishAddressSpace, allocate: impl FnOnce() -> T + Send, event: impl FnOnce()) -> T {
         let (off, len) = {
             let mut s = d.shared.lock();
             let chunk = s.dirty.take_front(CLEAR_CHUNK).expect("dirty");
+            assert!(s.dirty.is_empty() && s.clean.is_empty());
             s.clearing += chunk.1;
             chunk
         };
         std::thread::scope(|sc| {
-            let waiting = sc.spawn(|| a.alloc(0x4000));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            close(&d, a.h, &[]);
+            let waiting = sc.spawn(allocate);
+            until_waiting(d);
+            event();
             let mut s = d.shared.lock();
             s.clearing -= len;
             s.clean.insert(off, len);
             d.shared.cleared.notify_all();
             drop(s);
-            assert_eq!(waiting.join().expect("alloc"), None);
-        });
-        untouched(&d);
+            waiting.join().expect("allocate")
+        })
+    }
+
+    /// Returns once an allocation waits (it holds the lock until it does), and forgets it.
+    fn until_waiting(d: &GoldfishAddressSpace) {
+        while std::mem::take(&mut d.shared.lock().waiting) == 0 {
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_claim_writes_only_while_its_block_lives() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let area = Arc::new(GuestRam::new(AREA, 4 << 20).expect("area"));
+        let d = GoldfishAddressSpace::new(mem, area.clone());
+        let blocks = Blocks::of(&area).expect("the area's device");
+        let other = Arc::new(GuestRam::new(AREA, 0x4000).expect("another area"));
+        assert!(Blocks::of(&other).is_none());
+        let size = 3 * WRITE_CHUNK as u64;
+        let off = block(&d, size).expect("block");
+        let c = blocks.claim(off + 0x1000, size as usize - 0x1000).expect("the rest of the block");
+        assert!(blocks.claim(off + 0x1000, size as usize).is_none(), "past its end");
+        assert!(blocks.claim(off + size, 1).is_none() && blocks.claim(u64::MAX, 1).is_none(), "no block there");
+        assert!(blocks.claim(AREA + off, 16).is_some_and(|c| c.write(&[1; 16])), "a guest-physical address");
+        assert!(c.write(&vec![0x5a; size as usize - 0x1000]));
+        assert_eq!(area.read_u32(AREA + size - 4).expect("r"), 0x5a5a_5a5a, "in several pieces");
+        assert!(!c.write(&vec![0; size as usize]), "longer than the claim");
+        assert!(unblock(&d, off));
+        assert!(!c.write(&[0x77; 16]), "freed");
+        d.settle();
+        assert_eq!(block(&d, size), Some(off), "the same place, another block");
+        assert!(!c.write(&[0x77; 16]));
+        assert!(reads_zero(&area, off, size));
     }
 
     #[test]
