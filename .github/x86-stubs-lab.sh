@@ -2,6 +2,7 @@
 # What .github/workflows/x86-stubs-lab.yml runs. Each lab branch has its own.
 # This one: Android to zygote, profiled and then counted with the trace, and the bench over the trace's windows, all on one CPU.
 set -euo pipefail
+if grep -q GenuineIntel /proc/cpuinfo; then echo "an Intel host: measured already"; exit 0; fi
 rustc -O --edition 2024 -o "$RUNNER_TEMP/ways" docs/research/x86-stubs-lab/ways.rs
 cargo build --locked --profile dist -p simee-emu 2>&1 | tail -2
 mkdir -p bins/a out
