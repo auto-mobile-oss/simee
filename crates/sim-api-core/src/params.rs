@@ -795,7 +795,7 @@ pub fn reading_json(r: &vhal::Reading) -> Value {
 #[cfg(target_os = "macos")]
 pub fn screenshot_result(frame: &Frame, p: &Value) -> Result<Value, String> {
     let shape = shot_shape(p)?;
-    if shape.is_default() {
+    if shape.is_default() && !frame_wanted(p) {
         return png_result(frame.width, frame.height, encode_png(frame)?, p);
     }
     shaped_result(frame, &shape, p)
@@ -815,8 +815,12 @@ pub fn shot_shape(p: &Value) -> Result<Shape, String> {
     Shape::new(scale, whole("max_size")?, format, whole("quality")?)?.simulating(simulate, severity)
 }
 
-/// `frame` at `shape`, written to `path` or inline like [`png_result`].
+/// `frame` at `shape`, written to `path` or inline like [`png_result`], or handed over unencoded to a
+/// caller in [`shot_frame`].
 pub fn shaped_result(frame: &Frame, shape: &Shape, p: &Value) -> Result<Value, String> {
+    if shape.format == Format::Png && frame_wanted(p) {
+        return Ok(hand_over(shape.pixels(frame).into_owned(), (frame.width, frame.height)));
+    }
     let (w, h, bytes) = shape.render(frame)?;
     image_result(frame.width, frame.height, (w, h), shape.format, bytes, p)
 }
@@ -826,6 +830,9 @@ pub fn shaped_result(frame: &Frame, shape: &Shape, p: &Value) -> Result<Value, S
 pub fn shaped_png_result(width: u32, height: u32, png: Vec<u8>, p: &Value) -> Result<Value, String> {
     let shape = shot_shape(p)?;
     if shape.is_default() {
+        if frame_wanted(p) {
+            return Ok(hand_over(sim_core::frame::decode_png(&png)?, (width, height)));
+        }
         return png_result(width, height, png, p);
     }
     shaped_result(&sim_core::frame::decode_png(&png)?, &shape, p)
@@ -933,6 +940,64 @@ pub fn inline_bytes<R>(f: impl FnOnce() -> R) -> R {
     }
     let _resume = Resume(TAKEN.with(|t| t.borrow_mut().take()));
     f()
+}
+
+thread_local! {
+    /// `Some` while a caller on this thread wants a screenshot's pixels ([`shot_frame`]), holding
+    /// them once a screenshot was taken.
+    static WANTED: RefCell<Option<Option<Frame>>> = const { RefCell::new(None) };
+}
+
+/// Runs `shoot` (a `screenshot` call for a PNG with no `path`, made by another method that draws on
+/// it, cuts it or compares it): its answer without the image, and the pixels. A screenshot taken on
+/// this thread hands them over as they are; one that comes back as a PNG all the same (from another
+/// thread, or a device's own file) is decoded. Encoding a phone's screen to decode it again costs
+/// more than the capture (#5153).
+pub fn shot_frame(shoot: impl FnOnce() -> Result<Value, String>) -> Result<(Value, Frame), String> {
+    /// Puts an outer caller's want back however `shoot` ends.
+    struct Restore(Option<Option<Frame>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            WANTED.with(|w| *w.borrow_mut() = outer);
+        }
+    }
+    let restore = Restore(WANTED.with(|w| w.borrow_mut().replace(None)));
+    let shot = inline_bytes(shoot);
+    let frame = WANTED.with(|w| w.borrow_mut().take().flatten());
+    drop(restore);
+    let mut shot = shot?;
+    let png = shot.as_object_mut().and_then(|s| s.remove("png"));
+    let frame = match (frame, png) {
+        (Some(frame), _) => frame,
+        (None, Some(Value::String(png))) => {
+            let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("the screenshot's PNG: {e}"))?;
+            sim_core::frame::decode_png(&png)?
+        }
+        _ => return Err("the screenshot came back without a picture".into()),
+    };
+    Ok((shot, frame))
+}
+
+/// Whether a screenshot made for `p` goes to a caller in [`shot_frame`], so encoding it is a waste.
+pub fn frame_wanted(p: &Value) -> bool {
+    str_param(p, "path").is_none() && WANTED.with(|w| w.borrow().is_some())
+}
+
+/// Gives `image` to the caller in [`shot_frame`]: the answer's other fields, as [`image_result`]
+/// writes them for a `screen`-sized screen.
+fn hand_over(image: Frame, screen: (u32, u32)) -> Value {
+    let mut result = json!({"width": screen.0, "height": screen.1});
+    if (image.width, image.height) != screen {
+        result["image_width"] = json!(image.width);
+        result["image_height"] = json!(image.height);
+    }
+    WANTED.with(|w| {
+        if let Some(slot) = &mut *w.borrow_mut() {
+            *slot = Some(image);
+        }
+    });
+    result
 }
 
 /// A bytes field's value: `{"binary": <len>}` with the bytes moved to this thread's taker when it
@@ -1230,6 +1295,45 @@ mod tests {
         assert_eq!(held(json!({"x": 1, "y": 2, "hold_ms": null})), ms(10), "the CLI sends null without --hold");
         assert_eq!(button(&json!({"button": "home"}), ms(80)), Ok((Button::Home, ms(80))));
         assert_eq!(button(&json!({"button": "home", "hold_ms": 5}), ms(80)), Ok((Button::Home, ms(5))));
+    }
+
+    #[test]
+    fn a_nested_screenshot_hands_its_pixels_over_and_gives_the_same_ones_as_its_png() {
+        let frame = Frame { width: 6, height: 4, rgba: (0..96).map(|i| if i % 4 == 3 { 255 } else { i * 2 }).collect() };
+        let png = sim_core::frame::encode_png(&frame).expect("png");
+        let shaped = |p: Value| shaped_result(&frame, &shot_shape(&p)?, &p);
+        for p in [json!({}), json!({"scale": 0.5}), json!({"max_size": 5}), json!({"simulate": "protanopia"})] {
+            let (answer, got) = shot_frame(|| shaped(p.clone())).expect("frame");
+            let mut plain = shaped(p.clone()).expect("png");
+            let text = plain.as_object_mut().and_then(|o| o.remove("png")).expect("png");
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text.as_str().expect("text")).expect("base64");
+            assert_eq!(Ok(got), sim_core::frame::decode_png(&bytes), "{p}");
+            assert_eq!(answer, plain, "{p}: the rest of the answer");
+            // A device's own PNG, and a screenshot from another thread, are decoded.
+            let (from_png, again) = shot_frame(|| shaped_png_result(6, 4, png.clone(), &p)).expect("frame");
+            assert_eq!((from_png, Ok(&again)), (answer, sim_core::frame::decode_png(&bytes).as_ref()), "{p}");
+        }
+        let elsewhere = || std::thread::scope(|t| t.spawn(|| shaped(json!({}))).join().expect("thread"));
+        assert_eq!(shot_frame(elsewhere).map(|r| r.1), Ok(frame.clone()));
+        // A screenshot of a screenshot: the inner caller's pixels are its own, and the outer one
+        // gets what the inner one answers.
+        let (_, outer) = shot_frame(|| {
+            let (_, mut inner) = shot_frame(|| shaped(json!({})))?;
+            inner.rgba.fill(7);
+            shaped_result(&inner, &Shape::default(), &json!({}))
+        })
+        .expect("nested");
+        assert_eq!(outer.rgba, [7; 96]);
+        // Nothing is handed over for a file, after a failure, or once the call is over.
+        assert!(shot_frame(|| Ok(json!({"width": 6}))).expect_err("no picture").contains("without a picture"));
+        assert_eq!(shot_frame(|| Err("no screen".into())), Err("no screen".into()));
+        assert!(std::panic::catch_unwind(|| shot_frame(|| panic!("in the call"))).is_err());
+        assert!(!frame_wanted(&json!({})) && shaped(json!({})).expect("png")["png"].is_string());
+        let written = shot_frame(|| {
+            assert!(!frame_wanted(&json!({"path": "/x.png"})));
+            shaped(json!({}))
+        });
+        assert!(written.is_ok());
     }
 
     #[test]

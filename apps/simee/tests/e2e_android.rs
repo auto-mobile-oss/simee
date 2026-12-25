@@ -59,6 +59,25 @@ fn screenshot_matches_the_avd_screen() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// #5153: a raw screenshot comes off the display socket and a PNG from emu's `screenshot` command;
+/// a still screen gives the same pixels both ways (tried again when it changed in between).
+#[test]
+fn a_raw_screenshot_has_the_pixels_of_the_png() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let dir = std::env::temp_dir().join(format!("simee-e2e-android-raw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    let (png, raw) = (dir.join("screen.png"), dir.join("screen.rgba"));
+    let same = (0..5).any(|_| {
+        ok(&["screenshot", &avd, png.to_str().expect("utf8")]);
+        ok(&["screenshot", &avd, raw.to_str().expect("utf8"), "--format", "raw"]);
+        let png = sim_core::frame::decode_png(&std::fs::read(&png).expect("png")).expect("decodes");
+        png.rgba == std::fs::read(&raw).expect("raw")
+    });
+    std::fs::remove_dir_all(dir).ok();
+    assert!(same, "the two paths never gave the same pixels");
+}
+
 /// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
 /// and the device unlocked; home puts the launcher in front. auto runs native (dumpsys over simee's
 /// own adb client), and stock (the `adb` binary) answers the same.

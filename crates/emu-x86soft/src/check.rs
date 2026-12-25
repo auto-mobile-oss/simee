@@ -137,8 +137,8 @@ impl Trace {
             let before = aside.writes.len();
             // Each reads another time, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
-            // What it pushes is neither right nor wrong: AF after a shift, say.
-            aside.cut |= insn.op() == Op::Pushfq && open & rflags::ARITHMETIC != 0;
+            // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
+            aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 aside.writes.truncate(before);

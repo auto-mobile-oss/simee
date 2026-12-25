@@ -15,8 +15,8 @@ use sim_core::xr::XrCommand;
 
 use crate::ime_typing::ImeTyping;
 use crate::params::{
-    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
-    strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_result, shot_path_ready,
+    shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -1360,13 +1360,18 @@ fn screenshot_check(p: &Value) -> Result<(), String> {
 }
 
 /// `screenshot`'s native path: the emulator's own PNG, passed through: with `path` it writes the
-/// file itself. A scaled or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
+/// file itself. A scaled or JPEG one (#200), or one whose pixels another method wants
+/// ([`crate::params::shot_frame`]), starts from the screen's pixels, with no PNG on the way (#5153).
 fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let shape = shot_shape(p)?;
     match str_param(p, "path") {
-        Some(path) if shot_shape(p)?.is_default() => {
+        Some(path) if shape.is_default() => {
             d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
         }
-        _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
+        _ if shape.is_default() && !crate::params::frame_wanted(p) => {
+            d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p))
+        }
+        _ => d.screenshot().and_then(|frame| shaped_result(&frame, &shape, p)),
     }
 }
 
@@ -4205,6 +4210,15 @@ mod tests {
         let svc = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Sync"})).expect("service");
         assert_eq!(svc["intent"], "Intent { cmp=com.example.app/.Sync }");
 
+        // #4966: who would take a link, with nothing sent.
+        let starts = sent("am start").len();
+        let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true});
+        let dry = run(&mut s, "intent", link).expect("dry run");
+        assert_eq!(
+            (dry["handlers"].as_array().map(Vec::len), &dry["chooser"], &dry["backend_used"]),
+            (Some(2), &json!(true), &json!("stock"))
+        );
+        assert_eq!(sent("am start").len(), starts, "a dry run starts nothing");
         let gone = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Gone"})).expect_err("no service");
         assert!(gone.contains("no service started"), "{gone}");
         let denied = run(&mut s, "intent", json!({"kind": "broadcast", "action": "x.FAIL"})).expect_err("protected");
@@ -4312,6 +4326,15 @@ mod tests {
         assert!(gone.contains("Activity class {com.example.app/.Gone} does not exist."), "{gone}");
         let n = adb.calls().iter().filter(|c| c.contains("am ")).count();
         assert_eq!(n, 1, "only the API 36 broadcast ran adb shell am: {:?}", adb.calls());
+        // A dry run (#4966) asks the package service, and answers as stock does.
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let ask = |s: &mut Session, backend: &str| {
+            let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true, "backend": backend});
+            let mut v = run(s, "intent", link).expect("dry run");
+            assert_eq!(v["backend_used"].take(), backend);
+            v
+        };
+        assert_eq!(ask(&mut s, "native"), ask(&mut s, "stock"));
         let _ = std::fs::remove_dir_all(root);
     }
 

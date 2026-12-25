@@ -2319,10 +2319,11 @@ fn remember_interface(udid: &str, o: Orientation) {
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
 /// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
-/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture.
+/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture. So is
+/// one whose pixels another method wants ([`crate::params::shot_frame`]).
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let which = display(p)?;
-    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() {
+    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() || crate::params::frame_wanted(p) {
         return screenshot_result(&capture(s, p)?, p);
     }
     let looked = on_display(s, p, which, |screens, d, device| {
@@ -6885,6 +6886,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "logs" => logs(s, p),
         "logs_watch" => logs_watch(s, p),
+        "failures_watch" => {
+            let request = crate::ios_failures::Request::parse(p)?;
+            crate::ios_failures::watch(&s.device(p)?.info().udid, request)
+        }
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
         "kill" => {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).

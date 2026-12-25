@@ -1776,6 +1776,8 @@ case "$2" in
       printf 'com.example.leaky/.MainActivity\ncom.example.leaky/leakcanary.internal.activity.LeakLauncherActivity\n';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER com.example.tv") echo 'com.example.tv/.TvActivity';;
     "cmd package query-activities --brief --components --user 10 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.work") echo 'com.example.work/.MainActivity';;
+    "cmd package query-activities --brief --components -a 'android.intent.action.VIEW' -d 'https://two.example/'"*) printf 'com.example.app/.Links\ncom.example.browser/.Main\n';;
+    "cmd package resolve-activity --brief --components -a 'android.intent.action.VIEW' -d 'https://two.example/'"*) echo 'android/com.android.internal.app.ResolverActivity';;
     "cmd package query-activities"*) echo "No activities found";;
     "cmd package query-receivers --brief --components -n 'com.example.app/.Ping'") echo 'com.example.app/.Ping';;
     "cmd package query-receivers --brief --components "*"-n "*) echo "No receivers found";;
@@ -3797,6 +3799,9 @@ impl FakeSettingsAgent {
         let line = match (call, service, args.as_slice()) {
             ("shell", "appops", [verb, rest @ ..]) => format!("appops {verb} {}", quoted(rest)),
             ("shell", "notification", [verb, rest @ ..]) => format!("cmd notification {verb} {}", quoted(rest)),
+            ("shell", "package", [verb, ..]) if verb.starts_with("query-") || *verb == "resolve-activity" => {
+                sim_core::intent_query::line(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+            }
             ("shell", "package", [verb, rest @ ..]) => format!("pm {verb} {}", quoted(rest)),
             ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),

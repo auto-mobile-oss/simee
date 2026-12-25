@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use sim_a11y::Bounds;
 use sim_a11y::scope::{self, Focus, Region, Scope};
 use sim_core::crop::{self, MAX_PADDING};
+use sim_core::frame::Frame;
 use sim_core::selector::suggest;
 
 use crate::Session;
@@ -120,27 +121,23 @@ pub(crate) fn screenshot(
             o.remove(k);
         }
     }
-    let shot = crate::params::inline_bytes(|| route(s, "screenshot", &whole))?;
+    let shot = crate::params::shot_frame(|| route(s, "screenshot", &whole))?;
     cut(shot, p, &shape, (part, crop.padding), screen, element)
 }
 
-/// The whole screen's answer `shot`, cut to `part` and shaped as the call asked.
+/// The whole screen's answer and pixels, cut to `part` and shaped as the call asked.
 fn cut(
-    mut shot: Value,
+    (mut shot, frame): (Value, Frame),
     p: &Value,
     shape: &sim_core::screenshot::Shape,
     (part, padding): (Bounds, i32),
     screen: (i32, i32),
     element: Option<Value>,
 ) -> Result<Value, String> {
-    let png = shot["png"].as_str().ok_or("the screenshot has no PNG to cut")?;
-    let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).map_err(|e| e.to_string())?;
-    let frame = sim_core::frame::decode_png(&png)?;
     let at = crop::cut(part, padding, screen, (frame.width, frame.height))?;
     let shaped = crate::params::shaped_result(&sim_core::visual_baseline::crop(&frame, at.pixels)?, shape, p)?;
-    // The cut image replaces the whole one; what the call said about its path stays.
+    // The cut image goes in; what the call said about its path stays.
     if let (Value::Object(shot), Value::Object(shaped)) = (&mut shot, shaped) {
-        shot.remove("png");
         shot.extend(shaped);
     }
     shot["crop"] = json!({

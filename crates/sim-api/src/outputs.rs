@@ -1062,7 +1062,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "intent",
         r#"{kind: "start"|"broadcast"|"service", command: string, intent?: string, result?: number, status?: string,
-            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, backend_used: "stock"}"#,
+            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, dry_run?: boolean,
+            handlers?: [{package: string, activity?: string, service?: string, receiver?: string}],
+            resolved?: {package: string, activity: string}|null, preferred?: {package: string, activity: string}|null,
+            chooser?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "app_links",
@@ -1293,8 +1296,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
     (
         "failures_watch",
-        "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
-            package: string|null, summary: string|null, report: string}], missed_possible?: boolean, incomplete?: string}",
+        "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\"|\"watchdog\", tag: string, process: string|null, pid: number|null,
+            package: string|null, summary: string|null, report: string, path?: string}], missed_possible?: boolean, incomplete?: string}",
     ),
     (
         "info",
