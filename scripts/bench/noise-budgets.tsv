@@ -16,6 +16,8 @@ loopback *	0.25
 *exit status*	-
 *failures*	-
 *shown (*	-
+# renderers.sh --deep: a verdict per round, not a timing.
+*(1 = yes)*	-
 *janky*	0.50
 # ios-render.sh: a screenshot of a changed screen and the frames a swipe presents scatter with what the screen holds and the host's scheduling.
 *screenshot of a changed screen*	0.30

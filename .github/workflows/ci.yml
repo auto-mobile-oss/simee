@@ -1516,6 +1516,7 @@ jobs:
       # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: desktop-cache
         with:
           workspaces: desktop
           shared-key: desktop
@@ -1529,6 +1530,11 @@ jobs:
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
+      # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
+      - if: ${{ matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
+        name: Leave simee's crates out of the cache
+        continue-on-error: true
+        run: scripts/ci/cache-mtimes.sh --purge desktop/target
       # The on-device iOS projects (ondevice/ios, #2453, #2455), built by Bazel (docs/bazel.md
       # "On-device iOS"): the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
       # watchOS variants and AutoMobile's fixture apps (#2488) for the simulator, and the runner's
