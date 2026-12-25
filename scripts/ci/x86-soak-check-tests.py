@@ -485,14 +485,36 @@ class Soak(Case):
         self.assertEqual(code, 1)
         self.assertIn("no logs of KVM", out)
 
+    def job(self, n, *arms, **run):
+        """A job as the workflow leaves it: a directory for each arm, all on one host."""
+        whole = self.dir / f"logs-host-{n}"
+        whole.mkdir()
+        for arm in arms:
+            self.shard(arm, n, **run).rename(whole / arm.replace("@", "-"))
+
+    def test_a_job_with_every_arm_on_its_host(self):
+        self.job(1, "soft", "kvm", "qemu", host_cpu="INTEL(R) XEON(R) PLATINUM 8573C")
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertIn("INTEL(R) XEON(R) PLATINUM 8573C | 20 minutes | 4 | 1 of 1: 2.5 | 0 of 0 | x10 | none |", self.row(out, "logs-host-1/soft"))
+        self.assertIn("All of it on Intel's CPUs", out)
+        self.job(2, "soft", "kvm", host_cpu="AMD EPYC 7763 64-Core Processor")
+        self.assertNotIn("All of it on", self.check("soak")[1])
+
     def test_a_job_of_the_plan_is_missing(self):
-        self.shard("soft")
-        self.shard("kvm")
-        plan = [{"name": n, "arm": n.split("-")[0]} for n in ("soft-1", "kvm-1", "soft-2")]
+        self.job(1, "soft", "kvm")
+        plan = [{"name": f"host-{n}", "parts": [{"arm": "soft", "minutes": 20}, {"arm": "kvm", "minutes": 20}]} for n in (1, 2)]
         code, out = self.check("soak", runs=plan)
         self.assertEqual(code, 1)
-        self.assertIn("the job soft-2 left no logs", out)
-        self.assertEqual(self.check("soak", runs=plan[:2])[0], 0)
+        self.assertIn("the job host-2/soft left no logs", out)
+        self.assertEqual(self.check("soak", runs=plan[:1])[0], 0)
+
+    def test_an_arm_that_its_job_never_got_to(self):
+        self.job(1, "soft", "kvm")
+        plan = [{"name": "host-1", "parts": [{"arm": a, "minutes": 20} for a in ("soft", "kvm", "qemu")]}]
+        code, out = self.check("soak", runs=plan)
+        self.assertEqual(code, 1)
+        self.assertIn("the job host-1/qemu left no logs", out)
 
     def test_files_that_are_missing(self):
         missing = {"boot-1.logcat": "no logcat", "boot-1.log": "no boot-1.log", "events.jsonl": "no events.jsonl", "samples.tsv": "samples.tsv"}

@@ -417,45 +417,50 @@ class Shard:
         self.events.append(Event("complete", what, plain(line), line))
 
 
+def label(path):
+    """`logs-host-1/soft`: a job has a directory for each arm. Older logs are an arm's alone."""
+    return f"{path.parent.name}/{path.name}" if path.parent.name.startswith("logs-") else path.name
+
+
 def shard(path):
-    s = Shard(path.name)
+    s = Shard(label(path))
     try:
         s.run = json.loads(read(path / "run.json"))
         s.arm = s.run["arm"]
         asked = s.run["asked"]
     except (OSError, ValueError, KeyError, TypeError) as e:
-        s.bad("run.json", f"{path.name}: no usable run.json: {type(e).__name__} {e}")
+        s.bad("run.json", f"{label(path)}: no usable run.json: {type(e).__name__} {e}")
         return s
     began, ended = s.run.get("began") or 0, s.run.get("ended")
     if not ended:
-        s.bad("end", f"{path.name}: cut off: the script never wrote its end")
+        s.bad("end", f"{label(path)}: cut off: the script never wrote its end")
     # The soak keeps up to 150 s of its time to collect logs, and may not need them.
     elif "minutes" in asked and ended - began < 60 * asked["minutes"] - max(6 * asked["minutes"], 180):
-        s.bad("much", f"{path.name}: {(ended - began) / 60:.0f} of {asked['minutes']} minutes")
+        s.bad("much", f"{label(path)}: {(ended - began) / 60:.0f} of {asked['minutes']} minutes")
     if "boots" in asked and (s.run.get("boots") or 0) < asked["boots"]:
-        s.bad("much", f"{path.name}: {s.run.get('boots') or 0} of {asked['boots']} boots")
+        s.bad("much", f"{label(path)}: {s.run.get('boots') or 0} of {asked['boots']} boots")
     if "minutes" in asked and not s.run.get("rounds") and "@" not in s.arm:
-        s.bad("much", f"{path.name}: not one round")
+        s.bad("much", f"{label(path)}: not one round")
     try:
         for n, line in enumerate(read(path / "events.jsonl").splitlines(), 1):
             try:
                 e = json.loads(line)
                 s.steps.append({"t": 0, "boot": None, "took": None, "note": "", **e, "what": e["what"], "ok": e["ok"]})
             except (ValueError, KeyError, TypeError):
-                s.bad("events.jsonl", f"{path.name}: events.jsonl line {n} can't be read: {line[:80]}")
+                s.bad("events.jsonl", f"{label(path)}: events.jsonl line {n} can't be read: {line[:80]}")
     except OSError:
-        s.bad("events.jsonl", f"{path.name}: no events.jsonl")
+        s.bad("events.jsonl", f"{label(path)}: no events.jsonl")
     for e in s.steps:
         rule = WHATS.get(e["what"])
         if rule is None:
-            s.bad("events.jsonl", f"{path.name}: an event this script doesn't know: {e['what']}")
+            s.bad("events.jsonl", f"{label(path)}: an event this script doesn't know: {e['what']}")
         elif e["ok"] is False:
             note = str(e["note"] or "failed")
             s.events.append(Event(rule, e["what"], plain(note), note, f"{e['t']:.0f} s", e["boot"]))
     samples(path, s)
     logs(path, s)
     for e in s.events:
-        e.arm, e.shard = s.arm, path.name
+        e.arm, e.shard = s.arm, label(path)
     return s
 
 
@@ -467,7 +472,7 @@ def samples(path, s):
             raise ValueError(f"no column {', '.join(sorted(missing))}")
     except (OSError, ValueError) as e:
         s.samples = []
-        s.bad("samples.tsv", f"{path.name}: samples.tsv can't be read: {e}")
+        s.bad("samples.tsv", f"{label(path)}: samples.tsv can't be read: {e}")
 
 
 def logs(path, s):
@@ -481,13 +486,13 @@ def logs(path, s):
         found, lost = logcat(text, boot)
         crashes += found
         if lost:
-            s.notes.append(f"{path.name}: the start of boot-{boot}.logcat was overwritten; only tombstones and the dropbox tell what crashed then")
+            s.notes.append(f"{label(path)}: the start of boot-{boot}.logcat was overwritten; only tombstones and the dropbox tell what crashed then")
         if boot in booted and not text.strip():
-            s.bad("logcat", f"{path.name}: boot {boot} completed, and has no logcat")
+            s.bad("logcat", f"{label(path)}: boot {boot} completed, and has no logcat")
         try:
             found, resets = console(read(path / f"boot-{boot}.log"), boot)
         except OSError:
-            s.bad("log", f"{path.name}: no boot-{boot}.log")
+            s.bad("log", f"{label(path)}: no boot-{boot}.log")
             continue
         s.events += found
         asked = sum(e["what"] == "reboot" and e["boot"] == boot for e in s.steps)
@@ -501,9 +506,9 @@ def logs(path, s):
         found, entries, said = dropbox(text, int(n[1]) if n else "-")
         crashes += found
         if said and not entries:
-            s.bad("dropbox", f"{path.name}: {file.name} says it has {said} entries, and none can be read")
+            s.bad("dropbox", f"{label(path)}: {file.name} says it has {said} entries, and none can be read")
     if waits:
-        s.notes.append(f"{path.name}: system_server was stuck for half its watchdog's time {len(waits)} times, and went on")
+        s.notes.append(f"{label(path)}: system_server was stuck for half its watchdog's time {len(waits)} times, and went on")
     for file in sorted((path / "tombstones").glob("*")) + sorted((path / "anr").glob("*")):
         n = re.match(r"(\d+)-", file.name)
         boot = int(n[1]) if n else "-"
@@ -515,7 +520,7 @@ def logs(path, s):
         if e:
             crashes.append(e)
         elif file.suffix != ".pb":
-            s.bad(file.parent.name, f"{path.name}: {file.parent.name}/{file.name} can't be read")
+            s.bad(file.parent.name, f"{label(path)}: {file.parent.name}/{file.name} can't be read")
     s.events += once(crashes)
 
 
@@ -535,6 +540,25 @@ def held(shards, column, unit):
         return "", None
     most, said = max(told)
     return said + (f", the most of {len(told)} jobs" if len(told) > 1 else ""), most
+
+
+def maker(s):
+    return next((m for m in ("Intel", "AMD") if m.lower() in s.run.get("host_cpu", "").lower()), "")
+
+
+def hosted(s):
+    """What one arm did on one host: the arms are only as fast as the host each had."""
+    asked = " ".join(f"{v} {k}" for k, v in (s.run.get("asked") or {}).items())
+
+    def times(what):
+        took = [e["took"] for e in s.steps if e["what"] == what and e["ok"] and e["took"] is not None]
+        tried = sum(e["what"] == what and e["ok"] is not None for e in s.steps)
+        return f"{len(took)} of {tried}" + (f": {statistics.median(took):.1f}" if took else "")
+
+    bad = Counter(e.rule for e in s.events)
+    facts = [s.name, s.run.get("host_cpu", "?"), asked, s.run.get("rounds", "?"), times("boot"), times("reboot")]
+    facts += [f"x{s.run.get('timeouts') or '?'}", ", ".join(f"{n} {r}" for r, n in bad.items()) or "none"]
+    return [cell(f) for f in facts]
 
 
 def soak(paths, runs):
@@ -618,12 +642,13 @@ def soak(paths, runs):
     failed = [e for e in events if fails(e)]
     first = next((s.run for s in shards if s.run), {})
     out = [f"## Android's soak on simee's own CPU: {'FAIL' if failed else 'pass'}", ""]
-    for s in shards:
-        asked = " ".join(f"{v} {k}" for k, v in (s.run.get("asked") or {}).items())
-        facts = [asked, f"{s.run.get('boots', '?')} boots", f"{s.run.get('rounds', '?')} rounds", s.run.get("host_cpu", "?")]
-        facts.append(f"Android's timeouts x{s.run.get('timeouts') or '?'}")
-        out.append(f"- {cell(s.name)}: {cell(', '.join(map(str, facts)))}")
-    out += [f"- {cell(first.get('image', '?'))}, {cell(first.get('cores', '?'))} vCPU, emu at {code(first.get('emu', '?'), 80)}", ""]
+    shape = f"{first.get('image', '?')}, {first.get('cores', '?')} vCPU, {first.get('memory', '?')} MiB"
+    out += [f"{cell(shape)}, emu at {code(first.get('emu', '?'), 80)}", ""]
+    out += table([["job", "host", "asked", "rounds", "boots: median, s", "reboots: median, s", "timeouts", "failures"], *map(hosted, shards)])
+    makers = {m for s in shards if (m := maker(s))}
+    if len(makers) == 1:
+        out += ["", f"All of it on {makers.pop()}'s CPUs: nothing is known of another maker's."]
+    out.append("")
     out += table(rows)
     if short := [s.name for s in shards if s.run.get("timeouts") not in (None, STRETCH)]:
         out += ["", f"Without Android's timeouts stretched {STRETCH} times, any slow guest has ANRs and service timeouts: {cell(', '.join(short))}."]
@@ -756,11 +781,17 @@ def images(paths, runs):
     return out, bool(failed or broken)
 
 
+def nested(path):
+    return not (path / "run.json").exists() and any(path.glob("*/run.json"))
+
+
 def main(args):
     runs = []
     if args[1:2] == ["--runs"] and len(args) > 2:
         try:
             runs = json.loads(args[2])
+            if args[0] == "soak":
+                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}", "arm": p["arm"]} for r in runs for p in r["parts"]]
             assert all(r["name"] and (r.get("arm") or r["images"]) for r in runs)
         except (ValueError, KeyError, TypeError, AssertionError):
             print("--runs: not the plan's jobs", file=sys.stderr)
@@ -773,6 +804,9 @@ def main(args):
     if not any(p.is_dir() and any(p.iterdir()) for p in paths):
         print(f"nothing to read in {' '.join(args[1:])}", file=sys.stderr)
         return 2
+    if args[0] == "soak":
+        # A job's directory has one for each arm.
+        paths = [q for p in paths for q in (sorted(c for c in p.iterdir() if c.is_dir()) if p.is_dir() and nested(p) else [p])]
     out, failed = (soak if args[0] == "soak" else images)(paths, runs)
     print("\n".join(out))
     return int(failed)
