@@ -2134,12 +2134,12 @@ fn a_swipe_waits_until_the_list_rests() {
     let mut f = Shots::new(moving());
     assert_eq!(holding(&mut f, "swipe_waits", yaml)["status"], "passed");
     assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(350));
-    // Turned off, the tap goes where the element was seen first.
+    // Turned off, the tap goes where the element was on the first read after the swipe's own.
     let mut f = Shots::new(moving());
     let d = dir("swipe_no_wait");
     let req = parse_request(&json!({"plan": yaml, "run": "swipe_no_wait", "wait_settled": false})).expect("request");
     let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
-    assert_eq!((&rec["status"], f.sent("tap")[0]["y"].as_i64()), (&json!("passed"), Some(950)));
+    assert_eq!((&rec["status"], f.sent("tap")[0]["y"].as_i64()), (&json!("passed"), Some(550)));
 }
 
 #[test]
