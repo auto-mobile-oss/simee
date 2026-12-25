@@ -504,7 +504,8 @@ mod tests {
         assert_eq!(ios_max_seconds(system, 3), 3);
         assert_eq!(ios_max_seconds(ios_template(Template::Cpu).expect("template"), 30), 30);
         assert_eq!(ios_max_seconds(system, 0), 1);
-        let launch = template_record_args(ios_template(Template::AppLaunch).expect("template"), "U", Target::Launch("/a/X.app"), 5000, "o.trace");
+        let launch =
+            template_record_args(ios_template(Template::AppLaunch).expect("template"), "U", Target::Launch("/a/X.app"), 5000, "o.trace");
         assert_eq!(&launch[launch.len() - 3..], ["--launch", "--", "/a/X.app"]);
         let attach = template_record_args(system, "U", Target::Attach(42), 3000, "o.trace");
         assert!(attach.windows(2).any(|w| w == ["--instrument", "Time Profiler"]));

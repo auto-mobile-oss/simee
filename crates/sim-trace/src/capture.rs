@@ -321,7 +321,9 @@ pub fn launch_summary(table: &Table) -> Summary {
         })
         .collect();
     if phases.is_empty() {
-        return Summary::none("the trace holds no launch phase: the app may have been launched before it began, or didn't finish launching");
+        return Summary::none(
+            "the trace holds no launch phase: the app may have been launched before it began, or didn't finish launching",
+        );
     }
     Summary { launch: Some(phases), ..Summary::default() }
 }

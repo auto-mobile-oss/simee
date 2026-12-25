@@ -974,7 +974,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Record a system trace for duration_s and save it: trace_start and trace_stop in one call, with trace_start's templates \
          and limits and trace_stop's answer. iOS has only the stock path (xcrun xctrace)",
     ),
-    ("traces", "device?; iOS: set?", "The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones"),
+    (
+        "traces",
+        "device?; iOS: set?",
+        "The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones",
+    ),
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",

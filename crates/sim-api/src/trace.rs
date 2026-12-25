@@ -215,7 +215,8 @@ impl Recorder for Perfetto {
         let summary = if bytes > MAX_SUMMARY_BYTES {
             Summary::none(format!("the trace is {} MiB, over the {} MiB a summary reads", bytes >> 20, MAX_SUMMARY_BYTES >> 20))
         } else {
-            let read = std::fs::read(output).map_err(|e| e.to_string()).and_then(|b| sim_trace::perfetto::read(&b).map_err(|e| e.to_string()));
+            let read =
+                std::fs::read(output).map_err(|e| e.to_string()).and_then(|b| sim_trace::perfetto::read(&b).map_err(|e| e.to_string()));
             match (read, app, pid) {
                 (Err(e), ..) => Summary::none(format!("the trace can't be read: {e}")),
                 (Ok(_), Some(app), None) => Summary::none(format!("{app} wasn't running, so none of the trace is its own")),
@@ -478,7 +479,8 @@ impl Registry {
         }
         let mut summary = task.asked();
         summary["ended"] = json!(ended);
-        if let (Value::Object(all), Value::Object(found)) = (&mut summary, serde_json::to_value(&done.summary).map_err(|e| e.to_string())?) {
+        if let (Value::Object(all), Value::Object(found)) = (&mut summary, serde_json::to_value(&done.summary).map_err(|e| e.to_string())?)
+        {
             all.extend(found);
         }
         let manifest = Manifest {
@@ -647,9 +649,10 @@ fn ios(traces: &Arc<Registry>, store: Store, s: &mut Session, udid: &str, method
         &p,
         &mut s.ios,
         |_| None,
-        (|_: &mut crate::ios::Session| Err::<(), String>("only Instruments records an iOS trace".into()), |_: &mut crate::ios::Session, ()| {
-            Err("only Instruments records an iOS trace".into())
-        }),
+        (
+            |_: &mut crate::ios::Session| Err::<(), String>("only Instruments records an iOS trace".into()),
+            |_: &mut crate::ios::Session, ()| Err("only Instruments records an iOS trace".into()),
+        ),
         (
             |ios: &mut crate::ios::Session| {
                 let (runtime, default_set) = crate::ios::trace_device(ios, &p)?;

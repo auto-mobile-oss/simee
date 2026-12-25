@@ -211,7 +211,10 @@ mod tests {
             "frames": {"count": 10, "over_budget": 2, "budget_ms": 16.667, "p50_ms": 5.0, "p95_ms": 20.0, "worst_ms": 30.0}}});
         let (calls, out) =
             ran(&["record", "Pixel_9", "--seconds", "5", "--template", "cpu", "--app", "com.example", "--open"], answer.clone());
-        assert_eq!(calls[0], ("trace".into(), json!({"device": "Pixel_9", "template": "cpu", "bundle_id": "com.example", "duration_s": 5.0})));
+        assert_eq!(
+            calls[0],
+            ("trace".into(), json!({"device": "Pixel_9", "template": "cpu", "bundle_id": "com.example", "duration_s": 5.0}))
+        );
         assert_eq!(calls[1], ("perf_record_open".into(), json!({"id": "trace-1"})));
         for line in ["trace-1 cpu on Pixel_9, 2048 bytes", "frames: 10, 2 over 16.7 ms", " 75.0% main", "note: a note"] {
             assert!(out.contains(line), "{line}: {out}");
@@ -225,7 +228,8 @@ mod tests {
 
     #[test]
     fn start_and_list_show_what_is_recording() {
-        let row = json!({"trace_id": "t-1", "state": "recording", "device": "d", "app": "a.b", "max_s": 9.0, "categories": ["sched", "gfx"]});
+        let row =
+            json!({"trace_id": "t-1", "state": "recording", "device": "d", "app": "a.b", "max_s": 9.0, "categories": ["sched", "gfx"]});
         let (calls, out) = ran(&["start", "d", "--categories", "sched,gfx", "--max-seconds", "9", "--buffer-mb", "8"], row.clone());
         assert_eq!(
             calls,
