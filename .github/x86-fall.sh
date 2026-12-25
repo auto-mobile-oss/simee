@@ -30,29 +30,30 @@ done
 # The timer test: by engine and side, alone and with every CPU taken twice.
 (cd "$before" && CARGO_TARGET_DIR="$before/target" cargo test --locked -p simee-emu-x86soft --test guests --no-run) || failed=1
 cargo test --locked -p simee-emu-x86soft --test guests --no-run || failed=1
-timer() {
-  local what="$1" bin="$2" n=0 wrong=0 said=""
-  for _ in $(seq 400); do
-    n=$((n + 1))
-    if ! out="$("$bin" --exact a_periodic_timer_ends_every_halt 2>&1)"; then
-      wrong=$((wrong + 1)); said="$said $(grep -E '^ *(left|right):' <<<"$out" | tr -s ' \n' ' ')"
-    fi
-  done
-  echo "TIMER $what: $wrong of $n failed;$(tr ';' ' ' <<<"$said" | cut -c1-600)"
-}
-all_timers() {
-  for engine in interpret translate; do
+# One run of the test alone, or of all in the file at once as `cargo test` has them.
+cat > "$RUNNER_TEMP/one.sh" <<'ONE'
+#!/usr/bin/env bash
+if [ "$2" = alone ]; then out="$("$1" --exact a_periodic_timer_ends_every_halt 2>&1)"; else out="$("$1" 2>&1)"; fi
+grep -q 'a_periodic_timer_ends_every_halt ... FAILED' <<<"$out" || { echo good; exit 0; }
+grep -A4 "thread 'a_periodic_timer" <<<"$out" | tail -n +2 | tr -s ' \n' ' '; echo
+ONE
+chmod +x "$RUNNER_TEMP/one.sh"
+# How many at a time, how, and how often.
+timers() {
+  for engine in interpret translate both; do
     for arm in before after; do
       dir="$here"; [ $arm = before ] && dir="$before"
-      SIMEE_X86_ENGINE=$engine timer "$1, $engine, $arm" "$(newest "$dir/target/debug/deps" 'guests-*')"
+      bin="$(newest "$dir/target/debug/deps" 'guests-*')"
+      seq "$3" | SIMEE_X86_ENGINE=$engine xargs -P "$1" -I{} "$RUNNER_TEMP/one.sh" "$bin" "$2" > "$RUNNER_TEMP/said"
+      echo "TIMER $1 at a time, $2, $engine, $arm: $(grep -vc '^good$' "$RUNNER_TEMP/said") of $(wc -l < "$RUNNER_TEMP/said") failed"
+      grep -v '^good$' "$RUNNER_TEMP/said" | sort | uniq -c | sort -rn | head -4
     done
   done
 }
-all_timers "alone"
-hogs=()
-for _ in $(seq $(($(nproc) * 2))); do (while :; do :; done) & hogs+=($!); done
-all_timers "with $((${#hogs[@]})) threads beside it"
-kill "${hogs[@]}"
+timers 1 alone 400
+timers 16 alone 6000
+timers 4 all 400
+echo "COUNTED in that test: $(EMU_X86_COUNT=1 "$(newest "$here/target/debug/deps" 'guests-*')" --exact a_periodic_timer_ends_every_halt --nocapture 2>&1 | grep -iE 'blocks begun|another page' | tr '\n' ';')"
 
 # What has to notice a link from another page that goes past the check.
 python3 -I - <<'PY'
