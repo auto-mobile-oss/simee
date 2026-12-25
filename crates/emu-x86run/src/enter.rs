@@ -373,6 +373,9 @@ fn this_thread() -> u64 {
     ME.get()
 }
 
+/// arch_prctl(2)'s operation, which the libc crate doesn't have.
+const ARCH_SET_GS: libc::c_long = 0x1001;
+
 /// Points this thread's GS at a view.
 pub(crate) fn set_gs(view: *mut u8) {
     static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -384,7 +387,7 @@ pub(crate) fn set_gs(view: *mut u8) {
         unsafe { std::arch::asm!("wrgsbase {}", in(reg) view, options(nostack, preserves_flags)) };
     } else {
         // SAFETY: as above, by a system call.
-        let r = unsafe { libc::syscall(libc::SYS_arch_prctl, libc::ARCH_SET_GS as libc::c_long, view.cast::<c_void>()) };
+        let r = unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, view.cast::<c_void>()) };
         assert!(r == 0, "arch_prctl(ARCH_SET_GS): {}", std::io::Error::last_os_error());
     }
     GS.set(view.addr());
@@ -464,7 +467,7 @@ impl Area {
         let jump = |area: &mut Area| {
             let s = area.registers_mut();
             s.rip = r11;
-            s.rflags = s.rflags & !rflags::ARITHMETIC | flags::from_ax(host);
+            s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::from_ax(host);
         };
         match why {
             reason::EXIT => {
@@ -489,7 +492,7 @@ impl Area {
         let saved = self.get(area::SAVED_FLAGS) as u16;
         let s = self.registers_mut();
         s.rip = key.pc.wrapping_add(point.guest.into());
-        s.rflags = s.rflags & !rflags::ARITHMETIC | flags::at(point.flags, host, saved, &s.gpr);
+        s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
         match why {
             reason::MISS => {
                 self.resume = Some(Resume { site: site as u64, begun: code.begun(offset) });

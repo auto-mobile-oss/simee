@@ -237,10 +237,8 @@ pub struct Area {
 // owner's thread follows them, and `x87` has `run` refuse a thread whose registers aren't the guest's.
 unsafe impl Send for Area {}
 
-const TLB_MASK: u32 = match tlb_mask(area::TLB_ENTRIES) {
-    Some(mask) => mask,
-    None => panic!("a TLB size the check isn't made for"),
-};
+/// [`tlb_mask`] of the size the area has. A test compares the two.
+const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
 impl Area {
     pub fn new() -> Result<Area, Error> {

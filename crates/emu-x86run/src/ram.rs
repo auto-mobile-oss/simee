@@ -288,7 +288,7 @@ mod tests {
             let (old, new) = (0x1111_1111_1111_1111u128, 0x2222_2222_2222_2222u128);
             assert_eq!(m.compare_exchange(0x208, size, old, new), Some(Ok(())));
             let found = m.compare_exchange(0x208, size, old, 0).expect("memory").expect_err("changed");
-            assert_eq!(found, new & (1 << (8 * size)) - 1);
+            assert_eq!(found, new & ((1 << (8 * size)) - 1));
             let mut around = [0; 24];
             assert!(m.read(0x200, &mut around));
             assert_eq!(around.iter().filter(|b| **b == 0x22).count(), size);

@@ -1,0 +1,1050 @@
+//! Translated code written by hand, run by the runtime on the CPU it is for.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+mod rig;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use emu_x86cache::{BlockId, PageId, Patch};
+use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
+use emu_x86gen::{FlagsAt, Term, area};
+use emu_x86run::{Area, CodeMemory, Left};
+use emu_x86walk::tlb::{Entry, Flush, answers, drops};
+use emu_x86walk::{Access, By, Operation, Size};
+use rig::*;
+
+const VA: u64 = 0x7f12_3456_7000;
+
+/// Another value in every register, and a guest MXCSR and x87 state that aren't the host's.
+fn fill(area: &mut Area, flags: u64) -> CpuState {
+    let s = area.state();
+    for (i, r) in s.gpr.iter_mut().enumerate() {
+        *r = 0x0123_4567_89ab_cdef_u64.rotate_left(i as u32 * 4) ^ i as u64;
+    }
+    // IF and IOPL stand for what isn't the host's business.
+    s.rflags = rflags::ONE | rflags::IF | rflags::IOPL | flags;
+    s.rip = 0xdead_beef;
+    for (i, b) in s.fpu.0[160..416].iter_mut().enumerate() {
+        *b = (i * 7 + 3) as u8;
+    }
+    // FCW: 64-bit precision's rounding is up. Tags: registers 0 to 2 in use.
+    s.fpu.0[..5].copy_from_slice(&[0x7f, 0x0b, 0, 0, 0x07]);
+    for (n, st) in s.fpu.0[32..160].chunks_mut(16).enumerate() {
+        // 80-bit numbers, normalized.
+        st[..10].copy_from_slice(&[n as u8, 1, 2, 3, 4, 5, 6, 0x87, 0x10 + n as u8, 0x40]);
+    }
+    // Round toward zero, flush to zero, all masked, "inexact" seen.
+    s.fpu.0[24..28].copy_from_slice(&0xffa0u32.to_le_bytes());
+    s.clone()
+}
+
+fn all_flags() -> impl Iterator<Item = u64> {
+    let bits = [rflags::CF, rflags::PF, rflags::AF, rflags::ZF, rflags::SF, rflags::OF];
+    (0..64u32).map(move |n| bits.iter().enumerate().filter(|(i, _)| (n >> i) & 1 != 0).map(|(_, b)| b).sum())
+}
+
+#[test]
+fn every_way_out_leaves_the_state_exact() {
+    let mut rig = Rig::new();
+    let interpret = code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+    let exit = code!("movabs r11, 0x123456789abcd", "mov r10d, 5", "call qword ptr gs:[{S}]"; S = area::stub::EXIT);
+    let indirect = code!("movabs r11, 0x123456789abcd", "mov r10d, 78", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT);
+    let poll = code!("call qword ptr gs:[{S}]"; S = area::stub::POLL);
+    let miss =
+        code!("mov r10, rcx", "mov r11d, {W}", "call qword ptr gs:[{S}]"; S = area::stub::MISS, W = area::access(USER, 8, true, false));
+    let interpret = rig.simple(KERNEL, interpret);
+    let exit = rig.simple(KERNEL, exit);
+    let indirect = rig.simple(KERNEL, indirect);
+    let poll = rig.simple(KERNEL, poll);
+    let miss = rig.simple(USER, miss);
+    let remote = rig.area.remote();
+    for flags in all_flags() {
+        let mut expect = fill(&mut rig.area, flags);
+        for (block, requested, left, rip) in [
+            (interpret, false, Left::Interpret, PC),
+            (exit, false, Left::NoBlock { from: Some((exit.id, 5)) }, 0x1_2345_6789_abcd),
+            (indirect, false, Left::NoBlock { from: None }, 0x1_2345_6789_abcd),
+            (indirect, true, Left::Request, 0x1_2345_6789_abcd),
+            (poll, true, Left::Request, PC),
+            (miss, false, Left::Miss { va: expect.gpr[1], access: Access { kind: Operation::Write, by: By::User } }, PC),
+        ] {
+            if requested {
+                remote.request(4);
+            }
+            assert_eq!(rig.run(block), left);
+            assert_eq!(rig.area.take_requests(), if requested { 4 } else { 0 });
+            expect.rip = rip;
+            assert_eq!(*rig.area.registers_mut(), expect, "{left:?}, without x87");
+            assert_eq!(*rig.area.state(), expect, "{left:?}");
+        }
+    }
+}
+
+#[test]
+fn guest_registers_are_where_the_contract_says() {
+    let mut rig = Rig::new();
+    // Adds its own number to each register. r10, r11 and r13 are in memory; r13 is guest rsp.
+    let code = code!(
+        "lea rcx, [rcx + 1]", "lea rdx, [rdx + 2]", "lea rbx, [rbx + 3]", "lea r13, [r13 + 4]", "lea rbp, [rbp + 5]",
+        "lea rsi, [rsi + 6]", "lea rdi, [rdi + 7]", "lea r8, [r8 + 8]", "lea r9, [r9 + 9]", "lea r12, [r12 + 12]",
+        "lea r14, [r14 + 14]", "lea r15, [r15 + 15]",
+        ".irp n,10,11,13", "mov r10, gs:[8 * \\n]", "lea r10, [r10 + \\n]", "mov gs:[8 * \\n], r10", ".endr",
+        "paddq xmm15, xmm0", "fld1",
+        "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+    let block = rig.simple(KERNEL, code);
+    let mut expect = fill(&mut rig.area, rflags::CF | rflags::OF);
+    assert_eq!(rig.run(block), Left::Interpret);
+    for (i, r) in expect.gpr.iter_mut().enumerate() {
+        *r += i as u64;
+    }
+    expect.rip = PC;
+    let word = |s: &CpuState, r: usize, half: usize| {
+        let at = 160 + 16 * r + 8 * half;
+        u64::from_le_bytes(s.fpu.0[at..at + 8].try_into().expect("8 bytes"))
+    };
+    for half in 0..2 {
+        let sum = word(&expect, 15, half).wrapping_add(word(&expect, 0, half));
+        let at = 160 + 16 * 15 + 8 * half;
+        expect.fpu.0[at..at + 8].copy_from_slice(&sum.to_le_bytes());
+    }
+    let got = rig.area.state().clone();
+    assert_eq!(got.gpr, expect.gpr);
+    assert_eq!(got.fpu.0[160..], expect.fpu.0[160..]);
+    // TOP went from 0 to 7, whose register now holds 1.0. The image has the registers from the top.
+    assert_eq!((got.fpu.0[3] >> 3) & 7, 7);
+    assert_eq!(got.fpu.0[4], 0x87);
+    assert_eq!(got.fpu.0[32..42], [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
+    assert_eq!(got.fpu.0[48..58], expect.fpu.0[32..42]);
+}
+
+#[test]
+fn the_hosts_own_state_comes_back() {
+    let mut rig = Rig::new();
+    let block = rig.simple(KERNEL, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    fill(&mut rig.area, 0);
+    let mxcsr = || {
+        let mut v = 0u32;
+        // SAFETY: stores MXCSR in a local.
+        unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &mut v) };
+        v
+    };
+    let before = mxcsr();
+    let locals: Vec<u64> = (0..32).map(|i| std::hint::black_box(i * 3)).collect();
+    for _ in 0..100 {
+        assert_eq!(rig.run(block), Left::Interpret);
+        assert_eq!(mxcsr() & !0x3f, before & !0x3f);
+    }
+    assert_eq!(1.0f64 / std::hint::black_box(3.0), 0.333_333_333_333_333_3, "rounding is the host's");
+    assert!(locals.iter().enumerate().all(|(i, v)| *v == i as u64 * 3));
+}
+
+#[test]
+fn a_miss_is_filled_and_then_hits_without_rust() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, USER);
+    let mut expect = fill(&mut rig.area, rflags::ZF);
+    rig.area.state().gpr[1] = VA + 0x18;
+    expect.gpr[1] = VA + 0x18;
+    // The check has compared, so the block says the flags are in the area.
+    let access = Access { kind: Operation::Read, by: By::User };
+    assert_eq!(rig.run(load), Left::Miss { va: VA + 0x18, access });
+    expect.rip = PC;
+    expect.rflags &= !rflags::ARITHMETIC;
+    assert_eq!(*rig.area.registers(), expect, "as it was before the load");
+    assert_eq!(rig.resume(), Some(Left::Miss { va: VA + 0x18, access }), "still not there");
+    rig.insert(VA, 77, 0, USER_PAGE);
+    assert_eq!(rig.resume(), Some(Left::Interpret));
+    assert_eq!(rig.area.registers().gpr[0], (77 << 16) | 3);
+    assert_eq!(rig.area.registers().rip, PC + 3);
+    assert_eq!(rig.resume(), None, "only after a miss");
+
+    let misses = rig.area.misses();
+    rig.area.state().gpr[0] = 0;
+    assert_eq!(rig.run(load), Left::Interpret);
+    assert_eq!(rig.area.registers().gpr[0], (77 << 16) | 3);
+    assert_eq!(rig.area.misses(), misses, "the check in line passed");
+
+    // 512 pages on is the same slot of the first table: the stub finds each in the second.
+    rig.insert(VA + (512 << 12), 78, 0, USER_PAGE);
+    for (va, frame) in [(VA + (512 << 12), 78), (VA, 77), (VA + (512 << 12), 78)] {
+        rig.area.state().gpr[1] = va;
+        assert_eq!(rig.run(load), Left::Interpret);
+        assert_eq!(rig.area.registers().gpr[0], first_word(frame));
+    }
+    assert_eq!(rig.area.misses(), misses + 3);
+}
+
+#[test]
+fn a_changed_state_or_new_code_has_no_place_to_resume() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, USER);
+    let miss = |rig: &mut Rig| {
+        rig.area.state().gpr[1] = VA;
+        assert!(matches!(rig.run(load), Left::Miss { .. }));
+    };
+    miss(&mut rig);
+    rig.area.registers_mut();
+    assert_eq!(rig.resume(), None);
+    miss(&mut rig);
+    rig.area.select(5);
+    assert_eq!(rig.resume(), None);
+    miss(&mut rig);
+    // The first region is filled again.
+    rig.code.write(0, &[0xcc; 16]);
+    assert_eq!(rig.resume(), None);
+}
+
+#[test]
+fn a_page_is_for_the_code_that_may_use_it() {
+    let mut rig = Rig::new();
+    let (user, kernel, both) = (load(&mut rig, USER), load(&mut rig, KERNEL), load(&mut rig, KERNEL_BOTH));
+    let (user_page, kernel_page) = (VA, 0xffff_8880_0000_0000);
+    rig.insert(user_page, 10, 0, USER_PAGE);
+    rig.insert(kernel_page, 11, 0, KERNEL_PAGE);
+    // Twice: the first fills the first table, and must not leave a page there that the other kind of code finds.
+    for _ in 0..2 {
+        for (block, va, frame) in [
+            (both, user_page, Some(10)),
+            (both, kernel_page, Some(11)),
+            (user, user_page, Some(10)),
+            (user, kernel_page, None),
+            (kernel, kernel_page, Some(11)),
+            (kernel, user_page, None),
+        ] {
+            rig.area.state().gpr[1] = va;
+            match (rig.run(block), frame) {
+                (Left::Interpret, Some(frame)) => assert_eq!(rig.area.registers().gpr[0], first_word(frame)),
+                (Left::Miss { access, .. }, None) => assert_eq!(access.by, if block == user { By::User } else { By::Supervisor }),
+                (left, _) => panic!("{left:?} for {va:#x}, expected {frame:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_write_needs_a_write_tag() {
+    let mut rig = Rig::new();
+    let (load, store) = (load(&mut rig, USER), store(&mut rig, USER));
+    let write = Access { kind: Operation::Write, by: By::User };
+    // Slot 0 of the first table and set 0 of the second have their own empty tags.
+    for va in [VA, 0x7f00_0000_0000] {
+        rig.insert(va, 20, 0, Kind { writable: false, ..USER_PAGE });
+        rig.area.state().gpr[1] = va;
+        rig.area.state().gpr[0] = 0x5555;
+        for _ in 0..2 {
+            assert_eq!(rig.run(store), Left::Miss { va, access: write });
+            assert_eq!(rig.run(load), Left::Interpret);
+            assert_eq!(rig.area.registers().gpr[0], first_word(20));
+        }
+        rig.insert(va, 20, 0, USER_PAGE);
+        rig.area.state().gpr[0] = 0x5555;
+        for _ in 0..2 {
+            assert_eq!(rig.run(store), Left::Interpret);
+        }
+        assert_eq!(rig.ram.read_u64(20 << 12), Ok(0x5555));
+        rig.ram.write_u64(20 << 12, first_word(20)).expect("RAM");
+    }
+}
+
+#[test]
+fn empty_tables_hold_no_address() {
+    let mut rig = Rig::new();
+    let blocks = [load(&mut rig, USER), load(&mut rig, KERNEL), load(&mut rig, KERNEL_BOTH), store(&mut rig, USER)];
+    let edges =
+        [0, 8, 0xff8, 0x1000, 0x1f_f000, 0x7fff_ffff_f000, 0xffff_8000_0000_0000, u64::MAX - 0xfff, u64::MAX - 7, 1 << 63, (1 << 63) + 8];
+    for block in blocks {
+        for va in edges {
+            rig.area.state().gpr[1] = va;
+            assert!(matches!(rig.run(block), Left::Miss { va: v, .. } if v == va), "{va:#x}");
+        }
+    }
+}
+
+#[test]
+fn an_access_across_a_page_is_interpreted() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, USER);
+    rig.insert(VA, 5, 0, USER_PAGE);
+    rig.insert(VA + 0x1000, 6, 0, USER_PAGE);
+    for (offset, whole) in [(0xff8, true), (0xff9, false), (0xfff, false)] {
+        let before = 0x99;
+        rig.area.state().gpr[0] = before;
+        rig.area.state().gpr[1] = VA + offset;
+        assert_eq!(rig.run(load), Left::Interpret);
+        let s = rig.area.registers();
+        assert_eq!((s.rip, s.gpr[0]), if whole { (PC + 3, (5 << 16) | 511) } else { (PC, before) }, "{offset:#x}");
+    }
+}
+
+/// `push rax` by kernel code (or user code) through the kept entry.
+fn push(rig: &mut Rig, mode: CodeMode) -> emu_x86cache::Block {
+    macro_rules! push {
+        ($entry:expr) => {
+            code!(
+                "lea r10, [r13 - 8]", "xor r10, gs:[{E}]", "cmp r10, 4088", "ja 801f", "add r10, gs:[{E} + 16]",
+                "802:", "mov [r10], rax", "lea r13, [r13 - 8]",
+                mark!(1), "call qword ptr gs:[{INTERPRET}]",
+                "801:", mark!(2), "lea r10, [r13 - 8]", "mov r11d, {W}", "call qword ptr gs:[{MISS}]", "add r10, r11", "jmp 802b";
+                E = $entry, W = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+            .to_vec()
+        };
+    }
+    let mut code = if mode.cpl() == 3 { push!(area::STACK_ENTRY[1]) } else { push!(area::STACK_ENTRY[0]) };
+    put_word(&mut code, area::access(mode, 8, true, true));
+    // rdx and rbx hold their values still, so the flags are those of comparing them.
+    let flags = FlagsAt::Compare { a: 2, b: Term::Reg(3), size: 4 };
+    let points = vec![point(0, 0, flags), point(at_mark(&code, 1), 1, FlagsAt::Saved), point(at_mark(&code, 2), 0, flags)];
+    rig.block(key(PC, mode), &code, points)
+}
+
+#[test]
+fn the_kept_stack_entry() {
+    let mut rig = Rig::new();
+    let (user, kernel, both) = (push(&mut rig, USER), push(&mut rig, KERNEL), push(&mut rig, KERNEL_BOTH));
+    let kernel_stack = 0xffff_c900_0000_0000u64;
+    rig.insert(VA, 30, 0, USER_PAGE);
+    rig.insert(kernel_stack, 31, 0, KERNEL_PAGE);
+    let mut push_at = |rig: &mut Rig, block, top: u64, value: u64| {
+        let s = rig.area.state();
+        (s.gpr[4], s.gpr[0]) = (top, value);
+        rig.run(block)
+    };
+    for (block, top, frame) in [(user, VA + 0x1000, 30u64), (kernel, kernel_stack + 0x1000, 31)] {
+        let before = rig.area.misses();
+        for i in 1..=3u64 {
+            assert_eq!(push_at(&mut rig, block, top - 8 * (i - 1), i), Left::Interpret);
+            assert_eq!(rig.area.registers().gpr[4], top - 8 * i);
+            assert_eq!(rig.ram.read_u64((frame << 12) + 0x1000 - 8 * i), Ok(i));
+        }
+        assert_eq!(rig.area.misses(), before + 1, "kept after the first");
+    }
+    // A user page reached with AC set isn't kept for the kernel: after `clac` it is out of reach.
+    assert_eq!(push_at(&mut rig, both, VA + 0x1000, 9), Left::Interpret);
+    assert!(matches!(push_at(&mut rig, kernel, VA + 0x1000, 9), Left::Miss { .. }));
+
+    // Losing the write tag, another process, and an invalidation each empty it.
+    let (entry, _) = USER_PAGE.entry(VA, 30, 0);
+    rig.area.remote().clear_write_tags(30 << 12);
+    assert!(matches!(push_at(&mut rig, user, VA + 0x1000, 9), Left::Miss { .. }));
+    rig.insert(VA, 30, 0, USER_PAGE);
+    assert_eq!(push_at(&mut rig, user, VA + 0x1000, 9), Left::Interpret);
+    rig.area.select(3);
+    assert!(matches!(push_at(&mut rig, user, VA + 0x1000, 9), Left::Miss { .. }));
+    rig.area.select(0);
+    assert_eq!(push_at(&mut rig, user, VA + 0x1000, 9), Left::Interpret);
+    rig.area.flush(Flush::Page { va: entry.base, pcid: 0 });
+    assert!(matches!(push_at(&mut rig, user, VA + 0x1000, 9), Left::Miss { .. }));
+}
+
+#[test]
+fn a_page_that_is_never_canonical_is_for_the_interpreter_even_through_an_empty_kept_entry() {
+    let mut rig = Rig::new();
+    let push = push(&mut rig, USER);
+    let mut expect = fill(&mut rig.area, 0);
+    // The kept entry's empty tag is this very page: the check passes, and the store hits the guard.
+    expect.gpr[4] = area::KEPT_EMPTY + 0x100;
+    (expect.gpr[2], expect.gpr[3]) = (5, 7);
+    *rig.area.state() = expect.clone();
+    assert_eq!(rig.run(push), Left::Interpret);
+    expect.rip = PC;
+    expect.rflags |= rflags::CF | rflags::SF | rflags::AF | rflags::PF; // 5 - 7
+    assert_eq!(*rig.area.state(), expect);
+}
+
+#[test]
+fn a_division_that_faults_is_the_guests() {
+    let mut rig = Rig::new();
+    let code = code!("lea rbx, [rbx + 1]", mark!(1), "div rcx", mark!(2), "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+    let points = vec![
+        point(0, 0, FlagsAt::Host),
+        point(at_mark(code, 1), 4, FlagsAt::Test { a: 6, b: Term::Reg(6), size: 8 }),
+        point(at_mark(code, 2), 7, FlagsAt::Host),
+    ];
+    let block = rig.block(key(PC, USER), code, points);
+    for (high, by) in [(0, 0), (5, 5), (u64::MAX, 1)] {
+        let mut expect = fill(&mut rig.area, rflags::CF);
+        expect.gpr[2] = high;
+        expect.gpr[1] = by;
+        expect.gpr[6] = 0;
+        *rig.area.state() = expect.clone();
+        assert_eq!(rig.run(block), Left::Exception(Exception::divide()));
+        expect.gpr[3] += 1;
+        expect.rip = PC + 4;
+        expect.rflags = (expect.rflags & !rflags::ARITHMETIC) | rflags::ZF | rflags::PF;
+        assert_eq!(*rig.area.state(), expect, "{high} by {by}");
+    }
+    let s = rig.area.state();
+    (s.gpr[0], s.gpr[2], s.gpr[1]) = (100, 0, 7);
+    assert_eq!(rig.run(block), Left::Interpret);
+    assert_eq!((rig.area.registers().gpr[0], rig.area.registers().gpr[2]), (14, 2), "and the next one runs");
+}
+
+#[test]
+fn a_misaligned_operand_is_a_protection_fault() {
+    let mut rig = Rig::new();
+    let mut code = code!(check!("TABLE", "0", "4080", "WORD", "movaps xmm3, [r10 + r11]"), mark!(1), "call qword ptr gs:[{INTERPRET}]";
+        TABLE = area::USER_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+    .to_vec();
+    put_word(&mut code, area::access(USER, 16, false, false));
+    let end = at_mark(&code, 1);
+    let block = rig.block(key(PC, USER), &code, vec![point(0, 0, FlagsAt::Saved), point(end, 4, FlagsAt::Host)]);
+    rig.insert(VA, 40, 0, USER_PAGE);
+    for offset in 0..32 {
+        let mut expect = fill(&mut rig.area, rflags::CF);
+        expect.gpr[1] = VA + offset;
+        expect.rflags &= !rflags::ARITHMETIC;
+        *rig.area.state() = expect.clone();
+        let left = rig.run(block);
+        if offset % 16 == 0 {
+            assert_eq!(left, Left::Interpret);
+            expect.fpu.0[208..216].copy_from_slice(&((40 << 16) | (offset / 8)).to_le_bytes());
+            expect.fpu.0[216..224].copy_from_slice(&((40 << 16) | (offset / 8 + 1)).to_le_bytes());
+            assert_eq!(rig.area.state().fpu, expect.fpu);
+        } else {
+            assert_eq!(left, Left::Exception(Exception::protection(0)));
+            expect.rip = PC;
+            assert_eq!(*rig.area.state(), expect, "{offset}");
+        }
+    }
+}
+
+#[test]
+fn unmasked_sse_and_x87_exceptions_are_the_guests() {
+    let mut rig = Rig::new();
+    let sse = rig.simple(USER, code!("divss xmm1, xmm2", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let x87 = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let mut set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
+        fill(&mut rig.area, 0);
+        let s = rig.area.state();
+        s.fpu.0[..5].copy_from_slice(&[fcw as u8, (fcw >> 8) as u8, 0, 0, 0]);
+        s.fpu.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+        s.fpu.0[176..180].copy_from_slice(&1.0f32.to_le_bytes());
+        s.fpu.0[192..196].copy_from_slice(&0.0f32.to_le_bytes());
+        s.cr4 = cr4;
+    };
+    const DIVIDE: u32 = 1 << 2;
+    set(&mut rig, 0x1f80, 0x37f, cr4::OSXMMEXCPT);
+    assert_eq!(rig.run(sse), Left::Interpret, "masked");
+    assert_eq!(rig.area.state().fpu.mxcsr(), 0x1f80 | DIVIDE);
+    assert_eq!(rig.run(x87), Left::Interpret, "masked");
+    set(&mut rig, 0x1f80 & !(DIVIDE << 7), 0x37f, cr4::OSXMMEXCPT);
+    assert_eq!(rig.run(sse), Left::Exception(Exception::simd()));
+    let s = rig.area.state();
+    assert_eq!((s.rip, s.fpu.mxcsr()), (PC, (0x1f80 & !(DIVIDE << 7)) | DIVIDE), "the exception is noted in MXCSR");
+    assert_eq!(s.fpu.0[176..180], 1.0f32.to_le_bytes(), "and changed nothing");
+    set(&mut rig, 0x1f80 & !(DIVIDE << 7), 0x37f, 0);
+    assert_eq!(rig.run(sse), Left::Exception(Exception::undefined()));
+    set(&mut rig, 0x1f80, 0x37f & !4, 0);
+    assert_eq!(rig.run(x87), Left::Exception(Exception::x87()));
+    assert_eq!(rig.area.state().fpu.0[2] & 4, 4, "FSW says why");
+}
+
+/// A block that counts in rbx until somebody asks for the vCPU.
+fn spin(rig: &mut Rig) -> emu_x86cache::Block {
+    let code = code!("980:", "lea rbx, [rbx + 1]", "cmp dword ptr gs:[{R}], 0", "je 980b", "call qword ptr gs:[{POLL}]", "jmp 980b";
+        R = area::REQUEST, POLL = area::stub::POLL);
+    rig.block(key(PC, USER), code, vec![point(0, 0, FlagsAt::Logic { result: 6, size: 8 })])
+}
+
+#[test]
+fn another_thread_reaches_running_code() {
+    let mut rig = Rig::new();
+    let spin = spin(&mut rig);
+    let remote = rig.area.remote();
+    let told = Arc::new(AtomicU64::new(0));
+    let asker = std::thread::spawn({
+        let told = told.clone();
+        move || {
+            for round in 1..=500u64 {
+                while told.load(Ordering::Acquire) != round - 1 {
+                    std::thread::yield_now();
+                }
+                // The runtime's own business must not end the loop.
+                remote.clear_write_tags(0x5000);
+                remote.forget();
+                remote.request(1 << (round % 8));
+            }
+        }
+    });
+    for round in 1..=500u64 {
+        let before = rig.area.registers().gpr[3];
+        rig.area.registers_mut().gpr[6] = 0;
+        assert_eq!(rig.run(spin), Left::Request);
+        let s = rig.area.registers();
+        assert!(s.gpr[3] > before);
+        assert_eq!((s.rip, s.rflags & rflags::ARITHMETIC), (PC, rflags::ZF | rflags::PF));
+        assert_eq!(rig.area.take_requests(), 1 << (round % 8));
+        told.store(round, Ordering::Release);
+    }
+    asker.join().expect("the asker");
+}
+
+#[test]
+fn write_tags_go_from_a_running_vcpu() {
+    let mut rig = Rig::new();
+    // Stores rbx to [rcx], counting, for as long as the check passes.
+    let mut code = code!("980:", "lea rbx, [rbx + 1]", check!("TABLE", "8", "4088", "WORD", "mov [r10 + r11], rbx"),
+        "cmp dword ptr gs:[{R}], 0", "je 980b", "call qword ptr gs:[{POLL}]", "jmp 980b";
+        TABLE = area::USER_TLB, WORD = 0x7777_7777, MISS = area::stub::MISS, R = area::REQUEST, POLL = area::stub::POLL)
+    .to_vec();
+    put_word(&mut code, area::access(USER, 8, true, false));
+    let block = rig.block(key(PC, USER), &code, vec![point(0, 0, FlagsAt::Saved)]);
+    let remote = rig.area.remote();
+    let ram = rig.ram.clone();
+    let rounds = 200;
+    let clearer = std::thread::spawn(move || {
+        for _ in 0..rounds {
+            // Once it stores, the tag is there.
+            ram.write_u64(50 << 12, 0).expect("RAM");
+            while ram.read_u64(50 << 12) == Ok(0) {
+                std::hint::spin_loop();
+            }
+            remote.clear_write_tags(50 << 12);
+            while ram.read_u64(51 << 12) != Ok(1) {
+                std::hint::spin_loop();
+            }
+            // It has left with a miss: nothing stores any more.
+            let last = ram.read_u64(50 << 12);
+            std::thread::sleep(Duration::from_micros(20));
+            assert_eq!(ram.read_u64(50 << 12), last);
+            ram.write_u64(51 << 12, 0).expect("RAM");
+        }
+    });
+    rig.ram.write_u64(51 << 12, 0).expect("RAM");
+    rig.area.state().gpr[1] = VA;
+    for _ in 0..rounds {
+        rig.insert(VA, 50, 0, USER_PAGE);
+        assert!(matches!(rig.run(block), Left::Miss { va: VA, access: Access { kind: Operation::Write, .. } }));
+        rig.ram.write_u64(51 << 12, 1).expect("RAM");
+        while rig.ram.read_u64(51 << 12) != Ok(0) {
+            std::hint::spin_loop();
+        }
+    }
+    clearer.join().expect("the clearer");
+}
+
+#[test]
+fn an_order_that_came_before_the_entry_is_carried_out() {
+    let mut rig = Rig::new();
+    let store = store(&mut rig, USER);
+    // The page was looked at before it was watched, and entered after: the order is older than the entry.
+    rig.area.remote().clear_write_tags(50 << 12);
+    rig.insert(VA, 50, 0, USER_PAGE);
+    rig.area.state().gpr[1] = VA;
+    assert!(matches!(rig.run(store), Left::Miss { .. }));
+    rig.insert(VA, 50, 0, USER_PAGE);
+    assert_eq!(rig.resume(), Some(Left::Interpret));
+}
+
+#[test]
+fn processes_keep_their_translations_apart() {
+    let mut rig = Rig::new();
+    let (user, kernel) = (load(&mut rig, USER), load(&mut rig, KERNEL));
+    let (shared, own) = (0xffff_8880_0000_0000u64, 0xffff_fe00_0000_0000u64);
+    rig.insert(shared, 1, 0, KERNEL_PAGE);
+    let mut read = |rig: &mut Rig, block, va| {
+        rig.area.state().gpr[1] = va;
+        match rig.run(block) {
+            Left::Interpret => Some(rig.area.registers().gpr[0] >> 16),
+            Left::Miss { .. } => None,
+            left => panic!("{left:?}"),
+        }
+    };
+    for pcid in 1..=6u16 {
+        rig.area.select(pcid);
+        assert_eq!(read(&mut rig, user, VA), None, "another process's page");
+        assert_eq!(read(&mut rig, kernel, own), None, "a kernel page that isn't global");
+        rig.insert(VA, 100 + u64::from(pcid), pcid, USER_PAGE);
+        rig.insert(own, 200 + u64::from(pcid), pcid, Kind { global: false, ..KERNEL_PAGE });
+        for _ in 0..2 {
+            assert_eq!(read(&mut rig, user, VA), Some(100 + u64::from(pcid)));
+            assert_eq!(read(&mut rig, kernel, own), Some(200 + u64::from(pcid)));
+            assert_eq!(read(&mut rig, kernel, shared), Some(1));
+        }
+    }
+    let misses = rig.area.misses();
+    for pcid in [3u16, 1, 6, 2, 3, 5, 4] {
+        rig.area.select(pcid);
+        assert_eq!(read(&mut rig, user, VA), Some(100 + u64::from(pcid)));
+    }
+    assert_eq!(rig.area.misses(), misses, "each view kept its first table");
+    // More processes than views: the second table still has them all.
+    for round in 0..3 {
+        for pcid in 0..40u16 {
+            rig.area.select(pcid);
+            if round == 0 {
+                rig.insert(VA + 0x5000, 300 + u64::from(pcid), pcid, USER_PAGE);
+                rig.insert(VA + 0x6000 + (u64::from(pcid) << 12), 400 + u64::from(pcid), pcid, USER_PAGE);
+            }
+            assert_eq!(read(&mut rig, user, VA + 0x6000 + (u64::from(pcid) << 12)), Some(400 + u64::from(pcid)));
+            if pcid > 0 {
+                assert_eq!(read(&mut rig, user, VA + 0x5000 + (u64::from(pcid) << 12)), None, "its neighbor's");
+            }
+        }
+    }
+    // Without a flush a PCID keeps its entries; with one it loses them, and only it.
+    rig.area.select(3);
+    rig.area.flush(Flush::Pcid(3));
+    assert_eq!(read(&mut rig, user, VA), None);
+    assert_eq!(read(&mut rig, kernel, own), None);
+    assert_eq!(read(&mut rig, kernel, shared), Some(1));
+    rig.area.select(4);
+    assert_eq!(read(&mut rig, user, VA), Some(104));
+    assert_eq!(read(&mut rig, kernel, own), Some(204));
+    rig.area.flush(Flush::Pcid(5));
+    rig.area.select(5);
+    assert_eq!(read(&mut rig, user, VA), None, "flushed while another ran");
+}
+
+#[test]
+fn invalidating_a_large_page_drops_all_its_pieces() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, KERNEL);
+    let large = Kind { size: Size::Large, ..KERNEL_PAGE };
+    let base = 0xffff_8880_0060_0000u64;
+    let pieces = [0u64, 1, 2, 77, 300, 511];
+    let mut read = |rig: &mut Rig, va| {
+        rig.area.state().gpr[1] = va;
+        rig.run(load) == Left::Interpret
+    };
+    for pcid in [0, 9] {
+        for p in pieces {
+            rig.insert(base + p * 4096, 0x600 + p, 0, large);
+        }
+        rig.insert(base + 0x20_0000, 0x800, 0, large);
+        rig.insert(base - 0x1000, 0x5ff, 0, KERNEL_PAGE);
+        for p in pieces {
+            assert!(read(&mut rig, base + p * 4096), "piece {p}");
+        }
+        assert!(read(&mut rig, base + 0x20_0000) && read(&mut rig, base - 0x1000));
+        // Any address in it, under any PCID: it is global.
+        rig.area.flush(Flush::Page { va: base + 123 * 4096 + 5, pcid });
+        for p in pieces {
+            assert!(!read(&mut rig, base + p * 4096), "piece {p} stayed");
+        }
+        assert!(read(&mut rig, base + 0x20_0000) && read(&mut rig, base - 0x1000), "its neighbors stay");
+        rig.area.flush(Flush::PageNotGlobal { va: base + 0x20_0000, pcid });
+        assert!(read(&mut rig, base + 0x20_0000));
+    }
+}
+
+/// Random entries and invalidations against a list that follows `emu_x86walk::tlb` to the letter: what hits must be
+/// something the list still has.
+#[test]
+fn nothing_an_invalidation_drops_is_found_again() {
+    let mut rig = Rig::new();
+    let (user, kernel) = (load(&mut rig, USER), load(&mut rig, KERNEL));
+    let mut random = 0x1234_5678_9abc_def1u64;
+    let mut next = |n: u64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random >> 11) % n
+    };
+    let mut live: Vec<(Entry, u64, u64)> = Vec::new();
+    let mut pcid = 0u16;
+    let (mut hits, mut misses, mut dropped) = (0, 0, 0);
+    for _ in 0..60_000 {
+        let supervisor = next(2) == 0;
+        // Few pages, some that share a slot, in a 2 MiB area or two.
+        let va = if supervisor { 0xffff_8880_0000_0000u64 } else { 0x5500_0000_0000 } + (next(2) << 21) + ((next(6) * 73 % 512) << 12);
+        match next(12) {
+            0..5 => {
+                // Global pages of the user's too: a kernel may well mark one so.
+                let size = if next(4) == 0 { Size::Large } else { Size::Small };
+                let kind = Kind { user: !supervisor, writable: next(2) == 0, global: next(3) == 0, size };
+                let frame = ((va >> 12) & 511) + 512 * next(7);
+                let (entry, _) = kind.entry(va, frame, pcid);
+                rig.insert(va, frame, pcid, kind);
+                live.push((entry, va, frame));
+            }
+            5..11 => {
+                rig.area.state().gpr[1] = va;
+                match rig.run(if supervisor { kernel } else { user }) {
+                    Left::Interpret => {
+                        let frame = rig.area.registers().gpr[0] >> 16;
+                        let found = live.iter().any(|(e, v, f)| *v == va && *f == frame && answers(*e, va, pcid));
+                        assert!(found, "{va:#x} under PCID {pcid} reached frame {frame:#x}, which was dropped");
+                        hits += 1;
+                    }
+                    Left::Miss { .. } => misses += 1,
+                    left => panic!("{left:?}"),
+                }
+            }
+            _ => {
+                let other = next(12) as u16;
+                let what = match next(24) {
+                    0 => Flush::All,
+                    1 => Flush::NotGlobal,
+                    2..6 => Flush::Pcid(other),
+                    6..11 => Flush::Page { va, pcid: other },
+                    11..14 => Flush::PageNotGlobal { va, pcid: other },
+                    _ => {
+                        pcid = other;
+                        rig.area.select(pcid);
+                        Flush::Nothing
+                    }
+                };
+                rig.area.flush(what);
+                let before = live.len();
+                live.retain(|(e, ..)| !drops(what, *e));
+                dropped += before - live.len();
+            }
+        }
+    }
+    assert!(hits > 5_000 && misses > 5_000 && dropped > 5_000, "{hits} hits, {misses} misses, {dropped} dropped");
+}
+
+#[test]
+fn a_page_that_was_unmapped_is_not_reached() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, USER);
+    let other = Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM"));
+    other.write_u64(0, 0xabcd).expect("RAM");
+    let range = other.host_range(0, 1 << 20).expect("all of it");
+    rig.memory.map(range, 0x1_0000_0000).expect("mapped");
+    let (entry, _) = USER_PAGE.entry(VA, 0x10_0000, 0);
+    let host = rig.memory.page(0x1_0000_0000).expect("mapped");
+    rig.area.insert(VA, entry, host, true);
+    rig.area.state().gpr[1] = VA;
+    assert_eq!(rig.run(load), Left::Interpret);
+    assert_eq!(rig.area.registers().gpr[0], 0xabcd);
+    rig.memory.unmap(0x1_0000_0000, 1 << 20).expect("unmapped");
+    assert!(matches!(rig.run(load), Left::Miss { .. }));
+    // Nor when the page was looked up before and is entered after.
+    rig.area.insert(VA, entry, host, true);
+    assert!(matches!(rig.run(load), Left::Miss { .. }));
+}
+
+/// A block that jumps to the address in rcx, for `mode`.
+fn jump_to_rcx(rig: &mut Rig, mode: CodeMode) -> emu_x86cache::Block {
+    let mut code = code!("mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT).to_vec();
+    put_word(&mut code, mode.0);
+    rig.simple(mode, &code)
+}
+
+#[test]
+fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
+    let mut rig = Rig::new();
+    let jumps = [USER, KERNEL, KERNEL_BOTH].map(|m| (m, jump_to_rcx(&mut rig, m)));
+    let target = |rig: &mut Rig, pc: u64, mode: CodeMode, n: u32| {
+        let mut code = code!("mov eax, 0x77777777", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET).to_vec();
+        put_word(&mut code, n);
+        rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
+    };
+    // In one page, in one slot of the cache (16 KiB and its hash apart), and at addresses an empty entry could match.
+    let pcs = [0x40_2000u64, 0x40_2010, 0x40_6011, 0, 0x10, 0xffff_ffff_8100_0000];
+    let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
+    let go = |rig: &mut Rig, jump, pc: u64| {
+        rig.area.state().gpr[1] = pc;
+        match rig.run(jump) {
+            Left::Interpret => Some(rig.area.registers().gpr[0]),
+            Left::NoBlock { from: None } => {
+                assert_eq!(rig.area.registers().rip, pc);
+                None
+            }
+            left => panic!("{left:?}"),
+        }
+    };
+    for (_, jump) in jumps {
+        for pc in pcs {
+            assert_eq!(go(&mut rig, jump, pc), None);
+        }
+    }
+    let mut n = 0;
+    for (mode, jump) in jumps {
+        for pc in pcs {
+            n += 1;
+            let block = target(&mut rig, pc, mode, n);
+            let (entry, _) = small(mode).entry(pc, (pc >> 12) & 0xfff, 0);
+            rig.area.set_jump(&key(pc, mode), block);
+            if n == 1 {
+                assert_eq!(go(&mut rig, jump, pc), None, "its page has no number yet");
+            }
+            rig.area.set_page(&key(pc, mode), entry, PageId(n));
+            rig.area.set_jump(&key(pc, mode), block);
+            for flags in [0, rflags::ARITHMETIC, rflags::OF, rflags::CF | rflags::ZF] {
+                rig.area.state().rflags = rflags::ONE | flags;
+                assert_eq!(go(&mut rig, jump, pc), Some(n.into()));
+                assert_eq!(rig.area.registers().rflags, rflags::ONE | flags, "the flags go with the jump");
+            }
+        }
+    }
+    // The last mode's are there, and another's aren't taken for them.
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(13));
+    assert_eq!(go(&mut rig, jumps[1].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), Some(1));
+
+    // Another process has its own user part, and shares the kernel's.
+    rig.area.select(7);
+    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(13));
+    rig.area.select(0);
+    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), Some(1));
+
+    // An invalidation takes the page's jumps, both kinds of code's, and no other page's.
+    rig.area.flush(Flush::Page { va: pcs[1] + 0x20, pcid: 0 });
+    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));
+    rig.area.remote().forget();
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), None);
+}
+
+#[test]
+fn invalidating_a_large_page_drops_the_jumps_into_it() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, KERNEL);
+    let end = rig.simple(KERNEL, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let text = 0xffff_ffff_8100_0000u64;
+    let pcs = [text + 0x10, text + 0x5020, text + 0x1f_f030];
+    for (i, pc) in pcs.into_iter().enumerate() {
+        let (entry, _) = Kind { size: Size::Large, ..KERNEL_PAGE }.entry(pc, 0x200 + ((pc >> 12) & 511), 0);
+        rig.area.set_page(&key(pc, KERNEL), entry, PageId(i as u32 + 1));
+        rig.area.set_jump(&key(pc, KERNEL), end);
+    }
+    let mut goes = |rig: &mut Rig, pc| {
+        rig.area.state().gpr[1] = pc;
+        rig.run(jump) == Left::Interpret
+    };
+    for pc in pcs {
+        assert!(goes(&mut rig, pc));
+    }
+    rig.area.flush(Flush::Page { va: text + 0x20_0000, pcid: 0 });
+    for pc in pcs {
+        assert!(goes(&mut rig, pc), "its neighbor went");
+    }
+    rig.area.flush(Flush::Page { va: text + 0x7000, pcid: 0 });
+    for pc in pcs {
+        assert!(!goes(&mut rig, pc), "{pc:#x}");
+    }
+}
+
+/// `link`s `from`'s displacement at `at` to `to`.
+fn link(rig: &Rig, from: emu_x86cache::Block, at: u32, to: u32) {
+    rig.code.patch(Patch { at: from.entry + at, to });
+}
+
+#[test]
+fn calls_and_returns_use_the_hosts_and_survive_a_full_stack() {
+    let mut rig = Rig::new();
+    // Calls itself until rcx is 0, then asks for the interpreter. Behind the call: counts the return in rbx, and
+    // returns itself.
+    let mut code = code!(
+        "jrcxz 981f", "lea rcx, [rcx - 1]",
+        ".p2align 2, 0x90", ".byte 0x0f, 0x1f, 0x00", mark!(1), "call 982f",
+        "lea rbx, [rbx + 1]", "mov r10d, 0x77777777", "ret",
+        "981:", "call qword ptr gs:[{INTERPRET}]",
+        "982:", "mov r11d, 0x4000", "mov r10d, 0", "call qword ptr gs:[{EXIT}]";
+        INTERPRET = area::stub::INTERPRET, EXIT = area::stub::EXIT)
+    .to_vec();
+    put_word(&mut code, USER.0);
+    let at = displacement_after(&code, 1);
+    assert_eq!(at % 4, 0);
+    let block = rig.simple(USER, &code);
+    let ret = {
+        let mut code = code!("mov r11d, 0x5000", "mov r10d, 0x77777777", "ret").to_vec();
+        put_word(&mut code, USER.0);
+        rig.simple(USER, &code)
+    };
+    // Unlinked: the exit says which one it is, and the return address stays for the callee.
+    rig.area.state().gpr[1] = 5;
+    assert_eq!(rig.run(block), Left::NoBlock { from: Some((block.id, 0)) });
+    assert_eq!((rig.area.registers().rip, rig.area.returns_left()), (0x4000, 1));
+    link(&rig, block, at, block.entry);
+    assert_eq!(rig.run(block), Left::Interpret);
+    assert_eq!(rig.area.returns_left(), 5);
+    // Each return finds its call. The one too many goes to the stub, which looks for a block.
+    rig.area.state().gpr[3] = 0;
+    for _ in 0..2 {
+        assert_eq!(rig.run(ret), Left::NoBlock { from: None });
+        assert_eq!((rig.area.registers().rip, rig.area.returns_left()), (0x5000, 0));
+        assert_eq!(rig.area.registers().gpr[3], 5, "none is left the second time");
+    }
+    // 64 KiB hold 8,190 of them.
+    for depth in [8_000u64, 8_190, 8_191, 30_000] {
+        rig.area.reset_returns();
+        let s = rig.area.state();
+        (s.gpr[1], s.gpr[3]) = (depth, 0);
+        assert_eq!(rig.run(block), Left::Interpret);
+        let left = rig.area.returns_left() as u64;
+        // The stub's own call may be the one that starts the stack over.
+        assert!(left <= 8_191 && (depth > 8_180 || left == depth), "{left} of {depth}");
+        assert_eq!(rig.run(ret), Left::NoBlock { from: None });
+        assert_eq!(rig.area.registers().gpr[3], left);
+        assert_eq!(rig.area.registers().rip, 0x5000);
+    }
+    rig.area.state().gpr[1] = 9;
+    assert_eq!(rig.run(block), Left::Interpret);
+    rig.area.remote().forget();
+    rig.area.state().gpr[3] = 0;
+    assert_eq!(rig.run(ret), Left::NoBlock { from: None });
+    assert_eq!(rig.area.registers().gpr[3], 0, "forgotten");
+}
+
+/// Blocks linked and unlinked by one thread while another runs them.
+fn relink(code: CodeMemory) {
+    let mut rig = Rig::with(code);
+    let counters: &'static [AtomicU64; 2] = Box::leak(Box::new([AtomicU64::new(0), AtomicU64::new(0)]));
+    let hub = code!(
+        "980:", "cmp dword ptr gs:[{R}], 0", "jne 981f",
+        ".p2align 2, 0x90", ".byte 0x0f, 0x1f, 0x00", mark!(1), "jmp 982f",
+        "981:", "call qword ptr gs:[{POLL}]", "jmp 980b",
+        "982:", "mov r11d, 0x4000", "mov r10d, 0", "call qword ptr gs:[{EXIT}]";
+        R = area::REQUEST, POLL = area::stub::POLL, EXIT = area::stub::EXIT);
+    let at = displacement_after(hub, 1);
+    let landing = at + 4 + u32::from_le_bytes(hub[at as usize..at as usize + 4].try_into().expect("4 bytes"));
+    let hub = rig.simple(USER, hub);
+    let spokes = [0, 1].map(|i| {
+        let mut code = code!(
+            "movabs r10, 0x8877665544332211",
+            "lock inc qword ptr [r10]",
+            ".p2align 2, 0x90",
+            ".byte 0x0f, 0x1f, 0x00",
+            mark!(1),
+            "jmp 983f",
+            "983:",
+            "ud2"
+        )
+        .to_vec();
+        put_long(&mut code, counters[i].as_ptr() as u64);
+        let back = displacement_after(&code, 1);
+        let spoke = rig.simple(USER, &code);
+        link(&rig, spoke, back, hub.entry);
+        spoke
+    });
+    let (code, remote) = (rig.code.clone(), rig.area.remote());
+    let stop = Arc::new(AtomicBool::new(false));
+    let linker = std::thread::spawn({
+        let stop = stop.clone();
+        move || {
+            let at = hub.entry + at;
+            let mut moved = 0;
+            for round in 0..3_000usize {
+                let (to, other) = (round % 2, 1 - round % 2);
+                code.patch(Patch { at, to: spokes[to].entry });
+                code.serialize();
+                // The other may have been under way when its link went, once.
+                let before = counters[other].load(Ordering::SeqCst);
+                let this = counters[to].load(Ordering::SeqCst);
+                let since = Instant::now();
+                while counters[to].load(Ordering::SeqCst) == this && since.elapsed() < Duration::from_millis(200) {
+                    std::hint::spin_loop();
+                }
+                moved += usize::from(counters[to].load(Ordering::SeqCst) != this);
+                assert!(counters[other].load(Ordering::SeqCst) - before <= 1, "ran on through a link that is gone");
+                if round % 3 == 0 {
+                    // Unlinked: the vCPU comes out and is sent in again.
+                    code.patch(Patch { at, to: hub.entry + landing });
+                    code.serialize();
+                    let all = || counters.iter().map(|c| c.load(Ordering::SeqCst)).sum::<u64>();
+                    let before = all();
+                    std::thread::yield_now();
+                    assert!(all() - before <= 1, "ran on without a link");
+                }
+            }
+            stop.store(true, Ordering::SeqCst);
+            remote.request(1);
+            moved
+        }
+    });
+    let mut unlinked = 0u64;
+    while !stop.load(Ordering::SeqCst) {
+        match rig.run(hub) {
+            Left::NoBlock { from: Some((BlockId(0), 0)) } => unlinked += 1,
+            Left::Request => break,
+            left => panic!("{left:?}"),
+        }
+    }
+    let moved = linker.join().expect("the linker");
+    assert!(moved > 2_900 && unlinked > 0, "{moved} rounds reached the new link, {unlinked} exits unlinked");
+}
+
+#[test]
+fn links_change_under_a_running_vcpu() {
+    relink(CodeMemory::new(1 << 20).expect("code memory"));
+}
+
+#[test]
+fn links_change_under_a_running_vcpu_without_membarrier() {
+    relink(CodeMemory::new_without_membarrier(1 << 20).expect("code memory"));
+}
+
+#[test]
+fn a_wait_ends_at_its_deadline_or_a_request() {
+    let mut area = Area::new().expect("an area");
+    let start = Instant::now();
+    area.wait(Some(start + Duration::from_millis(30)));
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    area.wait(Some(start));
+    let remote = area.remote();
+    // The runtime's own business isn't a reason to wake.
+    remote.forget();
+    remote.clear_write_tags(0);
+    let start = Instant::now();
+    area.wait(Some(start + Duration::from_millis(10)));
+    assert!(start.elapsed() >= Duration::from_millis(10));
+    assert_eq!(area.take_requests(), 0);
+    remote.request(2);
+    area.wait(None);
+    assert_eq!(area.take_requests(), 2);
+}
+
+#[test]
+fn no_wake_is_lost() {
+    let mut area = Area::new().expect("an area");
+    let remote = area.remote();
+    let turn = Arc::new(AtomicU64::new(0));
+    let rounds = 20_000u64;
+    let asker = std::thread::spawn({
+        let turn = turn.clone();
+        move || {
+            for i in 0..rounds {
+                while turn.load(Ordering::Acquire) != i {
+                    std::hint::spin_loop();
+                }
+                // Now, a little later, or once it sleeps.
+                for _ in 0..(i * 37 % 400) {
+                    std::hint::spin_loop();
+                }
+                remote.request(1);
+            }
+        }
+    });
+    for i in 1..=rounds {
+        let since = Instant::now();
+        area.wait(Some(since + Duration::from_secs(20)));
+        assert_eq!(area.take_requests(), 1, "round {i}, after {:?}", since.elapsed());
+        turn.store(i, Ordering::Release);
+    }
+    asker.join().expect("the asker");
+}
+
+#[test]
+fn two_vcpus_on_one_thread_and_one_on_two() {
+    let mut a = Rig::new();
+    let mut b = Rig::new();
+    let (in_a, in_b) = (load(&mut a, USER), load(&mut b, USER));
+    a.insert(VA, 1, 0, USER_PAGE);
+    b.insert(VA, 2, 0, USER_PAGE);
+    a.area.state().gpr[1] = VA;
+    b.area.state().gpr[1] = VA;
+    for _ in 0..3 {
+        // Each run loads the x87 registers of its own area, so the other's have to be out.
+        assert_eq!(a.run(in_a), Left::Interpret);
+        a.area.state();
+        assert_eq!(b.run(in_b), Left::Interpret);
+        b.area.state();
+        assert_eq!((a.area.registers().gpr[0], b.area.registers().gpr[0]), (first_word(1), first_word(2)));
+    }
+    let mut a = std::thread::spawn(move || {
+        assert_eq!(a.run(in_a), Left::Interpret);
+        assert_eq!(a.area.state().gpr[0], first_word(1));
+        a
+    })
+    .join()
+    .expect("another thread");
+    assert_eq!(a.run(in_a), Left::Interpret);
+}

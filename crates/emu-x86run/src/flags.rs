@@ -8,12 +8,12 @@ const LOW: u64 = rflags::ARITHMETIC & 0xff;
 
 /// RFLAGS bits from the form `lahf` and `seto al` leave in AX.
 pub(crate) fn from_ax(ax: u16) -> u64 {
-    u64::from(ax >> 8) & LOW | if ax & 1 != 0 { rflags::OF } else { 0 }
+    (u64::from(ax >> 8) & LOW) | if ax & 1 != 0 { rflags::OF } else { 0 }
 }
 
 /// The form `add al, 0x7f` and `sahf` take.
 pub(crate) fn to_ax(flags: u64) -> u16 {
-    (flags & LOW | rflags::ONE) as u16 * 256 | u16::from(flags & rflags::OF != 0)
+    (((flags & LOW) | rflags::ONE) as u16) << 8 | u16::from(flags & rflags::OF != 0)
 }
 
 /// The flags at a point. `host` is the host's there, `saved` the area's, and `gpr` the guest's registers.
@@ -151,7 +151,7 @@ mod tests {
     fn ax_holds_every_combination() {
         for i in 0..64u64 {
             let bits = [rflags::CF, rflags::PF, rflags::AF, rflags::ZF, rflags::SF, rflags::OF];
-            let flags = bits.iter().enumerate().filter(|(n, _)| i >> n & 1 != 0).map(|(_, b)| b).sum::<u64>();
+            let flags = bits.iter().enumerate().filter(|(n, _)| (i >> n) & 1 != 0).map(|(_, b)| b).sum::<u64>();
             assert_eq!(from_ax(to_ax(flags)), flags);
             let back: u64;
             // SAFETY: registers, and the flags through the stack.
