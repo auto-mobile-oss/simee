@@ -70,6 +70,63 @@ jobs:
       - name: Which forms leave the guest, and which of those KVM runs in software
         run: target/release/x86-diff exits
 
+  tmp-overlap:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo build --locked --release -p simee-emu-x86diff
+      - name: overlap
+        run: |
+          lscpu | grep -E 'Model name|^Model:|^CPU family|Stepping'
+          grep -m1 microcode /proc/cpuinfo; grep -m1 -oE 'fsrm|erms' /proc/cpuinfo || true
+          cat > "$RUNNER_TEMP/o.c" <<'C'
+          #define _GNU_SOURCE
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/mman.h>
+          static unsigned char *buf, init[8192], want[8192];
+          #define MOVE(p, s) { void *S = buf + 512 + a, *D = buf + 512 + a + d; unsigned long C = c; \
+            __asm__ volatile(p "rep movs" s : "+S"(S), "+D"(D), "+c"(C) :: "memory"); }
+          int main(void) {
+            buf = mmap(0, 8192, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+            srand(1);
+            for (int i = 0; i < 8192; i++) init[i] = rand() >> 8;
+            for (int kind = 0; kind < 8; kind++) {
+              int w = 1 << (kind & 3); long bad = 0, all = 0; int shown = 0; static long at[200]; memset(at, 0, sizeof at);
+              for (int d = -100; d <= 100; d++) for (int a = 0; a < 64; a++) for (int c = 0; c <= 80; c++) {
+                memcpy(buf, init, 2048); memcpy(want, init, 2048);
+                for (int i = 0; i < c; i++) { unsigned char t[8]; memcpy(t, want + 512 + a + i * w, w); memcpy(want + 512 + a + d + i * w, t, w); }
+                switch (kind) { case 0: MOVE("", "b") break; case 1: MOVE("", "w") break; case 2: MOVE("", "l") break; case 3: MOVE("", "q") break;
+                  case 4: MOVE("addr32 ", "b") break; case 5: MOVE("addr32 ", "w") break; case 6: MOVE("addr32 ", "l") break; case 7: MOVE("addr32 ", "q") break; }
+                all++;
+                if (memcmp(buf, want, 2048)) { bad++; if (d > 0) at[d]++; if (shown++ < 3) printf("  wrong: width %d distance %d align %d count %d\n", w, d, a, c); }
+              }
+              printf("native width %d%s: %ld of %ld wrong; distances", w, kind > 3 ? " addr32" : "", bad, all);
+              for (int d = 1; d < 101; d++) if (at[d]) printf(" %d:%ld", d, at[d]);
+              printf("\n");
+            }
+          }
+          C
+          gcc -O1 -o "$RUNNER_TEMP/o" "$RUNNER_TEMP/o.c" && "$RUNNER_TEMP/o"
+          for i in 1 2 3; do
+            for c in '16 user code=f366a5 rcx=25 rsp=0 rsi=4e08 rdi=ff4e40' '16 user code=f366a5 rcx=c rsp=0 rsi=4ffd rdi=80004fff' \
+              '32 user code=f3a5 rcx=25 rsi=4e08 rdi=4e40' '64 user code=f3a5 rcx=25 rsi=4e08 rdi=4e40' \
+              '32 user code=f3a5 rcx=c rsi=4ffd rdi=4fff' '64 user code=f3a5 rcx=c rsi=4ffd rdi=4fff'; do
+              if target/release/x86-diff case "$c" > "$RUNNER_TEMP/out"; then echo "same: $c"; else echo "DIFFERS: $c"; grep -E '^ *(memory|first|second)' "$RUNNER_TEMP/out" | cut -c1-900 | head -3; fi
+            done
+          done
+
   forms:
     if: github.event_name != 'push'
     runs-on: ubuntu-24.04
