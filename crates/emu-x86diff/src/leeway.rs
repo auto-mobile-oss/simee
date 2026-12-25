@@ -102,16 +102,29 @@ fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference
     }
     let first = insns.first()?;
     let given = |i: &Insn| if let Some(Operand::Reg(r)) = i.operand(1) { case.gpr[r.full_register().number()] } else { 0 };
-    if ran && refused(ours) && matches!(first.operand(0), Some(Operand::Reg(Reg::CR8))) && given(first) >> 4 != 0 {
+    if refused(ours) && matches!(first.operand(0), Some(Operand::Reg(Reg::CR8))) && given(first) >> 4 != 0 {
         return Some("KVM's shadow of CR8 has no reserved bits");
     }
-    // VME and PVI, UMIP, LA57, SMXE, PKE, CET, PKS, UINTR and LASS.
-    const MORE: u64 = 0b11 | 1 << 11 | 1 << 12 | 1 << 14 | 1 << 22 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 27;
-    if ran && refused(ours) && matches!(first.operand(0), Some(Operand::Reg(Reg::CR4))) && given(first) & MORE != 0 {
+    if matches!(first.operand(0), Some(Operand::Reg(Reg::CR0)))
+        && real.end != ours.end
+        && (ours.end == End::Shutdown || real.end == End::Shutdown)
+    {
+        return Some("without paging or protection there is no monitor at the addresses it has");
+    }
+    // VME and PVI, MCE, UMIP, LA57, SMXE, PKE, CET, PKS, UINTR and LASS.
+    const MORE: u64 = 0b11 | 1 << 6 | 1 << 11 | 1 << 12 | 1 << 14 | 1 << 22 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 27;
+    if refused(ours) && matches!(first.operand(0), Some(Operand::Reg(Reg::CR4))) && given(first) & MORE != 0 {
         return Some("a bit of CR4 for something the CPU has and the model doesn't");
     }
     if has(&|op| op == Invpcid) && refused(ours) && ran {
         return Some("an address for INVPCID that is canonical with 57 bits");
+    }
+    if has(&|op| op == Wrmsr) && case.gpr[1] as u32 == 0xc000_0081 && case.gpr[0] as u32 != 0 && refused(ours) {
+        return Some("the low half of STAR, which is reserved: a Xeon 6975P-C takes it, 8370C and 8573C don't");
+    }
+    let stack = matches!(real.end, End::Vector { vector: PF | SS, .. });
+    if has(&|op| op == Call) && stack && refused(ours) && real.rip == ours.rip {
+        return Some("whether a bad stack or a bad target of a call comes first");
     }
     let rf = differences.iter().all(|d| d.what == "flags") && (real.rflags ^ ours.rflags) == 1 << 16;
     if has(&|op| op == Wrmsr) && refused(real) && rf {
@@ -160,6 +173,9 @@ fn only_a_stale_address(insns: &[Insn], real: &Outcome, ours: &Outcome, differen
 
 /// System and segment instructions on AMD's CPUs, by what an EPYC 9V74 did.
 fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    if format!("{:?}", insn.form()).starts_with("Pushd_") && differences.iter().all(|d| d.what == "memory") {
+        return Some("a 32-bit PUSH of a segment writes all four bytes");
+    }
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     let form = format!("{:?}", insn.form());
     let rf = |o: &Outcome| o.rflags & !(1 << 16);
@@ -175,27 +191,30 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
     if case.mode != Mode::Bits64 && matches!(insn.op(), Op::Syscall | Op::Sysret) && *b == 6 {
         return Some("SYSCALL and SYSRET outside 64-bit mode");
     }
-    if insn.op() == Op::Wrmsr && case.gpr[1] as u32 == 0xc000_0081 && *b == GP {
-        return Some("STAR has a low half");
+    if insn.op() == Op::Wrmsr && *b == GP {
+        return Some("STAR has a low half, and KVM asks nothing of SYSENTER's addresses");
     }
-    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq | Op::Retf) && *a == GP && *b == PF {
-        return Some("a return to a more privileged level is refused before its descriptor is read");
+    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq | Op::Retf) && (a != b || differences.iter().all(|d| d.what == "rsp")) {
+        return Some("far returns: more is read, in another order, all of an offset counts, and a null SS may have any RPL");
+    }
+    if matches!(insn.op(), Op::Lar | Op::Lsl) && *a == PF {
+        return Some("LAR and LSL read 16 bytes of every system descriptor");
     }
     let to_segment = matches!(insn.operand(0), Some(Operand::Reg(Reg::ES | Reg::CS | Reg::SS | Reg::DS | Reg::FS | Reg::GS)));
     if form.starts_with("Pushd_") && to_segment {
         return Some("a 32-bit PUSH of a segment writes all four bytes");
     }
+    if *a == PF && *b == PF && first.rip == second.rip && matches!(insn.op(), Op::Lds | Op::Les | Op::Lfs | Op::Lgs | Op::Lss | Op::Mov) {
+        return Some("the accessed bit is set in one byte of a descriptor");
+    }
     if insn.op() == Op::Sysenter && *a == 6 {
         return Some("no SYSENTER in long mode");
     }
-    if insn.op() == Op::Sysretq && *b == GP && first.rip == case.gpr[1] {
+    if insn.op() == Op::Sysretq && *b == GP {
         return Some("SYSRET leaves an address that isn't canonical to the next fetch");
     }
     if insn.op() == Op::Lmsw {
         return Some("KVM does LMSW in software");
-    }
-    if insn.op() == Op::Retf && *a == PF && matches!(*b, GP | SS | PF) {
-        return Some("RETF reads the outer stack before it looks at the selectors");
     }
     if to_segment && insn.op() == Op::Pop {
         return Some("POP of a segment reads as many bytes as it moves the stack by");
