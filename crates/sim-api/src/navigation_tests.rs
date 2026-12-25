@@ -23,7 +23,8 @@ fn app(stack: &[&'static str]) -> App {
 
 impl App {
     fn draw(&self) -> Value {
-        let title = |t: &str| node("title", "heading", t, [0, 0, 1000, 90], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+        let title =
+            |t: &str| node("title", "heading", t, [0, 0, 1000, 90], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
         let Some(top) = self.stack.last() else {
             let mut s = screen(vec![title("Launcher")]);
             s["windows"][0]["app"] = json!("home.app");
@@ -31,9 +32,19 @@ impl App {
         };
         let mut all = vec![title(top)];
         match *top {
-            "Home" => all.extend([button("List", 200), button("About", 400), node("off", "switch", "Wi-Fi", [0, 600, 900, 90], json!({"checked": true}))]),
+            "Home" => all.extend([
+                button("List", 200),
+                button("About", 400),
+                node("off", "switch", "Wi-Fi", [0, 600, 900, 90], json!({"checked": true})),
+            ]),
             "List" => {
-                let mut list = node("rows", "list", "", [0, 100, 1000, 1900], json!({"actions": ["scroll_forward"], "native": {"flags": ["visible_to_user", "scrollable"]}}));
+                let mut list = node(
+                    "rows",
+                    "list",
+                    "",
+                    [0, 100, 1000, 1900],
+                    json!({"actions": ["scroll_forward"], "native": {"flags": ["visible_to_user", "scrollable"]}}),
+                );
                 list["children"] = if self.scrolled { json!([button("Row 9", 300)]) } else { json!([button("Row 1", 300)]) };
                 all.push(list);
             }
@@ -181,7 +192,8 @@ fn the_callers_own_calls_are_learned_by_the_element_they_hit() {
     send_recorded(&mut r.app, Platform::Android, store, "button", &json!({"device": "d", "button": "back"})).expect("back");
     let g = r.call("nav_graph", json!({"action": "stop"})).expect("off");
     assert!(!r.store().any_recording());
-    let ways: Vec<_> = g["transitions"].as_array().expect("t").iter().map(|t| (t["from"].clone(), t["to"].clone(), t["params"].clone())).collect();
+    let ways: Vec<_> =
+        g["transitions"].as_array().expect("t").iter().map(|t| (t["from"].clone(), t["to"].clone(), t["params"].clone())).collect();
     assert_eq!(
         ways,
         [(json!("Home"), json!("List"), json!({"selector": {"text": "List"}})), (json!("List"), json!("Home"), json!({"button": "back"}))]

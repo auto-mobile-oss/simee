@@ -622,7 +622,10 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
         if seen.app() != app {
             outside += 1;
             if outside > MAX_OUTSIDE {
-                break format!("left the app {outside} times in a row, last for {}", if seen.app().is_empty() { "no app" } else { seen.app() });
+                break format!(
+                    "left the app {outside} times in a row, last for {}",
+                    if seen.app().is_empty() { "no app" } else { seen.app() }
+                );
             }
             seen = nav.launch(&app)?.0;
             continue;
@@ -648,9 +651,7 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
                 break "everything found was tried".to_owned();
             }
             seen = match nav.back(Some(&seen.frame)) {
-                Some((method, params)) if nav.send(&method, &params).is_ok() => {
-                    nav.led_to(Some(&seen.frame), &method, &json!(params))?.0
-                }
+                Some((method, params)) if nav.send(&method, &params).is_ok() => nav.led_to(Some(&seen.frame), &method, &json!(params))?.0,
                 _ => nav.launch(&app)?.0,
             };
             continue;

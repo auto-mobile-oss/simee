@@ -10162,10 +10162,7 @@ pub(crate) mod tests {
             "navigate_to",
             "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
         ),
-        (
-            "explore",
-            "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
-        ),
+        ("explore", "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app"),
         (
             "set_ui_state",
             "reads through the device's UI reader, which the shared fake adb can't run: ui_state_tests.rs runs it on a fake form",

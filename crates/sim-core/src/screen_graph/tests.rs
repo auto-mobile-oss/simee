@@ -66,7 +66,10 @@ fn the_cheapest_path_goes_back_or_restarts_and_a_failed_way_is_tried_last() {
     assert_eq!(go(&g, "Item", "About", Some(&b), false).expect("back twice"), ["button:List", "button:Home", "tap:About"]);
     assert_eq!(go(&g, "Item", "About", None, true).expect("restart"), ["launch:Home", "tap:About"]);
     assert_eq!(go(&g, "Home", "Home", None, false).expect("there"), Vec::<String>::new());
-    assert_eq!(g.transition(list).map(|t| (t.count, t.params.clone())), Some((2, json!({"selector": {"text": "List"}}).as_object().cloned().expect("o"))));
+    assert_eq!(
+        g.transition(list).map(|t| (t.count, t.params.clone())),
+        Some((2, json!({"selector": {"text": "List"}}).as_object().cloned().expect("o")))
+    );
 
     // Another way to the list wins once the first has failed, and one already tried isn't offered.
     let menu = g.record("Home", "List", "tap", &tap("Menu"), 1);
@@ -94,4 +97,27 @@ fn a_point_becomes_the_element_there() {
     assert_eq!(selector_at(&f, 20.0, 350.0), Some(json!({"text": "Help"})));
     assert_eq!(selector_at(&f, 20.0, 250.0), Some(json!({"text": "Open", "index": 1})));
     assert_eq!(selector_at(&f, 20.0, 900.0), None, "nothing there takes a tap");
+}
+
+#[test]
+fn a_permission_prompt_over_an_ios_app_is_not_one_of_its_screens() {
+    let text = |t: &str, class: &str| json!({"key": t, "role": "text", "label": t, "native": {"class": class}, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "children": []});
+    let window = |id: i64, kind: &str, app: &str, says: &str| {
+        json!({"id": id, "kind": kind, "app": app, "display": 0, "layer": id, "focused": kind == "app", "active": kind == "app", "pip": false,
+            "hash": "", "bounds": {"x": 0, "y": 0, "width": 400, "height": 1000}, "root": text(says, if kind == "alert" { "UIAlertController" } else { "UIView" })})
+    };
+    let named = |alert_app: &str| {
+        let mut f = frame("", "", &[]);
+        f.platform = "ios".into();
+        f.foreground_activity = None;
+        f.windows = serde_json::from_value(json!([window(1, "app", "com.a", "General"), window(2, "alert", alert_app, "Allow Maps?")]))
+            .expect("windows");
+        let said = json!({"windows": serde_json::to_value(&f.windows).expect("json")});
+        f.screen_identity = sim_a11y::ios_identity::identity(&said);
+        let c = &f.screen_identity.as_ref().expect("an identity").components;
+        assert_eq!(c.modal_title.as_deref(), Some("Allow Maps?"), "AutoMobile's identity names the prompt");
+        sight(&f).expect("a screen").name
+    };
+    assert_eq!(named("com.apple.springboard"), "General");
+    assert_eq!(named("com.a"), "Allow Maps?", "the app's own alert is a screen of it");
 }

@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sim_a11y::ios_ax::is_shell;
 use sim_a11y::screen::{self, NameSource, ScreenFingerprint};
-use sim_a11y::wire::{Node, ObserveFrame};
+use sim_a11y::wire::{Node, ObserveFrame, Window};
 
 use crate::selector::{Intent, Query, resolve_all};
 
@@ -33,8 +34,7 @@ pub const VERSION: u32 = 1;
 pub const METHODS: [&str; 9] = ["tap", "swipe", "scroll", "button", "key", "act", "type", "open_url", "launch"];
 
 /// What a call is made with, not what it does: left out of a recorded one.
-const CALLER: [&str; 9] =
-    ["device", "platform", "backend", "set", "owner", "wait_settled", "retry_if_no_change", "system_alerts", "frame"];
+const CALLER: [&str; 9] = ["device", "platform", "backend", "set", "owner", "wait_settled", "retry_if_no_change", "system_alerts", "frame"];
 
 /// What a transition that isn't recorded costs beside a recorded one's 1: back the way a tap came,
 /// and starting the app again.
@@ -64,12 +64,21 @@ pub fn sight(frame: &ObserveFrame) -> Option<Sighting> {
     let mut name = screen::name(&root, activity.as_deref());
     // iOS says its bar's title, sheet and tab apart from the tree's texts.
     if let Some(c) = frame.screen_identity.as_ref().filter(|_| frame.platform == "ios").map(|i| &i.components) {
-        let tiers = [(&c.modal_title, NameSource::Title), (&c.navigation_title, NameSource::Title), (&c.selected_tab, NameSource::Tab)];
+        let modal = c.modal_title.clone().filter(|t| !shell_says(frame, &app, t));
+        let tiers = [(&modal, NameSource::Title), (&c.navigation_title, NameSource::Title), (&c.selected_tab, NameSource::Tab)];
         if let Some((t, source)) = tiers.into_iter().find_map(|(t, s)| Some((t.as_deref().map(str::trim).filter(|t| !t.is_empty())?, s))) {
             (name.name, name.source) = (t.to_owned(), source);
         }
     }
     Some(Sighting { app, name: name.name, source: name.source, print: screen::fingerprint(&root), activity })
+}
+
+/// Whether `text` is the shell's (SpringBoard's), over another app: a permission prompt is over
+/// whatever screen the app shows, and isn't one of its screens.
+fn shell_says(frame: &ObserveFrame, app: &str, text: &str) -> bool {
+    let shell = |w: &&Window| w.app.as_deref().is_some_and(is_shell);
+    let says = |n: &Node| n.label.as_deref().is_some_and(|t| t.trim() == text.trim());
+    !is_shell(app) && frame.windows.iter().filter(shell).filter_map(|w| w.root.as_ref()).any(|r| r.walk().into_iter().any(says))
 }
 
 /// A screen.
@@ -253,8 +262,7 @@ impl Graph {
     ) -> Option<Vec<Step>> {
         let mut edges: Vec<(u64, Step)> = Vec::new();
         for t in self.transitions.iter().filter(|t| t.from != t.to) {
-            let step =
-                Step { from: t.from.clone(), to: t.to.clone(), method: t.method.clone(), params: t.params.clone(), id: Some(t.id) };
+            let step = Step { from: t.from.clone(), to: t.to.clone(), method: t.method.clone(), params: t.params.clone(), id: Some(t.id) };
             if t.replayable {
                 edges.push((1 + FAILED_COST * t.failures, step));
             }
@@ -358,7 +366,8 @@ pub fn selector_at(frame: &ObserveFrame, x: f64, y: f64) -> Option<Value> {
     };
     let root = screen::foreground_app_window(frame)?.root.as_ref()?;
     let area = |n: &Node| n.bounds.map_or(i64::MAX, |b| i64::from(b.width) * i64::from(b.height));
-    let hit = root.walk().into_iter().filter(|n| inside(n) && crate::explore::takes_tap(n, frame.platform == "ios")).min_by_key(|n| area(n))?;
+    let hit =
+        root.walk().into_iter().filter(|n| inside(n) && crate::explore::takes_tap(n, frame.platform == "ios")).min_by_key(|n| area(n))?;
     selector_for(frame, hit)
 }
 

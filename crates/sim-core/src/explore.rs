@@ -258,7 +258,11 @@ mod tests {
         let names: Vec<_> = all.iter().map(|c| (c.label.as_deref(), c.scrolls, c.selector.clone())).collect();
         assert_eq!(
             names,
-            [(Some("Sound"), false, Some(json!({"text": "Sound"}))), (None, true, None), (Some("Open"), false, Some(json!({"text": "Open"})))]
+            [
+                (Some("Sound"), false, Some(json!({"text": "Sound"}))),
+                (None, true, None),
+                (Some("Open"), false, Some(json!({"text": "Open"})))
+            ]
         );
         let mut tried = Tried::default();
         tried.saw(&all);
