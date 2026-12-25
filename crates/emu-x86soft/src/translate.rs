@@ -524,7 +524,7 @@ mod tests {
         const WINDOW: u64 = 0xd000_0000;
         const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(1);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
+        r.inner.translator = Some(Translator::new(1 << 20, 256, 1, r.inner.decodes).expect("a translator"));
         let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
         let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
         r.inner.memory.map(owner, WINDOW).expect("nothing is there");
