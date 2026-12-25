@@ -169,7 +169,51 @@ fn a_stale_or_invalid_patch_is_refused_before_it_is_sent() {
     drop(state);
     let seen = seen.join().unwrap();
     assert_eq!(seen.len(), 2, "only the show and the one good patch were sent: {seen:?}");
-    assert!(seen[1].get("baseRevision").is_none(), "the device's revision is unknown until a patch reports one");
+    assert_eq!(seen[1]["baseRevision"], 0, "the device's revision is unknown until it answers with one");
+}
+
+/// CtrlProxy's rule: a patch of a state key changed after `baseRevision` conflicts. The show was
+/// the device's revision 5; `typed` is a value the user gave `count` at revision 6.
+fn numbering(typed: Option<Value>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
+    move |request| {
+        let (at, count) = typed.clone().map_or((5, json!(0.0)), |value| (6, value));
+        let conflict = json!({"success": false, "error": "Prototype state changed", "revision": at,
+                              "conflict": {"revision": at, "state": {"count": count}}});
+        Some(vec![match (request["type"].as_str().unwrap(), request["baseRevision"].as_u64()) {
+            ("patch_prototype", Some(base)) if base < at => result(request, conflict),
+            ("patch_prototype", Some(_)) => result(request, json!({"revision": at + 1})),
+            ("patch_prototype", None) => result(request, json!({"success": false, "error": "baseRevision is required"})),
+            _ => result(request, json!({})),
+        }])
+    }
+}
+
+#[test]
+fn the_first_state_patch_after_a_show_learns_the_devices_revision() {
+    let (client, seen) = fake(vec![], numbering(None));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    let set = json!([{"op": "replace", "path": "/state/count", "value": 3}]);
+    let landed = call(&mut state, json!({"action": "patch", "id": "home", "base_revision": 1, "patch": set})).unwrap();
+    assert_eq!((&landed["revision"], &landed["device_revision"]), (&json!(2), &json!(6)), "{landed}");
+    drop(state);
+    let bases: Vec<Value> = seen.join().unwrap()[1..].iter().map(|r| r["baseRevision"].clone()).collect();
+    assert_eq!(bases, [0, 5], "asked, then built on what the device holds");
+}
+
+#[test]
+fn a_state_the_user_changed_is_reported_and_the_next_patch_can_build_on_it() {
+    let (client, seen) = fake(vec![], numbering(Some(json!(9))));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    let patch = |base: u64| json!({"action": "patch", "id": "home", "base_revision": base, "patch": [{"op": "replace", "path": "/state/count", "value": 3}]});
+    let e = call(&mut state, patch(1)).unwrap_err();
+    assert!(e.contains(r#"{"count":9}"#) && e.contains("revision 2"), "{e}");
+    let landed = call(&mut state, patch(2)).unwrap();
+    assert_eq!((&landed["revision"], &landed["device_revision"]), (&json!(3), &json!(7)), "{landed}");
+    drop(state);
+    let bases: Vec<Value> = seen.join().unwrap()[1..].iter().map(|r| r["baseRevision"].clone()).collect();
+    assert_eq!(bases, [0, 6], "the user's change is never overwritten unseen");
 }
 
 #[test]

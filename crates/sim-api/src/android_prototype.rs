@@ -385,15 +385,55 @@ fn patch(
         .map_err(|e| format!("prototype: the patch fails at {}: {}", e.path, e.message))?;
     validate_value(&patched, &ValidationOptions::default())
         .map_err(|e| format!("prototype: the patched spec is invalid at {}: {}", e.path, e.message))?;
-    let mut fields = json!({"id": id, "ops": ops});
-    if let Some(device_revision) = latest.device_revision.filter(|_| plan.base_revision.is_some()) {
-        fields["baseRevision"] = json!(device_revision);
+    let request = |base: Option<u64>| {
+        let mut fields = json!({"id": id, "ops": ops});
+        if let Some(base) = base {
+            fields["baseRevision"] = json!(base);
+        }
+        Request::new("patch_prototype", fields).map_err(|e| e.to_string())
+    };
+    // The device numbers its own revisions and a show's reply doesn't say which one it made. Older
+    // than any (0) gets the number and the state in force back as a conflict.
+    let base = plan.base_revision.map(|_| latest.device_revision.unwrap_or(0));
+    let mut reply = answer(state, device, connect, request(base)?)?;
+    let mut fields = parse_patch_reply(&Value::Object(reply.body.clone()));
+    if latest.device_revision.is_none()
+        && let Some(conflict) = fields.conflict.as_ref().filter(|c| c.data.is_none() && holds(&latest.spec, &c.state))
+    {
+        // Nothing was changed on the device since the show, so the patch is built on what is there.
+        let again = request(Some(conflict.revision))?;
+        reply = answer(state, device, || Err("prototype: the connection to CtrlProxy is gone".into()), again)?;
+        fields = parse_patch_reply(&Value::Object(reply.body.clone()));
     }
-    let reply = exchange(state, device, connect, Request::new("patch_prototype", fields).map_err(|e| e.to_string())?)?;
-    let device_revision = parse_patch_reply(&Value::Object(reply.body.clone())).revision;
+    if let Some(why) = reply.refusal() {
+        let Some(conflict) = fields.conflict.filter(|c| c.data.is_none()) else {
+            return Err(format!("prototype: CtrlProxy: {why}"));
+        };
+        // What the device holds becomes the latest revision, for the next patch to be built on.
+        let mut spec = latest.spec.clone();
+        for (name, value) in &conflict.state {
+            spec["state"][name] = value.clone();
+        }
+        let held = Patched { platform: Some(ShownOn::Android), device_revision: Some(conflict.revision), session: None };
+        state.revisions.record_patch(&key, &spec, held, now_ms);
+        let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
+        return Err(format!(
+            "prototype: \"{id}\"'s state changed on the device since that revision, to {}. That is revision {revision}: rebuild the patch on it and send it as `base_revision`",
+            Value::Object(conflict.state)
+        ));
+    }
+    let device_revision = fields.revision;
     state.revisions.record_patch(&key, &patched, Patched { platform: Some(ShownOn::Android), device_revision, session: None }, now_ms);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     Ok(json!({"id": id, "revision": revision, "device_revision": device_revision}))
+}
+
+/// Whether `spec`'s state has every value of `state`, whichever way a number is written.
+fn holds(spec: &Value, state: &Map<String, Value>) -> bool {
+    state.iter().all(|(name, value)| match (&spec["state"][name], value) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (a, b) => a == b,
+    })
 }
 
 /// A store error without the device prefix of its key.
@@ -490,6 +530,15 @@ fn lost(e: &CtrlError) -> String {
 /// Sends `request` on `device`'s connection (opened with `connect` when there is none) and waits
 /// for its reply. A connection that broke is dropped and reported.
 fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
+    let reply = answer(state, device, connect, request)?;
+    match reply.refusal() {
+        Some(why) => Err(format!("prototype: CtrlProxy: {why}")),
+        None => Ok(reply),
+    }
+}
+
+/// [`exchange`] that also returns a refusal's reply, for what it says beside the reason.
+fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
     let mut client = match state.clients.remove(device) {
         Some(client) => client,
         None => connect()?,
@@ -500,7 +549,7 @@ fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Cl
         state.clients.insert(device.to_owned(), client);
         return Err(format!("prototype: this CtrlProxy doesn't decode `{kind}`: update the CtrlProxy app on the device"));
     }
-    let outcome = client.call(request);
+    let outcome = client.answer(request);
     for event in client.take_events() {
         if let Incoming::Message { kind, body, .. } = event
             && kind == "prototype_event"
