@@ -1,0 +1,22 @@
+[package]
+name = "simee-emu-x86cache"
+description = "Which translated blocks exist, where, and what links to what; and when no vCPU still runs one."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["x86", "jit", "cache", "emulator"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-x86gen.workspace = true
+
+[lints]
+workspace = true

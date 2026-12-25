@@ -2519,11 +2519,27 @@ impl Device {
     /// The focused field's text, from a `uiautomator dump` and the input method's EditorInfo
     /// ([`textedit::android_focused_text_command`], [`textedit::focused_text`]): about 2 s on API
     /// 33, which is why only a no-Ctrl `clear` reads it. The dump's file is this call's own.
+    ///
+    /// While simee's reader runs it holds the device's one UiAutomation connection and a dump is
+    /// killed (#4865), so a reader that answers is read instead.
     fn focused_text(adb: &apps::Adb) -> Result<String, String> {
+        if let Some(read) = Self::focused_text_by_reader(adb) {
+            return read;
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let file = format!("/data/local/tmp/simee-clear-{}-{n}.xml", std::process::id());
         textedit::focused_text(&adb.shell(&textedit::android_focused_text_command(&file), adb.deadlines.query)?)
+    }
+
+    /// The focused field's text from the UI server when one runs (none is started); `None` when none
+    /// does or its frame names no focused field.
+    fn focused_text_by_reader(adb: &apps::Adb) -> Option<Result<String, String>> {
+        if !adb.ui_running().unwrap_or(false) {
+            return None;
+        }
+        let frame = adb.ui_connect().and_then(|mut c| c.observe()).ok()?;
+        textedit::focused_text_in(&frame)
     }
 
     /// [`Self::clear_text`], finishing below API 34 with [`textedit::clear_rest`]'s bounded line
@@ -2842,13 +2858,30 @@ impl Device {
     }
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
-    /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
-    /// once the new layout is on screen (`Device::fold_shown`).
+    /// only; the emulator refuses a posture the AVD's hinge doesn't have, and under simee the error
+    /// names the ones it has. Under simee it returns once the new layout is on screen
+    /// (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         let command = format!("posture {}", posture.id());
-        self.console(std::slice::from_ref(&command))?;
+        self.console(std::slice::from_ref(&command)).map_err(|e| self.posture_refused(posture, e))?;
         self.fold_shown(&command, FOLD_SETTLE)
+    }
+
+    /// The console's refusal `e` of `posture`, with the postures the hinge has instead of stock's
+    /// number for it (#3056). Any other error, and one from an emulator that doesn't list them,
+    /// stays as it is.
+    fn posture_refused(&self, posture: sim_core::fold::StockPosture, e: String) -> String {
+        if !e.contains("not supported") {
+            return e;
+        }
+        match self.fold_state() {
+            Ok(Some(s)) if !s.postures.is_empty() => {
+                let has = s.postures.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+                format!("{} has no `{}` posture (it has {has})", self.info.name, posture.name())
+            }
+            _ => e,
+        }
     }
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen
