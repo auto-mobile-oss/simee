@@ -10,7 +10,8 @@ use crate::alu::masked_count;
 use rflags::{AF, CF, OF, PF, SF, ZF};
 
 /// The flags an instruction of this form may leave undefined (SDM 2, "Flags Affected" of each). The
-/// interpreter leaves them as they were, but for RDRAND's and RDSEED's CF, which is the host's. A form it doesn't list, and any of SSE, MMX and x87, answers 0.
+/// interpreter leaves them as they were, but for RDRAND's and RDSEED's CF, which is the host's. A form it doesn't
+/// list, and any of SSE, MMX and x87, answers 0.
 ///
 /// For shifts and rotates this is the most any count leaves; [`undefined_flags_in`] knows the count.
 pub fn undefined_flags(form: Form) -> u64 {

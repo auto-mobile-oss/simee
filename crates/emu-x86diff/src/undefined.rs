@@ -331,7 +331,7 @@ mod tests {
             assert!(differ(&one, &ended(number, CF)).is_empty(), "{code:02x?}: another number");
             if number != u64::MAX {
                 assert_eq!(differ(&one, &ended(one.gpr[3] | 1 << 63, CF)), ["rbx"], "{code:02x?}: the rest of the register");
-                assert_eq!(differ(&one, &ended(one.gpr[3] | number + 1, CF)), ["rbx"], "{code:02x?}: a bit too many");
+                assert_eq!(differ(&one, &ended(one.gpr[3] | (number + 1), CF)), ["rbx"], "{code:02x?}: a bit too many");
             }
             for flag in [PF, AF, ZF, SF, OF] {
                 assert_eq!(differ(&one, &ended(one.gpr[3], CF | flag)), ["flags"], "{code:02x?}: {flag:x}");
