@@ -192,8 +192,8 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     let compared = (w * h - masked.iter().filter(|m| **m).count()) as u64;
     let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
 
-    // A zeroed buffer costs only the pages it is written on, so this and `group`'s stay cheap when
-    // little changed.
+    // A zeroed buffer costs only the pages it is written on, so this one is cheap when little
+    // changed.
     let mut hit = vec![false; w * h];
     let mut hit_rows = Vec::new();
     let (mut differing, mut antialiased) = (0u64, 0u64);
@@ -428,63 +428,80 @@ struct Group {
     pixels: u32,
 }
 
-/// The root of pixel `i`. `up` holds how far back each pixel's parent is, 0 at a root, so a zeroed
-/// buffer is every pixel alone and nothing has to be written for the pixels that match.
-fn find(up: &mut [u32], mut i: u32) -> u32 {
-    while up[i as usize] != 0 {
-        up[i as usize] += up[(i - up[i as usize]) as usize];
-        i -= up[i as usize];
+/// Hit pixels of one row, each within the gap of the next: `x0` and `x1` are the first and last.
+struct Run {
+    y: usize,
+    x0: usize,
+    x1: usize,
+    pixels: u32,
+}
+
+/// The first run of run `i`'s group, as far as the runs joined so far say.
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
     }
     i
 }
 
 /// Connected groups of hit pixels, joined when within `gap` pixels on both axes, in reading order
 /// of their first pixel. `rows` are the rows with a hit pixel, in order.
+///
+/// Runs are joined, not pixels: a changed screen has hundreds of thousands of those, and each has
+/// a whole window of neighbors.
 fn group(hit: &[bool], rows: &[usize], w: usize, gap: usize) -> Vec<Group> {
-    let mut up = vec![0u32; hit.len()];
+    let mut runs: Vec<Run> = Vec::new();
     for &y in rows {
-        for x in 0..w {
-            let i = y * w + x;
-            if !hit[i] {
-                continue;
-            }
-            // Pixels scanned earlier: the rows above within the gap, and this row to the left.
-            for ny in y.saturating_sub(gap)..=y {
-                let (lo, hi) = (x.saturating_sub(gap), if ny == y { x.saturating_sub(1) } else { (x + gap).min(w - 1) });
-                if ny == y && x == 0 {
-                    continue;
+        let first = runs.len();
+        for (x, _) in hit[y * w..(y + 1) * w].iter().enumerate().filter(|(_, hit)| **hit) {
+            match runs[first..].last_mut() {
+                Some(run) if x - run.x1 <= gap => {
+                    run.x1 = x;
+                    run.pixels += 1;
                 }
-                for nx in lo..=hi {
-                    let j = ny * w + nx;
-                    if hit[j] {
-                        let (ra, rb) = (find(&mut up, i as u32), find(&mut up, j as u32));
-                        if ra != rb {
-                            up[ra.max(rb) as usize] = ra.abs_diff(rb);
-                        }
-                    }
-                }
+                _ => runs.push(Run { y, x0: x, x1: x, pixels: 1 }),
             }
         }
     }
-    let mut out: Vec<Group> = Vec::new();
-    let mut slot: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-    for &y in rows {
-        for x in 0..w {
-            let i = y * w + x;
-            if !hit[i] {
-                continue;
+    let mut parent: Vec<usize> = (0..runs.len()).collect();
+    // Each row's runs against those of each row above within the gap, both from left to right.
+    let by_row: Vec<std::ops::Range<usize>> = runs
+        .chunk_by(|a, b| a.y == b.y)
+        .scan(0, |at, row| {
+            *at += row.len();
+            Some(*at - row.len()..*at)
+        })
+        .collect();
+    for (k, row) in by_row.iter().enumerate() {
+        for above in by_row[..k].iter().rev().take_while(|above| runs[row.start].y - runs[above.start].y <= gap) {
+            let (mut i, mut j) = (row.start, above.start);
+            while i < row.end && j < above.end {
+                let (a, b) = (&runs[i], &runs[j]);
+                // No pixel of a run is further than the gap from the next, so two runs have pixels
+                // within the gap exactly when their spans are.
+                if a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    parent[a.max(b)] = a.min(b);
+                }
+                if a.x1 < b.x1 { i += 1 } else { j += 1 }
             }
-            let root = find(&mut up, i as u32);
-            let k = *slot.entry(root).or_insert_with(|| {
-                out.push(Group { x0: x, y0: y, x1: x, y1: y, pixels: 0 });
-                out.len() - 1
-            });
-            let g = &mut out[k];
-            g.x0 = g.x0.min(x);
-            g.x1 = g.x1.max(x);
-            g.y1 = g.y1.max(y);
-            g.pixels += 1;
         }
+    }
+    // A group's root is its first run, so the groups come out in the order of those.
+    let mut out: Vec<Group> = Vec::new();
+    let mut slot = vec![0; runs.len()];
+    for (i, run) in runs.iter().enumerate() {
+        let root = find(&mut parent, i);
+        if root == i {
+            slot[i] = out.len();
+            out.push(Group { x0: run.x0, y0: run.y, x1: run.x1, y1: run.y, pixels: 0 });
+        }
+        let g = &mut out[slot[root]];
+        g.x0 = g.x0.min(run.x0);
+        g.x1 = g.x1.max(run.x1);
+        g.y1 = g.y1.max(run.y);
+        g.pixels += run.pixels;
     }
     out
 }
