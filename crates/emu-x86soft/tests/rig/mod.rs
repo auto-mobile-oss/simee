@@ -56,6 +56,8 @@ pub const EXIT: u32 = 0xf4;
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
+/// Four bytes written there are the number of one of [`Ports::writes`], which a device then makes.
+pub const DEVICE: u32 = 0x70;
 
 pub struct Hosts;
 
@@ -64,6 +66,9 @@ impl Clock for Hosts {
         None
     }
 }
+
+/// What a device writes, and where.
+pub type Write = (u64, Vec<u8>);
 
 /// The devices.
 #[derive(Default)]
@@ -78,6 +83,8 @@ pub struct Ports {
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
     pub told: AtomicU8,
+    /// What a device writes, and the memory it does that to.
+    pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
@@ -113,6 +120,16 @@ impl Board for Ports {
         match u32::from(port) {
             SAY => self.said.lock().expect("no panic").push(from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b))),
             EXIT => self.machine().stop(),
+            DEVICE => {
+                let number = from.iter().rev().fold(0, |all, b| all << 8 | usize::from(*b));
+                // A guest that went astray may ask for anything.
+                if let Some((ram, writes)) = self.writes.get()
+                    && let Some((at, bytes)) = writes.get(number)
+                {
+                    ram.write(*at, bytes).expect("in RAM");
+                    self.machine().ram_written(*at, bytes.len() as u64);
+                }
+            }
             _ => {}
         }
     }
@@ -129,6 +146,24 @@ pub struct Guest {
     pub runs: Vec<usize>,
     /// How long it may take.
     pub patience: Duration,
+}
+
+/// Where the boot CPU begins: 64-bit code at [`CODE`], in ring 0.
+pub fn boot_state() -> CpuState {
+    let mut s = CpuState::reset(true);
+    s.rip = CODE;
+    s.gpr = [0; 16];
+    s.gpr[4] = CODE;
+    s.seg = [segment(KDATA, 0xc093); 6];
+    s.seg[seg::CS] = segment(KCODE, 0xa09b);
+    s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
+    s.gdt = Table { base: GDT, limit: 0x3f };
+    s.idt = Table { base: IDT, limit: 0xfff };
+    s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
+    s.cr3 = ROOT;
+    s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
+    s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
+    s
 }
 
 /// How large a guest is.
@@ -234,20 +269,7 @@ impl Guest {
             g.word(GDT + 8 * i as u64, *entry);
         }
         g.word(TSS + 4, KERNEL_STACK);
-        let mut s = CpuState::reset(true);
-        s.rip = CODE;
-        s.gpr = [0; 16];
-        s.gpr[4] = CODE;
-        s.seg = [segment(KDATA, 0xc093); 6];
-        s.seg[seg::CS] = segment(KCODE, 0xa09b);
-        s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
-        s.gdt = Table { base: GDT, limit: 0x3f };
-        s.idt = Table { base: IDT, limit: 0xfff };
-        s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
-        s.cr3 = ROOT;
-        s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
-        s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
-        g.machine.set_boot_state(s).expect("before it runs");
+        g.machine.set_boot_state(boot_state()).expect("before it runs");
         g.write_start();
         g
     }
@@ -322,6 +344,14 @@ impl Guest {
 
     /// The same, with something else going on.
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
+        let (ran, late) = self.run_or_stop(other);
+        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
+        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
+        ran
+    }
+
+    /// The same for a test that says itself what a guest did that had to be stopped: whether this one had.
+    pub fn run_or_stop(&self, other: impl FnOnce() + Send) -> (Ran, bool) {
         let _alone = (self.runs.len() > 1).then(alone);
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
@@ -342,9 +372,7 @@ impl Guest {
         });
         let said = self.ports.said.lock().expect("no panic").clone();
         let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(self.runs[0]), ends };
-        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
-        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
-        ran
+        (ran, late)
     }
 }
 

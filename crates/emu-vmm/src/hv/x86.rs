@@ -20,9 +20,9 @@ use crate::x86::inject::Inject;
 use crate::x86::pio::{ClockNanos, GuestNanos};
 
 /// Names a guest's CPU on x86-64 Linux: `kvm`, as without it, `soft` for simee's own CPU, or `interpreter` for that one without
-/// translated code. For the `x86_boot` example: `emu` runs on KVM and doesn't read it.
+/// translated code. `emu` and the `x86_boot` example read it.
 #[cfg(hv_kvm_x86)]
-const CPU_VAR: &str = "EMU_X86_CPU";
+pub const CPU_VAR: &str = "EMU_X86_CPU";
 
 /// What runs the guest's instructions on x86-64 Linux.
 #[cfg(any(hv_kvm_x86, test))]
