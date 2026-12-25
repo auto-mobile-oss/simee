@@ -307,7 +307,7 @@ block was translated from. A page with any bit set gets no write tag, so writes 
   with the page's address and no TLB entry. This is the protocol of a write tag, below, for some lines and one store: a
   translator that sets a bit reads what the vCPUs have written down, and waits as it does for a tag. `rep movs` and `rep stos` look
   their pages up in the TLB, so there they are the interpreter's, a page at a time. Measured: 145 ns (Xeon 8573C, where a miss with a
-  walk takes 100), against 415 ns through the interpreter (EPYC 9V74, where that miss takes 74). Row 13's 60 ns would take a look at the
+  walk takes 100) and 117 (Xeon 6975P-C, 82), against 415 ns through the interpreter (EPYC 9V74, where that miss takes 74). Row 13's 60 ns would take a look at the
   bits in the miss stub. It isn't worth that: a boot to `completed` has 86,000 such stores, with one vCPU or four, so 12 ms of 78 s.
   A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
   to the line then finds nothing to remove, and clears it.
