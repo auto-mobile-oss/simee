@@ -1777,8 +1777,8 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android`: mek's `bazel` job carries `report: "ondevice-android"` (tinkworks/mek#455), so mek
-  posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
+- `ondevice-android` (cut from the pipeline during the trial below): mek's `bazel` job carries `report: "ondevice-android"`
+  (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
   (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
   job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
@@ -1788,23 +1788,22 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
 
-The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
-hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with
-`actions()` at the merge, and takes the run's conclusion (owner's choice, 2026-12-19): `windows` and
-`windows-openh264` through `ci-dispatch.yml` when a Windows file changes or the `ci:windows` label is on,
-`kvm-arm64-smoke` the same way when `simee-emu-vmm` is reached, and `simee-emu-kvm`'s KVM tests through
-`mek-kvm.yml`. That needs the mek App's Actions write permission on this repository. `lint-test` (the
-Mac) and `ondevice-android` are their own pipelines' trials.
+From January 2027 the pipeline is a speed trial: `ci.yml`'s Linux Rust jobs as shadows, each cargo command on a
+warm slot of its own, and no other machine job, so the time of the `mek` check is the time of that set. Nothing
+waits for it. The jobs, for the `MEK_JOBS` switch:
 
-Which mek checks stand for which `ci.yml` job, for its `MEK_JOBS` switch:
-
-- `checks`: `features`, `check` (desktop, website, tear), `pythonTest`, `shellLint`, `textLint`, `shellTest`, `repoRules`.
 - `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
-- `linux`: the two `test` partitions. `linux-tls-off`: `test` on its five packages.
+- `linux`: the two `test` partitions. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
-- `kvm-arm64-smoke`: `lint` for `aarch64-unknown-linux-gnu` and its `actions` check.
-- `windows`, `windows-openh264` and the KVM tests: the `actions` checks.
+
+Cut while the trial runs, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
+website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `ondevice-android` (`bazel`), `kvm-arm64-smoke`, and
+`windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
+(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
+`all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it. Only `ondevice-android` is safe:
+with no check of its name it runs on GitHub once mek's verdict is in.
 
 ## Fly runners
 

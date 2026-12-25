@@ -13,13 +13,13 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   itself (operator_out sources, mterp, `asm_defines.h`, aconfig flag headers, which read false).
 - `overrides.json`: what Soong decides in Go (global flags, ART's `art.go` flags, codegen arches),
   modules taken from the system (libcap on Linux), dropped, or extended.
-- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp and ICU4J in one
-  dex jar), the way Soong compiles core-all: javac with `--patch-module java.base`, then D8 (R8
-  9.6.3, sha256-checked: the tag's own D8 can't read Java 21 class files). aconfig flags compile
-  as `Flags` classes that read false, like the C headers. Lays out the runtime root
-  (`out/root`: ICU's data and the time zone files).
-- `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++) and
-  `shims/java`, compile-only stand-ins for other APEXes' classes, left out of the jar.
+- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp, ICU4J, conscrypt
+  and Bouncy Castle in one dex jar), the way Soong compiles core-all: javac with
+  `--patch-module java.base`, then D8 (R8 9.6.3, sha256-checked: the tag's own D8 can't read
+  Java 21 class files). aconfig flags compile as `Flags` classes that read false, like the C
+  headers. On macOS, `OsConstants` gets that system's numbers instead of Linux's. Lays out the
+  runtime root (`out/root`: ICU's data and the time zone files).
+- `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++).
 - `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs
   dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and checks its output.
 
@@ -28,10 +28,18 @@ keeps heap references as 32 bits and maps the heap below 4 GB, which macOS arm64
 (`__PAGEZERO`; a smaller one gets the binary killed). With the window, MemMap picks a free 4
 GB-aligned 4 GB range at start, "low 4 GB" maps land in it, and a reference is the offset into
 it (truncate to compress, OR the base back to decompress; `reinterpret_cast32` and
-`PtrCompression` in `casts.h`). Compiled code doesn't know the base yet, so the runtime
-interprets only (switch interpreter: no JIT, no nterp). On Linux, `HOST_ART_CFLAGS=-DART_HEAP_WINDOW=1`
-builds the same: Hello and framework-smoke.sh give the same results as without it (19 of 20
-calls), the heap above 4 GB. Next: nterp, then the JIT, add the base.
+`PtrCompression` in `casts.h`). On Linux, `HOST_ART_CFLAGS=-DART_HEAP_WINDOW=1` builds the same:
+Hello and framework-smoke.sh give the same results as without it (19 of 20 calls), the heap above
+4 GB.
+
+The interpreter there is nterp, ART's assembly one (`patches/art.nterp-window.patch`, arm64 only).
+MemMap first tries one fixed address for the window (`kHeapWindowFixedBase`, 2 TB), so `WINDOW_REF`,
+one `movk`, turns a 32-bit reference into an address before each load that needs it, with no
+register set aside. Registers and frames keep references as 32 bits, as everywhere in ART, and the
+C++ entry points add the base to the ones they are given (`QuickRefArg`). A null reference reads
+at the base plus the offset, which the fault handler takes for a null check. When something else has
+that address, and with `-Xint`, the slower switch interpreter runs. Compiled code doesn't know the
+base yet, so there is no JIT (#4576).
 
 macOS arm64 differs from what ART assumes in three more places a wrong answer hides in:
 
