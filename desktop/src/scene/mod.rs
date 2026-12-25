@@ -2437,8 +2437,8 @@ mod tests {
             rt.frame(1.0 / 60.0);
             wait_calls(device, 1);
             for _ in 0..30 {
+                answered(&rt);
                 rt.frame(1.0 / 60.0);
-                std::thread::sleep(Duration::from_millis(2));
             }
             assert_eq!(wait_calls(device, 2), vec![json!({"device": device, "posture": "closed"}); 2], "the same posture twice");
             assert_eq!(rt.state.status.as_deref(), Some("fold: the display tool is busy"));
