@@ -464,8 +464,8 @@ pub fn boot(
         let foldable = foldable.clone();
         let held = held.clone();
         std::thread::Builder::new().name("stop-watch".into()).spawn(move || {
-            // QEMU gets 10 s to quit (`emu_vmm::soft`); don't outlive that by much, and a second
-            // signal exits at once.
+            // QEMU gets 10 s to quit (`emu_vmm::soft`); don't outlive that by much. A second
+            // signal exits at once, except while a foldable's forced size is reset (4 s at most).
             let limit = std::time::Duration::from_secs(15);
             let stopping = || {
                 if let Some(f) = foldable.get() {
