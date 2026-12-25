@@ -123,22 +123,24 @@ impl Seen<'_> {
                 if both && insn.op() == Op::Wrmsr && refused(real) && self.only("flags") && real.rflags ^ ours.rflags == rflags::RF {
                     return Some("KVM raises an MSR's #GP itself, sometimes without RF");
                 }
-                if both && insn.op() == Op::Call && is_far(insn) && vector(ours) == Some(GP) {
-                    // From 64-bit code to other code the stack pointer has 32 bits, before anything is pushed.
-                    let low = |end: End| match end {
-                        End::Vector { vector: PF, code, address: Some(at) } => {
-                            End::Vector { vector: PF, code, address: Some(at & 0xffff_ffff) }
-                        }
-                        other => other,
-                    };
+                if both && insn.op() == Op::Call && is_far(insn) && matches!(vector(ours), Some(GP | SS)) {
+                    // From 64-bit code to other code it pushes as that code does: at ESP, and inside SS's limit.
+                    let other = (self.case.mode == Mode::Bits64).then(|| Case { mode: Mode::Bits32, ..self.case.clone() });
                     // Through a gate the operand size is the gate's.
                     let gate = if self.case.mode == Mode::Bits64 { 8 } else { 4 };
                     let sizes = [accesses::stack_slot(self.case, insn), gate];
-                    let stack = sizes
-                        .iter()
-                        .flat_map(|&size| accesses::pushes(self.case, real, 2, size))
-                        .any(|a| a.faults(self.case, real).into_iter().any(|end| real.end == end || real.end == low(end)));
-                    return stack.then_some("whether a bad stack or a bad target of a far call comes first");
+                    for case in [Some(self.case), other.as_ref()].into_iter().flatten() {
+                        for push in sizes.iter().flat_map(|&size| accesses::pushes(case, real, 2, size)) {
+                            let faults = push.faults(case, real);
+                            if faults.contains(&real.end) && vector(ours) == Some(GP) {
+                                return Some("whether a bad stack or a bad target of a far call comes first");
+                            }
+                            if push.wraps(case, real) && faults.contains(&real.end) && faults.contains(&ours.end) {
+                                return Some("an access that wraps around a 4 GiB segment");
+                            }
+                        }
+                    }
+                    return None;
                 }
                 None
             })
@@ -730,6 +732,12 @@ mod tests {
         // call [59c0] to 53:b3c03e7f, past 64 KiB, from 64-bit code: the slot is below 4 GiB.
         let call = "64 user code=ff1c25c0590000 rsp=0 mem=59c0:7f3ec0b35300";
         assert!(any(call, ends(page(6, 0xffff_fffc))) && !any(call, ends(page(6, 0xffff_fff4))));
+        // The same with a slot that is there with all of RSP and not with ESP. Seen on a Xeon 6973P-C.
+        let high = "64 user code=4aff18 rax=4580 rsp=7ffffffff900 mem=4580:0000e0ffffffdfc15300";
+        assert!(any(high, ends(page(6, 0xffff_f8f8))) && !any(high, ends(page(6, 0x7fff_ffff_f8f8))));
+        // To an offset inside the segment, from a stack whose first slot wraps around 4 GiB.
+        let wraps = "64 user code=48ff18 rax=4580 rsp=1 mem=4580:45100000000000005300";
+        assert!(any(wraps, ends(page(6, 0xffff_fff9))) && !any(wraps, ends(page(6, 0xffff_fff1))));
         // call [rbx] through the gate, whose slots are 8 bytes whatever the prefix says: the first is written, and the byte above.
         let gate = "64 kernel code=66ff1b rsp=4008 rbx=4c2c mem=4c2c:76119800";
         let wrote = |at: u64| {
