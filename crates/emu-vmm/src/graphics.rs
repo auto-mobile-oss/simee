@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 #[cfg(any(test, target_os = "macos"))]
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -426,15 +427,15 @@ type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu
 /// it took the translator, to remove at teardown.
 ///
 /// What the renderer writes there isn't reported ([`GuestRam::wrote`]): it asks for an address without a
-/// length, from its own threads, and doesn't say whether it reads or writes.
+/// length, from its own threads, and doesn't say whether it reads or writes. So it gets none in RAM that
+/// somebody listens to ([`dma_pointer`]).
 fn install_dma_translator(
     r: &Arc<emu_gfxstream::Renderer>,
     ram: Arc<GuestRam>,
     area: Option<Arc<GuestRam>>,
 ) -> Option<Arc<emu_gfxstream::Renderer>> {
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        ram.host_range(gpa, 1).or_else(|| area.as_ref().and_then(|a| a.host_range(gpa, 1))).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator =
+        Box::new(move |gpa| dma_pointer(&ram, area.as_deref(), gpa).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
     match r.set_dma_translator(Some(translate)) {
         Ok(()) => Some(r.clone()),
         Err(e) => {
@@ -442,6 +443,29 @@ fn install_dma_translator(
             None
         }
     }
+}
+
+/// How often the renderer asked for memory it may not have, since [`dma_refusals`] was last called.
+static DMA_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// How often [`dma_pointer`] refused this boot's renderer.
+pub(crate) fn dma_refusals() -> u64 {
+    DMA_REFUSED.swap(0, Ordering::Relaxed)
+}
+
+/// The host memory at `gpa` for the renderer to use when it likes. None in RAM whose writes somebody has to hear of
+/// (a CPU translator, which may have code from there): nobody would tell it of these.
+fn dma_pointer(ram: &GuestRam, area: Option<&GuestRam>, gpa: u64) -> Option<emu_hvf::HostRange> {
+    let Some(range) = ram.host_range(gpa, 1) else { return area?.host_range(gpa, 1) };
+    if !ram.reports_writes() {
+        return Some(range);
+    }
+    if DMA_REFUSED.fetch_add(1, Ordering::Relaxed) == 0 {
+        eprintln!(
+            "emu: the renderer asked for guest RAM at {gpa:#x} to use directly, which simee's own CPU can't allow; what it draws there is lost"
+        );
+    }
+    None
 }
 
 /// The GPU of a boot whose vCPUs started while its renderer was still initializing.
@@ -685,6 +709,20 @@ mod tests {
             let held = self.ticker.get().is_some_and(|t| t.holding());
             self.held_at_blank.lock().unwrap_or_else(PoisonError::into_inner).push(held);
         }
+    }
+
+    #[test]
+    fn the_renderer_gets_no_pointer_into_ram_that_is_listened_to() {
+        let [ram, area] = [0x4000_0000, 0x8000_0000].map(|at| GuestRam::new(at, 0x8000).expect("ram"));
+        let at = |gpa| dma_pointer(&ram, Some(&area), gpa).map(|r| r.as_ptr());
+        let of = |ram: &GuestRam, gpa| ram.host_range(gpa, 1).map(|r| r.as_ptr());
+        assert_eq!(at(0x4000_1000), of(&ram, 0x4000_1000));
+        dma_refusals();
+        ram.on_write(Box::new(|_, _| ())).expect("the first listener");
+        assert_eq!(at(0x4000_1000), None);
+        assert_eq!(at(0x8000_1000), of(&area, 0x8000_1000), "the address space's area never holds translated code");
+        assert_eq!(at(0x9000_0000), None);
+        assert_eq!(dma_refusals(), 1, "an address that isn't memory isn't counted");
     }
 
     #[test]
