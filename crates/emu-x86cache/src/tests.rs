@@ -736,24 +736,24 @@ fn no_vcpu_enters_an_old_block() {
                 grace.park(cpu);
                 continue;
             };
-            // Whether it may go on. Now and then it is slow, so that others get between its steps.
-            let poll = |jumps: &mut [Option<u32>; LINES], x: &mut Mixer| {
+            let asked = || m.request[cpu].load(Relaxed) != 0;
+            // Takes its request bits, does what they ask and says so. Whether it may stay. Now and then it is slow, so that others
+            // get between its steps.
+            let answer = |jumps: &mut [Option<u32>; LINES], x: &mut Mixer| {
                 let mut dawdle = || (0..if x.below(16) == 0 { 2000 } else { 0 }).for_each(|n| _ = std::hint::black_box(n));
-                while m.request[cpu].load(Relaxed) != 0 {
-                    let bits = m.request[cpu].swap(0, Relaxed);
-                    if bits & FORGET != 0 {
-                        *jumps = [None; LINES];
-                    }
-                    dawdle();
-                    if inside.point() == Polled::Leave {
-                        return false;
-                    }
+                let bits = m.request[cpu].swap(0, Relaxed);
+                if bits & FORGET != 0 {
+                    *jumps = [None; LINES];
                 }
                 dawdle();
-                true
+                let polled = inside.point();
+                dawdle();
+                polled == Polled::GoOn
             };
-            if !poll(&mut jumps, &mut x) {
-                continue;
+            while asked() {
+                if !answer(&mut jumps, &mut x) {
+                    continue 'turn;
+                }
             }
             // The block it is in.
             let mut now: Option<Block> = None;
@@ -763,14 +763,16 @@ fn no_vcpu_enters_an_old_block() {
                     own[l] = ram[l].fetch_add(1, Relaxed) + 1;
                     fast.fetch_add(1, Relaxed);
                 }
-                if m.request[cpu].load(Relaxed) != 0 {
-                    if !poll(&mut jumps, &mut x) {
+                // The stores it knows of, before each look at its request word. So those count whose wait its own `point` has ended.
+                // Later ones don't: a store that finds its block removed already by another, which still waits, doesn't wait itself.
+                let mut floor = settled[l].load(Acquire).max(own[l]);
+                while asked() {
+                    if !answer(&mut jumps, &mut x) {
                         continue 'turn;
                     }
                     now = None;
+                    floor = settled[l].load(Acquire).max(own[l]);
                 }
-                // After the poll: a store whose wait that poll ended counts.
-                let floor = settled[l].load(Acquire).max(own[l]);
                 // Through the link, if the exit has one. Another page's outer entry is one word in.
                 let linked = now.map(|b| m.goes(b.entry + 8)).filter(|&to| Some(to) != now.map(|b| b.entry + 60));
                 let entry = linked.map(|to| to / 16 * 16).or(jumps[l]);
