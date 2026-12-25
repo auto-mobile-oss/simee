@@ -13,6 +13,7 @@ use sim_core::hid::Direction;
 use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
+use crate::ime_typing::ImeTyping;
 use crate::params::{
     button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
     strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
@@ -804,14 +805,17 @@ enum FoldAsk {
     Folded(bool),
     Angle(f32),
     Posture(StockPosture),
+    /// The open device's outer screen (#4785): a device state, not a hinge angle.
+    RearDisplay,
 }
 
 /// `fold`'s request: `folded`, else `angle` (in the hinge's range), else a `posture` by name.
 fn fold_request(p: &Value) -> Result<FoldAsk, String> {
-    const POSTURES: &str = "closed, half-opened, opened, flipped, tent";
+    const POSTURES: &str = "closed, half-opened, opened, flipped, tent, rear-display";
     match (opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture")) {
         (Some(folded), ..) => Ok(FoldAsk::Folded(folded)),
         (None, Some(a), _) => sim_android::check_hinge_angle(a as f32).map(|()| FoldAsk::Angle(a as f32)),
+        (None, None, Some("rear-display")) => Ok(FoldAsk::RearDisplay),
         (None, None, Some(name)) => {
             StockPosture::parse(name).map(FoldAsk::Posture).ok_or_else(|| format!("unknown posture `{name}` ({POSTURES})"))
         }
@@ -820,12 +824,22 @@ fn fold_request(p: &Value) -> Result<FoldAsk, String> {
 }
 
 /// `fold`: `folded` (the console's `fold` or `unfold`), a hinge `angle`, or a `posture` (stock's
-/// names or ids: closed, half-opened, opened, flipped, tent); a `null` one is absent. Answers
+/// names or ids: closed, half-opened, opened, flipped, tent, or rear-display, a device state); a `null` one is absent. Answers
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
 /// size the guest lays out for), or, from one that doesn't say (the stock emulator), what was
 /// asked.
-fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    let asked = match fold_request(p)? {
+fn fold(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let ask = fold_request(p)?;
+    // Simee's own override of the device state, dropped before the hinge moves: it would hold the
+    // layout where it is.
+    let mark = d.state_dir().map(|dir| dir.join("rear_display"));
+    if !matches!(ask, FoldAsk::RearDisplay)
+        && let Some(mark) = mark.as_ref().filter(|m| m.exists())
+    {
+        device_state(&d.adb(android)?, "state reset")?;
+        std::fs::remove_file(mark).map_err(|e| format!("{}: {e}", mark.display()))?;
+    }
+    let asked = match ask {
         FoldAsk::Folded(folded) => {
             d.fold_display(folded)?;
             json!({"folded": folded})
@@ -839,6 +853,17 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
             let name = str_param(p, "posture").unwrap_or_default();
             json!({"angle": Posture::parse(name).map(Posture::angle), "posture": posture.name()})
         }
+        FoldAsk::RearDisplay => {
+            let adb = d.adb(android)?;
+            let (id, name) = sim_core::fold::rear_display_state(&device_state(&adb, "print-states")?)?;
+            // Marked first: a mark with no override costs the next fold one reset.
+            if let Some(mark) = &mark {
+                let made = mark.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(mark, &name));
+                made.map_err(|e| format!("{}: {e}", mark.display()))?;
+            }
+            device_state(&adb, &format!("state {id}"))?;
+            return Ok(json!({"posture": "rear-display", "device_state": name}));
+        }
     };
     Ok(match d.fold_state()? {
         Some(s) => json!({
@@ -851,6 +876,20 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
         }),
         None => asked,
     })
+}
+
+/// Runs `cmd device_state <args>`, whose output says when it failed.
+fn device_state(adb: &sim_android::apps::Adb, args: &str) -> Result<String, String> {
+    said(adb.shell_output(&format!("cmd device_state {args}"), adb.deadlines.query)?, "cmd device_state")
+}
+
+/// A shell command's output, or as an error when it failed: these exit 0 either way.
+fn said((ok, out): (bool, String), what: &str) -> Result<String, String> {
+    match sim_core::shell_error::cause(&out) {
+        Some(why) => Err(format!("{what}: {why}")),
+        None if !ok => Err(format!("{what} failed: {}", out.trim())),
+        None => Ok(out),
+    }
 }
 
 /// The first console port `boot_many` hands out: `first_port` (default the first of the range:
@@ -1384,6 +1423,23 @@ struct TypeRequest<'a> {
     mode: TypeMode,
     restore: bool,
     settle: Duration,
+    /// Through CtrlProxy's input method instead (`mode: ime`).
+    ime: Option<ImeTyping<'a>>,
+}
+
+/// CtrlProxy's input method on one device: `ime`'s calls over adb, and its connection.
+struct ProxyKeyboard<'a> {
+    android: &'a Android,
+    d: &'a sim_android::Device,
+}
+
+impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
+    fn ime(&mut self, p: Value) -> Result<Value, String> {
+        crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
+    }
+    fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
+        crate::android_prototype::ask(self.android, self.d, r)
+    }
 }
 
 /// `type`'s request. Text that can't be entered is refused here, before the clear: it must not
@@ -1391,12 +1447,19 @@ struct TypeRequest<'a> {
 fn type_request(p: &Value) -> Result<TypeRequest<'_>, String> {
     crate::backend::refuse_on_bypass("type", p, "on Android")?;
     let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
-    let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
     let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
     let text = need_str(p, "text")?;
     sim_core::paste::check_length(text)?;
+    let ime = ImeTyping::parse(p, text)?;
+    if ime.is_some() && restore {
+        return Err("`restore_clipboard` goes with the modes that paste: an input method leaves the clipboard alone".into());
+    }
+    let mode = match ime {
+        Some(_) => TypeMode::Auto,
+        None => str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?,
+    };
     mode.check(text)?;
-    Ok(TypeRequest { text, mode, restore, settle })
+    Ok(TypeRequest { text, mode, restore, settle, ime })
 }
 
 /// `key` by HID `usage` (no `android_keycode`): the usage, after the refusals of a call that gave
@@ -1419,10 +1482,50 @@ fn select_request(p: &Value) -> Result<(Extent, u32), String> {
     Ok((extent, count))
 }
 
+/// What `rotary` turns by, or a car controller's press.
+fn rotary_request(p: &Value) -> Result<(Option<i32>, Option<&str>), String> {
+    match (str_param(p, "press"), p.get("ticks").is_some_and(|v| !v.is_null())) {
+        (Some(_), true) => Err("`rotary` takes `ticks` or `press`, not both".into()),
+        (Some(press), false) => sim_core::car_rotary::press(press).map(|_| (None, Some(press))),
+        (None, _) => rotary_ticks(p).map(|t| (Some(t), None)),
+    }
+}
+
+/// `rotary`: a watch's crown through the emulator, a car's controller through its car service (#4785).
+fn rotary(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<(), String> {
+    let (ticks, press) = rotary_request(p)?;
+    if d.info.kind().is_some_and(|k| k.form_factor == sim_core::form_factor::FormFactor::Auto) {
+        let line = match press {
+            Some(name) => sim_core::car_rotary::press(name)?.to_owned(),
+            None => sim_core::car_rotary::turn(ticks.unwrap_or_default())?,
+        };
+        let adb = d.adb(android)?;
+        return said(adb.shell_output(&line, adb.deadlines.query)?, "the car's rotary input").map(drop);
+    }
+    match ticks {
+        Some(ticks) => d.rotary(ticks),
+        None => Err(format!("`press` is an Android Automotive device's rotary controller; {} isn't one", d.info.name)),
+    }
+}
+
 /// `rotary`'s ticks.
 fn rotary_ticks(p: &Value) -> Result<i32, String> {
     let ticks = p.get("ticks").and_then(Value::as_i64).ok_or("missing number parameter `ticks`")?;
     i32::try_from(ticks).map_err(|e| e.to_string())
+}
+
+/// `stylus`'s samples and their duration, and with `tilt` the guest agent's request that plays them
+/// instead: the emulated pen has no tilt to report (#4785).
+fn stylus_request(p: &Value) -> Result<(Vec<sim_core::stylus::PenSample>, Duration, Option<Value>), String> {
+    let (samples, duration) = crate::params::stylus_samples(p)?;
+    let tilted = match p.get("tilt") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let tilt = v.as_f64().ok_or("`tilt` must be a number of radians")?;
+            Some(sim_core::motion_inject::tilted_pen(&samples, tilt, duration)?)
+        }
+    };
+    Ok((samples, duration, tilted))
 }
 
 /// What `touchpad` does: a swipe between two points over a duration, or a phase at one.
@@ -1537,6 +1640,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("trace_start", |p| crate::trace::options("trace_start", sim_core::platform::Platform::Android, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", sim_core::platform::Platform::Android, p).map(drop)),
     ("tap", |p| tap_request(p).map(drop)),
+    ("manufacturer_profile", crate::manufacturer_profile::early),
     ("swipe", |p| swipe_samples(p).map(drop)),
     ("scroll", |p| scroll_params(p).map(drop)),
     ("pinch", |p| crate::params::pinch_request(p).map(drop)),
@@ -1552,9 +1656,10 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
         Some(_) => Ok(()),
     }),
     ("select", |p| select_request(p).map(drop)),
-    ("rotary", |p| rotary_ticks(p).map(drop)),
+    ("rotary", |p| rotary_request(p).map(drop)),
     ("touchpad", |p| touchpad_request(p).map(drop)),
-    ("stylus", |p| crate::params::stylus_samples(p).map(drop)),
+    ("stylus", |p| stylus_request(p).map(drop)),
+    ("pointer", |p| crate::android_motion::hover_request(p).map(drop)),
     ("uninstall", |p| {
         package_user(p)?;
         opt_bool(p, "keep_data")?;
@@ -1577,6 +1682,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
     ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
     ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("seed", crate::content_seed::early),
     ("device_resources", crate::android_resources::early),
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
@@ -2013,6 +2119,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_content::run(&adb, &req),
             ),
         ),
+        "seed" => crate::content_seed::call(&android, &d, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => {
             // One path on Android (`uiautomator dump`): a caller who named one is told.
@@ -2140,7 +2247,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| input_stock_check(&d, &android, false, button_stock_command(p)), |_: &mut (), c| input_stock(&c)),
         ),
         "type" => {
-            let TypeRequest { text, mode, restore, settle } = type_request(p)?;
+            let TypeRequest { text, mode, restore, settle, ime } = type_request(p)?;
+            if let Some(how) = ime {
+                let clear = opt_bool(p, "clear")?.unwrap_or(false);
+                return crate::ime_typing::type_text(&mut ProxyKeyboard { android: &android, d: &d }, how, text, clear);
+            }
             d.check_type(&android, text, mode)?;
             // Below API 34 a field can ignore the clear's chord (#1831): say so rather than null.
             let warning = if opt_bool(p, "clear")?.unwrap_or(false) { d.clear_text(&android)?.and_then(|o| o.warning()) } else { None };
@@ -2158,6 +2269,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             Ok(answer)
         }
+        // CtrlProxy's input method's typing styles (#2516).
+        "keyboard_profiles" => crate::backend::run(
+            "keyboard_profiles",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Ok(()),
+                |_: &mut (), ()| crate::ime_typing::profiles(&mut ProxyKeyboard { android: &android, d: &d }, str_param(p, "set")),
+            ),
+            (
+                |_: &mut _| Err::<(), String>(crate::ime_typing::STOCK_UNSUPPORTED.into()),
+                |_: &mut _, ()| Err(crate::ime_typing::STOCK_UNSUPPORTED.into()),
+            ),
+        ),
         // By HID usage: simee's one path, as on iOS.
         "key" if crate::params::android_key(p)?.is_none() => {
             let usage = usage_key_request(p)?;
@@ -2325,6 +2452,14 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "connections"
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
+        "manufacturer_profile" => {
+            let dir = d.state_dir().ok_or("this device has no AVD directory to keep what the profile replaced in")?;
+            // The methods it is made of choose their own backends.
+            crate::manufacturer_profile::run(&dir, p, &mut |method, mut params| {
+                params["device"] = json!(udid);
+                dispatch(s, method, &params, udid)
+            })
+        }
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
         // What an app's root and emulator checks find (#2514).
         "integrity" => {
@@ -2519,8 +2654,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }),
             Some(_) => Err("Android's rotate turns 90° clockwise per call; `orientation` is iOS-only".into()),
         },
-        "fold" => fold(&d, p),
-        "rotary" => null(d.rotary(rotary_ticks(p)?)),
+        "fold" => fold(&android, &d, p),
+        "rotary" => null(rotary(&android, &d, p)),
         "select" => {
             let (extent, count) = select_request(p)?;
             null(d.select_text(&android, extent, count))
@@ -2530,9 +2665,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             Touchpad::Phase { at, phase } => null(d.touchpad(at.0, at.1, phase)),
         },
         "stylus" => {
-            let (samples, duration) = crate::params::stylus_samples(p)?;
-            null(d.stylus(&samples, duration))
+            let (samples, duration, tilted) = stylus_request(p)?;
+            null(match tilted {
+                Some(request) => crate::android_motion::send(&android, &d, "stylus", &request),
+                None => d.stylus(&samples, duration),
+            })
         }
+        "pointer" => null(crate::android_motion::hover_request(p).and_then(|r| crate::android_motion::send(&android, &d, "pointer", &r))),
         "xr" => {
             let command: XrCommand = serde_json::from_value(p.clone()).map_err(|e| format!("xr: {e} ({})", sim_core::xr::USAGE))?;
             d.xr(&command).map(|lines| json!(lines))
@@ -2962,6 +3101,7 @@ mod tests {
             "system" | "clock" | "screen_awake" => json!({}),
             "ime" => json!({"action": "current"}),
             "content" => json!({"action": "query", "uri": "content://settings/system"}),
+            "seed" => json!({"call_log": [{"number": "555", "type": "missed", "date": 5}]}),
             "key" => json!({"android_keycode": "CTRL+C"}),
             "tap" => json!({"x": 10, "y": 20}),
             "swipe" => json!({"x1": 10, "y1": 20, "x2": 300, "y2": 400, "duration_ms": 50}),
@@ -3240,6 +3380,8 @@ mod tests {
                         | "car_prepare"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
                         | "prototype"
+                        // The same connection: `ime_typing_tests.rs` drives it on a fake one.
+                        | "keyboard_profiles"
                         // Native only, over the SDK channel: `sdk_request/tests.rs` drives them against a fake SDK.
                         | "sdk_request"
                         | "sdk_capabilities"
@@ -3254,6 +3396,8 @@ mod tests {
                         | "observe"
                         | "act"
                         | "add_files"
+                        // `content_seed.rs` drives it on a fake phone that keeps rows.
+                        | "seed"
                         // `android_resources.rs` drives it on a fake phone that keeps packages and settings.
                         | "device_resources"
                         | "widgets"

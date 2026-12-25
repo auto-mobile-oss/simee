@@ -94,6 +94,9 @@ while [ "$(date +%s)" -lt "$end" ]; do
     awk -v round="$round" -v threads="$(find "/proc/$pid/task" -mindepth 1 -maxdepth 1 | wc -l)" -v files="$(find "/proc/$pid/fd" -mindepth 1 | wc -l)" \
       '/^Size:/ { big = $2 >= 524288 } /^Rss:/ { if (big) ram += $2; else rest += $2 }
       END { print round, int(ram / 1024), int(rest / 1024), threads, files }' "$out/smaps.txt" >>"$out/held.txt"
+    # In the job's log too: a runner that dies takes the files with it.
+    [ $(($(wc -l <"$out/held.txt") % 5)) -ne 1 ] ||
+      echo "round, guest RAM MiB, other MiB, threads, files: $(tail -1 "$out/held.txt"); the host has $(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MiB and $(df -m --output=avail "$out" | tail -1 | tr -d ' ') MiB of disk left"
   fi
 done
 adb shell dmesg >"$out/dmesg.txt"

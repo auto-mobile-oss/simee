@@ -87,6 +87,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
     "sdk_request",
+    // A prototype spec as code, on the host (#2533).
+    "prototype_export",
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
     "demo_render",
