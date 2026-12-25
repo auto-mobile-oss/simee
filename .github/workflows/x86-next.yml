@@ -16,6 +16,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
+  CARGO_PROFILE_RELEASE_STRIP: none
 
 jobs:
   fence:
@@ -27,11 +28,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: lscpu | grep -E 'Model name|Thread|Core|Socket|L[23]'
-      - name: As it is
-        run: timeout 6m cargo test --locked --release -p simee-emu-x86soft --test fence -- --nocapture
       - name: Without the interpreter's fences
-        if: ${{ !cancelled() }}
         run: |
           perl -0pi -e 's/fence\(Ordering::SeqCst\);/std::hint::black_box(());/' crates/emu-x86interp/src/mov.rs crates/emu-x86interp/src/lib.rs
           git diff --stat
-          timeout 6m cargo test --locked --release -p simee-emu-x86soft --test fence -- --nocapture
+          timeout 9m cargo test --locked --release -p simee-emu-x86soft --test fence -- --nocapture --test-threads 1
+      - name: What is between
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -y -q gdb > apt.log 2>&1 || cat apt.log
+          test=$(find target/release/deps -name 'fence-*' -executable -type f)
+          for gap in None Nop Mfence Wbinvd Invlpg Cr3 Cpuid; do
+            echo "found for $gap"
+            GAP=$gap timeout 2m gdb -q -batch -x scripts/fence-trace.py --args "$test" --ignored --exact steps --test-threads 1 2>&1 | grep -E '^(found|trace)|rror' || true
+          done

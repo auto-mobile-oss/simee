@@ -1,9 +1,13 @@
 //! A search, not a test: which programs show a load that passed an older store in the interpreter.
 mod rig;
 
+use std::hint::{black_box, spin_loop};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::Engine;
+use simee_emu_x86soft::{Board, Engine};
 
 type Asm = Result<(), IcedError>;
 
@@ -47,6 +51,26 @@ fn sync(a: &mut CodeAssembler) -> Asm {
     // The other one's.
     a.cmp(dword_ptr(r12), r14d)?;
     a.jb(wait)
+}
+
+fn put(a: &mut CodeAssembler, gap: Gap) -> Asm {
+    match gap {
+        Gap::None => Ok(()),
+        Gap::Nop => a.nop(),
+        Gap::Mfence => a.mfence(),
+        Gap::Wbinvd => a.wbinvd(),
+        Gap::Invlpg => a.invlpg(byte_ptr(0x10_0000)),
+        Gap::Cr3 => {
+            a.mov(rdx, cr3)?;
+            a.mov(cr3, rdx)
+        }
+        Gap::Cpuid => {
+            a.push(rbx)?;
+            a.xor(eax, eax)?;
+            a.cpuid()?;
+            a.pop(rbx)
+        }
+    }
 }
 
 /// `apart`: the variable has a `mov` of its own, after the string.
@@ -104,23 +128,7 @@ fn go(before: Before, hammers: usize, apart: bool, gap: Gap, rounds: u32) -> (us
             if own {
                 a.mov(qword_ptr(rbx + mine), rax)?;
             }
-            match gap {
-                Gap::None => {}
-                Gap::Nop => a.nop()?,
-                Gap::Mfence => a.mfence()?,
-                Gap::Wbinvd => a.wbinvd()?,
-                Gap::Invlpg => a.invlpg(byte_ptr(0x10_0000))?,
-                Gap::Cr3 => {
-                    a.mov(rdx, cr3)?;
-                    a.mov(cr3, rdx)?;
-                }
-                Gap::Cpuid => {
-                    a.push(rbx)?;
-                    a.xor(eax, eax)?;
-                    a.cpuid()?;
-                    a.pop(rbx)?;
-                }
-            }
+            put(a, gap)?;
             a.mov(rdx, qword_ptr(rbx + theirs))?;
             a.mov(qword_ptr(rbx + RESULT + 64 * me as i32), rdx)?;
             a.cmp(r14d, rounds as i32)?;
@@ -143,7 +151,7 @@ fn go(before: Before, hammers: usize, apart: bool, gap: Gap, rounds: u32) -> (us
     for page in 0..PAGES {
         g.ram.write(AT + page * 4096, &[0; 4096]).expect("in RAM");
     }
-    std::hint::black_box(vec![1u8; 160 << 20]);
+    black_box(vec![1u8; 160 << 20]);
     g.run();
     let mut weak = 0;
     let mut both = 0;
@@ -194,4 +202,129 @@ fn search() {
             t.elapsed()
         );
     }
+}
+
+#[repr(align(128))]
+#[derive(Default)]
+struct Line(AtomicU64);
+
+/// The host's own code: `n` stores to lines that a thread has, between its store and its load. Then what is weak depends on how many a CPU
+/// keeps, and not on time alone. `hammer`: a third thread takes the variables' lines away all the time.
+fn raw(n: usize, work: usize, hammer: bool) -> usize {
+    const ROUNDS: u64 = 100_000;
+    let vars: [Line; 2] = Default::default();
+    let turn: [Line; 2] = Default::default();
+    let got: [Vec<AtomicU64>; 2] = std::array::from_fn(|_| (0..=ROUNDS).map(|_| AtomicU64::new(0)).collect());
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        if hammer {
+            s.spawn(|| {
+                while !done.load(Relaxed) {
+                    vars.iter().for_each(|v| _ = v.0.fetch_add(0, Relaxed));
+                }
+            });
+        }
+        let runs = [0, 1].map(|me| {
+            let (vars, turn, got) = (&vars, &turn, &got);
+            s.spawn(move || {
+                let scratch: [AtomicU64; 64] = std::array::from_fn(|_| AtomicU64::new(0));
+                let scratch = black_box(&scratch);
+                for r in 1..=ROUNDS {
+                    turn[me].0.store(r, SeqCst);
+                    while turn[1 - me].0.load(Acquire) < r {
+                        spin_loop();
+                    }
+                    vars[me].0.store(r, Release);
+                    for i in 0..n {
+                        scratch[i % 64].store(r, Relaxed);
+                    }
+                    let mut x = r;
+                    for _ in 0..work {
+                        x = black_box(x.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                    }
+                    got[me][r as usize].store(vars[1 - me].0.load(Acquire), Relaxed);
+                }
+            })
+        });
+        runs.into_iter().for_each(|r| r.join().expect("no panic"));
+        done.store(true, Relaxed);
+    });
+    (1..=ROUNDS).filter(|&r| got.iter().all(|g| g[r as usize].load(Relaxed) < r)).count()
+}
+
+#[test]
+fn window() {
+    for hammer in [false, true] {
+        let by = |all: &[usize], f: &dyn Fn(usize) -> usize| all.iter().map(|&n| format!("{n}: {}", f(n))).collect::<Vec<_>>().join(", ");
+        println!(
+            "found raw of 100000, hammer {hammer}, by stores between: {}",
+            by(&[0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128, 160, 256], &|n| raw(n, 0, hammer))
+        );
+        // A multiplication takes three or four cycles, and what `black_box` does a store and a load.
+        println!(
+            "found raw of 100000, hammer {hammer}, by multiplications between: {}",
+            by(&[0, 4, 8, 16, 24, 32, 48, 64, 96, 128], &|n| raw(0, n, hammer))
+        );
+    }
+}
+
+/// For a debugger to stop at.
+#[inline(never)]
+fn stop_here(x: usize) {
+    black_box(x);
+}
+
+struct Marks<'a>(&'a Ports, usize);
+
+impl Board for Marks<'_> {
+    fn mmio_read(&self, cpu: usize, at: u64, into: &mut [u8]) {
+        self.0.mmio_read(cpu, at, into);
+    }
+    fn mmio_write(&self, cpu: usize, at: u64, from: &[u8]) {
+        self.0.mmio_write(cpu, at, from);
+    }
+    fn port_read(&self, cpu: usize, port: u16, into: &mut [u8]) {
+        self.0.port_read(cpu, port, into);
+    }
+    fn port_write(&self, cpu: usize, port: u16, from: &[u8]) {
+        if port == 0x70 {
+            return stop_here(self.1);
+        }
+        self.0.port_write(cpu, port, from);
+    }
+    fn eoi(&self, vector: u8) {
+        self.0.eoi(vector);
+    }
+}
+
+/// One vCPU's store and load, with nobody else, for scripts/fence-trace.py to step through: what the interpreter does between them.
+#[test]
+#[ignore = "for a debugger"]
+fn steps() {
+    let gap = std::env::var("GAP").expect("which");
+    let gap = GAPS.into_iter().find(|g| format!("{g:?}") == gap).expect("one of them");
+    let code = assemble(64, CODE, |a| {
+        a.mov(ebx, AT as i32)?;
+        a.mov(rax, 0x1234_5678_90ab_cdefu64)?;
+        a.mov(qword_ptr(rbx + 3072), rax)?;
+        a.mov(rax, u64::MAX)?;
+        a.mov(r14d, 100)?;
+        let mut again = a.create_label();
+        a.set_label(&mut again)?;
+        a.mov(qword_ptr(rbx + 1024), 0)?;
+        a.xor(ecx, ecx)?;
+        a.mov(edx, 0x70)?;
+        a.out(dx, al)?;
+        a.nop()?;
+        a.mov(qword_ptr(rbx + 1024), rax)?;
+        put(a, gap)?;
+        a.mov(rcx, qword_ptr(rbx + 3072))?;
+        a.mov(rax, u64::MAX)?;
+        a.dec(r14d)?;
+        a.jnz(again)?;
+        exit(a)
+    });
+    let g = Guest::with(Engine::Interpret, Size::cpus(1), &code);
+    let x = g.ram.host_range(AT + 1024, 8).expect("in RAM").as_ptr().addr();
+    g.machine.run(0, &Marks(&g.ports, x)).expect("it runs once");
 }
