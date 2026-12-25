@@ -86,6 +86,4 @@ RS
 }
 bench vector
 rust
-soft
-kernel
-reach "$(find target/dist/deps -name 'kernel-*' -type f -executable | head -1)"
+# Done, in run 51777280185: soft; kernel; reach "$(find target/dist/deps -name 'kernel-*' -type f -executable | head -1)"

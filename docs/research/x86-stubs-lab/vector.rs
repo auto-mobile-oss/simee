@@ -608,6 +608,9 @@ lab_miss_\name:
   test eax, 0xffc0
   jnz 80b
 .endif
+.ifc \mxcsr,marked
+  LAB_MARKED
+.endif
   mov gs:[{RETURN_SP}], rsp
   mov rsp, gs:[{HOST_RSP}]
   sub rsp, 8
@@ -620,6 +623,9 @@ lab_miss_\name:
   mov eax, gs:[{HOST_MXCSR}]
   cmp eax, gs:[{FPU} + 24]
   jne 80b
+.endif
+.ifc \mxcsr,marked
+  ldmxcsr gs:[{FPU} + 24]
 .endif
   LAB_LOAD \load
   mov r9, gs:[{GPR} + 8 * 9]
@@ -678,6 +684,8 @@ lab_miss_table:
             "MISS_STUB m_out_no_xmm,no_xmm_no_mxcsr,out,none,none,none",
             "MISS_STUB m_nested,leave,nested,movaps,movaps,full",
             "MISS_STUB m_nested_no_xmm,leave,nested,none,none,none",
+            "MISS_STUB m_out_marked,m_clean,out,movaps,movaps,none",
+            "MISS_STUB m_nested_marked,m_clean,nested,movaps,movaps,marked",
             ".popsection",
             GPR = const GPR, FPU = const FPU, XMM = const XMM, LINE = const LINE, REQUEST = const REQUEST, STUB = const STUB,
             HOST_RSP = const HOST_RSP, RETURN_SP = const RETURN_SP, HOST_MXCSR = const HOST_MXCSR, REASON = const REASON,
@@ -755,7 +763,7 @@ struct MissCode {
 #[allow(suspicious_runtime_symbol_definitions)]
 unsafe extern "C" {
     static lab_table: [Code; 40];
-    static lab_miss_table: [MissCode; 4];
+    static lab_miss_table: [MissCode; 6];
     fn memcpy(to: *mut u8, from: *const u8, n: usize) -> *mut u8;
     fn memset(to: *mut u8, with: i32, n: usize) -> *mut u8;
     fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
@@ -982,7 +990,7 @@ fn misses(area: Area) {
     let fill: extern "C" fn() -> bool = black_box(fill);
     // `behind`: the entry goes on behind the stub's call, with its answer, as origin/work/x86-links-miss has it.
     let run = |i: usize, name: &str, behind: bool| {
-        // SAFETY: the table has four.
+        // SAFETY: the table has six.
         let c = unsafe { lab_miss_table[i] };
         arm(name, TIMES, move || {
             let (base, code) = code("leave");
@@ -1022,8 +1030,10 @@ fn misses(area: Area) {
         &mut [
             run(0, "out, back in at the stub, which looks again (the crate's)", false),
             run(0, "out, back in behind the stub's call (work/x86-links-miss)", true),
+            run(4, "  the same, MXCSR stored by a mark, not marked", true),
             run(1, "  the same without XMM and MXCSR", true),
             run(2, "the stub calls Rust, XMM and MXCSR saved", true),
+            run(5, "the stub calls Rust, XMM saved, MXCSR by a mark, not marked", true),
             run(3, "the stub calls Rust, XMM and MXCSR not saved", true),
         ],
     );
@@ -1251,6 +1261,7 @@ fn main() {
         ("m_clean", "MXCSR loaded without a look, stored if a block marked it: not marked"),
         ("m_marked", "MXCSR loaded without a look, stored if a block marked it: marked"),
         ("m_clean_call", "the first, out by a call (compare with 1's `call`)"),
+        ("mxcsr_always", "MXCSR loaded without a look, always stored"),
         ("xm_clean", "XMM's stores and MXCSR's by a mark each: none marked"),
         ("xm_xmm", "XMM's stores and MXCSR's by a mark each: XMM marked"),
         ("xm_both", "XMM's stores and MXCSR's by a mark each: both marked"),

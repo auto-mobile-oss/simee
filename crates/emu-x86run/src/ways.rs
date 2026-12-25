@@ -28,9 +28,9 @@ struct Way {
     mxcsr: u64,
     /// By how many registers were written: 1 to 2, 3 to 4, 5 to 8, more.
     registers: [u64; 4],
-    /// Of the next entries: Rust had left all sixteen XMM registers as they were at the exit; the first eight.
+    /// Of the next entries: Rust had left all sixteen XMM registers as they were at the exit; only the last eight.
     kept: u64,
-    kept_low: u64,
+    kept_high: u64,
 }
 
 #[derive(Debug, Default)]
@@ -44,6 +44,8 @@ pub(crate) struct Ways {
     /// The upper halves of the YMM registers are in use at an entry (XGETBV with ECX = 1).
     uppers: u64,
     mxcsr_in: u32,
+    /// How often Rust had changed each XMM register between two entries.
+    changed: [u64; 16],
 }
 
 impl Ways {
@@ -54,11 +56,12 @@ impl Ways {
     pub fn report(&self) -> String {
         let mut t = String::new();
         let _ = writeln!(t, "{:>14} entries: {} load MXCSR, {} exits load it back, {} with upper halves in use", self.entries, self.loads, self.restores, self.uppers);
+        let _ = writeln!(t, "{:>14} at an entry Rust had changed xmm0 to 15: {:?}", "", self.changed);
         for (way, name) in self.by.iter().zip(NAMES).filter(|(w, _)| w.left != 0) {
             let _ = writeln!(
                 t,
-                "{:>14} way out: {name}; {} went on in place; SSE used {}, XMM written {} (1-2 {}, 3-4 {}, 5-8 {}, 9-16 {}), may change MXCSR {}, MXCSR changed {}; at the next entry Rust had kept all XMM {}, the low eight {}",
-                way.left, way.again, way.used, way.written, way.registers[0], way.registers[1], way.registers[2], way.registers[3], way.computed, way.mxcsr, way.kept, way.kept_low
+                "{:>14} way out: {name}; {} went on in place; SSE used {}, XMM written {} (1-2 {}, 3-4 {}, 5-8 {}, 9-16 {}), may change MXCSR {}, MXCSR changed {}; at the next entry Rust had kept all XMM {}, the high eight {}",
+                way.left, way.again, way.used, way.written, way.registers[0], way.registers[1], way.registers[2], way.registers[3], way.computed, way.mxcsr, way.kept, way.kept_high
             );
         }
         t
@@ -94,8 +97,7 @@ impl Area {
             unsafe { asm!("xgetbv", in("ecx") 1, out("eax") low, out("edx") _, options(nomem, nostack, preserves_flags)) };
             low & 4 != 0
         };
-        let same = |r: std::ops::Range<usize>| r.into_iter().all(|i| now.0[i] == self.get(XMM + 8 * i));
-        let (low, all) = (same(0..16), same(16..32));
+        let changed = (0..16).filter(|i| now.0[2 * i] != self.get(XMM + 16 * i) || now.0[2 * i + 1] != self.get(XMM + 16 * i + 8)).fold(0u16, |m, i| m | 1 << i);
         let guest = self.get32(MXCSR);
         self.put(area::VECTOR_USED, 0);
         self.put(area::VECTOR_WRITTEN, 0);
@@ -106,8 +108,11 @@ impl Area {
         w.loads += u64::from(host != guest);
         w.mxcsr_in = guest;
         let last = &mut w.by[w.last];
-        last.kept_low += u64::from(low);
-        last.kept += u64::from(low && all);
+        last.kept_high += u64::from(changed >> 8 == 0);
+        last.kept += u64::from(changed == 0);
+        for (i, n) in w.changed.iter_mut().enumerate() {
+            *n += u64::from(changed >> i & 1);
+        }
     }
 
     /// Right behind the exit.

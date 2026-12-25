@@ -1087,7 +1087,36 @@ mod tests {
                 code.left(&a.pages);
                 black_box((a.used_x87(), a.get32(own::REASON)));
             })),
-            ("+ `run` until `go`: orders, syscall's registers, the flags", Box::new(|a| {
+            ("+ which code, and the flags", Box::new(|a| {
+                a.adopt_code(&code);
+                a.resume = None;
+                let ax = flags::to_ax(a.registers().rflags);
+                a.put(own::FLAGS, ax.into());
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("+ `obey`: the request word", Box::new(|a| {
+                a.adopt_code(&code);
+                a.resume = None;
+                let ax = flags::to_ax(a.registers().rflags);
+                a.put(own::FLAGS, ax.into());
+                a.obey(&memory);
+                a.ready();
+                a.put32(own::X87, 0);
+                a.put(area::stub::X87, x87_stub(false) as u64);
+                a.put(own::ENTER_AT, code.address(0) as u64);
+                code.entering(&a.pages);
+                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
+                code.left(&a.pages);
+                black_box((a.used_x87(), a.get32(own::REASON)));
+            })),
+            ("+ `learn_calls`: syscall's registers", Box::new(|a| {
                 a.adopt_code(&code);
                 a.resume = None;
                 let ax = flags::to_ax(a.registers().rflags);
@@ -1106,6 +1135,7 @@ mod tests {
             ("`Area::run`, all of it", Box::new(|a| {
                 black_box(a.run(&code, &memory, &None_, at));
             })),
+            ("`learn_calls` alone", Box::new(|a| a.learn_calls())),
             ("`set_gs` alone", Box::new(|a| set_gs(black_box(a.base())))),
             ("a SeqCst store alone", Box::new(|a| a.pages.running.store(black_box(0), std::sync::atomic::Ordering::SeqCst))),
         ];
