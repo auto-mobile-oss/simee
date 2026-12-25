@@ -3,9 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{
+    CpuidFeature, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+    RflagsBits,
+};
 
+use crate::flags::trace::Trace;
 use crate::*;
+
+/// What iced says an x87 instruction needs.
+const X87: [CpuidFeature; 5] =
+    [CpuidFeature::FPU, CpuidFeature::FPU287, CpuidFeature::FPU287XL_ONLY, CpuidFeature::FPU387, CpuidFeature::FPU387SL_ONLY];
 
 /// The access a check has allowed at r10.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,7 +84,7 @@ pub fn check(unit: &Unit, key: &Key) {
     // The accesses that came with a way out of line, by where it comes back.
     let mut back: BTreeMap<u64, Allowed> = BTreeMap::new();
     let own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
-    let mut ends = false;
+    let (mut ends, mut x87) = (false, false);
     for i in &all {
         ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return);
         if i.is_call_near() || i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
@@ -87,14 +95,17 @@ pub fn check(unit: &Unit, key: &Key) {
             FlowControl::IndirectCall => {
                 let stub = area_word(i).filter(|_| i.memory_base() == Register::None && i.memory_index() == Register::None);
                 rule!(
-                    stub.is_some_and(|s| [area::stub::MISS, area::stub::POLL, area::stub::INTERPRET, area::stub::EXIT].contains(&s)),
+                    stub.is_some_and(
+                        |s| [area::stub::MISS, area::stub::POLL, area::stub::INTERPRET, area::stub::EXIT, area::stub::X87].contains(&s)
+                    ),
                     "a call of something else at {:#x}",
                     i.ip()
                 );
                 if stub == Some(area::stub::EXIT) || stub == Some(area::stub::INTERPRET) {
                     ends = true;
                 }
-                if stub != Some(area::stub::EXIT) {
+                x87 |= stub == Some(area::stub::X87);
+                if ![Some(area::stub::EXIT), Some(area::stub::X87)].contains(&stub) {
                     let p = point(i.next_ip() - 1);
                     rule!(p.is_some_and(|p| p.guest <= unit.source_len), "no point for the call at {:#x}", i.ip());
                 }
@@ -123,6 +134,10 @@ pub fn check(unit: &Unit, key: &Key) {
         }
 
         let used = info.info(i);
+        // iced names no register for some of x87's.
+        let on_x87 = i.cpuid_features().iter().any(|f| X87.contains(f))
+            || used.used_registers().iter().any(|r| r.register().is_mm() || r.register().is_st());
+        rule!(!on_x87 || x87, "x87 registers that may not be the guest's at {:#x}", i.ip());
         for m in used.used_memory().iter().filter(|m| m.access() != OpAccess::None && m.access() != OpAccess::NoMemAccess) {
             let at = m.displacement() as usize;
             if m.segment() == Register::GS {
@@ -191,4 +206,45 @@ pub fn check(unit: &Unit, key: &Key) {
         }
     }
     rule!(ends, "it runs off its end");
+}
+
+/// Follows the host's flags through the block: wherever the generator relies on them for the guest's, no way there has
+/// an instruction of its own that changed them after something last put the guest's there.
+pub fn check_flags(unit: &Unit, trace: &Trace) {
+    let all: Vec<Instruction> = Decoder::with_ip(64, &unit.code, 0, DecoderOptions::NONE).into_iter().collect();
+    let six = RflagsBits::OF | RflagsBits::SF | RflagsBits::ZF | RflagsBits::AF | RflagsBits::PF | RflagsBits::CF;
+    // Whether they are the guest's: on the way from the instruction before, `None` where that goes elsewhere, and by jumps from
+    // before. An exit's jumps lead to its landing here.
+    let mut before = Some(true);
+    let mut jumps: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut found: BTreeMap<u64, bool> = BTreeMap::new();
+    for i in &all {
+        let at = i.ip();
+        if trace.given.contains(&at) {
+            before = Some(true);
+        }
+        let Some(guests) = [before, jumps.get(&at).copied()].into_iter().flatten().reduce(|a, b| a && b) else { continue };
+        found.insert(at, guests);
+        let listing = || all.iter().map(|i| format!("{:#06x} {i:?}\n", i.ip())).collect::<String>();
+        assert!(guests || !trace.needed.contains(&at), "the flags aren't the guest's at {at:#x}\n{trace:x?}\n{}", listing());
+        let after = guests && i.rflags_modified() & six == 0;
+        if i.is_call_near() || i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
+            let to = i.near_branch64();
+            if to > at {
+                jumps.entry(to).and_modify(|g| *g &= guests).or_insert(guests);
+            } else {
+                let there = found.get(&to).copied().unwrap_or(false) || trace.given.contains(&to);
+                assert!(guests || !there, "a jump from {at:#x} back to {to:#x} loses the flags\n{trace:x?}\n{}", listing());
+            }
+        }
+        before = match i.flow_control() {
+            FlowControl::Next | FlowControl::ConditionalBranch => Some(after),
+            FlowControl::IndirectCall => match area_word(i) {
+                Some(area::stub::MISS) => Some(false),
+                Some(area::stub::POLL | area::stub::X87) => Some(guests),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
 }

@@ -4,7 +4,20 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use emu_x86cpu::CpuModel;
 use emu_x86dec::{Feature, Form, Insn, Mode, Model, Op, decode};
+
+/// What the guest is offered here: SHA and AES only on a CPU that has them. Where no guest runs, everything, for the tests.
+pub fn offered() -> Model {
+    let runs = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    if !runs || emu_x86run::sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
+}
+
+/// The CPU model whose CPUID says the same.
+pub fn cpu_model(physical_bits: u8) -> CpuModel {
+    let model = CpuModel::android(physical_bits, None);
+    if offered().has(Feature::SHA) { model.with_sha_aes() } else { model }
+}
 
 /// One way to encode a form: everything up to the ModRM byte, and which ModRM bytes mean this form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +102,7 @@ pub fn decode_alike(mode: Mode, bytes: &[u8], pc: u64) -> Option<Insn> {
     let mut whole = [0; 15];
     let len = bytes.len().min(15);
     whole[..len].copy_from_slice(&bytes[..len]);
-    let insn = decode(&Model::ANDROID, mode, &whole, pc).ok()?;
+    let insn = decode(&offered(), mode, &whole, pc).ok()?;
     let newer = decode(&Model::EVERY, mode, &whole, pc).ok()?;
     (insn.form() == newer.form()).then_some(insn)
 }
@@ -187,7 +200,7 @@ pub fn group(insn: &Insn) -> Group {
         Group::Mmx
     } else if has(F::FPU) || has(F::FPU287) || has(F::FPU387) {
         Group::X87
-    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR].into_iter().any(has) {
+    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR, F::SHA, F::AES].into_iter().any(has) {
         Group::Sse
     } else {
         Group::Integer
@@ -300,7 +313,7 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
     let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event"];
     // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
-    let named = why.split("no interpreter for ").nth(1);
+    let named = ["no interpreter for ", "no generated code for "].iter().find_map(|w| why.split(w).nth(1));
     let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
     strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
@@ -314,7 +327,7 @@ mod tests {
     fn every_form_of_the_model_has_an_encoding() {
         let all: Vec<Form> = [Mode::Bits16, Mode::Bits32, Mode::Bits64].iter().flat_map(|&m| forms(m).keys().copied()).collect();
         let missing: Vec<Form> = Form::values()
-            .filter(|&form| Model::ANDROID.missing(form).is_none() && !all.contains(&form))
+            .filter(|&form| offered().missing(form).is_none() && !all.contains(&form))
             .filter(|form| {
                 let name = format!("{form:?}");
                 // iced's directives and what it only encodes.

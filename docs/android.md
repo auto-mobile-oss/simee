@@ -1772,17 +1772,21 @@ opens the playback stream (48 kHz stereo S16, 2176-byte periods in an 8704-byte 
 UI sound or a ringtone preview, and a minute of logcat after that has no audio HAL errors. The
 looping ringtone preview on the phones logs `AudioTrack: pauseAndWait: timeout expired` (a
 warning in the player's client, about every 3 s while it loops). Not yet booted with the card:
-Automotive, XR; capture from a real microphone.
+XR; capture from a real microphone.
 
 An I/O buffer may carry at most the stream's buffer and no more than its ring holds (1 s):
 longer chains complete as a bad message without being read, so a guest can't make the card
 copy, decode or allocate gigabytes.
 
-**Needs a real boot.** Whether the car image reaches the launcher with these two pieces; that
-the VHAL connects and `car get gear` answers; that the kernel's `virtio_snd` driver binds on
-virtio-mmio and `caremu` opens card 0 (its mixer has no controls, which its init loop
-tolerates); and the rest of the car stack (EVS, cluster display, rotary controller), which
-simee doesn't model.
+**Booted** (2026-12-25, `system-images;android-34-ext9;android-automotive;arm64-v8a` r6, an
+`automotive_1024p_landscape` AVD, headless): the image reaches the car launcher in 13 s. The VHAL connects: `car get
+gear` and `cmd car_service get-property-value` give the same gear, and a gear set with `vehicle` reads back in the car.
+The `virtio_snd` card binds (`/dev/snd/pcmC0D0p` and `pcmC0D0c`). `rotary` drives the car's own rotary service: in Settings, 1, 3 and -2 `ticks` moved
+the focus that many rows, `press: down` and `up` went to the navigation bar and back, and `select` opened the row
+(`uiautomator dump` restarts that service and loses the focus, so read the focus some other way).
+
+**Not checked:** sound through `caremu` on card 0 (its mixer has no controls, which its init loop
+tolerates). EVS and the cluster display aren't modeled.
 
 **Checked offline** against `system-images;android-34-ext9;android-automotive;arm64-v8a` r5
 (`scripts/inspect-image.py`, `emu -avd Car34 -dry-run`): the image ships `build.prop` beside it,

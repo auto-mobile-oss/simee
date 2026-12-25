@@ -8,6 +8,7 @@
 #   hart_main <classpath> <main class> [args...]    # the same, after the lib and properties
 #   hart_probe [probe args...]                      # FrameworkProbe <out> --load ... --props ...
 #   hart_fetch [cache dir]                          # the pinned host ART, layoutlib, android-all
+#   hart_fetch_layoutlib16 [cache dir]              # layoutlib 16 for this host: build/'s ART's pair
 #
 # hart_setup builds FrameworkProbe, lays out the boot classpath (host ART's libcore first, the
 # image's other boot jars after, in the image's order) and, with a native lib, finds the class
@@ -72,12 +73,9 @@ hart_setup() {
   image=(-Ximage:"$art/apex/art_boot_images/javalib/boot.art")
   [[ $image_libcore == image || $own == 1 ]] && image=(-Xnoimage-dex2oat)
   if [[ $own == 1 ]]; then
-    # core-all.jar holds core-oj, core-libart, okhttp and ICU4J; the image's other ART module
-    # jars and conscrypt are plain Java and run on it.
-    host_bcp=$art/framework/core-all.jar
-    for m in com.android.art/javalib/bouncycastle com.android.art/javalib/apache-xml com.android.conscrypt/javalib/conscrypt; do
-      host_bcp+=":$fw/apex/$m.jar"
-    done
+    # core-all.jar holds core-oj, core-libart, okhttp, ICU4J, conscrypt and Bouncy Castle; the
+    # image's apache-xml is plain Java and runs on it.
+    host_bcp=$art/framework/core-all.jar:$fw/apex/com.android.art/javalib/apache-xml.jar
     host_loc=$host_bcp
   fi
 
@@ -289,30 +287,51 @@ HART_ANDROID_ALL_SHA1=d58d66c41a3ca3acd2043811cea1910bb2c4149a
 # hart_fetch [cache dir]: downloads and unpacks what is missing, then sets HART_ART (the host ART
 # directory; its path contains /host/ as the runtime requires), HART_NATIVE (layoutlib's
 # libandroid_runtime.so) and HART_ANDROID_ALL (a jar to compile against). About 1.2 GB the first time.
+hart_fetch_one() { # URL SHA1 FILE
+  [[ -s $3 ]] && return 0
+  curl -fsSL --retry 3 -o "$3.part" "$1" || return 1
+  [[ $(hart_sha1 "$3.part") == "$2" ]] || {
+    echo "$1: sha1 mismatch" >&2
+    rm -f "$3.part"
+    return 1
+  }
+  mv "$3.part" "$3"
+}
+
+# hart_fetch_layoutlib16 [dir]: sets HART_NATIVE to layoutlib 16.0.1's native runtime for this host,
+# which goes with an API 36 image and a host ART of build/build.sh.
+hart_fetch_layoutlib16() {
+  local dir=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/simee/host-art} f os sha lib
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64) os=linux sha=35f5438a5883c7de8dc9382bfb29c47d876c72bb lib=linux/lib64/libandroid_runtime.so ;;
+    Darwin-arm64) os=mac-arm sha=d0be1f8e060e34951f832516b561bc22f146c15d lib=mac-arm/lib64/libandroid_runtime.dylib ;;
+    *)
+      echo "layoutlib has no native runtime for $(uname -s) $(uname -m)" >&2
+      return 1
+      ;;
+  esac
+  HART_NATIVE=$dir/layoutlib-16.0.1/data/$lib
+  [[ -s $HART_NATIVE ]] && return 0
+  f=$dir/layoutlib-runtime-16.0.1-$os.jar
+  mkdir -p "$dir/layoutlib-16.0.1"
+  hart_fetch_one "https://maven.google.com/com/android/tools/layoutlib/layoutlib-runtime/16.0.1/layoutlib-runtime-16.0.1-$os.jar" "$sha" "$f" || return 1
+  unzip -q -o "$f" 'data/*' -d "$dir/layoutlib-16.0.1" && rm -f "$f"
+}
+
 hart_fetch() {
   local dir=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/simee/host-art} f
   mkdir -p "$dir"
-  fetch_one() { # URL SHA1 FILE
-    [[ -s $3 ]] && return 0
-    curl -fsSL --retry 3 -o "$3.part" "$1" || return 1
-    [[ $(hart_sha1 "$3.part") == "$2" ]] || {
-      echo "$1: sha1 mismatch" >&2
-      rm -f "$3.part"
-      return 1
-    }
-    mv "$3.part" "$3"
-  }
   f=$dir/art-15.0.0-beta2.tar.gz
   if [[ ! -x $dir/host/art-15.0.0-beta2/bin/dalvikvm64 ]]; then
-    fetch_one "$HART_ART_URL" "$HART_ART_SHA1" "$f" || return 1
+    hart_fetch_one "$HART_ART_URL" "$HART_ART_SHA1" "$f" || return 1
     mkdir -p "$dir/host" && tar xzf "$f" -C "$dir/host" && rm -f "$f"
   fi
   f=$dir/layoutlib-runtime-15.0.1-linux.jar
   if [[ ! -s $dir/layoutlib-15.0.1/data/linux/lib64/libandroid_runtime.so ]]; then
-    fetch_one "$HART_LAYOUTLIB_URL" "$HART_LAYOUTLIB_SHA1" "$f" || return 1
+    hart_fetch_one "$HART_LAYOUTLIB_URL" "$HART_LAYOUTLIB_SHA1" "$f" || return 1
     mkdir -p "$dir/layoutlib-15.0.1" && unzip -q -o "$f" 'data/*' -d "$dir/layoutlib-15.0.1" && rm -f "$f"
   fi
-  fetch_one "$HART_ANDROID_ALL_URL" "$HART_ANDROID_ALL_SHA1" "$dir/android-all-15.jar" || return 1
+  hart_fetch_one "$HART_ANDROID_ALL_URL" "$HART_ANDROID_ALL_SHA1" "$dir/android-all-15.jar" || return 1
   HART_ART=$dir/host/art-15.0.0-beta2
   HART_NATIVE=$dir/layoutlib-15.0.1/data/linux/lib64/libandroid_runtime.so
   HART_ANDROID_ALL=$dir/android-all-15.jar
