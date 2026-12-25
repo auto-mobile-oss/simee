@@ -13,6 +13,7 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 - `link.rs` (finding the next block and linking to it)
 - `mailbox.rs` (interrupts between vCPUs, without locks)
 - `mmu.rs` (`Bus`, all an instruction reaches: the interpreter's TLB, page walks, RAM, the board and the APIC's registers)
+- `mmu/replay.rs` (tests only: a boot's questions to the TLB and the shortcuts, asked again)
 - `smc.rs` (code that changes: watched pages and device writes)
 - `smp.rs` (several vCPUs: startup, exclusive steps, more vCPUs than CPUs)
 - `time.rs` (the TSC, the local APIC timer's ticks, and the thread that rings a running vCPU when its timer is due)
