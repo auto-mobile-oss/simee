@@ -26,6 +26,35 @@ fn blocks(code: &[u8], mut f: impl FnMut(&Key, &[u8]) -> usize) {
     }
 }
 
+/// What the code behind a call does with the flags it finds, over every call of some libraries, each counted once.
+#[test]
+#[ignore = "a measurement, on Linux"]
+fn speed_flags_behind_calls() {
+    for name in ["libc.so.6", "libstdc++.so.6", "libcrypto.so.3"] {
+        let Ok(file) = std::fs::read(format!("/lib/x86_64-linux-gnu/{name}")) else { continue };
+        let code = text(&file);
+        let mut fates = std::collections::BTreeMap::new();
+        let mut unit = Unit::default();
+        blocks(code, |key, page| {
+            if generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit).is_err() {
+                return decode(&Model::EVERY, Mode::Bits64, page, key.pc).map_or(1, |i| i.len());
+            }
+            let len = usize::from(unit.source_len);
+            // Only a call has an exit of its own behind it.
+            let next = key.pc + len as u64;
+            if unit.exits.last().is_some_and(|e| e.kind == ExitKind::OtherPage && e.target == next) && len >= 5 && page[len - 5] == 0xe8 {
+                let block = super::super::decode(HostCpu::default(), &Model::ANDROID, &Key { pc: next, ..*key }, &page[len..]).0;
+                *fates.entry(crate::count::fate(&block).name()).or_insert(0u32) += 1;
+            }
+            len
+        });
+        let all: u32 = fates.values().sum();
+        for (what, n) in fates {
+            println!("BEHIND\t{name}\t{:.1}% of {all} calls\t{what}", 100.0 * f64::from(n) / f64::from(all));
+        }
+    }
+}
+
 #[test]
 #[ignore = "a measurement, on Linux"]
 fn speed_translate() {

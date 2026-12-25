@@ -1,6 +1,7 @@
 //! What a block counts of its own runs when [`crate::HostCpu::count`] asks for it: how it was left, and what it looked up. For
 //! measuring: each count costs a load and a store. The words are at [`area::TALLY`].
 
+use crate::alu::{Effect, Kind};
 use crate::emit::{Address, Rm};
 use crate::mem::Place;
 use crate::regs::SCRATCH2;
@@ -42,6 +43,18 @@ tallies! {
     Return = "returns",
     Returned = "returns that came back behind their call",
     ReturnedElsewhere = "returns that came back behind another",
+    /// What is done with the flags where one came back, up to the end of that block.
+    BehindOver = "came back to where the flags are overwritten before anything can see them",
+    BehindSaved = "came back to where they are overwritten too, but saved for an access before",
+    BehindRead = "came back to where they are read",
+    BehindOut = "came back to where they leave with the block",
+    ReturnedFar = "came back to an address of 64 bits",
+    ReturnHost = "returns that save the flags for their own checks",
+    ReturnSaved = "returns that find them saved",
+    ReturnKnown = "returns that find them in registers",
+    CallHost = "calls that save the flags for their own checks",
+    CallSaved = "calls that find them saved",
+    CallKnown = "calls that find them in registers",
     Syscall = "syscall",
     Sysret = "sysretq",
     Through = "blocks that end in the next one",
@@ -71,6 +84,12 @@ impl Gen<'_> {
         self.asm.store(word, temp);
     }
 
+    /// Where a `ret` or `call` finds the flags, one of `kinds`: in the host's only, saved, or in registers.
+    pub fn tally_flags(&mut self, kinds: [Tally; 3]) {
+        let f = self.flags;
+        self.tally(kinds[if f.only_host() { 0 } else { 1 + usize::from(!f.saved) }], 1);
+    }
+
     /// At the start of a block.
     pub fn tally_block(&mut self, block: &[Decoded]) {
         if self.host.count {
@@ -79,6 +98,27 @@ impl Gen<'_> {
             self.tally(Tally::Shared, shared(block));
         }
     }
+}
+
+/// What `block` does with the flags it begins with.
+pub(crate) fn fate(block: &[Decoded]) -> Tally {
+    let mut shown = false;
+    for d in block {
+        if d.shape.reads_flags {
+            return Tally::BehindRead;
+        }
+        if matches!(d.shape.kind, Kind::Flow(_)) {
+            break;
+        }
+        shown |= d.shape.shows_flags();
+        match d.shape.flags {
+            Effect::Full => return if shown { Tally::BehindSaved } else { Tally::BehindOver },
+            // Some of them stay.
+            Effect::Part => return Tally::BehindRead,
+            Effect::None | Effect::Read => {}
+        }
+    }
+    Tally::BehindOut
 }
 
 /// How many of the block's accesses have the base register and the direction of an earlier one within 512 bytes, with the register as it was.

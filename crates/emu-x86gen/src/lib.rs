@@ -328,8 +328,16 @@ pub fn generate_counting(
         held: false,
         x87: false,
         cold: Vec::with_capacity(16),
+        behind: Tally::BehindOut,
     };
     g.tally_block(&block);
+    if host.count
+        && let Some(last) = block.last()
+    {
+        let len = block.iter().map(|d| d.insn.len()).sum();
+        let next = Key { pc: last.insn.next_pc(), ..*key };
+        g.behind = count::fate(&decode(host, model, &next, &source[len..]).0);
+    }
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
         if let Kind::Flow(flow) = d.shape.kind {
@@ -416,6 +424,8 @@ struct Gen<'a> {
     /// The block has called [`area::stub::X87`].
     x87: bool,
     cold: Vec<OutOfLine>,
+    /// What the code behind the block does with the flags it finds, for a count.
+    behind: Tally,
 }
 
 impl Gen<'_> {

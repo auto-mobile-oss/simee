@@ -132,6 +132,10 @@ impl Gen<'_> {
         self.jump(area::stub::INDIRECT);
         self.asm.land_short(here);
         self.tally_with(RCX, Tally::Returned, 1);
+        self.tally_with(RCX, self.behind, 1);
+        if i32::try_from(next as i64).is_err() {
+            self.tally_with(RCX, Tally::ReturnedFar, 1);
+        }
         self.asm.load(RCX, rcx, 8);
         self.exit(Go::Returned, next);
     }

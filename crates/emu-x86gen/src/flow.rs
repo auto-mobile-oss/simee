@@ -232,6 +232,7 @@ impl Gen<'_> {
             }
             Flow::Call(target) => {
                 self.tally(if self.leaves(target) { Tally::CallOther } else { Tally::CallSame }, 1);
+                self.tally_flags([Tally::CallHost, Tally::CallSaved, Tally::CallKnown]);
                 if self.polls(target) {
                     self.poll(true);
                 }
@@ -242,6 +243,7 @@ impl Gen<'_> {
             }
             Flow::Return(drop) => {
                 self.tally(Tally::Return, 1);
+                self.tally_flags([Tally::ReturnHost, Tally::ReturnSaved, Tally::ReturnKnown]);
                 self.poll(true);
                 let from = self.check(Place::Stack(0), READ);
                 self.touch();
