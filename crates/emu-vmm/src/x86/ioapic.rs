@@ -15,7 +15,7 @@
 //! `emu-ioapic`'s, proved in Lean (docs/verification.md).
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use emu_ioapic::{Pin, REMOTE_IRR, Register, Step};
+use emu_ioapic::{Pin, Register, Step};
 
 use super::inject::{Delivery, Inject, Interrupt};
 use super::layout::{IOAPIC_GSIS, IOAPIC_ID};
@@ -79,14 +79,14 @@ impl State {
         }
     }
 
-    /// Keeps input `pin` as `step` left it; the interrupt it sends, if it does, with the input.
-    fn take(&mut self, pin: usize, step: Step) -> Option<(usize, Interrupt)> {
+    /// Keeps input `pin` as `step` left it; the interrupt it sends, if it does.
+    fn take(&mut self, pin: usize, step: Step) -> Option<Interrupt> {
         self.pins[pin] = step.pin;
-        step.sends.then(|| (pin, message(step.pin.entry)))
+        step.sends.then(|| message(step.pin.entry))
     }
 
     /// The EOI of `vector`, on every input; what they send again.
-    fn eoi(&mut self, vector: u8) -> Vec<(usize, Interrupt)> {
+    fn eoi(&mut self, vector: u8) -> Vec<Interrupt> {
         (0..PINS).filter_map(|pin| self.take(pin, emu_ioapic::eoi(self.pins[pin], vector))).collect()
     }
 }
@@ -130,15 +130,9 @@ impl Ioapic {
     }
 
     /// Injects outside the lock, so an injector may call back into the IOAPIC.
-    ///
-    /// No EOI comes for a level interrupt that no CPU took, so its input doesn't wait for one: remote IRR says that a local
-    /// APIC accepted it (82093AA data sheet, 3.2.4). The input stays pending, and sends again when its device next sets the
-    /// line or the guest writes its entry.
-    fn deliver(&self, out: impl IntoIterator<Item = (usize, Interrupt)>) {
-        for (pin, irq) in out {
-            if !self.out.inject(irq) && irq.level {
-                locked(&self.state).pins[pin].entry &= !REMOTE_IRR;
-            }
+    fn deliver(&self, out: impl IntoIterator<Item = Interrupt>) {
+        for irq in out {
+            self.out.inject(irq);
         }
     }
 }
@@ -199,9 +193,7 @@ impl IrqLine for Gsi {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
-    use emu_ioapic::{DELIVERY_STATUS, MASKED, TRIGGER_LEVEL};
+    use emu_ioapic::{DELIVERY_STATUS, MASKED, REMOTE_IRR, TRIGGER_LEVEL};
 
     use super::super::inject::Recorder;
     use super::*;
@@ -309,37 +301,6 @@ mod tests {
         io.gsi(9).set(true);
         io.gsi(9).set(false);
         program(&io, 9, TRIGGER_LEVEL as u32 | 0x29, 0);
-        assert!(rec.take().is_empty());
-    }
-
-    #[test]
-    fn a_level_interrupt_that_no_cpu_took_is_sent_again_without_an_eoi() {
-        let (io, rec) = ioapic();
-        program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
-        let line = io.gsi(11);
-        rec.2.store(true, Ordering::Relaxed);
-        line.set(true);
-        assert_eq!(rec.take(), vec![0x41], "sent once, not over and over");
-        assert_eq!(io.entry(11) & REMOTE_IRR, 0, "nobody has it, so nobody ends it");
-        // A CPU's APIC is on now, and the guest writes the entry.
-        rec.2.store(false, Ordering::Relaxed);
-        program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
-        assert_eq!(rec.take(), vec![0x41]);
-        assert_ne!(io.entry(11) & REMOTE_IRR, 0);
-        line.set(true);
-        assert!(rec.take().is_empty(), "taken, so it waits for the EOI again");
-        // The device sets its line again, with the CPU's APIC on in between; one that is lowered is forgotten.
-        rec.2.store(true, Ordering::Relaxed);
-        io.eoi(0x41);
-        assert_eq!(rec.take(), vec![0x41]);
-        rec.2.store(false, Ordering::Relaxed);
-        line.set(true);
-        assert_eq!(rec.take(), vec![0x41]);
-        rec.2.store(true, Ordering::Relaxed);
-        io.eoi(0x41);
-        rec.take();
-        line.set(false);
-        program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
         assert!(rec.take().is_empty());
     }
 
