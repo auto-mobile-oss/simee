@@ -1200,9 +1200,11 @@ impl Store {
             Store::Plain(4) => a.mov(dword_ptr(at), r8d),
             Store::Plain(8) => a.mov(qword_ptr(at), r8),
             Store::Plain(_) => {
-                a.movq(xmm0, r8)?;
-                // A move, which the interpreter does on any host. A calculation such as `punpcklqdq` needs an x86-64 one.
-                a.movlhps(xmm0, xmm0)?;
+                // By moves alone, which the interpreter does itself: other SSE instructions need an x86-64 Linux host.
+                a.push(r8)?;
+                a.push(r8)?;
+                a.movups(xmm0, xmmword_ptr(rsp))?;
+                a.lea(rsp, qword_ptr(rsp + 16))?;
                 a.movups(xmmword_ptr(at), xmm0)
             }
             Store::Push => {
