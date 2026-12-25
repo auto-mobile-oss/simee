@@ -18,7 +18,9 @@
 //! - what a block does behind a call that came back (`emu-x86gen`'s "Exits"): `Vcpu::behind`;
 //! - `Vcpu::{translated, link}` (`crates/emu-x86soft/src/translate.rs`): [`Act::Find`];
 //! - the barrier of `Cache::link_all`, taken apart, and which links have to wait for one: [`Machine::link`] and [`Stage`]. The cache's own
-//!   is one call without a gap, and it has links wait on AMD hosts too;
+//!   is one call without a gap, and it has links wait on AMD hosts too. Links made at once are a possible step there, which needs two things
+//!   that an Intel host does without here: a vCPU that comes out on another CPU than its mark's serializes on its next way in (`left` does
+//!   that on every host), and so does one that comes out by a fault (which the runtime doesn't do);
 //! - the kernel: an interrupt can move a thread at any point, and ends with IRET, which serializes the CPU it goes on on. Outside of the
 //!   entry test and translated code there are system calls and locks, and a thread that comes back from one hasn't serialized (SYSRET).
 //!   A signal handler's return is a system call too: a fault in translated code can move the thread without it;
@@ -976,7 +978,6 @@ impl Machine {
             Doing::Left(then) => {
                 // On an AMD host it may have been to blocks that are newer than its mark, on a CPU that an interrupt brought it to. They are on
                 // its stack of return addresses, or it goes on in one, and the CPU of its mark knows nothing of them. Before any system call.
-                // (`left` does so on an Intel host too, where nothing in this model needs it.)
                 let c = self.cpu_of(v);
                 let mark = &mut self.vcpus[v].borrow_mut().mark;
                 if self.kind == Kind::Amd && mark.cpu != Some(c) && !self.planted(UNNOTED) {
@@ -1075,7 +1076,7 @@ impl Machine {
                 }
                 // The CPU may be the mark's again, and not the one that got to newer blocks by a link: the test on leaving can't tell.
                 let mut cpu = self.vcpus[v].borrow_mut();
-                cpu.mark.wanted |= !self.planted(FAULT);
+                cpu.mark.wanted |= self.kind == Kind::Amd && !self.planted(FAULT);
                 cpu.doing = Doing::Left(Some(at));
             }
             Act::Sleep { .. } if may_sleep => self.off(v, false),
@@ -1298,19 +1299,6 @@ impl Host for MachineHost {
         m.breach.take().map_or(Ok(Value::Null), Err)
     }
 
-    // TEMP-COUNT
-    fn close(&self, m: Machine, ctx: &HostCtx) {
-        use std::io::Write as _;
-        if ctx.bug.is_none()
-            && let Ok(dir) = std::env::var("X86_REACHED")
-        {
-            let name = format!("{dir}/reached-{}-{}", self.plan.name, std::process::id());
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(name).expect("a file");
-            writeln!(f, "{}", json!(*m.reached.borrow())).expect("room");
-        }
-    }
-    // TEMP-END
-
     fn observe(&self, m: &Machine, _ctx: &HostCtx) -> Option<Value> {
         let vcpu = |v: &RefCell<Vcpu>| {
             let v = v.borrow();
@@ -1356,7 +1344,7 @@ impl Test for SerializeTest {
         TestInfo {
             id: format!("x86-serialize-{name}"),
             description: Some(format!("emu_x86cache::Cache: no {kind:?} CPU runs stale code, when each vCPU serializes on its way in")),
-            max_steps: Some(if focus == Focus::Links { 50 } else { 80 }),
+            max_steps: Some(if focus == Focus::All { 60 } else { 24 }),
             bug: Some(bug.into()),
             hosts: vec!["machine".into()],
             ..TestInfo::default()

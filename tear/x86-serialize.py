@@ -2,7 +2,8 @@
 """Tries every order of steps by which a CPU could run stale code of the x86-64 translator, in a small form of its protocol.
 
 One vCPU runs, on two host CPUs, against a fixed list of another's steps that may come at any time. `src/x86serialize.rs` tests the same
-rules on the real block cache with more of everything, at random; this finds the shortest way there, in seconds.
+rules on the real block cache with more of everything, at random; this finds the shortest way there: most bugs in
+seconds, and all of it in about ten minutes.
 
 A host CPU may have any code from since it last serialized. A thread that slept wakes on any CPU without serializing it (SYSRET); one that
 was interrupted has it serialized (IRET). `amd` makes links at once: who sees a new link sees the code stored before it (AMD APM volume 2,
