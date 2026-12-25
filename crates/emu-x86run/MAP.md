@@ -9,6 +9,7 @@ contract with the code that runs here.
 - `area.rs` (`Area`, a vCPU's state, views, TLBs, page numbers and jump caches, and `Remote`, what other threads may ask of it)
 - `code.rs` (`CodeMemory`, the code cache's two mappings, patching a jump and `serialize`)
 - `counter.rs` (`Counter`: the host's TSC and how fast it counts, or a clock where it isn't steady)
+- `doorbell.rs` (`Doorbell`: the request word, and sleeping on it without missing a request)
 - `elsewhere.rs` (the same names on every other host, where the constructors answer `Unavailable`)
 - `enter.rs` (`Area::run` and `resume`: the entry, the stubs a block calls, and making the state exact again)
 - `fault.rs` (the signal handler: host faults that are the guest's, a full return stack, and passing on the rest)

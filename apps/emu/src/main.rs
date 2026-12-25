@@ -28,6 +28,8 @@ mod grpc_machine;
 mod host_windows;
 mod instance;
 #[cfg_attr(not(boots), allow(dead_code))]
+mod locale;
+#[cfg_attr(not(boots), allow(dead_code))]
 mod netsim;
 mod on_signal;
 #[cfg_attr(not(soft), allow(dead_code))]
@@ -630,7 +632,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// `-avd NAME -dry-run`: prints the boot plan without booting (on any host), and fails if the
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
-    let avd = env.load(name)?;
+    let avd = opts.load(env, name)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
@@ -791,7 +793,7 @@ fn boot(
         eprintln!("emu: {off}");
     }
     profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
-    let avd = env.load(name)?;
+    let avd = opts.load(env, name)?;
     if let Some(why) = instance::wrong_arch(&avd) {
         anyhow::bail!(why);
     }
@@ -850,7 +852,7 @@ fn boot(
         })?;
     }
 
-    let avd = env.load(name)?;
+    let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
     let inst = instance::Instance::prepare(&avd, opts)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");

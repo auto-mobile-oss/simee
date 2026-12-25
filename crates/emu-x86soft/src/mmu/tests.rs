@@ -5,7 +5,7 @@ use emu_hvf::GuestRam;
 use emu_lapic::{BASE_ADDRESS, BASE_BSP, BASE_ENABLE, BASE_X2APIC, Lapic};
 use emu_x86cpu::{Segment, cr4, efer, seg};
 use emu_x86walk::tlb::{self, answers, entry};
-use emu_x86walk::{DIRTY, PAGE_SIZE, PRESENT, USER, WRITABLE};
+use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, USER, WRITABLE};
 
 use super::*;
 use crate::{Clock, Message};
@@ -170,7 +170,7 @@ fn a_walk_sets_the_bits_and_an_entry_stays_until_its_flush() {
     r.word(0x8_1000, 0x2222);
     let pte = TABLE + 0x80 * 8;
     assert_eq!(read(&mut b, &s, 0x8_0000), Ok(0x1111));
-    assert_eq!(r.peek(pte) & (DIRTY | emu_x86walk::ACCESSED), emu_x86walk::ACCESSED);
+    assert_eq!(r.peek(pte) & (DIRTY | ACCESSED), ACCESSED);
     b.write(&s, 0x8_0008, By::Supervisor, &[7]).expect("writable");
     assert_eq!((r.peek(0x8_0008), r.peek(pte) & DIRTY), (7, DIRTY), "the first write walks again");
     let walks = b.counters.walks;
@@ -180,6 +180,82 @@ fn a_walk_sets_the_bits_and_an_entry_stays_until_its_flush() {
     assert_eq!(read(&mut b, &s, 0x8_0000), Ok(0x1111), "as a CPU would");
     b.flush(&s, tlb::invlpg(0x8_0000, 0));
     assert_eq!(read(&mut b, &s, 0x8_0000), Ok(0x2222));
+}
+
+/// Whatever a shortcut finds, a walk from the root finds in the same tables, with nothing to write.
+#[test]
+fn a_shortcut_finds_what_the_walk_does() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) % n
+    };
+    let r = Rig::new(1);
+    let memory: &Memory = &r.inner.memory;
+    let mut b = r.bus(0);
+    let (mut found, mut left) = (0, 0);
+    // Three tables of the last level, for two addresses 2 MiB apart in each of two trees.
+    let leaves = [0x6000u64, 0x7000, 0x8000];
+    for step in 0..200_000u64 {
+        let tree = random(2);
+        let (root, directory) = (0x1_0000 + tree * 0x1_0000, 0x1_2000 + tree * 0x1_0000);
+        let mut s = kernel();
+        s.cr3 = root;
+        if random(20) == 0 {
+            s.msr.efer &= !efer::NXE;
+        }
+        s.cr0 ^= if random(8) == 0 { cr0::WP } else { 0 };
+        // The directories are 128 apart from the second on, so they share a slot of the shortcuts.
+        let (which, page) = ([0, 1, 64][random(3) as usize], random(4));
+        let va = which << 21 | page << 12;
+        // Every entry there is.
+        let all = || -> Vec<u64> {
+            let leaves = leaves.iter().flat_map(|table| (0..4).map(move |i| table + i * 8));
+            let directory = [0, 1, 64].map(|i| directory + i * 8);
+            leaves.chain(directory).chain([root, root + 0x1000]).map(|at| r.peek(at)).collect()
+        };
+        let bits = |random: &mut dyn FnMut(u64) -> u64| {
+            let ones = [PRESENT, WRITABLE, USER, ACCESSED, DIRTY].map(|bit| if random(8) == 0 { 0 } else { bit });
+            ones.iter().sum::<u64>() | if random(16) == 0 { NO_EXECUTE } else { 0 } | if random(40) == 0 { 1 << 51 } else { 0 }
+        };
+        match random(12) {
+            // The last level takes effect at once: nothing of it is kept.
+            0..=2 => r.word(leaves[random(3) as usize] + page * 8, (0x4_0000 + (random(16) << 12)) | bits(&mut random)),
+            3 => {
+                r.word(root, (root + 0x1000) | bits(&mut random) & !(1 << 51));
+                r.word(root + 0x1000, directory | bits(&mut random));
+                let large = if random(6) == 0 { PAGE_SIZE } else { 0 };
+                r.word(directory + which * 8, if large == 0 { leaves[random(3) as usize] } else { 0 } | large | bits(&mut random));
+                b.flush(&s, tlb::invlpg(va, 0));
+            }
+            _ => {
+                let access = Access {
+                    kind: [Operation::Read, Operation::Write, Operation::Fetch][random(3) as usize],
+                    by: [By::Supervisor, By::User][random(2) as usize],
+                };
+                let paging = b.paging(&s);
+                let answer = b.shortcuts.find(memory, &paging, va, access);
+                let before = all();
+                let outcome = walk(&mut &*memory, &paging, va, access);
+                let after = all();
+                match (answer, outcome) {
+                    (Some(page), _) => {
+                        assert_eq!((outcome, before == after), (Outcome::Mapped(page), true), "step {step}: {access:?} to {va:#x}");
+                        found += 1;
+                    }
+                    // Some bit was missing in the tables, and is there now.
+                    (None, Outcome::Mapped(page)) if page.size == Size::Small => {
+                        assert_eq!(b.shortcuts.find(memory, &paging, va, access), Some(page), "step {step}");
+                        left += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(found > 10_000 && left > 1_000, "{found} {left}");
 }
 
 #[test]
@@ -440,9 +516,12 @@ fn the_apics_msrs_and_its_timer() {
     b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_X2APIC | BASE_BSP).expect("x2APIC mode");
     assert_eq!(b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_BSP), Err(REFUSED), "not back in one step");
     b.msr_write(0x80f, 0x1ff).expect("on");
-    // An IPI to the other vCPU, and one to itself.
+    // An IPI to the other vCPU, whose APIC takes none until it is on, and one to itself.
     b.msr_write(0x830, 1 << 32 | 0x4040).expect("sent");
-    assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, irq::request::MAIL]);
+    assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, 0]);
+    r.bus(1).apic_write(APIC_SVR, &0x1ff_u32.to_le_bytes());
+    b.msr_write(0x830, 1 << 32 | 0x4040).expect("sent");
+    assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, request::MAIL]);
     b.msr_write(0x83f, 0x41).expect("sent");
     b.irq.collect(&r.inner.mail[0]);
     assert_eq!(b.irq.take(&s), Some(emu_x86cpu::Event::Interrupt(0x41)));
@@ -466,7 +545,7 @@ fn the_apics_msrs_and_its_timer() {
 
 #[test]
 fn a_block_that_did_something_else_is_noticed() {
-    use crate::check::Trace;
+    use crate::check::{Short, Trace, Verdict};
     use emu_x86run::Left;
 
     // add rax, rbx; mov [0x9000], rax; or ecx, [0x9000]; mov edx, [0xd0000000]; jmp to itself
@@ -483,27 +562,114 @@ fn a_block_that_did_something_else_is_noticed() {
     (s.rip, s.gpr[0], s.gpr[3], s.gpr[1]) = (0x8000, 0xff, 0x1_0000_0001, 0x30);
     let trace = Trace::new(&s, &mut b);
     assert_eq!((r.peek(0x9000), r.devices.seen()), (0, vec![]), "nobody saw that");
-    let wrong = |s: &CpuState| trace.wrong(s, &r.inner.memory, &Left::Interpret);
+    let compare = |s: &CpuState| trace.compare(s, &r.inner.memory, &Left::Interpret);
 
-    assert_eq!(wrong(&s), None, "it may stop before the first");
+    assert_eq!(compare(&s), Verdict::Same, "it may stop before the first");
     for at in [0x8003u64, 0x800b, 0x8012] {
         emu_x86interp::turn(&mut s, &mut b, &emu_x86dec::Model::ANDROID).expect("no shutdown");
-        assert_eq!((s.rip, wrong(&s)), (at, None));
+        assert_eq!((s.rip, compare(&s)), (at, Verdict::Same));
     }
     assert_eq!((s.gpr[1], r.peek(0x9000)), (0x130, 0x1_0000_0100));
     // OR leaves AF open (SDM 2B), and nothing else.
     s.rflags ^= rflags::AF;
-    assert_eq!(wrong(&s), None);
+    assert_eq!(compare(&s), Verdict::Same);
     let changes: [fn(&mut CpuState); 5] =
         [|s| s.gpr[9] ^= 1, |s| s.rflags ^= rflags::ZF, |s| s.fpu.0[175] ^= 1, |s| s.rip = 0x800b, |s| s.rflags ^= rflags::IF];
     for (n, change) in changes.iter().enumerate() {
         let mut other = s.clone();
         change(&mut other);
-        assert!(wrong(&other).is_some(), "change {n}");
+        assert!(matches!(compare(&other), Verdict::Wrong(_)), "change {n}");
     }
     r.word(0x9000, 0x1_0000_0101);
-    assert!(wrong(&s).is_some_and(|w| w.starts_with("memory at 9000")));
+    assert!(matches!(compare(&s), Verdict::Wrong(w) if w.starts_with("memory at 9000")));
     // Past the device it doesn't know.
     s.rip = 0x801a;
-    assert_eq!(wrong(&s), None);
+    assert_eq!(compare(&s), Verdict::Partly(Short::Reach));
+}
+
+/// The interpreter follows a `rep stos` for a few pages only, and generated code is done with it: that counts as checked in part.
+#[test]
+fn a_long_rep_is_checked_in_part_and_says_so() {
+    use crate::check::{Short, Trace, Verdict};
+    use emu_x86run::Left;
+
+    // rep stosb; jmp to itself
+    let (r, mut s) = (Rig::new(1), kernel());
+    let mut b = r.bus(0);
+    assert!(b.memory.write(0x8000, &[0xf3, 0xaa, 0xeb, 0xfe]));
+    (s.rip, s.gpr[7], s.gpr[1]) = (0x8000, 0x1_0000, 0x1_0000);
+    let trace = Trace::new(&s, &mut b);
+    let compare = |s: &CpuState| trace.compare(s, &r.inner.memory, &Left::Interpret);
+    let mut done = s.clone();
+    (done.rip, done.gpr[7], done.gpr[1]) = (0x8002, 0x2_0000, 0);
+    assert_eq!(compare(&done), Verdict::Partly(Short::Rep));
+    // Still in it, further than the trace.
+    (done.rip, done.gpr[7], done.gpr[1]) = (0x8000, 0x1_f000, 0x1000);
+    assert_eq!(compare(&done), Verdict::Partly(Short::Rep));
+    // Not a byte of it: as it began.
+    assert_eq!(compare(&s), Verdict::Same);
+    done.gpr[1] = s.gpr[1] + 1;
+    assert!(matches!(compare(&done), Verdict::Wrong(_)), "the count only goes down");
+}
+
+/// `rep movsb` asks for several bytes at once. A dirty bit without a store tells the guest of one that never was.
+#[test]
+fn a_move_whose_load_faults_leaves_the_destination_clean() {
+    let r = Rig::new(1);
+    let (from, to) = (0x2_0000, 0x3_0000);
+    let entry = |at: u64| TABLE + (at >> 12) * 8;
+    let mut bus = r.bus(0);
+    bus.enter();
+    let insn = emu_x86dec::decode(r.inner.decodes, emu_x86dec::Mode::Bits64, &[0xf3, 0xa4], 0x8000).expect("rep movsb");
+    let start = |s: &mut CpuState| (s.gpr[1], s.gpr[6], s.gpr[7]) = (64, from, to);
+    for there in [false, true] {
+        r.word(entry(from), from | if there { ALL } else { 0 });
+        let mut s = kernel();
+        start(&mut s);
+        bus.flush(&s, Flush::All);
+        assert_eq!(emu_x86interp::step(&mut s, &mut bus, &insn).is_ok(), there);
+        assert_eq!((s.gpr[1] == 0, r.peek(entry(to)) & DIRTY != 0), (there, there));
+    }
+}
+
+/// See [`Irq::refused`]: by each way that the guest turns its APIC off.
+#[test]
+fn a_level_interrupt_in_the_mail_outlives_the_apic() {
+    let message = Message { vector: 0x61, dest: 0, logical: false, delivery: 0, level: true };
+    let on = |b: &mut Bus<'_>| b.apic_write(APIC_SVR, &0x1ff_u32.to_le_bytes());
+    for by_msr in [false, true] {
+        let r = Rig::new(1);
+        let mut b = r.bus(0);
+        if by_msr {
+            b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_BSP | BASE_X2APIC).expect("x2APIC mode");
+            b.msr_write(X2APIC_SVR, 0x1ff).expect("the APIC on");
+        } else {
+            on(&mut b);
+        }
+        assert!(irq::send_message(&r.inner.mail, message));
+        if by_msr {
+            b.msr_write(X2APIC_SVR, 0xff).expect("and off");
+        } else {
+            b.apic_write(APIC_SVR, &0xff_u32.to_le_bytes());
+        }
+        b.irq.collect(&r.inner.mail[0]);
+        b.end_refused();
+        assert_eq!(b.irq.lapic.pending(), None);
+        assert!(!r.devices.seen().iter().any(|(what, ..)| *what == 'e'), "it is requested, and ends later");
+        if by_msr {
+            b.msr_write(X2APIC_SVR, 0x1ff).expect("and on");
+        } else {
+            on(&mut b);
+        }
+        assert_eq!(b.irq.lapic.pending(), Some(0x61));
+    }
+    // It was sent when the APIC was on, and is found when it is off.
+    let r = Rig::new(1);
+    let mut b = r.bus(0);
+    on(&mut b);
+    r.inner.mail[0].post(emu_lapic::Delivery::Fixed, 0x61, true);
+    b.irq.change().svr = 0xff;
+    b.irq.collect(&r.inner.mail[0]);
+    b.end_refused();
+    assert_eq!(r.devices.seen(), [('e', 0x61, vec![])]);
 }

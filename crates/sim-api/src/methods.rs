@@ -1337,7 +1337,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
          with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
          fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
-         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have, and a swipe or a node action waits for nothing): \
+         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have), a `launchApp` until the app's window shows (5 s at most) and then holds still, and a swipe until the screen does (2.5 s at most, #4982); a node action waits for nothing: \
          `wait_settled` is its embedded gate, 1 s and 1.5 s while only text ticks, `{timeout_ms}` raises it to 3000 at most (3.5 s on a ticking screen; the extension follows the budget and can't be named) and `false` (or `{timeout_ms: 0}`) skips it; a double tap's two taps go out with nothing between them and the wait comes after the second; \
          `retry_if_no_change` (default false) taps once more when a tap changed nothing (Android; skipped on iOS, as in AutoMobile); `system_alerts` (default: the device's `system_alert_policy`) answers system alerts before and \
          after every acting step (#4471). A step's calls show what they did (settle, retry, system_alerts). \
@@ -2172,7 +2172,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waveform's steps), repeat?, played_ms? (how long it ran), status? (finished, cancelled_by_user, ignored_background...), \
          usage?, package?, uid?, reason?}. Read from the vibrator service's history (`dumpsys vibrator_manager`, API 30: \
          `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
-         since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
+         since?, count?, collapsed?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. From API 35 the service keeps only a \
+         number for the middle of a run of one repeated vibration: it is collapsed_before on the event that ends the run, collapsed is their \
+         sum, and neither is in count. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
          binary. Not on iOS yet (#2948's in-process shim)",
     ),
     (

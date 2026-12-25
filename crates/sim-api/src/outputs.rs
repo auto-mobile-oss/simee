@@ -929,10 +929,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "haptics",
-        r#"{recording: boolean, since?: string, count?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
+        r#"{recording: boolean, since?: string, count?: number, collapsed?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
             kind: "oneshot"|"waveform"|"predefined"|"composed"|"other", source: "vibrator_service", duration_ms: number|null,
             amplitude: number|null, effect?: string, pattern?: [{duration_ms: number, amplitude: number|null}], repeat?: number,
-            played_ms?: number, status?: string, usage?: string, package?: string, uid?: number, reason?: string}],
+            played_ms?: number, status?: string, usage?: string, package?: string, uid?: number, reason?: string, collapsed_before?: number}],
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
@@ -1458,8 +1458,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
-            device?: string, skip_reason?: string, source?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
-            steps: [{index: number, tool: string, status: string, attempts: number, error?: string, skip_reason?: string}]}}]}"#,
+            device?: string, skip_reason?: string, source?: string, ignored?: [string], section?: {lock: string, device_count: number,
+            wait_ms: number, hold_ms: number, steps: [{index: number, tool: string, status: string, attempts: number, error?: string,
+            skip_reason?: string, ignored?: [string]}]}}]}"#,
     ),
     (
         "plan_suite",

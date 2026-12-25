@@ -393,8 +393,9 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let warning = d.adb(android)?.clear_stale_wrap(package)?;
             let l = d.adb(android)?.launch(package, restart)?;
             let mut answer = json!({"pid": l.pid, "activity": l.activity});
-            if let Some(w) = warning {
-                answer["warnings"] = json!([w]);
+            let warnings: Vec<String> = warning.into_iter().chain(no_process(package, l.pid)).collect();
+            if !warnings.is_empty() {
+                answer["warnings"] = json!(warnings);
             }
             Ok(answer)
         }
@@ -490,6 +491,13 @@ fn launch_request<'a>(p: &'a Value) -> Result<LaunchRequest<'a>, String> {
     Ok(LaunchRequest { package, restart, intent, backtraces })
 }
 
+/// What `launch` says of an app that started and has no process left, with no crash logged (#5128).
+fn no_process(package: &str, pid: Option<u32>) -> Option<String> {
+    pid.is_none().then(|| {
+        format!("{package} started, but has no process: it ended by itself, or runs in one that isn't named for it (`logs` may say why)")
+    })
+}
+
 /// The optional `user` of `uninstall` and `terminate`: an id, `current` or `all`.
 fn user_param(p: &Value) -> Result<Option<sim_core::intent::User>, String> {
     p.get("user").filter(|v| !v.is_null()).map(sim_core::intent::User::parse).transpose()
@@ -520,22 +528,32 @@ fn launch_intent(
     (wait, named): (bool, Option<String>),
     p: &Value,
 ) -> Result<Value, String> {
+    let user = user_param(p)?;
     let start = |adb: &sim_android::apps::Adb,
                  send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
-        let component = match &named {
-            Some(c) => c.clone(),
-            None => adb.launcher_activity(package)?,
+        let (component, leanback) = match &named {
+            Some(c) => (c.clone(), false),
+            None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback))?,
         };
-        let intent = sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&component, p))?;
-        if restart {
-            adb.terminate(package)?;
+        let mut params = sim_core::launch::intent_params(&component, p);
+        if leanback {
+            params["categories"] = json!(["android.intent.category.LEANBACK_LAUNCHER"]);
         }
+        let intent = sim_core::intent::Intent::parse(&params)?;
+        if restart {
+            adb.terminate_for(package, user.as_ref())?;
+        }
+        let since = std::time::Instant::now();
         send(adb, &intent)?;
-        let pid = adb.wait_pid(&component)?;
+        let pid = adb.started_pid(&component, since)?;
         if wait {
             adb.wait_foreground(package, adb.deadlines.start)?;
         }
-        Ok(json!({"pid": pid, "activity": component}))
+        let mut answer = json!({"pid": pid, "activity": component});
+        if let Some(w) = no_process(package, pid) {
+            answer["warnings"] = json!([w]);
+        }
+        Ok(answer)
     };
     crate::backend::run(
         "launch",
@@ -5302,7 +5320,7 @@ mod tests {
             "{answer}"
         );
         let calls = adb.calls();
-        assert!(calls.iter().any(|c| c == "shell am force-stop com.example.app"), "{calls:?}");
+        assert!(calls.iter().any(|c| c == "shell am force-stop --user 0 com.example.app"), "the user asked for: {calls:?}");
         assert!(!calls.iter().any(|c| c.contains("am start")), "{calls:?}");
         let requests = agent.requests.lock().expect("requests").clone();
         let sent = requests.iter().find(|r| r["component"] == "com.example.app/.MainActivity").expect("the start reached the agent");

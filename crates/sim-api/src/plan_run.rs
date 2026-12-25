@@ -289,8 +289,8 @@ pub(crate) struct Request {
 /// The parameters `plan_run` hands the steps that act (#4465, #4471), as AutoMobile runs them:
 /// - `wait_settled`: after a `tap` only, AutoMobile's embedded gate, 1 s and half a second more on a
 ///   ticking screen. The call may raise it to 3 s (`{timeout_ms}`, as AutoMobile's per-call
-///   `settleTimeoutMs`, whose 0 skips the wait) or turn it off with `false`; a swipe or a node action
-///   is not followed by a wait, as in AutoMobile.
+///   `settleTimeoutMs`, whose 0 skips the wait) or turn it off with `false`. The runner itself waits
+///   so after a `launch` and a swipe ([`Port::hold_still`]); a node action isn't followed by a wait.
 /// - `retry_if_no_change`: a tap's, off unless the call turns it on.
 /// - `system_alerts`: around every acting step, the call's mode, else the device's policy.
 pub(crate) fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
@@ -614,6 +614,9 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
             if let Some(f) = &s.source {
                 o.insert("source".into(), json!(f));
             }
+            if !s.ignored.is_empty() {
+                o.insert("ignored".into(), json!(s.ignored));
+            }
             if !s.expectations.is_empty() {
                 let list: Vec<Value> = s
                     .expectations
@@ -644,6 +647,9 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
                         }
                         if let Some(r) = &n.skip_reason {
                             v["skip_reason"] = json!(r);
+                        }
+                        if !n.ignored.is_empty() {
+                            v["ignored"] = json!(n.ignored);
                         }
                         v
                     })
@@ -761,6 +767,9 @@ impl Port<'_> {
                     // or a node action is never sent twice).
                     // The wait after a pair that is retried comes after the last pair sent (`plan_run_pair.rs`).
                     "wait_settled" => method == "tap" && !after && self.pair.is_none(),
+                    // `ensure_checked` reads the toggle after its tap; a second tap would flip it back,
+                    // and `tap` refuses the two together (#5109).
+                    "retry_if_no_change" if args.contains_key("ensure_checked") => false,
                     _ => method == "tap" && !in_sequence,
                 };
                 if wanted {
@@ -834,6 +843,56 @@ impl Port<'_> {
     }
 }
 
+/// How long a `launch` gets to put the app's window on screen, before the wait for it to hold still.
+const APP_SHOWN_MS: u64 = 5000;
+
+/// How long a read of [`Port::hold_still`] may take to answer.
+const STILL_READ_MS: u64 = 1500;
+
+impl Port<'_> {
+    /// The wait after a `launch` or a swipe (#4982): until `app`'s window is on screen, then until two
+    /// reads agree, so the next step doesn't act on the screen before it. That is 2.5 s at most, or what
+    /// the run's `wait_settled` names, and `false` turns both waits off. The step has done its work: a wait that runs out, or a
+    /// screen that can't be read, doesn't fail it. A cancel ends the wait; the caller sees it.
+    fn hold_still(&mut self, app: Option<&str>) {
+        if !matches!(self.dispatch.platform(), Some(PlanPlatform::Android | PlanPlatform::Ios)) {
+            return;
+        }
+        let asked = self.around.get("wait_settled").map(|w| sim_core::act_settle::Options::parse(Some(w), false));
+        let Some(Ok(Some(mut options))) = asked else { return };
+        if options == sim_core::act_settle::Options::embedded() {
+            // The default is a tap's. A fling or a cold start takes longer to come to rest.
+            options.timeout_ms = sim_core::act_settle::DEFAULT_TIMEOUT_MS;
+        }
+        let read = |port: &mut Self| {
+            let bound = Duration::from_millis(STILL_READ_MS);
+            sim_android::ui::with_answer_limit(bound, || port.observe_within(None, "waiting for the screen to hold still"))
+        };
+        if let Some(app) = app {
+            let started = self.clock.now_ms();
+            loop {
+                let Ok(frame) = read(self) else { return };
+                let shown = |f: ObserveFrame| f.windows.iter().any(|w| w.app.as_deref() == Some(app) && w.root.is_some());
+                if frame_of(&frame).is_ok_and(shown) || self.clock.now_ms().saturating_sub(started) >= APP_SHOWN_MS {
+                    break;
+                }
+                self.clock.sleep_ms(options.poll_ms);
+            }
+        }
+        let port = std::cell::RefCell::new(self);
+        sim_core::act_settle::wait(
+            options,
+            || {
+                read(&mut port.borrow_mut()).map_err(|e| match e {
+                    PortError::Failed(m) | PortError::Interrupted(m) => m,
+                })
+            },
+            || port.borrow_mut().clock.now_ms(),
+            |ms| port.borrow_mut().clock.sleep_ms(ms),
+        );
+    }
+}
+
 /// An `observe` answer as the typed frame the resolver reads.
 fn frame_of(frame: &Value) -> Result<ObserveFrame, PortError> {
     ObserveFrame::from_value(frame).map_err(PortError::Failed)
@@ -878,8 +937,12 @@ impl StepPort for Port<'_> {
         self.pair_gap(method)?;
         let mut args = args;
         self.pair_start(method, &mut args)?;
+        let app = args.get("bundle_id").and_then(Value::as_str).filter(|_| method == "launch").map(str::to_owned);
         let answer = if self.is_pair_second(method) { self.pair_second(args) } else { self.send_bounded(method, args, None) };
         self.pair_first_sent(method, answer.is_ok());
+        if answer.is_ok() && matches!(method, "launch" | "swipe" | "scroll") {
+            self.hold_still(app.as_deref());
+        }
         if !self.watch.poll() {
             return answer.map_err(PortError::Failed);
         }
@@ -906,7 +969,20 @@ impl StepPort for Port<'_> {
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
         match resolve {
-            Resolve::Element { selector, stable, retry } => {
+            Resolve::Element { selector, checked: Some(on), .. } => {
+                // `tap` reads the toggle, taps it only when it is in the other state and checks that it flipped.
+                self.query(selector)?;
+                if self.exact {
+                    return Err(PortError::Failed(
+                        "`ensureChecked` finds its element as `tap` does: run the plan without `exact: true`".into(),
+                    ));
+                }
+                args.insert("selector".into(), Value::Object(selector.clone()));
+                args.insert("ensure_checked".into(), json!(on));
+                self.target = None;
+                Ok(())
+            }
+            Resolve::Element { selector, stable, retry, checked: None } => {
                 let query = self.query(selector)?;
                 // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
                 // only: elsewhere the tap goes as it would without them.
@@ -945,9 +1021,12 @@ impl StepPort for Port<'_> {
                     // it gets only what's left of the step's timeout, and gives way to a cancel.
                     let left = timeout_ms.saturating_sub(self.clock.now_ms().saturating_sub(start));
                     let frame = self.observe_within(Some(left), "waiting")?;
-                    match lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect) {
+                    let frame = frame_of(&frame)?;
+                    // A read without the app's elements doesn't show that this one is gone (#5111).
+                    let unread = frame.unread().filter(|_| *gone);
+                    match lookup::resolve(&frame, &query, Intent::Inspect) {
                         Ok(_) if !gone => return Ok(()),
-                        Err(lookup::Error::NotFound) if *gone => return Ok(()),
+                        Err(lookup::Error::NotFound) if *gone && unread.is_none() => return Ok(()),
                         // Several matches are still there, whichever is meant.
                         Err(lookup::Error::Ambiguous { .. }) if *gone => {}
                         // A selector that can't be used, or one that names several nodes, won't
@@ -956,6 +1035,12 @@ impl StepPort for Port<'_> {
                         Ok(_) | Err(_) => {}
                     }
                     if self.clock.now_ms().saturating_sub(start) >= *timeout_ms {
+                        if let Some(why) = unread {
+                            return Err(PortError::Failed(format!(
+                                "selector {}: not shown to be gone after {timeout_ms} ms: {why}",
+                                Value::Object(selector.clone())
+                            )));
+                        }
                         if *gone {
                             return Err(PortError::Failed(format!(
                                 "selector {}: still on screen after {timeout_ms} ms",

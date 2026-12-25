@@ -103,18 +103,23 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, action: Action, app: Opti
             dump.unparsed
         ));
     }
-    let events: Vec<Value> = mark
-        .since(&dump.events, &now)
-        .into_iter()
-        .filter(|(_, e)| app.is_none_or(|a| e.package.as_deref() == Some(a)))
-        .map(|(at, e)| e.json(at))
-        .collect();
+    let kept: Vec<_> =
+        mark.since(&dump.events, &now).into_iter().filter(|(_, e)| app.is_none_or(|a| e.package.as_deref() == Some(a))).collect();
+    let collapsed: u64 = kept.iter().map(|(_, e)| e.collapsed_before).sum();
+    if collapsed > 0 {
+        limits.push(format!(
+            "the vibrator service collapsed {collapsed} repeated vibration(s) to a number, on the event that ends each run (collapsed_before): \
+             they are not in events or count, and a run that began before start counts its earlier ones too"
+        ));
+    }
+    let events: Vec<Value> = kept.into_iter().map(|(at, e)| e.json(at)).collect();
     if action == Action::Stop {
         std::fs::remove_file(record).map_err(|e| format!("haptics: can't remove {}: {e}", record.display()))?;
     }
     let mut answer = json!({
         "recording": action == Action::Read,
         "count": events.len(),
+        "collapsed": collapsed,
         "events": events,
         "unparsed": dump.unparsed,
         "source": source,
@@ -268,6 +273,34 @@ mod tests {
         let err = apply(&g, Some(31), Action::Read, None, &record).expect_err("not count: 0");
         assert!(err.contains("2 history line") && err.contains("API level 31") && err.contains("startTime"), "{err}");
         assert!(record.exists(), "a failed read keeps the recording");
+    }
+
+    #[test]
+    fn repeats_the_service_collapsed_are_counted_for_the_app_that_played_them() {
+        let d = dir("collapsed");
+        let record = d.join(RECORD_FILE);
+        let row = |t: &str, app: &str| {
+            format!(
+                "      12-10 {t} |   effect |  finished | duration: 1ms | usage: TOUCH | {app} (uid=1, deviceId=0) | played: Step=1ms(amplitude=1.00)\n"
+            )
+        };
+        let dump = format!(
+            "  Aggregated vibration history:\n    TOUCH:\n{}      -> Skipping 98 aggregated entries, latest:\n{}{}",
+            row("16:54:48.000", "com.example.app"),
+            row("16:54:49.000", "com.example.app"),
+            row("16:54:50.000", "com.example.other")
+        );
+        let g = Guest::new("2026-12-10T16:54:47.000-0600", "2026-12-10T16:55:00.000-0600", Box::leak(dump.into_boxed_str()));
+        apply(&g, Some(35), Action::Start, None, &record).expect("start");
+        let read = |app| apply(&g, Some(35), Action::Read, app, &record).expect("read");
+        let all = read(None);
+        assert_eq!((all["count"].as_u64(), all["collapsed"].as_u64()), (Some(3), Some(98)), "{all}");
+        assert_eq!(all["events"][1]["collapsed_before"], 98);
+        assert!(all["limits"].to_string().contains("collapsed 98"), "{all}");
+        assert_eq!(read(Some("com.example.app"))["collapsed"], 98);
+        let other = read(Some("com.example.other"));
+        assert_eq!((other["count"].as_u64(), other["collapsed"].as_u64()), (Some(1), Some(0)));
+        assert!(!other["limits"].to_string().contains("collapsed_before"), "{other}");
     }
 
     #[test]
