@@ -72,8 +72,8 @@ fn compare(cases: u64) {
     assert!(more.is_empty(), "nothing compared of {more:?}");
 }
 
-/// F3 90 with REX.B: `pause` to Intel's CPUs, `xchg r8, rax` to AMD's. The guest's CPU is an Intel, so the decoder and
-/// generated code say `pause` on both.
+/// F3 90 with REX.B: `pause` to Intel's CPUs, `xchg r8, rax` to AMD's. The guest's CPU is an Intel, so the decoder says
+/// `pause` on both: the interpreter runs it as one, and the generator leaves it to the interpreter.
 #[test]
 fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
     let Some(mut kvm) = kvm() else { return };
@@ -82,8 +82,9 @@ fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
         let real = kvm.run_one(&case);
         println!("{}: {code} leaves rax {} and r8 {}", host_cpu(), real.gpr[0], real.gpr[8]);
         assert_eq!((real.gpr[0], real.gpr[8]), if is_amd() { (2, 1) } else { (1, 2) }, "{code}");
-        let ours = Generated::new().run_one(&case);
+        let ours = Interpreter::new(40).run_one(&case);
         assert_eq!((ours.end, ours.gpr[0], ours.gpr[8]), (real.end, 1, 2), "{code}");
+        assert_eq!(Generated::new().run_one(&case).end, End::Unsupported("no generated code for Pause".into()), "{code}");
     }
 }
 

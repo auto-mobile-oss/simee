@@ -284,14 +284,10 @@ fn invpcid<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exc
     Ok(())
 }
 
-/// What SYSCALL and its kin load without reading a descriptor: from 0 to 4 GiB, with `selector`'s RPL as
-/// the CPL.
-fn flat(selector: u16, attrs: u16) -> Segment {
-    Segment { selector, attrs: attrs | (selector & 3) << 5, limit: u32::MAX, base: 0 }
-}
-
-/// CS from the selector `code` with these attributes, and SS from `stack`.
+/// What SYSCALL and its kin load without reading a descriptor: CS from the selector `code` with these attributes, and SS
+/// from `stack`, both from 0 to 4 GiB. CS's RPL is the CPL, whatever SS's is.
 fn set_flat(s: &mut CpuState, code: u16, attrs: u16, stack: u16) {
+    let flat = |selector, attrs| Segment { selector, attrs: attrs | (code & 3) << 5, limit: u32::MAX, base: 0 };
     s.seg[seg::CS] = flat(code, attrs);
     s.seg[seg::SS] = flat(stack, DATA);
 }
@@ -307,8 +303,9 @@ fn syscall(s: &mut CpuState, insn: &Insn) -> Result<(), Exception> {
     s.gpr[11] = s.rflags & !rflags::RF;
     s.rflags = rflags::fixed(s.rflags & !s.msr.sfmask);
     s.rip = s.msr.lstar;
-    let code = (s.msr.star >> 32) as u16 & !3;
-    set_flat(s, code, CODE64, code.wrapping_add(8));
+    // Only CS loses STAR's RPL (SDM 2B, SYSCALL).
+    let code = (s.msr.star >> 32) as u16;
+    set_flat(s, code & !3, CODE64, code.wrapping_add(8));
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
-use emu_x86cpu::{CpuModel, CpuState, Exception, rflags, seg, vector};
+use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step};
@@ -141,10 +141,10 @@ impl Env for Machine {
     fn flush(&mut self, _: &CpuState, _: Flush) {
         unreachable!()
     }
-    fn tsc(&mut self) -> u64 {
+    fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
-    fn set_tsc_offset(&mut self, _: u64) {
+    fn tsc(&mut self) -> u64 {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
@@ -195,8 +195,11 @@ impl Generated {
         let ram = Arc::new(GuestRam::new(0, layout::ram_len(1)).expect("RAM"));
         let mut memory = Physical(ram.clone());
         layout::build(&mut memory, 1);
+        let mut area = Area::new(&offered()).expect("an area");
+        // None waits here, so a `popfq` that sets IF is generated code's.
+        area.hold_interrupt(false);
         Generated {
-            area: Area::new(&offered()).expect("an area"),
+            area,
             code: CodeMemory::new(CODE).expect("code memory"),
             memory: Memory::new(ram),
             machine: Machine { memory, model: cpu_model(40), vector: Vector::new(&offered()).expect("stub memory") },
@@ -240,6 +243,16 @@ impl Generated {
                 self.area.registers_mut().rip = insn.next_pc();
                 return End::Vector { vector: vector::BP, code: None, address: None };
             }
+            // `popfq` turned one of these on. A single step traps after the instruction that began with it (SDM 3A 19.3.1.4).
+            let trap = s.rflags & rflags::TF != 0;
+            if trap || s.code_mode().has(CodeMode::ALIGN) {
+                match self.step(&insn) {
+                    Some(e) => return self.fault(e),
+                    // A trap's frame has no RF.
+                    None if trap => return End::Vector { vector: vector::DB, code: None, address: None },
+                    None => continue,
+                }
+            }
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
             if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
@@ -259,6 +272,8 @@ impl Generated {
                     None => continue,
                 }
             };
+            // The next instruction turns it off, and blocks don't: after one iteration that the interpreter made it is on.
+            self.area.registers_mut().rflags &= !rflags::RF;
             let mut left = self.area.run(&self.code, &self.memory, &self.table, block);
             while let Left::Miss { va, access } = left {
                 let Ok(page) = self.machine.page(&s, va, access) else { break };

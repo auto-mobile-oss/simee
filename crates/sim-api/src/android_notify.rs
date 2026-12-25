@@ -244,6 +244,7 @@ mod tests {
         assert_eq!(
             f.adb.calls(),
             [
+                "shell pm list packages com.example.app",
                 "shell am broadcast -a 'com.example.PING' -p com.example.app --ez 'b' false --ef 'f' 1.5 --ei 'i' 7 --el 'l' 5000000000 --esn 'n' --es 's' 'v'",
                 "shell am broadcast -a 'com.example.PING'",
                 "shell am broadcast -a 'android.intent.action.BOOT_COMPLETED'",
