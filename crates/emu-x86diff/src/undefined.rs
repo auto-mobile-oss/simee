@@ -2,9 +2,10 @@
 //! instruction's "Flags Affected" unless noted.
 
 use emu_x86cpu::rflags::{AF, CF, OF, PF, SF, ZF};
-use emu_x86dec::{Insn, Op, Operand, Reg};
+use emu_x86dec::{Insn, Mem, Op, Operand, Reg};
 
 use crate::case::Case;
+use crate::outcome::{End, Outcome};
 
 /// Which bits of the registers two correct CPUs may differ in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -12,8 +13,8 @@ pub struct Undefined {
     pub flags: u64,
     /// By general register.
     pub gpr: [u64; 16],
-    /// What it stored.
-    pub memory: bool,
+    /// The operand it stored to.
+    pub memory: Option<Mem>,
 }
 
 impl Undefined {
@@ -21,14 +22,15 @@ impl Undefined {
         Undefined {
             flags: self.flags | other.flags,
             gpr: std::array::from_fn(|n| self.gpr[n] | other.gpr[n]),
-            memory: self.memory | other.memory,
+            memory: other.memory.or(self.memory),
         }
     }
 }
 
 const ALL: u64 = CF | PF | AF | ZF | SF | OF;
 
-/// What `insn` leaves undefined. `cl` is CL before it, when that is known.
+/// What `insn` leaves undefined. `cl` is CL before it, when that is known. BSF and BSR's destination is in it, which
+/// only a source of 0 leaves undefined: [`after`] knows.
 pub fn by(insn: &Insn, cl: Option<u8>) -> Undefined {
     let mut out = Undefined::default();
     let bits = match insn.operand(0) {
@@ -102,7 +104,8 @@ pub fn by(insn: &Insn, cl: Option<u8>) -> Undefined {
 fn forget(out: &mut Undefined, insn: &Insn, bits: u32) {
     match insn.operand(0) {
         Some(Operand::Reg(r)) => out.gpr[r.number()] |= if bits >= 64 { u64::MAX } else { (1 << bits) - 1 },
-        _ => out.memory = true,
+        Some(Operand::Mem(m)) => out.memory = Some(m),
+        _ => {}
     }
 }
 
@@ -118,38 +121,95 @@ fn defines(insn: &Insn, undefined: u64) -> u64 {
     (f.written | f.cleared | f.set) & !undefined
 }
 
-/// What may differ when `case` ended at `rip`: 1 past the `int3` when `ran_out`, else the instruction that
-/// faulted. A branch may have led there as well, and only the registers would tell: with one, it is
-/// everything any of the instructions before it may have left too.
-pub fn after(case: &Case, rip: u64, ran_out: bool) -> Undefined {
-    let end = if ran_out { rip.wrapping_sub(1) } else { rip };
+/// What may differ when the CPU ended `case` as `cpu` says: at the instruction that faulted, or 1 past the `int3`. A
+/// branch may have led there as well, and only the registers would tell: with one, it is everything any of the
+/// instructions before it may have left too.
+pub fn after(case: &Case, cpu: &Outcome) -> Undefined {
+    let ran_out = matches!(cpu.end, End::Vector { vector: 3, .. });
+    let end = if ran_out { cpu.rip.wrapping_sub(1) } else { cpu.rip };
     let mut now = Undefined::default();
     let mut left = Undefined::default();
-    for (n, insn) in case.instructions().iter().enumerate() {
+    let insns = case.instructions();
+    for (n, insn) in insns.iter().enumerate() {
         if insn.pc() == end {
             return now.or(left);
         }
-        let new = by(insn, (n == 0).then_some(case.gpr[1] as u8));
+        let mut new = by(insn, (n == 0).then_some(case.gpr[1] as u8));
+        // "If the content of the source operand is 0, the content of the destination operand is undefined", and only then
+        // is ZF set (SDM 2A, BSF and BSR). ZF at the end still tells when nothing after changes it.
+        if scans(insn) && cpu.rflags & ZF == 0 && !insns[n + 1..].iter().any(changes_zf) {
+            new.gpr = [0; 16];
+        }
         now = Undefined { flags: now.flags & !defines(insn, new.flags), ..now }.or(new);
         if insn.ends_block() {
             left = left.or(now);
         }
     }
-    if end == case.end() { now.or(left) } else { left }
+    if end == case.end() { now.or(left) } else { left.or(stray(case, &insns, end)) }
 }
 
-/// Whether an instruction could use what an earlier one left undefined: such a case has no right answer.
+/// The flags that instructions leave undefined which only a jump into the middle of one of `insns` finds, where they lead
+/// to `end`: the last may take the `int3`s after the case for its operand, and so end where none of the case does.
+fn stray(case: &Case, insns: &[Insn], end: u64) -> Undefined {
+    let mut flags = 0;
+    if (case.at..=case.end() + emu_x86dec::MAX_LEN as u64).contains(&end) {
+        for at in (1..case.code.len()).filter(|&at| insns.iter().all(|i| i.pc() != case.at + at as u64)) {
+            let found = case.instructions_from(at);
+            if let Some(n) = found.iter().position(|i| i.pc() + i.len() as u64 == end) {
+                flags |= found[..=n].iter().fold(0, |all, i| all | by(i, None).flags);
+            }
+        }
+    }
+    Undefined { flags, ..Undefined::default() }
+}
+
+fn scans(insn: &Insn) -> bool {
+    matches!(insn.op(), Op::Bsf | Op::Bsr)
+}
+
+fn changes_zf(insn: &Insn) -> bool {
+    let f = insn.flags();
+    (f.written | f.cleared | f.set | f.undefined) & ZF != 0
+}
+
+/// Whether `insn` is sure to leave alone the registers in `gpr` and ZF: one of those that use nothing but the operands
+/// they name.
+pub fn leaves_alone(insn: &Insn, gpr: &[u64; 16]) -> bool {
+    use Op::*;
+    let explicit = matches!(insn.op(), Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Not | Bswap | Nop | Movnti | Crc32)
+        || matches!(insn.op(), Rol | Ror | Rcl | Rcr | Bt | Bts | Btr | Btc);
+    let uses = |r: Reg| r.is_gpr() && gpr[r.full_register().number()] != 0;
+    explicit
+        && !changes_zf(insn)
+        && !insn.operands().any(|o| match o {
+            Operand::Reg(r) => uses(r),
+            Operand::Mem(m) => m.base.is_some_and(uses) || m.index.is_some_and(uses),
+            _ => false,
+        })
+}
+
+/// Whether an instruction could use what an earlier one left undefined: such a case has no right answer. After BSF and
+/// BSR nothing may touch the destination or ZF, which says whether there is one ([`after`]).
 pub fn is_used(insns: &[Insn]) -> bool {
     let mut undefined = 0;
-    let mut registers = false;
+    // The registers a BSF or BSR may have left undefined, and whether something else left more than flags so.
+    let mut scanned = [0; 16];
+    let mut lost = false;
     for insn in insns {
         // `syscall` copies RFLAGS to R11.
-        if undefined != 0 && (insn.flags().read & undefined != 0 || matches!(insn.op(), Op::Syscall | Op::Int | Op::Into)) || registers {
+        if undefined != 0 && (insn.flags().read & undefined != 0 || matches!(insn.op(), Op::Syscall | Op::Int | Op::Into))
+            || lost
+            || scanned != [0; 16] && !leaves_alone(insn, &scanned)
+        {
             return true;
         }
         let new = by(insn, None);
         undefined = undefined & !defines(insn, new.flags) | new.flags;
-        registers |= new.gpr != [0; 16] || new.memory;
+        if scans(insn) {
+            scanned = std::array::from_fn(|n| scanned[n] | new.gpr[n]);
+        } else {
+            lost |= new.gpr != [0; 16] || new.memory.is_some();
+        }
     }
     false
 }
@@ -188,9 +248,9 @@ mod tests {
         assert_eq!(flags(&[0xc1, 0xc0, 2], None), OF);
         // shld ax, cx, 17: the destination as well.
         let insn = case(&[0x66, 0x0f, 0xa4, 0xc8, 17]).instructions()[0];
-        assert_eq!(by(&insn, None), Undefined { flags: ALL, gpr: std::array::from_fn(|n| if n == 0 { 0xffff } else { 0 }), memory: false });
+        assert_eq!(by(&insn, None), Undefined { flags: ALL, gpr: std::array::from_fn(|n| if n == 0 { 0xffff } else { 0 }), memory: None });
         // shld [rax], cx, 17
-        assert!(by(&case(&[0x66, 0x0f, 0xa4, 0x08, 17]).instructions()[0], None).memory);
+        assert!(by(&case(&[0x66, 0x0f, 0xa4, 0x08, 17]).instructions()[0], None).memory.is_some());
     }
 
     /// iced's table agrees, wherever the answer doesn't depend on a count.
@@ -241,6 +301,10 @@ mod tests {
 
     #[test]
     fn a_later_instruction_defines_flags_again_only_if_it_ran() {
+        let after = |case: &Case, rip, ran_out| {
+            let end = End::Vector { vector: if ran_out { 3 } else { 14 }, code: None, address: None };
+            after(case, &Outcome { rip, ..Outcome::only(end) })
+        };
         // and eax, ecx; add eax, ecx; mov eax, [0]
         let case = case(&[0x21, 0xc8, 0x01, 0xc8, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
         assert_eq!(after(&case, case.at, false).flags, 0);
@@ -254,9 +318,33 @@ mod tests {
         // and eax, ecx; loop to the end; add eax, ecx: the loop may skip the add.
         let skips = self::case(&[0x21, 0xc8, 0xe2, 0x02, 0x01, 0xc8]);
         assert_eq!(after(&skips, skips.end() + 1, true).flags, AF);
+        // jmp 1, into a mov of 16 bits whose last byte is test eax, imm32's first: that ends 4 bytes past the case, and no
+        // other place there has anything to do with it.
+        let into = self::case(&[0xeb, 0x03, 0x66, 0xb8, 0x00, 0xa9]);
+        assert_eq!(after(&into, into.end() + 5, true).flags, AF);
+        assert_eq!((after(&into, into.end() + 4, true).flags, after(&into, into.end() + 6, true).flags), (0, 0));
         // and eax, ecx; lahf
         assert!(is_used(&self::case(&[0x21, 0xc8, 0x9f]).instructions()));
-        // bsf eax, ecx; nop: what it left in eax might be used.
-        assert!(is_used(&self::case(&[0x0f, 0xbc, 0xc1, 0x90]).instructions()));
+    }
+
+    #[test]
+    fn a_bit_scans_destination_is_undefined_only_for_a_source_of_0() {
+        let used = |code: &[u8]| is_used(&case(code).instructions());
+        // bsf eax, ecx, then nop; mov edx, eax; mov [rax], edx; cdq; add edx, ecx; mov edx, ecx
+        assert!(!used(&[0x0f, 0xbc, 0xc1, 0x90]));
+        assert!(used(&[0x0f, 0xbc, 0xc1, 0x89, 0xc2]) && used(&[0x0f, 0xbc, 0xc1, 0x89, 0x10]) && used(&[0x0f, 0xbc, 0xc1, 0x99]));
+        assert!(used(&[0x0f, 0xbc, 0xc1, 0x01, 0xca]) && !used(&[0x0f, 0xbc, 0xc1, 0x89, 0xca]));
+        // bswap ax; nop
+        assert!(used(&[0x66, 0x0f, 0xc8, 0x90]));
+        let left = |code: &[u8], rflags| {
+            let case = case(code);
+            let end = End::Vector { vector: 3, code: None, address: None };
+            after(&case, &Outcome { rip: case.end() + 1, rflags, ..Outcome::only(end) }).gpr[0]
+        };
+        for scan in [&[0x0f, 0xbc, 0xc1][..], &[0x0f, 0xbd, 0xc1], &[0x0f, 0xbc, 0xc1, 0x89, 0xca]] {
+            assert_eq!((left(scan, 0), left(scan, ZF)), (0, u64::MAX));
+        }
+        // Another instruction's ZF says nothing: bsf eax, ecx; add edx, ecx.
+        assert_eq!(left(&[0x0f, 0xbc, 0xc1, 0x01, 0xca], 0), u64::MAX);
     }
 }

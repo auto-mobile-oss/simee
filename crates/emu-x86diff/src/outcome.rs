@@ -24,6 +24,8 @@ pub enum End {
     Hang,
     /// The engine can't run it.
     Unsupported(String),
+    /// The engine failed: a mistake in it, whatever the other one says.
+    Panic(String),
 }
 
 /// The registers a system instruction changes. Only for a case that ran alone.
@@ -41,6 +43,15 @@ pub struct System {
     pub dr: [u64; 6],
     /// STAR, LSTAR, CSTAR, FMASK, KERNEL_GS_BASE, SYSENTER_CS, SYSENTER_ESP, SYSENTER_EIP and PAT.
     pub msrs: [u64; 9],
+    pub cr8: u64,
+    /// DS, ES, FS and GS whole, as [`visible`] has them: what the CPU read of the descriptor and keeps to itself.
+    pub data: [Segment; 4],
+}
+
+/// A data segment register without what nothing can read: one that isn't there has only its selector. Some CPUs clear
+/// the rest when a null selector is loaded, some keep it. FS and GS keep a base even so, which [`Outcome`] has.
+pub fn visible(s: Segment) -> Segment {
+    if s.present() { s } else { Segment { selector: s.selector, ..Segment::default() } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +70,8 @@ pub struct Outcome {
     /// What it wrote to ports, in order.
     pub ports: Vec<(u16, Vec<u8>)>,
     pub system: Option<Box<System>>,
+    /// KVM ran an instruction of it in software: this isn't the CPU's answer.
+    pub emulated: bool,
 }
 
 /// What every port reads as, on every engine: a byte that depends on the port.
@@ -81,7 +94,20 @@ impl Outcome {
             writes: Vec::new(),
             ports: Vec::new(),
             system: None,
+            emulated: false,
         }
+    }
+
+    /// What it left at `at`, in a page the case can reach.
+    pub fn byte(&self, case: &Case, at: u64) -> Option<u8> {
+        let at = layout::home(at);
+        let run = self.writes.iter().find(|(from, bytes)| at.wrapping_sub(*from) < bytes.len() as u64);
+        run.map(|(from, bytes)| bytes[(at - from) as usize]).or_else(|| case.byte(at))
+    }
+
+    /// Whether it ended with an invalid opcode.
+    pub fn is_undefined(&self) -> bool {
+        matches!(self.end, End::Vector { vector: emu_x86cpu::vector::UD, .. })
     }
 }
 
@@ -103,6 +129,9 @@ impl std::fmt::Display for Outcome {
         }
         for (at, bytes) in &self.writes {
             write!(f, " mem={at:x}:{}", hex(bytes))?;
+        }
+        if self.emulated {
+            write!(f, "; KVM emulated an instruction")?;
         }
         Ok(())
     }
@@ -235,6 +264,7 @@ impl Slot {
             writes: Vec::new(),
             ports: Vec::new(),
             system: None,
+            emulated: false,
         }
     }
 

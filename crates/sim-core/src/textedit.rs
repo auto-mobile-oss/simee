@@ -47,7 +47,7 @@ impl TypeMode {
             "keys" => Ok(Self::Keys),
             "paste" => Ok(Self::Paste),
             "auto" => Ok(Self::Auto),
-            other => Err(format!("`mode` is keys, paste or auto, not {other:?}")),
+            other => Err(format!("`mode` is keys, paste or auto (Android: ime or ime_keys too), not {other:?}")),
         }
     }
 

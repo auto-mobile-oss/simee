@@ -8,6 +8,7 @@
 //! ```
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use emu_x86dec::Mode;
@@ -15,11 +16,13 @@ use simee_emu_x86diff::campaign::Plan;
 use simee_emu_x86diff::forms::Group;
 
 fn main() -> ExitCode {
-    // An instruction the interpreter doesn't have yet is counted in the report, not told each time.
+    // An instruction the interpreter doesn't have yet is counted in the report, not told each time. Of real panics the
+    // first few are enough: each is a difference in the report too.
     let usual = std::panic::take_hook();
+    let told = AtomicUsize::new(0);
     std::panic::set_hook(Box::new(move |panic| {
         let text = panic.payload().downcast_ref::<String>();
-        if !text.is_some_and(|t| t.starts_with("not implemented: ")) {
+        if !text.is_some_and(|t| t.starts_with("not implemented: ")) && told.fetch_add(1, Ordering::Relaxed) < 20 {
             usual(panic);
         }
     }));
@@ -62,6 +65,9 @@ fn options(args: &[String]) -> Result<(Plan, String), String> {
                 let (k, n) = value.split_once('/').ok_or("--shard takes K/N")?;
                 let part = |s: &str| s.parse::<usize>().map_err(|e| format!("--shard {value}: {e}"));
                 plan.shard = (part(k)?, part(n)?);
+                if plan.shard.0 >= plan.shard.1 {
+                    return Err(format!("--shard {value}: there are parts 0/N to N-1/N"));
+                }
             }
             "--groups" => {
                 let find = |s: &str| Group::ALL.into_iter().find(|g| g.name() == s).ok_or_else(|| format!("no group {s}"));
@@ -89,7 +95,7 @@ mod real {
     use simee_emu_x86diff::generate::Generator;
     use simee_emu_x86diff::interpreter::Interpreter;
     use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
-    use simee_emu_x86diff::leeway::{leeway, on_amd};
+    use simee_emu_x86diff::leeway::{amd_cut, intel_cut, leeway, on_amd};
     use simee_emu_x86diff::outcome::End;
 
     fn kvm() -> Result<Kvm, String> {
@@ -98,22 +104,28 @@ mod real {
 
     pub fn run(plan: &Plan, with: &str) -> Result<bool, String> {
         println!("{}; seed {}, {} cases a form, {} threads", host_cpu(), plan.seed, plan.cases, plan.threads);
-        let bits = kvm()?.physical_bits;
+        let first = kvm()?;
+        let bits = first.physical_bits;
+        if !first.counts() {
+            println!("this kernel doesn't count what KVM emulates (KVM_GET_STATS_FD): such cases aren't told apart");
+        }
+        drop(first);
         let real = || kvm().map(|k| Box::new(k) as Box<dyn Engine>);
-        let interpreter = move || Ok(Box::new(Interpreter::new(bits)) as Box<dyn Engine>);
+        let interpreter = move || Ok(Box::new(Interpreter::new(bits).on_amd(is_amd())) as Box<dyn Engine>);
         let report = match with {
             "kvm" => campaign::run(plan, &real, &real, &campaign::all)?,
-            "interpreter" => campaign::run(plan, &real, &interpreter, if is_amd() { &on_amd } else { &leeway })?,
+            "interpreter" if is_amd() => campaign::run(&Plan { cut: amd_cut, ..plan.clone() }, &real, &interpreter, &on_amd)?,
+            "interpreter" => campaign::run(&Plan { cut: intel_cut, ..plan.clone() }, &real, &interpreter, &leeway)?,
             _ => return Err(format!("no engine {with}")),
         };
         println!("{report}");
-        Ok(report.failures.is_empty())
+        Ok(report.passed())
     }
 
     pub fn case(text: &str) -> Result<bool, String> {
         let case: Case = text.parse()?;
         let mut kvm = kvm()?;
-        let mut interpreter = Interpreter::new(kvm.physical_bits);
+        let mut interpreter = Interpreter::new(kvm.physical_bits).on_amd(is_amd());
         print!("{}", listing(&case));
         let (real, counters) = kvm.alone(&case);
         println!("{}: {real}", kvm.name());
@@ -131,6 +143,9 @@ mod real {
     pub fn exits(plan: &Plan) -> Result<bool, String> {
         let mut kvm = kvm()?;
         println!("{}", host_cpu());
+        if covered(plan).is_empty() {
+            return Err("the plan has no case of any form".into());
+        }
         let plain: Case = "64 user code=90".parse()?;
         let mut least = |case: &Case| {
             let mut runs = (0..4).filter_map(|_| {
