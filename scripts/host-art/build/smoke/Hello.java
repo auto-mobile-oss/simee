@@ -21,6 +21,20 @@ public class Hello {
     String zones = ny.getOffset(1766620800000L) / 3600000 + " " + java.time.ZonedDateTime.of(2026, 7, 1, 12, 0, 0, 0, java.time.ZoneId.of("Europe/Paris"))
         + " " + ny.getDisplayName(false, java.util.TimeZone.LONG, java.util.Locale.US);
     System.out.println("time zones " + (zones.equals("-5 2026-07-01T12:00+02:00[Europe/Paris] Eastern Standard Time") ? "ok" : "WRONG: " + zones));
+    // A freed large object's memory is handed out again, and must be zero by then
+    // (patches/art.large-object-zero.patch).
+    int stale = 0;
+    for (int i = 0; i < 40; i++) {
+      byte[][] big = new byte[20][];
+      for (int j = 0; j < big.length; j++) {
+        big[j] = new byte[20000 + 4096 * j];
+        for (byte b : big[j]) if (b != 0) stale++;
+        java.util.Arrays.fill(big[j], (byte) 0xff);
+      }
+      big = null;
+      System.gc();
+    }
+    System.out.println("large arrays " + (stale == 0 ? "ok" : "WRONG: " + stale + " bytes not zero"));
     // A timed wait is a futex with a timeout, which macOS has under another name (shims/darwin).
     Object lock = new Object();
     t0 = System.nanoTime();
