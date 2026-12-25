@@ -36,7 +36,7 @@ if ! dirs=$(python3 "${SCOPE_PY:-scripts/ci-scope.py}" mac-only-dirs) || [[ -z $
   exit 0
 fi
 # Crate directories (with the slash, so `crates/sim-audio-x` doesn't match), then the fixed paths.
-pattern="^($(paste -sd'|' <<<"$dirs"))/"
+pattern="^($(paste -sd'|' - <<<"$dirs"))/"
 pattern+='|^ondevice/ios/'
 pattern+='|^\.github/workflows/post-merge-mac\.yml$|^\.github/actions/(macos-lint|self-hosted-mac)/'
 pattern+='|^scripts/ci/([a-z-]*mac[a-z-]*)\.sh$|^scripts/(xcode-env|ondevice-build)\.sh$|^\.config/macos-tests\.txt$'

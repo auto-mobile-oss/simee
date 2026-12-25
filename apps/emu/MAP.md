@@ -13,6 +13,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `grpc_machine.rs` (the real `Input`, `Frames` and `Run` behind the gRPC unary methods: touch and key events to the virtio input devices, the display's upright frames, and the run state, where only RUNNING can be set)
 - `host_windows.rs` (emu's process plumbing on Windows: console control events as the stop request, no open-file limit to raise)
 - `instance.rs` (disks, bootconfig, boot props)
+- `locale.rs` (`-change-locale`, `-change-language` and `-change-country`: runs `sim_core::guest_flags`' commands through adb once the guest has booted)
 - `netsim.rs` (joining a netsimd (#1454, #435): the Bluetooth group, finding or starting its netsimd and connecting the `bluetooth` port)
 - `on_signal.rs` (shutdown signals (#388): SIGINT, SIGTERM and SIGHUP blocked in every thread and `sigwait`ed by one, a second exits at once with 128 + the signal)
 - `profile.rs` (which display a boot on x86_64 Linux gives the guest (#1655): the AVD's own or the `software-lite` 540x960 at 30 Hz)

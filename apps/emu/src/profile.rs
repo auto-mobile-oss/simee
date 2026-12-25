@@ -251,6 +251,7 @@ mod tests {
             config: Default::default(),
             sysdir: "/nonexistent".into(),
             sdk_root: None,
+            features: Default::default(),
         };
         std::sync::Arc::make_mut(&mut avd.config).extend([("hw.lcd.width".to_owned(), "720".to_owned())]);
         let before = avd.config.clone();

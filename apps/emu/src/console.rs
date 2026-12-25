@@ -1226,6 +1226,43 @@ fn read_line(reader: &mut impl BufRead, cap: usize) -> std::io::Result<Option<Re
     String::from_utf8(buf).map(|s| Some(Ok(s))).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
+/// How long a refused client has to read why ([`end_refused`]).
+const REFUSED_WAIT: Duration = Duration::from_secs(1);
+
+/// The most [`end_refused`] reads of what a refused client had already sent.
+const REFUSED_DISCARD: usize = 1 << 20;
+
+/// Ends a session whose client may still be sending, after its last answer: a FIN, then up to
+/// [`REFUSED_WAIT`] for the client to read it and close. Closing at once, with input unread, sends
+/// a reset, and Windows then drops the answer the client hasn't read yet. Reads no more than
+/// [`REFUSED_DISCARD`], so a client that keeps sending isn't read for long; one that sends more
+/// than that before it reads anything still gets the reset. The caller holds the session's slot.
+/// A session that hasn't authenticated can lose the slot to a newer one, and its thread is then
+/// gone within [`REFUSED_WAIT`].
+fn end_refused(sock: &mut TcpStream) {
+    use std::io::Read;
+    let until = Instant::now() + REFUSED_WAIT;
+    let _ = sock.shutdown(std::net::Shutdown::Write);
+    let mut sink = [0u8; 4096];
+    let mut discarded = 0;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if discarded >= REFUSED_DISCARD {
+            return std::thread::sleep(left);
+        }
+        if sock.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match sock.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => discarded += n,
+        }
+    }
+}
+
 fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>, slot: &Slot) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
@@ -1235,6 +1272,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         Ok(token) => token.flatten(),
         Err(e) => {
             let _ = out.write_all(b"KO: cannot read the console auth token\r\n");
+            end_refused(&mut out);
             return Err(e);
         }
     };
@@ -1258,6 +1296,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         let Some(line) = read_line(&mut reader, cap)? else { break };
         let Ok(line) = line else {
             out.write_all(format!("KO: line over {cap} bytes\r\n").as_bytes())?;
+            end_refused(reader.get_mut());
             return Ok(());
         };
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -1922,6 +1961,21 @@ mod tests {
         assert_eq!(out, format!("KO: line over {PRE_AUTH_MAX_LINE} bytes\r\n"));
         // The server stopped reading at the cap: the flood met a closed socket well before 64 MiB.
         assert!(writer.join().expect("writer") < 64 << 20, "the server kept reading");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The refusal reaches a client that is slow to read it, with input the server never took: the
+    /// session ends with a FIN, not a reset (after which Windows drops what wasn't read).
+    #[test]
+    fn a_refused_client_that_reads_late_still_gets_the_answer() {
+        use std::io::Read;
+        let (port, _, dir) = served("late-reader", Limits::default());
+        let (mut s, _) = greeted(port);
+        s.write_all(&vec![b'a'; 64 << 10]).expect("an over-long line");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("a FIN after the answer, not a reset");
+        assert_eq!(out, format!("KO: line over {PRE_AUTH_MAX_LINE} bytes\r\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
