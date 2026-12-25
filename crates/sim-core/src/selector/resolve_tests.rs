@@ -796,7 +796,7 @@ fn an_ios_tap_on_a_label_goes_to_the_switch_it_labels() {
 /// iOS 27.2's Settings, Display & Text Size: the row is the switch, and over its text is a button of
 /// the same label that a tap does nothing on (#4855).
 #[test]
-fn an_ios_tap_on_a_switchs_own_text_goes_to_the_switch() {
+fn an_ios_tap_on_text_inside_a_switch_goes_to_the_switch() {
     let row = |inner: &str, label: &str| {
         let mut switch = ios_node("switch", "Show Borders", [20, 100, 360, 52], &["click"], vec![]);
         switch["checked"] = json!(false);
