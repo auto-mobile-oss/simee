@@ -201,8 +201,9 @@ fn only_the_top(first: &Outcome, second: &Outcome, differences: &[Difference]) -
 fn held_back(insns: &[Insn], first: &Outcome, second: &Outcome) -> bool {
     // IM, OM and UM.
     let unmasked = first.fpu.0[FCW] & 0x19 != 0x19;
+    // FNSTENV masks them all (SDM 2A).
     let drops = |i: &Insn| {
-        matches!(i.op(), Op::Fnclex | Op::Fninit | Op::Fldenv | Op::Fnsave | Op::Frstor | Op::Fxrstor | Op::Fxrstor64)
+        matches!(i.op(), Op::Fnclex | Op::Fninit | Op::Fldenv | Op::Fnstenv | Op::Fnsave | Op::Frstor | Op::Fxrstor | Op::Fxrstor64)
             && i.pc() != first.rip
     };
     unmasked && (second.fpu.0[FSW] & 0x80 != 0 || insns.iter().any(drops))
@@ -346,6 +347,9 @@ mod tests {
         assert_eq!(why("64 user code=dd10 rax=7000 fcw=7e03", page(6, 0x7000), RAN, on), NOBODY);
         assert_eq!(why("64 user code=dd10dbe2 rax=7000 fcw=7e03", page(6, 0x7000), RAN, on), AMD);
         assert_eq!(why("64 user code=dd10 rax=4000 fcw=7e03", page(6, 0x4000), RAN, held), NOBODY, "the page is there");
+        // The same with fnstenv [rcx], and with nop
+        assert_eq!(why("64 user code=dd10d931 rax=7000 rcx=4000 fcw=7e03", page(6, 0x7000), RAN, on), AMD);
+        assert_eq!(why("64 user code=dd1090 rax=7000 rcx=4000 fcw=7e03", page(6, 0x7000), RAN, on), NOBODY);
         // fisttp [esi - 5eh]; jns to the byte before it. Seen on an EPYC 9V74.
         assert_eq!(why("32 user code=df4ea279fb fcw=5c00", page(6, 0xffff_ffa2), RAN, |o| o.fpu.0[2] = 0x81), AMD);
         // fld qword [rax]
