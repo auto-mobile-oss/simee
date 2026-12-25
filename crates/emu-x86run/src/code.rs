@@ -88,6 +88,8 @@ impl CodeMemory {
     }
 
     fn with(bytes: u32, sync_core: bool) -> Result<CodeMemory, Error> {
+        // The first call looks up where the number is, which can sleep. `entering` can't have that after its instruction.
+        let _ = sys::cpu_number();
         let too_small = || Error::Os("a code cache under 64 KiB", io::ErrorKind::InvalidInput.into());
         let regions = Regions::new(bytes).ok_or_else(too_small)?;
         let len = (bytes as usize).next_multiple_of(PAGE);
@@ -241,7 +243,7 @@ impl CodeMemory {
         let stored = BlockId(self.stored.load(Ordering::Acquire));
         sys::serialize();
         // Only now: a thread that is moved after the instruction comes to the other CPU by IRET, so that one has serialized too. The number
-        // from before could be of a CPU that hasn't, and the thread may wake there later.
+        // from before could be of a CPU that hasn't, and the thread may wake there later. No system call: `with` made the first call.
         *mark = Mark { stored, serialized, cpu: sys::cpu_number(), wanted: false, done: mark.done };
         if asks {
             pages.serialized.store(serialized, Ordering::SeqCst);
