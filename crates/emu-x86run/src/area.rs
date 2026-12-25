@@ -16,7 +16,7 @@ use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
-use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
+use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size, planted};
 use crate::second::{PAGE_MASK, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
@@ -524,7 +524,8 @@ impl Area {
     /// Takes supervisor entries that aren't global out of the kernel's tables, which every view shares.
     fn hide_local_kernel(&mut self) {
         // They stay in the second table, under their own process's space.
-        if self.second.local > MOST_LOCALS {
+        if planted(10) {
+        } else if self.second.local > MOST_LOCALS && !planted(11) {
             self.clear_tlb(self.view, area::KERNEL_TLB);
             self.empty_kept(0);
         } else {
@@ -532,7 +533,9 @@ impl Area {
             while let Some(i) = self.second.locals.next(from) {
                 if let Some(slot) = self.second.get(i) {
                     self.drop_first(self.view, area::KERNEL_TLB, slot.va());
-                    self.drop_kept(slot.va());
+                    if !planted(9) {
+                        self.drop_kept(slot.va());
+                    }
                 }
                 from = i + 1;
             }
@@ -648,7 +651,7 @@ impl Area {
         self.drop_code(None, va, pcid == self.pcid, global);
         let owners = if space != 0 { self.owners.having(space) } else { 0 };
         for view in 0..VIEWS {
-            self.drop_code(Some(view), va, owners >> view & 1 != 0, global);
+            self.drop_code(Some(view), va, owners >> view & 1 != 0 && !planted(22), global);
         }
     }
 
@@ -656,7 +659,7 @@ impl Area {
     fn drop_locals(&mut self, goes: impl Fn(&crate::second::Slot) -> bool) {
         let mut from = 0;
         while let Some(i) = self.second.locals.next(from) {
-            if self.second.get(i).is_some_and(|s| goes(&s)) {
+            if self.second.get(i).is_some_and(|s| goes(&s)) && !planted(21) {
                 self.drop_second(i);
             }
             from = i + 1;
@@ -673,8 +676,8 @@ impl Area {
     fn drop_copies(&mut self, slot: crate::second::Slot) {
         let va = slot.va();
         // A view has nothing of another space than its own but what is global.
-        let mut views = if slot.has(flag::GLOBAL) { (1 << VIEWS) - 1 } else { self.owners.having(slot.space()) };
-        let mut both = self.views_with_both() & views;
+        let mut views = if slot.has(flag::GLOBAL) && !planted(13) { (1 << VIEWS) - 1 } else { self.owners.having(slot.space()) };
+        let mut both = self.views_with_both() & if planted(14) { 1 << self.view } else { views };
         while both != 0 {
             self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
             both &= both - 1;
@@ -753,7 +756,9 @@ impl Area {
         self.empty_kept(0);
         self.spaces.fill(0);
         self.next_space = 1;
-        self.owners = Owners::default();
+        if !planted(23) {
+            self.owners = Owners::default();
+        }
         self.renew_view();
     }
 
@@ -828,13 +833,15 @@ impl Area {
         let slot = area::page_offset(page) / 4;
         let flags = flags_of(entry);
         let old = self.code_pages(table).at(slot).page;
-        if old == page | flags && self.page_number(table, slot) == id.0 {
+        if old == page | flags && (self.page_number(table, slot) == id.0 || planted(15)) {
             return;
         }
         if old != 0 {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
-            self.drop_jumps(table, slot);
+            if !planted(16) {
+                self.drop_jumps(table, slot);
+            }
         }
         self.code_pages(table).put(slot, page | flags);
         self.put_page_number(table, slot, id.0);
@@ -912,7 +919,9 @@ impl Area {
                 && (entry ^ va) & !emu_x86walk::offset_mask(page_size(entry)) & PAGE_MASK == 0
                 && if entry & flag::GLOBAL != 0 { global } else { mine };
             if goes {
-                self.drop_jumps(table, slot);
+                if !planted(17) {
+                    self.drop_jumps(table, slot);
+                }
                 self.code_pages(table).remove(slot);
                 self.put_page_number(table, slot, 0);
             }
@@ -939,12 +948,14 @@ impl Area {
         let (view, _, jumps) = self.code_tables(table);
         let mut from = 0;
         while let Some(slot) = self.code_pages(table).next(from) {
-            for line in self.code_pages(table).without_jumps(slot).lines() {
+            for line in self.code_pages(table).without_jumps(slot).lines().skip(usize::from(planted(19))) {
                 self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
             }
             from = slot + 1;
         }
-        self.put_in(view, jumps, empty_jump(0));
+        if !planted(18) {
+            self.put_in(view, jumps, empty_jump(0));
+        }
     }
 
     /// Every jump cache: the kernel's and each view's.
@@ -970,7 +981,9 @@ impl Area {
         let mut from = 0;
         while let Some(slot) = self.code_pages(table).next(from) {
             self.code_pages(table).remove(slot);
-            self.put_page_number(table, slot, 0);
+            if !planted(20) {
+                self.put_page_number(table, slot, 0);
+            }
             from = slot + 1;
         }
         self.code_pages(table).emptied();

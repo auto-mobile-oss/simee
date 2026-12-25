@@ -176,7 +176,12 @@ impl Second {
         self.pieces.count(s.va(), s.size(), by);
         if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
             self.local = self.local.wrapping_add_signed(by.into());
-            if by > 0 { self.locals.add(i) } else { self.locals.remove(i) }
+            if by > 0 && crate::held::planted(24) { /* forgotten */
+            } else if by > 0 {
+                self.locals.add(i)
+            } else {
+                self.locals.remove(i)
+            }
         }
         if s.has(flag::GLOBAL) && lower(s.va()) {
             self.scattered = self.scattered.wrapping_add_signed(by.into());

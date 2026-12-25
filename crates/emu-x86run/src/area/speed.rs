@@ -575,7 +575,7 @@ fn arms() -> Vec<(&'static str, Option<Arm>)> {
 #[test]
 #[ignore = "a measurement"]
 fn simd_speed_whole_replay() {
-    println!("{}", cpu());
+    println!("\n{}", cpu());
     let mut sums = None;
     for (name, arm) in arms() {
         let mut tables = make(arm);
@@ -604,7 +604,7 @@ fn simd_speed_whole_replay() {
 #[test]
 #[ignore = "a measurement"]
 fn simd_speed_each_operation() {
-    println!("{}", cpu());
+    println!("\n{}", cpu());
     let mut other = vec![1u64; (1 << 20) / 8];
     for disturbed in [false, true] {
         for (name, arm) in arms() {
@@ -710,48 +710,63 @@ unsafe fn copy_32(from: *const u8, to: &mut [u8]) {
 #[test]
 #[ignore = "a measurement"]
 fn simd_speed_source_bytes() {
-    println!("{}", cpu());
+    println!("\n{}", cpu());
     const ALL: usize = 1024;
-    let len = 256 << 20;
+    let len = 256u64 << 20;
     let memory = Memory::new(Arc::new(emu_hvf::GuestRam::new(0, len).expect("RAM")));
-    for at in (0..len as u64).step_by(4096) {
+    for at in (0..len).step_by(4096) {
         assert!(memory.write(at, &at.to_le_bytes()));
     }
-    for (place, span) in [("64 KiB", 64u64 << 10), ("4 MiB", 4 << 20), ("256 MiB", len as u64)] {
-        for bytes in [ALL, 256, 128] {
-            for (name, way) in [("words", 0), ("SSE2", 1), ("AVX2", 2), ("rep movsb", 3)] {
-                if way == 2 && !is_x86_feature_detected!("avx2") {
-                    continue;
+    for (place, span) in [("64 KiB", 64u64 << 10), ("4 MiB", 4 << 20), ("256 MiB", len)] {
+        for (name, bytes, way, zeroed) in [
+            ("words 1024", ALL, 0, true),
+            ("now 1024", ALL, 4, true),
+            ("SSE2 1024", ALL, 1, true),
+            ("AVX2 1024", ALL, 2, true),
+            ("rep movsb 1024", ALL, 3, true),
+            ("words 256", 256, 0, true),
+            ("now 256", 256, 4, true),
+            ("words 256 kept", 256, 0, false),
+            ("now 256 kept", 256, 4, false),
+            ("SSE2 256 kept", 256, 1, false),
+            ("words 128 kept", 128, 0, false),
+            ("now 128 kept", 128, 4, false),
+        ] {
+            if way == 2 && !is_x86_feature_detected!("avx2") {
+                continue;
+            }
+            let (mut x, mut sum) = (1u64, 0u64);
+            let mut kept = [0u8; ALL];
+            const TIMES: u64 = 400_000;
+            let start = Instant::now();
+            for _ in 0..TIMES {
+                x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                // In the first three quarters of a page, on any byte.
+                let at = ((x >> 20) % span & !0xfff) + (x >> 50) % 3072;
+                if zeroed {
+                    kept = std::hint::black_box([0; ALL]);
                 }
-                let (mut x, mut sum) = (1u64, 0u64);
-                const TIMES: u64 = 400_000;
-                let start = Instant::now();
-                for _ in 0..TIMES {
-                    x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
-                    // In the first three quarters of a page, on any byte.
-                    let at = (x >> 20) % span & !0xfff | (x >> 50) % 3072;
-                    let mut to = [0u8; ALL];
-                    match way {
-                        0 => assert!(memory.read(at, &mut to[..bytes])),
-                        _ => {
-                            let from = memory.page(at).expect("RAM").address + (at % 4096) as usize;
-                            // SAFETY: inside a page of guest memory, and the bench asks for what the CPU has.
-                            unsafe {
-                                match way {
-                                    1 => copy_16(from as *const u8, &mut to[..bytes]),
-                                    2 => copy_32(from as *const u8, &mut to[..bytes]),
-                                    _ => {
-                                        asm!("rep movsb", inout("rsi") from => _, inout("rdi") to.as_mut_ptr() => _, inout("rcx") bytes => _, options(nostack, preserves_flags))
-                                    }
-                                }
+                let to = &mut kept[..bytes];
+                if way == 4 {
+                    assert!(memory.read(at, to));
+                } else {
+                    let from = (memory.page(at).expect("RAM").address + (at % 4096) as usize) as *mut u8;
+                    // SAFETY: inside a page of guest memory, and the bench asks for what the CPU has.
+                    unsafe {
+                        match way {
+                            0 => crate::ram::copy_words(from, to),
+                            1 => copy_16(from, to),
+                            2 => copy_32(from, to),
+                            _ => {
+                                asm!("rep movsb", inout("rsi") from => _, inout("rdi") to.as_mut_ptr() => _, inout("rcx") bytes => _, options(nostack, preserves_flags))
                             }
                         }
                     }
-                    sum = sum.wrapping_add(std::hint::black_box(&to)[(x >> 8) as usize % 64].into());
                 }
-                let ns = start.elapsed().as_nanos() as f64 / TIMES as f64;
-                println!("source\t{place}\t{bytes}\t{name}\t{ns:.1} ns\t{:.3} s for 4.2 million\t{sum}", ns * 4.2e6 / 1e9);
+                sum = sum.wrapping_add(std::hint::black_box(&kept)[(x >> 8) as usize % 64].into());
             }
+            let ns = start.elapsed().as_nanos() as f64 / TIMES as f64;
+            println!("source\t{place}\t{name}\t{ns:.1} ns\t{:.3} s for 4.2 million\t{sum}", ns * 4.2e6 / 1e9);
         }
     }
 }

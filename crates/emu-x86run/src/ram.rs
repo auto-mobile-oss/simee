@@ -7,6 +7,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use emu_hvf::{GuestRam, HostMemory, HostRange};
 
 use crate::Error;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use crate::wide;
 
 const PAGE: u64 = 4096;
 
@@ -217,6 +219,21 @@ unsafe fn copy_out(from: *mut u8, into: &mut [u8]) {
         // SAFETY: the caller's, and it is aligned.
         return unsafe { load(from, into) };
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if into.len() >= wide::LEAST && wide::usable() {
+        // SAFETY: the caller's. Memory is whole pages (`GuestRam` and `Memory::map`).
+        return unsafe { wide::copy(from, into) };
+    }
+    // SAFETY: the caller's.
+    unsafe { copy_words(from, into) }
+}
+
+/// [`copy_out`] by words of 8 bytes.
+///
+/// # Safety
+///
+/// As for [`copy_out`].
+pub(crate) unsafe fn copy_words(from: *mut u8, into: &mut [u8]) {
     let (head, words) = middle(from.addr(), into.len());
     let (first, rest) = into.split_at_mut(head);
     let (words, last) = rest.split_at_mut(words);

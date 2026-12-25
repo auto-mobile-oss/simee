@@ -12,6 +12,19 @@ use emu_x86walk::Size;
 
 use crate::second::{PAGE_MASK, SLOTS, flag};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(crate) fn planted(n: u32) -> bool {
+    PLANT.get() == n
+}
+#[cfg(not(test))]
+pub(crate) fn planted(_: u32) -> bool {
+    false
+}
+
 const WORDS: usize = SLOTS / 64;
 const _: () = assert!(SLOTS == area::PAGES && WORDS == 64);
 
@@ -37,7 +50,7 @@ impl Slots {
 
     pub fn remove(&mut self, i: usize) {
         self.words[i / 64] &= !(1 << (i % 64));
-        if self.words[i / 64] == 0 {
+        if self.words[i / 64] == 0 && !planted(1) {
             self.some &= !(1 << (i / 64));
         }
     }
@@ -91,7 +104,7 @@ impl Pieces {
 
     /// Whether there may be pieces of a page that `va` is in.
     pub fn near(&self, va: u64) -> bool {
-        self.large[place(va, 21, LARGE)] != 0 || self.huge[place(va, 30, HUGE)] != 0
+        self.large[place(va, 21, LARGE)] != 0 && !planted(3) || self.huge[place(va, 30, HUGE)] != 0 && !planted(2)
     }
 }
 
@@ -182,8 +195,8 @@ impl CodePages {
             Size::Huge => self.huge = true,
         }
         let global = page & flag::GLOBAL != 0;
-        self.global |= global;
-        self.local |= !global;
+        self.global |= global && !planted(4);
+        self.local |= !global && !planted(5);
     }
 
     /// Notes that the jump cache has an entry for `va` now. False, and then it may not, when its page has no number.
@@ -191,7 +204,7 @@ impl CodePages {
         let it = &mut self.page[area::page_offset(va) / 4];
         let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0;
         if here {
-            it.lines |= 1 << (va >> 6 & 63);
+            it.lines |= 1 << (va >> if planted(6) { 5 } else { 6 } & 63);
         }
         here
     }
@@ -225,11 +238,11 @@ impl CodePages {
         if self.filled.is_empty() || !(mine || global && self.global) {
             return 0..0;
         }
-        if self.huge {
+        if self.huge && !planted(8) {
             return 0..area::PAGES;
         }
         // Neighbors are side by side, so the pieces of a page are too.
-        let pieces = if self.large >> place(va, 21, 32) & 1 != 0 { 512 } else { 1 };
+        let pieces = if !planted(7) && self.large >> place(va, 21, 32) & 1 != 0 { 512 } else { 1 };
         let first = (area::page_offset(va) / 4) & !(pieces - 1);
         first..first + pieces
     }

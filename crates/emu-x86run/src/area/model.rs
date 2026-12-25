@@ -319,3 +319,22 @@ fn another_process_finds_nothing_of_the_kernels_that_is_not_global() {
         assert_eq!(area.get(area::STACK_ENTRY[0]), area::KEPT_EMPTY);
     }
 }
+
+/// TEMPORARY: the tests above find each of these mistakes.
+#[test]
+fn planted_mistakes_are_found() {
+    let mut missed = Vec::new();
+    for n in (1..=24).filter(|n| *n != 12) {
+        crate::held::PLANT.set(n);
+        let found = [
+            std::panic::catch_unwind(another_process_finds_nothing_of_the_kernels_that_is_not_global).is_err(),
+            std::panic::catch_unwind(an_area_drops_what_a_plain_model_drops).is_err(),
+        ];
+        println!("plant {n}: {found:?}");
+        if found == [false; 2] {
+            missed.push(n);
+        }
+    }
+    crate::held::PLANT.set(0);
+    assert!(missed.is_empty(), "missed: {missed:?}");
+}
