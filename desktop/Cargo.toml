@@ -141,6 +141,15 @@ opt-level = 0
 codegen-units = 16
 incremental = true
 
+# What Linux and Windows releases ship, as the CLI and emu do (the root Cargo.toml's `dist`): on Linux
+# 97 MB installed against 140 MB, for 14 minutes of build against 12 (#5158).
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+incremental = false
+lto = "thin"
+strip = true
+
 [profile.rune-hot]
 inherits = "dev"
 debug = 0
