@@ -3475,6 +3475,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-png",
  "simee-trace",
  "toml_edit",
  "unicode-segmentation",
@@ -3497,6 +3498,14 @@ dependencies = [
  "serde_json",
  "simee-emu-adbframe",
  "simee-emu-guestclock",
+]
+
+[[package]]
+name = "simee-png"
+version = "0.5.1"
+dependencies = [
+ "crc32fast",
+ "fdeflate",
 ]
 
 [[package]]

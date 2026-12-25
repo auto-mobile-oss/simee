@@ -4,7 +4,7 @@
 // written, so a test that calls System.exit, hangs or crashes the runtime leaves the last
 // "started" line without a "finished" one, and a run that ends with no "done" line never ended.
 //
-//   SimeeRunner --results FILE [--native-lib LIB] [--props FILE] [--fonts DIR]
+//   SimeeRunner --results FILE [--native-lib LIB]... [--props FILE] [--fonts DIR]
 //               [--list] [--scan PATH]... [--select CLASS[#METHOD]]... [--select-file FILE]
 //               [--filter PATTERN]
 //
@@ -15,7 +15,8 @@
 // --filter       `Class`, `Class#method` or `pkg.*`: `*` matches any run of characters; a test
 //                runs when its class matches the part before `#` and its method the part after
 // --list         only write a {"event":"class","name":C} line per candidate class, run nothing
-// --native-lib   System.load a host libandroid_runtime first (the framework's natives), then
+// --native-lib   System.load a host libandroid_runtime first (the framework's natives), and any
+//                further one after it (natives the first lacks), then
 //                --props: set the system properties of a build.prop, and --fonts: load the system
 //                fonts of a directory (font_fallback.xml and the font files), as a device does at
 //                boot; with a native lib the main Looper is prepared on the runner's thread
@@ -100,7 +101,7 @@ public final class SimeeRunner {
   public static void main(String[] args) throws Exception {
     String results = null;
     String filter = null;
-    String nativeLib = null;
+    List<String> nativeLibs = new ArrayList<>();
     String props = null;
     String fonts = null;
     boolean list = false;
@@ -114,7 +115,7 @@ public final class SimeeRunner {
         case "--select-file": select.addAll(lines(args[++i])); break;
         case "--filter": filter = args[++i]; break;
         case "--list": list = true; break;
-        case "--native-lib": nativeLib = args[++i]; break;
+        case "--native-lib": nativeLibs.add(args[++i]); break;
         case "--props": props = args[++i]; break;
         case "--fonts": fonts = args[++i]; break;
         default: throw new IllegalArgumentException("unknown argument " + args[i]);
@@ -136,9 +137,10 @@ public final class SimeeRunner {
       Runtime.getRuntime().halt(0);
     }
     DeviceHosts.install();
-    if (nativeLib != null) {
+    if (!nativeLibs.isEmpty()) {
       try {
-        loadNative(nativeLib, props);
+        loadNative(nativeLibs.get(0), props);
+        for (String lib : nativeLibs.subList(1, nativeLibs.size())) System.load(lib);
         if (fonts != null) loadFonts(fonts);
         prepareMainLooper();
       } catch (Throwable t) {
