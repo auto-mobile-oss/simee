@@ -153,7 +153,7 @@ impl Aside<'_, '_> {
                 continue;
             }
             let place = self.bus.translate(s, at, access)?;
-            if !self.bus.memory.read(place, part) {
+            if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
                 return Err(NOTHING);
             }

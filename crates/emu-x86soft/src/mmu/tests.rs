@@ -381,6 +381,56 @@ fn what_is_not_memory_is_the_boards_or_the_apics() {
     assert_eq!(r.devices.seen(), [at('e', 0x51, &[])]);
 }
 
+/// A device is asked once for each byte, and in 1, 2, 4 or 8 bytes: an emulated board has no others.
+#[test]
+fn a_board_gets_the_sizes_it_knows() {
+    let r = Rig::new(1);
+    let (mut b, s) = (r.bus(0), kernel());
+    let sizes = || r.devices.seen().into_iter().map(|(what, at, bytes)| (what, at & 0xffff, bytes.len())).collect::<Vec<_>>();
+    let mut bytes = [0; 16];
+    b.read(&s, 0xd000_1008, By::Supervisor, &mut bytes).expect("mapped");
+    assert_eq!(sizes(), [('r', 0x1008, 8), ('r', 0x1010, 8)]);
+    assert_eq!((bytes[..2].to_vec(), bytes[8..10].to_vec()), (vec![8, 0x10], vec![0x10, 0x10]));
+    b.write(&s, 0xd000_1ffd, By::Supervisor, &[1, 2, 3, 4, 5, 6, 7, 8]).expect("mapped");
+    assert_eq!(
+        r.devices.seen(),
+        [('w', 0xd000_1ffd, vec![1]), ('w', 0xd000_1ffe, vec![2, 3]), ('w', 0xd000_2000, vec![4, 5, 6, 7]), ('w', 0xd000_2004, vec![8])]
+    );
+    // One that a device's register is at an odd place for is still one.
+    b.read(&s, 0xd000_1002, By::Supervisor, &mut bytes[..4]).expect("mapped");
+    assert_eq!(sizes(), [('r', 0x1002, 4)]);
+    // Locked: over a line, over a page, and in neither.
+    b.update(&s, 0xd000_103c, By::Supervisor, 8, true, &mut |old| Some(old)).expect("mapped");
+    assert_eq!(sizes(), [('r', 0x103c, 8), ('w', 0x103c, 8)]);
+    b.update(&s, 0xd000_1ffe, By::Supervisor, 4, true, &mut |old| Some(old)).expect("mapped");
+    assert_eq!(sizes(), [('r', 0x1ffe, 2), ('r', 0x2000, 2), ('w', 0x1ffe, 2), ('w', 0x2000, 2)]);
+    b.update(&s, 0xd000_1040, By::Supervisor, 16, true, &mut |old| Some(old)).expect("mapped");
+    assert_eq!(sizes(), [('r', 0x1040, 8), ('r', 0x1048, 8), ('w', 0x1040, 8), ('w', 0x1048, 8)]);
+}
+
+#[test]
+fn the_apics_page_hides_ram() {
+    let r = Rig::new(1);
+    let (mut b, s) = (r.bus(0), kernel());
+    r.word(0x9_0030, 0x1111);
+    r.word(0x9_0080, 0x2222);
+    assert!(b.plain(&s, 0x9_0000, true));
+    assert!(b.code_page(&s, 0x9_0000).is_some());
+    b.msr_write(IA32_APIC_BASE, 0x9_0000 | BASE_ENABLE | BASE_BSP).expect("a page");
+    let mut word = [0; 4];
+    b.read(&s, 0x9_0030, By::Supervisor, &mut word).expect("mapped");
+    assert_eq!(u32::from_le_bytes(word), emu_lapic::VERSION);
+    b.write(&s, 0x9_0080, By::Supervisor, &[0x30, 0, 0, 0]).expect("mapped");
+    b.update(&s, 0x9_0080, By::Supervisor, 4, true, &mut |old| Some(old + 1)).expect("mapped");
+    assert_eq!((b.irq.lapic.tpr, r.peek(0x9_0080)), (0x31, 0x2222));
+    let mut bytes = [0; 15];
+    assert_eq!((b.fetch(&s, 0x9_0030, &mut bytes), bytes), (Ok(15), [0xff; 15]));
+    assert!(!b.plain(&s, 0x9_0000, false) && b.code_page(&s, 0x9_0000).is_none());
+    assert_eq!(r.devices.seen(), []);
+    b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_BSP).expect("a page");
+    assert_eq!(read(&mut b, &s, 0x9_0030), Ok(0x1111));
+}
+
 #[test]
 fn the_apics_msrs_and_its_timer() {
     let r = Rig::new(2);

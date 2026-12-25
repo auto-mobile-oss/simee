@@ -23,8 +23,14 @@ fn delivery(mode: u8) -> Option<Delivery> {
     })
 }
 
-/// Sends an interrupt to every vCPU that `target` names. `from` is the vCPU that sent an IPI.
-pub(crate) fn send(cpus: &[Mail], from: Option<usize>, target: Target, mode: Delivery, vector: u8, level: bool) {
+/// Sends an interrupt to every vCPU that `target` names. `from` is the vCPU that sent an IPI. Whether one takes it.
+pub(crate) fn send(cpus: &[Mail], from: Option<usize>, target: Target, mode: Delivery, vector: u8, level: bool) -> bool {
+    let mut taken = false;
+    // Which local APIC keeps it: `Lapic::accept`.
+    let mut post = |mail: &Mail, lapic: &Lapic| {
+        mail.post(mode, vector, level);
+        taken |= !matches!(mode, Delivery::Fixed | Delivery::LowestPriority) || lapic.is_enabled() && vector >= 16;
+    };
     let found = || {
         cpus.iter().enumerate().filter_map(|(i, mail)| {
             let lapic = mail.address.read();
@@ -36,21 +42,20 @@ pub(crate) fn send(cpus: &[Mail], from: Option<usize>, target: Target, mode: Del
         // interrupt stays with one CPU, whose caches have what its handler needs, and several are spread.
         let bidders = || found().filter(|(_, lapic)| lapic.is_enabled());
         if let Some(n) = usize::from(vector).checked_rem(bidders().count())
-            && let Some((mail, _)) = bidders().nth(n).or_else(|| bidders().next())
+            && let Some((mail, lapic)) = bidders().nth(n).or_else(|| bidders().next())
         {
-            mail.post(mode, vector, level);
+            post(mail, &lapic);
         }
     } else {
-        found().for_each(|(mail, _)| mail.post(mode, vector, level));
+        found().for_each(|(mail, lapic)| post(mail, &lapic));
     }
+    taken
 }
 
 /// Sends what an I/O APIC or an MSI says.
-pub(crate) fn send_message(cpus: &[Mail], message: crate::Message) {
+pub(crate) fn send_message(cpus: &[Mail], message: crate::Message) -> bool {
     let target = Target::Apic { dest: emu_lapic::message_destination(message.dest), logical: message.logical };
-    if let Some(mode) = delivery(message.delivery) {
-        send(cpus, None, target, mode, message.vector, message.level);
-    }
+    delivery(message.delivery).is_some_and(|mode| send(cpus, None, target, mode, message.vector, message.level))
 }
 
 /// A vCPU's own interrupt state.

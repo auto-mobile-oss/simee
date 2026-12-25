@@ -3,12 +3,15 @@
 
 mod rig;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use emu_hvf::{GuestRam, RamRange};
 use emu_x86cpu::CpuState;
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::{End, Engine, Message, tsc_hz};
+use simee_emu_x86soft::{Clock, End, Engine, Message, tsc_hz};
 
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
@@ -62,7 +65,7 @@ fn the_way_from_a_reset_to_long_mode() {
         s.seg[emu_x86cpu::seg::CS].base = 0;
         s.seg[emu_x86cpu::seg::CS].selector = 0;
         s.rip = REAL;
-        g.machine.set_boot_state(s);
+        g.machine.set_boot_state(s).expect("before it runs");
         let ran = g.run();
         assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x500, 0x1000]), "{engine:?}");
     }
@@ -202,6 +205,195 @@ fn a_new_counter_moves_the_deadline() {
     assert!(begin.elapsed() >= Duration::from_millis(9), "it came after {:?}", begin.elapsed());
 }
 
+/// A counter that the timers' thread sees far ahead of the vCPU, which asks `behind` times before it is there too.
+struct Apart {
+    behind: u64,
+    asked: AtomicU64,
+}
+
+const DEADLINE: u64 = 5000;
+
+impl Clock for Apart {
+    fn now(&self) -> Option<u64> {
+        if std::thread::current().name() == Some("x86 timers") {
+            return Some(DEADLINE + 1);
+        }
+        Some(if self.asked.fetch_add(1, Ordering::Relaxed) < self.behind { DEADLINE - 1 } else { DEADLINE + 1 })
+    }
+}
+
+/// The alarm rings, and the vCPU finds that it isn't time yet: it has to ring again.
+#[test]
+fn a_timer_that_rings_early_is_not_lost() {
+    let code = assemble(64, CODE, |a| {
+        let (mut handler, mut spin) = (a.create_label(), a.create_label());
+        gate(a, 0x41, handler, 0)?;
+        apic_on(a)?;
+        a.mov(dword_ptr(rsi + 0x320), 2 << 17 | 0x41)?;
+        wrmsr(a, 0x6e0, DEADLINE)?;
+        a.sti()?;
+        a.set_label(&mut spin)?;
+        a.inc(rdi)?;
+        a.jmp(spin)?;
+        a.set_label(&mut handler)?;
+        say(a, ecx)?;
+        exit(a)
+    });
+    for engine in engines() {
+        let clock = Arc::new(Apart { behind: 100, asked: AtomicU64::new(0) });
+        let ran = Guest::with_clock(engine, &code, clock.clone()).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x6e0]), "{engine:?}");
+        assert!(clock.asked.load(Ordering::Relaxed) > clock.behind, "{engine:?}: it came before its time");
+    }
+}
+
+/// Goes on by 10 us each time somebody looks.
+struct Jumps(AtomicU64);
+
+impl Clock for Jumps {
+    fn now(&self) -> Option<u64> {
+        let now = self.0.fetch_add(tsc_hz() / 100_000, Ordering::Relaxed);
+        assert!(now < tsc_hz() * 3600, "it is asked for ever");
+        Some(now)
+    }
+}
+
+/// A period of 1 us is over again whenever the timer is set.
+#[test]
+fn a_timer_too_fast_to_follow_leaves_time_for_the_guest() {
+    let code = assemble(64, CODE, |a| {
+        let mut spin = a.create_label();
+        apic_on(a)?;
+        a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
+        a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
+        a.mov(dword_ptr(rsi + 0x380), 1)?;
+        a.mov(ecx, 100)?;
+        a.set_label(&mut spin)?;
+        a.dec(ecx)?;
+        a.jnz(spin)?;
+        say(a, ecx)?;
+        exit(a)
+    });
+    for engine in engines() {
+        let ran = Guest::with_clock(engine, &code, Arc::new(Jumps(AtomicU64::new(0)))).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0]), "{engine:?}");
+    }
+}
+
+/// Other host memory at an address that had code: a function there answers for the memory that is there now.
+#[test]
+fn code_in_host_memory_goes_with_it() {
+    const WINDOW: u64 = 0x1000_0000;
+    const FLAG: u64 = 0x18_0000;
+    let code = assemble(64, CODE, |a| {
+        let (mut again, mut wait) = (a.create_label(), a.create_label());
+        a.xor(ebx, ebx)?;
+        a.set_label(&mut again)?;
+        a.mov(rcx, WINDOW)?;
+        a.call(rcx)?;
+        say(a, eax)?;
+        a.inc(ebx)?;
+        a.set_label(&mut wait)?;
+        a.cmp(dword_ptr(FLAG), ebx)?;
+        a.jb(wait)?;
+        a.cmp(ebx, 3)?;
+        a.jb(again)?;
+        exit(a)
+    });
+    for engine in engines() {
+        let g = Guest::new(engine, &code);
+        let window = |n: u8| {
+            let ram = Arc::new(GuestRam::new(0, 1 << 20).expect("RAM"));
+            // mov eax, n; ret
+            ram.write(0, &[0xb8, n, 0, 0, 0, 0xc3]).expect("in RAM");
+            Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"))
+        };
+        g.machine.map_host(window(0), WINDOW).expect("nothing is there");
+        let ran = g.run_beside(|| {
+            for n in 1..=3u8 {
+                while g.ports.said.lock().expect("no panic").len() < usize::from(n) {
+                    std::thread::yield_now();
+                }
+                g.machine.unmap_host(WINDOW, 1 << 16).expect("mapped");
+                g.machine.map_host(window(n), WINDOW).expect("nothing is there");
+                g.word(FLAG, n.into());
+            }
+        });
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0, 1, 2]), "{engine:?}");
+    }
+}
+
+/// The local APIC's page over RAM that the guest has used: its registers are there while it is, and the RAM is as it was after.
+#[test]
+fn the_local_apic_hides_ram() {
+    const PAGE: u64 = 0x18_0000;
+    let ran = run(|a| {
+        let base = |a: &mut CodeAssembler, page: u64| wrmsr(a, 0x1b, page | 0x900);
+        // The version register, and one that takes a write: the task priority.
+        let both = |a: &mut CodeAssembler| {
+            a.mov(ebx, dword_ptr(PAGE + 0x30))?;
+            say(a, ebx)?;
+            a.mov(ebx, dword_ptr(PAGE + 0x80))?;
+            say(a, ebx)
+        };
+        a.mov(dword_ptr(PAGE + 0x30), 0x1234)?;
+        a.mov(dword_ptr(PAGE + 0x80), 0x5678)?;
+        both(a)?;
+        base(a, PAGE)?;
+        a.mov(dword_ptr(PAGE + 0x80), 0x21)?;
+        a.lock().add(dword_ptr(PAGE + 0x80), 1)?;
+        both(a)?;
+        base(a, APIC)?;
+        both(a)?;
+        exit(a)
+    });
+    assert_eq!(ran.said, [0x1234, 0x5678, emu_lapic::VERSION, 0x22, 0x1234, 0x5678]);
+}
+
+/// No block has an SSE instruction while CR0.TS is set, and one has it again after.
+#[test]
+fn what_was_interpreted_in_one_mode_is_translated_in_another() {
+    const ROUNDS: u32 = 5000;
+    let code = assemble(64, CODE, |a| {
+        let (mut handler, mut again) = (a.create_label(), a.create_label());
+        gate(a, 7, handler, 0)?;
+        a.mov(ecx, ROUNDS)?;
+        a.mov(rax, cr0)?;
+        a.or(eax, 8)?;
+        a.mov(cr0, rax)?;
+        a.set_label(&mut again)?;
+        a.movdqa(xmm0, xmm1)?;
+        a.dec(ecx)?;
+        a.jnz(again)?;
+        say(a, ecx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.clts()?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let ran = Guest::new(engine, &code).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0]), "{engine:?}");
+        assert!(engine == Engine::Interpret || ran.counters.interpreted < 1000, "{:?}", ran.counters);
+    }
+}
+
+/// A device's length may be anything.
+#[test]
+fn a_write_past_the_end_of_memory_is_clamped() {
+    for engine in engines() {
+        let g = Guest::new(engine, &assemble(64, CODE, exit));
+        let (done, wait) = std::sync::mpsc::channel();
+        let machine = g.machine.clone();
+        std::thread::spawn(move || {
+            machine.ram_written(CODE, u64::MAX);
+            machine.ram_written(u64::MAX, u64::MAX);
+            done.send(())
+        });
+        wait.recv_timeout(Duration::from_secs(20)).expect("it goes through all addresses");
+    }
+}
+
 #[test]
 fn system_calls_from_user_mode() {
     let ran = run(|a| {
@@ -286,9 +478,13 @@ fn a_level_interrupt_of_the_boards() {
     });
     for engine in engines() {
         let g = Guest::new(engine, &code);
-        *g.ports.answer.lock().expect("no panic") = Some(Message { vector: 0x51, dest: 0, logical: false, delivery: 0, level: true });
+        let message = Message { vector: 0x51, dest: 0, logical: false, delivery: 0, level: true };
+        *g.ports.answer.lock().expect("no panic") = Some(message);
+        assert!(!g.machine.interrupt(message), "its APIC is off yet");
         assert_eq!(g.run().said, [2], "{engine:?}");
         assert_eq!(*g.ports.eois.lock().expect("no panic"), [0x51]);
+        assert_eq!(*g.ports.taken.lock().expect("no panic"), [true]);
+        assert!(!g.machine.interrupt(Message { dest: 5, ..message }) && !g.machine.interrupt(Message { vector: 5, ..message }));
     }
 }
 
@@ -517,7 +713,7 @@ fn a_task_switch_ends_the_machine_and_says_so() {
         s.gdt = emu_x86cpu::Table { base: GDT, limit: 0x3f };
         s.seg[emu_x86cpu::seg::CS] = emu_x86cpu::Segment { selector: KCODE, attrs: 0xc09b, limit: u32::MAX, base: 0 };
         s.rip = CODE;
-        g.machine.set_boot_state(s);
+        g.machine.set_boot_state(s).expect("before it runs");
         let End::Shutdown(why) = g.run().end else { panic!("it went on") };
         assert!(why.starts_with("a task switch") && why.contains(&format!("rip {CODE:x} ")), "{why}");
     }
@@ -528,4 +724,5 @@ fn a_vcpu_runs_once() {
     let g = Guest::new(Engine::Interpret, &assemble(64, CODE, exit));
     g.run();
     assert!(g.machine.run(0, &*g.ports).is_err() && g.machine.run(1, &*g.ports).is_err());
+    assert!(g.machine.set_boot_state(CpuState::reset(true)).is_err(), "nobody would see it");
 }

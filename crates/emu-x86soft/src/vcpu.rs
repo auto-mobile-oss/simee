@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use emu_lapic::{Lapic, Wake};
-use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
+use emu_x86cpu::{Activity, CodeMode, CodeSize, CpuState, Event, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
@@ -27,8 +27,8 @@ struct Known {
     pc: u64,
     mode: CodeSize,
     len: usize,
-    /// No block begins with it.
-    refused: bool,
+    /// The mode for which no block begins with it. For another one may: CR0.TS is in it, for one.
+    refused: Option<CodeMode>,
     /// Its bytes, the first in the low bits, and which bits those are.
     bytes: u128,
     mask: u128,
@@ -75,25 +75,25 @@ impl Decoded {
                 };
                 let insn = decode(bus.decodes, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
                 let mask = u128::MAX >> (128 - 8 * insn.len());
-                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: false, bytes, mask, insn })
+                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: None, bytes, mask, insn })
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
         fits.then_some(Plain(n))
     }
 
-    /// Notes that no block begins with the instruction at RIP.
+    /// Notes that no block begins with the instruction at RIP, in this mode.
     pub fn refuse(&mut self, s: &CpuState, bus: &mut Bus<'_>) {
         if let Some(Plain(n)) = self.next(s, bus)
             && let Some(known) = &mut self.at[n]
         {
-            known.refused = true;
+            known.refused = Some(s.code_mode());
         }
     }
 
     /// The instruction at RIP, if no block begins with it.
     pub fn refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
-        self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().is_some_and(|known| known.refused))
+        self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().is_some_and(|known| known.refused == Some(s.code_mode())))
     }
 }
 
@@ -229,6 +229,7 @@ impl<'a> Vcpu<'a> {
         if bits & request::TIMER != 0 {
             self.armed = NEVER;
             self.expire();
+            self.forget_timer();
         }
         if bits & request::MAIL != 0 {
             let orders = self.bus.irq.collect(mail);
@@ -247,16 +248,27 @@ impl<'a> Vcpu<'a> {
         self.bus.irq.change().advance(now);
     }
 
+    /// The alarm has rung or was turned off: the next turn works the timer out anew. It may not have expired, when the counter this
+    /// thread reads is behind what the alarm's read.
+    fn forget_timer(&mut self) {
+        self.timer.0 = None;
+        if self.bus.irq.lapic.next_timer().is_none() {
+            self.deadline = NEVER;
+        }
+    }
+
     /// The timer, or the TSC, was changed.
     #[cold]
     fn set_timer(&mut self) {
         let source = &self.inner.source;
-        loop {
-            self.bus.offset = self.regs.get().msr.tsc_offset;
+        self.bus.offset = self.regs.get().msr.tsc_offset;
+        // Twice at most: a short period may be over each time it is looked at. The alarm rings at once for one that is, and the guest
+        // gets on in between.
+        for last in [false, true] {
             self.timer = (self.bus.irq.lapic.next_timer(), self.regs.get().msr.tsc_offset);
             let now = source.now();
             self.deadline = source.when(self.timer.0, now, self.timer.1);
-            if self.deadline > now {
+            if self.deadline > now || last {
                 break;
             }
             self.expire();
@@ -287,11 +299,7 @@ impl<'a> Vcpu<'a> {
         if self.inner.source.now() >= self.deadline {
             self.expire();
         }
-        // The next turn sets the alarm again, if it is still to ring.
-        self.timer.0 = None;
-        if self.bus.irq.lapic.next_timer().is_none() {
-            self.deadline = NEVER;
-        }
+        self.forget_timer();
     }
 
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.

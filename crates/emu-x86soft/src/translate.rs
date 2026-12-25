@@ -137,6 +137,9 @@ impl Blocks for Found<'_, '_> {
         }
         let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
         let frame = physical(page, va) & !(PAGE - 1);
+        if bus.is_apic(frame) {
+            return false;
+        }
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         if writable {

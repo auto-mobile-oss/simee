@@ -660,7 +660,7 @@ fn code_that_another_vcpu_changed_is_seen_in_order() {
             a.mov(r12, FUNCTION)?;
             a.jnz(reader)?;
             // mov eax, 0; ret
-            a.mov(rax, 0x00c3_0000_0000_00b8u64)?;
+            a.mov(rax, 0xc300_0000_00b8u64)?;
             a.mov(qword_ptr(FUNCTION), rax)?;
             meet(a, word(0), CPUS)?;
             let mut again = a.create_label();
@@ -739,7 +739,7 @@ fn an_instruction_is_patched_behind_a_breakpoint() {
             a.jnz(reader)?;
             gate(a, FLUSH, sync, 0)?;
             gate(a, 3, breakpoint, 0)?;
-            a.mov(rax, 0x00c3_0000_0000_00b8u64)?;
+            a.mov(rax, 0xc300_0000_00b8u64)?;
             a.mov(qword_ptr(FUNCTION), rax)?;
             meet(a, word(0), CPUS)?;
             a.mov(r14d, 1)?;
