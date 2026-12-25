@@ -209,6 +209,11 @@ impl Kind {
     }
 }
 
+/// Stores 8 bytes at the physical address `at`.
+pub fn put(ram: &GuestRam, at: u64, value: u64) {
+    ram.write(at, &value.to_le_bytes()).expect("in RAM");
+}
+
 /// The first word of physical page `frame`.
 pub fn first_word(frame: u64) -> u64 {
     frame << 16
