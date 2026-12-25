@@ -160,6 +160,60 @@ fn nearby_differences_join_into_one_region_and_far_ones_do_not() {
     assert_eq!(apart.regions.len(), 3);
 }
 
+/// The scan skips rows that hold the same bytes, so a region that spans some and the count of
+/// compared pixels on them are checked here.
+#[test]
+fn rows_that_match_are_counted_and_do_not_split_a_region() {
+    let a = solid(40, 40, WHITE);
+    let mut b = a.clone();
+    fill(&mut b, 5, 10, 8, 1, [0, 0, 0, 255]);
+    fill(&mut b, 5, 14, 8, 1, [0, 0, 0, 255]);
+    let opts = Options { masks: vec![Bounds { x: 0, y: 20, width: 40, height: 5 }], ..Options::default() };
+    let d = diff(&a, &b, &opts).expect("diff");
+    assert_eq!((d.compared, d.differing), (40 * 35, 16));
+    assert_eq!(d.regions.iter().map(|r| (r.x, r.y, r.width, r.height, r.pixels)).collect::<Vec<_>>(), [(5, 10, 8, 5, 16)]);
+    let apart = diff(&a, &b, &Options { gap: 3, ..opts }).expect("diff");
+    assert_eq!(apart.regions.len(), 2);
+}
+
+/// `group` against a flood fill, on scattered pixels that chain and merge late.
+#[test]
+fn groups_are_the_connected_pixels() {
+    let mut seed = 0x9e37_79b9_u32;
+    for case in 0..200usize {
+        let (w, h, gap) = (1 + case % 37, 1 + case % 23, case % 5);
+        let hit: Vec<bool> = (0..w * h)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as usize % 100 < 2 + case % 40
+            })
+            .collect();
+        let mut seen = vec![false; w * h];
+        let mut want = Vec::new();
+        for start in 0..w * h {
+            if !hit[start] || seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let (mut todo, mut member) = (vec![start], Vec::new());
+            while let Some(i) = todo.pop() {
+                member.push((i % w, i / w));
+                for j in 0..w * h {
+                    if hit[j] && !seen[j] && (i % w).abs_diff(j % w) <= gap && (i / w).abs_diff(j / w) <= gap {
+                        seen[j] = true;
+                        todo.push(j);
+                    }
+                }
+            }
+            let (xs, ys) = (member.iter().map(|m| m.0), member.iter().map(|m| m.1));
+            want.push((xs.clone().min(), ys.clone().min(), xs.max(), ys.max(), member.len() as u32));
+        }
+        let rows: Vec<usize> = (0..h).filter(|y| hit[y * w..(y + 1) * w].contains(&true)).collect();
+        let got: Vec<_> = group(&hit, &rows, w, gap).iter().map(|g| (Some(g.x0), Some(g.y0), Some(g.x1), Some(g.y1), g.pixels)).collect();
+        assert_eq!(got, want, "case {case}: {w}x{h}, gap {gap}");
+    }
+}
+
 #[test]
 fn masks_blank_both_frames() {
     let a = striped(60, 60);
@@ -717,7 +771,7 @@ fn the_luma_precheck_never_rules_out_a_near_black_pixel() {
     assert!(!far_from_black([28.0, 28.0, 30.0]) && far_from_black([142.0, 142.0, 147.0]));
 }
 
-/// Wall time of a full-screen compare (1290x2796, an iPhone Pro Max capture) for three kinds of
+/// Wall time of a full-screen compare (1290x2796, an iPhone Pro Max capture) for four kinds of
 /// change, the median of 7 runs of each: `cargo test -p simee-core --release --lib diff::pixels::tests::bench_full_screen -- --ignored --nocapture`.
 /// The work it times is the per-pixel color-difference math of the near-black cutoff.
 #[test]
@@ -735,7 +789,10 @@ fn bench_full_screen_compare() {
     let noise = solid(w, h, [0x20, 0x20, 0x22, 255]);
     // Fully different: every pixel differs.
     let all = solid(w, h, [255, 255, 255, 255]);
-    for (name, other) in [("content", &content), ("faint tint everywhere", &noise), ("every pixel", &all)] {
+    // A toggle or a clock: nearly every row is the same.
+    let mut small = base.clone();
+    fill(&mut small, 400, 1200, 300, 60, [0x8e, 0x8e, 0x93, 255]);
+    for (name, other) in [("a small block", &small), ("content", &content), ("faint tint everywhere", &noise), ("every pixel", &all)] {
         for metric in [Metric::Pixel, Metric::DeltaE] {
             let opts = Options { metric, ..Options::default() };
             let mut ms = Vec::new();

@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
     use std::time::{Duration, Instant};
 
     use simee_emu_vmm::vcpu::StopReason;
-    use simee_emu_vmm::x86::machine::{X86Config, start};
+    use simee_emu_vmm::x86::machine::X86Config;
     use simee_emu_vmm::x86::probe::{PROBE_LINE, initramfs};
 
     let launched = Instant::now();
@@ -71,7 +71,15 @@ fn main() -> std::process::ExitCode {
         console: Box::new(console),
         clock: Default::default(),
     };
-    let running = match start(cfg) {
+    // `EMU_X86_CPU=soft` runs the guest on simee's own CPU instead of KVM.
+    #[cfg(hv_kvm_x86)]
+    let started = simee_emu_vmm::hv::x86::cpu().and_then(|cpu| {
+        eprintln!("x86_boot: guest CPU: {cpu:?}");
+        simee_emu_vmm::x86::machine::start_with(cpu, cfg)
+    });
+    #[cfg(not(hv_kvm_x86))]
+    let started = simee_emu_vmm::x86::machine::start(cfg);
+    let running = match started {
         Ok(r) => r,
         Err(e) => {
             eprintln!("x86_boot: could not start the machine: {e:#}");
@@ -98,6 +106,10 @@ fn main() -> std::process::ExitCode {
         }
     };
     let exits = running.exits();
+    #[cfg(hv_kvm_x86)]
+    if let Some(line) = running.summary() {
+        eprintln!("x86_boot: {line}");
+    }
     let reason = running.stop(StopReason::Requested);
     for (i, e) in exits.iter().enumerate() {
         let counts: Vec<String> = e.iter().filter(|(_, n)| *n > 0).map(|(k, n)| format!("{k}={n}")).collect();

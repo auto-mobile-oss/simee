@@ -6,7 +6,7 @@
 //! into [`A11yNode`], so the API, the CLI and the inspector see one schema. A field a platform
 //! can't fill is `None` (JSON null); `docs/api.md` "a11y_tree" says which.
 //!
-//! Everything here is pure: reading order and ids ([`finish`]), hit-testing ([`hit`]), trimming a
+//! Everything here is pure: reading order and ids ([`finish`]), hit-testing ([`hit()`]), trimming a
 //! tree to a node budget deepest first ([`trim`]), the interactive-only filter and the flat form.
 
 use std::collections::BTreeMap;

@@ -3,6 +3,9 @@ use sim_core::backend::parity_diff;
 
 use super::*;
 
+/// The runtime of the host these fakes stand in for.
+const LINUX: &Build = &host_art::LINUX_X86_64;
+
 fn dir(tag: &str) -> sim_core::scratch::Scratch {
     sim_core::scratch::Scratch::new(&format!("simee-host-test-{tag}"))
 }
@@ -31,12 +34,12 @@ fn executable(path: &Path, body: &str) {
 
 /// The tree of the runtime's files under `dir`, with `script` as its `dalvikvm64`.
 fn runtime_tree(dir: &Path, script: &str) {
-    for f in host_art::FILES {
+    for f in LINUX.files {
         let p = dir.join(f);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
         std::fs::write(&p, "x").expect("file");
     }
-    for d in host_art::DIRS {
+    for d in LINUX.dirs {
         std::fs::create_dir_all(dir.join(d)).expect("dir");
     }
     let body = format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --results ] && R=$2; shift; done\n{script}\n");
@@ -44,7 +47,7 @@ fn runtime_tree(dir: &Path, script: &str) {
 }
 
 fn installed_runtime(root: &Path, script: &str) {
-    runtime_tree(&root.join("sdk/simee/host-art").join(host_art::RELEASE), script);
+    runtime_tree(&root.join("sdk/simee/host-art").join(LINUX.release), script);
 }
 
 /// A fake runtime that runs the four tests the fake Gradle reports.
@@ -168,7 +171,7 @@ fn native_runs_the_runtime_over_the_tests_and_says_so() {
         (Some(1), Some(1), Some(1), Some(1))
     );
     assert_eq!(v["summary"], "FAILURES!!! Tests run: 3, Failures: 2");
-    assert_eq!(v["runtime"]["release"], host_art::RELEASE);
+    assert_eq!(v["runtime"]["release"], LINUX.release);
     assert_eq!(v["runtime"]["profile"], "jvm");
     assert_eq!(v["shards"], 1);
     assert_eq!(v["pids"].as_array().map(Vec::len), Some(1));
@@ -221,7 +224,7 @@ fn a_runtime_that_is_not_installed_says_how_to_install_it() {
 fn install_fetches_the_pinned_runtime_once_and_runs_on_it() {
     let d = dir("install");
     // The pinned archive, served from a file: the runtime's files under `<release>/`.
-    let tree = d.join("tree").join(host_art::RELEASE);
+    let tree = d.join("tree").join(LINUX.release);
     runtime_tree(&tree, FOUR);
     let archive = d.join("art.tar.gz");
     assert!(
@@ -230,7 +233,7 @@ fn install_fetches_the_pinned_runtime_once_and_runs_on_it() {
             .arg(&archive)
             .arg("-C")
             .arg(d.join("tree"))
-            .arg(host_art::RELEASE)
+            .arg(LINUX.release)
             .status()
             .expect("tar")
             .success()
@@ -244,7 +247,7 @@ fn install_fetches_the_pinned_runtime_once_and_runs_on_it() {
     let v = call(&h, json!({"tests": [dex(&d)], "install": true})).expect("installs and runs");
     assert_eq!(v["backend_used"], "native");
     assert_eq!(v["tests"], 4);
-    assert!(h.sdk().installed_host_art(host_art::RELEASE).is_some());
+    assert!(h.sdk().installed_host_art(LINUX).is_some());
     // Kept: a second call needs no archive and no `install`.
     std::fs::remove_file(&archive).expect("remove archive");
     let again = call(&h, json!({"tests": [dex(&d)]})).expect("runs again");
@@ -255,19 +258,19 @@ fn install_fetches_the_pinned_runtime_once_and_runs_on_it() {
 fn another_host_answers_unsupported_and_auto_goes_to_stock() {
     let d = dir("gate");
     let mut h = host(&d);
-    h.gate = Some(("macos".into(), "aarch64".into()));
-    let e = call(&h, json!({"tests": [dex(&d)], "backend": "native"})).expect_err("macOS");
-    assert!(e.contains("unsupported") && e.contains("Linux x86_64 only") && e.contains("macos"), "{e}");
+    h.gate = Some(("linux".into(), "aarch64".into()));
+    let e = call(&h, json!({"tests": [dex(&d)], "backend": "native"})).expect_err("arm64 Linux");
+    assert!(e.contains("unsupported") && e.contains("Apple silicon Macs only") && e.contains("linux aarch64"), "{e}");
     let project = gradle_project(&d, "exit 1");
     let v = call(&h, json!({"tests": [dex(&d)], "project": project, "module": "m"})).expect("falls back");
     assert_eq!(v["backend_used"], "stock");
     assert!(
-        v["fallback_reason"].as_str().is_some_and(|r| r.contains("native") && r.contains("Linux x86_64 only")),
+        v["fallback_reason"].as_str().is_some_and(|r| r.contains("native") && r.contains("Apple silicon Macs only")),
         "{}",
         v["fallback_reason"]
     );
     let both = call(&h, json!({"tests": [dex(&d)]})).expect_err("nothing else to run");
-    assert!(both.contains("Linux x86_64 only") || both.contains("neither"), "{both}");
+    assert!(both.contains("Apple silicon Macs only") || both.contains("neither"), "{both}");
 }
 
 #[test]
@@ -360,7 +363,7 @@ fn the_framework_needs_an_image_and_an_api_host_art_can_stand_in_for() {
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "backend": "native"})).expect_err("no image");
     assert!(e.contains("no API 35 x86_64 system image") && e.contains("emu -provision 35"), "{e}");
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "api": 36, "backend": "native"})).expect_err("API 36");
-    assert!(e.contains("Android 16 host ART"), "{e}");
+    assert!(e.contains("needs a newer host ART"), "{e}");
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "system_image": d.join("none.img"), "backend": "native"}))
         .expect_err("no file");
     assert!(e.contains("none.img"), "{e}");
@@ -386,8 +389,8 @@ fn images_are_found_by_api_with_default_first() {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
         std::fs::write(&p, "img").expect("img");
     }
-    assert!(find_image(&d.join("sdk"), 35).is_some_and(|p| p.to_string_lossy().contains("/default/")));
-    assert!(find_image(&d.join("sdk"), 34).is_none());
+    assert!(find_image(&d.join("sdk"), LINUX.profile).is_some_and(|p| p.to_string_lossy().contains("/default/")));
+    assert!(find_image(&d.join("sdk"), host_art::MACOS_ARM64.profile).is_none());
 }
 
 #[test]
@@ -567,7 +570,7 @@ fn auto_leaves_a_refused_nested_class_to_stock_when_the_filter_names_its_outer_o
 fn a_cancel_stops_a_run_of_two_processes() {
     let d = dir("cancel2");
     installed_runtime(&d, "sleep 60");
-    let bin = d.join("sdk/simee/host-art").join(host_art::RELEASE).join("bin/dalvikvm64");
+    let bin = d.join("sdk/simee/host-art").join(LINUX.release).join("bin/dalvikvm64");
     executable(
         &bin,
         "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --results) R=$2;; --list) L=1;; esac; shift; done\n\
@@ -792,7 +795,7 @@ fn a_bazel_module_is_dexed_by_bazel_and_gradle_never_starts() {
     let d = dir("dex-bazel");
     // Host ART's classpath, as the runtime is given it.
     installed_runtime(&d, FOUR);
-    let bin = d.join("sdk/simee/host-art").join(host_art::RELEASE).join("bin/dalvikvm64");
+    let bin = d.join("sdk/simee/host-art").join(LINUX.release).join("bin/dalvikvm64");
     let script = std::fs::read_to_string(&bin).expect("fake").replacen(
         "while ",
         &format!("for a; do case $a in *dex/tests.jar:*) echo \"$a\" > '{}/cp';; esac; done\nwhile ", d.display()),
