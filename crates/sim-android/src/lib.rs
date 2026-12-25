@@ -2858,13 +2858,30 @@ impl Device {
     }
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
-    /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
-    /// once the new layout is on screen (`Device::fold_shown`).
+    /// only; the emulator refuses a posture the AVD's hinge doesn't have, and under simee the error
+    /// names the ones it has. Under simee it returns once the new layout is on screen
+    /// (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         let command = format!("posture {}", posture.id());
-        self.console(std::slice::from_ref(&command))?;
+        self.console(std::slice::from_ref(&command)).map_err(|e| self.posture_refused(posture, e))?;
         self.fold_shown(&command, FOLD_SETTLE)
+    }
+
+    /// The console's refusal `e` of `posture`, with the postures the hinge has instead of stock's
+    /// number for it (#3056). Any other error, and one from an emulator that doesn't list them,
+    /// stays as it is.
+    fn posture_refused(&self, posture: sim_core::fold::StockPosture, e: String) -> String {
+        if !e.contains("not supported") {
+            return e;
+        }
+        match self.fold_state() {
+            Ok(Some(s)) if !s.postures.is_empty() => {
+                let has = s.postures.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+                format!("{} has no `{}` posture (it has {has})", self.info.name, posture.name())
+            }
+            _ => e,
+        }
     }
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen

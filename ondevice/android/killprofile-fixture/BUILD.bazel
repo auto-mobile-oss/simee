@@ -1,6 +1,6 @@
 load("//bazel/android:defs.bzl", "android_app_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_app_module(
     package = "dev.jasonpearson.automobile.killprofilefixture",
     application_id = "dev.jasonpearson.automobile.killprofilefixture",
