@@ -275,6 +275,9 @@ entered by the jump cache when that has it.
   lock isn't held while code is copied; it is taken to publish the block. That chunks never overlap and that a block lies in its owner's is proved
   (`emu-x86math`). What is left of a chunk when the next block doesn't fit is wasted, and a block of over 64 KiB is interpreted. Before the
   oldest region is cleared out it is closed: a vCPU that has a chunk there takes another, and code it was storing there isn't published.
+  Threads that do nothing but translate, into a full cache of 256 MiB on a hosted runner with 4 CPUs (AMD EPYC 9V74, `stress_translators`, medians of
+  5 rounds), made 367, 511 and 459 thousand blocks a second with 1, 2 and 4 of them before chunks and eviction without a stop, and 356, 562
+  and 609 thousand with both. The lock is still what limits them: with 4 it is held for 0.9 µs a block, a third of that to forget old blocks.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
