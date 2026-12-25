@@ -523,6 +523,19 @@ impl Seen<'_> {
             }
         }
         let selector = value(1).map(|cs| cs as u16);
+        // The same page fault, but before the descriptor in the LDT, which starts at 0, had its accessed bit. An EPYC 7763 does this.
+        if there && real.end == ours.end && ours.rip == insn.pc() && self.only("memory") {
+            let outer = matches!(vector(real), Some(PF)) && raised(&frame[needed..], &real.end) && !raised(&frame[..needed], &real.end);
+            let typed = selector.filter(|cs| cs & 4 != 0).map(|cs| u64::from(cs & !7) + 5);
+            let byte = |o: &Outcome, at: u64| {
+                let mut all = o.writes.iter().filter(|(from, run)| at.wrapping_sub(*from) < run.len() as u64);
+                all.next().map(|(from, run)| run[(at - from) as usize]).or_else(|| case.byte(at))
+            };
+            let accessed = typed.is_some_and(|at| {
+                changed(case, real, ours) == [at] && byte(real, at).zip(byte(ours, at)).is_some_and(|(theirs, own)| own == theirs | 1)
+            });
+            return (outer && accessed).then_some("a far return reads the outer stack's slots before it marks a descriptor as used");
+        }
         let ldt =
             |cs: u16| cs & 4 != 0 && matches!(ours.end, End::Vector { vector: PF, address: Some(at), .. } if at == u64::from(cs & !7));
         let protection = |cs: u16| End::Vector { vector: GP, code: Some(u32::from(cs & !3)), address: None };
@@ -849,6 +862,12 @@ mod tests {
         let above = "16 user code=660fb2ba41ffcaffff rbp=50d2 rsi=15 mem=5028:000000802b00";
         let outer = |at: u64| move |o: &mut Outcome| o.end = page(4, at);
         assert!(amd(above, outer(0x14805)) && !amd(above, outer(0x4805)));
+        // retf 0ccf1h through an LDT: the descriptor's accessed bit, another bit of it, and the bit when the stack is there
+        let marks = "32 kernel code=caf1 rsp=4380 mem=4380:ca1000001ffa0000";
+        let other = |o: &mut Outcome| o.writes[0].1[0] ^= 2;
+        assert!(amd(marks, |o| o.writes.clear()) && !amd(marks, other));
+        let there = "32 kernel code=ca0000 rsp=4380 mem=4380:ca1000001ffa0000";
+        assert!(!amd(there, |o| o.writes.clear()));
         // retf 0ffffh in 16-bit code: a carry, and any other difference
         let carry = "16 kernel code=66caffff rsp=54c8 mem=54c8:4f10000008000000";
         assert!(amd(carry, |o| o.gpr[4] ^= 0x1_0000) && !amd(carry, |o| o.gpr[4] ^= 0x2_0000));
