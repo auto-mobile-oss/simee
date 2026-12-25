@@ -176,7 +176,7 @@ std::arch::global_asm!(
     "or rax, gs:[{SPACE}]",
     "mov ecx, r10d",
     "shr ecx, 5",
-    "and ecx, 0x1ff80",
+    "and ecx, {SECOND_MASK}",
     "test r10, r10",
     "js 21f",
     "xor rcx, gs:[{TURN}]",
@@ -774,6 +774,7 @@ std::arch::global_asm!(
     FLAGS = const own::FLAGS,
     SITE = const own::SITE,
     SECOND = const own::SECOND,
+    SECOND_MASK = const (second::SETS - 1) * 128,
     SPACE = const own::SPACE,
     TURN = const own::TURN,
     SAVE = const own::SAVE,
@@ -851,7 +852,7 @@ std::arch::global_asm!(
 
 const _: () = {
     assert!(second::flag::KERNEL == (area::ACCESS_KERNEL >> 16) as u64 && second::flag::USER == (area::ACCESS_USER >> 16) as u64);
-    assert!(second::SETS == 1024 && second::WAYS == 4, "the miss stub has these built in");
+    assert!(second::SETS.is_power_of_two() && second::WAYS == 4, "the miss stub has these built in");
     assert!(own::SYSRET_CS == own::SYSCALL_CS + 16 && area::SYSRET_MODE == area::SYSCALL_MODE + 8, "and `iretq`'s these");
     assert!(offset::SEGMENT_SIZE == 16);
     assert!(

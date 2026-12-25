@@ -1,4 +1,4 @@
-//! The second TLB: 4,096 entries in sets of 4, which the miss stub probes before it goes out to Rust.
+//! The second TLB: 8,192 entries in sets of 4, which the miss stub probes before it goes out to Rust.
 //!
 //! It is the one that knows: whatever is in a first table or a kept entry is in here too, so an
 //! invalidation looks only here and [`Area`](crate::Area) empties the few slots that copy what it drops.
@@ -18,7 +18,7 @@ use emu_x86walk::{Size, offset_mask};
 use crate::Error;
 use crate::sys::Mapping;
 
-pub(crate) const SETS: usize = 1024;
+pub(crate) const SETS: usize = 2048;
 pub(crate) const WAYS: usize = 4;
 pub(crate) const SLOTS: usize = SETS * WAYS;
 pub(crate) const PAGE_MASK: u64 = !0xfff;
@@ -39,11 +39,12 @@ pub(crate) struct Second {
     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
     frames: Box<[u32; SLOTS]>,
     /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by [`bucket`] of the page's number. `invlpg` and a page fault look for
-    /// pieces only where there can be some: that is the whole table, and a kernel always has pieces of some large pages in here.
+    /// pieces only where there can be some: that is a quarter of the table, or all of it, and a kernel always has pieces of some large pages.
     large: Box<[u16; 1 << LARGE_BITS]>,
     huge: [u16; 1 << HUGE_BITS],
-    /// Entries for supervisor pages that aren't global.
+    /// Entries for supervisor pages that aren't global, and a bit for each slot that has one: the kernel has few, and a flush looks for them.
     pub kernel_local: u32,
+    local: Box<[u64; SLOTS / 64]>,
     /// Global entries in the lower half, which may be in any space's set.
     scattered: u32,
     turn: usize,
@@ -69,6 +70,10 @@ impl Slot {
 
     pub fn has(&self, flag: u64) -> bool {
         self.host & flag != 0
+    }
+
+    pub fn is_kernel_local(&self) -> bool {
+        self.has(flag::KERNEL) && !self.has(flag::GLOBAL)
     }
 
     pub fn size(&self) -> Size {
@@ -100,7 +105,7 @@ const GLOBAL_MASK: u64 = PAGE_MASK | NO_WRITE;
 /// An empty slot. Its read tag matches nothing: no space is 0.
 const EMPTY: Slot = Slot { read: 0, write: NO_WRITE, host: 0, mask: u64::MAX };
 
-/// What `space` turns the set of a lower half address by: another set for each of 1,024 spaces in a row.
+/// What `space` turns the set of a lower half address by: another set for each space, as 613 is odd.
 pub(crate) fn turn_of(space: u16) -> usize {
     usize::from(space) * 613 % SETS
 }
@@ -136,6 +141,7 @@ impl Second {
             large: Box::new([0; 1 << LARGE_BITS]),
             huge: [0; 1 << HUGE_BITS],
             kernel_local: 0,
+            local: Box::new([0; _]),
             scattered: 0,
             turn: 0,
         };
@@ -184,6 +190,7 @@ impl Second {
         let slot = Slot { read, write, host: host | flags, mask };
         self.store(i, slot);
         self.frames[i] = (frame >> 12) as u32;
+        self.local[i / 64] |= u64::from(slot.is_kernel_local()) << (i % 64);
         self.count(slot, 1);
     }
 
@@ -191,6 +198,7 @@ impl Second {
     pub fn take(&mut self, i: usize) -> Option<Slot> {
         let slot = self.get(i)?;
         self.count(slot, -1);
+        self.local[i / 64] &= !(1 << (i % 64));
         self.store(i, EMPTY);
         Some(slot)
     }
@@ -204,7 +212,7 @@ impl Second {
             let n = &mut self.huge[bucket(s.va(), Size::Huge, HUGE_BITS)];
             *n = n.wrapping_add_signed(by);
         }
-        if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
+        if s.is_kernel_local() {
             self.kernel_local = self.kernel_local.wrapping_add_signed(by.into());
         }
         if s.has(flag::GLOBAL) && lower(s.va()) {
@@ -212,15 +220,29 @@ impl Second {
         }
     }
 
-    /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
-    /// larger page or entries of other spaces.
+    /// The first slot from `from` on with a supervisor page that isn't global.
+    pub fn next_kernel_local(&self, from: usize) -> Option<usize> {
+        let mut bits = self.local.get(from / 64)? & u64::MAX << (from % 64);
+        let mut word = from / 64;
+        while bits == 0 {
+            word += 1;
+            bits = *self.local.get(word)?;
+        }
+        Some(word * 64 + bits.trailing_zeros() as usize)
+    }
+
+    /// The slots that can hold an entry for the page `va` is in under `space`: its set, those of a 2 MiB page's pieces when there may be
+    /// some, or all when there may be pieces of a 1 GiB page or entries of other spaces.
     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
-        let pieces = self.large[bucket(va, Size::Large, LARGE_BITS)] != 0 || self.huge[bucket(va, Size::Huge, HUGE_BITS)] != 0;
-        if pieces || lower(va) && self.scattered != 0 {
+        if self.huge[bucket(va, Size::Huge, HUGE_BITS)] != 0 || lower(va) && self.scattered != 0 {
             return 0..SLOTS;
         }
-        let first = set_of(va, space) * WAYS;
-        first..first + WAYS
+        // The pieces of a 2 MiB page differ in the low 9 bits of the set, whatever the space turns them by.
+        const PIECES: usize = 512;
+        const _: () = assert!(SETS.is_multiple_of(PIECES));
+        let sets = if self.large[bucket(va, Size::Large, LARGE_BITS)] != 0 { PIECES } else { 1 };
+        let first = set_of(va, space) & !(sets - 1);
+        first * WAYS..(first + sets) * WAYS
     }
 
     /// Takes the write tag of slot `i` away.
@@ -265,6 +287,7 @@ impl Second {
         self.large.fill(0);
         self.huge.fill(0);
         self.kernel_local = 0;
+        self.local.fill(0);
         self.scattered = 0;
     }
 }
