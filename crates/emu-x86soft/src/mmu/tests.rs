@@ -162,6 +162,46 @@ fn the_tlb_never_answers_what_a_flush_dropped() {
     assert!(hits > 10_000, "{hits}");
 }
 
+/// Hundreds of large pages, with what comes and goes between: an invalidation finds each piece of its page, and leaves the others.
+#[test]
+fn an_invalidation_finds_every_piece_among_hundreds_of_large_pages() {
+    let mut state = 0x1234_5678_9abc_def1u64;
+    let mut random = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) % n
+    };
+    let mut tlb = Tlb::new();
+    let (mut gone, mut stayed) = (0, 0);
+    for _ in 0..3_000 {
+        let mut pieces = Vec::new();
+        for _ in 0..40 {
+            // The pages of 1 GiB begin 16 GiB further up.
+            let (size, at) = if random(4) == 0 { (Size::Huge, (16 + random(200)) << 30) } else { (Size::Large, random(2000) << 21) };
+            let base = [0xffff_8880_0000_0000, 0x5500_0000_0000][random(2) as usize] + at;
+            for _ in 0..1 + random(3) {
+                let va = base + (random((offset_mask(size) >> 12) + 1) << 12);
+                tlb.insert(va, 0, Page { size, global: random(2) == 0, ..EMPTY.page });
+                pieces.push((va, size));
+            }
+        }
+        for _ in 0..4 {
+            let (at, size) = pieces[random(pieces.len() as u64) as usize];
+            let mine = |p: u64| (p ^ at) & !offset_mask(size) == 0;
+            let before: Vec<_> = pieces.iter().map(|(p, _)| tlb.find(*p, 0)).collect();
+            tlb.flush(Flush::Page { va: at & !offset_mask(size) | random(offset_mask(size) + 1), pcid: 0 });
+            for ((p, _), was) in pieces.iter().zip(before) {
+                let now = tlb.find(*p, 0);
+                assert_eq!(now, was.filter(|_| !mine(*p)), "{p:#x} after an invalidation of the page of {at:#x}");
+                gone += usize::from(now != was);
+                stayed += usize::from(now.is_some());
+            }
+        }
+    }
+    assert!(gone > 10_000 && stayed > 100_000, "{gone} {stayed}");
+}
+
 #[test]
 fn a_walk_sets_the_bits_and_an_entry_stays_until_its_flush() {
     let r = Rig::new(1);

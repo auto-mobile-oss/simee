@@ -64,18 +64,25 @@ pub(crate) struct Tlb {
     floor: u64,
     newest: u64,
     global: u64,
-    /// The 2 MiB and 1 GiB pages that have pieces here, by a hash of their number: one bit each, and maybe some that have none.
-    large: [u64; 2],
+    /// The 2 MiB and 1 GiB pages that have pieces here, a bit each by [`large_bit`], and maybe some that have none any more.
+    large: Box<[u64; 1 << (LARGE_BITS - 6)]>,
 }
 
-fn large_bit(size: Size, va: u64) -> u64 {
-    let number = va >> (offset_mask(size).count_ones());
-    1 << ((number ^ number >> 6 ^ number >> 12) & 63)
+/// A kernel touches hundreds of large pages, and each page fault asks for one of these.
+const LARGE_BITS: u32 = 12;
+
+/// Which word of [`Tlb::large`] and which bit of it a page has. Pages side by side get places far apart.
+fn large_bit(size: Size, va: u64) -> (usize, u64) {
+    // The top bit, which no page number has, keeps the two sizes apart.
+    let number = va >> offset_mask(size).count_ones() | u64::from(size == Size::Huge) << 63;
+    // Fibonacci hashing: 2^64 by the golden ratio.
+    let bit = number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - LARGE_BITS);
+    (bit as usize / 64, 1 << (bit % 64))
 }
 
 impl Tlb {
     fn new() -> Tlb {
-        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: [0; 2] }
+        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: Box::new([0; _]) }
     }
 
     fn space(&mut self, pcid: u16) -> u64 {
@@ -95,10 +102,9 @@ impl Tlb {
 
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
         let space = if page.global { self.global } else { self.space(pcid) };
-        match page.size {
-            Size::Small => {}
-            Size::Large => self.large[0] |= large_bit(page.size, va),
-            Size::Huge => self.large[1] |= large_bit(page.size, va),
+        if page.size != Size::Small {
+            let (word, bit) = large_bit(page.size, va);
+            self.large[word] |= bit;
         }
         self.slots[(va >> 12) as usize % SLOTS] = Slot { number: va >> 12, space, page };
     }
@@ -110,7 +116,7 @@ impl Tlb {
                 self.newest += 1;
                 self.global = self.newest;
                 self.floor = self.newest + 1;
-                self.large = [0; 2];
+                self.large.fill(0);
             }
             Flush::NotGlobal => self.floor = self.newest + 1,
             Flush::Pcid(pcid) => self.spaces[usize::from(pcid & 0xfff)] = 0,
@@ -126,17 +132,22 @@ impl Tlb {
         if slot.number == va >> 12 && whose(slot) {
             *slot = EMPTY;
         }
-        if self.large[0] & large_bit(Size::Large, va) == 0 && self.large[1] & large_bit(Size::Huge, va) == 0 {
+        let has = |size| {
+            let (word, bit) = large_bit(size, va);
+            self.large[word] & bit != 0
+        };
+        if !has(Size::Large) && !has(Size::Huge) {
             return;
         }
         // Any piece of a larger page over `va` goes, wherever it is.
-        self.large = [0; 2];
+        self.large.fill(0);
         for slot in self.slots.iter_mut().filter(|s| s.space != 0 && s.page.size != Size::Small) {
             let at = slot.number << 12;
             if (at ^ va) & !offset_mask(slot.page.size) == 0 && whose(slot) {
                 *slot = EMPTY;
             } else {
-                self.large[usize::from(slot.page.size == Size::Huge)] |= large_bit(slot.page.size, at);
+                let (word, bit) = large_bit(slot.page.size, at);
+                self.large[word] |= bit;
             }
         }
     }
@@ -176,6 +187,10 @@ impl<'a> Shortcuts<'a> {
 
     /// What `walk` would find, without a write to any table. `None` when it is for that to say: a fault, a bit to set, a large page, or
     /// tables that aren't in RAM.
+    ///
+    /// Inlined, and the page put together again: `step` has just written its answer to memory byte by byte, and a CPU that reads it back
+    /// eight bytes at a time waits until all of them are in its cache.
+    #[inline(always)]
     fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
         let registers = (paging.cr3, paging.la57, paging.no_execute);
         if self.registers != registers {
@@ -194,13 +209,17 @@ impl<'a> Shortcuts<'a> {
         let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
         let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
         match step(paging, table.at, entry) {
-            Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
-            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
-            _ => {
-                *slot = None;
-                None
+            Step::Page(Page { frame, size, writable, user, no_execute, global, dirty: _ }) if entry & needed == needed => {
+                let page = Page { frame, size, writable, user, no_execute, global, dirty: entry & DIRTY != 0 };
+                if allows(paging, page, access) {
+                    return Some(page);
+                }
             }
+            _ => {}
         }
+        // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
+        *slot = None;
+        None
     }
 }
 

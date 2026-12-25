@@ -809,9 +809,14 @@ impl Area {
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
                 reason::MISS if self.filled(code, blocks, &mut last) => {
                     self.obey(memory);
-                    self.push_return(self.get(own::SITE));
-                    at = stubs()[0].1;
-                    enter = simee_x86run_reenter;
+                    if self.hand_over() {
+                        // As after a poll: the stub's call is done.
+                        at = self.get(own::SITE) as usize;
+                    } else {
+                        self.push_return(self.get(own::SITE));
+                        at = stubs()[0].1;
+                        enter = simee_x86run_reenter;
+                    }
                 }
                 why => return self.left(code, blocks, why),
             }

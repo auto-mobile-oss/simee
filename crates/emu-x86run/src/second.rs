@@ -38,10 +38,10 @@ pub(crate) struct Second {
     slots: Mapping,
     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
     frames: Box<[u32; SLOTS]>,
-    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by a few bits of the page's number.
-    /// `invlpg` looks for pieces only where there can be some.
-    large: [u16; 64],
-    huge: [u16; 64],
+    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by [`bucket`] of the page's number. `invlpg` and a page fault look for
+    /// pieces only where there can be some: that is the whole table, and a kernel always has pieces of some large pages in here.
+    large: Box<[u16; 1 << LARGE_BITS]>,
+    huge: [u16; 1 << HUGE_BITS],
     /// Entries for supervisor pages that aren't global.
     pub kernel_local: u32,
     /// Global entries in the lower half, which may be in any space's set.
@@ -111,6 +111,17 @@ pub(crate) fn set_of(va: u64, space: u16) -> usize {
     if lower(va) { set ^ turn_of(space) } else { set }
 }
 
+const LARGE_BITS: u32 = 10;
+const HUGE_BITS: u32 = 6;
+
+/// One of `1 << bits` places for a page of `size` at `va`. Pages side by side, as a kernel's are, get places far apart, and so do a
+/// process's and the kernel's that have the same low bits.
+pub(crate) fn bucket(va: u64, size: Size, bits: u32) -> usize {
+    let number = va >> offset_mask(size).count_ones();
+    // Fibonacci hashing: 2^64 by the golden ratio.
+    (number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - bits)) as usize
+}
+
 /// In the lower half of the address space.
 fn lower(va: u64) -> bool {
     va >> 63 == 0
@@ -119,8 +130,15 @@ fn lower(va: u64) -> bool {
 impl Second {
     pub fn new() -> Result<Second, Error> {
         let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
-        let mut second =
-            Second { slots, frames: Box::new([0; SLOTS]), large: [0; 64], huge: [0; 64], kernel_local: 0, scattered: 0, turn: 0 };
+        let mut second = Second {
+            slots,
+            frames: Box::new([0; SLOTS]),
+            large: Box::new([0; 1 << LARGE_BITS]),
+            huge: [0; 1 << HUGE_BITS],
+            kernel_local: 0,
+            scattered: 0,
+            turn: 0,
+        };
         second.clear();
         Ok(second)
     }
@@ -151,13 +169,10 @@ impl Second {
         (s.host != 0).then_some(s)
     }
 
-    /// The slot in `set` for a new entry: a free one, or each in turn.
+    /// The slot in a full `set` for a new entry: each in turn.
     pub fn victim(&mut self, set: usize) -> usize {
-        let first = set * WAYS;
-        (first..first + WAYS).find(|i| self.get(*i).is_none()).unwrap_or_else(|| {
-            self.turn = (self.turn + 1) % WAYS;
-            first + self.turn
-        })
+        self.turn = (self.turn + 1) % WAYS;
+        set * WAYS + self.turn
     }
 
     /// Fills slot `i`, which is empty.
@@ -172,20 +187,21 @@ impl Second {
         self.count(slot, 1);
     }
 
-    pub fn remove(&mut self, i: usize) {
-        if let Some(slot) = self.get(i) {
-            self.count(slot, -1);
-            self.store(i, EMPTY);
-        }
+    /// Empties slot `i` and answers what was in it.
+    pub fn take(&mut self, i: usize) -> Option<Slot> {
+        let slot = self.get(i)?;
+        self.count(slot, -1);
+        self.store(i, EMPTY);
+        Some(slot)
     }
 
     fn count(&mut self, s: Slot, by: i16) {
         if s.has(flag::LARGE) {
-            let n = &mut self.large[(s.va() >> 21) as usize % 64];
+            let n = &mut self.large[bucket(s.va(), Size::Large, LARGE_BITS)];
             *n = n.wrapping_add_signed(by);
         }
         if s.has(flag::HUGE) {
-            let n = &mut self.huge[(s.va() >> 30) as usize % 64];
+            let n = &mut self.huge[bucket(s.va(), Size::Huge, HUGE_BITS)];
             *n = n.wrapping_add_signed(by);
         }
         if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
@@ -199,7 +215,7 @@ impl Second {
     /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
     /// larger page or entries of other spaces.
     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
-        let pieces = self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0;
+        let pieces = self.large[bucket(va, Size::Large, LARGE_BITS)] != 0 || self.huge[bucket(va, Size::Huge, HUGE_BITS)] != 0;
         if pieces || lower(va) && self.scattered != 0 {
             return 0..SLOTS;
         }
@@ -246,8 +262,8 @@ impl Second {
         for i in 0..SLOTS {
             self.store(i, EMPTY);
         }
-        self.large = [0; 64];
-        self.huge = [0; 64];
+        self.large.fill(0);
+        self.huge.fill(0);
         self.kernel_local = 0;
         self.scattered = 0;
     }
