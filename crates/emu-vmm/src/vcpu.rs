@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn bti_is_kept_from_api_33_and_every_other_pfr1_field_is_the_hosts() {
         let host = 0x0000_0000_0102_0021;
-        for api in [Some(33), Some(34), Some(36)] {
+        for api in [Some(33), Some(34), Some(36), Some(37)] {
             assert_eq!(guest_id_aa64pfr1(host, api), host, "{api:?}");
         }
         for api in [Some(29), Some(33), None] {

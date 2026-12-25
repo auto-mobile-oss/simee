@@ -188,7 +188,7 @@ fn speed_of_interrupts_off_and_on() {
 #[ignore = "a measurement: run it in release"]
 fn speed_of_what_a_kernel_does() {
     type Body = fn(&mut CodeAssembler) -> Result<(), IcedError>;
-    let all: [(&str, Body); 9] = [
+    let all: [(&str, Body); 11] = [
         ("a page copied by rep movsq", |a| {
             a.mov(rsi, 0x20_0000u64)?;
             a.mov(rdi, 0x20_8000u64)?;
@@ -200,6 +200,18 @@ fn speed_of_what_a_kernel_does() {
             a.mov(rdi, 0x20_8000u64)?;
             a.mov(ecx, 7)?;
             a.rep().movsb()
+        }),
+        ("7 bytes compared by repe cmpsb", |a| {
+            a.mov(rsi, 0x20_0000u64)?;
+            a.mov(rdi, 0x20_8000u64)?;
+            a.mov(ecx, 7)?;
+            a.repe().cmpsb()
+        }),
+        ("512 qwords scanned by repne scasq", |a| {
+            a.mov(rdi, 0x20_0000u64)?;
+            a.mov(rax, -1i64 as u64)?;
+            a.mov(ecx, 512)?;
+            a.repne().scasq()
         }),
         ("rdtsc", |a| a.rdtsc()),
         ("pushfq, cli and popfq", |a| {
@@ -228,7 +240,7 @@ fn speed_of_what_a_kernel_does() {
             a.invlpg(byte_ptr(0x820_0000))
         }),
         // The interpreter's here, as in every kernel without SMAP. `speed_of_generated_code` in emu-x86run has the other way.
-        ("an interpreted iretq to where it is, with its frame", |a| {
+        ("an iretq to where it is, with its frame", |a| {
             let mut next = a.create_label();
             a.lea(rbx, qword_ptr(next))?;
             a.mov(rax, rsp)?;
