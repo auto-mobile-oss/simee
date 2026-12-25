@@ -603,6 +603,26 @@ static void swap_conf(const char *text) {
     CHECK(rename(tmp, conf_path) == 0);
 }
 
+/// Two profiles written in one tick of the filesystem's clock have one mtime: the second is still read.
+static void test_same_mtime(void) {
+    const struct timespec times[2] = {{500, 0}, {500, 0}};
+    for (int ms = 1; ms <= 2; ms++) {
+        char tmp[300], text[32];
+        snprintf(tmp, sizeof tmp, "%s.new", conf_path);
+        snprintf(text, sizeof text, "latency_ms=%d\n", ms); // the same length, too
+        FILE *f = fopen(tmp, "w");
+        fputs(text, f);
+        fclose(f);
+        CHECK(utimensat(AT_FDCWD, tmp, times, 0) == 0 && rename(tmp, conf_path) == 0);
+        reload_now();
+        CHECK(effective(0).latency_ms == ms);
+    }
+    unsigned seq = atomic_load(&g_pub_seq);
+    reload_now();
+    CHECK(atomic_load(&g_pub_seq) == seq); // unchanged: not read again
+    set_conf("");
+}
+
 /// Waits until the shaper has picked up a profile with `rules` rules that is offline or not.
 static void picked_up(int offline, int rules) {
     int64_t t0 = now_ns();
@@ -1216,6 +1236,7 @@ int main(int argc, char **argv) {
     } else {
         test_parse();
         test_reload_and_effective();
+        test_same_mtime();
         test_fail();
         test_app();
         test_match();
