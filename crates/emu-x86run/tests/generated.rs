@@ -466,6 +466,10 @@ impl Cpu {
                 self.area.remote().request(1);
             }
             self.area.hold_interrupt(random.one_in(8));
+            // As a machine does: the interpreter leaves it on in the middle of a repeated string instruction.
+            if self.area.registers().rflags & rflags::RF != 0 {
+                self.area.registers_mut().rflags &= !rflags::RF;
+            }
             let calls = self.area.returns_left();
             let known = if random.one_in(2) { self.area.run_known(&self.code, &self.memory, &self.table) } else { None };
             self.seen.known += u64::from(known.is_some());
