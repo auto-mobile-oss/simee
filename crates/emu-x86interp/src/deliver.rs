@@ -14,7 +14,7 @@ use crate::{By, Env, Refusal, Stop};
 ///
 /// RIP has to be what the handler returns to: the instruction that faulted, or for a trap or an
 /// interrupt the next one. For [`Event::Software`] it is on the instruction. A caller that uses
-/// [`turn`](crate::turn) delivers only interrupts and NMIs, when
+/// [`turn`](crate::turn()) delivers only interrupts and NMIs, when
 /// [`takes_interrupt`](crate::takes_interrupt) and [`takes_nmi`](crate::takes_nmi) say so; the rest it does itself.
 ///
 /// Besides the registers a handler starts with, it keeps:

@@ -158,12 +158,11 @@ impl Env for Machine {
     /// Nothing is cached.
     fn flush(&mut self, _: &CpuState, _: Flush) {}
 
+    fn set_tsc_offset(&mut self, _: u64) {}
+
     fn tsc(&mut self) -> u64 {
         0
     }
-
-    /// Nothing is timed.
-    fn set_tsc_offset(&mut self, _: u64) {}
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.model.cpuid(leaf, subleaf, 0, 1)
