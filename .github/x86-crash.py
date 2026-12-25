@@ -20,7 +20,8 @@ NATIVE = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_6
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
-    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
+    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "20"},
+    "nocopy": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "20", "EMU_X86_COPY": "0"},
     "kvm": NATIVE,
     "qemu": {"EMU_X86_BOARD": "qemu"},
     # Android's timeouts as the image has them. Every other arm has them ten times as long.
@@ -29,6 +30,8 @@ ARMS = {
     "kvmplain": NATIVE | {"EMU_TIMEOUT_MULTIPLIER": "1"},
 }
 COMPLETED = b"emu: boot completed in"
+# What makes the job fail: a guest that died, or that never got there.
+DIED = []
 SLOW = Path("/sys/fs/cgroup/slow")
 OUT = Path("out")
 
@@ -88,16 +91,19 @@ def adb(*args, to=None, seconds=60):
 def boot(name, arm, after, then=None):
     kind, _, percent = arm.partition("@")
     log, logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
-    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "1", "-no-audio", "-verbose", "-show-kernel"]
+    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "4", "-no-audio", "-verbose", "-show-kernel"]
     cmd += ["-logcat-output", str(logcat)] + (["-accel", "off"] if kind.startswith("qemu") else [])
     began = time.monotonic()
     with log.open("wb") as to:
-        emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": "10", **ARMS[kind]})
+        emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": "100", **ARMS[kind]})
     slowed, took = not percent, None
-    while time.monotonic() - began < 1500 and emu.poll() is None:
+    while time.monotonic() - began < 8000 and emu.poll() is None:
         slowed = slowed or slow_down(emu.pid, int(percent))
-        if COMPLETED in log.read_bytes():
+        said = log.read_bytes()
+        if COMPLETED in said:
             took = round(time.monotonic() - began, 1)
+            break
+        if b"emu: guest fault" in said:
             break
         time.sleep(0.2)
     # Bootanimation ends about now, and what Android waits for in vain it says within a minute.
@@ -115,7 +121,8 @@ def boot(name, arm, after, then=None):
         adb("shell", "sync")
     if percent and SLOW.exists():
         print("  " + " ".join((SLOW / "cpu.stat").read_text().split()), flush=True)
-    if emu.poll() is None:
+    ended = emu.poll()
+    if ended is None:
         emu.send_signal(signal.SIGINT)
     try:
         emu.wait(90)
@@ -123,7 +130,14 @@ def boot(name, arm, after, then=None):
         emu.kill()
         emu.wait()
     text = "".join(p.read_text(errors="replace") for p in (Path(f"{logcat}.1"), logcat, log) if p.exists())
+    died = [m[:200] for m in re.findall(r"(?:thread '[^']*'.{0,30}panicked at.*\n.*|emu: guest fault.*|Kernel panic - not.*)", log.read_text(errors="replace"))]
+    if ended is not None or emu.returncode not in (0, 130, -signal.SIGINT):
+        died.append(f"emu ended by itself: {ended}, exit status {emu.returncode}")
+    if not took:
+        died.append("it never completed")
+    DIED.extend(f"{name}: {d}" for d in died)
     seen = {
+        "died": died,
         "destroyed mutex": len(re.findall(r"pthread_mutex_lock called on a destroyed mutex", text)),
         "fatal signals": [m[:160] for m in re.findall(r"F libc +: (Fatal signal .*)", text)],
         "anr": re.findall(r"ActivityManager: ANR in (\S+)", text),
@@ -256,9 +270,11 @@ def main(arm, pairs):
         if not pairs:
             boot(f"{arm}-cycles", arm, 60, cycles)
             continue
-        for which in ("first", "second"):
-            boot(f"{arm.replace('@', '-')}-{which}-{n}", arm, 75)
+        for each in ("check", "nocopy")[:: 1 if n % 2 else -1]:
+            boot(f"{each}-first-{n}", each, 75)
 
 
 if __name__ == "__main__":
     main(sys.argv[1], int(sys.argv[2]))
+    if DIED:
+        sys.exit("\n".join(DIED))
