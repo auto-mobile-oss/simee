@@ -832,6 +832,31 @@ fn a_tag_is_taken_away_before_the_bytes_are_read() {
     drop(inside);
 }
 
+/// The same for a single store beside code, for which there is no tag to take away.
+#[test]
+fn a_store_that_was_let_through_lands_before_its_line_is_read() {
+    let r = Rig::new(1 << 16);
+    let translate = |lines| r.cache.watch(0x1000, lines).clear(&r.cache, &r.grace, Some(0), &r.m).done(&r.cache);
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let allowed = |at, len| r.cache.allow_store(&inside, at, len);
+    // Line 0 is marked, and nobody has a tag.
+    assert!(translate(1).is_ok());
+    assert!(!allowed(0x1000, 8) && !allowed(0x1040, 0) && !allowed(0x1ffc, 8), "to code, to nothing, and to two pages");
+    assert!(allowed(0x107c, 8), "lines 1 and 2");
+    assert!(translate(8).is_ok() && translate(1).is_ok(), "other lines");
+    let Err(first) = translate(2) else { panic!("vCPU 1 may have a store on its way") };
+    let Err(second) = translate(4) else { panic!("to both lines") };
+    assert_eq!(second.left().collect::<Vec<_>>(), [1]);
+    r.cache.store_is_over(&inside);
+    assert_eq!(inside.point(), Polled::GoOn);
+    assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
+    assert!(translate(2).is_ok(), "that store is over");
+    // Lines 4 and 5: only the second is marked.
+    assert!(translate(32).is_ok());
+    assert!(!allowed(0x113c, 8) && allowed(0x1138, 8));
+    drop(inside);
+}
+
 /// A vCPU stalls between its look at the marks and its tag, while a translation of the page comes and goes.
 #[test]
 fn a_tag_set_late_is_not_forgotten() {
