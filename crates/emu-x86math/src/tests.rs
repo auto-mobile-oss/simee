@@ -205,3 +205,82 @@ fn regions_refuse_what_never_fits() {
     let mut empty = Regions::new(65536).expect("large enough");
     assert_eq!((empty.evict(), empty.place(4096)), (0, Placement::At(0)));
 }
+
+/// Several vCPUs, each with its own chunk, against the ranges themselves. The regions are 17 pages: a chunk and a short one.
+#[test]
+fn chunks_of_several_vcpus_never_overlap() {
+    let mut m = Mix(7);
+    let mut regions = Regions::new(16 * 17 * 4096).expect("large enough");
+    assert_eq!((regions.region_size(), regions.chunks_each()), (17 * 4096, 2));
+    let mut mine = [Chunk::EMPTY; 5];
+    // Oldest first, and where every block is.
+    let mut chunks: Vec<(u32, u32)> = Vec::new();
+    let mut blocks: Vec<(u32, u32)> = Vec::new();
+    let (mut evictions, mut short) = (0, 0);
+    while evictions < 100 {
+        let (cpu, len) = (m.below(5) as usize, 1 + m.below(6000) as u32);
+        let Some(at) = mine[cpu].place(len) else {
+            match regions.chunk(len) {
+                Taken::Chunk(c) => {
+                    let at = c.place(len).expect("it was asked for with this length");
+                    let end = at + c.left();
+                    assert!(end <= 16 * 17 * 4096 && c.left() <= CHUNK && regions.region_of(at) == regions.region_of(end - 1));
+                    assert!(chunks.iter().all(|&(a, e)| e <= at || end <= a));
+                    assert!(chunks.iter().all(|&(a, _)| regions.chunk_of(a) != regions.chunk_of(at)));
+                    assert!(regions.chunk_of(at) == regions.chunk_of(end - 1) && regions.chunk_of(at) < 32);
+                    chunks.push((at, end));
+                    short += u32::from(c.left() < CHUNK);
+                    mine[cpu] = c;
+                }
+                Taken::Full => {
+                    evictions += 1;
+                    let gone = regions.evict();
+                    assert_eq!(regions.region_of(chunks[0].0), gone);
+                    chunks.retain(|c| regions.region_of(c.0) != gone);
+                    blocks.retain(|b| regions.region_of(b.0) != gone);
+                    for c in &mut mine {
+                        if c.left() > 0 && regions.region_of(c.place(1).expect("room")) == gone {
+                            *c = Chunk::EMPTY;
+                        }
+                    }
+                }
+                Taken::Never => panic!("{len} fits"),
+            }
+            continue;
+        };
+        assert_eq!(mine[cpu].place(len), Some(at), "nothing was taken yet");
+        assert!(at % BLOCK_ALIGN == 0 && chunks.iter().any(|&(a, e)| a <= at && at + len <= e));
+        assert!(blocks.iter().all(|&(a, l)| a + l <= at || at + len <= a));
+        // One in four isn't published.
+        if m.below(4) > 0 {
+            mine[cpu].keep(len);
+            blocks.push((at, len));
+        }
+    }
+    assert!(short > 50, "{short} short chunks");
+}
+
+#[test]
+fn chunks_refuse_what_never_fits() {
+    let mut r = Regions::new(256 << 20).expect("large enough");
+    assert_eq!(r.chunks_each(), 256);
+    assert!(matches!((r.chunk(0), r.chunk(CHUNK + 1)), (Taken::Never, Taken::Never)));
+    for n in 0..4096 {
+        let Taken::Chunk(c) = r.chunk(1) else { panic!("room for chunk {n}") };
+        assert_eq!((c.place(CHUNK), r.chunk_of(n * CHUNK)), (Some(n * CHUNK), n));
+    }
+    assert!(r.is_full() && matches!(r.chunk(1), Taken::Full));
+    let mut small = Regions::new(65536).expect("large enough");
+    assert!(matches!(small.chunk(4097), Taken::Never));
+    assert!(matches!(small.chunk(1), Taken::Chunk(c) if c.left() == 4096));
+    let mut top = Regions::new(u32::MAX).expect("large enough");
+    let most = 16 * top.chunks_each();
+    for _ in 0..most {
+        assert!(matches!(top.chunk(1), Taken::Chunk(_)));
+    }
+    assert!(most <= 65536 && matches!(top.chunk(1), Taken::Full));
+    let mut c = Chunk::EMPTY;
+    assert_eq!((c.place(1), c.left()), (None, 0));
+    c.keep(1);
+    assert_eq!(c.left(), 0);
+}

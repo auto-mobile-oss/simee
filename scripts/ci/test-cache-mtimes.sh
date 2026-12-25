@@ -22,6 +22,9 @@ case "$1" in
   metadata) echo '{"packages":[{"name":"simee-a"},{"name":"simee-b"}]}' ;;
   clean)
     echo "clean $*" >>"$CARGO_LOG"
+    # As cargo does: a directory without the marker is refused.
+    while [ $# -gt 0 ] && [ "$1" != --target-dir ]; do shift; done
+    grep -qs '^Signature: 8a477f597d28d172789f06886806bc55' "$2/CACHEDIR.TAG" || exit 101
     [ -z "${CLEAN_FAILS:-}" ] || exit 101
     ;;
   *) exit 3 ;;
@@ -116,6 +119,19 @@ else
 fi
 mkdir -p "$repo/target/ci"
 
+# An entry that lost its CACHEDIR.TAG (or holds a broken one) keeps its dependencies.
+for tag in missing broken; do
+  rm -rf "$stamp" "$repo/target/CACHEDIR.TAG"
+  [ $tag = missing ] || echo "not a signature" >"$repo/target/CACHEDIR.TAG"
+  mkdir -p "$repo/target/ci/deps"
+  run --stamp "$stamp" --save-if true target
+  if [ "$rc" = 0 ] && purged && [ -d "$repo/target/ci/deps" ] && [[ $out != *"cargo clean failed"* ]] && [[ $out == *"has no CACHEDIR.TAG"* ]]; then
+    pass "a $tag CACHEDIR.TAG is written before cargo clean"
+  else
+    fail "a $tag CACHEDIR.TAG is written before cargo clean"
+  fi
+done
+
 # A change to one source file: only it is new, every other tracked file is dated 2000.
 git -C "$repo" checkout -q -B t "$base"
 echo 'pub fn a() { let _ = 1; }' >"$repo/crates/a/src/lib.rs"
@@ -179,6 +195,29 @@ if [ "$rc" = 0 ] && grep -q -- "--manifest-path desktop/Cargo.toml" "$CARGO_LOG"
 else
   fail "the desktop's manifest purges when its target dir is cached"
 fi
+
+# `--purge` deletes the crates built from this repository, dates no file and records no commit.
+rm -rf "$stamp"
+before=$(mtime "$repo/crates/a/src/lib.rs")
+run --purge desktop/target
+if [ "$rc" = 0 ] && grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p desktop-app -p simee-a$" "$CARGO_LOG" &&
+  [ "$(mtime "$repo/crates/a/src/lib.rs")" = "$before" ] && [ ! -e "$stamp" ]; then
+  pass "--purge only deletes the desktop's and the root's crates"
+else
+  fail "--purge only deletes the desktop's and the root's crates"
+fi
+# A failing `cargo clean` must not leave an entry without its dependencies.
+mkdir -p "$repo/desktop/target/ci/deps"
+CLEAN_FAILS=1 run --purge desktop/target
+if [ "$rc" = 0 ] && [ -d "$repo/desktop/target/ci/deps" ] && [[ $out == *"::warning::"* ]]; then
+  pass "--purge leaves the target dir alone when cargo clean fails"
+else
+  fail "--purge leaves the target dir alone when cargo clean fails"
+fi
+run --purge --stamp "$stamp" target
+if [ "$rc" = 2 ]; then pass "--purge takes no stamp"; else fail "--purge takes no stamp"; fi
+run --purge
+if [ "$rc" = 2 ]; then pass "--purge needs a target dir"; else fail "--purge needs a target dir"; fi
 
 [ "$fails" = 0 ] || exit 1
 echo "all cache-mtimes.sh tests passed"

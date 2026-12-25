@@ -1076,7 +1076,9 @@ passes leaves a green job and one `FLAKY` line in its log. `python3 -I scripts/c
 `<flakyFailure>` as a Markdown line for a job summary, and prints a `::warning title=Flaky test::`
 annotation per test under `GITHUB_ACTIONS`. It never fails on a flaky test (exit 0); a missing,
 empty or malformed report exits 2. A test that failed every try is not flaky: nextest fails the job
-for it. Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
+for it, and the same call lists it and prints `::error title=failed test::<binary> <test>`, which
+`scripts/ci/stale_base.py` compares with main's failures, in whichever job they ran (#4324; the `windows` jobs use `cargo test`,
+which writes no report, so they are still matched by step). Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
 script after each. `scripts/ci/flaky-report.sh [report]` is that step: it runs the script on the
 report, writes the list to the job summary, deletes the report (a later run that stops before
 writing one then finds none, not the last run's flaky tests) and always exits 0, even for a missing
@@ -1092,6 +1094,18 @@ every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-
 **What the warning means:** the test failed on its first try in this run. Fix it in the pull
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
+
+## The x86-64 CPU's coherence tests (#4838)
+
+`crates/emu-x86soft/tests/coherence.rs` asks whether a guest ever runs or reads what a page used to hold. With the other tests it runs a
+hundredth of its rounds with 1 and 2 vCPUs. After a change to what happens to code that changes, run all of it on an x86-64 Linux host
+that does nothing else (about five minutes with four CPUs):
+
+```bash
+SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
+```
+
+`SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
 ## Test order (#4251)
 
@@ -1524,6 +1538,10 @@ dependencies (#1768). The rules:
   `target/debug`, which rust-cache saved beside `target/ci`: a quarter of a desktop entry
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
+- The desktop's entries hold dependencies only. rust-cache drops a workspace's own crates before it
+  saves, but tells them by their path, and `desktop/` builds the root's crates from `../crates`, so it
+  kept them as dependencies although every run builds them again (#1977). Each job that saves a desktop
+  entry therefore runs `scripts/ci/cache-mtimes.sh --purge desktop/target` after its last desktop build.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel` (nightly and
   manual runs only) restores and saves nothing, neither its `macos-x86_64` rust-cache entry nor
   the rust-toolchain action's Intel `rustup-*` entry (Apple silicon only), since the nightly-only
