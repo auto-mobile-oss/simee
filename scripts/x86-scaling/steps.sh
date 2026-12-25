@@ -4,6 +4,11 @@ set -euo pipefail
 dir=$1
 lab() { python3 -I "$(dirname "$0")/lab.py" run "$@" "$dir/kernel" "$dir"; }
 
+# `loads` names the only ones that this run is about.
+if [ -s "$(dirname "$0")/loads" ]; then
+  lab --title "Some loads" --rounds 3 --only "$(cat "$(dirname "$0")/loads")"
+  exit
+fi
 lab --title "All loads" --rounds 3
 # The host's CPUs that share a core with CPU 0, and one that doesn't.
 siblings=$(cat /sys/devices/system/cpu/cpu0/topology/thread_siblings_list)
