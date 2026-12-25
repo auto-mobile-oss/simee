@@ -116,7 +116,7 @@ impl Truth {
     }
 
     /// The region that the next blocks to be retired are in.
-    fn oldest(&self) -> Option<u32> {
+    pub fn oldest(&self) -> Option<u32> {
         let blocks = self.blocks.borrow();
         let (entry, _) = blocks.iter().reduce(|a, b| if a.1.id.is_after(b.1.id) { b } else { a })?;
         Some(entry / REGION)

@@ -103,16 +103,15 @@ impl Test for EvictTest {
         let m = w.app::<Machine>("machine");
         let mut c = BlocksTest { first: false, once: false }.offers(m, None);
         let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
+        let calls = |v: usize| self.0 == Focus::Returns && m.memory.at[v].get().is_some();
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
                 Doing::Outside => add(20, Act::Slice { v, tell: 6 }),
-                Doing::Inside(_) if self.0 == Focus::Returns && m.memory.at[v].get().is_some() => {
-                    if cpu.landing.is_none() && cpu.answer == Answer::Done {
-                        if m.memory.forget[v].get() {
-                            add(30, Act::Obey { v });
-                        }
-                        add(if cpu.forgot { 40 } else { 4 }, Act::Call { v });
+                Doing::Inside(_) if calls(v) && cpu.landing.is_none() && cpu.answer == Answer::Done => {
+                    if m.memory.forget[v].get() {
+                        add(30, Act::Obey { v });
                     }
+                    add(if cpu.forgot { 40 } else { 4 }, Act::Call { v });
                 }
                 _ => {}
             }

@@ -273,10 +273,10 @@ impl Memory {
     /// Notes the regions that the cache has emptied since the last time. Whoever still is in one was missed.
     fn settle_evictions(&self) {
         for _ in 0..self.truth.take_evictions() {
-            // They go in turn.
-            let start = self.evictions.get() % 16 * REGION;
-            let gone = start..start + REGION;
             self.evictions.set(self.evictions.get() + 1);
+            // One that is the oldest and the newest is filled again itself, so they don't always go in turn.
+            let Some(start) = self.truth.oldest().map(|region| region * REGION) else { continue };
+            let gone = start..start + REGION;
             for v in 0..CPUS {
                 if let Some(at) = self.at[v].get().filter(|at| gone.contains(at)) {
                     self.breach(format!("vCPU {v} is in a block at {at:#x}, in a region that is emptied"));
