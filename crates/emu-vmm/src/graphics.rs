@@ -259,10 +259,9 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
         crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
-    // Blobs come as descriptors, which [`blob_window`] maps.
     #[cfg(hv_kvm_x86)]
     {
-        flags |= emu_gfxstream::flags::USE_EXTERNAL_BLOB;
+        flags |= blob_flags(std::env::var_os("ANDROID_EMU_VK_ICD").as_deref());
     }
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
@@ -356,6 +355,27 @@ pub(crate) struct GpuPlace {
     pub(crate) shm: (u64, u64),
     /// The hypervisor's mapping granule there, in bytes.
     pub(crate) page: u32,
+}
+
+/// How the renderer allocates the memory the guest maps, given the driver `ANDROID_EMU_VK_ICD` names
+/// (set before the renderer loads: `emu_gfxstream::configure_environment`). It always comes as
+/// descriptors, which [`blob_window`] maps.
+///
+/// On lavapipe it is shared memory the renderer allocates and the driver imports
+/// (`VK_EXT_external_memory_host`). Otherwise, where lavapipe can open `/dev/udmabuf`, the renderer
+/// asks it for a dma-buf per allocation, and the kernel pins the pages of those and by default
+/// refuses one over 64 MiB. Where it can't, the renderer picks shared memory by itself.
+///
+/// Every other driver allocates its own: the renderer doesn't check that a driver can import before
+/// it follows the flag, so on one that can't, every allocation the guest maps would fail.
+#[cfg(any(hv_kvm_x86, test))]
+fn blob_flags(icd: Option<&std::ffi::OsStr>) -> u64 {
+    use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
+    if icd.is_some_and(|name| name == emu_gfxstream::Icd::Lavapipe.name()) {
+        USE_EXTERNAL_BLOB | USE_SYSTEM_BLOB
+    } else {
+        USE_EXTERNAL_BLOB
+    }
 }
 
 /// The GPU's host-visible region, with each blob mapped through its own descriptor
@@ -787,6 +807,27 @@ mod tests {
         let lifted = renderer_features(true, false, &[], Some("GuestVulkanMaxApiVersion:1.4.0"));
         let caps: Vec<&str> = lifted.split(',').filter(|x| x.starts_with("GuestVulkanMaxApiVersion:")).collect();
         assert_eq!(caps.last(), Some(&"GuestVulkanMaxApiVersion:1.4.0"), "{lifted}");
+    }
+
+    #[test]
+    fn mapped_memory_is_the_renderers_own_only_on_lavapipe() {
+        use emu_gfxstream::flags::{USE_EXTERNAL_BLOB, USE_SYSTEM_BLOB};
+        use emu_gfxstream::{Icd, named_driver_environment};
+        let named = |manifest: &str| {
+            let env = named_driver_environment(std::path::Path::new(manifest));
+            env.into_iter().find(|(k, _)| *k == "ANDROID_EMU_VK_ICD").and_then(|(_, v)| v)
+        };
+        let ours = |icd: Icd| Some(std::ffi::OsString::from(icd.name()));
+        for (icd, system) in [
+            (ours(Icd::Lavapipe), true),
+            (named("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"), true),
+            (ours(Icd::SwiftShader), false),
+            (named("/usr/share/vulkan/icd.d/radeon_icd.json"), false),
+        ] {
+            let flags = blob_flags(icd.as_deref());
+            assert_ne!(flags & USE_EXTERNAL_BLOB, 0, "{icd:?}: always as descriptors");
+            assert_eq!(flags & USE_SYSTEM_BLOB != 0, system, "{icd:?}");
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ interprets only (switch interpreter: no JIT, no nterp). On Linux, `HOST_ART_CFLA
 builds the same: Hello and framework-smoke.sh give the same results as without it (19 of 20
 calls), the heap above 4 GB. Next: nterp, then the JIT, add the base.
 
-macOS arm64 differs from what ART assumes in two more places a wrong answer hides in:
+macOS arm64 differs from what ART assumes in three more places a wrong answer hides in:
 
 - Native stack arguments (`patches/art.darwin-stack-args.patch`): Apple packs them by their own
   size, AAPCS64 gives each eight bytes. The generic JNI frame followed AAPCS64, so a native with
@@ -44,7 +44,29 @@ macOS arm64 differs from what ART assumes in two more places a wrong answer hide
 - Futex timeouts (`shims/darwin/linux/futex.h`): `os_sync_wait_on_address_with_timeout` takes
   nanoseconds whatever its clock. In ticks, every timed wait ended 42 times too early.
 
-`smoke/Hello.java` checks both.
+- Zeroed memory (`patches/art.large-object-zero.patch`): ART gives a freed large object (12 KB and
+  up) back with `madvise(MADV_DONTNEED)` and takes the next one there to be zero. Only Linux zeroes
+  it. On macOS a new array started with the old one's elements, and a new object with the old one's
+  mark bit, so the collector took it for marked and freed it while it was in use (#5012: a
+  `BufferedWriter`'s `char[]` became another thread's `byte[]`).
+
+`smoke/Hello.java` checks all three.
+
+What ART reads from Linux's /proc and libunwindstack has a macOS form in
+`patches/art.darwin-diagnostics.patch` (#4579): thread and process CPU time, the registers and
+native frames of a crash and of a `SIGQUIT` stack dump (the chain of frame pointers, named by
+`dladdr`), a crashed thread's name. It also ends a hang: macOS drops an ignored signal that a thread
+waits for, so a run started with `SIGQUIT` ignored, as a script's background job is, never got the
+signal its signal catcher ends on.
+
+These stay without a macOS form:
+
+- `membarrier`: macOS has none. `ClassLinker` runs a checkpoint instead, as on an old Linux kernel;
+  the other users are the JIT and unloaded oat files, which this build doesn't have.
+- Niceness per thread: `setpriority` takes a process there, and the kernel's own scale (QoS classes)
+  can't be raised again once lowered. Java's priorities are kept and change nothing.
+- Netlink and packet sockets, `prctl`, capabilities, `splice` and `memfd_create`: macOS has no such
+  calls. They fail with `EAFNOSUPPORT` or `ENOSYS`, as a kernel without them answers.
 
 layoutlib-runtime 16.0.1 registers Parcel's natives as plain JNI, 15.0.1 as real @CriticalNative.
 `lib.sh` tries both and keeps the one that reads back what it wrote. The macOS library has none
@@ -67,9 +89,3 @@ On macOS arm64 (2026-12-24, layoutlib-runtime 16.0.1's mac-arm library, the API 
 `smoke/smoke.sh` passes, 51,188 of 51,467 framework classes initialize and all 26 of
 framework-smoke.sh's calls work, `Bitmap.getPixels`, SQLite, text, a Bundle through a Parcel and a
 HandlerThread among them. A clean build takes about 2.5 minutes with 8 jobs on Apple silicon.
-
-Known problem on macOS (#5012): with fonts loaded and several threads printing uncaught exceptions
-during the class pass, ART aborts in `NativeConverter.encode` (a `char[]` argument read as a
-`byte[]`), and not with other heap limits (`-XX:HeapMinFree=512k -XX:HeapMaxFree=1m`). The two fixes
-above don't change it. With simee's natives nothing throws there, so the smoke doesn't reach it. Its
-cause isn't known.
