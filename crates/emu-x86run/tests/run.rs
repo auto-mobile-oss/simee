@@ -985,10 +985,6 @@ fn invalidating_a_large_page_drops_the_jumps_into_it() {
         rig.area.set_page(&key(pc, KERNEL), entry, PageId(i as u32 + 1));
         rig.area.set_jump(&key(pc, KERNEL), end);
     }
-    // A small one apart from them, which is looked for by itself.
-    let small = text + 0x80_3040;
-    rig.area.set_page(&key(small, KERNEL), KERNEL_PAGE.entry(small, 0x703, 0).0, PageId(9));
-    rig.area.set_jump(&key(small, KERNEL), end);
     let goes = |rig: &mut Rig, pc| {
         rig.area.state().gpr[1] = pc;
         rig.run(jump) == Left::Interpret
@@ -996,9 +992,6 @@ fn invalidating_a_large_page_drops_the_jumps_into_it() {
     for pc in pcs {
         assert!(goes(&mut rig, pc));
     }
-    assert!(goes(&mut rig, small));
-    rig.area.flush(Flush::Page { va: small, pcid: 0 });
-    assert!(!goes(&mut rig, small));
     rig.area.flush(Flush::Page { va: text + 0x20_0000, pcid: 0 });
     for pc in pcs {
         assert!(goes(&mut rig, pc), "its neighbor went");

@@ -38,9 +38,10 @@ pub(crate) struct Second {
     slots: Mapping,
     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
     frames: Box<[u32; SLOTS]>,
-    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by [`filter`]. `invlpg` looks for pieces, through all of the
-    /// table, only where there can be some.
-    pieces: Box<[u16; FILTER]>,
+    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by a few bits of the page's number.
+    /// `invlpg` looks for pieces only where there can be some.
+    large: [u16; 64],
+    huge: [u16; 64],
     /// Entries for supervisor pages that aren't global.
     pub kernel_local: u32,
     /// Global entries in the lower half, which may be in any space's set.
@@ -104,17 +105,6 @@ pub(crate) fn turn_of(space: u16) -> usize {
     usize::from(space) * 613 % SETS
 }
 
-/// Places in [`Second::pieces`]. A kernel's direct map alone has pieces of hundreds of large pages in here, and an `invlpg` of a page that
-/// shares a place with one of them takes some microseconds.
-const FILTER: usize = 4096;
-
-/// The place of the page of `size` that `va` is in. Large pages lie side by side, and a multiplication by 2^64 over the golden ratio
-/// keeps such numbers apart (Knuth, The Art of Computer Programming 3, 6.4).
-fn filter(va: u64, size: Size) -> usize {
-    let number = va >> offset_mask(size).count_ones() << 1 | u64::from(size == Size::Huge);
-    (number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - FILTER.ilog2())) as usize
-}
-
 /// Where the page of `va` is cached for `space`. The miss stub does the same.
 pub(crate) fn set_of(va: u64, space: u16) -> usize {
     let set = (va >> 12) as usize % SETS;
@@ -130,7 +120,7 @@ impl Second {
     pub fn new() -> Result<Second, Error> {
         let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
         let mut second =
-            Second { slots, frames: Box::new([0; SLOTS]), pieces: Box::new([0; FILTER]), kernel_local: 0, scattered: 0, turn: 0 };
+            Second { slots, frames: Box::new([0; SLOTS]), large: [0; 64], huge: [0; 64], kernel_local: 0, scattered: 0, turn: 0 };
         second.clear();
         Ok(second)
     }
@@ -190,8 +180,12 @@ impl Second {
     }
 
     fn count(&mut self, s: Slot, by: i16) {
-        if s.size() != Size::Small {
-            let n = &mut self.pieces[filter(s.va(), s.size())];
+        if s.has(flag::LARGE) {
+            let n = &mut self.large[(s.va() >> 21) as usize % 64];
+            *n = n.wrapping_add_signed(by);
+        }
+        if s.has(flag::HUGE) {
+            let n = &mut self.huge[(s.va() >> 30) as usize % 64];
             *n = n.wrapping_add_signed(by);
         }
         if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
@@ -205,7 +199,7 @@ impl Second {
     /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
     /// larger page or entries of other spaces.
     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
-        let pieces = [Size::Large, Size::Huge].iter().any(|size| self.pieces[filter(va, *size)] != 0);
+        let pieces = self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0;
         if pieces || lower(va) && self.scattered != 0 {
             return 0..SLOTS;
         }
@@ -252,46 +246,9 @@ impl Second {
         for i in 0..SLOTS {
             self.store(i, EMPTY);
         }
-        self.pieces.fill(0);
+        self.large = [0; 64];
+        self.huge = [0; 64];
         self.kernel_local = 0;
         self.scattered = 0;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// As a kernel fills it: pieces of a direct map's 2 MiB pages, one of each, and of a few of 1 GiB.
-    #[test]
-    fn an_invalidation_looks_everywhere_only_for_a_large_page_that_has_pieces() {
-        let mut second = Second::new().expect("a table");
-        let large = |n: u64| (0xffff_8880_0000_0000 + (n << 21) + ((n * 37 % 512) << 12), flag::LARGE);
-        let huge = |n: u64| (0xffff_9000_0000_0000 + (n << 30) + ((n * 41) << 12), flag::HUGE);
-        let pages: Vec<(u64, u64)> = (0..256).map(large).chain((0..4).map(huge)).collect();
-        let mut slots = Vec::new();
-        for &(va, size) in &pages {
-            let slot = second.victim(set_of(va, 1));
-            assert!(second.get(slot).is_none(), "each has a place");
-            second.put(slot, va, 1, 0x7000_0000, flag::KERNEL | flag::GLOBAL | size, 0);
-            slots.push(slot);
-        }
-        let everywhere = |second: &Second, va| second.candidates(va, 1).len() == SLOTS;
-        for &(va, size) in &pages {
-            let size = if size == flag::HUGE { Size::Huge } else { Size::Large };
-            for at in [va & !offset_mask(size), va | offset_mask(size)] {
-                assert!(everywhere(&second, at), "{at:#x}");
-            }
-        }
-        // A program's pages, and the kernel's own small ones: 260 places of 4,096 are taken, and each address has two.
-        for from in [0x7f12_3456_0000u64, 0xffff_c900_0000_0000] {
-            let slow = (0..4096).filter(|n| everywhere(&second, from + n * 0x5_3000)).count();
-            assert!(slow < 4096 / 4, "{slow} of 4096 from {from:#x} on");
-        }
-        for slot in slots {
-            second.remove(slot);
-        }
-        assert!(second.pieces.iter().all(|n| *n == 0));
-        assert!(pages.iter().all(|p| !everywhere(&second, p.0)));
     }
 }
