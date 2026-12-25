@@ -4,14 +4,14 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Fault, Insn, Mode, Model, Op, decode};
+use emu_x86dec::{Fault, Insn, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
 use emu_x86run::Vector;
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::runs_alone;
+use crate::forms::{cpu_model, offered, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
 use crate::monitor::{STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value};
@@ -191,7 +191,7 @@ impl Interpreter {
     pub fn new(physical_bits: u8) -> Interpreter {
         let machine = Machine {
             memory: Physical(image()),
-            model: CpuModel::android(physical_bits, None),
+            model: cpu_model(physical_bits),
             ports: Vec::new(),
             cr8: 0,
             vector: Vector::new(),
@@ -308,7 +308,7 @@ impl Machine {
         let mut bytes = [0; 15];
         let mut len = self.fetch(s, base.wrapping_add(s.rip), &mut bytes)?;
         loop {
-            match decode(&Model::ANDROID, mode, &bytes[..len], s.rip) {
+            match decode(&offered(), mode, &bytes[..len], s.rip) {
                 Ok(insn) => return Ok(insn),
                 Err(Fault::NeedMore) => {
                     let mut more = [0; 15];

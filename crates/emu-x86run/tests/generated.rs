@@ -14,7 +14,7 @@ use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
-use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector, sha_aes};
 
 /// Where a program starts, or near the end of that page. Its pages, and the number each has in this process.
 const CODE: u64 = 0x40_1000;
@@ -170,7 +170,7 @@ impl Program {
         let bytes = parts.concat();
         let (mut insns, mut order, mut pc) = (HashMap::new(), Vec::new(), at);
         while pc < at + bytes.len() as u64 {
-            let insn = decode(&Model::ANDROID, Mode::Bits64, &bytes[(pc - at) as usize..], pc).expect("an instruction");
+            let insn = decode(&offered(), Mode::Bits64, &bytes[(pc - at) as usize..], pc).expect("an instruction");
             order.push(pc);
             pc += insn.len() as u64;
             insns.insert(order[order.len() - 1], insn);
@@ -232,6 +232,11 @@ fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
         _ => u64::MAX,
     };
     undefined_result(s, insn, source & mask)
+}
+
+/// What a guest is offered on this CPU.
+fn offered() -> Model {
+    if sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
 }
 
 struct Entered {
@@ -304,7 +309,7 @@ impl Cpu {
     fn translate(&mut self, key: Key, source: &[u8]) -> Option<Block> {
         let mut unit = Unit::default();
         let page = &source[..source.len().min(4096 - (key.pc & 4095) as usize)];
-        generate(HostCpu::default(), &Model::ANDROID, &key, Some(number(key.pc)), page, &mut unit).ok()?;
+        generate(HostCpu::default(), &offered(), &key, Some(number(key.pc)), page, &mut unit).ok()?;
         let start = self.next;
         self.next += (unit.code.len() as u32).next_multiple_of(16);
         self.code.write(start, &unit.code);
@@ -479,14 +484,14 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         b.push(small[r.below(small.len() as u64) as usize]);
         b.extend(if r.one_in(3) { [0, 0, 0, 0, 0, 0, 0] } else { r.next().to_le_bytes()[..7].try_into().expect("7 bytes") });
         b.truncate(15);
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, &b, CODE) else { continue };
+        let Ok(insn) = decode(&offered(), Mode::Bits64, &b, CODE) else { continue };
         b.truncate(insn.len());
         // What it reads there would be the program's own code, which isn't data here.
         if insn.mem().is_some_and(|m| m.rip_relative) {
             continue;
         }
         let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
-        if generate(HostCpu::default(), &Model::ANDROID, &key, None, &b, &mut Unit::default()).is_ok() {
+        if generate(HostCpu::default(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
             return b;
         }
     }
@@ -937,6 +942,12 @@ fn speed_of_generated_code() {
     native!("pshufb xmm0, xmm1");
     looped("fadd st, st(1)", &[0xd8, 0xc1].repeat(16), 16, "each");
     native!("fadd st, st(1)");
+    if sha_aes() {
+        looped("aesenc xmm0, xmm1", &[0x66, 0x0f, 0x38, 0xdc, 0xc1].repeat(16), 16, "each");
+        native!("aesenc xmm0, xmm1");
+        looped("sha256rnds2 xmm1, xmm0", &[0x0f, 0x38, 0xcb, 0xc8].repeat(16), 16, "each");
+        native!("sha256rnds2 xmm1, xmm0, xmm0");
+    }
     // movups and addps xmm2, [rsi+rbx+8n]
     for (what, opcode) in [("eight movups loads", 0x10), ("eight movups stores", 0x11), ("eight dependent addps from memory", 0x58)] {
         let one: Vec<u8> = (0..8).flat_map(|n| [0x0f, opcode, 0x54, 0x1e, n * 16]).chain(on).collect();

@@ -203,8 +203,9 @@ fn moves<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excep
 
 /// `maskmovq` and `maskmovdqu`: the bytes whose mask byte has its top bit set go to DS:RDI. No alignment is asked for.
 ///
-/// Whether a byte that isn't written can fault is the CPU's choice (SDM 2B, MASKMOVDQU). Here every one does, as on the
-/// CPUs compared with, and the x87 is MMX's by then.
+/// Whether a byte that isn't written can fault is the CPU's choice (SDM 2B, MASKMOVDQU). Here all do but those of a low
+/// half with nothing to write, and a high half with nothing to write does before the low one, as on the Intel CPUs
+/// compared with. The x87 is MMX's by then.
 fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     let (Some(Operand::Mem(m)), Some(Operand::Reg(data)), Some(Operand::Reg(mask))) = (insn.operand(0), insn.operand(1), insn.operand(2))
     else {
@@ -216,16 +217,33 @@ fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
         enter_mmx(&mut s.fpu);
     }
     let (n, offset) = address(s, &m);
-    let at = linear(s, n, offset, size, true)?;
-    probe_linear(s, env, at, by(s), size)?;
-    for i in (0..size).filter(|&i| mask[i] & 0x80 != 0) {
-        write_linear(s, env, at.wrapping_add(i as u64) & wrap(s), by(s), &data[i..=i])?;
+    let chosen = |i: usize| mask[i] & 0x80 != 0;
+    // Where each half of 8 bytes is.
+    let mut halves = [None; 2];
+    let order: &[usize] = match (size, (0..8).any(chosen), (8..16).any(|i| i < size && chosen(i))) {
+        (8, ..) => &[0],
+        (_, true, true) => &[0, 1],
+        (_, true, false) => &[1, 0],
+        (_, false, _) => &[1],
+    };
+    for &half in order {
+        let at = linear(s, n, offset.wrapping_add(8 * half as u64) & wrap(&m), 8, true)?;
+        if misaligned(s, at, 8) {
+            return Err(Exception::alignment());
+        }
+        probe_linear(s, env, at, by(s), 8)?;
+        halves[half] = Some(at);
+    }
+    for i in (0..size).filter(|&i| chosen(i)) {
+        let at = halves[i / 8].expect("a half with a byte to store").wrapping_add(i as u64 % 8);
+        write_linear(s, env, if s.is_64bit() { at } else { at & 0xffff_ffff }, by(s), &data[i..=i])?;
     }
     Ok(())
 }
 
-fn wrap(s: &CpuState) -> u64 {
-    if s.is_64bit() { u64::MAX } else { 0xffff_ffff }
+/// The offsets that the address size has.
+const fn wrap(m: &Mem) -> u64 {
+    u64::MAX >> (64 - 8 * m.addr_size as u32)
 }
 
 /// The linear address of an SSE, MMX or x87 operand of up to 16 bytes, or what is wrong with it but for paging.
@@ -315,15 +333,12 @@ fn fx<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exceptio
     let m = memory(insn);
     let (n, offset) = address(s, &m);
     let saves = matches!(insn.op(), Op::Fxsave | Op::Fxsave64);
-    let base = if s.is_64bit() && n < seg::FS { 0 } else { s.seg[n].base };
-    if base.wrapping_add(offset) & 15 != 0 {
+    // The segment and the first byte, the alignment, the last byte, then the rest, on the Intel CPUs compared with.
+    if linear(s, n, offset, 1, saves)? & 15 != 0 {
         return Err(Exception::protection(0));
     }
-    // All 512 bytes have to be there, and a CPU looks at the last one first.
-    let at = match linear(s, n, offset, 512, saves) {
-        Err(e) if s.is_64bit() => return Err(e),
-        at => last_byte(s, env, &m, saves).and(at)?,
-    };
+    last_byte(s, env, &m, saves)?;
+    let at = linear(s, n, offset, 512, saves)?;
     // With REX.W the pointers are 64 bits; without, 32 and a selector.
     let wide = matches!(insn.op(), Op::Fxsave64 | Op::Fxrstor64);
     let len = if s.is_64bit() { END } else { XMM8 };
@@ -346,7 +361,13 @@ fn fx<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exceptio
     if new & !MXCSR_BITS != 0 {
         return Err(Exception::protection(0));
     }
-    if !wide {
+    if wide {
+        // Pointers are canonical: a Xeon 6973P-C, whose linear addresses have 57 bits, copies the top one upwards.
+        for at in [FIP, FDP] {
+            let pointer = u64::from_le_bytes(std::array::from_fn(|i| image[at + i]));
+            image[at..at + 8].copy_from_slice(&((pointer << 7) as i64 >> 7).to_le_bytes());
+        }
+    } else {
         narrow(image);
     }
     // The mask is the CPU's own.
@@ -456,29 +477,27 @@ fn init(fpu: &mut Fpu) {
 fn block<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<u64, Exception> {
     let (n, offset) = address(s, m);
     let size = usize::from(m.size);
-    let at = match linear(s, n, offset, size, write) {
-        Ok(at) => at,
-        Err(e) if s.is_64bit() => return Err(e),
-        // One that wraps around its segment has its last byte looked at first.
-        Err(e) => return last_byte(s, env, m, write).and(Err(e)),
-    };
-    if misaligned(s, at, if is_small(size) { 2 } else { 4 }) {
+    // The control word, then the last byte, then the rest, on the Intel CPUs compared with.
+    let word = if is_small(size) { 2 } else { 4 };
+    let at = linear(s, n, offset, word, write)?;
+    if misaligned(s, at, word) {
         return Err(Exception::alignment());
     }
-    if at >> 12 != at.wrapping_add(size as u64 - 1) >> 12 {
-        last_byte(s, env, m, write)?;
-    }
-    Ok(at)
+    look(s, env, at, word, write)?;
+    last_byte(s, env, m, write)?;
+    linear(s, n, offset, size, write)
 }
 
-/// What is wrong with the last byte of an operand of the x87's whole state. The Intel CPU compared with raises it before
-/// anything about the bytes before it: always for `fxsave` and `fxrstor`, for the others where the operand is on two
-/// pages. The byte's offset wraps at the address size.
+/// What is wrong with the last byte of an operand of the x87's whole state. Its offset wraps at the address size.
 fn last_byte<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<(), Exception> {
     let (n, offset) = address(s, m);
-    let mask = u64::MAX >> (64 - 8 * u32::from(m.addr_size));
-    let last = linear(s, n, offset.wrapping_add(u64::from(m.size) - 1) & mask, 1, write)?;
-    if write { probe_linear(s, env, last, by(s), 1) } else { read_linear(s, env, last, by(s), &mut [0]) }
+    let at = linear(s, n, offset.wrapping_add(u64::from(m.size) - 1) & wrap(m), 1, write)?;
+    look(s, env, at, 1, write)
+}
+
+/// The page fault of up to 4 bytes, if they have one.
+fn look<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize, write: bool) -> Result<(), Exception> {
+    if write { probe_linear(s, env, at, by(s), size) } else { read_linear(s, env, at, by(s), &mut [0; 4][..size]) }
 }
 
 /// Whether an environment of this size, or with 80 bytes of registers, is the one with 16-bit fields.

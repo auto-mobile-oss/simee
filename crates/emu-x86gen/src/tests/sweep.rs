@@ -50,7 +50,7 @@ fn every_block_keeps_the_rules() {
     let mut blocks = 0;
     every(|bytes| {
         let key = user();
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, bytes, key.pc) else { return };
+        let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, bytes, key.pc) else { return };
         let own = &bytes[..insn.len()];
         if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
             assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");

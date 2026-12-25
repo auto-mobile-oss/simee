@@ -249,9 +249,9 @@ fn an_mmx_store_that_faults_has_moved_the_top() {
     assert_eq!((word(&s, 2), s.fpu.0[4], st(&s, 5).0, s.rip), (0, 0x18, 0x102, super::CODE));
 }
 
-/// Which byte's fault comes first of an operand with several: the last one's where it is on two pages, always for `fxsave`.
+/// Which byte's fault comes first of an operand with several, as on the Intel CPUs that `emu-x86diff` compared.
 #[test]
-fn the_x87s_whole_state_faults_at_its_last_byte() {
+fn the_x87s_whole_state_faults_at_its_ends_first() {
     let first = |mode, at: u64, bytes: &[u8], absent: &[u64]| {
         let mut s = ready(mode);
         s.gpr[3] = at;
@@ -262,15 +262,25 @@ fn the_x87s_whole_state_faults_at_its_last_byte() {
     // fnstenv [rbx], 28 bytes
     let store = |at, absent: &[u64]| first(Mode::Bits64, at, &[0xd9, 0x33], absent);
     assert_eq!(store(0x5000, &[0x5000, 0x501b]), page_fault(0x5000));
-    assert_eq!(store(0x5ff0, &[0x5ff0, 0x600b]), page_fault(0x600b));
-    assert_eq!(store(0x5ff0, &[0x5ff0]), page_fault(0x5ff0));
+    assert_eq!(store(0x5ff0, &[0x5ff0, 0x600b]), page_fault(0x5ff0));
+    assert_eq!(store(0x5ff0, &[0x6000, 0x600b]), page_fault(0x600b));
+    assert_eq!(store(0x5ffe, &[0x6000, 0x6019]), page_fault(0x6000));
     // In 16-bit code the last byte's offset wraps, before the segment's limit is looked at: fnstenv [bx], 14 bytes.
     assert_eq!(first(Mode::Bits16, 0xfff8, &[0xd9, 0x37], &[]).vector, vector::GP);
-    assert_eq!(first(Mode::Bits16, 0xfff8, &[0xd9, 0x37], &[0xfff8, 5]), page_fault(5));
+    assert_eq!(first(Mode::Bits16, 0xfff8, &[0xd9, 0x37], &[0xfffa, 5]), page_fault(5));
+    assert_eq!(first(Mode::Bits16, 0xffff, &[0xd9, 0x37], &[12]).vector, vector::GP);
     // fxsave [rbx]
     let store = |at, absent: &[u64]| first(Mode::Bits64, at, &[0x0f, 0xae, 0x03], absent);
     assert_eq!(store(0x5000, &[0x5000, 0x51ff]), page_fault(0x51ff));
     assert_eq!(store(0x5000, &[0x5000]), page_fault(0x5000));
+    // fxsave [rbp]: what the segment has against the first byte, then its alignment, then the rest.
+    for (at, error) in
+        [(0x8000_0000_0008, Exception::stack(0)), (0x7fff_ffff_ff08, Exception::protection(0)), (0x7fff_ffff_ff00, Exception::stack(0))]
+    {
+        let mut s = ready(Mode::Bits64);
+        s.gpr[5] = at;
+        assert_eq!(fault(&s, &Ram::default(), &[0x0f, 0xae, 0x45, 0x00]), error, "{at:x}");
+    }
     // Into the hole between the canonical halves, and out of it: no byte is looked at.
     for (at, absent) in [(0x7fff_ffff_ff00, 0x7fff_ffff_ff00), (0xffff_7fff_ffff_ff00, 0xffff_8000_0000_00ff)] {
         assert_eq!(store(at, &[absent]), Exception::protection(0));
@@ -290,9 +300,28 @@ fn a_masked_store_writes_the_chosen_bytes() {
         let want = if [0, 1, 15].contains(&i) { i } else { 0xcc };
         assert_eq!(ram.peek(DATA + 3 + i, 1), want, "byte {i}");
     }
-    ram.no_write.insert(DATA + 3 + 15);
-    let s = CpuState { rip: super::CODE, ..s };
-    assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0xf7, 0xc1]).vector, vector::PF);
+    let mut s = CpuState { rip: super::CODE, ..s };
+    // Bytes that aren't stored fault too, but for a low half without one that is.
+    for (mask, absent, at) in [(1 << 7, 9, Some(9)), (0, 9, Some(9)), (0, 1, None), (1 << 127, 1, None), (1 << 7, 1, Some(1))] {
+        set_xmm(&mut s, 1, mask);
+        let mut ram = Ram::default();
+        ram.no_write.insert(DATA + 3 + absent);
+        let ran = run(&mut s.clone(), &mut ram, &[0x66, 0x0f, 0xf7, 0xc1]);
+        assert_eq!(ran.err(), at.map(|at| Exception::page_fault(2, DATA + 3 + at)), "{mask:x} {absent}");
+    }
+    for (mask, at) in [(1 << 7 | 1 << 127, 0), (1 << 7, 8), (1 << 127, 8), (0, 8)] {
+        set_xmm(&mut s, 1, mask);
+        let ram = Ram { no_write: (DATA..DATA + 32).collect(), ..Ram::default() };
+        assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0xf7, 0xc1]), Exception::page_fault(2, DATA + 3 + at), "{mask:x}");
+    }
+    // They are aligned, where that is checked: 8 bytes each.
+    let mut s = user(s);
+    s.cr0 |= cr0::AM;
+    s.rflags |= rflags::AC;
+    for (at, error) in [(DATA + 4, Some(Exception::alignment())), (DATA + 8, None)] {
+        s.gpr[7] = at;
+        assert_eq!(run(&mut s.clone(), &mut Ram::default(), &[0x66, 0x0f, 0xf7, 0xc1]).err(), error, "{at:x}");
+    }
 }
 
 #[test]
@@ -450,6 +479,11 @@ fn fxsave_has_a_format_for_each_pointer_size() {
     let mut t = ready(Mode::Bits64);
     ok(&mut t, &mut ram, &[0x48, 0x0f, 0xae, 0x0b]);
     assert_eq!(t.fpu, expect);
+    // A pointer that isn't canonical is made so, for 57 bits.
+    let mut other = ram.clone();
+    other.poke(DATA + 8, &0x7fff_7fff_7fff_7fffu64.to_le_bytes());
+    ok(&mut t, &mut other, &[0x48, 0x0f, 0xae, 0x0b]);
+    assert_eq!(t.fpu.0[8..16], 0xffff_7fff_7fff_7fffu64.to_le_bytes());
     // fxsave [rbx]: 32 bits of the pointer, and no selector
     let mut ram = clean.clone();
     ok(&mut s, &mut ram, &[0x0f, 0xae, 0x03]);
@@ -516,5 +550,31 @@ fn an_operand_reaches_the_operation_as_it_is_in_memory() {
         let mut s = ready(Mode::Bits64);
         assert!(run(&mut s, &mut ram, bytes).is_ok());
         assert_eq!((s.gpr[1], s.gpr[2]), (size, 0x10 + size - 1), "{bytes:02x?}");
+    }
+}
+
+/// SHA and AES are the CPU's, with an operand that has to be aligned and what every SSE instruction checks first.
+#[test]
+fn sha_and_aes_are_sse_instructions_with_an_aligned_operand() {
+    // sha256rnds2 xmm0, [rbx]; aesenc; sha1rnds4 with a constant; aeskeygenassist
+    const FORMS: [&[u8]; 4] =
+        [&[0x0f, 0x38, 0xcb, 0x03], &[0x66, 0x0f, 0x38, 0xdc, 0x03], &[0x0f, 0x3a, 0xcc, 0x03, 1], &[0x66, 0x0f, 0x3a, 0xdf, 0x03, 1]];
+    for bytes in FORMS {
+        let mut ram = Ram { fill: 0x5a, ..Ram::default() };
+        ram.operation = Some(|s, memory| {
+            let memory: &[u8] = memory.expect("a memory operand");
+            set_xmm(s, 0, u128::from_le_bytes(memory.try_into().expect("16 bytes")));
+            Ok(())
+        });
+        let mut s = ready(Mode::Bits64);
+        ok(&mut s, &mut ram, bytes);
+        assert_eq!(xmm(&s, 0), u128::from_le_bytes([0x5a; 16]), "{bytes:02x?}");
+        let mut s = ready(Mode::Bits64);
+        s.gpr[3] += 8;
+        assert_eq!(fault(&s, &ram, bytes), Exception::protection(0), "{bytes:02x?}");
+        s.cr0 |= cr0::TS;
+        assert_eq!(fault(&s, &ram, bytes), Exception::no_fpu(), "{bytes:02x?}");
+        s.cr4 &= !cr4::OSFXSR;
+        assert_eq!(fault(&s, &ram, bytes), Exception::undefined(), "{bytes:02x?}");
     }
 }

@@ -31,6 +31,8 @@ pub(crate) struct Ram {
     pub touched: BTreeSet<(u64, bool)>,
     /// Whether string instructions may take many elements at once.
     pub plain: bool,
+    /// How often one asked.
+    pub asked: usize,
     /// The accesses in order: where, and how many bytes.
     pub accesses: Vec<(u64, usize)>,
     /// What memory holds that nobody wrote.
@@ -138,6 +140,7 @@ impl Env for Ram {
         Ok(())
     }
     fn plain(&mut self, _: &CpuState, _: u64, _: bool) -> bool {
+        self.asked += 1;
         self.plain
     }
     fn port_read(&mut self, _: u16, into: &mut [u8]) {
@@ -225,7 +228,7 @@ pub(crate) fn mode_of(s: &CpuState) -> Mode {
 }
 
 pub(crate) fn insn(s: &CpuState, bytes: &[u8]) -> Insn {
-    decode(&Model::ANDROID, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
+    decode(&Model::ANDROID_SHA_AES, mode_of(s), bytes, s.rip).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
 }
 
 /// Decodes and runs one instruction at RIP.
