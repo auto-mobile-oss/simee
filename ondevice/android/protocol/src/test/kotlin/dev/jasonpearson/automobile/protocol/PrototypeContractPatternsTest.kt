@@ -29,7 +29,7 @@ class PrototypeContractPatternsTest {
   }
 
   @Test
-  fun `a path key is checked by hand as the contract's pattern does`() {
+  fun `a path key is checked by hand as the contract pattern does`() {
     val pattern = PrototypeSpecContract.pathKeyPattern
     // Every ASCII and Latin-1 character, and digits and letters beyond them, first and later.
     val others = listOf('\u0130', '\u017F', '\u0660', '\u212A', '\uFF21', '\uD835')
