@@ -389,6 +389,8 @@ pub fn boot(
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
+    // The native board's; QEMU has a limit of its own.
+    crate::limit_vcpu_stops(&held, opts.verbose);
     {
         let stop = stop.clone();
         let held = held.clone();

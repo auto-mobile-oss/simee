@@ -13,7 +13,7 @@ use crate::graphics::{self, GpuPlace, Renderers, attach_gpu, settled};
 use crate::hv::Hypervisor;
 use crate::irq::IrqLine;
 use crate::layout::*;
-use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
+use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, publish_exits, teardown_step, wait_for_stop};
 use crate::vcpu::Cpus;
 use crate::virtio::Interrupt;
 use crate::virtio::mmio::MmioTransport;
@@ -244,10 +244,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     let verbose = cfg.launched.is_some();
     teardown_step(Some("stopping the vCPUs"), verbose);
     cpus.request_stop(reason.clone());
-    for (i, t) in threads.into_iter().enumerate() {
-        teardown_step(Some(&format!("joining vcpu{i}")), verbose);
-        let _ = t.join();
-    }
+    join_threads(threads, &reason, verbose);
     // Done once the renderer is (it waits for nothing else); it holds guest RAM until then.
     let late_dma = late_gpu.and_then(|h| {
         teardown_step(Some("joining renderer-attach"), verbose);

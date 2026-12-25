@@ -27,7 +27,7 @@ use crate::guest_devices::{self, Slots};
 use crate::hv::QueueNotify;
 use crate::layout::x86::virtio_slot;
 use crate::layout::{GOLDFISH_PIPE_SIZE, PERIPH_SIZE};
-use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
+use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, publish_exits, teardown_step, wait_for_stop};
 use crate::pipe::adb::AdbService;
 use crate::virtio::VirtioDevice;
 use crate::virtio::pci::VirtioPci;
@@ -68,7 +68,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     let mut drawn = Drawn::default();
     // Unbound however this boot ends, a failed start included.
     let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
-    let running = start_with(board, |board, host| {
+    let mut running = start_with(board, |board, host| {
         for (hint, err) in host.ram.advise(cfg.ram_advice) {
             eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
         }
@@ -100,7 +100,9 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     }
 
     let (reason, _) = wait_for_stop(running.cpus(), &stop);
-    running.cpus().request_stop(reason.clone());
+    teardown_step(Some("stopping the vCPUs"), verbose);
+    // Before anything that may take its time: only these threads have a limit.
+    running.stop_threads(reason.clone(), |threads| join_threads(threads, &reason, verbose));
     drop(profiler_bound);
     // Done once the renderer is; it holds guest RAM until then.
     let late_dma = late.and_then(|h| {
@@ -118,7 +120,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     if verbose && let Some(line) = crate::hv::slots_line() {
         eprintln!("emu: {line}");
     }
-    let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
+    let reason = running.release(&|step| teardown_step(Some(step), verbose));
     // The devices are gone, but the renderer's threads outlive the boot: from here they get no address
     // in guest memory, and one still using an address keeps that memory until it is done.
     for r in renderers.dma.into_iter().chain(late_dma) {

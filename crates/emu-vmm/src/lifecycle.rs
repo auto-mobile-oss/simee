@@ -1,7 +1,8 @@
 //! A machine's life in the process, whichever board it is: why it ended ([`Outcome`]), asking it to
 //! stop ([`request_stop`]), its exit counters while it tears down and what the teardown is at.
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::vcpu::Cpus;
@@ -78,6 +79,33 @@ pub fn teardown_step(what: Option<&str>, verbose: bool) {
 /// The teardown step under way and how long it has run, if one is.
 pub fn teardown_status() -> Option<(String, Duration)> {
     TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(w, since)| (w.clone(), since.elapsed()))
+}
+
+/// How long the threads of a machine that stopped, for whatever reason, get to end before
+/// [`on_vcpu_overrun`]'s hook runs. They leave the guest in milliseconds and save nothing: what a stop
+/// writes out (a disk's sync, a WAV's sizes) comes after them, with no limit here.
+pub const VCPU_STOP_LIMIT: Duration = Duration::from_secs(10);
+
+type OverrunHook = Box<dyn Fn(&StopReason) + Send + Sync>;
+
+/// [`on_vcpu_overrun`]'s hook. One per process, as the machine is.
+static VCPU_OVERRUN: OnceLock<OverrunHook> = OnceLock::new();
+
+/// Sets what runs, on the machine's own thread, when one of its threads hasn't ended
+/// [`VCPU_STOP_LIMIT`] after it stopped for the reason given ([`teardown_status`] names the thread).
+/// It should end the process: the machine can't be released under that thread, so if it returns, or
+/// none is set, the wait goes on. The first one set stays.
+pub fn on_vcpu_overrun(hook: impl Fn(&StopReason) + Send + Sync + 'static) {
+    let _ = VCPU_OVERRUN.set(Box::new(hook));
+}
+
+/// Waits for the `threads` of a machine that stopped for `reason`, up to [`VCPU_STOP_LIMIT`].
+pub(crate) fn join_threads(threads: Vec<JoinHandle<()>>, reason: &StopReason, verbose: bool) {
+    crate::vcpu::join_stopped(threads, VCPU_STOP_LIMIT, &|step| teardown_step(Some(step), verbose), &|_| {
+        if let Some(hook) = VCPU_OVERRUN.get() {
+            hook(reason);
+        }
+    });
 }
 
 /// How often the stop loop wakes on its own to look at the flag: a stop set without

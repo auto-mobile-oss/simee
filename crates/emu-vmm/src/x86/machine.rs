@@ -482,21 +482,28 @@ mod run {
 
         /// Stops the machine (if it hasn't stopped) and waits for its threads; the first stop
         /// reason wins.
-        pub fn stop(self, reason: StopReason) -> StopReason {
-            self.shut_down(reason, &|_| {})
+        pub fn stop(mut self, reason: StopReason) -> StopReason {
+            self.stop_threads(reason, |threads| {
+                for t in threads {
+                    let _ = t.join();
+                }
+            });
+            self.release(&|_| {})
         }
 
-        /// [`stop`](Self::stop), then releases the machine: the devices (and their worker threads)
-        /// one at a time, then the VM, then guest RAM. `step` is told what comes next.
-        pub(crate) fn shut_down(self, reason: StopReason, step: &dyn Fn(&str)) -> StopReason {
+        /// Stops the machine (if it hasn't stopped) and has `join` wait for its threads.
+        pub(crate) fn stop_threads(&mut self, reason: StopReason, join: impl FnOnce(Vec<JoinHandle<()>>)) {
+            self.cpus.request_stop(reason);
+            self.timers.stop();
+            join(std::mem::take(&mut self.threads));
+        }
+
+        /// Releases a machine whose threads have ended ([`stop_threads`](Self::stop_threads)): the devices
+        /// (and their worker threads) one at a time, then the VM, then guest RAM. `step` is told what comes
+        /// next. Answers the first stop reason.
+        pub(crate) fn release(self, step: &dyn Fn(&str)) -> StopReason {
             let Running { cpus, timers, threads, hv, ram, uart } = self;
-            step("stopping the vCPUs");
-            cpus.request_stop(reason);
-            timers.stop();
-            for t in threads {
-                step(&format!("joining {}", t.thread().name().unwrap_or("a machine thread")));
-                let _ = t.join();
-            }
+            debug_assert!(threads.is_empty(), "the machine's threads still run");
             let reason = cpus.wait_stop(Duration::ZERO).unwrap_or(StopReason::Requested);
             drop((timers, uart));
             // Not `get_mut`: the power button's `Weak` lives in the devices this releases.
@@ -633,12 +640,13 @@ mod tests {
     /// they wait in the kernel for an INIT and SIPI that don't come.
     #[cfg(hv_kvm_x86)]
     mod kvm {
-        use std::sync::mpsc::{Sender, channel};
+        use std::cell::RefCell;
+        use std::sync::mpsc::{Receiver, Sender, channel};
         use std::time::{Duration, Instant};
 
         use super::super::{Running, X86Config, start};
         use super::bzimage;
-        use crate::vcpu::StopReason;
+        use crate::vcpu::{StopReason, join_stopped};
         use crate::x86::layout::{PM1A_CNT, RESET_PORT, SLP_TYP_S5};
         use crate::x86::pm::{SLP_EN, SLP_TYP_SHIFT};
 
@@ -656,13 +664,32 @@ mod tests {
             }
         }
 
+        /// A console whose write, on the vCPU's thread, waits until told to go on.
+        struct Stuck(Console, Receiver<()>);
+
+        impl std::io::Write for Stuck {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                let n = self.0.write(b);
+                let _ = self.1.recv();
+                n
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
         /// Boots `cpus` CPUs into `code` at the 64-bit entry point and waits for the byte it prints on
         /// COM1.
         fn boot(cpus: u32, code: &[u8]) -> Running {
+            let (tx, rx) = channel();
+            boot_on(cpus, code, Box::new(Console(tx)), &rx)
+        }
+
+        /// [`boot`], with COM1 on `console`, which passes what it gets on to `rx`.
+        fn boot_on(cpus: u32, code: &[u8], console: Box<dyn std::io::Write + Send>, rx: &Receiver<u8>) -> Running {
             let mut kernel = bzimage(0x1000);
             let entry = 512 * 32 + 0x200;
             kernel[entry..entry + code.len()].copy_from_slice(code);
-            let (tx, rx) = channel();
             let cfg = X86Config {
                 kernel,
                 initrd: None,
@@ -671,7 +698,7 @@ mod tests {
                 cpus,
                 high_window: false,
                 acpi: Vec::new(),
-                console: Box::new(Console(tx)),
+                console,
                 clock: Default::default(),
             };
             let running = start(cfg).expect("start");
@@ -697,6 +724,25 @@ mod tests {
             for (cpus, park) in [(1, [0xf4, 0xeb, 0xfd]), (8, [0xf4, 0xeb, 0xfd]), (8, [0x90, 0xeb, 0xfe])] {
                 assert_eq!(stop(boot(cpus, &[&PRINT[..], &park].concat())), StopReason::Requested, "{cpus} CPUs");
             }
+        }
+
+        /// A vCPU thread that doesn't return, held in a device, is named at the limit, and the machine
+        /// is released only once the thread ended (#5170).
+        #[test]
+        #[ignore = "needs /dev/kvm (x86_64)"]
+        fn a_vcpu_thread_that_does_not_return_is_named_at_the_limit() {
+            let ((tx, rx), (go_on, held)) = (channel(), channel());
+            let console = Box::new(Stuck(Console(tx), held));
+            let mut running = boot_on(2, &[&PRINT[..], &[0xf4, 0xeb, 0xfd]].concat(), console, &rx);
+            let stuck = RefCell::new(Vec::new());
+            running.stop_threads(StopReason::Reset, |threads| {
+                join_stopped(threads, Duration::from_millis(50), &|_| {}, &|name| {
+                    stuck.borrow_mut().push(name.to_owned());
+                    go_on.send(()).expect("the console waits");
+                });
+            });
+            assert_eq!(*stuck.borrow(), ["vcpu0"]);
+            assert_eq!(running.release(&|_| {}), StopReason::Reset);
         }
 
         /// What this process holds of a machine: its threads but this one, by name, and its KVM file
