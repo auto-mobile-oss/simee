@@ -9,9 +9,9 @@
 //!
 //! Invariants, on what the guest can read (nothing while it is held):
 //! - `never-back`: neither clock reads less than the guest has read.
-//! - `together`: kvm-clock is behind the counter by no more than the two drifted apart since the last
-//!   release, and ahead of it by no more than they did in all the time the guest ran. However many
-//!   changes there were, they add nothing.
+//! - `together`: from where the two were at the first hold, kvm-clock is behind the counter by no more
+//!   than they drifted apart since the last release, and ahead of it by no more than they did in all the
+//!   time the guest ran. However many changes there were, they add nothing.
 //!
 //! `--plant-bug` releases the counter and leaves kvm-clock running, so a freeze leaks into it.
 
@@ -55,10 +55,11 @@ pub struct Bench {
     held: Option<u64>,
     /// The most the guest has read of its counter and of kvm-clock.
     read: (u64, u64),
-    /// Nanoseconds the clocks can have drifted apart since the last release, and since the start.
+    /// Nanoseconds the clocks can have drifted apart since the last release, and since the first hold.
     drift: (i128, i128),
-    /// kvm-clock less the counter's time at the start.
+    /// kvm-clock less the counter's time at the first hold, or before it at the start.
     base: i128,
+    paired: bool,
     planted: bool,
 }
 
@@ -68,11 +69,15 @@ fn ns(ticks: u64) -> u64 {
 
 impl Bench {
     fn guest(&self) -> u64 {
-        self.host - self.offset
+        self.host.wrapping_sub(self.offset)
     }
 
     fn kvm_ns(&self) -> u64 {
         (self.kvm / 1_000_000) as u64
+    }
+
+    fn ahead(&self) -> i128 {
+        i128::from(self.kvm_ns()) - i128::from(ns(self.guest()))
     }
 
     fn check(&mut self) -> Result<(), Failure> {
@@ -81,7 +86,7 @@ impl Bench {
             return Err(Failure::assert("never-back", format!("the guest had read {:?} and reads {:?}", self.read, (counter, kvm))));
         }
         self.read = (counter, kvm);
-        let ahead = i128::from(kvm) - i128::from(ns(counter)) - self.base;
+        let ahead = self.ahead() - self.base;
         if ahead < -self.drift.0 - ROUNDING || ahead > self.drift.1 + ROUNDING {
             return Err(Failure::assert(
                 "together",
@@ -113,6 +118,7 @@ impl Host for ClocksHost {
             read: (3 * FREQ, kvm),
             drift: (0, 0),
             base: 12_345,
+            paired: false,
             planted: ctx.bug.as_deref() == Some(BUG),
         })
     }
@@ -122,12 +128,16 @@ impl Host for ClocksHost {
             Act::Hold if b.held.is_none() => {
                 let guest = b.guest();
                 b.pair.held(guest, b.kvm_ns());
+                if !std::mem::replace(&mut b.paired, true) {
+                    (b.base, b.drift) = (b.ahead(), (0, 0));
+                }
                 b.held = Some(guest);
             }
             Act::Release { jump_us } => {
                 if let Some(at) = b.held.take() {
                     let guest = at + jump_us * (FREQ / 1_000_000);
-                    b.offset = b.host - guest;
+                    // A guest stepped past the host's counter has an offset below zero, as the TSC's wraps.
+                    b.offset = b.host.wrapping_sub(guest);
                     if !b.planted {
                         b.kvm = u128::from(b.pair.at(guest, FREQ)) * 1_000_000;
                     }
