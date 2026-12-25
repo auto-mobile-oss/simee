@@ -210,6 +210,23 @@ class Soak(Case):
         self.assertIn("ANR in com.android.phone: Process ProcessRecord", out)
         self.assertIn("| kvm@12 x1 |", out)
 
+    def test_an_anr_in_logcat_dropbox_and_a_file_is_one(self):
+        # Three of them; a file of the watchdog's half time and a stack trace that was asked for are none.
+        files = {"boot-1.dropbox": real("soft-anrs.dropbox"), "anr/1-anr_2026-12-25-08-04-19-242": real("soft-anrs.phone.txt")}
+        files |= {"anr/1-anr_2026-12-25-08-02-10-753": real("soft-anrs.pre-watchdog.txt"), "anr/1-trace_00": real("soft-anrs.phone.txt")[-600:]}
+        self.shard("kvm")
+        self.shard("soft", logcat=real("soft-anrs.logcat"), files=files)
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("| 3 **FAIL** | 0 ok |", self.row(out, "**anr**"))
+        self.assertIn("| 0 ok | 0 ok |", self.row(out, "**watchdog**"))
+        self.assertIn("stuck for half its watchdog's time 1 times", out)
+
+    def test_the_dropbox_alone_has_the_anrs_whose_logcat_is_overwritten(self):
+        self.shard("kvm")
+        self.shard("soft", files={"boot-1.dropbox": real("soft-anrs.dropbox")})
+        self.assertIn("| 2 **FAIL** | 0 ok |", self.row(self.check("soak")[1], "**anr**"))
+
     def test_a_reboot_that_was_asked_for(self):
         self.shard("kvm")
         self.shard("soft", logcat=real("kvm-reboot.logcat"), log=real("kvm-reboot.log"), events=[{"what": "reboot", "ok": True}])

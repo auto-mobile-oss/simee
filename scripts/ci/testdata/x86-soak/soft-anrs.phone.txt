@@ -1,0 +1,78 @@
+Subject: Process ProcessRecord{8164f14 1605:com.android.phone/1001} failed to complete startup
+RssHwmKb: 134920
+RssKb: 134920
+RssAnonKb: 56840
+RssShmemKb: 768
+VmSwapKb: 0
+
+
+--- CriticalEventLog ---
+capacity: 20
+events <
+  timestamp_ms: 1798185728214
+  half_watchdog <
+    subject: "Blocked in handler on main thread (main) for 15s"
+  >
+>
+events <
+  timestamp_ms: 1798185748822
+  system_server_started <
+  >
+>
+events <
+  timestamp_ms: 1798185751092
+  anr <
+    pid: 945
+    process: "com.android.systemui"
+    process_class: 2
+    subject: "Process ProcessRecord{f56d7b1 945:com.android.systemui/u0a124} failed to complete startup"
+    uid: 10124
+  >
+>
+events <
+  timestamp_ms: 1798185773845
+  anr <
+    pid: 619
+    process: "system"
+    process_class: 3
+    subject: "No response to onStartJob"
+    uid: 1000
+  >
+>
+events <
+  timestamp_ms: 1798185803644
+  half_watchdog <
+    subject: "Blocked in handler on main thread (main) for 15s"
+  >
+>
+events <
+  timestamp_ms: 1798185807324
+  anr <
+    pid: 1146
+    process: "com.android.phone"
+    process_class: 2
+    subject: "Process ProcessRecord{8164f14 1146:com.android.phone/1001} failed to complete startup"
+    uid: 1001
+  >
+>
+events <
+  timestamp_ms: 1798185812835
+  anr <
+    pid: 1202
+    process: "com.android.settings"
+    process_class: 2
+    subject: "Broadcast of Intent { act=android.safetycenter.action.REFRESH_SAFETY_SOURCES flg=0x10000010 xflg=0x4 pkg=com.android.settings cmp=com.android.settings/.safetycenter.SafetySourceBroadcastReceiver (has [...]"
+    uid: 1000
+  >
+>
+timestamp_ms: 1798185858978
+window_ms: 300000
+
+----- dumping pid: 1605 at 336521
+
+----- pid 1605 at 2026-12-25 08:04:19.264740005+0000 -----
+Cmd line: com.android.phone
+Build fingerprint: 'Android/sdk_phone64_x86_64/emu64x:16/BE2A.250530.026.D1/13818094:userdebug/test-keys'
+ABI: 'x86_64'
+Build type: optimized
+Debug Store: 3,1,336895::ID:1,C:S,T:314483,N:BindApp;;

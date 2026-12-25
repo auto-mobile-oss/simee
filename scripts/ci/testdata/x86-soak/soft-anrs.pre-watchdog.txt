@@ -1,0 +1,24 @@
+Subject: Blocked in handler on main thread (main) for 15s
+Watchdog-Type: pre_watchdog
+
+
+--- CriticalEventLog ---
+capacity: 20
+timestamp_ms: 1798185728096
+window_ms: 300000
+
+----- dumping pid: 619 at 208457
+proc 619
+context hwbinder
+  buffer 19005: 0 size 8:0:0 delivered
+  buffer 19108: 8 size 8:0:0 delivered
+  buffer 20891: 10 size 8:0:0 delivered
+  buffer 23900: 18 size 2004:288:1936 delivered
+
+----- pid 619 at 2026-12-25 08:02:11.553990882+0000 -----
+Cmd line: system_server
+Build fingerprint: 'Android/sdk_phone64_x86_64/emu64x:16/BE2A.250530.026.D1/13818094:userdebug/test-keys'
+ABI: 'x86_64'
+Build type: optimized
+Debug Store: 3,16,209182::ID:0,C:P,T:205477,N:Finish,D:tname=com.android.server.healthconnect.jarjar.modules.utils.BackgroundThread;tid=184;prid=3cfd7b8||ID:58,C:E,T:205477||ID:0,C:P,T:205191,N:Finish,D:tname=android.bg;tid=29;prid=186b764||ID:61,C:E,T:205191||ID:61,C:S,T:205190,N:BcRcvReg,D:tname=android.bg;tid=29;act=android.intent.action.PACKAGE_CHANGED;cmp=null;pkg=null;prid=186b764||ID:0,C:P,T:205190,N:Finish,D:tname=android.bg;tid=29;prid=3accf7||ID:60,C:E,T:205190||ID:60,C:S,T:205190,N:BcRcvReg,D:tname=android.bg;tid=29;act=android.intent.action.PACKAGE_CHANGED;cmp=null;pkg=null;prid=3accf7||ID:0,C:P,T:205190,N:Finish,D:tname=android.bg;tid=29;prid=e5040f6||ID:59,C:E,T:205190||ID:59,C:S,T:205189,N:BcRcvReg,D:tname=android.bg;tid=29;act=android.intent.action.PACKAGE_CHANGED;cmp=null;pkg=null;prid=e5040f6||ID:58,C:S,T:205122,N:BcRcvReg,D:tname=com.android.server.healthconnect.jarjar.modules.utils.BackgroundThread;tid=184;act=android.intent.action.PACKAGE_CHANGED;cmp=null;pkg=null;prid=3cfd7b8||ID:0,C:P,T:205121,N:Finish,D:tname=com.android.server.healthconnect.jarjar.modules.utils.BackgroundThread;tid=184;prid=9c9b859||ID:57,C:E,T:205121||ID:57,C:S,T:204874,N:BcRcvReg,D:tname=com.android.server.healthconnect.jarjar.modules.utils.BackgroundThread;tid=184;act=android.intent.action.PACKAGE_CHANGED;cmp=null;pkg=null;prid=9c9b859||ID:0,C:P,T:204810,N:Finish,D:tname=shortcut;tid=161;prid=d3eba46;;
+suspend all histogram:	Sum: 70.304ms 99% C.I. 0.010ms-37.381ms Avg: 3.056ms Max: 37.976ms

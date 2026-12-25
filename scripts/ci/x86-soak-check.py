@@ -252,6 +252,7 @@ def dropbox(text, boot="-"):
 
 
 def anr_file(text, boot):
+    """An `anr_*` file. Android writes one too when its watchdog has waited half its time, which nobody is killed for."""
     m = re.search(r"-{5} pid (\d+) at (\S+ [\d:.]+)", text)
     if not m:
         return None
@@ -412,7 +413,7 @@ def samples(path, s):
 
 
 def logs(path, s):
-    crashes = []
+    crashes, waits = [], set()
     booted = {e["boot"] for e in s.steps if e["what"] == "boot" and e["ok"]}
     for boot in sorted({e["boot"] for e in s.steps if e["what"] == "boot" and e["boot"] is not None}):
         # emu keeps 4 MiB of logcat and the 4 before, as .1.
@@ -436,14 +437,21 @@ def logs(path, s):
             s.events.append(Event("guest-reset", "guest", "reset", line, "", boot))
     for file in sorted(path.glob("boot-*.dropbox")):
         n = re.fullmatch(r"boot-(\d+)", file.stem)
-        found, entries, said = dropbox(read(file), int(n[1]) if n else "-")
+        text = read(file)
+        waits |= set(re.findall(r"(?m)^(\S+ \S+) system_server_pre_watchdog ", text))
+        found, entries, said = dropbox(text, int(n[1]) if n else "-")
         crashes += found
         if said and not entries:
             s.bad("dropbox", f"{path.name}: {file.name} says it has {said} entries, and none can be read")
+    if waits:
+        s.notes.append(f"{path.name}: system_server was stuck for half its watchdog's time {len(waits)} times, and went on")
     for file in sorted((path / "tombstones").glob("*")) + sorted((path / "anr").glob("*")):
         n = re.match(r"(\d+)-", file.name)
         boot = int(n[1]) if n else "-"
         text = read(file)
+        # Beside them are stack traces that something asked for (trace_00, temp_anr_1.txt): no verdict of Android's.
+        if file.parent.name == "anr" and (not re.match(r"(\d+-)?anr_", file.name) or "Watchdog-Type: pre_watchdog" in text[:2000]):
+            continue
         e = tombstone(text.splitlines(), boot=boot) if file.parent.name == "tombstones" else anr_file(text, boot)
         if e:
             crashes.append(e)
@@ -638,7 +646,8 @@ def images(paths, runs):
                 only = [e for e in mine["events"] if not any(same(e, k) for k in (kvm or {}).get("events", []))]
                 note = mine.get("note", "")
                 if mine["boot_ms"] == "-":
-                    first = f"{note or 'no boot'}; {mine['far']}"
+                    # The script says how far it came, but for the oldest logs.
+                    first = note if "; reached " in note else f"{note or 'no boot'}; {mine['far']}"
             # The earliest: what comes after a crash is often its doing.
             if only:
                 first = f"{only[0].rule}: {only[0].line}" + (f"; {first}" if first else "")

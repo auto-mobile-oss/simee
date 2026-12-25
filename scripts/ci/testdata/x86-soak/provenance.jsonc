@@ -6,6 +6,7 @@
     // On the translator (EMU_X86_CPU=soft), one vCPU, API 36 default. Run 51729331461 of x86-seam.yml, commit 1ca50e2453f8, boot2: the known crash, bootanimation's.
     "soft-bootanim.logcat, soft-bootanim.log": "run 51729331461, commit 1ca50e2453f82accbf835b648158ebeac34d61e9, artifact x86-seam-android-base",
     "soft-anr.logcat": "run 51726445579 of x86-seam.yml, commit 578a93d13123e1e22e307ba195c43dba4b1c5103, boot1, on the translator, API 36 default",
+    "soft-anrs.logcat, soft-anrs.dropbox, soft-anrs.phone.txt, soft-anrs.pre-watchdog.txt": "run 51750284851 of x86-crash.yml, emu of work/4830-seam-landing, job soft 3, soft-first-1: logcat, `dumpsys dropbox --print` and two files of /data/anr; the first 24 lines of three entries, and the first lines of each file",
     // On KVM (EMU_X86_BOARD=native). Run 51730929362 of x86-images.yml on main, commit 869ef24ee047.
     "kvm-surfaceflinger.logcat": "run 51730929362, commit 869ef24ee0474f69727e29742b47ce0259f8f966, 37.0:default, 4 vCPUs; the boot completed",
     "kvm-ps16k.logcat": "the same run, 36:google_apis_ps16k, which never completes a boot (#4968)",
