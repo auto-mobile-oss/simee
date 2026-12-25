@@ -16,7 +16,7 @@ use super::layout::{
     AS_AREA_LEN, GOLDFISH_AS_SLOT, GOLDFISH_BATTERY_BASE, GOLDFISH_BATTERY_GSI, GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_GSI, GPU_SHM_LEN,
     HighWindow, PAGE,
 };
-use super::machine::{Board, Host, X86Config, start_with};
+use super::machine::{Board, Host, X86Config, start_on};
 use crate::acpi::{fixed_goldfish_battery_ssdt, fixed_goldfish_pipe_ssdt};
 use crate::config::MachineConfig;
 use crate::devices::goldfish_as::GoldfishAddressSpace;
@@ -25,6 +25,7 @@ use crate::devices::goldfish_pipe::GoldfishPipe;
 use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
 use crate::hv::QueueNotify;
+use crate::hv::x86::{Cpu, Hypervisor};
 use crate::layout::x86::virtio_slot;
 use crate::layout::{GOLDFISH_PIPE_SIZE, PERIPH_SIZE};
 use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
@@ -36,10 +37,15 @@ use crate::virtio::pci::VirtioPci;
 /// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
 /// ([`start_renderer`](crate::start_renderer)) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
-    graphics::settled(boot_and_run(cfg, stop))
+    graphics::settled(boot_and_run(Hypervisor::new, cfg, stop))
 }
 
-fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+/// [`run`], with the guest's CPU chosen by the caller and not by the environment.
+pub fn run_on(cpu: Cpu, cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+    graphics::settled(boot_and_run(|cpus| Hypervisor::on(cpu, cpus), cfg, stop))
+}
+
+fn boot_and_run(hv: impl FnOnce(u32) -> Result<Hypervisor>, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let started = Instant::now();
     if cfg.hda.is_some() {
         bail!("the x86 board has no Intel HDA card yet");
@@ -68,7 +74,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     let mut drawn = Drawn::default();
     // Unbound however this boot ends, a failed start included.
     let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
-    let running = start_with(board, |board, host| {
+    let running = start_on(hv(cfg.cpus)?, board, |board, host| {
         for (hint, err) in host.ram.advise(cfg.ram_advice) {
             eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
         }

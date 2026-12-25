@@ -8,7 +8,8 @@
 //!
 //! [`turn`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
 //!
-//! Not built: [`step`] panics on a task switch, which long mode doesn't have.
+//! Not built: task switches, which long mode doesn't have. They end in [`Step::Unsupported`] or [`Stop::Unsupported`]: no
+//! instruction of the guest's may panic.
 
 mod access;
 mod alu;
@@ -76,9 +77,19 @@ pub trait Env {
     fn msr_write(&mut self, msr: u32, value: u64) -> Result<(), Exception>;
     fn cr8(&mut self) -> u8;
     fn set_cr8(&mut self, value: u8);
+    /// Drops `what` from the TLB. `s` has the new control registers.
+    ///
+    /// Every load of CR0, CR3 and CR4 calls it, [`Flush::Nothing`] included: a change of CR0.WP or CR4.SMAP comes as
+    /// that, since no translation is stale and whoever checks an entry with the CR0 and CR4 of the moment has no more
+    /// to do. A caller that has the answer built in does. After a change of WP it drops the write tags of an inline
+    /// TLB, or the kernel goes on writing to read-only pages; after one of SMAP, or of anything else in
+    /// `CpuState::code_mode`, it works the code mode out again.
     fn flush(&mut self, s: &CpuState, what: Flush);
     /// The counter that `Msrs::tsc_offset` is added to.
     fn tsc(&mut self) -> u64;
+    /// The guest has written its counter, and `Msrs::tsc_offset` is now `offset`. An armed TSC deadline is a value of
+    /// the guest's counter (SDM 11.5.4.1), so when it comes has changed.
+    fn set_tsc_offset(&mut self, offset: u64);
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu`, `s.gpr` and the flags. `memory` is its operand, read
     /// before and written after by the caller. After an error `s` is as before it, but for the flags that MXCSR
@@ -94,14 +105,46 @@ pub enum Step {
     /// A string instruction with more to do; RIP hasn't moved.
     Repeat,
     Halt,
+    /// Nothing ran, and RIP is on an instruction this CPU doesn't have: a task switch, or one of a group that isn't
+    /// built. The machine ends here and says so, as [`Stop::Unsupported`] does.
+    Unsupported,
 }
 
-/// A fault while delivering a double fault.
+/// Why a CPU can't go on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shutdown;
+pub enum Stop {
+    /// A fault while delivering a double fault: the CPU's own end, after which a PC resets.
+    Shutdown,
+    /// The guest asked for what this CPU doesn't have, and a real one would have gone on: see [`Step::Unsupported`]. RIP
+    /// is on the instruction, or for a delivery on what the handler would have returned to.
+    Unsupported,
+}
+
+/// What keeps a handler or a far transfer from its target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    Fault(Exception),
+    /// Nothing: it is a task switch.
+    Unsupported,
+}
+
+impl From<Exception> for Refusal {
+    fn from(e: Exception) -> Refusal {
+        Refusal::Fault(e)
+    }
+}
 
 /// What a group answers: `None` when the instruction isn't one of its.
 type Ran = Option<Result<Step, Exception>>;
+
+/// Ends an instruction that set RIP itself.
+fn moved(ran: Result<(), impl Into<Refusal>>) -> Ran {
+    Some(match ran.map_err(Into::into) {
+        Ok(()) => Ok(Step::Next),
+        Err(Refusal::Fault(e)) => Err(e),
+        Err(Refusal::Unsupported) => Ok(Step::Unsupported),
+    })
+}
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is one
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
@@ -117,33 +160,57 @@ type Ran = Option<Result<Step, Exception>>;
 /// Left to the caller, and done by [`turn`]: delivering the error, with RIP where it is; the traps after
 /// an instruction, a single step's and data breakpoints'; instruction breakpoints before it.
 ///
-/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver`] brings an interrupt.
+/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver`] brings an interrupt. After
+/// [`Step::Unsupported`] `s` is as before, but that IRET has let NMIs in.
 ///
 /// Each group of instructions is a module with a `step` of its own, asked in turn, so that the pieces
 /// that write them share no file.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
-    let before = s.blocked;
-    let ran = mov::step(s, env, insn)
-        .or_else(|| alu::step(s, env, insn))
-        .or_else(|| flow::step(s, env, insn))
-        .or_else(|| string::step(s, env, insn))
-        .or_else(|| atomic::step(s, env, insn))
-        .or_else(|| vector::step(s, env, insn))
-        .or_else(|| system::step(s, env, insn))
-        .or_else(|| msr::step(s, env, insn))
-        .or_else(|| segment::step(s, env, insn))
-        .unwrap_or_else(|| unimplemented!("no interpreter for {:?}", insn.form()))?;
-    // One iteration ends the hold too.
-    s.blocked.after_sti &= !before.after_sti;
-    s.blocked.after_mov_ss &= !before.after_mov_ss;
-    if ran != Step::Repeat {
-        // IRET loads RF for the instruction it returns to.
-        if s.rflags & rflags::RF != 0 && !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
-            s.rflags &= !rflags::RF;
-        }
+    let (sti, mov_ss) = (s.blocked.after_sti, s.blocked.after_mov_ss);
+    // Not a chain of `or_else`: each link of one copies the 32 bytes of an answer that is there already.
+    let ran = if let Some(ran) = mov::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = alu::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = flow::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = string::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = atomic::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = vector::step(s, env, insn) {
+        ran
     } else {
-        // What interrupts it here returns to the middle: its breakpoint has had its turn.
-        s.rflags |= rflags::RF;
+        rare(s, env, insn)
+    }?;
+    if sti || mov_ss || ran != Step::Next || s.rflags & rflags::RF != 0 {
+        settle(s, insn, ran, sti, mov_ss);
     }
     Ok(ran)
+}
+
+/// The groups that a program hardly uses.
+#[cold]
+#[inline(never)]
+fn rare<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
+    system::step(s, env, insn).or_else(|| msr::step(s, env, insn)).or_else(|| segment::step(s, env, insn)).unwrap_or(Ok(Step::Unsupported))
+}
+
+/// What an instruction leaves of the hold that was on it, and of RF.
+#[cold]
+#[inline(never)]
+fn settle(s: &mut CpuState, insn: &Insn, ran: Step, sti: bool, mov_ss: bool) {
+    if ran == Step::Unsupported {
+        return;
+    }
+    // One iteration ends the hold too.
+    s.blocked.after_sti &= !sti;
+    s.blocked.after_mov_ss &= !mov_ss;
+    if ran == Step::Repeat {
+        // What interrupts it here returns to the middle: its breakpoint has had its turn.
+        s.rflags |= rflags::RF;
+    } else if !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
+        // IRET loads RF for the instruction it returns to.
+        s.rflags &= !rflags::RF;
+    }
 }

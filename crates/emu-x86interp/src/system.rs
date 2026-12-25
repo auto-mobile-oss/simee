@@ -1,6 +1,4 @@
 //! Control and debug registers, `hlt`, `cli` and `sti`, ports, TLB invalidation, `syscall` and `iret`. Written by piece 8.
-//!
-//! Not built: IRET with RFLAGS.NT set outside long mode, which switches tasks and panics.
 
 use emu_x86cpu::{Activity, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg, vector};
 use emu_x86dec::{Insn, Op, Operand, Reg};
@@ -12,8 +10,8 @@ use crate::access::{
 };
 use crate::deliver::{Entry, enter_handler};
 use crate::msr::{kernel, model};
-use crate::segment::{enter, go_back, outer_target, plain_code, return_code, return_stack, rpl, target, unprotected};
-use crate::{Env, Ran, Step};
+use crate::segment::{enter, go_back, outer_target, plain_code, return_code, return_stack, return_task, rpl, target, unprotected};
+use crate::{Env, Ran, Refusal, Step, moved};
 
 const GP: Exception = Exception::protection(0);
 
@@ -74,42 +72,37 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         // Outside system management mode, which this CPU never enters.
         Rsm => Err(Exception::undefined()),
         // From here on RIP goes elsewhere.
-        Syscall => return next(syscall(s, insn)),
-        Sysret => return next(sysret(s, false)),
-        Sysretq => return next(sysret(s, true)),
-        Sysenter => return next(sysenter(s)),
-        Sysexit => return next(sysexit(s, false)),
-        Sysexitq => return next(sysexit(s, true)),
-        Iret => return next(iret(s, env, 2)),
-        Iretd => return next(iret(s, env, 4)),
-        Iretq => return next(iret(s, env, 8)),
+        Syscall => return moved(syscall(s, insn)),
+        Sysret => return moved(sysret(s, false)),
+        Sysretq => return moved(sysret(s, true)),
+        Sysenter => return moved(sysenter(s)),
+        Sysexit => return moved(sysexit(s, false)),
+        Sysexitq => return moved(sysexit(s, true)),
+        Iret => return moved(iret(s, env, 2)),
+        Iretd => return moved(iret(s, env, 4)),
+        Iretq => return moved(iret(s, env, 8)),
         Int => {
             let Operand::Imm(n) = first(insn) else { unreachable!("INT takes an immediate") };
             // Virtual-8086 mode's INT n asks for IOPL 3 (SDM 22.2.7); INT3 and INTO don't.
             if s.is_virtual_8086() && s.rflags & rflags::IOPL != rflags::IOPL {
                 return Some(Err(GP));
             }
-            return next(software(s, env, insn, n as u8));
+            return moved(software(s, env, insn, n as u8));
         }
-        Int3 => return next(software(s, env, insn, vector::BP)),
-        Into if s.rflags & rflags::OF != 0 => return next(software(s, env, insn, vector::OF)),
+        Int3 => return moved(software(s, env, insn, vector::BP)),
+        Into if s.rflags & rflags::OF != 0 => return moved(software(s, env, insn, vector::OF)),
         Into => Ok(()),
         // #DB without DR6 or a check of the gate's DPL (SDM 2A, INT1).
         Int1 => {
             let entry = Entry { ext: 1, software: false, ..Entry::software(s, vector::DB, insn.len() as u8) };
-            return next(enter_handler(s, env, &entry));
+            return moved(enter_handler(s, env, &entry));
         }
         _ => return None,
     };
     finish(s, insn, ran)
 }
 
-/// Ends an instruction that set RIP itself.
-fn next(ran: Result<(), Exception>) -> Ran {
-    Some(ran.map(|()| Step::Next))
-}
-
-fn software<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, vector: u8) -> Result<(), Exception> {
+fn software<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, vector: u8) -> Result<(), Refusal> {
     let entry = Entry::software(s, vector, insn.len() as u8);
     enter_handler(s, env, &entry)
 }
@@ -382,16 +375,13 @@ fn iret_flags(s: &CpuState, size: usize, image: u64) -> u64 {
 /// IRET, in every mode and to every privilege.
 ///
 /// It lets NMIs in again even when it faults (SDM 7.7.2).
-fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Exception> {
+fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Refusal> {
     s.blocked.nmi = false;
     if s.is_virtual_8086() && s.rflags & rflags::IOPL != rflags::IOPL {
-        return Err(GP);
+        return Err(GP.into());
     }
     if !unprotected(s) && s.rflags & rflags::NT != 0 {
-        if s.in_long_mode() {
-            return Err(GP);
-        }
-        unimplemented!("a return to the task that called this one: simee's x86 CPU has no task switches");
+        return Err(if s.in_long_mode() { GP.into() } else { return_task(s, env) });
     }
     let mut stack = Stack::of(s);
     // The flags are read first, by which page a fault names on Intel's CPUs, and only two bytes of a selector.
@@ -409,7 +399,7 @@ fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Except
         return Ok(());
     }
     if image & rflags::VM != 0 && size == 4 && s.cpl() == 0 && !s.in_long_mode() {
-        return to_virtual_8086(s, env, stack, (selector, rip, image));
+        return Ok(to_virtual_8086(s, env, stack, (selector, rip, image))?);
     }
     let cs = return_code(s, env, selector)?;
     // 64-bit mode always has the stack in the frame (SDM 7.14.3).

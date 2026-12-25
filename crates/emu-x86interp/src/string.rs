@@ -206,6 +206,7 @@ fn advance(s: &mut CpuState, e: &Elements, elements: u64) {
 ///
 /// It tells an overlap by linear addresses. Two mappings of one physical page that overlap in a
 /// repeated move are the one case where that isn't what single elements give.
+#[inline(never)]
 fn many<E: Env>(s: &CpuState, env: &mut E, e: &Elements) -> Option<u64> {
     let size = e.size as u64;
     let count = low(s, RCX, e.width);

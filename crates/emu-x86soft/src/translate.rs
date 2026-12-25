@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{Shutdown, deliver};
+use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
@@ -137,14 +137,13 @@ impl Blocks for Found<'_, '_> {
         }
         let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
         let frame = physical(page, va) & !(PAGE - 1);
+        if bus.is_apic(frame) {
+            return false;
+        }
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         if writable {
-            if *MAPPED && !bus.ram.contains(&frame) {
-                area.insert(va, entry, memory, true);
-            } else {
-                writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
-            }
+            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
         }
         if !writable {
             area.insert(va, entry, memory, false);
@@ -156,9 +155,6 @@ impl Blocks for Found<'_, '_> {
         }
         let filled = writable || access.kind != Operation::Write;
         bus.counters.entries += u64::from(filled);
-        if filled {
-            crate::stats::count(11);
-        }
         filled
     }
 }
@@ -206,31 +202,25 @@ enum Made {
 
 impl Vcpu<'_> {
     /// Runs blocks from RIP on, until one asks for something that the loop has to see to.
-    pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Shutdown> {
+    pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Stop> {
         self.pass_on();
         if !suits(self.regs.get()) {
-            why(4);
             return self.interpret();
         }
         // Its bytes are compared each time.
         let first = std::mem::take(&mut self.ahead.interpreted);
         if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             self.ahead.interpreted = true;
-            why(0);
             return self.plain(plain);
         }
         let Some(place) = self.place() else { return self.interpret() };
         let block = match self.find(code, &place, !first) {
             Ok(block) => block,
             Err(Some(plain)) => {
-                why(0);
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
                 return self.plain(plain);
             }
-            Err(None) => {
-                why(3);
-                return self.interpret();
-            }
+            Err(None) => return self.interpret(),
         };
         if code.translator.check != 0 {
             return self.checked(code, block);
@@ -244,17 +234,7 @@ impl Vcpu<'_> {
         if let Some((from, exit)) = self.ahead.from.take() {
             code.translator.cache.link(from, exit, block.id, &code);
         }
-        let left = self.start(code, block);
-        crate::stats::count(match &left {
-            Left::Interpret => 0,
-            Left::Miss { .. } => 1,
-            Left::NoBlock { from: Some(_) } => 2,
-            Left::NoBlock { from: None } => 3,
-            Left::Request => 4,
-            Left::Exception(_) => 5,
-        });
-        why(if matches!(left, Left::Interpret) { 1 } else { 2 });
-        match left {
+        match self.start(code, block) {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
@@ -278,7 +258,7 @@ impl Vcpu<'_> {
 
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
     #[cold]
-    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Shutdown> {
+    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Stop> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         let runs = self.ahead.checked.entry(block.id.0).or_default();
@@ -359,12 +339,6 @@ impl Vcpu<'_> {
         let len = SOURCE.min((PAGE - from) as usize);
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
-        if !self.bus.ram.contains(&key.frame) {
-            crate::stats::count(10);
-            if *MAPPED {
-                return Made::Never;
-            }
-        }
         let ahead = &mut self.ahead;
         let page = cache.page(key);
         let number = page.map(|id| id.0);
@@ -392,7 +366,6 @@ impl Vcpu<'_> {
                 }
             }
             bus.counters.blocks += 1;
-            crate::stats::made(key.frame + from, key.mode.0.into());
             ahead.made += 1;
             if ahead.made.is_multiple_of(RETIRE_EVERY) {
                 cache.retire(RETIRE, &code);
@@ -402,18 +375,11 @@ impl Vcpu<'_> {
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
-    fn interpret(&mut self) -> Result<(), Shutdown> {
+    fn interpret(&mut self) -> Result<(), Stop> {
         (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
         self.instruction()
     }
 }
-
-fn why(n: usize) {
-    crate::stats::NOW.store(n, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether pages past RAM never hold code (the measured variant).
-pub(crate) static MAPPED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("SEAM_MAPPED").is_some());
 
 /// Lets linked blocks and indirect jumps go to `block`.
 fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {

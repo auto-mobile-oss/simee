@@ -48,11 +48,8 @@ none=EMU_QEMU=/nonexistent/qemu-system-x86_64
 soft=(EMU_X86_BOARD=native EMU_X86_CPU=soft $none)
 boot first 0 "${soft[@]}"
 [ $bad = 0 ] || exit 1
-boot kvm 0 EMU_X86_BOARD=native $none
 boot qemu 0 EMU_X86_BOARD=qemu -- -accel off
-boot base 40 "${soft[@]}"
-boot cache 40 "${soft[@]}" SEAM_CODE_MB=1024
-boot mapped 0 "${soft[@]}" SEAM_MAPPED=1
-boot base2 0 "${soft[@]}"
-boot qemu2 0 EMU_X86_BOARD=qemu -- -accel off
+boot base 0 "${soft[@]}"
+boot kvm 0 EMU_X86_BOARD=native $none
+boot base2 40 "${soft[@]}"
 exit $bad

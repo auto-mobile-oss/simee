@@ -31,30 +31,27 @@ jobs:
       - run: cargo test --locked --no-fail-fast -p simee-emu-vmm -p simee-emu-gfxstream --lib
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p simee-emu-vmm --lib x86::machine::tests::kvm -- --ignored
-  kvm-race:
+  lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: ./.github/actions/rust-toolchain
-      - uses: ./.github/actions/enable-kvm
-      - run: lscpu | grep 'Model name'
-      - name: The same test 400 times before and after
+        with:
+          components: clippy rustfmt
+      - run: cargo fmt --all --check
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-emu-vmm -p simee-emu-gfxstream -p simee-emu --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
         run: |
-          git worktree add -q ../before e2212def8
-          for at in "$PWD/../before" "$PWD"; do
-            (cd "$at" && CARGO_TARGET_DIR="$RUNNER_TEMP/$(basename "$at")" cargo test --locked -p simee-emu-vmm --lib --no-run)
-            bin=$(find "$RUNNER_TEMP/$(basename "$at")/debug/deps" -name 'simee_emu_vmm-*' -type f -perm -u+x | head -1)
-            failed=0
-            for _ in $(seq 400); do
-              "$bin" x86::machine::tests::kvm::each_way --ignored > one.log 2>&1 || { failed=$((failed + 1)); grep -a 'panicked' -A1 one.log | tail -1 >> why.log; }
-            done
-            echo "$(git -C "$at" log -1 --format=%h): $failed of 400 failed"
-            sort why.log 2>/dev/null | uniq -c; rm -f why.log
-          done
+          rustup target add aarch64-apple-darwin
+          cargo clippy --locked --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' -p simee-emu-vmm -p simee-emu-gfxstream --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/check-map.py
+          scripts/repo-rules.sh
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

@@ -172,7 +172,8 @@ Three kinds of operand, chosen when the block is translated:
 write to a clean page walks and sets the bit, as the manuals require.
 
 MMIO never gets an entry. The interpreter runs the instruction and calls the bus on the vCPU's thread; there is no
-"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB.
+"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, but has no write
+tags before piece 13: the cache keeps marks only for the pages of RAM, so each store there is the interpreter's.
 
 ### Processes, kernel and user
 
@@ -185,6 +186,10 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 - **Dropping entries** follows `emu_x86walk::tlb::drops` for every slot, in both tables. An entry remembers the size of the guest page
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
+- **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
+  `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
+  a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
+  code mode, which picks the table and is worked out again after every interpreted instruction.
 - Kernel entries that aren't global are counted, and a CR3 write looks for them only when there are some.
 - **Shootdown between vCPUs is the guest's own**: it sends an IPI and each vCPU runs `invlpg`. Nothing is added.
 
@@ -500,25 +505,28 @@ pub trait Env {
     fn msr_write(&mut self, msr: u32, value: u64) -> Result<(), Exception>;
     fn cr8(&mut self) -> u8;
     fn set_cr8(&mut self, value: u8);
+    /// Comes with every load of CR0, CR3 and CR4, `Flush::Nothing` too: a change of CR0.WP or CR4.SMAP is that (section 2).
     fn flush(&mut self, s: &CpuState, what: Flush);
     fn tsc(&mut self) -> u64;
+    /// The guest wrote its counter: an armed TSC deadline comes at another time.
+    fn set_tsc_offset(&mut self, offset: u64);
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
     /// before and written after by the caller.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved. */ Repeat, Halt }
-/// A fault while delivering a double fault.
+pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved. */ Repeat, Halt, /** Nothing ran: this CPU doesn't have it. */ Unsupported }
+/// Why a CPU can't go on: a fault while delivering a double fault, or a task switch or an instruction that isn't built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shutdown;
+pub enum Stop { Shutdown, Unsupported }
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
 /// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
-pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;
+pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Stop>;
 ```
 
 ```rust
@@ -761,11 +769,12 @@ pub fn host_model(physical_bits: u8) -> CpuModel;
 pub struct Machine { /* private */ }
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error>;
-    /// Before `run`: where the boot CPU starts. The others wait for a startup IPI.
-    pub fn set_boot_state(&self, state: CpuState);
+    /// Where the boot CPU starts. The others wait for a startup IPI. An error once it runs.
+    pub fn set_boot_state(&self, state: CpuState) -> Result<(), Error>;
     /// Runs one vCPU on the calling thread until `stop` or a triple fault.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error>;
-    pub fn interrupt(&self, message: Message);
+    /// Whether a vCPU takes it: an I/O APIC sets Remote IRR only then.
+    pub fn interrupt(&self, message: Message) -> bool;
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
@@ -838,7 +847,8 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
   `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
   the board and `Cpus` are the same on both.
 - Until `-accel` chooses, the environment does: `EMU_X86_CPU=soft` is the translator, `interpreter` is its interpreter alone,
-  and `kvm` is the default. Neither falls back to the other. `Hypervisor::new` alone reads it.
+  and `kvm` is the default. Neither falls back to the other. `Hypervisor::new` alone reads it. A caller that has
+  chosen names the CPU itself: `x86::android::run_on`.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
@@ -862,9 +872,10 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
 - **The renderer** writes a resource's guest memory through host pointers when the guest asks for a transfer from the host. The
   GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
-  and writes there from its own threads when it likes. Proposed: such memory never holds translated code. The address space
-  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted. An address in
-  the main RAM gets no pointer while a translator runs. Whether a guest ever sends one is to be measured first.
+  and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is to be interpreted; `emu-x86soft` still
+  translates it, though no API 36 boot runs any. An address in the main RAM gets no pointer while a translator runs
+  (`graphics::dma_pointer`), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
 - **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.

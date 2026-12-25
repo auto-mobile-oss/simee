@@ -17,6 +17,7 @@ mod results;
 mod segments;
 mod strings;
 mod system;
+mod tasks;
 mod turns;
 mod vectors;
 
@@ -52,6 +53,8 @@ pub(crate) struct Ram {
     pub tsc: u64,
     /// The CPU's part of an SSE, MMX or x87 instruction.
     pub operation: Option<Operation>,
+    /// The offsets the counter was given.
+    pub offsets: Vec<u64>,
 }
 
 type Operation = fn(&mut CpuState, Option<&mut [u8]>) -> Result<(), Exception>;
@@ -73,6 +76,9 @@ impl std::fmt::Debug for Ram {
 impl Ram {
     fn check(&mut self, at: u64, len: usize, write: bool) -> Result<(), Exception> {
         self.accesses.push((at, len));
+        assert!(self.accesses.len() < 1 << 20, "this never ends");
+        // An access that goes on at 0 is two (`Env`).
+        assert!(at.checked_add(len as u64 - 1).is_some(), "{len} bytes at {at:x} wrap");
         for i in 0..len as u64 {
             let byte = at.wrapping_add(i);
             self.touched.insert((byte, write));
@@ -167,6 +173,9 @@ impl Env for Ram {
     }
     fn tsc(&mut self) -> u64 {
         self.tsc
+    }
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.offsets.push(offset);
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         emu_x86cpu::CpuModel::android(39, None).cpuid(leaf, subleaf, 0, 1)

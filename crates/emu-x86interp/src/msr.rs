@@ -12,6 +12,9 @@ const GP: Exception = Exception::protection(0);
 const IA32_TSC: u32 = 0x10;
 /// The microcode's revision, which a kernel reads early and without expecting a fault: 0, none loaded.
 const IA32_BIOS_SIGN_ID: u32 = 0x8b;
+/// `IA32_SPEC_CTRL`'s bit 1. A CPU that has IBRS and not STIBP ignores it, with no #GP (Intel, "Single Thread Indirect
+/// Branch Predictors"), and CPUID says this is one.
+const STIBP: u64 = 1 << 1;
 /// The local APIC's base, its deadline timer, and x2APIC's registers: the machine's.
 const IA32_APIC_BASE: u32 = 0x1b;
 const IA32_TSC_DEADLINE: u32 = 0x6e0;
@@ -102,10 +105,13 @@ fn write<E: Env>(s: &mut CpuState, env: &mut E, number: u32, value: u64) -> Resu
     let only = |allowed: u64| if value & !allowed == 0 { Ok(value) } else { Err(GP) };
     let address = if canonical(s, value) { Ok(value) } else { Err(GP) };
     match number {
-        IA32_TSC => s.msr.tsc_offset = value.wrapping_sub(env.tsc()),
+        IA32_TSC => {
+            s.msr.tsc_offset = value.wrapping_sub(env.tsc());
+            env.set_tsc_offset(s.msr.tsc_offset);
+        }
         // Fast strings can't be turned off, and writing the revision only clears it.
         IA32_BIOS_SIGN_ID | msr::IA32_MISC_ENABLE => {}
-        msr::IA32_SPEC_CTRL => s.msr.spec_ctrl = only(msr::SPEC_CTRL_IBRS)?,
+        msr::IA32_SPEC_CTRL => s.msr.spec_ctrl = only(msr::SPEC_CTRL_IBRS | STIBP)? & !STIBP,
         msr::IA32_PRED_CMD => {
             only(1)?;
         }

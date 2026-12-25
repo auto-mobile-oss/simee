@@ -284,9 +284,9 @@ impl Area {
         Self::with(sys::tracks_x87())
     }
 
-    /// [`Area::new`] as it is on a CPU whose XGETBV can't tell which registers are in use, for the tests.
+    /// [`Area::new`] as it is on a CPU where FNINIT has to put the x87 registers in their initial state, for the tests.
     #[doc(hidden)]
-    pub fn new_without_xgetbv() -> Result<Area, Error> {
+    pub fn new_without_xrstor() -> Result<Area, Error> {
         Self::with(false)
     }
 
