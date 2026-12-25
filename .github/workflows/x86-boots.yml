@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       # Hosted runners are shared.
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         task: ${{ fromJSON(needs.build.outputs.tasks) }}
     env:
