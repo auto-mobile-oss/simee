@@ -608,6 +608,16 @@ fn system_alert_answers_the_location_prompt_both_ways() {
         let read = call("privacy", serde_json::json!({"device": udid, "bundle_id": app, "service": "location", "action": "read"}));
         assert_eq!(read["states"]["location"]["state"], state, "{press}: {read}");
     }
+    // Accepting it makes iOS 27 ask about Maps' widgets too, some seconds later: refused here, or it
+    // covers the screen for the tests after this one.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < until {
+        let read = call("system_alert", serde_json::json!({"device": udid}));
+        if !read["alert"].is_null() {
+            call("system_alert", serde_json::json!({"device": udid, "press": "deny"}));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 }
 
 /// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
