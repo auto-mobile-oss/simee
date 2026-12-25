@@ -68,12 +68,15 @@ impl Bus {
         (addr < self.ranges[i].base + self.ranges[i].len).then_some(i)
     }
 
-    /// Drops the devices one at a time, in base order, calling `before(name)` before each, so a
-    /// teardown that overruns can say whose release it was waiting for.
+    /// Drops the devices one at a time, calling `before(name)` before each, so a teardown that
+    /// overruns can say whose release it was waiting for: the disks first, so that one stuck on
+    /// another device has written out what the guest wrote, then the rest, each in base order.
     pub fn release_each(self, mut before: impl FnMut(&str)) {
-        for r in self.ranges {
-            before(&region_name(r.base));
-            drop(r.dev);
+        let named = self.ranges.into_iter().map(|r| (region_name(r.base), r.dev));
+        let (disks, rest): (Vec<_>, Vec<_>) = named.partition(|(name, _)| is_disk(name));
+        for (name, dev) in disks.into_iter().chain(rest) {
+            before(&name);
+            drop(dev);
         }
     }
 
@@ -252,6 +255,11 @@ impl ExitProfile {
     }
 }
 
+/// Whether the device [`region_name`] calls `name` is a disk.
+pub(crate) fn is_disk(name: &str) -> bool {
+    name.starts_with("virtio-blk-")
+}
+
 /// The device at `base` on the stock board (`layout.rs`).
 pub fn region_name(base: u64) -> String {
     use crate::layout::*;
@@ -294,6 +302,15 @@ pub fn region_name(base: u64) -> String {
             _ => return format!("virtio{slot}"),
         };
         return format!("virtio-{name}");
+    }
+    // The x86 board's virtio devices, each at two BARs of its PCI slot.
+    if let Some(slot) = (0..VIRTIO_MMIO_SLOTS).find(|&slot| {
+        x86::virtio_slot(slot).is_some_and(|pci| {
+            let (msix, cfg) = crate::x86::layout::pci_slot_bars(pci);
+            [msix, cfg].contains(&base)
+        })
+    }) {
+        return region_name(virtio_slot_addr(slot));
     }
     format!("mmio@{base:#x}")
 }
@@ -431,8 +448,8 @@ mod tests {
         bus.insert(virtio_slot_addr(slots::SYSTEM), VIRTIO_MMIO_STRIDE, Arc::new(DropNote("blk", log.clone())));
         bus.insert(UART_BASE, 0x1000, Arc::new(DropNote("uart", log.clone())));
         bus.release_each(|name| log.lock().expect("lock").push(format!("releasing {name}")));
-        let order = ["releasing pl011", "dropped uart", "releasing virtio-blk-system", "dropped blk"];
-        // Base order, as the bus indexes them; the UART sits below the virtio slots.
+        let order = ["releasing virtio-blk-system", "dropped blk", "releasing pl011", "dropped uart"];
+        // The disk goes first, though the UART sits below the virtio slots.
         assert!(UART_BASE < virtio_slot_addr(0));
         assert_eq!(*log.lock().expect("lock"), order);
     }
@@ -453,6 +470,11 @@ mod tests {
         assert_eq!(region_name(virtio_slot_addr(slots::SYSTEM)), "virtio-blk-system");
         assert_eq!(region_name(virtio_slot_addr(3)), "virtio3");
         assert_eq!(region_name(0x1234_5000), "mmio@0x12345000");
+        // The x86 board's: a disk is told from the rest by its name when the machine is torn down.
+        for (slot, name) in [(slots::USERDATA, "virtio-blk-userdata"), (slots::GPU, "virtio-gpu")] {
+            let (msix, cfg) = crate::x86::layout::pci_slot_bars(x86::virtio_slot(slot).expect("a slot"));
+            assert_eq!([msix, cfg].map(region_name), [name, name]);
+        }
         assert_eq!(register_name("virtio-gpu", 0x50), "QueueNotify");
         assert_eq!(register_name("virtio-gpu", 0x108), "config+0x8");
         assert_eq!(register_name("pl011", 0x18), "FR");

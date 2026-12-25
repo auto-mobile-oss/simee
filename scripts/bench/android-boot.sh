@@ -19,6 +19,8 @@
 #
 # Arms: emu, stock, or emu:K=V[,K=V] for an A/B arm of emu with EMU_* settings (android-bench.sh
 # passes only EMU_* and SIMEE_RENDERER_SOURCE through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
+# On x86_64 Linux with KVM emu runs the guest on its own board; EMU_X86_BOARD=qemu in the environment
+# (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU, and the result's note says so.
 #
 # --api N picks system-images/android-N/TAG/ABI (--tag default, --abi the host's: x86_64 on an
 # x86_64 host, else arm64-v8a) in place of --image.
@@ -166,4 +168,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   fi
   avd_delete "$avd"
 done
-bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/."
+bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/.${EMU_X86_BOARD:+ emu with EMU_X86_BOARD=$EMU_X86_BOARD.}"
