@@ -120,7 +120,7 @@ r(S,'if pieces || lower(va) && self.scattered != 0 {','if (pieces || lower(va) &
 # 29: the jump cache leads to the other mode's block
 r(A,'u64::from(key.mode.0) | u64::from(block.entry) << 32','u64::from(key.mode.0 ^ if %s(29) { CodeMode::USER_PAGES } else { 0 }) | u64::from(block.entry) << 32'%M)
 # 54: drop_page looks at the current view only
-r(A,'        for view in 0..VIEWS {\n            ','        for view in if %s(54) { self.view..self.view + 1 } else { 0..VIEWS } {\n            '%M)
+r(A,'            if %s(15) {\n                break;\n            }\n'%M,'            if %s(15) || %s(54) && view != self.view {\n                continue;\n            }\n'%(M,M))
 # 55: a flush of another PCID than the current one is forgotten
 r(A,'            Flush::Pcid(pcid) => {\n','            Flush::Pcid(pcid) if %s(55) && pcid != self.pcid => {}\n            Flush::Pcid(pcid) => {\n'%M)
 # 40: links to a block that is gone stay
