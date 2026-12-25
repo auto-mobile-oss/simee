@@ -410,6 +410,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
+        "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
         "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
         "bundle" if method == "install" => Obj,
@@ -422,6 +423,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
         // jobs (#2513): the id of the job to run now.
         "run" if method == "jobs" => Int,
+        "run_worker" | "namespace" if method == "jobs" => Str,
+        "workers" if method == "jobs" => Bool,
         // push_file and pull_file (#2475): host and device paths, and the APK switch.
         "host_path" | "device_path" => Str,
         "apks" if method == "pull_file" => Bool,
