@@ -67,10 +67,6 @@ emu-kvm.workspace = true
 emu-x86cpu.workspace = true
 emu-x86soft.workspace = true
 
-[dev-dependencies]
-emu-x86cpu.workspace = true
-emu-x86soft.workspace = true
-
 # The Windows Hypervisor Platform: the x86 machine's backend on Windows (`hv_whpx`, #247).
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 emu-whpx.workspace = true
@@ -82,9 +78,11 @@ sim-winpipe.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
 
-# The fake renderer behind the GPU device's tests.
 [dev-dependencies]
+# The fake renderer behind the GPU device's tests.
 emu-gfxstream = { workspace = true, features = ["testing"] }
+emu-x86cpu.workspace = true
+emu-x86soft.workspace = true
 
 [lints]
 workspace = true
