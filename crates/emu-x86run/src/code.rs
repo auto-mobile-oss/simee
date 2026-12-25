@@ -219,7 +219,8 @@ impl CodeMemory {
     ///
     /// A signal's handler does come back by a system call, and into translated code when the return stack was full. But SYSRET takes RIP from
     /// RCX and RFLAGS from R11 (SDM volume 2B, "SYSRET"), which here are the guest's RCX and a scratch register: so a kernel that gives the
-    /// thread all its registers back does it by IRET. The other ways out of the handler lead to a stub that leaves.
+    /// thread all its registers back does it by IRET, or by ERETU, with the assumption above. The other ways out of the handler lead to a stub
+    /// that leaves: `left` sees where that is.
     pub(crate) fn entering(&self, pages: &Pages, mark: &mut Mark) {
         let asks = matches!(self.barrier, Barrier::Ask(_));
         if asks {
