@@ -268,7 +268,7 @@ fn a_block_is_found_at_its_start() {
     assert_eq!([code + 7, code + 8].map(|host| r.cache.point(&inside, host).map(|(_, p)| p.guest)), [Some(0), Some(3)]);
     drop(inside);
     let (_, removed) = r.cache.store(k.frame + 0x40, 1, &r.m, || ());
-    assert_eq!(removed.gone(), [code..code + 64]);
+    assert_eq!(removed.gone(), std::slice::from_ref(&(code..code + 64)));
 }
 
 #[test]
