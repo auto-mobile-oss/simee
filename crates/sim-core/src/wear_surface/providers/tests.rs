@@ -1,7 +1,15 @@
 use super::*;
 use serde_json::json;
 
-use crate::wear_surface::Request;
+use crate::wear_surface::{Act, Request};
+
+/// The change a request asks for.
+fn surface(p: serde_json::Value) -> Surface {
+    match Request::parse(&p).expect("ok").surface {
+        Some(Act::Change(surface)) => surface,
+        other => panic!("{p}: {other:?}"),
+    }
+}
 
 const TILES: &str = include_str!("../../../testdata/wear-surface/tiles-query-services-components-api37.txt");
 const COMPLICATIONS: &str = include_str!("../../../testdata/wear-surface/complication-providers-query-services.txt");
@@ -70,14 +78,12 @@ fn complication_providers_in_the_api37_capture() {
 fn an_unknown_id_is_refused_with_the_list() {
     let tiles = parse_tiles(TILES);
     let comps = parse_complications(COMPLICATIONS);
-    let tile = |id: &str| Request::parse(&json!({"surface": "tile", "id": id})).expect("ok").surface.expect("surface");
+    let tile = |id: &str| surface(json!({"surface": "tile", "id": id}));
     assert_eq!(tile(SINGLE).check_provider(&tiles, &comps), Ok(()));
     let e = tile("com.ex/.Missing").check_provider(&tiles, &comps).expect_err("refused");
     assert!(e.contains("`com.ex/.Missing` isn't a tile provider") && e.contains(&format!("Use one of: {FAVORITES}, {SINGLE}")), "{e}");
 
-    let comp = |id: &str| {
-        Request::parse(&json!({"surface": "complication", "id": id, "slot": 11, "type": 5})).expect("ok").surface.expect("surface")
-    };
+    let comp = |id: &str| surface(json!({"surface": "complication", "id": id, "slot": 11, "type": 5}));
     assert_eq!(comp(BATTERY).check_provider(&tiles, &comps), Ok(()));
     // A tile service is not a complication provider.
     let e = comp(FAVORITES).check_provider(&tiles, &comps).expect_err("refused");
@@ -85,6 +91,6 @@ fn an_unknown_id_is_refused_with_the_list() {
     let e = comp(BATTERY).check_provider(&tiles, &[]).expect_err("none");
     assert!(e.contains("none installed"), "{e}");
 
-    let face = Request::parse(&json!({"surface": "watch_face", "id": "com.google.wear.offhand"})).expect("ok").surface.expect("surface");
+    let face = surface(json!({"surface": "watch_face", "id": "com.google.wear.offhand"}));
     assert_eq!(face.check_provider(&[], &[]), Ok(()));
 }
