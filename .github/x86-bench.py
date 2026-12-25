@@ -401,6 +401,10 @@ class Bench:
                 took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until)
                 times[arm].append(took)
         profiles, counted, waits = {}, {}, {}
+        self.held = {}
+        for arm in names:
+            self.restore()
+            self.held[arm] = self.boot(f"{arm}-held", arm, until, kind="held")[1]
         if self.set["cpu"] == "soft" and self.set["counts"] != "no":
             for arm in names:
                 self.restore()
@@ -454,6 +458,14 @@ class Bench:
 
         for key in dict.fromkeys(k for cpus in own.values() for c in cpus for k in c):
             row(f"last timed boot: {key}", lambda a, key=key: counter(a, key), names)
+        parts = {a: Counter() for a in names}
+        for a in names:
+            for body in re.findall(r"vcpu\d+ Counters \{(.*?)\}", logs[a]):
+                for ms, part, n in re.findall(r"([\d.]+) (\w+) \((\d+)\)", body):
+                    parts[a][part] += float(ms) / 1000
+                    parts[a][part + " times"] += int(n)
+        for part in dict.fromkeys(p for c in parts.values() for p in c if not p.endswith(" times")):
+            row(f"last timed boot, s of all vCPUs: {part}", lambda a, part=part: f"{parts[a][part]:.2f} ({parts[a][part + ' times']} times)", names)
         if counted:
             # The vCPUs end one after another, so what a later one did comes in lines of its own. Those add up, except that a place
             # which was in the first lines too counts again.
@@ -497,6 +509,8 @@ class Bench:
         for a, (_, top, *_) in profiles.items():
             text += ["", f"Most time in {a}:", "", "```"]
             text += [f"{n / HERTZ:6.2f} s  {what:41} {symbol[:110]}" for n, what, symbol in top] + ["```"]
+        for a in names:
+            text += ["", f"The cache's lock in a boot of {a} that times it:", "", "```", *re.findall(r"(?m)^holds: .*", self.held[a]), "```"]
         for a in names:
             lines = re.findall(r"(?m)^bench: (\d+)\| (.*)", counted.get(a, ""))
             for cpu in dict.fromkeys(cpu for cpu, _ in lines):

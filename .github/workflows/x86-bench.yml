@@ -100,6 +100,9 @@ jobs:
           mkdir -p ../bin
           cargo build --locked --profile dist -p simee-emu
           cp ../target/dist/emu ../bin/timed
+          python3 -I ../.github/x86-lock2/holds.py . emu
+          cargo build --locked --profile dist -p simee-emu
+          cp ../target/dist/emu ../bin/held
       - name: Build with counters
         if: env.COUNTS == 'yes' && env.CPU == 'soft'
         run: |
