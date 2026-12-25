@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
+use emu_x86math::CHUNK;
 
 use super::*;
 use crate::cache::Retiring;
@@ -43,8 +45,9 @@ impl Machine {
         }
     }
 
+    /// Acquire, and a patch is a release: whoever sees a link has serialized since its target was published ([`Host::serialize`]).
     fn word(&self, at: u32) -> u32 {
-        self.code[at as usize / 4].load(Relaxed)
+        self.code[at as usize / 4].load(Acquire)
     }
 
     /// Where the displacement at `at` leads.
@@ -63,7 +66,7 @@ impl Host for Machine {
     fn close(&self, _: u32) {}
     fn patch(&self, p: Patch) {
         let d = emu_x86math::patch(p.at.into(), p.to.into()).expect("aligned and in reach");
-        self.code[p.at as usize / 4].store(d as u32, Relaxed);
+        self.code[p.at as usize / 4].store(d as u32, Release);
     }
     fn serialize(&self) {
         self.serialized.fetch_add(1, SeqCst);
@@ -152,12 +155,13 @@ impl Rig {
         }
     }
 
-    fn evict(&self) -> Removed {
+    /// The region that is empty now.
+    fn evict(&self) -> Option<Range<u32>> {
         self.evict_since(self.cache.evictions())
     }
 
-    fn evict_since(&self, seen: Evictions) -> Removed {
-        self.cache.evict(&self.grace.exclusive(None, &|_| ()), seen, &self.m)
+    fn evict_since(&self, seen: Evictions) -> Option<Range<u32>> {
+        self.cache.evict(&self.grace, None, seen, &self.m)
     }
 }
 
@@ -211,6 +215,7 @@ fn a_page_has_one_number_at_a_time() {
     let (k, u) = (key(1, 0), unit(16, 0, 5, &[]));
     let publish = |n| r.publish_to(&r.source(k.frame, 1), &k, n, &u, &r.m);
     let old = r.cache.page(&k);
+    publish(old).expect("room");
     let _ = r.evict();
     let new = r.cache.page(&k);
     assert_ne!(old, new);
@@ -320,9 +325,9 @@ fn eviction_empties_the_oldest_region_only() {
     let more = Key { pc: VA + 0x1000 + 17, ..k(0) };
     let Err(Refused::Full(seen)) = r.publish_from(&source, &more, &u(0)) else { panic!("every region is full") };
 
-    assert!(r.evict_since(seen).gone().iter().eq(std::iter::once(&(0..4096))));
+    assert_eq!(r.evict_since(seen), Some(0..4096));
     // Another vCPU was refused at the same time, and gets its turn now.
-    assert!(r.evict_since(seen).gone().is_empty(), "there is room already");
+    assert_eq!(r.evict_since(seen), None, "there is room already");
     assert_eq!(r.find(&k(0)), None);
     for i in 1..16 {
         let at = r.entry(&k(i));
@@ -348,7 +353,7 @@ fn bytes_watched_before_an_eviction_took_the_marks_are_refused_when_the_page_is_
         r.publish(&key(i, 0), &unit(1024, 0, 5, &[])).expect("room");
     }
     let old = r.source(0, 1);
-    assert_eq!(r.evict().gone().len(), 1);
+    assert_eq!(r.evict(), Some(0..4096));
     assert!(r.cache.allow_writes(0, || ()), "no marks");
     let new = r.source(0, 1);
     let u = unit(16, 0, 5, &[]);
@@ -500,7 +505,7 @@ fn a_store_to_a_retired_block_removes_nothing_and_the_block_is_not_found() {
         r.publish(&k(i), &unit(1024, 0, 64, &[])).expect("room");
     }
     assert!(r.find(&k(0)).is_some());
-    assert_eq!(r.cache.retire(1, &r.m), 1);
+    assert_eq!(r.cache.retire(1, &r.grace, &r.m), 1);
     assert_eq!(r.store(k(0).frame, 1), 0, "a vCPU may still be in it");
     assert_eq!(r.find(&k(0)), None);
 }
@@ -517,10 +522,10 @@ fn a_store_to_a_block_of_a_retirement_under_way_tells_the_vcpus_before_the_marks
     let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
     let (mut retiring, removals) = (Retiring::new(1), r.cache.removals());
     // As the last block is taken out, all are told, and the marks stay until the next hold of the lock.
-    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.m));
+    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m));
     assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
     assert_ne!(r.cache.watched(k(0).frame), 0);
-    assert!(r.cache.retire_slice(&mut retiring, 1, &r.m));
+    assert!(r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m));
     assert_eq!(told(), [0; 2]);
     let _ = r.evict();
     r.publish(&key(7, 0x800), &unit(1024, 0, 64, &[])).expect("room");
@@ -530,13 +535,13 @@ fn a_store_to_a_block_of_a_retirement_under_way_tells_the_vcpus_before_the_marks
     let (mut retiring, removals) = (Retiring::new(2), r.cache.removals());
     let page = k(1).frame;
     assert!(r.store(page + 0x800, 1) == 0 && r.find(&k(1)).is_some());
-    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.m));
+    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m));
     assert_eq!((r.find(&k(1)), told(), r.cache.removals()), (None, vec![0; 2], removals), "nobody was told");
     assert_ne!(r.cache.watched(page) & 1, 0);
     assert!(!r.cache.allow_writes(page, || ()));
     assert_eq!(r.store(page, 1), 0, "there is nothing left to remove");
     assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
-    while !r.cache.retire_slice(&mut retiring, 1, &r.m) {}
+    while !r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m) {}
     assert_eq!(told(), [FORGET; 2], "of block 2");
 }
 
@@ -596,7 +601,7 @@ fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
     assert_eq!(given, ROUNDS);
 }
 
-/// A link isn't stored with release, so who comes by it may not see the block's record yet, and asks again.
+/// Regions are filled again and again meanwhile, so that the records of old blocks are there too.
 #[test]
 fn a_block_that_was_reached_by_a_link_has_its_number_and_its_points() {
     const BLOCKS: u64 = if cfg!(debug_assertions) { 30_000 } else { 300_000 };
@@ -875,6 +880,8 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                             (if t.frame == k.frame { ExitKind::SamePage } else { ExitKind::OtherPage }, t.pc)
                         })
                         .collect();
+                    // All of the oldest region was retired, so there is room without a call for it.
+                    let (over, before) = (over(&order, &known, retired), r.cache.evictions());
                     let words = 64 + x.below(500) as u32;
                     let len = 1 + x.below(100) as u16;
                     match r.publish(&k, &unit(words, step, len, &exits)) {
@@ -882,6 +889,12 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                             Some(b) => assert_eq!(b.id, id),
                             None => {
                                 let entry = r.entry(&k);
+                                if r.cache.evictions() != before {
+                                    assert!(over);
+                                    evictions += 1;
+                                    all_retired += std::mem::take(&mut retired);
+                                    evicted(&mut known, order.remove(0));
+                                }
                                 let to = vec![None; exits.len()];
                                 let lines = emu_x86math::line_mask(k.pc, len.into());
                                 known.push(Known { key: k, id, entry, len: words * 4, lines, exits, to, alive: true });
@@ -891,19 +904,23 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                             }
                         },
                         Err(e) => {
-                            assert_eq!((e, order.len()), (Refused::Full(r.cache.evictions()), 16));
+                            assert_eq!((e, order.len(), over), (Refused::Full(r.cache.evictions()), 16, false));
                             let region = order.remove(0);
                             evictions += 1;
                             all_retired += std::mem::take(&mut retired);
-                            assert!(r.evict().gone().iter().eq(std::iter::once(&(region * 4096..(region + 1) * 4096))));
-                            let gone: Vec<BlockId> = known.iter().filter(|b| b.entry / 4096 == region).map(|b| b.id).collect();
-                            known.retain(|b| b.entry / 4096 != region);
-                            unlink(&mut known, &gone);
+                            assert_eq!(r.evict(), Some(region * 4096..(region + 1) * 4096));
+                            evicted(&mut known, region);
                         }
                     }
                 }
                 45..50 => {
-                    let (most, before) = (x.below(6) as usize, retired);
+                    let most = x.below(6) as usize;
+                    if most > 0 && over(&order, &known, retired) {
+                        evictions += 1;
+                        all_retired += std::mem::take(&mut retired);
+                        evicted(&mut known, order.remove(0));
+                    }
+                    let before = retired;
                     let mut gone = Vec::new();
                     // In the order they were published, and dead ones count.
                     // The newest region is a chunk that is taken whole.
@@ -917,7 +934,7 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                             b.to.fill(None);
                         }
                     }
-                    assert_eq!(r.cache.retire(most, &r.m), retired - before);
+                    assert_eq!(r.cache.retire(most, &r.grace, &r.m), retired - before);
                     unlink(&mut known, &gone);
                 }
                 50..90 if !known.is_empty() => {
@@ -955,6 +972,17 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
     }
 }
 
+/// Whether the oldest region is cleared out, and nobody is inside, so that whoever comes next empties it.
+fn over(order: &[u32], known: &[Known], retired: usize) -> bool {
+    order.len() == 16 && retired == known.iter().filter(|b| b.entry / 4096 == order[0]).count()
+}
+
+fn evicted(known: &mut Vec<Known>, region: u32) {
+    let gone: Vec<BlockId> = known.iter().filter(|b| b.entry / 4096 == region).map(|b| b.id).collect();
+    known.retain(|b| b.entry / 4096 != region);
+    unlink(known, &gone);
+}
+
 fn unlink(known: &mut [Known], gone: &[BlockId]) {
     for to in known.iter_mut().flat_map(|b| &mut b.to) {
         *to = to.filter(|t| !gone.contains(t));
@@ -979,6 +1007,65 @@ fn check(r: &Rig, known: &[Known]) {
             assert_eq!(b.lines & !r.cache.watched(b.key.frame), 0, "every line of a block is watched");
         }
     }
+}
+
+/// A vCPU's thread that isn't in translated code for a while has a chunk, and no say in when its region goes.
+#[test]
+fn a_vcpu_that_comes_back_does_not_write_in_the_chunk_it_had() {
+    // Regions of two chunks.
+    let r = Rig::new(2 << 20);
+    let k = |i: u64| Key { pc: VA + 0x1000 + i * 64, ..key(1, 0) };
+    let publish = |cpu: usize, room: &mut Room, i: u64, words: u32| {
+        let source = r.source(0x1000, !0);
+        let inside = r.grace.enter(cpu).expect("nobody stops it");
+        let made = Made { key: &k(i), page: r.cache.page(&k(i)), unit: &unit(words, i as u32, 1, &[]) };
+        r.cache.publish(&inside, room, &source, &made, &r.m)
+    };
+    let (mut old, mut room) = (Room::default(), Room::default());
+    publish(1, &mut old, 0, 16).expect("room");
+    let mut n = 0;
+    let mut fill = |room: &mut Room| {
+        n += 1;
+        publish(0, room, n, CHUNK / 4)
+    };
+    // The other's chunk is in the first region, beside this one's first.
+    (0..31).for_each(|_| _ = fill(&mut room).expect("room"));
+    let Err(Refused::Full(seen)) = fill(&mut room) else { panic!("every region is full") };
+    assert_eq!(r.evict_since(seen), Some(0..2 * CHUNK));
+    fill(&mut room).expect("room");
+    // It would have been here.
+    fill(&mut room).expect("room");
+    let Err(Refused::Full(seen)) = publish(1, &mut old, 100, 16) else { panic!("its chunk is somebody else's") };
+    assert_eq!(r.evict_since(seen), Some(2 * CHUNK..4 * CHUNK));
+    publish(1, &mut old, 100, 16).expect("room");
+    assert_eq!(r.entry(&k(100)), 2 * CHUNK);
+    for i in 32..35 {
+        assert_eq!(r.find(&k(i)).map(|b| r.m.word(b.entry)), (i != 32).then_some(i as u32), "{i}");
+    }
+}
+
+/// The region is empty before anybody needs it, and nobody has waited: not even for a vCPU that stays in translated code.
+#[test]
+fn a_region_that_was_retired_goes_when_every_vcpu_has_polled() {
+    let r = Rig::new(1 << 16);
+    for i in 0..16 {
+        r.publish(&key(1 + i % 7, i / 7 * 64), &unit(1024, 0, 64, &[])).expect("room");
+    }
+    let more = |i: u64| r.publish(&key(1 + i, 0x800), &unit(1024, 0, 64, &[]));
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    assert_eq!((r.cache.retire(9, &r.grace, &r.m), r.m.request[1].swap(0, Relaxed)), (1, FORGET | POKE));
+    assert_eq!((r.cache.retire(9, &r.grace, &r.m), r.m.request[1].load(Relaxed)), (0, 0), "asked once");
+    assert_eq!(more(0), Err(Refused::Full(r.cache.evictions())), "it may be there");
+    assert_eq!(inside.point(), Polled::GoOn);
+    more(0).expect("it polled");
+    assert_eq!(r.cache.take_evictions(), 1);
+
+    // The same without anybody who needs it.
+    assert_eq!((r.cache.retire(9, &r.grace, &r.m), r.cache.retire(9, &r.grace, &r.m)), (1, 0));
+    assert_eq!(r.cache.take_evictions(), 0);
+    drop(inside);
+    assert_eq!((r.cache.retire(9, &r.grace, &r.m), r.cache.take_evictions()), (0, 1), "and the next newest isn't begun");
+    more(1).expect("room");
 }
 
 /// Real threads as vCPUs over the whole of it: fast and slow stores, translations, links, jump caches and evictions. A
@@ -1112,7 +1199,7 @@ fn no_vcpu_enters_an_old_block() {
             let mut u = unit(if x.below(4) == 0 { 1024 } else { 16 }, l as u32, 64, &[(kind, key(next(l)).pc)]);
             u.code[8..12].copy_from_slice(&48u32.to_le_bytes());
             u.code[12..16].copy_from_slice(&(value as u32).to_le_bytes());
-            cache.retire(2, &m);
+            cache.retire(2, &grace, &m);
             let (k, page) = (key(l), cache.page(&key(l)));
             let published = {
                 let Some(inside) = grace.enter(cpu) else {
@@ -1122,10 +1209,9 @@ fn no_vcpu_enters_an_old_block() {
                 cache.publish(&inside, &mut room, &source, &Made { key: &k, page, unit: &u }, &m)
             };
             if let Err(Refused::Full(seen)) = published {
-                let stopped = grace.exclusive(Some(cpu), &|c| m.poke(c));
-                let _ = cache.evict(&stopped, seen, &m);
-                evictions.fetch_add(1, Relaxed);
+                cache.evict(&grace, Some(cpu), seen, &m);
             }
+            evictions.fetch_add(cache.take_evictions(), Relaxed);
         }
     };
     std::thread::scope(|s| {

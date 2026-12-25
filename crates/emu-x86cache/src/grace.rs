@@ -97,9 +97,12 @@ pub enum Polled {
 #[must_use = "nothing has waited yet"]
 pub struct Waiting<'a> {
     grace: &'a Grace,
-    /// Each with its number then.
-    left: Vec<(usize, u64)>,
+    left: Since,
 }
+
+/// The same for who keeps it beside the [`Grace`] and asks now and then. Each vCPU with its number then.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Since(Vec<(usize, u64)>);
 
 /// Keeps every other vCPU out of translated code until it is dropped.
 #[derive(Debug)]
@@ -188,15 +191,33 @@ impl Grace {
     /// When `cpu` is inside: it would hold up whoever waits for it.
     pub fn start(&self, cpu: Option<usize>) -> Waiting<'_> {
         self.assert_outside(cpu);
+        let mut left = self.now();
+        // A thread can't be outside and in there.
+        left.0.retain(|&(c, _)| Some(c) != cpu);
+        Waiting { grace: self, left }
+    }
+
+    /// [`Grace::start`] for any thread, one whose vCPU is inside included: it doesn't wait.
+    pub(crate) fn now(&self) -> Since {
         fence(SeqCst);
         let number = |c: usize| self.cpus[c].number.load(Acquire);
-        let left = (0..self.cpus.len()).filter(|&c| Some(c) != cpu).map(|c| (c, number(c))).filter(|(_, n)| n % 2 == 1);
-        Waiting { grace: self, left: left.collect() }
+        Since((0..self.cpus.len()).map(|c| (c, number(c))).filter(|(_, n)| n % 2 == 1).collect())
+    }
+
+    /// Whether every one of them has polled or left. Doesn't wait.
+    pub(crate) fn is_over(&self, since: &mut Since) -> bool {
+        since.0.retain(|&(c, n)| self.cpus[c].number.load(Acquire) == n);
+        since.0.is_empty()
+    }
+
+    /// Returns once it is. Somebody has poked each of them once.
+    pub(crate) fn wait_since(&self, mut since: Since) {
+        self.until(Timed::new(Wait::Grace), || self.is_over(&mut since));
     }
 
     /// Nothing to wait for.
     pub(crate) fn nobody(&self) -> Waiting<'_> {
-        Waiting { grace: self, left: Vec::new() }
+        Waiting { grace: self, left: Since::default() }
     }
 
     /// Returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's request word. It is
@@ -239,7 +260,7 @@ impl Grace {
         Claim { grace: self, cpu, taken: false, left: Vec::new() }
     }
 
-    fn assert_outside(&self, cpu: Option<usize>) {
+    pub(crate) fn assert_outside(&self, cpu: Option<usize>) {
         if let Some(c) = cpu {
             assert!(self.cpus[c].number.load(Relaxed).is_multiple_of(2), "vCPU {c} is in translated code");
         }
@@ -298,6 +319,10 @@ impl Inside<'_> {
         self.cpu
     }
 
+    pub(crate) fn grace(&self) -> &Grace {
+        self.grace
+    }
+
     /// A poll was taken, and what the request bits asked for is done. Blocks found before it may be gone. Afterwards the vCPU
     /// leaves, if it is told to, or looks at its request word again: see the module's "A poll".
     pub fn point(&self) -> Polled {
@@ -316,18 +341,23 @@ impl Drop for Inside<'_> {
 impl Waiting<'_> {
     /// Whether every one of them has polled or left. Doesn't wait.
     pub fn done(&mut self) -> bool {
-        self.left.retain(|&(c, n)| self.grace.cpus[c].number.load(Acquire) == n);
-        self.left.is_empty()
+        self.grace.is_over(&mut self.left)
     }
 
     /// The vCPUs still waited for. Who calls [`Waiting::done`] instead of [`Waiting::wait`] pokes each of them, once.
     pub fn left(&self) -> impl Iterator<Item = usize> {
-        self.left.iter().map(|&(c, _)| c)
+        self.left.cpus()
     }
 
     pub fn wait(mut self, poke: &dyn Fn(usize)) {
         self.left().for_each(poke);
         self.grace.until(Timed::new(Wait::Grace), || self.done());
+    }
+}
+
+impl Since {
+    pub(crate) fn cpus(&self) -> impl Iterator<Item = usize> {
+        self.0.iter().map(|&(c, _)| c)
     }
 }
 
@@ -535,7 +565,7 @@ mod tests {
         // Its number says how many polls there were.
         let waiter = |i: usize| {
             asked[i].store(true, Relaxed);
-            (g.start(None).left[0].1 > 2 * i as u64 + 1, ())
+            (g.start(None).left.0[0].1 > 2 * i as u64 + 1, ())
         };
         assert_eq!(both_missed(vcpu, waiter), 0, "a poll ended a wait, and the vCPU missed what it was for");
     }

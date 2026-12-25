@@ -9,16 +9,24 @@
 //! - `write-unasked`: a vCPU that comes back writes in the chunk it had, and the region has been emptied since (`freed`);
 //! - `commit-unasked`: a vCPU publishes the code it wrote, though its region was closed meanwhile and somebody has gone through its blocks
 //!   already. This one stays findable when the region is emptied (`freed`).
+//!
+//! `x86-evict` and `x86-evict-notes` are after a region that is emptied while the vCPUs go on:
+//!
+//! - `empty-at-once`: nobody waits for the vCPUs to poll once its blocks are cleared out, and one is still there (`freed`);
+//! - `noted-too-early`: who is inside is noted when the clearing begins. A vCPU that goes in after that and finds a block that isn't cleared
+//!   out yet isn't waited for (`freed`).
 
 use emu_x86cache::{BlockId, Inside, Made, PageId, Refused, Source};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
 
-use super::{Act, BlocksTest, Doing, Machine, MachineHost, Mark, Outcome, fail, key, reads, unit};
+use super::{Act, BlocksTest, CACHE, Doing, Machine, MachineHost, Mark, Outcome, fail, key, reads, unit};
 
 const EARLY: &str = "early-number";
 const WRITE_UNASKED: &str = "write-unasked";
 const COMMIT_UNASKED: &str = "commit-unasked";
+const AT_ONCE: &str = "empty-at-once";
+const TOO_EARLY: &str = "noted-too-early";
 
 /// A translation that isn't published yet.
 pub struct Work {
@@ -30,6 +38,21 @@ pub struct Work {
 }
 
 impl Machine {
+    pub(super) fn before_clearing(&self) {
+        if self.planted(TOO_EARLY) {
+            self.cache.note_early(self.grace);
+        }
+    }
+
+    pub(super) fn after_clearing(&self) {
+        if self.planted(TOO_EARLY) {
+            self.cache.use_early_note();
+        }
+        if self.planted(AT_ONCE) {
+            self.cache.skip_wait();
+        }
+    }
+
     /// It goes in to publish, if it isn't kept out.
     pub(super) fn go_in(&mut self, v: usize, work: Work) -> Doing {
         match self.grace.enter(v) {
@@ -55,10 +78,13 @@ impl Machine {
         }
         let made = Made { key: &k, page: work.page, unit: &unit(line) };
         match self.cache.write_step(&inside, room, &work.source, &made, &*self.memory) {
-            Ok(entry) => Ok(Doing::Publishing(inside, work, Some(entry))),
+            Ok(entry) => {
+                self.memory.writing[v].set(Some(entry));
+                Ok(Doing::Publishing(inside, work, Some(entry)))
+            }
             Err(Refused::Full(seen)) => {
                 drop(inside);
-                Ok(Doing::Claiming(self.grace.start_claim(Some(v)), Some((seen, self.evictions))))
+                Ok(Doing::Evicting(Some(self.cache.begin_evict(seen)), seen, true))
             }
             Err(e) => Err(fail("model", format!("the cache refused a good unit: {e:?}"))),
         }
@@ -71,6 +97,7 @@ impl Machine {
         if self.bug.as_deref() == Some(COMMIT_UNASKED) {
             self.cache.trust_room(room);
         }
+        self.memory.writing[v].set(None);
         self.memory.committing.set(Some(entry));
         let made = Made { key: &k, page: work.page, unit: &unit(line) };
         let answer = self.cache.commit_step(room, &work.source, &made, entry, &*self.memory);
@@ -123,6 +150,15 @@ pub enum Focus {
     Number,
     OldChunk,
     ClosedChunk,
+    Evict,
+    EvictNotes,
+}
+
+impl Focus {
+    /// Whether it is about regions that are emptied, which are small ones then, full of the vCPUs' blocks.
+    fn is_eviction(self) -> bool {
+        matches!(self, Focus::Evict | Focus::EvictNotes)
+    }
 }
 
 pub struct ChunksTest(pub Focus);
@@ -136,6 +172,8 @@ impl Test for ChunksTest {
             Focus::Number => ("x86-early-number", "code written by several vCPUs at once, and what a CPU has fetched of it", EARLY),
             Focus::OldChunk => ("x86-old-chunk", "chunks of vCPUs that don't translate for a while, against evictions", WRITE_UNASKED),
             Focus::ClosedChunk => ("x86-closed-chunk", "code that is written while its region is cleared out", COMMIT_UNASKED),
+            Focus::Evict => ("x86-evict", "regions emptied while vCPUs run", AT_ONCE),
+            Focus::EvictNotes => ("x86-evict-notes", "vCPUs that go in while a region is cleared out", TOO_EARLY),
         };
         TestInfo {
             id: id.into(),
@@ -149,7 +187,8 @@ impl Test for ChunksTest {
 
     fn hosts(&self) -> Hosts {
         // Two chunks a region.
-        Hosts::new().host("machine", MachineHost { warm: true, full: self.0 != Focus::Number, bytes: 2 << 20 })
+        let bytes = if self.0.is_eviction() { CACHE } else { 2 << 20 };
+        Hosts::new().host("machine", MachineHost { warm: true, full: self.0 != Focus::Number, bytes })
     }
 
     fn state(&self) {}
@@ -160,12 +199,15 @@ impl Test for ChunksTest {
         let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
+                Doing::Outside if self.0.is_eviction() => add(20, Act::Slices { v, n: 6 }),
                 Doing::Outside => (0..super::LINES).for_each(|line| add(4, Act::Translate { v, line })),
                 Doing::Publishing(..) if self.0 != Focus::OldChunk => add(8, Act::Step { v }),
                 _ => {}
             }
         }
-        if self.0 != Focus::Number {
+        if self.0.is_eviction() {
+            add(10, Act::Fill { n: 2 });
+        } else if self.0 != Focus::Number {
             // A store makes room for another translation of the line, and a region has two blocks or more.
             (0..super::LINES).for_each(|line| add(2, Act::Store { v: line % super::CPUS, line }));
             add(12, Act::Retire { n: 9 });

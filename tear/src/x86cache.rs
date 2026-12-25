@@ -140,7 +140,7 @@ pub enum Act {
     Land {
         v: usize,
     },
-    /// It begins an exclusive step, to evict.
+    /// It begins to evict, though nobody was refused a place.
     Evict {
         v: usize,
     },
@@ -244,6 +244,12 @@ struct Memory {
     serialized: Slot<u32>,
     /// Where the block is that is getting its number.
     committing: Slot<Option<u32>>,
+    /// Where each vCPU's code is that isn't published yet.
+    writing: [Slot<Option<u32>>; CPUS],
+    /// The regions that were closed and aren't emptied yet, oldest first; a region's size; and how many were emptied.
+    closed: Slot<Vec<u32>>,
+    region: Slot<u32>,
+    evictions: Slot<u32>,
     /// The entry of the block each vCPU is in.
     at: [Slot<Option<u32>>; CPUS],
     tags: [[Slot<bool>; 2]; CPUS],
@@ -262,6 +268,33 @@ impl Memory {
         self.breach.borrow().get_or_insert(msg);
     }
 
+    /// Notes the regions that the cache has emptied since the last time. Whoever still is in one, or writes there, was missed.
+    fn settle_evictions(&self) {
+        for _ in 0..self.truth.take_evictions() {
+            self.evictions.set(self.evictions.get() + 1);
+            if self.closed.borrow().is_empty() {
+                return self.breach("a region is emptied that wasn't closed".into());
+            }
+            let start = self.closed.borrow().remove(0);
+            let gone = start..start + self.region.get();
+            for v in 0..CPUS {
+                for (at, what) in [(self.at[v].get(), "is in a block"), (self.writing[v].get(), "has written a block")] {
+                    if let Some(at) = at.filter(|at| gone.contains(at)) {
+                        self.breach(format!("vCPU {v} {what} at {at:#x}, in a region that is emptied"));
+                    }
+                }
+            }
+            self.images.borrow().retain(|e, _| !gone.contains(e));
+            self.truth.evicted(&gone);
+        }
+    }
+
+    /// Asks the cache about every block, from inside one of its calls. `told` as for [`reads::Truth::look`].
+    fn look(&self, told: bool) {
+        self.settle_evictions();
+        self.truth.look(told);
+    }
+
     fn store(&self, p: Patch) {
         let mut images = self.images.borrow();
         match images.range_mut(..=p.at).next_back() {
@@ -274,7 +307,7 @@ impl Memory {
 impl Code for Memory {
     fn write(&self, at: u32, code: &[u8]) {
         let len = code.len() as u32;
-        self.truth.look(true);
+        self.look(true);
         self.truth.written(at, len);
         let mut images = self.images.borrow();
         let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
@@ -291,15 +324,17 @@ impl Code for Memory {
     }
 
     fn stored(&self, id: BlockId) {
-        self.truth.look(true);
+        self.look(true);
         self.stored.set(id.0.wrapping_add(1));
         self.truth.published(id, self.committing.take().expect("the model said which block it is"));
     }
 
-    fn close(&self, _: u32) {}
+    fn close(&self, at: u32) {
+        self.closed.borrow().push(at);
+    }
 
     fn patch(&self, p: Patch) {
-        self.truth.look(false);
+        self.look(false);
         if self.keep.get() { self.kept.set(Some(p)) } else { self.store(p) }
     }
 
@@ -314,7 +349,7 @@ impl Code for Memory {
     fn forget(&self, cpu: usize) {
         // Nothing is removed between the first vCPU's order and the last one's.
         if cpu == 0 {
-            self.truth.look(true);
+            self.look(true);
         }
         self.forget[cpu].set(true);
     }
@@ -339,8 +374,8 @@ enum Doing {
     Publishing(Inside<'static>, Work, Option<u32>),
     /// Its store to these lines waits for the others to leave the removed blocks.
     Removing(Waiting<'static>, usize, u64),
-    /// To evict. With the evictions there had been when it was refused a place, and the model's count of them then.
-    Claiming(Claim<'static>, Option<(Evictions, u32)>),
+    /// To evict: what is left to clear out, the evictions there had been when it was refused a place, and whether it was.
+    Evicting(Option<Retiring>, Evictions, bool),
     /// Blocks go in slices.
     Retiring(Retiring),
 }
@@ -396,7 +431,6 @@ pub struct Machine {
     bytes: u32,
     filler: Room,
     filled: u64,
-    evictions: u32,
     bug: Option<String>,
     /// Whose removed blocks are still alive in the index (planted).
     burier: Option<usize>,
@@ -431,10 +465,10 @@ impl Machine {
             bytes,
             filler: Room::default(),
             filled: 0,
-            evictions: 0,
             bug,
             burier: None,
         };
+        m.memory.region.set(bytes / 16);
         m.memory.truth.start(&m.cache, m.bug.is_some(), bytes / 16);
         m.bury();
         for line in 0..if warm { LINES } else { 0 } {
@@ -524,7 +558,9 @@ impl Machine {
         let v = match action {
             Act::Fill { n } => return self.fill(n),
             Act::Retire { n } => {
-                self.cache.retire(n, &*self.memory);
+                self.before_clearing();
+                self.cache.retire(n, self.grace, &*self.memory);
+                self.after_clearing();
                 self.removed_by(None);
                 return Ok(());
             }
@@ -590,7 +626,8 @@ impl Machine {
                 Ok(())
             }
             Act::Evict { .. } if outside => {
-                self.cpus[v].doing = Doing::Claiming(self.grace.start_claim(Some(v)), None);
+                let seen = self.cache.evictions();
+                self.cpus[v].doing = Doing::Evicting(Some(self.cache.begin_evict(seen)), seen, false);
                 Ok(())
             }
             Act::Slices { n, .. } if outside => {
@@ -621,7 +658,10 @@ impl Machine {
             }
             _ if landing.is_some() => {}
             Act::Point { .. } if answer == Answer::Taken => match inside.point() {
-                Polled::GoOn => self.cpus[v].answer = Answer::Pointed,
+                Polled::GoOn => {
+                    self.cpus[v].answer = Answer::Pointed;
+                    self.drop_place(v);
+                }
                 Polled::Leave => {
                     self.cpus[v].answer = Answer::Done;
                     self.cpus[v].jump = None;
@@ -707,41 +747,26 @@ impl Machine {
                     Doing::Removing(w, line, value)
                 }
             }
-            Doing::Claiming(mut claim, full) => {
-                if claim.try_take(false) {
-                    claim.left().iter().for_each(|&c| self.memory.poke(c));
-                }
-                match claim.try_finish() {
-                    Ok(stopped) => {
-                        self.evict(&stopped, full)?;
+            Doing::Evicting(Some(r), seen, full) => match self.retire_step(v, r) {
+                Doing::Retiring(r) => Doing::Evicting(Some(r), seen, full),
+                _ => Doing::Evicting(None, seen, full),
+            },
+            Doing::Evicting(None, seen, full) => {
+                let others = self.memory.evictions.get();
+                match self.cache.finish_evict(self.grace, seen) {
+                    None => Doing::Evicting(None, seen, full),
+                    Some(emptied) => {
+                        self.memory.settle_evictions();
+                        if self.memory.evictions.get() != others + u32::from(emptied) {
+                            return Err(fail("twice", format!("a vCPU empties a region: {emptied}, and the count says otherwise")));
+                        }
                         Doing::Outside
                     }
-                    Err(claim) => Doing::Claiming(claim, full),
                 }
             }
             Doing::Retiring(r) => self.retire_step(v, r),
             other => other,
         };
-        Ok(())
-    }
-
-    fn evict(&mut self, stopped: &Exclusive<'_>, full: Option<(Evictions, u32)>) -> Outcome {
-        if let Some(v) = self.cpus.iter().position(|c| matches!(c.doing, Doing::Inside(_) | Doing::Publishing(..))) {
-            return Err(fail("alone", format!("vCPU {v} is inside during an exclusive step")));
-        }
-        let (seen, then) = full.unwrap_or_else(|| (self.cache.evictions(), self.evictions));
-        self.bury();
-        let removed = self.cache.evict(stopped, seen, &*self.memory);
-        self.removed_by(None);
-        match (then == self.evictions, removed.gone().is_empty()) {
-            (false, false) => return Err(fail("twice", "a region is evicted for want of room, after another one was")),
-            (true, true) => return Err(fail("twice", "nothing is evicted, and nobody made room")),
-            _ => self.evictions += u32::from(!removed.gone().is_empty()),
-        }
-        for gone in removed.gone() {
-            self.memory.images.borrow().retain(|e, _| !gone.contains(e));
-            self.memory.truth.evicted(gone);
-        }
         Ok(())
     }
 
@@ -814,6 +839,7 @@ impl Host for MachineHost {
 
     fn act(&self, m: &mut Machine, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
         m.act(action)?;
+        m.memory.settle_evictions();
         match m.memory.breach.take() {
             Some(msg) => Err(fail("freed", msg)),
             None => m.look_on().map(|()| json!({ "stores": m.ram })),
@@ -830,7 +856,8 @@ impl Host for MachineHost {
             Doing::Generated(w) => format!("generated line {} from store {}", w.line, w.value),
             Doing::Publishing(_, w, at) => format!("publishing line {} from store {}, written at {at:x?}", w.line, w.value),
             Doing::Removing(_, l, value) => format!("waiting after store {value} to line {l}"),
-            Doing::Claiming(..) => "claiming".to_string(),
+            Doing::Evicting(Some(r), ..) => format!("evicting: {r:?}"),
+            Doing::Evicting(None, ..) => "waiting to empty a region".to_string(),
             Doing::Retiring(r) => format!("{r:?}"),
         };
         let blocks: Vec<_> = m.memory.images.borrow().iter().filter_map(|(e, i)| i.of.map(|of| (*e, of, i.goes))).collect();

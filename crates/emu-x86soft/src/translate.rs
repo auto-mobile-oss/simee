@@ -28,9 +28,10 @@ use crate::{Inner, Registers};
 const PAGE: u64 = 4096;
 /// Bytes of guest code to give the generator: more than its longest block of 64 instructions takes.
 const SOURCE: usize = 1024;
-/// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
+/// How often old blocks are cleared away, and how many at a time. It begins when half of a region is left, so with more than twice as many as
+/// are made the next one is empty before anybody needs it.
 const RETIRE_EVERY: u64 = 250;
-const RETIRE: usize = 500;
+const RETIRE: usize = 600;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;
@@ -531,10 +532,8 @@ impl Vcpu<'_> {
             let source = self.bus.outside(|bus| {
                 let cpu = Some(bus.cpu);
                 if let Some(seen) = full.take() {
-                    // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
-                    // it full, one makes room.
-                    let stopped = grace.exclusive(cpu, &|c| code.poke(c));
-                    bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
+                    // Clearing didn't keep up. Of several vCPUs that found it full, one makes room.
+                    cache.evict(grace, cpu, seen, &code);
                 }
                 let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
                 let mut bytes = [0; SOURCE];
@@ -561,8 +560,9 @@ impl Vcpu<'_> {
         self.bus.counters.blocks += 1;
         ahead.made += 1;
         if ahead.made.is_multiple_of(RETIRE_EVERY) {
-            self.bus.outside(|_| cache.retire(RETIRE, &code));
+            self.bus.outside(|_| cache.retire(RETIRE, grace, &code));
         }
+        self.bus.counters.evictions += u64::from(cache.take_evictions());
         Made::Block
     }
 

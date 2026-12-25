@@ -203,7 +203,7 @@ fn speed_link_invalidate_evict() {
     per("watch and publish, when the table is large", 270_000, started);
     loop {
         let started = Instant::now();
-        match cache.retire(500, &Nowhere) {
+        match cache.retire(500, &grace, &Nowhere) {
             0 => break,
             n => retired += n,
         }
@@ -212,7 +212,7 @@ fn speed_link_invalidate_evict() {
     println!("retiring {retired} blocks, 500 at a time: {most:.0} us at most");
     for _ in 0..4 {
         let started = Instant::now();
-        let _ = cache.evict(&grace.exclusive(None, &|_| ()), cache.evictions(), &Nowhere);
+        cache.evict(&grace, None, cache.evictions(), &Nowhere).expect("nobody else does");
         // The first was retired.
         println!("evicting a region of 16 MiB (80,000 blocks): {:.2} ms", started.elapsed().as_secs_f64() * 1e3);
     }

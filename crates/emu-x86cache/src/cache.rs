@@ -14,10 +14,12 @@ use emu_x86gen::{Key, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Chunk, Previous, Regions, START, Taken, encode_point, line_mask, page_piece};
 
 use crate::books::{Books, Exit, New, pack};
+#[cfg(feature = "tear")]
+use crate::grace::Since;
 use crate::index::{self, Found, Index};
 use crate::lines::Lines;
 use crate::table::{Packed, Table};
-use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
+use crate::{Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
 ///
@@ -168,6 +170,8 @@ pub struct Retiring {
     blocks: usize,
     /// The pages of RAM they came from, whose marks haven't been seen to.
     frames: Vec<u64>,
+    /// For [`Cache::evict`]: whether the newest region is half full doesn't matter, only that there was no other eviction.
+    until: Option<Evictions>,
 }
 
 /// Which blocks exist, where, and what links to what. Holds no code and touches none: [`Host`] does. Every
@@ -187,6 +191,15 @@ pub struct Cache {
     /// See [`Cache::removals`].
     removals: AtomicU64,
     cpus: usize,
+}
+
+/// Empties the oldest region if nobody can be in its code any more. Doesn't wait. Whether it did.
+fn empty_if_over(books: &mut Books, grace: &Grace) -> bool {
+    let over = books.going.as_mut().is_some_and(|since| grace.is_over(since));
+    if over {
+        books.empty_oldest();
+    }
+    over
 }
 
 /// The pages and their lines that the `len` bytes at `at` touch.
@@ -335,7 +348,7 @@ impl Cache {
     }
 
     /// Puts the code and its record where the block will be. Nobody else sees either.
-    fn write(&self, _inside: &Inside<'_>, room: &mut Room, made: &Checked<'_>, host: &dyn Host) -> Result<u32, Refused> {
+    fn write(&self, inside: &Inside<'_>, room: &mut Room, made: &Checked<'_>, host: &dyn Host) -> Result<u32, Refused> {
         let place = |room: &Room| {
             let at = room.chunk.place(made.len)?;
             let ours = self.index.closings(self.layout.region_of(at)) == room.closings;
@@ -344,7 +357,7 @@ impl Cache {
         let entry = match place(room) {
             Some(at) => at,
             None => {
-                self.take_chunk(room, made.len)?;
+                self.take_chunk(inside.grace(), room, made.len)?;
                 // Not even an empty one has room for its points, or the region is gone again.
                 place(room).ok_or(Refused::Broken)?
             }
@@ -356,15 +369,18 @@ impl Cache {
         Ok(entry)
     }
 
-    fn take_chunk(&self, room: &mut Room, len: u32) -> Result<(), Refused> {
+    fn take_chunk(&self, grace: &Grace, room: &mut Room, len: u32) -> Result<(), Refused> {
         let mut books = self.books();
-        match books.take_chunk(len) {
-            (Taken::Chunk(chunk), closings) => {
-                (room.chunk, room.closings) = (chunk, closings);
-                Ok(())
+        loop {
+            match books.take_chunk(len) {
+                (Taken::Chunk(chunk), closings) => {
+                    (room.chunk, room.closings) = (chunk, closings);
+                    return Ok(());
+                }
+                (Taken::Full, _) if empty_if_over(&mut books, grace) => {}
+                (Taken::Full, _) => return Err(Refused::Full(Evictions(books.evictions))),
+                (Taken::Never, _) => return Err(Refused::Broken),
             }
-            (Taken::Full, _) => Err(Refused::Full(Evictions(books.evictions))),
-            (Taken::Never, _) => Err(Refused::Broken),
         }
     }
 
@@ -450,17 +466,17 @@ impl Cache {
 
     /// Removed blocks stay in no vCPU's reach, through its own tables or a link that its CPU fetched before that was taken away: it
     /// serializes when it forgets.
-    fn make_forget(&self, host: &dyn Host) {
+    fn make_forget(&self, books: &mut Books, host: &dyn Host) {
         (0..self.cpus).for_each(|c| host.forget(c));
         // Release: who sees it gets to none of them. And before `unmark`: who finds a page without marks sees it.
         self.removals.fetch_add(1, Release);
+        books.unforgotten = false;
     }
 
     /// Before any mark is taken away: who then finds the page without marks has been told to forget its blocks.
     fn forget_removed(&self, books: &mut Books, host: &dyn Host) {
         if books.unforgotten {
-            self.make_forget(host);
-            books.unforgotten = false;
+            self.make_forget(books, host);
         }
     }
 
@@ -510,8 +526,9 @@ impl Cache {
     }
 
     /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
-    /// many. Nobody has to stop for it, and what it did [`Cache::evict`] needn't do while everyone is stopped.
-    /// Meant for whoever published a block: say 500 at every 250th.
+    /// many. When all of them are forgotten, a later call empties the region, or the next vCPU that wants a chunk does. So there is room before
+    /// anybody needs it, and nobody waits for that: [`Cache::evict`] is for when this didn't keep up.
+    /// Meant for whoever published a block: say 600 at every 250th.
     ///
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
@@ -519,22 +536,33 @@ impl Cache {
     ///
     /// Others get the lock after every [`SLICE`] blocks. The vCPUs are told once, when all are out. Until then the blocks' pages keep their
     /// marks, and a store to one of them tells the vCPUs itself.
-    pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
+    pub fn retire(&self, most: usize, grace: &Grace, host: &dyn Host) -> usize {
         let mut r = Retiring::new(most);
-        while !self.retire_slice(&mut r, SLICE, host) {}
+        while !self.retire_slice(&mut r, SLICE, grace, host) {}
         r.blocks
     }
 
     /// One hold of the lock: takes up to `slice` blocks out, or the marks of so many pages. True when all is done.
-    pub(crate) fn retire_slice(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
+    pub(crate) fn retire_slice(&self, r: &mut Retiring, slice: usize, grace: &Grace, host: &dyn Host) -> bool {
         let mut books = self.books();
         if r.left > 0 {
+            if r.until.is_none() {
+                empty_if_over(&mut books, grace);
+            }
             // Asked each time: an eviction in between has done the rest.
+            let goes = r.until.map_or_else(|| books.is_crowded(), |seen| books.evictions == seen.0);
             let slice = slice.min(r.left);
-            let blocks = if books.is_crowded() { books.clear_out(&self.table, slice, false, host, &mut r.frames) } else { 0 };
+            let blocks = if goes { books.clear_out(&self.table, slice, host, &mut r.frames) } else { 0 };
             r.blocks += blocks;
             r.left = if blocks < slice { 0 } else { r.left - blocks };
-            if r.left == 0 && !r.frames.is_empty() {
+            if books.is_cleared() && books.going.is_none() {
+                // Whoever goes in from here on gets to none of the blocks, and doesn't write there. So only those that are inside now count.
+                // They are told, and then noted: one that isn't noted sees the order as it goes in.
+                self.make_forget(&mut books, host);
+                let since = grace.now();
+                since.cpus().for_each(|c| host.poke(c));
+                books.going = Some(since);
+            } else if r.left == 0 && !r.frames.is_empty() {
                 self.forget_removed(&mut books, host);
             }
         } else {
@@ -560,36 +588,49 @@ impl Cache {
         Evictions(self.books().evictions)
     }
 
+    /// How many regions were emptied since the last call, by whomever. Each is in one answer.
+    pub fn take_evictions(&self) -> u32 {
+        self.index.take_emptied()
+    }
+
     /// Empties the oldest region, unless there was another eviction since `seen`: of the vCPUs that found the cache full at
-    /// once, the first makes room for all.
+    /// once, the first makes room for all. Where the region is; `None` when somebody else had emptied one.
     ///
-    /// Nobody is in translated code, nobody has a block (it is found and run inside), and whoever enters next
-    /// forgets its tables first. So nobody can get to the region's old code when new code is written there.
-    pub fn evict(&self, _stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed {
+    /// Only the caller waits, and only for the vCPUs that are in translated code to poll once. The others go on, and publish in the
+    /// chunks they have. `cpu` as for [`Grace::start`].
+    ///
+    /// Nobody can be in the region's old code when new code is written there, or get there:
+    /// - it was closed first, so none of its blocks was published later than that;
+    /// - then its blocks were taken out of the table, and no link leads to them;
+    /// - then every vCPU was told to forget them, and after that those that were inside were noted, and waited for. Since then each of them has
+    ///   polled, and so forgotten them, or been outside. Who came in later forgets them first.
+    ///
+    /// The same goes for who would still write there: it was inside when it found the region open.
+    pub fn evict(&self, grace: &Grace, cpu: Option<usize>, seen: Evictions, host: &dyn Host) -> Option<Range<u32>> {
+        grace.assert_outside(cpu);
+        let mut r = Retiring { until: Some(seen), ..Retiring::new(usize::MAX) };
+        while !self.retire_slice(&mut r, SLICE, grace, host) {}
+        let since = Some(self.books()).filter(|b| b.evictions == seen.0)?.going.clone();
+        grace.wait_since(since.expect("the region is cleared out"));
         let mut books = self.books();
         if books.evictions != seen.0 {
-            return Removed { gone: Vec::new() };
+            return None;
         }
-        let mut frames = Vec::new();
-        books.clear_out(&self.table, usize::MAX, true, host, &mut frames);
-        // Whoever enters next forgets its tables, though none of these blocks may have been found any more.
-        books.unforgotten = true;
-        self.unwatch(&mut books, &frames, host);
-        let start = books.empty_oldest() * books.regions.region_size();
-        Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
+        let start = books.empty_oldest() * self.layout.region_size();
+        Some(start..start + self.layout.region_size())
     }
 
     /// The block whose code holds a host offset that a vCPU is at, or left from.
     fn at_host(&self, host: u32) -> Option<Found<'_>> {
-        // It may have come by a link and see nothing yet of what was stored before that. Who had the lock last saw to it.
+        // For a host whose `Host::serialize` promises less than x86 does: who had the lock last saw to it.
         self.index.at_host(host).or_else(|| {
             let _books = self.books();
             self.index.at_host(host)
         })
     }
 
-    /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there: the offset is
-    /// another block's once this one was evicted.
+    /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there, and without an [`Inside::point`] since
+    /// then: after either the offset may be another block's, as this one's region was emptied.
     pub fn point(&self, _inside: &Inside<'_>, host: u32) -> Option<(Key, Point)> {
         let found = self.at_host(host)?;
         Some((found.key(), found.point(host)?))
@@ -654,8 +695,42 @@ impl Cache {
     }
 
     /// One hold of the lock of a [`Cache::retire`], with slices of `slice` blocks or pages. True when all is done.
-    pub fn retire_step(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
-        self.retire_slice(r, slice, host)
+    pub fn retire_step(&self, r: &mut Retiring, slice: usize, grace: &Grace, host: &dyn Host) -> bool {
+        self.retire_slice(r, slice, grace, host)
+    }
+
+    /// The first part of [`Cache::evict`], for [`Cache::retire_step`].
+    pub fn begin_evict(&self, seen: Evictions) -> Retiring {
+        Retiring { until: Some(seen), ..Retiring::new(usize::MAX) }
+    }
+
+    /// The last: whether it emptied the region, and `None` as long as it has to wait.
+    pub fn finish_evict(&self, grace: &Grace, seen: Evictions) -> Option<bool> {
+        let mut books = self.books();
+        if books.evictions != seen.0 {
+            return Some(false);
+        }
+        empty_if_over(&mut books, grace).then_some(true)
+    }
+
+    /// The bug `empty-at-once`, after a slice: nobody has to have polled.
+    pub fn skip_wait(&self) {
+        if let Some(since) = &mut self.books().going {
+            *since = Since::default();
+        }
+    }
+
+    /// The bug `noted-too-early`, before a slice: who is inside is noted when the region's first blocks go, and not when the last are gone.
+    pub fn note_early(&self, grace: &Grace) {
+        self.books().noted.get_or_insert_with(|| grace.now());
+    }
+
+    /// The same, after it.
+    pub fn use_early_note(&self) {
+        let books = &mut *self.books();
+        if let Some(since) = &mut books.going {
+            *since = books.noted.take().unwrap_or_default();
+        }
     }
 
     /// The bug `slice-without-order`, after a slice: nobody knows any more that vCPUs haven't been told of its blocks.

@@ -3,7 +3,7 @@
 //!
 //! Each chunk of the code cache ([`emu_x86math::Chunk`]) has its records. The vCPU whose chunk it is writes one before it takes the
 //! cache's lock ([`Index::prepare`]), and counts it with the lock held, when the block is published ([`Index::count_in`]). Records are only
-//! added to a chunk, until its region is emptied, and then nobody is in the region's code ([`crate::Exclusive`]). So who
+//! added to a chunk, until its region is emptied, and then nobody is in the region's code or can get there ([`crate::Cache::evict`]). So who
 //! has been inside ([`crate::Inside`]) since before it got into a block reads that block's record, and no other's. A record stays as it
 //! was made but for `alive`, which goes from true to false once.
 //!
@@ -13,12 +13,13 @@
 //! sees that the block is gone.
 //!
 //! - `count` is stored with release after all of a record, its points and its `starts`, and loaded with acquire before any of them. Who
-//!   sees it counted sees it whole. Who doesn't, though it is in that block, came by a link, whose store is no release: it asks again with
-//!   the cache's lock held;
+//!   sees it counted sees it whole. Who found the block in the table does. So does who came by a link: no link leads to a block before every
+//!   vCPU has executed a serializing instruction ([`crate::Host::serialize`]), or will before it goes in, and so none looks at what was there
+//!   before;
 //! - `alive` is stored, with the lock held, before [`crate::Cache::removals`] goes up and before a page loses its marks, both of them releases.
 //!   Who loaded either of those with acquire, and learned something new from it, finds `alive` false afterwards;
-//! - `count` goes back to 0 in an exclusive step. Who enters after it loads `stop` with acquire, and sees that. So does the vCPU that gets the
-//!   chunk next, by the lock.
+//! - `count` goes back to 0 when every vCPU has been outside, or polled, since the last way to the chunk's blocks was gone. The next vCPU that
+//!   writes there sees that by the lock, and the others with the next block's count.
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -99,6 +100,8 @@ pub struct Index {
     chunks: Box<[OnceLock<Chunk>]>,
     /// How often each region was closed: [`Index::closings`].
     closings: [AtomicU32; REGIONS as usize],
+    /// [`Index::take_emptied`].
+    emptied: AtomicU32,
     /// The blocks whose [`Index::bury`] is put off, for a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     late: std::sync::Mutex<Option<Vec<(usize, usize)>>>,
@@ -215,6 +218,7 @@ impl Index {
             layout: *regions,
             chunks: (0..REGIONS * regions.chunks_each()).map(|_| OnceLock::new()).collect(),
             closings: Default::default(),
+            emptied: AtomicU32::new(0),
             #[cfg(feature = "tear")]
             late: Default::default(),
         }
@@ -304,7 +308,16 @@ impl Index {
         kept.into_iter().flatten().for_each(|(chunk, i)| self.bury(chunk, i));
     }
 
-    /// Empties a chunk, while everyone is stopped.
+    pub fn emptied(&self) {
+        self.emptied.fetch_add(1, Relaxed);
+    }
+
+    /// How many regions were emptied since the last call.
+    pub fn take_emptied(&self) -> u32 {
+        if self.emptied.load(Relaxed) == 0 { 0 } else { self.emptied.swap(0, Relaxed) }
+    }
+
+    /// Empties a chunk that no vCPU is in or gets to.
     pub fn clear(&self, chunk: usize) {
         if let Some(chunk) = self.chunks[chunk].get() {
             chunk.count.store(0, Relaxed);

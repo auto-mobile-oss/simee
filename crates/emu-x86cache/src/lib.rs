@@ -23,7 +23,7 @@
 //!         let Some(inside) = grace.enter(cpu) else { /* as above */ };
 //!         match cache.publish(&inside, &mut room, &source, &Made { key: &key, page, unit: &unit }, host) {
 //!             Ok(_) => // once more
-//!             Err(Refused::Full(seen)) => // go out, cache.evict(&grace.exclusive(..), seen, host), and publish again
+//!             Err(Refused::Full(seen)) => // go out, cache.evict(&grace, Some(cpu), seen, host), and publish again
 //!             Err(_) => // interpret an instruction
 //!         }
 //!     }

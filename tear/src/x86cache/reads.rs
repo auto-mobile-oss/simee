@@ -100,6 +100,11 @@ impl Truth {
         self.blocks.borrow().insert(entry, Known { id, ..known });
     }
 
+    /// How many regions the cache has emptied since the last call.
+    pub fn take_evictions(&self) -> u32 {
+        self.cache.borrow().as_ref().map_or(0, |c| c.take_evictions())
+    }
+
     pub fn evicted(&self, gone: &Range<u32>) {
         self.blocks.borrow().retain(|entry, _| !gone.contains(entry));
     }
@@ -195,7 +200,9 @@ impl Machine {
 
     /// One hold of the lock.
     pub(super) fn retire_step(&mut self, v: usize, mut r: Retiring) -> Doing {
-        let over = self.cache.retire_step(&mut r, 1, &*self.memory);
+        self.before_clearing();
+        let over = self.cache.retire_step(&mut r, 1, self.grace, &*self.memory);
+        self.after_clearing();
         if self.planted(NO_ORDER) {
             self.cache.lose_unforgotten();
         }
@@ -231,7 +238,7 @@ impl Machine {
         self.cpus[v].kept = self.memory.truth.at(entry).map(|b| Kept { host: entry + EXIT, id: b.id });
     }
 
-    /// It has gone inside. What it knew from before is about code that may have been replaced.
+    /// It has gone inside, or polled there. What it knew from before is about code that may have been replaced.
     pub(super) fn drop_place(&mut self, v: usize) {
         if !self.planted(ACROSS) {
             self.cpus[v].kept = None;

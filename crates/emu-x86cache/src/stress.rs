@@ -325,11 +325,10 @@ impl Vcpu<'_> {
     }
 
     fn make_room(&self, seen: Evictions) {
-        let stopped = self.grace.exclusive(Some(self.cpu), &|c| self.host.poke(c));
-        let _ = self.cache.evict(&stopped, seen, self.host);
+        self.cache.evict(self.grace, Some(self.cpu), seen, self.host);
     }
 
     fn retire(&self) {
-        self.cache.retire(500, self.host);
+        self.cache.retire(600, self.grace, self.host);
     }
 }

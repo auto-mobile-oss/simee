@@ -251,10 +251,12 @@ entered by the jump cache when that has it.
   says so and names the setting.
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
-- **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
-  cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
-  a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
-  the cache full at the same time, the first evicts, and the others find that somebody has.
+- **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
+  done a few hundred at a time once the newest region is half full (`Cache::retire`): out of the table, and links to them and from them taken away.
+  After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. When each of
+  them has polled or left once, nobody can be in the region or get there, and it is reused. That is noticed by the next `retire`, or by who wants a chunk;
+  a vCPU waits only when the cache is full before that, and it alone. Of several that find the cache full at the same time, the first evicts, and the
+  others find that somebody has.
 - **A chunk for each vCPU.** Each vCPU takes 64 KiB of the newest region at a time and stores its blocks there one behind the other, so the
   lock isn't held while code is copied; it is taken to publish the block. That chunks never overlap and that a block lies in its owner's is proved
   (`emu-x86math`). What is left of a chunk when the next block doesn't fit is wasted, and a block of over 64 KiB is interpreted. Before the
@@ -708,13 +710,15 @@ impl Cache {
     /// inside a block goes on there only if `find` still has the block.
     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed);
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed;
-    /// Forgets up to `most` blocks of the region that goes next, so that `evict` stops everyone for less time.
-    pub fn retire(&self, most: usize, host: &dyn Host) -> usize;
+    /// Forgets up to `most` blocks of the region that goes next, and empties it once every vCPU has polled since the last was forgotten.
+    pub fn retire(&self, most: usize, grace: &Grace, host: &dyn Host) -> usize;
     /// Whether `find` still has the block whose code holds a host offset.
     pub fn still_has(&self, inside: &Inside<'_>, host: u32) -> bool;
     pub fn evictions(&self) -> Evictions;
-    /// Empties the oldest region. Nothing, if there was another eviction since `seen`.
-    pub fn evict(&self, stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed;
+    /// How many regions were emptied since the last call.
+    pub fn take_evictions(&self) -> u32;
+    /// Empties the oldest region and says where it is. `None` if there was another eviction since `seen`. Waits for the others to poll once.
+    pub fn evict(&self, grace: &Grace, cpu: Option<usize>, seen: Evictions, host: &dyn Host) -> Option<Range<u32>>;
     /// The guest instruction and flags at a host offset.
     pub fn point(&self, inside: &Inside<'_>, host: u32) -> Option<(Key, Point)>;
 }

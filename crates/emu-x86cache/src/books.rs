@@ -17,6 +17,7 @@ use emu_x86cpu::CodeMode;
 use emu_x86gen::{ExitKind, Key};
 use emu_x86math::{REGIONS, Regions, Taken, line_mask};
 
+use crate::grace::Since;
 use crate::index::{self, Index};
 use crate::table::{Packed, Table, Writer};
 use crate::{BlockId, Host, Link, Linked, PageId, Patch};
@@ -156,6 +157,8 @@ pub struct Books {
     sweeps: u32,
     /// Whether the oldest region is closed: no block is published there any more.
     closed: bool,
+    /// Its blocks are all cleared out, and the vCPUs were told to forget them. Those were inside by then, and may still be in one.
+    pub going: Option<Since>,
     /// Which of its chunks [`Books::clear_out`] is at, and how many blocks of that it is through with.
     cleared: (usize, usize),
     /// The region the last chunk was taken in.
@@ -166,6 +169,9 @@ pub struct Books {
     /// The next block's number, if it got one before its code was written: a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     early: Option<BlockId>,
+    /// Another.
+    #[cfg(feature = "tear")]
+    pub noted: Option<Since>,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -231,11 +237,14 @@ impl Books {
             evictions: 0,
             sweeps: 0,
             closed: false,
+            going: None,
             cleared: (0, 0),
             current: 0,
             unforgotten: false,
             #[cfg(feature = "tear")]
             early: None,
+            #[cfg(feature = "tear")]
+            noted: None,
         }
     }
 
@@ -443,9 +452,8 @@ impl Books {
         self.exit(e).to = NONE;
     }
 
-    /// Nobody finds the block or gets to it through a link any more. Links from region `going` aren't
-    /// patched: nobody runs them again.
-    fn remove(&mut self, table: &Table, b: At, going: Option<u32>, host: &dyn Host) -> Range<u32> {
+    /// Nobody finds the block or gets to it through a link any more.
+    fn remove(&mut self, table: &Table, b: At, host: &dyn Host) -> Range<u32> {
         let r = *self.block(b);
         let (key, id, gone) = {
             let b = self.indexed(b);
@@ -458,9 +466,7 @@ impl Books {
             exit.to = NONE;
             e = exit.next;
             let patch = Patch { at: exit.at, to: exit.stub };
-            if going != Some(self.regions.region_of(patch.at)) {
-                host.patch(patch);
-            }
+            host.patch(patch);
         }
         match r.prev.get() {
             Some(p) => self.block(p).next = r.next,
@@ -486,7 +492,7 @@ impl Books {
             let r = *self.block(at);
             b = r.next;
             if line_mask(self.indexed(at).packed().pc, r.source_len.into()) & lines != 0 {
-                gone.push(self.remove(table, at, None, host));
+                gone.push(self.remove(table, at, host));
             }
         }
         gone
@@ -509,15 +515,14 @@ impl Books {
     }
 
     /// Takes the next `most` blocks of the oldest region out of every list, and first of all closes it. How many; the pages of RAM they
-    /// came from go to `frames`. When everyone is `stopped`, the region's own code isn't patched: nobody runs it again.
-    pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host, frames: &mut Vec<u64>) -> usize {
+    /// came from go to `frames`. The region's own links are taken away too: who is still there would get to blocks that go later.
+    pub fn clear_out(&mut self, table: &Table, most: usize, host: &dyn Host, frames: &mut Vec<u64>) -> usize {
         let r = self.regions.oldest();
         if !std::mem::replace(&mut self.closed, true) {
             // From here on nothing is added to its chunks, so that none of its blocks is missed below.
             self.index.close(r);
             host.close(r * self.regions.region_size());
         }
-        let going = stopped.then_some(r);
         self.sweeps = self.sweeps.wrapping_add(1);
         let each = self.regions.chunks_each() as usize;
         let mut taken = 0;
@@ -532,7 +537,7 @@ impl Books {
             }
             taken += 1;
             self.cleared.1 += 1;
-            self.clear_block(table, b, going, host, frames);
+            self.clear_block(table, b, host, frames);
         }
         while self.ids.front() == Some(&NONE) {
             self.ids.pop_front();
@@ -540,14 +545,18 @@ impl Books {
         taken
     }
 
-    fn clear_block(&mut self, table: &Table, b: At, going: Option<u32>, host: &dyn Host, frames: &mut Vec<u64>) {
+    fn clear_block(&mut self, table: &Table, b: At, host: &dyn Host, frames: &mut Vec<u64>) {
         let Record { exits_at, exits, .. } = *self.block(b);
         let (key, id, alive) = {
             let b = self.indexed(b);
             (b.packed(), b.id(), b.is_alive())
         };
         if alive {
-            self.remove(table, b, going, host);
+            self.remove(table, b, host);
+            // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
+            if self.pages.get(&key.page()).is_some_and(|p| p.blocks == 0) {
+                self.pages.remove(&key.page());
+            }
             let sweeps = self.sweeps;
             let frame = self.frame(key.frame());
             if frame.swept != sweeps {
@@ -560,27 +569,31 @@ impl Books {
             let Exit { at, stub, to, .. } = *self.exit(e);
             if to != NONE {
                 self.unlink(e);
-                if going.is_none() {
-                    host.patch(Patch { at, to: stub });
-                }
+                host.patch(Patch { at, to: stub });
             }
         }
         *self.slot(id).expect("numbers stay until their blocks are cleared out") = NONE;
     }
 
-    /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
+    /// Whether [`Books::clear_out`] is through with the oldest region.
+    pub fn is_cleared(&self) -> bool {
+        self.closed && self.cleared.0 == self.regions.chunks_each() as usize
+    }
+
+    /// Empties the oldest region. Its blocks are all cleared out, and nobody is in one, or can get to one or write there: every vCPU has polled
+    /// or been outside since [`Books::going`]. Which one it was.
     pub fn empty_oldest(&mut self) -> u32 {
         let each = self.regions.chunks_each() as usize;
-        debug_assert!(self.closed && self.cleared.0 == each);
+        debug_assert!(self.is_cleared());
         let oldest = self.regions.evict();
         for c in oldest as usize * each..(oldest as usize + 1) * each {
             self.chunks[c].blocks.clear();
             self.chunks[c].exits.clear();
             self.index.clear(c);
         }
-        (self.closed, self.cleared) = (false, (0, 0));
-        self.sweep_pages();
+        (self.closed, self.cleared, self.going) = (false, (0, 0), None);
         self.evictions = self.evictions.wrapping_add(1);
+        self.index.emptied();
         oldest
     }
 }
