@@ -12,7 +12,7 @@ use crate::access::{
 };
 use crate::deliver::{Entry, enter_handler};
 use crate::msr::{kernel, model};
-use crate::segment::{enter, go_back, plain_code, return_code, return_stack, rpl, target, unprotected};
+use crate::segment::{enter, go_back, outer_target, plain_code, return_code, return_stack, rpl, target, unprotected};
 use crate::{Env, Ran, Step};
 
 const GP: Exception = Exception::protection(0);
@@ -417,7 +417,8 @@ fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Except
         let ss = stack.peek(s, env, size, 2)? as u16;
         let sp = stack.pop(s, env, size)?;
         let ss = return_stack(s, env, ss, &cs)?;
-        let rip = target(s, &cs, rip, 0)?;
+        let outer = rpl(selector) > s.cpl();
+        let rip = if outer { outer_target(s, &cs, rip)? } else { target(s, &cs, rip, 0)? };
         go_back(s, cs, rip, ss, sp, 0);
     } else {
         let rip = target(s, &cs, rip, 0)?;
