@@ -313,3 +313,35 @@ fn system_alert_an_ios_privacy_prompt_is_read_by_its_button_ids() {
         assert_eq!((a.kind, keys), (Kind::Permission, ("b1".into(), "b0".into())), "{labels:?}");
     }
 }
+
+/// The contacts prompt's second page (iOS 27.2), an app's whole screen (#4854): the last button
+/// shares every contact, whatever it is called, and there is no refusal.
+#[test]
+fn the_contacts_prompts_second_page_is_an_alert_whose_last_button_grants() {
+    for labels in [["Select Contacts", "Share All 6 Contacts"], ["Valitse yhteystiedot", "Jaa kaikki 6"]] {
+        let mut f = ios_alert(&labels, "How do you want to share contacts?");
+        f.windows[0].kind = "app".into();
+        assert!(detect(&f).is_none(), "an app's own page");
+        f.windows[0].app = Some("com.apple.ContactsUI.LimitedAccessPromptView".into());
+        let kids = &mut f.windows[0].root.as_mut().expect("root").children;
+        kids[1].bounds = Some(crate::a11y::Bounds { x: 105, y: 2135, width: 996, height: 153 });
+        kids[2].bounds = Some(crate::a11y::Bounds { x: 105, y: 2336, width: 996, height: 153 });
+        let a = detect(&f).expect("alert");
+        assert_eq!((a.kind, a.title.as_deref()), (Kind::Permission, Some("How do you want to share contacts?")));
+        assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some(labels[1]));
+        assert!(pick(&a, &Press::Deny).is_err());
+    }
+}
+
+/// #4858: iOS asks before it hands an app a link of the app's own scheme.
+#[test]
+fn system_alert_open_in_is_accepted_with_open_and_denied_with_cancel() {
+    let a = detect(&ios_alert(&["Cancel", "Open"], "Open in “Maps”?")).expect("an alert");
+    assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some("Open"));
+    assert_eq!(pick(&a, &Press::Deny).expect("deny").label.as_deref(), Some("Cancel"));
+    let e = pick(&a, &Press::Label("Later".into())).expect_err("no such button");
+    assert!(e.contains("has no button labeled `Later`"), "{e}");
+    // Three buttons, or others beside Open, ask something else.
+    let other = detect(&ios_alert(&["Cancel", "Open", "Share"], "A file arrived")).expect("an alert");
+    assert!(pick(&other, &Press::Accept).is_err());
+}

@@ -57,7 +57,7 @@
 // Before a read it turns ApplicationAccessibility on when it is off (a process answers only once its
 // accessibility server is loaded, and keeps it after); until then reads fail with
 // kAXErrorServerNotFound (-25215), and for a few seconds after with -25218, so a read is retried until
-// `wait_ms` has passed. An answer's "enabled_app_accessibility" says whether that read turned it on.
+// `wait_ms` has passed (a web view's process that does not answer: by reading its app again). An answer's "enabled_app_accessibility" says whether that read turned it on.
 // When the helper turned it on, it turns it back off when it exits (stdin's EOF, or the listener
 // closing), so the device is left as it was found; a device that had it on keeps it on, unless it
 // was watched (below).
@@ -209,6 +209,8 @@ static const int AX_VALUE_POINT = 1, AX_VALUE_RECT = 3;
 // The most remote subtrees one process's read follows, and the most nodes it keeps.
 static NSString *const VISIBILITY = @"com.apple.frontboard.visibility";
 static const NSUInteger MAX_REMOTE_READS = 32, MAX_NODES = 50000, MAX_DEPTH = 256;
+// How long a remote element is asked before the app it was found in is read again.
+static const double REMOTE_WAIT_MS = 300;
 
 static double now_ms(void) {
     static mach_timebase_info_data_t tb;
@@ -367,6 +369,8 @@ typedef struct {
     NSMutableSet *seen;
     NSUInteger remoteReads, nodes;
     double deadline;
+    // A remote element's process didn't answer yet: the tree is read again from the app (readProcess).
+    BOOL unanswered;
     // A cap the walk hit: nodes left out (MAX_NODES, MAX_DEPTH) or remote elements left unread (MAX_REMOTE_READS).
     BOOL hitNodes, hitDepth, hitRemote;
 } Walk;
@@ -391,13 +395,20 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
     id sub = snapshotOf(el, &error);
     if (!gSilent) gSilent = [NSMutableSet set];
     BOOL silent = [gSilent containsObject:@(pid)];
-    while (!sub && !silent && retryable(error) && now_ms() < w->deadline) {
+    // An element taken before its process loaded its accessibility server never answers, however long
+    // it is asked, while one from a fresh read of the app does at once (Safari's page after a launch,
+    // #4903): so it is asked briefly, then the app is read again.
+    double until = MIN(now_ms() + REMOTE_WAIT_MS, w->deadline);
+    while (!sub && !silent && retryable(error) && now_ms() < until) {
         usleep(100 * 1000);
         error = nil;
         sub = snapshotOf(el, &error);
     }
     if (sub) [gSilent removeObject:@(pid)];
-    else if (retryable(error)) [gSilent addObject:@(pid)];
+    else if (retryable(error) && !silent) {
+        if (now_ms() < w->deadline) w->unanswered = YES;
+        else [gSilent addObject:@(pid)];
+    }
     if (![sub isKindOfClass:NSDictionary.class]) {
         node[@"remote"] = @YES;
         node[@"remote_error"] = describe(error);
@@ -489,15 +500,21 @@ static NSDictionary *readProcess(pid_t pid, NSString *bundle, NSString *role, do
     NSError *error = nil;
     id snap = nil;
     int attempts = 0;
-    for (;;) {
-        attempts++;
-        error = nil;
-        snap = snapshotOf(el, &error);
-        if (snap || !retryable(error) || now_ms() >= deadline) break;
-        usleep(200 * 1000);
-    }
-    Walk w = {[NSMutableSet set], 0, 0, deadline, NO, NO, NO};
-    NSMutableDictionary *tree = [snap isKindOfClass:NSDictionary.class] ? convert(snap, pid, &w, 0) : nil;
+    Walk w;
+    NSMutableDictionary *tree = nil;
+    do {
+        for (;;) {
+            attempts++;
+            error = nil;
+            snap = snapshotOf(el, &error);
+            if (snap || !retryable(error) || now_ms() >= deadline) break;
+            usleep(200 * 1000);
+        }
+        w = (Walk){[NSMutableSet set], 0, 0, deadline, NO, NO, NO, NO};
+        NSMutableDictionary *read = [snap isKindOfClass:NSDictionary.class] ? convert(snap, pid, &w, 0) : nil;
+        // A read again that fails keeps the tree before it, which lacks only the remote part.
+        if (read || !tree) tree = read;
+    } while (w.unanswered && now_ms() < deadline);
     CFRelease(el);
     out[@"attempts"] = @(attempts);
     if (tree) out[@"tree"] = tree;

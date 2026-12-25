@@ -12,6 +12,26 @@ and off.
 emu passes on every feature the host's KVM reports (`KVM_GET_SUPPORTED_CPUID`, leaf `0x40000001`), which
 was `0x1007efb` on the host below, and the TSC-deadline timer (`emu-kvm`'s `x86.rs`).
 
+## What QEMU and the stock emulator give it
+
+Read from the same image's kernel log on hosted runners, 2026-12-25 (API 36 `default`, kernel 6.6.66; the
+stock emulator is 37.3.10):
+
+| The guest's kernel | simee's board | QEMU, `-cpu host` | Stock emulator |
+|---|---|---|---|
+| kvm-clock | offered | in use | in use |
+| Clock it settles on | the TSC | kvm-clock | kvm-clock |
+| The TSC | steady | not said to be steady | "unstable due to TSCs unsynchronized" |
+| Timer | TSC deadline | TSC deadline | the APIC's own counter |
+| PV EOI | yes | yes | yes |
+| PV TLB flush | yes | yes | no |
+| PV IPIs | yes | yes | no |
+| PV yield | yes | yes | no |
+
+So a comparison with QEMU is fair: the one difference is that emu tells the guest its TSC is steady, and
+it then reads the TSC itself. The stock emulator leaves out both features that matter most on a crowded
+host.
+
 ## Results
 
 API 36 `default`, 4 vCPUs, hosted GitHub runners (4 CPUs, kernel 7.0, KVM itself in a VM), arms taking
@@ -65,6 +85,5 @@ three CPUs run the same process, so each has to flush its TLB.
 
 ## Not measured
 
-- What the stock emulator and simee's QEMU path show the guest.
 - Several devices sharing a host, rather than one with fewer host CPUs than vCPUs.
 - A host whose KVM isn't in a VM itself, where exits and interrupts cost less.

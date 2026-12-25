@@ -1151,7 +1151,7 @@ class CtrlProxy : AccessibilityService() {
   /** Whether the WebSocket server exists and is accepting connections. */
   /**
    * A framework `dimen` by name, or 0 when the platform has none. Kept on the service so its
-   * baselined DiscouragedApi lookup stays where `lint-baseline.xml` records it.
+   * baselined DiscouragedApi lookup stays where it is.
    */
   internal fun frameworkDimenPx(name: String): Int {
     val id = resources.getIdentifier(name, "dimen", "android")

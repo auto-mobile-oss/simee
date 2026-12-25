@@ -346,6 +346,26 @@ pub mod android {
         argv(&["am", "restart"])
     }
 
+    /// The first user's state: `RUNNING_UNLOCKED` once its apps can run.
+    pub fn user_state() -> Argv {
+        argv(&["am", "get-started-user-state", "0"])
+    }
+
+    /// The activity Home opens, as `package/activity` on the last line.
+    pub fn resolve_home() -> Argv {
+        argv(&["cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"])
+    }
+
+    /// Whether [`resolve_home`]'s answer names a launcher, not Settings' `FallbackHome`, which stands
+    /// in while the user is still locked after a start.
+    pub fn has_launcher(out: &str) -> bool {
+        out.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .is_some_and(|l| l.contains('/') && !l.contains(' ') && !l.contains("FallbackHome"))
+    }
+
     /// The same as root, when `am restart` is refused.
     pub fn restart_as_root() -> Argv {
         setprop("ctl.restart", "zygote")

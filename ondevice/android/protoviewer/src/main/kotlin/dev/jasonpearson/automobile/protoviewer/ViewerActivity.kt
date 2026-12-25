@@ -246,7 +246,6 @@ class ViewerActivity : ComponentActivity() {
     ViewerLaunch.open(this, id, relaunch = true)
   }
 
-  // A property, not a function: detekt's TooManyFunctions caps this activity at 11.
   internal val diagnostics: ViewerDiagnostics
     get() =
       ViewerDiagnostics(

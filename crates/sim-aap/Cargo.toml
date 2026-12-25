@@ -28,8 +28,9 @@ sim-aapframe.workspace = true
 thiserror.workspace = true
 
 # The fake phone's certificates (tests/head_unit.rs). aws-lc's C needs an Apple SDK, which the macOS
-# cross-lint from Linux (`--cfg simee_no_apple_sdk`) lacks: it leaves them out, and the test file with them.
-[target.'cfg(not(simee_no_apple_sdk))'.dev-dependencies]
+# cross-lint from Linux (`--cfg simee_no_apple_sdk`) lacks, and a C compiler for the target, which the Linux and
+# Windows cross-lints (`--cfg simee_no_cross_c`) lack: they leave them out, and the test file with them.
+[target.'cfg(not(any(simee_no_apple_sdk, simee_no_cross_c)))'.dev-dependencies]
 rcgen.workspace = true
 
 [lints]

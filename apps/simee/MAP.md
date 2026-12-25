@@ -6,6 +6,7 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 
 - `a11y_cli.rs` (`simee a11y` (#671) over `a11y_tree` and `a11y_element`, and `audit` (#672) over `a11y_audit`)
 - `autostart.rs` (`SIMEE_AUTOSTART` (#116): starting `simee serve` when a command finds no server, under a lock and one deadline)
+- `build_app_cli.rs` (`simee build-app`, #4784: the `build_app` method's flags; prints the artifact's path alone, a failed build's errors on stderr)
 - `create_cli.rs` (`simee create --install` and `--boot`, #2374: Android asks once for the missing system image and repeats `create` with `confirm`; an iOS create that lacks a runtime runs `tooling setup` for its OS, then creates again)
 - `desktop_cli.rs` (`simee ui`, `desktop` a hidden alias, #2082: runs the desktop beside simee, in its package's prefix, in Applications on macOS (noting another version) or fetched into the state directory, else downloads the release's build with the host's curl through the tooling policy's download class, checks its SHA-256, unpacks it with tar in a temporary folder and renames it into place, a concurrent fetch's copy winning; launches it detached)
 - `doctor.rs` (`simee doctor`: the `doctor` method's report as text, and `--fix` for the fixes that need no sudo or Apple ID)
@@ -25,3 +26,4 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `stream_cli.rs` (`simee stream ...` (#266): start, inspect, keep alive and stop device streams over the `stream_*` methods, always via a running server)
 - `text_out.rs` (#4204: text for `connectivity`, `display-profile`, `screen-lock` and `hit-test` (`--json` keeps the result), and one-line summaries for the methods that answer nothing (`kill`, `write`, `rm`, `clear_container`, `ca_debug`, `reset_keychain`, `select`, `type`); pure)
 - `tooling_cli.rs` (`simee tooling ...` (#834) over the `tooling_*` methods: list, check, setup, install, stage, apply, cleanup)
+- `trace_cli.rs` (`simee trace ...`, #668: `record` runs `trace` in this process, `start`, `stop` and `list` go to a running server; `--open` opens the record)

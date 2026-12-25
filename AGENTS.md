@@ -74,7 +74,7 @@ for both is to match the stock tools exactly and then exceed them.
   std's own types on unix, documented stand-ins on Windows. What can't work there yet answers
   `ErrorKind::Unsupported` and says what is missing, and a test that needs a Unix socket,
   `/bin/sh` or a hypervisor is gated `#[cfg(unix)]`, never dropped. Check a change from any host
-  with `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  with `cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 - Code whose inputs a guest or a peer controls and that can be pure (ring and index arithmetic,
   bounds, parsers' length math) goes in a dependency-free crate Aeneas translates, and `verify/`
   proves it does not panic and does what its doc says (docs/verification.md, which ranks the next
@@ -199,7 +199,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-x86cpu`: one x86-64 vCPU as data for simee's own CPU translator (#4827): registers in the C layout generated code addresses, modes, the control register rules, exceptions, and the CPUID answers an Android guest reads; no I/O and no `std`; modules in [crates/emu-x86cpu/MAP.md](crates/emu-x86cpu/MAP.md).
 - `crates/emu-x86interp`: the translator's interpreter: one decoded instruction on a vCPU, over a trait for what it reaches outside the registers; signatures only so far (#4833); modules in [crates/emu-x86interp/MAP.md](crates/emu-x86interp/MAP.md).
 - `crates/emu-x86gen`: the translator's code generator: a block of guest code to x86-64 host bytes, run nowhere here; signatures only so far (#4836); modules in [crates/emu-x86gen/MAP.md](crates/emu-x86gen/MAP.md).
-- `crates/emu-x86cache`: which translated blocks exist and what links to what, and when no vCPU still runs one; signatures only so far (#4837, #4838); modules in [crates/emu-x86cache/MAP.md](crates/emu-x86cache/MAP.md).
+- `crates/emu-x86cache`: which translated blocks exist and what links to what, and when no vCPU still runs one (#4837, #4838), modeled in `tear/src/x86cache.rs`; modules in [crates/emu-x86cache/MAP.md](crates/emu-x86cache/MAP.md).
 - `crates/emu-x86run`: the host side of the translator (the code cache's memory, vCPU areas, entry, exit and faults), x86-64 Linux only and the one crate of it that will have `unsafe`; signatures only so far (#4836); modules in [crates/emu-x86run/MAP.md](crates/emu-x86run/MAP.md).
 - `crates/emu-x86soft`: the machine around the translated CPUs: vCPU threads, interrupts, time and idle; signatures only so far (#4830); modules in [crates/emu-x86soft/MAP.md](crates/emu-x86soft/MAP.md).
 - `crates/emu-x86diff`: not published; compares the translator's interpreter and generated code with a real CPU; empty so far (#4834); modules in [crates/emu-x86diff/MAP.md](crates/emu-x86diff/MAP.md).
@@ -234,7 +234,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
 - `clients`: official API clients; `methods.json` and each client's wrappers are generated from the method table by `cargo xtask docs`, the connection and errors are written by hand; [docs/clients.md](docs/clients.md).
-- `ondevice`: what runs inside a device: the Android Gradle build (CtrlProxy and the modules imported with it from AutoMobile) and the iOS xcodegen project; Apache-2.0 like the rest of simee (`ondevice/android` imported from AutoMobile, `ondevice/NOTICE`); modules in [ondevice/MAP.md](ondevice/MAP.md).
+- `ondevice`: what runs inside a device: the Android modules, built with Bazel (CtrlProxy and the modules imported with it from AutoMobile) and the iOS xcodegen project; Apache-2.0 like the rest of simee (`ondevice/android` imported from AutoMobile, `ondevice/NOTICE`); modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `tear`: Tear model tests (seeded action sequences, shrunk counterexamples, replay tokens) against real simee code: locks, queues, the mutation journal, protocol state machines and decoders (separate workspace; run with `scripts/tear.sh test`, never a bare `tear test`, which can run a stale binary; nightly in CI, not on pull requests; [docs/tear.md](docs/tear.md)); modules in [tear/MAP.md](tear/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).

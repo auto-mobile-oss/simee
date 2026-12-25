@@ -162,7 +162,9 @@ object PrototypeGeneratedValues {
               "lastGenerated_unset: no preceding generate in this action list",
             )
         }
-        for (branch in listOf("onSuccess", "onError")) check("${action.path}.$branch", generated)
+        // Only a request's follow-ups keep its list's context; a platform call's start a new one.
+        val follows = generated && action.value["type"] == JsonPrimitive("request")
+        for (branch in listOf("onSuccess", "onError")) check("${action.path}.$branch", follows)
           ?.let {
             return it
           }

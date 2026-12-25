@@ -43,15 +43,18 @@ mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
+mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;
+mod android_media_session;
 mod android_mem;
 mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_park;
 mod android_prototype;
+mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
@@ -68,6 +71,7 @@ mod app_list;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
@@ -101,6 +105,7 @@ mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
@@ -130,8 +135,10 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod record_calls;
 mod sdk_request;
 mod session_broker;
+mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -165,6 +172,7 @@ mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
+mod notification;
 mod observe;
 mod observe_handoff;
 #[cfg(target_os = "macos")]
@@ -231,6 +239,7 @@ pub mod tear_seams;
 mod thumbnail;
 mod tooling_host;
 mod touch_latency;
+mod trace;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -242,6 +251,7 @@ mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -876,11 +886,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// files, every on-demand trace, so no `perfetto` or `xctrace` outlives the server (#668), and
+/// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    trace::stop_all();
     ios::stop_log_streams();
     // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
     observe::close_kept();

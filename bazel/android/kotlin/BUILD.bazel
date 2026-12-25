@@ -2,7 +2,7 @@ load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain", "kt_compiler_plugi
 
 package(default_visibility = ["//visibility:public"])
 
-# The project-wide compiler options of build-logic's automobile.kotlin-common.
+# The compiler options of every module.
 kt_kotlinc_options(
     name = "kotlinc_options",
     x_optin = [
@@ -16,8 +16,7 @@ kt_kotlinc_options(
     ],
 )
 
-# Kotlin 2.5.0 (android.MODULE.bazel) at the catalog's language version (build-kotlin-language,
-# 2.3) and Java target (build-java-target, 21), compiled through the Build Tools API so the
+# Kotlin 2.5.0 (android.MODULE.bazel) at language version 2.3 and Java target 21, compiled through the Build Tools API so the
 # persistent worker can compile incrementally (.bazelrc).
 #
 # Dependents compile against each target's ABI jar (declarations without bodies), so an edit that

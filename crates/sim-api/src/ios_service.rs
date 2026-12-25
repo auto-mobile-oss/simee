@@ -64,6 +64,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    // Named by its id: this process's traces and the store (#668).
+    "trace_stop",
     "stream_status",
     "stream_stop",
     // Recordings named by their id, and the listing of what is on disk (#1040). (`record_stop`
@@ -88,6 +90,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
     "demo_render",
+    // A build on the host; the simulator it may name is only `xcodebuild`'s destination (#4784).
+    "build_app",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",

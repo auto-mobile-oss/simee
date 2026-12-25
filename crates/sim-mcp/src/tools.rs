@@ -29,6 +29,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
     "host_test",
+    // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
+    "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).
@@ -92,6 +94,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",
     "wait_for_app_state",
+    "media_session",
     "background_app",
     "crash_app",
     // Starting CtrlProxy's runner waits for xcodebuild and the runner's /health: about 20 to 60 s, up to timeout_ms (#2458).
@@ -136,8 +139,14 @@ pub const LONG_RUNNING: &[&str] = &[
     "hit_test",
     // Waits up to 60 s, and its first read may start the reader as observe does (#4768).
     "wait_for",
+    // A path through an app, and up to an hour of pressing (#4035).
+    "navigate_to",
+    "explore",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
+    "notification",
+    // Looks through a long share sheet a swipe at a time (#4100).
+    "share_sheet",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",
@@ -161,6 +170,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "ui_updates",
     // A window of up to 8 s, then the trace's transfer over adb (about 25 to 30 MB a second of it).
     "method_trace",
+    // A trace lasts up to 300 s, starting `xctrace` takes tens of seconds, and saving up to 180 s (#668).
+    "trace",
+    "trace_start",
+    "trace_stop",
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",

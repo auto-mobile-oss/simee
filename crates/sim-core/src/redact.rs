@@ -54,6 +54,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
         "notification_post" => &["text", "title"],
+        "notification" => &["text", "title", "contains", "reply"],
         // What is spoken into the WAV, and later into the microphone (#4625).
         "audio_synthesize" => &["text"],
         // A key press is a character of typed text: a PIN typed key by key is a run of them, as in a
@@ -109,6 +110,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
+    ("share_sheet", "label", "the target to pick: what the sheet shows, not what is typed"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
     ("plan_runs", "plan", "the name of the plan whose runs to list, not a plan's text"),
     ("gym_check", "answer", "an agent's answer to a gym task, not text typed on a device"),

@@ -129,6 +129,8 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# Brotli bodies in inspected flows (sim-netshape's `capture`, #4858): URLSession and Chrome ask for `br`.
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 # xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C.
 lzma-rs = { version = "0.3", default-features = false }
 # Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
@@ -277,7 +279,9 @@ unused_must_use = "deny"
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
 # shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)"] }
+# `simee_no_cross_c`: the Linux and Windows cross-lints from a host with no C compiler for them. It
+# leaves out sim-aap's fake phone, whose certificates need aws-lc's C.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

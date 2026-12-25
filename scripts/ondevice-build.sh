@@ -11,7 +11,7 @@
 #            BAZEL_STARTUP_FLAGS add flags to every bazel command (`--config=cache`: the remote cache).
 #            APKs carry Bazel's debug key, the same on every machine. With a release keystore
 #            configured (RELEASE_KEYSTORE_PATH, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS and
-#            RELEASE_KEY_PASSWORD, in the environment or a gradle.properties), CtrlProxy and the
+#            RELEASE_KEY_PASSWORD, in the environment or ~/.gradle/gradle.properties), CtrlProxy and the
 #            playground carry that key.
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
 #            simulator: the placeholder (DIR/ios/DerivedData), and CtrlProxy's XCTest runner
@@ -28,7 +28,7 @@
 #            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
 #            with each variant's simulator platform installed, and xcodegen only. With --test,
-#            also runs control-proxy's and sdk-wire's SwiftPM unit tests on the Mac.
+#            also runs control-proxy's, sdk-wire's and prototype-agent's SwiftPM unit tests on the Mac.
 #            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device iOS"): the same
 #            apps and UI-test bundles (`ios:<variant>,...` narrows them; the prototype agent still
 #            builds as above), the SwiftPM tests as `swift_test` targets, Swift compiled
@@ -93,20 +93,15 @@ out=$(cd "$out" && pwd)
 # The modules whose unit tests --test runs.
 ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
 
-# A release signing value: the environment's $1, else a gradle.properties' (the user's, then the
-# project's), where the Gradle build looked for it (automobile.android-app-signing).
+# A release signing value: the environment's $1, else the one in the user's gradle.properties, where
+# Android projects keep it.
 signing_value() {
-  local f
+  local f="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
   if [[ -n ${!1:-} ]]; then
     printf '%s' "${!1}"
-    return
+  elif [[ -f $f ]] && grep -qE "^[[:space:]]*$1[[:space:]]*[=:]" "$f"; then
+    sed -nE "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" "$f" | tail -n 1 | tr -d '\r\n' | sed -E 's/\\(.)/\1/g'
   fi
-  for f in "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties" "$root/ondevice/android/gradle.properties"; do
-    if [[ -f $f ]] && grep -qE "^[[:space:]]*$1[[:space:]]*[=:]" "$f"; then
-      sed -nE "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" "$f" | tail -n 1 | tr -d '\r\n' | sed -E 's/\\(.)/\1/g'
-      return
-    fi
-  done
 }
 
 # Signs the APKs given with the release key, when a whole one is configured. The key stays out of
@@ -137,7 +132,7 @@ build_android() {
   local targets=(//ondevice/android:apks) cmd=build m
   if ((run_tests)); then
     cmd='test'
-    targets+=(//bazel/android/testing:runner_test //bazel/android/testing:host_art_dexer_test)
+    targets+=(//ondevice/android:dependency_boundaries //bazel/android/testing:runner_test //bazel/android/testing:host_art_dexer_test)
     for m in $ANDROID_TEST_MODULES; do targets+=("//ondevice/android/$m:tests"); done
   fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
@@ -342,10 +337,11 @@ build_ios() {
     ) >&2
     list_ios_products "$cdd" "Debug-$products" "ctrlproxy-$name" "${scheme}_"
   done
-  # The runner's and sdk-wire's SwiftPM unit tests, on the Mac (they read ondevice/test/fixtures).
+  # The runner's, sdk-wire's and the prototype agent core's SwiftPM unit tests, on the Mac (they read
+  # ondevice/test/fixtures).
   if ((run_tests)); then
     local pkg
-    for pkg in sdk-wire control-proxy; do
+    for pkg in sdk-wire control-proxy prototype-agent; do
       swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done
   fi

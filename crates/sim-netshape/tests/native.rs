@@ -33,7 +33,7 @@ fn text(out: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-/// `-O1` compiles in 0.6 s against 1.0 s for `-O2` and the run (0.7 s, mostly pacing sleeps) is the same.
+/// `-O1` compiles in 0.6 s against 1.0 s for `-O2` and the run (4 s, mostly pacing sleeps and waits for the profile to be noticed) is the same.
 /// Both checks run the one binary, so a test run compiles the C program once (nextest gives each test
 /// its own process, which would compile it once per test). Each check names itself on failure.
 #[test]

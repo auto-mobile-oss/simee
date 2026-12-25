@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `settings`
-- **Parameters:** `device, size; iOS: set?`
+- **Parameters:** `device, size?; iOS: set?`
 
-Dynamic Type size (name or 0-11). Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md "Android settings"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back
+Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md "Android settings"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back
