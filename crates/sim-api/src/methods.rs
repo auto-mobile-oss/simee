@@ -7968,6 +7968,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_posture_the_hinge_lacks_names_the_ones_it_has() {
+        let refused = |stock: bool, status: Option<&str>| {
+            let (mut s, fake, root) = running_foldable(if stock { "tentstock" } else { "tent" }, stock);
+            *fake.fold_status.lock().expect("status") = status.map(str::to_owned);
+            let e = call(&mut s, "fold", &json!({"device": "fold", "posture": "tent"})).expect_err("no tent");
+            std::fs::remove_dir_all(root).ok();
+            e
+        };
+        let status = "angle: 180\r\nposture: opened (3)\r\nfolded: false\r\nvisible: 2208x1840+0+0\r\nsize: 2208x1840\r\npostures: 1,2,3";
+        assert_eq!(refused(false, Some(status)), "fold has no `tent` posture (it has closed, half-opened, opened)");
+        // Stock doesn't list them: its own words.
+        assert!(refused(true, None).contains("Posture 5 not supported"));
+    }
+
+    #[test]
     fn a_folded_foldable_takes_points_in_the_guests_layout() {
         use sim_android::testing::wait_for;
         let (mut s, fake, root) = running_foldable("folded", false);
