@@ -99,7 +99,7 @@ Foldable postures follow the stock emulator's hinge ranges: closed below 30°, h
 
 | Kind | Create | Drive |
 | --- | --- | --- |
-| iPhone | `simee create P "iPhone 17" "iOS 26.5"` | touch, `button home\|lock\|side\|action`, `type`, `rotate [--orientation …]` |
+| iPhone | `simee create P "iPhone 17" "iOS 26.5"` | touch, `button home\|lock\|side\|action` (`side` is `lock`), `type`, `rotate [--orientation …]` |
 | iPad | `simee create T "iPad Pro 11-inch (M4)" "iOS 26.5" --form-factor tablet` | as iPhone, plus `swipe --edge bottom\|top`, `pointer X Y [click\|down\|up]` or `pointer X Y --to X2 Y2`, and `stylus X Y [tap\|down\|move\|up]` or `stylus X Y --to X2 Y2` (the Apple Pencil) |
 | iPhone Duo | `simee create D "iPhone Duo" "iOS 27.1" --form-factor foldable` | as iPhone, plus `fold <fold\|unfold\|half-opened\|angle>` and `--display outer\|inner` on `screen`, `screenshot`, `tap`, `swipe` and `touch` ([iPhone Duo](ios-versions.md#iphone-duo)) |
 | CarPlay | a booted iPhone: `simee carplay P on` | `tap\|swipe\|screenshot … --display carplay`; `carplay P off` |

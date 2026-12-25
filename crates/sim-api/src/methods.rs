@@ -1787,8 +1787,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("clear_status_bar", "device; iOS: set?", "Remove status bar overrides (Android: leaves demo mode)"),
     (
         "content_size",
-        "device, size; iOS: set?",
-        "Dynamic Type size (name or 0-11). Android: `settings put system font_scale` at the size's scale (large 1.0, \
+        "device, size?; iOS: set?",
+        "Dynamic Type size (name or 0-11); without size it only reads the one in force. Android: `settings put system font_scale` at the size's scale (large 1.0, \
          extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to \
          delete it; returns {size, font_scale, commands} as read back",
     ),
@@ -2070,7 +2070,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
          and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is \
          required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before \
-         anything is sent. Returns {id, revision, device_revision}. A device's own conflict answer comes back as its error text. \
+         anything is sent. Returns {id, revision, device_revision}. A /state patch is refused when the user changed any value since, \
+         with what changed and the revision to rebuild on. \
          dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host \
          knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and \
          its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \

@@ -545,6 +545,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
+    // `content_size` without `size` reads the size in force.
+    if method == "content_size" && !given("size") {
+        return Some(Effect::Read);
+    }
     if method == "clock" && !given("time_s") && !given("offset_s") && params.get("host") != Some(&serde_json::Value::Bool(true)) {
         return Some(Effect::Read);
     }
