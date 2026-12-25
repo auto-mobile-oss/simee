@@ -6958,7 +6958,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(app) = &profile.bundle_id
                 && d.installed_apps().is_ok_and(|apps| !apps.contains(app))
             {
-                return Err(format!("`{app}` isn't installed on this device"));
+                return Err(format!("`{app}` {}", crate::journal_facets::NOT_INSTALLED));
             }
             let fail = crate::params::network_fail(p)?;
             let failing = fail.as_ref().is_some_and(Option::is_some);

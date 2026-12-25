@@ -255,7 +255,8 @@ pub(crate) fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&s
             let now = call(s, "network_state", request(target, json!({})))?;
             let inspecting = now["inspecting"] == true;
             let calls = network_calls(&network_value(&now, ios), &parsed, inspecting, ios);
-            let app = parsed["profile"]["bundle_id"].as_str();
+            // Another simee process's inspection is its own to end: `network_clear` would.
+            let app = parsed["profile"]["bundle_id"].as_str().filter(|_| now["inspected_by"].is_null());
             put_network(calls, app, inspecting, |method, extra| call(s, method, request(target, extra)).map(|_| ())).map(|()| None)
         }
         "privacy" => {
@@ -368,8 +369,12 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
     calls
 }
 
-/// Makes `calls`. When a profile for `app` alone can't go back (the app was uninstalled, or an
-/// inspection is on, whose proxy can't tell apps apart), what is in force now ends all the same.
+/// How `network_shape` refuses a `bundle_id` the device doesn't have.
+pub(crate) const NOT_INSTALLED: &str = "isn't installed on this device";
+
+/// Makes `calls`. When a profile for `app` alone can't go back however often it is tried (the app
+/// was uninstalled, or an inspection is on, whose proxy can't tell apps apart), what is in force now
+/// ends all the same. Any other failure leaves it, for the journal's next try.
 fn put_network(
     calls: Vec<(&'static str, Value)>,
     app: Option<&str>,
@@ -378,6 +383,9 @@ fn put_network(
 ) -> Result<(), String> {
     let done = calls.into_iter().try_for_each(|(method, extra)| call(method, extra));
     let (Some(app), Err(why)) = (app, &done) else { return done };
+    if !inspecting && !why.contains(NOT_INSTALLED) {
+        return done;
+    }
     let ended = if inspecting {
         call("network_shape", json!({"preset": "none", "rules": [], "fail": {"kind": "none"}, "proxy": true}))
     } else {
