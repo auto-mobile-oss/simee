@@ -10,7 +10,9 @@ use crate::access::{
 };
 use crate::deliver::{Entry, enter_handler};
 use crate::msr::{kernel, model};
-use crate::segment::{enter, go_back, outer_target, plain_code, return_code, return_stack, return_task, rpl, target, unprotected};
+use crate::segment::{
+    enter, go_back, outer_target, plain_code, return_code, return_same, return_stack, return_task, rpl, target, unprotected,
+};
 use crate::{Env, Ran, Refusal, Step, moved};
 
 const GP: Exception = Exception::protection(0);
@@ -413,8 +415,7 @@ fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Refusa
         go_back(s, cs, rip, ss, sp, 0);
     } else {
         let rip = target(s, &cs, rip, 0)?;
-        stack.commit(s);
-        enter(s, cs, rip);
+        return_same(s, cs, rip, 3 * size as u64);
     }
     s.rflags = flags;
     Ok(())
