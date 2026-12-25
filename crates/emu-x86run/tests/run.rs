@@ -14,7 +14,7 @@ use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
 use rig::*;
-use simee_emu_x86run::{Area, Blocks, CodeMemory, HostPage, Left};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Filled, HostPage, Left};
 
 const VA: u64 = 0x7f12_3456_7000;
 
@@ -163,13 +163,13 @@ impl Blocks for Filling<'_> {
     fn block(&self, host: u32) -> Option<BlockId> {
         self.rig.block(host)
     }
-    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
+    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access, _len: Option<u16>) -> Filled {
         assert!(self.rig.block(host).is_some() && self.rig.point(host).is_some(), "{host:#x} is where the block missed");
         self.asked.lock().expect("no panic").push((va, access));
         if let Some((frame, host)) = self.with {
             area.insert(va, USER_PAGE.entry(va, frame, 0).0, host, true);
         }
-        self.answer
+        if self.answer { Filled::Entry } else { Filled::No }
     }
 }
 
@@ -207,6 +207,73 @@ fn a_miss_is_filled_on_the_spot() {
         }
         assert_state(rig.area.registers(), &expect, "exact again");
     }
+}
+
+/// Lets each access go to one page, and inserts nothing.
+struct OneByOne<'a> {
+    rig: &'a Table,
+    page: HostPage,
+    asked: Mutex<Vec<(u64, Option<u16>)>>,
+}
+
+impl Blocks for OneByOne<'_> {
+    fn point(&self, host: u32) -> Option<(Key, Point)> {
+        self.rig.point(host)
+    }
+    fn block(&self, host: u32) -> Option<BlockId> {
+        self.rig.block(host)
+    }
+    fn fill(&self, _area: &mut Area, _host: u32, va: u64, _access: Access, len: Option<u16>) -> Filled {
+        self.asked.lock().expect("no panic").push((va, len));
+        if len.is_some() { Filled::Once(self.page) } else { Filled::No }
+    }
+}
+
+#[test]
+fn an_access_is_let_through_once() {
+    let mut rig = Rig::new();
+    // Twice the same address, which is no reason to give up.
+    let code = code!(
+        check!("TABLE", "8", "4088", "WORD", "mov [r10 + r11], rax"),
+        check!("TABLE", "8", "4088", "WORD", "add [r10 + r11], rdx"),
+        "call qword ptr gs:[{INTERPRET}]";
+        TABLE = area::USER_TLB, WORD = area::access(USER, 8, true, false), MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET);
+    let store = rig.simple(USER, code);
+    let page = rig.memory.page(77 << 12).expect("RAM");
+    for round in 0..3u64 {
+        let mut expect = fill(&mut rig.area, rflags::ZF);
+        rig.area.state().gpr[1] = VA + 0x20;
+        rig.area.state().gpr[0] = round;
+        (expect.gpr[1], expect.gpr[0], expect.rip) = (VA + 0x20, round, PC);
+        let blocks = OneByOne { rig: &rig.blocks, page, asked: Mutex::default() };
+        assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, store), Left::Interpret);
+        assert_eq!(blocks.asked.into_inner().expect("no panic"), vec![(VA + 0x20, Some(8)); 2], "nothing is kept");
+        expect.rflags = expect.rflags & !rflags::ARITHMETIC | rig.area.registers().rflags & rflags::ARITHMETIC;
+        assert_state(rig.area.registers(), &expect, "the stores change no register");
+        let mut now = [0; 8];
+        rig.ram.read((77 << 12) + 0x20, &mut now).expect("in RAM");
+        assert_eq!(u64::from_le_bytes(now), round.wrapping_add(expect.gpr[2]));
+    }
+}
+
+/// Its stub looks the page up again after the miss, so it needs an entry.
+#[test]
+fn a_repeated_string_instruction_is_not_let_through_once() {
+    let mut rig = Rig::new();
+    let code = code!(
+        "mov r10d, {TABLE}", "mov r11d, {WORD}", "call qword ptr gs:[{STRING}]",
+        "test r11d, r11d", "jz 805f", "call qword ptr gs:[{MISS}]",
+        "805: call qword ptr gs:[{INTERPRET}]";
+        TABLE = area::USER_TLB, WORD = area::access(USER, 8, false, false), STRING = area::stub::STRING, MISS = area::stub::MISS,
+        INTERPRET = area::stub::INTERPRET);
+    let string = rig.simple(USER, code);
+    fill(&mut rig.area, 0);
+    let s = rig.area.state();
+    (s.gpr[1], s.gpr[7]) = (4, VA);
+    let blocks = OneByOne { rig: &rig.blocks, page: rig.memory.page(77 << 12).expect("RAM"), asked: Mutex::default() };
+    let access = Access { kind: Operation::Write, by: By::User };
+    assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, string), Left::Miss { va: VA, access });
+    assert_eq!(blocks.asked.into_inner().expect("no panic"), [(VA, None)]);
 }
 
 #[test]

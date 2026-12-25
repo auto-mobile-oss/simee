@@ -305,9 +305,16 @@ smaller one, so the block isn't from before it.
 x86 guests don't say when they write code. Each RAM page has a word of 64 bits, one for each 64-byte line that some
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
-- **Before either**, the store counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
+- **Before either**, a store that the interpreter makes counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
   the page meanwhile: its bytes may have been read before the store, which others can see before that second look.
-- **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
+- **No bit under the write**: store, and go on. Data beside code costs a slow store, never an invalidation. The block makes the store
+  itself (`Cache::allow_store`): the vCPU writes down which lines it is about to store to, reads the bits, and goes back into its block
+  with the page's address and no TLB entry. This is the protocol of a write tag, below, for some lines and one store: a
+  translator that sets a bit reads what the vCPUs have written down, and waits as it does for a tag. `rep movs` and `rep stos` look
+  their pages up in the TLB, so there they are the interpreter's, a page at a time. Measured: 145 ns (Xeon 8573C, where a miss with a
+  walk takes 100) and 117 (Xeon 6975P-C, 82), against 415 ns through the interpreter (EPYC 9V74, where that miss takes 74). The goal was 60 ns, which takes a look at the
+  bits in the miss stub. It is gone: a boot to `completed` has 86,000 such stores, with one vCPU or four, 12 ms of 78 s, and the stub's
+  look would save 7 of them.
   A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
   to the line then finds nothing to remove, and clears it.
 - **A bit under it**: remove every link into the blocks from that line, have every vCPU forget its jump cache and
@@ -336,8 +343,18 @@ that a transfer finished. `GuestRam::on_write` calls it (section 10). The device
 page's bits second, so `ram_written` starts with a fence, as a slow store has one, and then tests the bits: nearly every call
 is a ring entry on a page without code.
 
-ART's JIT writes code, publishes a pointer, and other threads jump through it. Both orders are safe: code that was
-never run has no translation, and code that was run is watched.
+**What the manuals ask.** Intel wants a jump or a serializing instruction before a CPU runs what it stored itself, and a serializing one
+when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
+any address, and allows a store inside an aligned 8 bytes under a CPU that runs them (APM volume 2, 7.6.1). A page's bits are by physical
+address, and a store that removed blocks returns when nobody is in one, which is more than either asks. No guest that serializes can
+tell whether the store waited: its serializing instruction ends the block. One that only watches for a flag can.
+
+**What Android does.** ART's JIT writes code through a second mapping of the same memory, then publishes a pointer, and other threads jump through it.
+Both orders are safe: code that was never run has no translation, and code that was run is watched. Methods begin at 16 bytes and
+the allocator keeps its sizes between them, so a new method is mostly stores beside code, and sometimes to a line of its
+neighbor's. The kernel changes running code behind an `int3`, through a mapping of its own. A page that is used again is the one case where one write
+of the guest's can take 64 removals, a line at a time; a `rep stos` takes one. It is rare: a boot removes 30,000 blocks in 6,800
+stores, about 4.5 µs each with the block's next translation, so 30 ms.
 
 ## 5. vCPUs, time and idle
 
@@ -885,7 +902,7 @@ comparison. Where the lab has an arm, the target is that arm plus about 20%, for
 | 10 | Machine on one vCPU (#4830, #4835) | `crates/emu-x86soft/src/{lib,vcpu,mmu,irq,time}.rs` | 2, 4, 6, 8, lapic | the interpreter alone reaches the boot probe's line on a bus stub; then with generated code | miss with a walk 60 ns; null system call 150 ns (QEMU: 571 to 674) |
 | 11 | Links, returns, groups, counters (#4837) | `crates/emu-x86gen/src/{link,group}.rs`, `crates/emu-x86run/src/link.rs`, `crates/emu-x86soft/src/link.rs` | 5, 6, 10 | finding blocks under 5% of vCPU time in a boot; longest poll gap measured | block exit 1.8 cycles; a return within 10% of the lab's `ret` arm |
 | 12 | Several vCPUs (#4840) | `crates/emu-x86soft/src/{smp,mailbox,idle}.rs`, `tear/src/x86smp.rs` | 10, 6 | litmus tests, `mmstress`, the Tear models | IPI to a running vCPU 1 µs; idle 0.05 cores |
-| 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 60 ns |
+| 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 150 ns (60 isn't worth another check in the miss stub: section 4) |
 | 14 | Behind the seam (#4830) | `crates/emu-vmm/src/hv/soft_x86.rs` and the choice in section 10, by that crate's owner | 10 | the stub test on every host; the boot probe in `linux-x86-boot.yml` without KVM | zygote before uemulator's 12.4 s |
 | 15 | Android (#4841) | bench and soak scripts | 9 to 14 | 200 boots, 8 hours, the image matrix, both kinds of link | below |
 

@@ -14,7 +14,7 @@ use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
 use crate::code::Mark;
-use crate::{Blocks, CodeMemory, Left, Memory, fault, flags, second, sys};
+use crate::{Blocks, CodeMemory, Filled, Left, Memory, fault, flags, second, sys};
 
 /// Which way translated code was left.
 pub(crate) mod reason {
@@ -593,7 +593,8 @@ std::arch::global_asm!(
     "47:",
     "mov r10, rsi",
     "57:",
-    "and r11d, ~{MOVES}",
+    // The miss stub's caller learns by this that the pages are looked up again after it.
+    "or r11d, {MOVES}",
     "jmp 49f",
     "48:",
     "xor r11d, r11d",
@@ -803,12 +804,22 @@ impl Area {
                     at = self.get(own::SITE) as usize;
                 }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
-                reason::MISS if self.filled(code, blocks, &mut last) => {
-                    self.obey(memory);
-                    self.push_return(self.get(own::SITE));
-                    at = stubs()[0].1;
-                    enter = simee_x86run_reenter;
-                }
+                reason::MISS => match self.filled(code, blocks, &mut last) {
+                    Filled::No => return self.left(code, blocks, reason::MISS),
+                    Filled::Entry => {
+                        self.obey(memory);
+                        self.push_return(self.get(own::SITE));
+                        at = stubs()[0].1;
+                        enter = simee_x86run_reenter;
+                    }
+                    // What the stub returns with. It has taken its return address off the stack already.
+                    Filled::Once(page) => {
+                        self.obey(memory);
+                        self.put(own::R10, self.get(own::R10) & 0xfff);
+                        self.put(own::R11, page.address as u64);
+                        at = self.get(own::SITE) as usize;
+                    }
+                },
                 why => return self.left(code, blocks, why),
             }
         }
@@ -824,11 +835,21 @@ impl Area {
 
     /// Whether to make the access that missed again. Not when it was the last to be filled too: what was inserted doesn't
     /// allow it.
-    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
+    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> Filled {
         let (va, access) = self.missed();
+        let word = self.get(own::R11) as u32;
+        let len = (word & area::ACCESS_MOVES == 0).then_some(word as u16);
         // The call ends before the address it returns to.
-        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return false };
-        last.replace((va, access)) != Some((va, access)) && blocks.fill(self, host, va, access)
+        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return Filled::No };
+        if last.replace((va, access)) == Some((va, access)) {
+            return Filled::No;
+        }
+        let filled = blocks.fill(self, host, va, access, len);
+        if let Filled::Once(_) = filled {
+            // It is made, and the next one may be to the same address.
+            *last = None;
+        }
+        filled
     }
 
     /// Makes the state exact and says why the block was left.
