@@ -358,6 +358,7 @@ pub(crate) fn clock(sh: &impl Guest, req: ClockRequest, host_s: i64) -> Result<V
     let target_ms = match req {
         ClockRequest::Read => return clock_state(sh, host_s, ran),
         ClockRequest::Set { epoch_ms } => epoch_ms,
+        ClockRequest::Host => host_s * 1000,
         ClockRequest::Offset { ms } => {
             let now = clock_state(sh, host_s, Vec::new())?;
             now["epoch_s"].as_i64().unwrap_or(host_s) * 1000 + ms
@@ -813,6 +814,9 @@ mod tests {
         let g = fake(1_700_000_000);
         let c = clock(&g, ClockRequest::parse(&json!({"time_s": 1_900_000_000})).expect("req"), 1_800_000_000).expect("set");
         assert_eq!((&c["epoch_s"], &c["commands"]), (&json!(1_900_000_000i64), &json!(["cmd alarm set-time 1900000000000"])));
+        let c = clock(&g, ClockRequest::Host, 1_800_000_000).expect("host");
+        assert_eq!((c["epoch_s"].as_i64(), c["skew_s"].as_i64()), (Some(1_800_000_000), Some(0)));
+        clock(&g, ClockRequest::Set { epoch_ms: 1_900_000_000_000 }, 1_800_000_000).expect("off again");
         let c = clock(&g, ClockRequest::parse(&json!({"offset_s": -86_400})).expect("req"), 1_800_000_000).expect("offset");
         assert_eq!(c["epoch_s"], 1_899_913_600i64, "a day back from what the guest read");
     }

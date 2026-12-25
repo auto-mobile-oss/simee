@@ -41,6 +41,9 @@ pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
 /// choice (QEMU's board carries the pipe in a PCI function's BAR).
 pub const GOLDFISH_PIPE_BASE: u64 = 0xfed8_0000;
 pub const GOLDFISH_PIPE_GSI: u32 = PCI_GSI_BASE + PCI_INTX_LINES;
+/// The goldfish battery's registers and interrupt, after the pipe's and found the same way.
+pub const GOLDFISH_BATTERY_BASE: u64 = GOLDFISH_PIPE_BASE + crate::layout::GOLDFISH_PIPE_SIZE;
+pub const GOLDFISH_BATTERY_GSI: u32 = GOLDFISH_PIPE_GSI + 1;
 /// The PCI slot of the goldfish address space, which virtio leaves free, as in software mode.
 pub const GOLDFISH_AS_SLOT: u8 = 9;
 
@@ -229,10 +232,10 @@ mod tests {
         // What the proof that slots' BARs stay in the window leaves to the layout.
         const { assert!(PCI_MEM_START + 32 * emu_pciaddr::SLOT_WINDOW <= PCI_MEM_END) };
         const { assert!(HPET_BASE + 0x1000 <= GOLDFISH_PIPE_BASE) };
-        const { assert!(GOLDFISH_PIPE_BASE + crate::layout::GOLDFISH_PIPE_SIZE <= LAPIC_BASE) };
-        const { assert!(GOLDFISH_PIPE_GSI < IOAPIC_GSIS) };
+        const { assert!(GOLDFISH_BATTERY_BASE + crate::layout::PERIPH_SIZE <= LAPIC_BASE) };
+        const { assert!(GOLDFISH_BATTERY_GSI < IOAPIC_GSIS) };
         for pin in 0..4 {
-            assert!((0..32).all(|slot| pci_intx_gsi(slot, pin) != GOLDFISH_PIPE_GSI), "the pipe's interrupt is its own");
+            assert!((0..32).all(|slot| pci_intx_gsi(slot, pin) < GOLDFISH_PIPE_GSI), "the goldfish devices' interrupts are their own");
         }
         const { assert!(ACPI_ADDR >= LEGACY_HOLE && ACPI_ADDR.is_multiple_of(16)) };
     }
