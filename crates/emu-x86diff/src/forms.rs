@@ -165,6 +165,8 @@ impl Group {
 pub fn group(insn: &Insn) -> Group {
     use Feature as F;
     match insn.op() {
+        // It waits for the x87's pending exceptions.
+        Op::Wait => return Group::X87,
         Op::Crc32 | Op::Popcnt | Op::Movnti | Op::Lfence | Op::Mfence | Op::Sfence | Op::Pause | Op::Clflush => return Group::Integer,
         Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 => return Group::Integer,
         Op::Lds | Op::Les | Op::Lfs | Op::Lgs | Op::Lss | Op::Lar | Op::Lsl | Op::Verr | Op::Verw | Op::Arpl | Op::Retf => {

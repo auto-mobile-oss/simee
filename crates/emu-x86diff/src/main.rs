@@ -88,8 +88,8 @@ mod real {
     use simee_emu_x86diff::engine::Engine;
     use simee_emu_x86diff::generate::Generator;
     use simee_emu_x86diff::interpreter::Interpreter;
-    use simee_emu_x86diff::kvm::{Kvm, host_cpu};
-    use simee_emu_x86diff::leeway::leeway;
+    use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
+    use simee_emu_x86diff::leeway::{leeway, on_amd};
     use simee_emu_x86diff::outcome::End;
 
     fn kvm() -> Result<Kvm, String> {
@@ -103,7 +103,7 @@ mod real {
         let interpreter = move || Ok(Box::new(Interpreter::new(bits)) as Box<dyn Engine>);
         let report = match with {
             "kvm" => campaign::run(plan, &real, &real, &campaign::all)?,
-            "interpreter" => campaign::run(plan, &real, &interpreter, &leeway)?,
+            "interpreter" => campaign::run(plan, &real, &interpreter, if is_amd() { &on_amd } else { &leeway })?,
             _ => return Err(format!("no engine {with}")),
         };
         println!("{report}");
