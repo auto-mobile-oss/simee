@@ -480,7 +480,7 @@ fn a_misaligned_operand_is_a_protection_fault() {
 
 #[test]
 fn unmasked_sse_and_x87_exceptions_are_the_guests() {
-    for rig in [Rig::new(), Rig::without_xgetbv()] {
+    for rig in [Rig::new(), Rig::without_xrstor()] {
         unmasked_exceptions(rig);
     }
 }
@@ -1118,8 +1118,8 @@ fn no_wake_is_lost() {
 #[test]
 fn two_vcpus_on_one_thread_and_one_on_two() {
     two_vcpus(Rig::new(), Rig::new());
-    two_vcpus(Rig::without_xgetbv(), Rig::without_xgetbv());
-    two_vcpus(Rig::new(), Rig::without_xgetbv());
+    two_vcpus(Rig::without_xrstor(), Rig::without_xrstor());
+    two_vcpus(Rig::new(), Rig::without_xrstor());
 }
 
 fn two_vcpus(mut a: Rig, mut b: Rig) {
@@ -1170,7 +1170,7 @@ fn x87() -> (u16, u16, u16) {
 
 #[test]
 fn the_x87_registers_are_the_hosts_between_runs() {
-    for rig in [Rig::new(), Rig::without_xgetbv()] {
+    for rig in [Rig::new(), Rig::without_xrstor()] {
         x87_between_runs(rig);
     }
 }

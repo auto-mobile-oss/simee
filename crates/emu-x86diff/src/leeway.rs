@@ -213,7 +213,8 @@ fn offset(insn: &Insn, end: &Outcome) -> Option<u64> {
 fn amd_vectors(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let saves = |i: &Insn| matches!(i.op(), Op::Fnstenv | Op::Fnsave | Op::Fxsave | Op::Fxsave64);
     let saved = insns.iter().filter(|i| saves(i)).count();
-    if saved > 0 && differences.iter().any(|d| d.what == "memory") {
+    // Of two that ended differently, the memory isn't compared.
+    if saved > 0 && differences.iter().any(|d| d.what == "memory" || d.what == "end") {
         // Which bytes differ: a run no longer than from the opcode to the MXCSR mask for each instruction that saves them.
         let bytes = |o: &Outcome| -> BTreeMap<u64, u8> { o.writes.iter().flat_map(|(at, b)| (*at..).zip(b.iter().copied())).collect() };
         let (a, b) = (bytes(first), bytes(second));
@@ -227,7 +228,7 @@ fn amd_vectors(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, d
         }
         // Something else only if a later instruction could have read those bytes.
         let read = insns.iter().skip_while(|i| !saves(i)).skip(1).any(|i| i.mem().is_some_and(|m| m.size > 0));
-        let short = runs <= saved && (read || differences.iter().all(|d| d.what == "memory"));
+        let short = (1..=saved).contains(&runs) && (read || differences.iter().all(|d| d.what == "memory"));
         if short {
             return Some("the pointers that fnstenv saves after any instruction, selectors too, or fxsave's MXCSR mask");
         }
@@ -397,6 +398,11 @@ mod tests {
         let loaded: fn(&mut Outcome) = |o| (o.writes, o.fpu.0[32]) = (vec![(0x4000, vec![1])], 7);
         assert!(why("64 user code=d930db28", (ran(), ran()), loaded) && !why("64 user code=db28d930", (ran(), ran()), loaded));
         assert!(!why("64 user code=d938", (ran(), ran()), |o| o.writes = vec![(0x4000, vec![1])]));
+        // fnsave [rdi]; frstor [rcx]; fadd dword [rax]: what was saved, read back as a status word, is an exception that waits.
+        let saved: fn(&mut Outcome) = |o| o.writes = vec![(0x4000, vec![1])];
+        assert!(why("64 user code=dd37dd21d800", (fault(16, 0), fault(PF, 0)), saved));
+        assert!(!why("64 user code=dd37dd21d800", (fault(16, 0), fault(PF, 0)), same));
+        assert!(!why("64 user code=dd21d800dd37", (fault(16, 0), fault(PF, 0)), saved));
         // Its first byte's fault or its last's, and another's.
         assert!(
             why("64 user code=d930", (fault(PF, 0), fault(PF, 27)), same) && !why("64 user code=d930", (fault(PF, 0), fault(PF, 28)), same)
