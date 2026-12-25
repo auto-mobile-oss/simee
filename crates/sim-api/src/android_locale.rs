@@ -1,5 +1,5 @@
-//! `locale` on Android devices (#164): the system locales, one app's language, the time zone and
-//! forced right-to-left, each set, read back and reset over adb's shell. The device's locales take
+//! `locale` on Android devices (#164): the system locales, one app's language, the time zone,
+//! forced right-to-left and the 12 or 24-hour clock, each set, read back and reset over adb's shell. The device's locales take
 //! a framework restart to apply (every app stops): it runs only when the configuration in force
 //! isn't already what was asked for, and the result says what it cost. The commands and the
 //! reading of their output are `sim_core::locale`'s.
@@ -222,6 +222,28 @@ fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) ->
             {
                 let show = |v: Option<bool>| v.map_or("nothing", |on| if on { "1" } else { "0" });
                 return Err(format!("{} reads {} after setting {}", cmd::FORCE_RTL, show(now), show(want)));
+            }
+            json!(now)
+        }
+        Setting::HourCycle => {
+            let wanted = match &req.change {
+                Change::Read => None,
+                Change::Set(Wanted::Hours(hours)) => {
+                    run(sh, &cmd::hours_put(hours), &mut ran)?;
+                    Some(Some(*hours))
+                }
+                Change::Reset => {
+                    run(sh, &cmd::hours_delete(), &mut ran)?;
+                    Some(None)
+                }
+                Change::Set(other) => return Err(format!("the clock isn't {other:?}")),
+            };
+            let now = locale::parse_hours(&read(sh, &cmd::hours_get())?);
+            if let Some(want) = wanted
+                && now != want
+            {
+                let show = |v: Option<&'static str>| v.unwrap_or("nothing");
+                return Err(format!("{} reads {} after setting {}", cmd::TIME_12_24, show(now), show(want)));
             }
             json!(now)
         }

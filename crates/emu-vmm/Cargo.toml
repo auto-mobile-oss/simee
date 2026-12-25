@@ -39,6 +39,7 @@ emu-ioapic.workspace = true
 emu-pciaddr.workspace = true
 emu-rammap.workspace = true
 emu-ticks.workspace = true
+emu-x86walk.workspace = true
 emu-vsockcredit.workspace = true
 emu-netpkt.workspace = true
 emu-gpumath.workspace = true
