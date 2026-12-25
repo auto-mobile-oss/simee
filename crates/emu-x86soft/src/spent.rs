@@ -231,7 +231,7 @@ mod tests {
     fn run(translate: bool, code: &[u8]) -> Spent {
         let mut r = Rig::new(1);
         if translate {
-            r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
+            r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
             r.inner.mail[0].bell.set_area(r.inner.translator.as_ref().expect("just made").area(0));
         }
         assert!(r.inner.memory.write(AT, code));
@@ -323,7 +323,7 @@ mod tests {
         const OTHER: u64 = AT + 0x1000;
         for part in [Part::Grace, Part::Lock] {
             let mut r = Rig::new(2);
-            r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+            r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
             for at in [AT, OTHER] {
                 // nop; ret
                 assert!(r.inner.memory.write(at, &[0x90, 0xc3]));
