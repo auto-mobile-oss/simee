@@ -5,7 +5,8 @@ use std::convert::Infallible;
 use std::time::Instant;
 
 use emu_x86cache::{Block, PageId, Patch};
-use emu_x86cpu::CpuState;
+use emu_x86cpu::{CpuState, Exception};
+use emu_x86dec::Insn;
 use emu_x86gen::Key;
 use emu_x86walk::tlb::{Entry, Flush};
 
@@ -128,6 +129,26 @@ impl Area {
     }
 }
 
+/// Whether translated code may use the SHA and AES instructions: none runs here.
+pub fn sha_aes() -> bool {
+    false
+}
+
+#[derive(Debug)]
+pub struct Vector {
+    never: Infallible,
+}
+
+impl Vector {
+    pub fn new() -> Result<Vector, Error> {
+        unavailable()
+    }
+
+    pub fn run(&mut self, _s: &mut CpuState, _insn: &Insn, _memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        match self.never {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +157,6 @@ mod tests {
     fn nothing_starts_and_it_says_so() {
         assert!(matches!(CodeMemory::new(1 << 20), Err(Error::Unavailable(_))));
         assert!(matches!(Area::new(), Err(Error::Unavailable(_))));
+        assert!(matches!(Vector::new(), Err(Error::Unavailable(_))));
     }
 }

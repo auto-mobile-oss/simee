@@ -6,6 +6,7 @@ mod golden;
 mod measure;
 mod rules;
 mod sweep;
+mod vector;
 
 use emu_x86dec::Model;
 
@@ -26,7 +27,7 @@ pub fn kernel() -> Key {
 /// A block's host code, checked by the rules.
 pub fn block(key: &Key, source: &[u8]) -> Option<(Unit, Counts)> {
     let (mut unit, mut counts) = (Unit::default(), Counts::default());
-    generate_counting(HostCpu::default(), &Model::ANDROID, key, Some(7), source, &mut unit, &mut counts).ok()?;
+    generate_counting(HostCpu::default(), &Model::ANDROID_SHA_AES, key, Some(7), source, &mut unit, &mut counts).ok()?;
     rules::check(&unit, key);
     Some((unit, counts))
 }

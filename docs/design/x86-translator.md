@@ -69,10 +69,12 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX registers are the host's while translated code runs, and never between: a control word or an exception that is
-  pending would reach host code. The way in and the way out load and store them only when they aren't in their initial state,
-  which XGETBV with ECX = 1 tells (16 to 47 cycles), and drop the last-instruction pointers, which are host addresses.
-- `CR0.TS` and `CR0.EM` are part of the block's mode: a block that would raise #NM is translated to raise it.
+- x87 and MMX state is in the host's x87 registers from a block's first instruction that uses it, which calls a stub to load it, until
+  the code leaves for Rust. Loading and storing cost over 100 cycles, and most runs need neither. The CPU's pointers to the last x87
+  instruction and its operand are host addresses then, and the guest never sees them: they read as 0 after translated code,
+  and as the guest's own after the interpreter. `fxsave`, `fnstenv` and their kind run in the interpreter.
+- `CR0.TS`, `CR0.EM` and `CR4.OSFXSR` are part of the block's mode: where they forbid an instruction, a block ends before it, and
+  the interpreter raises #NM or #UD.
 
 ### Back to an exact guest instruction
 
@@ -82,9 +84,10 @@ instruction, and the flags are where the record says.
 
 - **Page faults aren't host faults.** The TLB check fails, the slow path walks, and a real fault leaves the block with
   the guest instruction's number.
-- **Three host faults can happen**: `div` (SIGFPE), an unmasked SSE exception (SIGFPE), and a misaligned 16-byte
-  operand (SIGSEGV; the host address has the guest's low 12 bits, so the host checks alignment for free). The handler
-  puts a landing address in RIP and returns; 1.4 to 2.9 µs (measured), paid only by a guest that faults.
+- **Four host faults can happen**: `div` (SIGFPE), an unmasked SSE exception (SIGFPE), an unmasked x87 exception at the next
+  x87 or MMX instruction (SIGFPE), and a misaligned 16-byte operand (SIGSEGV; the host address has the guest's low
+  12 bits, so the host checks alignment for free). The handler puts a landing address in RIP and returns; 1.4 to 2.9 µs
+  (measured), paid only by a guest that faults.
 - Each block has a table from host offset to guest instruction and flags record, read only on these paths. A SIGSEGV
   outside the code cache goes to the handler that was installed before, since the renderer's libraries have their own.
 - Whatever the generator doesn't handle, it doesn't half-handle: it ends the block before the instruction and the
@@ -455,7 +458,7 @@ impl CpuState {
 }
 impl CpuModel {
     pub fn android(physical_bits: u8, tsc_hz: Option<u64>) -> CpuModel;
-    /// For a host that has both. The decoder's model is then `Model::ANDROID_SHA_AES`.
+    /// For a host that has both, which `emu_x86run::sha_aes` says. The decoder's model is then `Model::ANDROID_SHA_AES`.
     pub fn with_sha_aes(self) -> CpuModel;
     pub fn cpuid(&self, leaf: u32, subleaf: u32, cpu: u32, cpus: u32) -> [u32; 4];
 }
