@@ -70,7 +70,8 @@ const fn is_source(r: emu_x86dec::Reg) -> bool {
 }
 
 fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Result<Step, Exception> {
-    if matches!(e.op, Op::Insb | Op::Outsb) && !(e.repeated && low(s, RCX, e.width) == 0) {
+    // Asked even when it repeats 0 times, as Intel's and AMD's CPUs do.
+    if matches!(e.op, Op::Insb | Op::Outsb) {
         check_port(s, env, low(s, RDX, 2) as u16, e.size)?;
     }
     if !e.repeated {
