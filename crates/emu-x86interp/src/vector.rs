@@ -45,7 +45,9 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         0x9b => wait(s),
         0x0f => {
             let is = |f: fn(Reg) -> bool| insn.operands().any(|o| matches!(o, Operand::Reg(r) if f(r)));
-            let (xmm, mmx) = (is(|r| r.is_xmm()), is(|r| r.is_mm()) || insn.op() == Op::Emms);
+            // Those are SSE instructions whether or not one of their operands is an XMM register (SDM 2A, CVTPS2PI).
+            let converts = matches!(insn.op(), Op::Cvtps2pi | Op::Cvttps2pi | Op::Cvtpd2pi | Op::Cvttpd2pi);
+            let (xmm, mmx) = (converts || is(|r| r.is_xmm()), is(|r| r.is_mm()) || insn.op() == Op::Emms);
             match insn.op() {
                 Op::Fxsave | Op::Fxsave64 | Op::Fxrstor | Op::Fxrstor64 => fx(s, env, insn),
                 Op::Ldmxcsr | Op::Stmxcsr => allowed(s, true, false).and_then(|()| mxcsr(s, env, insn)),
@@ -375,7 +377,7 @@ fn x87<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excepti
             let bytes = &mut bytes[..usize::from(m.size)];
             let at = block(s, &m, true)?;
             let registers = save_environment(s, bytes);
-            for (i, to) in bytes[registers..].chunks_exact_mut(10).enumerate() {
+            for (i, to) in bytes[registers..].as_chunks_mut::<10>().0.iter_mut().enumerate() {
                 to.copy_from_slice(&s.fpu.0[ST + 16 * i..ST + 16 * i + 10]);
             }
             write_linear(s, env, at, by(s), bytes)?;
@@ -394,7 +396,7 @@ fn x87<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excepti
             let at = block(s, &m, false)?;
             read_linear(s, env, at, by(s), bytes)?;
             let registers = load_environment(s, bytes);
-            for (i, from) in bytes[registers..].chunks_exact(10).enumerate() {
+            for (i, from) in bytes[registers..].as_chunks::<10>().0.iter().enumerate() {
                 s.fpu.0[ST + 16 * i..ST + 16 * i + 10].copy_from_slice(from);
                 s.fpu.0[ST + 16 * i + 10..ST + 16 * i + 16].fill(0);
             }
@@ -450,7 +452,7 @@ fn save_environment(s: &CpuState, bytes: &mut [u8]) -> usize {
         } else {
             [ip as u16, 0, dp as u16, 0]
         };
-        for (to, value) in bytes.chunks_exact_mut(2).zip(head.into_iter().chain(tail)) {
+        for (to, value) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(head.into_iter().chain(tail)) {
             to.copy_from_slice(&value.to_le_bytes());
         }
         return 14;
@@ -462,7 +464,7 @@ fn save_environment(s: &CpuState, bytes: &mut [u8]) -> usize {
     } else {
         [ip, op << 16, dp, UNUSED]
     };
-    for (to, value) in bytes.chunks_exact_mut(4).zip(head.map(|v| u32::from(v) | UNUSED).into_iter().chain(tail)) {
+    for (to, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(head.map(|v| u32::from(v) | UNUSED).into_iter().chain(tail)) {
         to.copy_from_slice(&value.to_le_bytes());
     }
     28
