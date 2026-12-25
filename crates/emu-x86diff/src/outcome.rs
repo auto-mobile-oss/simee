@@ -98,6 +98,13 @@ impl Outcome {
         }
     }
 
+    /// What it left at `at`, in a page the case can reach.
+    pub fn byte(&self, case: &Case, at: u64) -> Option<u8> {
+        let at = layout::home(at);
+        let run = self.writes.iter().find(|(from, bytes)| at.wrapping_sub(*from) < bytes.len() as u64);
+        run.map(|(from, bytes)| bytes[(at - from) as usize]).or_else(|| case.byte(at))
+    }
+
     /// Whether it ended with an invalid opcode.
     pub fn is_undefined(&self) -> bool {
         matches!(self.end, End::Vector { vector: emu_x86cpu::vector::UD, .. })

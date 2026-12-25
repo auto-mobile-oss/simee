@@ -3,7 +3,7 @@
 //! hides behind it, and the report counts how often each was used.
 
 use emu_x86cpu::rflags;
-use emu_x86cpu::vector::{AC, DB, GP, PF, SS};
+use emu_x86cpu::vector::{AC, BR, DB, GP, PF, SS};
 use emu_x86dec::{Form, Insn, Mode, Op, Operand, Reg};
 
 use crate::accesses::{self, Access, accesses, is_pushed, prefixes};
@@ -21,40 +21,64 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         return None;
     }
     let insns = case.instructions();
-    let only = |names: &[&str]| differences.iter().all(|d| names.contains(&d.what.as_str()));
     // The manual's ENTER copies ESP after a push that moved only SP. A Xeon 8573C borrows from the upper half when SP
     // wraps; EPYCs don't.
     let enters = insns.iter().any(|i| i.form() == Form::Enterd_imm16_imm8);
     let halves = |o: &Outcome| (o.gpr[5] as u16, (o.gpr[5] >> 16) as u16);
     let ((low_a, up_a), (low_b, up_b)) = (halves(first), halves(second));
-    if case.mode == Mode::Bits16 && enters && only(&["rbp"]) && low_a == low_b && matches!(up_a.wrapping_sub(up_b), 1 | 0xffff) {
+    let borrowed = differences.iter().all(|d| match d.what.as_str() {
+        "rbp" => low_a == low_b && matches!(up_a.wrapping_sub(up_b), 1 | 0xffff),
+        "memory" => is_borrowed_pointer(case, &insns, first, second),
+        _ => false,
+    });
+    if case.mode == Mode::Bits16 && enters && borrowed {
         return Some("EBP's upper half after an enter on a 16-bit stack that wrapped".into());
     }
     let insn = insns.iter().find(|i| i.pc() == first.rip)?;
-    if !only(&["end"]) {
-        // Neither manual says what is left behind by a fault halfway: the instruction starts over from the
-        // registers it doesn't change until the end, RSP and RBP for ENTER and RSP for POPA.
-        return match insn.op() {
-            // A call to a bad target has pushed its return address on Intel's CPUs.
-            Op::Enter | Op::Pusha | Op::Pushad | Op::Call
-                if a == b
-                    && *a != 3
-                    && only(&["memory"])
-                    && changed(case, first, second).into_iter().all(|at| is_pushed(case, insn, first, at)) =>
-            {
-                Some("what a push left below the stack before a fault".into())
-            }
-            Op::Popa | Op::Popad
-                if a == b && *a != 3 && differences.iter().all(|d| d.what != "rsp" && NAMES.contains(&d.what.as_str())) =>
-            {
-                Some("the registers a popa loaded before it faulted".into())
-            }
-            _ => None,
-        };
-    }
-    if !only_ends_differ(case, first, second) {
-        return None;
-    }
+    // What differs beyond the way they ended.
+    let rest = compare(case, first, &Outcome { end: first.end.clone(), ..second.clone() });
+    let faulted = *a != 3 && *b != 3;
+    // Neither manual says what is left behind by a fault halfway: the instruction starts over from the registers it doesn't
+    // change until the end, RSP and RBP for ENTER and RSP for POPA.
+    let behind = match insn.op() {
+        _ if rest.is_empty() => None,
+        // A call to a bad target has pushed its return address on Intel's CPUs.
+        Op::Enter | Op::Pusha | Op::Pushad | Op::Call
+            if faulted
+                && rest.iter().all(|d| d.what == "memory")
+                && changed(case, first, second).into_iter().all(|at| is_pushed(case, insn, first, at)) =>
+        {
+            Some("what a push left below the stack before a fault".into())
+        }
+        Op::Popa | Op::Popad if faulted && rest.iter().all(|d| d.what != "rsp" && NAMES.contains(&d.what.as_str())) => {
+            Some("the registers a popa loaded before it faulted".into())
+        }
+        _ => return None,
+    };
+    if first.end == second.end { behind } else { ends_may_differ(case, insn, first, second).map(String::from) }
+}
+
+/// Whether all that differs in memory is the upper half of the frame pointer that an ENTER with a nesting level pushes,
+/// 1 apart like EBP's. It is as far below what it says as the level's pointers take.
+fn is_borrowed_pointer(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) -> bool {
+    let &[low, high] = &changed(case, first, second)[..] else { return false };
+    let half = |o: &Outcome, at: u64| Some(u16::from_le_bytes([o.byte(case, at)?, o.byte(case, at.wrapping_add(1))?]));
+    let stack = Access { seg: Reg::SS, offset: 0, size: 1, write: true };
+    let at = low.wrapping_sub(2);
+    let offset = at.wrapping_sub(accesses::linear(case, first, &stack)) as u16;
+    let (Some(says), Some(a), Some(b)) = (half(first, at), half(first, low), half(second, low)) else { return false };
+    let level = |i: &Insn| match i.operand(1) {
+        Some(Operand::Imm(n)) if i.form() == Form::Enterd_imm16_imm8 => n as u16 & 31,
+        _ => 0,
+    };
+    high == low + 1
+        && matches!(a.wrapping_sub(b), 1 | 0xffff)
+        && insns.iter().map(level).any(|n| n != 0 && says.wrapping_sub(4 * n) == offset)
+}
+
+/// Why the two faults may both be right, at one instruction that both engines stopped at.
+fn ends_may_differ(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome) -> Option<&'static str> {
+    let is = |end: &End, v: u8| matches!(end, End::Vector { vector, .. } if *vector == v);
     let all = accesses(case, insn, first);
     // Whether one of the accesses can raise both.
     let of_one = |a: &Access| {
@@ -62,20 +86,21 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         faults.contains(&first.end) && faults.contains(&second.end)
     };
     if all.iter().any(|a| a.wraps(case, first) && of_one(a)) {
-        return Some("an access that wraps around a 4 GiB segment".into());
+        return Some("an access that wraps around a 4 GiB segment");
     }
     // "Exceptions within each class are implementation-dependent and may vary from processor to processor"
     // (SDM 3A table 7-2, the faults on executing an instruction).
-    if (*a == AC) != (*b == AC) && all.iter().any(of_one) {
-        return Some("whether the alignment check or another fault of the same access comes first".into());
+    if is(&first.end, AC) != is(&second.end, AC) && all.iter().any(of_one) {
+        return Some("whether the alignment check or another fault of the same access comes first");
+    }
+    if insn.op() == Op::Bound {
+        let out = |br: &End, other: &End| is(br, BR) && accesses::is_out_of_one_bound(case, insn, first, other);
+        if out(&first.end, &second.end) || out(&second.end, &first.end) {
+            return Some("a bound that the index is outside of, before the other one is read");
+        }
     }
     let two_reads = matches!(insn.op(), Op::Cmpsb | Op::Cmpsw | Op::Cmpsd | Op::Cmpsq | Op::Bound);
-    (two_reads && can_raise_both(case, first, second, &all, &[])).then(|| "which of an instruction's two reads faults first".into())
-}
-
-/// Whether nothing but the way they ended differs. [`compare`] stops at that, so it is asked again without.
-fn only_ends_differ(case: &Case, first: &Outcome, second: &Outcome) -> bool {
-    compare(case, first, &Outcome { end: first.end.clone(), ..second.clone() }).is_empty()
+    (two_reads && can_raise_both(case, first, second, &all, &[])).then_some("which of an instruction's two reads faults first")
 }
 
 /// Whether each engine's fault is one that some access can raise, or among `more`.
@@ -94,7 +119,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             if amd_checks_the_offset(case, last, first) {
                 return Some("an offset in FS or GS that isn't canonical itself");
             }
-            amd_reads_32_bits(case, last, first).or_else(|| amd_faults_differently(case, last, first, second, differences))
+            amd_reads_32_bits(case, last, first).or_else(|| amd_faults_differently(case, last, first, second))
         });
         why.map(|why| format!("AMD: {why}"))
     })
@@ -137,20 +162,22 @@ fn zen5_copies_old_bytes(case: &Case, insns: &[Insn], first: &Outcome, differenc
 }
 
 /// Faults of the instruction that both engines stopped at.
-fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome) -> Option<&'static str> {
     let End::Vector { vector: a, .. } = &first.end else { return None };
     if first.rip != second.rip {
         return None;
     }
     let is_compare = matches!(insn.op(), Op::Cmpsb | Op::Cmpsw | Op::Cmpsd | Op::Cmpsq | Op::Scasb | Op::Scasw | Op::Scasd | Op::Scasq);
-    if is_compare && (insn.rep() || insn.repne()) && differences.iter().all(|d| d.what == "flags") {
+    let rest = compare(case, first, &Outcome { end: first.end.clone(), ..second.clone() });
+    if is_compare && (insn.rep() || insn.repne()) && !rest.is_empty() && rest.iter().all(|d| d.what == "flags") {
         // Intel restores EFLAGS (SDM 2B, REP); AMD leaves those of the last iteration done. A trap between two iterations
         // (TF) shows them as a fault does.
         let others = rflags::DEFINED & !rflags::RF & !rflags::ARITHMETIC;
         let found = [DB, SS, GP, PF].contains(a) && (first.rflags ^ second.rflags) & others == 0;
+        let found = found && (first.end == second.end || ends_may_differ(case, insn, first, second).is_some());
         return found.then_some("the flags halfway through a repeated compare");
     }
-    if !only_ends_differ(case, first, second) {
+    if !rest.is_empty() {
         return None;
     }
     match insn.op() {
@@ -177,16 +204,10 @@ fn calls_out_of_bounds(case: &Case, insn: &Insn, now: &Outcome) -> bool {
         Some(Operand::Near(to)) => to,
         Some(Operand::Reg(r)) => now.gpr[r.full_register().number()] & (u64::MAX >> (64 - 8 * r.size() as u32)),
         Some(Operand::Mem(_)) => {
-            let Some(from) = accesses(case, insn, now).into_iter().find(|a| !a.write) else { return false };
-            let at = accesses::linear(case, now, &from);
+            let from = accesses(case, insn, now).into_iter().find(|a| !a.write);
             // As an earlier instruction of the case left it.
-            let byte = |at: u64| {
-                let run = now.writes.iter().find(|(from, b)| at.wrapping_sub(*from) < b.len() as u64);
-                run.map(|(from, b)| b[(at - from) as usize]).or_else(|| case.byte(at))
-            };
-            let bytes: Option<Vec<u8>> = (0..from.size).map(|n| byte(at.wrapping_add(n))).collect();
-            let Some(bytes) = bytes else { return false };
-            bytes.iter().rev().fold(0, |all, &b| all << 8 | u64::from(b))
+            let Some(to) = from.and_then(|a| accesses::value(case, now, &a)) else { return false };
+            to
         }
         _ => return false,
     };
@@ -280,6 +301,15 @@ mod tests {
         // bound eax, [ebx] at the end of a page: one bound on each side.
         let bound = "32 user code=6203 rbx=7ffc";
         assert!(why(bound, page(4, 0x7ffc), page(5, 0x8000), same).is_some());
+        // bound ax, [ebx], whose lower bound is 16 and the upper not mapped: only 5 is outside by the lower one alone.
+        let br = || End::Vector { vector: BR, code: None, address: None };
+        let lower = |ax: &str, other| why(&format!("32 user code=666203 rbx=6ffe rax={ax} mem=6ffe:1000"), br(), other, same);
+        assert!(lower("5", page(4, 0x7000)).is_some() && lower("fff0", page(4, 0x7000)).is_some());
+        assert!(lower("10", page(4, 0x7000)).is_none(), "inside");
+        assert!(lower("5", page(4, 0x6ffe)).is_none() && lower("5", page(5, 0x7000)).is_none(), "not the upper bound's fault");
+        // The same with the upper bound, 16, and the lower not mapped, and with the ends the other way round.
+        let upper = |ax: &str| why(&format!("32 kernel code=666203 rbx=7ffe rax={ax} mem=8000:1000"), page(0, 0x7ffe), br(), same);
+        assert!(upper("11").is_some() && upper("10").is_none());
         // mov eax, [rax] has one access.
         assert!(why("64 user code=8b00 rax=7ffe", page(4, 0x7ffe), page(5, 0x8000), same).is_none());
     }
@@ -306,10 +336,26 @@ mod tests {
         assert!(why("64 user code=ff10", fault(GP), fault(GP), wrote(0x47f8)).is_some());
         assert!(why("64 user code=ff10", fault(GP), fault(GP), wrote(0x47f7)).is_none());
         assert!(why("64 user code=ff10", RAN, RAN, wrote(0x47f8)).is_none(), "it ran");
+        // enter 0, 31 in 32-bit code, whose first copied pointer wraps around the stack segment: one CPU pushed EBP before it.
+        let wraps = "32 user code=c800001f rbp=1";
+        assert!(why(wraps, page(4, 0xffff_fffd), fault(SS), wrote(0x47fc)).is_some());
+        assert!(why(wraps, page(4, 0xffff_fffd), fault(SS), wrote(0x4800)).is_none());
+        assert!(why(wraps, page(4, 0xffff_fffd), fault(GP), wrote(0x47fc)).is_none());
         // enter on a 16-bit stack: a borrow from the upper half of EBP and nothing else.
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 0xffff_0000).is_some());
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 0xfffe_0000).is_none());
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 1).is_none());
+        // enter 0, 31 from SP 0: the frame pointer FFFCH is pushed at FF80H, and its upper half has the borrow too.
+        let frame = |at: u64, high: [u8; 2]| {
+            let (case, mut first, mut second) = ends("16 user code=66c800001f", RAN, RAN, same);
+            first.gpr[5] = 0xffff_fffc;
+            second.gpr[5] = 0xfffc;
+            first.writes = vec![(at, vec![0xfc, 0xff, 0xff, 0xff])];
+            second.writes = vec![(at, [vec![0xfc, 0xff], high.to_vec()].concat())];
+            leeway(&case, &first, &second, &compare(&case, &first, &second))
+        };
+        assert!(frame(0xff80, [0, 0]).is_some());
+        assert!(frame(0xff84, [0, 0]).is_none() && frame(0xff80, [1, 1]).is_none());
         // popa
         assert!(why("32 user code=61", page(4, 0), page(4, 0), |o| o.gpr[7] = 1).is_some());
         assert!(why("32 user code=61", page(4, 0), page(4, 0), |o| o.gpr[4] = 1).is_none());
@@ -331,6 +377,9 @@ mod tests {
         assert!(!why("64 user code=ae", page(4, 0), page(4, 0), flags));
         assert!(!why("64 user code=f2ae", page(4, 0), page(4, 0), |o| o.rflags |= rflags::DF));
         assert!(!why("64 user code=f2ae", page(4, 0), page(4, 0), rsp));
+        // repne cmpsb after which both reads fault, each engine naming one, and one that isn't its.
+        let two = "64 user code=f2a6 rcx=5 rsi=7000 rdi=8000";
+        assert!(why(two, page(4, 0x7000), page(5, 0x8000), flags) && !why(two, page(4, 0x7000), page(4, 0x8000), flags));
         // movsxd ax, [rbx] at the end of a page, and not at its end
         assert!(why("64 user code=666303 rbx=6ffe", page(4, 0x7000), RAN, |o| o.rip += 3));
         assert!(!why("64 user code=666303 rbx=6ffe", page(4, 0x7001), RAN, |o| o.rip += 3));

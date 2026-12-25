@@ -174,9 +174,10 @@ impl Case {
 
     /// What a data page holds at `at` before the case runs; `None` where there is none.
     pub fn byte(&self, at: u64) -> Option<u8> {
+        let at = layout::home(at);
         let brought = self.memory.iter().rev().find_map(|(from, bytes)| {
-            let offset = usize::try_from(at.wrapping_sub(*from)).ok()?;
-            bytes.get(offset).copied()
+            let is_here = |n: usize| layout::home(from.wrapping_add(n as u64)) == at;
+            (0..bytes.len()).rev().find(|&n| is_here(n)).map(|n| bytes[n])
         });
         brought.or_else(|| layout::Page::at(at).map(|(n, page)| page.initial(n)[(at - page.linear) as usize]))
     }

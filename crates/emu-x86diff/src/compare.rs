@@ -8,6 +8,7 @@ use emu_x86dec::Mode;
 
 use crate::accesses::{self, Access};
 use crate::case::{Case, FCW, FSW, FTW, MXCSR, NAMES, ST, XMM, hex};
+use crate::layout::home;
 use crate::outcome::{End, Outcome};
 use crate::undefined::{self, Undefined};
 
@@ -73,8 +74,8 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     let undefined = |at: u64| {
         ignore.memory.is_some_and(|m| {
             let a = Access { seg: m.seg, offset: accesses::offset(&m, &first.gpr), size: m.size.into(), write: true };
-            let offset = at.wrapping_sub(accesses::linear(case, first, &a));
-            (if wide { offset } else { offset & address }) < a.size
+            let from = accesses::linear(case, first, &a);
+            (0..a.size).any(|n| home(from.wrapping_add(n) & address) == at)
         })
     };
     if !changed(case, first, second).into_iter().all(undefined) {
@@ -89,7 +90,7 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     out
 }
 
-/// The addresses of the bytes two outcomes of `case` leave different.
+/// The addresses of the bytes two outcomes of `case` leave different, as [`crate::layout::PAGES`] has them.
 pub fn changed(case: &Case, first: &Outcome, second: &Outcome) -> Vec<u64> {
     if first.writes == second.writes {
         return Vec::new();
@@ -194,6 +195,11 @@ mod tests {
         assert!(compare(&case, &a, &wrote(0x4001)).is_empty());
         assert_eq!(names(&case, &a, &wrote(0x4002)), ["memory"]);
         assert_eq!(names(&case, &a, &wrote(0x3fff)), ["memory"]);
+        // The last page, by an address below 4 GiB.
+        let low = Outcome { gpr: [0x1f_f000; 16], ..a.clone() };
+        let wrote = |at| Outcome { writes: vec![(at, vec![!case.byte(at).unwrap_or(0)])], ..low.clone() };
+        assert!(compare(&case, &low, &wrote(0x7fff_ffff_f001)).is_empty());
+        assert_eq!(names(&case, &low, &wrote(0x7fff_ffff_f002)), ["memory"]);
     }
 
     #[test]
