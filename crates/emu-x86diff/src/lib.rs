@@ -33,3 +33,4 @@ pub mod rng;
 pub mod shrink;
 pub mod undefined;
 pub mod values;
+pub mod vectors;

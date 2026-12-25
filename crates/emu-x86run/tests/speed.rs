@@ -144,8 +144,15 @@ fn speed_of_the_runtime() {
         remote.clear_write_tags(black_box(0x5000));
         black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
-    // The x87 registers, untouched in all of the above: used by the guest, and by the host between two runs.
-    let uses = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    // The x87 registers, untouched in all of the above. As a reset leaves them, which isn't their initial state (SDM volume 3A,
+    // table 10-1): a control word of 40h.
+    rig.area.state().fpu.0[..2].copy_from_slice(&[0x40, 0]);
+    measure("in and out, with the x87 registers as after a reset, unused", 20_000, || {
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
+    });
+    initial_x87(&mut rig);
+    // Used by the guest, and by the host between two runs.
+    let uses = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
     measure("in and out, when the guest uses the x87 registers", 20_000, || {
         black_box(rig.area.run(&rig.code, &rig.memory, &one, uses));
     });

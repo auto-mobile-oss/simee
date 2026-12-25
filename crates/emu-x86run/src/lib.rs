@@ -1,11 +1,11 @@
 //! The host side of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 1, 2, 4 and
 //! 8): the memory that holds translated code, each vCPU's area, entering and leaving translated code,
 //! and the host faults that are the guest's. x86-64 Linux only; it builds on every host, and
-//! elsewhere [`CodeMemory::new`] and [`Area::new`] answer [`Error::Unavailable`].
+//! elsewhere [`CodeMemory::new`], [`Area::new`] and [`Vector::new`] answer [`Error::Unavailable`].
 //!
 //! All of the translator's `unsafe` is here. What it can't check is the code it is given: the bytes
-//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made, and the patches what
-//! the cache asked for. `emu_x86gen`'s crate description is the contract between that code and this crate.
+//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made for the model that the [`Area`] was made for, and
+//! the patches what the cache asked for ([`Vector`] checks its own). `emu_x86gen`'s crate description is the contract between that code and this crate.
 //!
 //! Who owns what, which is most of why this is sound:
 //!
@@ -19,6 +19,7 @@
 mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
+mod counter;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod elsewhere;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -33,15 +34,19 @@ mod ram;
 mod second;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sys;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod vector;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
+pub use counter::Counter;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub use elsewhere::{Area, CodeMemory, Remote};
-pub use ram::{HostPage, Memory};
+pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
+pub use ram::{HostPage, Memory, aligned_pieces};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use vector::{Vector, sha_aes};
 
 use emu_x86cache::BlockId;
 use emu_x86cpu::Exception;
@@ -60,6 +65,11 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
     /// No TLB entry allows this access, by the instruction at RIP. After [`Area::insert`], [`Area::resume`].
+    ///
+    /// Where the page tables don't allow it either, have the interpreter run the instruction, and don't raise the #PF that the
+    /// walk found: generated code looks for the page before anything else, but CPUs raise the #GP of an operand that isn't
+    /// aligned and the #MF of an x87 exception that waits first, and an x87 store that raises an exception doesn't access
+    /// memory at all.
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it. `from` is the exit, when it was one that
     /// can be linked.
@@ -79,6 +89,17 @@ pub trait Blocks {
     fn point(&self, host: u32) -> Option<(Key, Point)>;
     /// The block that holds `host`, for [`Left::NoBlock`]. `None` leaves the exit unlinked.
     fn block(&self, host: u32) -> Option<BlockId>;
+    /// The guest accesses `va`, and `area` has no entry for it. True when [`Area::insert`] was called with one that allows
+    /// it: the access is made again, at a fraction of what leaving and [`Area::resume`] cost. Otherwise, or when it misses
+    /// again right away, [`Area::run`] answers [`Left::Miss`].
+    ///
+    /// `host` is where the block is. When the answer is true it goes on, so one that must not run any more has to leave.
+    ///
+    /// `area`'s RIP and arithmetic flags aren't exact here; what a page walk asks for is. The vCPU stays in translated code as
+    /// far as `emu_x86cache::Grace` is concerned.
+    fn fill(&self, _area: &mut Area, _host: u32, _va: u64, _access: Access) -> bool {
+        false
+    }
 }
 
 /// The bits of the request word that this crate uses itself. [`Remote::request`] takes the others.

@@ -3,9 +3,8 @@
 //! block and the runtime to find the guest instruction behind a fault. It emits bytes and runs none, so
 //! it builds and is tested on every host.
 //!
-//! [`generate`] translates 64-bit integer code. A block ends before an instruction it doesn't know, with a call
-//! of [`area::stub::INTERPRET`]. Not built yet: vector and x87 instructions (`vector.rs`), and one check for
-//! several accesses (`group.rs`).
+//! [`generate`] translates 64-bit code: integer, SSE, MMX and x87 instructions. A block ends before an instruction it
+//! doesn't know, with a call of [`area::stub::INTERPRET`]. Not built yet: one check for several accesses (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -46,11 +45,16 @@
 //! | [`POLL`](area::stub::POLL) | `call` | | | with everything as it was |
 //! | [`INTERPRET`](area::stub::INTERPRET) | `call` | | | never |
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
+//! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
-//! flags are lost, except that `POLL` gives the flags back.
+//! flags are lost, except that `POLL` gives the flags back and `X87` gives back all three.
+//!
+//! **The CPU has the guest's x87 and MMX registers only after `X87`**: a block calls it before its first instruction that uses
+//! them, whatever ran before the block. They then stay to the block's end, also when a call of `MISS` or `POLL` comes back. So a guest
+//! that doesn't use them doesn't pay for them when it goes in and out.
 //!
 //! ## Memory
 //!
@@ -114,7 +118,7 @@
 //!   that guest instruction; it runs again from its start, by the interpreter or as a new block.
 //! - Points are needed where `MISS`, `POLL` or `INTERPRET` is called, at each access through the kept
 //!   entry, and at each host instruction that can raise #DE, #XM, #MF or a misaligned operand's #GP.
-//!   `EXIT` and `INDIRECT` need none: RIP is r11, and the flags are the host's.
+//!   `EXIT` and `INDIRECT` need none: RIP is r11, and the flags are the host's. `X87` always comes back.
 //! - [`FlagsAt::Host`] means the host's flags as they are at the faulting instruction or at the `call`. After a
 //!   check has compared they are no longer the guest's.
 //! - [`FlagsAt::Saved`] means [`area::SAVED_FLAGS`], in the form `lahf` and `seto al` give:
@@ -284,6 +288,7 @@ pub fn generate_counting(
         flags: Flags::HOST,
         guest: 0,
         kept: false,
+        x87: false,
         cold: Vec::with_capacity(16),
     };
     let mut ended = false;
@@ -318,7 +323,8 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
         let bytes = &source[at..];
         let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
             let raw = Raw::new(&bytes[..insn.len()]);
-            Some(Decoded { insn, raw, shape: Shape::new(&insn, &raw)?, flags_wanted: true })
+            let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
+            Some(Decoded { insn, raw, shape, flags_wanted: true })
         });
         let Some(d) = decoded else {
             unknown = true;
@@ -353,6 +359,8 @@ struct Gen<'a> {
     guest: u16,
     /// Its last check used the entry kept for the stack.
     kept: bool,
+    /// The block has called [`area::stub::X87`].
+    x87: bool,
     cold: Vec<OutOfLine>,
 }
 
@@ -361,6 +369,9 @@ impl Gen<'_> {
     fn point(&mut self) {
         let flags = self.flags.record();
         debug_assert!(flags.is_some(), "a point without a record of the flags");
+        if flags == Some(FlagsAt::Host) {
+            flags::needed(&self.asm);
+        }
         self.points.push(Point { host: self.asm.here(), guest: self.guest, flags: flags.unwrap_or(FlagsAt::Host) });
     }
 }
@@ -398,6 +409,8 @@ pub mod area {
         pub const EXIT: usize = 0x898;
         /// A jump to an address in r11.
         pub const INDIRECT: usize = 0x8a0;
+        /// The guest's x87 registers have to be in the CPU.
+        pub const X87: usize = 0x8b0;
     }
 
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.

@@ -13,6 +13,9 @@ const HOST_ONLY: &[u8] = &[0x48, 0xc1, 0xe2, 3];
 const PUT_OFF: &[u8] = &[0x48, 0x39, 0xc8];
 /// `sub rcx, rsi`: flags a point has no name for.
 const NAMELESS: &[u8] = &[0x48, 0x29, 0xf1];
+/// `sub rcx, rsi` and `mov rdx, [rbx]`, whose check takes the host's: they are to be had from the registers only, and a point
+/// still has no name for them.
+const RECOMPUTED: &[u8] = &[0x48, 0x29, 0xf1, 0x48, 0x8b, 0x13];
 /// `adc ebx, ebx` and a `hlt`, which reads them and ends the block.
 const READS: &[u8] = &[0x11, 0xdb, 0xf4];
 
@@ -21,23 +24,27 @@ fn every(mut f: impl FnMut(&[u8])) {
     let prefixes: [&[u8]; 9] = [&[], &[0x66], &[0xf3], &[0xf2], &[0xf0], &[0x64], &[0x65], &[0x67], &[0xf0, 0x66]];
     for prefix in prefixes {
         for rex in [0, 0x40, 0x48, 0x4f, 0x45] {
-            for map in 0..3 {
+            for map in 0..4 {
                 for opcode in 0..=255u8 {
                     let special = matches!(opcode, 0x0f | 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
-                    if map == 0 && special || map == 2 && opcode < 0xf0 {
+                    if map == 0 && special {
                         continue;
                     }
                     let all = prefix.is_empty() && (rex == 0 || rex == 0x4f);
                     for modrm in (0..=255u8).filter(|m| all || m % 15 == 0 || matches!(m, 4 | 5 | 0xc4 | 0xe0)) {
-                        let mut bytes = prefix.to_vec();
-                        if rex != 0 {
-                            bytes.push(rex);
+                        // SIB with an index and a base, and with RSP or R12 alone: a stack access goes through the kept entry.
+                        let sibs: &[u8] = if modrm < 0xc0 && modrm & 7 == 4 { &[0x8c, 0x24] } else { &[0x8c] };
+                        for sib in sibs {
+                            let mut bytes = prefix.to_vec();
+                            if rex != 0 {
+                                bytes.push(rex);
+                            }
+                            bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38], &[0x0f, 0x3a]][map]);
+                            // Then a displacement or a constant.
+                            bytes.extend([opcode, modrm, *sib, 0x10, 2, 3, 4, 5, 6, 7, 8]);
+                            bytes.truncate(15);
+                            f(&bytes);
                         }
-                        bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38]][map]);
-                        // SIB with an index and base, then a displacement or a constant.
-                        bytes.extend([opcode, modrm, 0x8c, 0x10, 2, 3, 4, 5, 6, 7, 8]);
-                        bytes.truncate(15);
-                        f(&bytes);
                     }
                 }
             }
@@ -50,7 +57,7 @@ fn every_block_keeps_the_rules() {
     let mut blocks = 0;
     every(|bytes| {
         let key = user();
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, bytes, key.pc) else { return };
+        let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, bytes, key.pc) else { return };
         let own = &bytes[..insn.len()];
         if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
             assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");
@@ -58,7 +65,7 @@ fn every_block_keeps_the_rules() {
                 assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
             }
         }
-        for before in [HOST_ONLY, PUT_OFF, NAMELESS] {
+        for before in [HOST_ONLY, PUT_OFF, NAMELESS, RECOMPUTED] {
             let source = [before, own, READS].concat();
             let key = if blocks % 2 == 0 { user() } else { kernel() };
             let (unit, _) = block(&key, &source).expect("the first instruction is known");

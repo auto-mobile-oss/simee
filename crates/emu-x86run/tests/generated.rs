@@ -5,17 +5,17 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
-use emu_x86dec::{Insn, Mode, Model, Op, decode};
+use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
-use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector, sha_aes};
 
 /// Where a program and its data are.
 #[derive(Clone, Copy, Debug)]
@@ -74,11 +74,12 @@ struct World {
     ram: Arc<GuestRam>,
     place: Place,
     user: bool,
+    vector: Vector,
 }
 
 impl World {
     fn new() -> World {
-        World { ram: ram(), place: LOW, user: true }
+        World { ram: ram(), place: LOW, user: true, vector: Vector::new(&offered()).expect("stub memory") }
     }
 
     /// Who may use a data page, by its number. `None` where there is none.
@@ -129,8 +130,15 @@ impl Env for World {
         }
         Ok(())
     }
-    fn update(&mut self, s: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         self.find(s, at, by, true, size)?;
         let mut bytes = [0; 16];
         self.read(s, at, by, &mut bytes[..size])?;
@@ -163,23 +171,19 @@ impl Env for World {
     fn tsc(&mut self) -> u64 {
         unreachable!()
     }
+    fn set_tsc_offset(&mut self, _: u64) {
+        unreachable!()
+    }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }
-    fn vector(&mut self, _: &mut CpuState, _: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        unreachable!()
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.vector.run(s, insn, memory)
     }
 }
 
-/// The interpreter, and `stac` and `clac`, which are a system instruction's piece (SDM 2B, STAC). Only ring 0 has them here.
 fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exception> {
-    match insn.op() {
-        Op::Stac => s.rflags |= rflags::AC,
-        Op::Clac => s.rflags &= !rflags::AC,
-        _ => return emu_x86interp::step(s, world, insn).map(|_| ()),
-    }
-    s.rip = insn.next_pc();
-    Ok(())
+    emu_x86interp::step(s, world, insn).map(|_| ())
 }
 
 /// A program: its instructions with their addresses, and where it ends.
@@ -195,7 +199,7 @@ impl Program {
         let bytes = parts.concat();
         let (mut insns, mut order, mut pc) = (HashMap::new(), Vec::new(), at);
         while pc < at + bytes.len() as u64 {
-            let insn = decode(&Model::ANDROID, Mode::Bits64, &bytes[(pc - at) as usize..], pc).expect("an instruction");
+            let insn = decode(&offered(), Mode::Bits64, &bytes[(pc - at) as usize..], pc).expect("an instruction");
             order.push(pc);
             pc += insn.len() as u64;
             insns.insert(order[order.len() - 1], insn);
@@ -225,7 +229,8 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
         let may = undefined_flags_in(&s, insn);
         let before = s.clone();
         if let Err(e) = step(&mut s, world, insn) {
-            return Ok((End { state: before, fault: Some(e) }, undefined));
+            // #XM leaves MXCSR's flags of it.
+            return Ok((End { state: CpuState { fpu: s.fpu, ..before }, fault: Some(e) }, undefined));
         }
         // A shift by nothing defines nothing.
         let wrote = if may == 0 && s.rflags == before.rflags { 0 } else { f.written | f.cleared | f.set };
@@ -256,6 +261,16 @@ fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
         _ => u64::MAX,
     };
     undefined_result(s, insn, source & mask)
+}
+
+/// What a guest is offered on this CPU.
+fn offered() -> Model {
+    if sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
+}
+
+fn amd() -> bool {
+    static AMD: OnceLock<bool> = OnceLock::new();
+    *AMD.get_or_init(|| std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|info| info.contains("AuthenticAMD")))
 }
 
 struct Entered {
@@ -319,7 +334,7 @@ impl Cpu {
     fn new() -> Cpu {
         let world = World::new();
         Cpu {
-            area: Area::new().expect("an area"),
+            area: Area::new(&offered()).expect("an area"),
             code: CodeMemory::new(CACHE).expect("code memory"),
             memory: Memory::new(world.ram.clone()),
             world,
@@ -332,10 +347,10 @@ impl Cpu {
     fn translate(&mut self, key: Key, source: &[u8]) -> Option<Block> {
         let mut unit = Unit::default();
         let page = &source[..source.len().min(4096 - (key.pc & 4095) as usize)];
-        generate(HostCpu::default(), &Model::ANDROID, &key, Some(self.world.place.number(key.pc)), page, &mut unit).ok()?;
+        generate(HostCpu::default(), &offered(), &key, Some(self.world.place.number(key.pc)), page, &mut unit).ok()?;
         let mut left = &page[..usize::from(unit.source_len)];
         let mut count = 0;
-        while let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, left, 0) {
+        while let Ok(insn) = decode(&offered(), Mode::Bits64, left, 0) {
             (left, count) = (&left[insn.len()..], count + 1);
         }
         self.seen.full += u64::from(count == 64);
@@ -463,15 +478,22 @@ impl Cpu {
                     assert_eq!(own, e, "{insn:?}");
                     self.seen.exceptions += 1;
                 }
-                Some(End { state: before, fault: Some(e) })
+                Some(End { state: CpuState { fpu: s.fpu, ..before }, fault: Some(e) })
             }
             Ok(_) => {
-                assert!(matches!(left, None | Some(Left::Interpret)), "{left:?} for {insn:?}, which doesn't fault");
+                let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
+                assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
                 *self.area.state() = s;
                 None
             }
         }
     }
+}
+
+/// Whether an x87 store has just been held back by an exception: it touched no memory (SDM 1, 8.5.1), where generated
+/// code looked for its page first.
+fn held_back(s: &CpuState, insn: &Insn) -> bool {
+    matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
 /// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode, or its operand is
@@ -491,6 +513,13 @@ fn refused(insn: &Insn) -> bool {
 
 /// An instruction the generator takes.
 fn instruction(r: &mut Random) -> Vec<u8> {
+    if r.one_in(40) {
+        // ldmxcsr and stmxcsr, off RSP or another register: one opcode of a great many, and the translator's own code for the
+        // first takes the host's flags. `compare` has values for it in memory.
+        let (to, reg) = ([0x44, 0x46][r.below(2) as usize], [0x10, 0x18][r.below(2) as usize]);
+        let (sib, disp) = ((to & 7 == 4).then_some(0x24), 8 * r.below(8) as u8);
+        return [0x0f, 0xae, to | reg].into_iter().chain(sib).chain([disp]).collect();
+    }
     loop {
         let mut b = Vec::new();
         match r.below(20) {
@@ -507,10 +536,15 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         }
         match r.below(5) {
             0 | 1 => b.push(0x0f),
-            2 if r.one_in(10) => b.extend([0x0f, 0x38]),
+            2 if r.one_in(4) => b.extend([0x0f, 0x38]),
+            3 if r.one_in(6) => b.extend([0x0f, 0x3a]),
+            // x87
+            4 if r.one_in(5) => b.push(0xd8 | r.below(8) as u8),
             _ => {}
         }
-        b.push(r.next() as u8);
+        if b.last().is_none_or(|b| b & 0xf8 != 0xd8) {
+            b.push(r.next() as u8);
+        }
         // ModRM: a register, or memory not far from one.
         let modrm = r.next() as u8;
         b.push(if modrm >> 6 == 2 && !r.one_in(8) { modrm & 0x7f } else { modrm });
@@ -522,13 +556,33 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         b.push(small[r.below(small.len() as u64) as usize]);
         b.extend(if r.one_in(3) { [0, 0, 0, 0, 0, 0, 0] } else { r.next().to_le_bytes()[..7].try_into().expect("7 bytes") });
         b.truncate(15);
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, &b, CODE) else { continue };
+        let Ok(insn) = decode(&offered(), Mode::Bits64, &b, CODE) else { continue };
         b.truncate(insn.len());
-        let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2) };
-        if generate(HostCpu::default(), &Model::ANDROID, &key, None, &b, &mut Unit::default()).is_ok() {
+        // An AMD CPU takes a misaligned operand, which Intel's and the interpreter refuse; `x86-diff` compares those.
+        if insn.mem().is_some() && insn.form().cpuid_features().contains(&Feature::SHA) && amd() {
+            continue;
+        }
+        let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
+        if generate(HostCpu::default(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
             return b;
         }
     }
+}
+
+/// Three in a row that random programs hardly ever have: `sub` or `add` of two registers, a load that takes the host's flags,
+/// and a stack access, before which they are computed again. What it does with them itself, the rest of the program sees.
+fn put_back(r: &mut Random, parts: &mut [Vec<u8>]) {
+    let at = r.below(parts.len() as u64 - 2) as usize;
+    let to = [0, 1, 2, 3, 5, 6, 7][r.below(7) as usize];
+    let load = [0, 1, 2, 3, 5, 7][r.below(6) as usize];
+    let op = [0x01, 0x29][r.below(2) as usize];
+    parts[at] = vec![0x48, op, 0xc0 | (r.below(8) as u8) << 3 | to];
+    // mov load, [rsi]
+    parts[at + 1] = vec![0x48, 0x8b, load << 3 | 6];
+    // ldmxcsr, stmxcsr; add [rsp + x], eax; mov [rsp + x], eax; movaps xmm0, [rsp + x]; cmovz eax, [rsp + x]
+    let own: [&[u8]; 6] =
+        [&[0x0f, 0xae, 0x54], &[0x0f, 0xae, 0x5c], &[0x01, 0x44], &[0x89, 0x44], &[0x0f, 0x28, 0x44], &[0x0f, 0x44, 0x44]];
+    parts[at + 2] = [own[r.below(6) as usize], &[0x24, 8 * r.below(8) as u8]].concat();
 }
 
 /// Puts jumps, calls and returns between the instructions, most of them to instructions.
@@ -561,11 +615,44 @@ fn joined(r: &mut Random, parts: &mut [Vec<u8>], start: u64) {
     }
 }
 
+/// Registers for SSE and x87: numbers near each other, zeros, denormals, infinities and NaNs. Each rounding mode, FTZ
+/// and DAZ, and mostly every exception masked.
+fn floats(r: &mut Random, image: &mut [u8; 512]) {
+    let mut few = |one_in: u64| if r.one_in(one_in) { r.next() } else { 0 };
+    let masks = (few(6), few(6));
+    let control = 0x37f & !(masks.0 as u16 & 0x3f) | (r.next() as u16 & 0xf00);
+    image[..2].copy_from_slice(&control.to_le_bytes());
+    // TOP, and which registers hold something.
+    image[2..4].copy_from_slice(&((r.below(8) as u16) << 11).to_le_bytes());
+    image[4] = [0, 0xff, r.next() as u8][r.below(3) as usize];
+    let mxcsr = 0x1f80 & !((masks.1 as u32 & 0x3f) << 7) | (r.below(4) as u32) << 13 | [0, 0, 0x8000, 0x40, 0x8040][r.below(5) as usize];
+    image[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+    for at in (32..160).step_by(16) {
+        let mantissa = [1 << 63, 1 << 63 | r.next(), 3 << 62, r.next(), 0][r.below(5) as usize];
+        let exponent = [0x3fff, 0x3fff + r.below(70), 0x7fff, 0, r.next() & 0x7fff][r.below(5) as usize] as u16;
+        image[at..at + 8].copy_from_slice(&mantissa.to_le_bytes());
+        image[at + 8..at + 10].copy_from_slice(&(exponent | (r.next() as u16 & 0x8000)).to_le_bytes());
+    }
+    for at in (160..416).step_by(8) {
+        let sign = r.next() & (1 << 63 | 1 << 31);
+        let any = r.next();
+        let value = match r.below(8) {
+            0 => 0,
+            1 => any,
+            2 => (1.0 + any as f64 / 2f64.powi(60)).to_bits(),
+            3 => [f64::INFINITY.to_bits(), 0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001, any >> 12][(any & 3) as usize],
+            4 => [0x7f80_0000_7f80_0001, 0x7fc0_0001_0000_0001, 0x0040_0000_007f_ffff, 0x7f7f_ffff_0080_0000][(any & 3) as usize],
+            _ => 0x3f80_0000_3f80_0000 + (any & 0x03ff_ffff_03ff_ffff),
+        };
+        image[at..at + 8].copy_from_slice(&(value ^ sign).to_le_bytes());
+    }
+}
+
 /// Has the operands at known places, relative to RIP or not, name data. A `nop` for one that can't reach it.
 fn aimed(r: &mut Random, parts: &mut [Vec<u8>], start: u64, data: Range<u64>) {
     let mut at = start;
     for part in parts {
-        let here = |b: &[u8]| decode(&Model::ANDROID, Mode::Bits64, b, at).ok();
+        let here = |b: &[u8]| decode(&offered(), Mode::Bits64, b, at).ok();
         let old = here(part).expect("an instruction");
         if old.mem().is_some_and(|m| m.base.is_none() && m.index.is_none()) {
             let to = data.start + r.below(data.end - data.start);
@@ -594,7 +681,8 @@ fn state(r: &mut Random, place: Place) -> CpuState {
     s.seg[seg::CS] = Segment { attrs: 0xa09b | dpl, ..data };
     s.msr.efer = efer::LMA | efer::LME;
     s.cr0 = cr0::PE | cr0::PG | cr0::WP;
-    s.cr4 = cr4::SMAP | cr4::OSFXSR;
+    s.cr4 = cr4::SMAP | cr4::OSFXSR | if r.one_in(8) { 0 } else { cr4::OSXMMEXCPT };
+    floats(r, &mut s.fpu.0);
     s.rflags = rflags::ONE | rflags::IF | r.next() & rflags::ARITHMETIC | if !user && r.one_in(2) { rflags::AC } else { 0 };
     for reg in &mut s.gpr {
         *reg = match r.below(8) {
@@ -621,17 +709,26 @@ fn data(ram: &GuestRam) -> Vec<u8> {
     all
 }
 
-/// Runs one program both ways and compares.
-fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], start: &CpuState, fill: u64, random: &mut Random) {
+/// Runs one program both ways and compares. The fault it ended with, if any.
+fn compare(
+    cpu: &mut Cpu,
+    other: &mut World,
+    place: Place,
+    parts: &[Vec<u8>],
+    start: &CpuState,
+    fill: u64,
+    random: &mut Random,
+) -> Option<Exception> {
     (cpu.world.place, other.place) = (place, place);
     let mut memory = Vec::new();
     let mut r = Random(fill);
-    // Data that is often an address or small, like the registers.
+    // Data that is often an address or small, like the registers, or two values for MXCSR.
     while memory.len() < (PAGES as usize) << 12 {
-        let v = match r.below(4) {
+        let v = match r.below(5) {
             0 => place.data + r.below(PAGES * 4096),
             1 => r.below(256),
             2 => place.code,
+            3 => 0x1f80_0000_1f80 | r.next() & 0xe07f_0000_e07f,
             _ => r.next(),
         };
         memory.extend(v.to_le_bytes());
@@ -643,7 +740,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
         let program = Program::new(parts, start.rip);
         match interpret(other, &program, start.clone()) {
             Ok((end, undefined)) => break (program, end, undefined),
-            Err(0) => return,
+            Err(0) => return None,
             // As many parts as are whole.
             Err(n) => {
                 let end = program.order[n] - start.rip;
@@ -660,7 +757,12 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
     };
     cpu.world.ram.write(16 << 12, &memory).expect("in RAM");
     let got = cpu.run(&program, start, random);
-    let known = |s: &CpuState| CpuState { rflags: s.rflags & !undefined, ..s.clone() };
+    let known = |s: &CpuState| {
+        let mut s = CpuState { rflags: s.rflags & !undefined, ..s.clone() };
+        // The x87's pointers to its last instruction and operand, which translated code has none of.
+        s.fpu.0[6..24].fill(0);
+        s
+    };
     let show = || {
         let list: Vec<String> = parts.iter().map(|p| format!("{p:02x?}")).collect();
         format!("{place:x?} fill {fill:#x}\nfrom {:x?} flags {:#x}\n{}", start.gpr, start.rflags, list.join("\n"))
@@ -679,6 +781,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], st
     let (a, b) = (data(&cpu.world.ram), data(&other.ram));
     let wrong: BTreeSet<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
     assert!(wrong.is_empty(), "memory at {wrong:x?}\n{}", show());
+    got.fault
 }
 
 /// `count` programs, or as many times that as `EMU_X86_PROGRAMS` says, for a longer look.
@@ -689,6 +792,9 @@ fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
     for n in 0..count {
         let mut r = Random(seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let mut parts: Vec<Vec<u8>> = (0..1 + r.below(len)).map(|_| instruction(&mut r)).collect();
+        if parts.len() > 2 && r.one_in(4) {
+            put_back(&mut r, &mut parts);
+        }
         let place = PLACES[r.below(PLACES.len() as u64) as usize];
         let mut start = state(&mut r, place);
         if r.one_in(4) {
@@ -743,6 +849,67 @@ fn a_shift_by_nothing_keeps_the_flags_before_it() {
     }
 }
 
+/// `ldmxcsr` looks at the value with the host's flags. Those of a `sub` or an `add` that nothing has stored are put back there
+/// for its record just before, when it uses the page that the last access did.
+#[test]
+fn ldmxcsr_leaves_the_flags_before_it() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(9);
+    let mut faults = 0;
+    // sub rax, 8; add rax, rcx
+    for maker in [vec![0x48, 0x83, 0xe8, 8], vec![0x48, 0x01, 0xc8]] {
+        for a in [1, 8, 9, u64::MAX, 1 << 63] {
+            for mxcsr in [0x1f80u32, 0x1_0000] {
+                let mut s = state(&mut r, LOW);
+                s.fpu.0[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+                (s.gpr[0], s.gpr[1], s.gpr[3], s.gpr[4]) = (a, 1, LOW.data, LOW.data + 0x1800);
+                // mov dword ptr [rsp - 8], mxcsr; the maker; mov rdx, [rbx]; ldmxcsr [rsp - 8]; setz cl
+                let put = [&[0xc7, 0x44, 0x24, 0xf8][..], &mxcsr.to_le_bytes()].concat();
+                let load = [vec![0x48, 0x8b, 0x13], vec![0x0f, 0xae, 0x54, 0x24, 0xf8], vec![0x0f, 0x94, 0xc1]];
+                let parts = [vec![put, maker.clone()], load.to_vec()].concat();
+                let fault = compare(&mut cpu, &mut other, LOW, &parts, &s, 1, &mut r);
+                assert_eq!(fault, (mxcsr > 0xffff).then(|| Exception::protection(0)), "{mxcsr:#x}");
+                faults += u32::from(fault.is_some());
+            }
+        }
+    }
+    assert_eq!(faults, 10);
+}
+
+/// Generated code looks for the page first, and leaves for it. What the CPU looks at before that is the fault all the same:
+/// an operand that isn't aligned, and an x87 exception that waits.
+#[test]
+fn a_page_that_is_missing_is_not_the_first_fault() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(10);
+    let (missing, waits) = (LOW.data + 0x2000, 0x8084);
+    let page = |at| Exception::page_fault(if at { 4 } else { 0 }, missing);
+    for _ in 0..20 {
+        // movaps xmm0, [rbx]; addps xmm0, [rbx]; movups xmm0, [rbx]; movq mm0, [rbx]; paddb mm0, [rbx]; fld dword ptr [rbx]
+        let cases: [(&[u8], u64, u16, Option<Exception>); 9] = [
+            (&[0x0f, 0x28, 0x03], 4, 0, Some(Exception::protection(0))),
+            (&[0x0f, 0x58, 0x03], 4, 0, Some(Exception::protection(0))),
+            (&[0x0f, 0x28, 0x03], 0, 0, None),
+            (&[0x0f, 0x28, 0x03], 0, waits, None),
+            (&[0x0f, 0x10, 0x03], 0, 0, None),
+            (&[0x0f, 0x6f, 0x03], 0, 0, None),
+            (&[0x0f, 0x6f, 0x03], 0, waits, Some(Exception::x87())),
+            (&[0x0f, 0xfc, 0x03], 0, waits, Some(Exception::x87())),
+            (&[0xd9, 0x03], 0, waits, Some(Exception::x87())),
+        ];
+        for (code, off, status, expect) in cases {
+            let mut s = state(&mut r, LOW);
+            s.gpr[3] = missing + off;
+            // Division by zero, unmasked.
+            s.fpu.0[..2].copy_from_slice(&0x37bu16.to_le_bytes());
+            s.fpu.0[2..4].copy_from_slice(&status.to_le_bytes());
+            let fault = compare(&mut cpu, &mut other, LOW, &[code.to_vec()], &s, 1, &mut r);
+            assert_eq!(fault, Some(expect.unwrap_or_else(|| page(s.cpl() == 3))), "{code:02x?} at {off} with {status:#x}");
+        }
+    }
+    assert!(cpu.seen.misses >= 180, "{:?}", cpu.seen);
+}
+
 /// Every way flags are made, with up to two instructions that keep them or lose what they could be had from, and
 /// every way out of a block, where they are the host's again. Random programs seldom have the three together.
 #[test]
@@ -766,8 +933,8 @@ fn flags_get_to_the_end_of_a_block() {
         &[0x4d, 0x29, 0xda],
     ];
     // Nothing; mov edi, [rsi]; mov [rsi], edi; mov edi, [rsp + 8]; push rdi; pop rdi; mov eax, edi; lea rbx, [rbx + 1];
-    // cmovz edi, ebx
-    let between: [&[u8]; 9] = [
+    // cmovz edi, ebx; ldmxcsr [rsp - 8], which faults on some values; paddb mm0, mm1
+    let between: [&[u8]; 11] = [
         &[],
         &[0x8b, 0x3e],
         &[0x89, 0x3e],
@@ -777,6 +944,8 @@ fn flags_get_to_the_end_of_a_block() {
         &[0x89, 0xf8],
         &[0x48, 0x8d, 0x5b, 1],
         &[0x0f, 0x44, 0xfb],
+        &[0x0f, 0xae, 0x54, 0x24, 0xf8],
+        &[0x0f, 0xfc, 0xc1],
     ];
     // ret; ret 8; jmp [rsi + 16]; call [rsi + 16]; jmp rbp; call rbp; call, jmp and jz to what follows; mov [rdx], edi,
     // which faults
@@ -942,6 +1111,13 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     for &(n, v) in gpr {
         s.gpr[n] = v;
     }
+    // Everything masked, 1.0 in every XMM register's lanes and in the x87's.
+    s.fpu.0.fill(0);
+    s.fpu.0[..2].copy_from_slice(&0x37fu16.to_le_bytes());
+    s.fpu.0[4] = 0xff;
+    s.fpu.0[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+    s.fpu.0[32..160].as_chunks_mut::<16>().0.iter_mut().for_each(|r| r[7..10].copy_from_slice(&[0x80, 0xff, 0x3f]));
+    s.fpu.0[160..416].as_chunks_mut::<4>().0.iter_mut().for_each(|r| *r = 1f32.to_le_bytes());
     for n in 0..16u64 {
         // A chain through the pages, at another place in each.
         let (at, next) = (n * 4096 + n * 64, (n + 1) % 16);
@@ -1054,6 +1230,41 @@ fn speed_of_generated_code() {
     // mov rdx, [rsp + 8n]
     let one: Vec<u8> = (0..8).flat_map(|n| [0x48, 0x8b, 0x54, 0x24, n * 8]).collect();
     looped("loads from the stack", &one, 8, "a load");
+    // The same instructions, sixteen a turn, in a loop of the test's own: what they cost without a translator.
+    macro_rules! native {
+        ($insns:literal) => {{
+            let one = || {
+                let start = std::time::Instant::now();
+                // SAFETY: registers only, all of them named.
+                unsafe {
+                    std::arch::asm!("fninit", "fld1", "fld1", "2:", ".rept 16", $insns, ".endr", "dec rcx", "jnz 2b", "fninit",
+                        inout("rcx") TURNS => _, inout("xmm0") 0f64 => _, inout("xmm1") 0f64 => _,
+                        out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                        out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _);
+                }
+                start.elapsed().as_nanos() as f64 / (TURNS * 16) as f64
+            };
+            let ns = (0..9).map(|_| one()).fold(f64::MAX, f64::min);
+            println!("natively\t{ns:.2} ns\t{:.1} cycles each: {}", ns / cycle(), $insns);
+        }};
+    }
+    looped("addps xmm0, xmm1", &[0x0f, 0x58, 0xc1].repeat(16), 16, "each");
+    native!("addps xmm0, xmm1");
+    looped("pshufb xmm0, xmm1", &[0x66, 0x0f, 0x38, 0x00, 0xc1].repeat(16), 16, "each");
+    native!("pshufb xmm0, xmm1");
+    looped("fadd st, st(1)", &[0xd8, 0xc1].repeat(16), 16, "each");
+    native!("fadd st, st(1)");
+    if sha_aes() {
+        looped("aesenc xmm0, xmm1", &[0x66, 0x0f, 0x38, 0xdc, 0xc1].repeat(16), 16, "each");
+        native!("aesenc xmm0, xmm1");
+        looped("sha256rnds2 xmm1, xmm0", &[0x0f, 0x38, 0xcb, 0xc8].repeat(16), 16, "each");
+        native!("sha256rnds2 xmm1, xmm0, xmm0");
+    }
+    // movups and addps xmm2, [rsi+rbx+8n]
+    for (what, opcode) in [("eight movups loads", 0x10), ("eight movups stores", 0x11), ("eight dependent addps from memory", 0x58)] {
+        let one: Vec<u8> = (0..8).flat_map(|n| [0x0f, opcode, 0x54, 0x1e, n * 16]).chain(on).collect();
+        looped(what, &one, 8, "each");
+    }
     // call the ret behind the jump over it
     looped("call and ret", &[0xeb, 1, 0xc3, 0xe8, 0xfa, 0xff, 0xff, 0xff], 1, "a turn");
 }

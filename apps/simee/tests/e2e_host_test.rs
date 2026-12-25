@@ -82,9 +82,9 @@ fn stock(extra: &[&str]) -> (Value, Output) {
 }
 
 /// `counts` of the classes named `*Test`: CalcTest (ok, failure, error, ignored), GreeterTest (two ok, failure,
-/// ignored), LegacyTest (ok), OuterTest and its nested classes (two ok, two ignored) and ShapesTest and its (five
-/// ok, one ignored).
-const FIXTURE_TESTS: [u64; 5] = [19, 11, 2, 1, 5];
+/// ignored), LegacyTest (ok), OddNamesTest (ok, failure), OddNestTest and its nested class (two ok), OuterTest and
+/// its nested classes (two ok, two ignored) and ShapesTest and its (five ok, one ignored).
+const FIXTURE_TESTS: [u64; 5] = [23, 14, 3, 1, 5];
 
 fn counts(v: &Value) -> [u64; 5] {
     ["tests", "ok", "failures", "errors", "ignored"].map(|k| v[k].as_u64().unwrap_or(u64::MAX))
@@ -190,9 +190,10 @@ fn a_bazel_module_is_dexed_by_its_own_build() {
     };
     let v = ask("*.TestPlanValidatorClockTest");
     assert_eq!((v["prepared_with"].as_str(), v["passed"].as_bool()), (Some("bazel"), Some(true)), "{v}");
-    // One of its names has an apostrophe.
-    let v = ask("*.CoordinationParamsParityTest");
-    assert_eq!((counts(&v), v["results"][0]["test"].as_str()), ([1, 0, 0, 1, 0], Some("<class>")), "{v}");
+    // A name no dex can hold.
+    let name = "shared fixture cases reach the daemon's verdicts and messages";
+    let v = ask(&format!("*.CoordinationParamsParityTest#{name}"));
+    assert_eq!((counts(&v), v["results"][0]["test"].as_str()), ([1, 1, 0, 0, 0], Some(name)), "{v}");
 }
 
 #[test]
@@ -204,7 +205,7 @@ fn no_class_is_missing_when_it_is_refused_or_does_not_load_or_the_process_dies_f
     let (refused, out) = native(&["--filter", "fixture.UndexableCase"]);
     assert_eq!((counts(&refused), refused["status"].as_str()), ([1, 0, 0, 1, 0], Some("failed")), "{refused}");
     assert_eq!(refused["results"][0]["class"], "fixture.UndexableCase");
-    assert!(refused["results"][0]["stack"].as_str().is_some_and(|s| s.contains("D8 refused it") && s.contains("odd,name")), "{refused}");
+    assert!(refused["results"][0]["stack"].as_str().is_some_and(|s| s.contains("D8 refused it") && s.contains("version")), "{refused}");
     assert!(!out.status.success());
 
     let (unloadable, _) = native(&["--filter", "fixture.UnloadableCase"]);
@@ -217,6 +218,26 @@ fn no_class_is_missing_when_it_is_refused_or_does_not_load_or_the_process_dies_f
     for class in ["CrashCase", "ExitCase", "FrameworkCase", "HangCase", "UndexableCase", "UnloadableCase"] {
         let of = |r: &&Value| r["class"] == format!("fixture.{class}") && r["status"] == "error";
         assert!(dead["results"].as_array().expect("results").iter().any(|r| of(&r)), "{class} isn't reported: {dead}");
+    }
+}
+
+#[test]
+#[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK and the network"]
+fn a_name_no_dex_can_hold_is_reported_and_filtered_by_as_the_source_has_it() {
+    if !enabled() {
+        return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");
+    }
+    let nested = "fixture.OddNestTest$When, 'nested";
+    for (filter, class, test) in [
+        ("fixture.OddNamesTest#sums, 'twice(x)", "fixture.OddNamesTest", "sums, 'twice(x)"),
+        ("fixture.OddNestTest#outer, 'runs", "fixture.OddNestTest", "outer, 'runs()"),
+        (nested, nested, "inner(x)()"),
+    ] {
+        for jobs in ["1", "2"] {
+            let (v, _) = native(&["--filter", filter, "--jobs", jobs]);
+            assert_eq!((counts(&v), v["passed"].as_bool()), ([1, 1, 0, 0, 0], Some(true)), "{filter}: {v}");
+            assert_eq!((v["results"][0]["class"].as_str(), v["results"][0]["test"].as_str()), (Some(class), Some(test)), "{v}");
+        }
     }
 }
 
@@ -258,7 +279,7 @@ fn tests_that_touch_the_framework_run_with_the_system_image() {
     }
     let (v, out) = native(&["--filter", "fixture.FrameworkCase", "--framework"]);
     assert_eq!(v["runtime"]["profile"], "framework", "{v}");
-    assert_eq!((counts(&v), v["passed"].as_bool()), ([4, 4, 0, 0, 0], Some(true)), "{v}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!((counts(&v), v["passed"].as_bool()), ([5, 5, 0, 0, 0], Some(true)), "{v}\n{}", String::from_utf8_lossy(&out.stderr));
     // Without it the same tests can't find android.*: they error, and the run says so.
     let (bare, _) = native(&["--filter", "fixture.FrameworkCase"]);
     assert_eq!(bare["passed"], false, "{bare}");

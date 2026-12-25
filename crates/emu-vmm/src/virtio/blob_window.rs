@@ -5,8 +5,12 @@
 //! the guest's process ends. The guest's unmap comes on another queue and may come later. With the
 //! renderer's own pages in the VM, the guest could touch the blob in between: `KVM_RUN` then answers
 //! `EFAULT`, which ends the VM, or the guest reaches whatever emu has put at that address since.
+//!
+//! [`BlobFds`], the descriptors and the check of their size, also serves the window a vhost-user
+//! frontend owns (`crate::vhost_user::ShmemWindow`).
 use std::collections::HashMap;
-use std::os::fd::{AsFd, OwnedFd};
+use std::collections::hash_map::Entry;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use emu_hvf::{GuestRam, HostRange};
@@ -15,6 +19,52 @@ use super::gpu::ShmWindow;
 
 /// Exports a blob's memory as a descriptor (the renderer's `export_blob`).
 pub type Exporter = Box<dyn Fn(u32) -> Result<OwnedFd, String> + Send + Sync>;
+
+/// Each blob's descriptor, exported once: the renderer hands its own over, and the guest may map a
+/// blob again.
+pub struct BlobFds {
+    export: Exporter,
+    fds: Mutex<HashMap<u32, OwnedFd>>,
+}
+
+impl BlobFds {
+    pub fn new(export: Exporter) -> BlobFds {
+        BlobFds { export, fds: Mutex::default() }
+    }
+
+    /// Has `map` map the first `len` bytes of blob `id`'s descriptor, once it is known to have them.
+    pub fn map<T>(&self, id: u32, len: usize, map: impl FnOnce(BorrowedFd<'_>) -> Result<T, String>) -> Result<T, String> {
+        let mut fds = held(&self.fds);
+        let fd = match fds.entry(id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert((self.export)(id)?),
+        };
+        check_size(fd.as_fd(), len as u64)?;
+        map(fd.as_fd())
+    }
+
+    /// Blob `id` is gone.
+    pub fn forget(&self, id: u32) {
+        held(&self.fds).remove(&id);
+    }
+}
+
+/// Refuses a mapping of `len` bytes that `fd` doesn't back to its last page. `mmap` takes one of a
+/// memfd at any length, and an access past the end then fails: in a KVM guest, `KVM_RUN` does.
+///
+/// The size is where `SEEK_END` lands, which the kernel documents for a dma-buf and which a memfd
+/// answers too. That moves the file position, which no mapping uses.
+fn check_size(fd: BorrowedFd<'_>, len: u64) -> Result<(), String> {
+    let size = rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0)).map_err(|e| format!("the size of the blob's descriptor: {e}"))?;
+    if size == 0 {
+        return Err("the blob's descriptor reports no size".into());
+    }
+    // The page the memory ends in is mapped whole.
+    match emu_peermem::round_up(size, rustix::param::page_size() as u64) {
+        Some(end) if emu_peermem::fits_file(0, len, end) => Ok(()),
+        _ => Err(format!("the blob's descriptor has {size:#x} bytes")),
+    }
+}
 
 /// How the VM maps a host range at a guest address, and unmaps an address and length.
 pub struct Slots {
@@ -26,10 +76,8 @@ pub struct Slots {
 pub struct BlobWindow {
     base: u64,
     page: u32,
-    export: Exporter,
     slots: Slots,
-    /// Each blob's descriptor: the renderer hands it over once, and the guest may map a blob again.
-    fds: Mutex<HashMap<u32, OwnedFd>>,
+    fds: BlobFds,
     /// What the VM's slots point at, by offset.
     mapped: Mutex<HashMap<u64, GuestRam>>,
 }
@@ -40,7 +88,7 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl BlobWindow {
     pub fn new(base: u64, page: u32, export: Exporter, slots: Slots) -> BlobWindow {
-        BlobWindow { base, page, export, slots, fds: Mutex::default(), mapped: Mutex::default() }
+        BlobWindow { base, page, slots, fds: BlobFds::new(export), mapped: Mutex::default() }
     }
 }
 
@@ -51,12 +99,7 @@ impl ShmWindow for BlobWindow {
 
     fn map(&self, id: u32, _host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String> {
         let at = self.base + offset;
-        let mut fds = held(&self.fds);
-        let fd = match fds.entry(id) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => e.insert((self.export)(id)?),
-        };
-        let memory = GuestRam::map_shared(at, len as u64, fd.as_fd(), 0).map_err(|e| e.to_string())?;
+        let memory = self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?;
         let host = memory.host_range(at, len).ok_or("no host mapping")?;
         (self.slots.map)(host, at)?;
         held(&self.mapped).insert(offset, memory);
@@ -67,15 +110,20 @@ impl ShmWindow for BlobWindow {
         self.page
     }
 
-    /// The memory goes only once the VM has let go of it.
+    /// The memory goes only once the VM has let go of it. Where this window mapped nothing there is
+    /// nothing to remove: a machine reset makes a new VM and a new window, and the GPU then asks
+    /// again for what the last VM wouldn't unmap, which went with that VM.
     fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
-        (self.slots.unmap)(self.base + offset, len)?;
-        held(&self.mapped).remove(&offset);
+        let mut mapped = held(&self.mapped);
+        if mapped.contains_key(&offset) {
+            (self.slots.unmap)(self.base + offset, len)?;
+            mapped.remove(&offset);
+        }
         Ok(())
     }
 
     fn forget(&self, id: u32) {
-        held(&self.fds).remove(&id);
+        self.fds.forget(id);
     }
 }
 
@@ -99,19 +147,24 @@ mod tests {
     const BASE: u64 = 0x10_0000_0000;
     const LEN: usize = 0x4000;
 
+    /// A file with nothing but `bytes` in it, already unlinked.
+    fn file(bytes: &[u8]) -> OwnedFd {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!("emu-blob-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
+        std::fs::remove_file(&path).expect("unlinked");
+        f.write_all(bytes).expect("fill");
+        f.into()
+    }
+
     /// A window whose blobs are files of `LEN` bytes of their id, with how often one was exported
     /// and whether the VM refuses to unmap.
     fn window() -> (BlobWindow, Arc<AtomicU32>, Arc<AtomicBool>) {
-        static N: AtomicU32 = AtomicU32::new(0);
         let (exports, refuse) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
         let (count, refusing) = (exports.clone(), refuse.clone());
         let export: Exporter = Box::new(move |id| {
             count.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("emu-blob-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-            let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
-            std::fs::remove_file(&path).expect("unlinked");
-            f.write_all(&vec![u8::try_from(id).expect("small"); LEN]).expect("fill");
-            Ok(f.into())
+            Ok(file(&vec![u8::try_from(id).expect("small"); LEN]))
         });
         let slots = Slots {
             map: Box::new(|_, _| Ok(())),
@@ -155,5 +208,51 @@ mod tests {
         w.forget(3);
         w.map(3, None, 0, LEN).expect("a new blob under the same id");
         assert_eq!(exports.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_mapping_ends_with_the_page_its_blob_ends_in() {
+        let page = rustix::param::page_size();
+        let fds = BlobFds::new(Box::new(move |id| {
+            Ok(match id {
+                1 => file(&vec![1; 2 * page]),
+                2 => file(&vec![2; page + 1]),
+                3 => file(&[]),
+                _ => std::io::pipe().expect("pipe").0.into(),
+            })
+        }));
+        let map = |id, len| fds.map(id, len, |_| Ok(()));
+        for id in [1, 2] {
+            assert_eq!(map(id, page), Ok(()), "part of blob {id}");
+            assert_eq!(map(id, 2 * page), Ok(()), "all of blob {id}");
+            assert!(map(id, 2 * page + 1).is_err(), "a byte more than blob {id}");
+            assert!(map(id, 3 * page).is_err(), "a page more than blob {id}");
+        }
+        assert!(map(3, page).is_err(), "an empty descriptor");
+        assert!(map(4, page).is_err(), "a descriptor without a size");
+    }
+
+    #[test]
+    fn a_blob_shorter_than_its_mapping_never_reaches_the_vm() {
+        let (mut w, _, _) = window();
+        w.slots.map = Box::new(|_, _| panic!("mapped"));
+        w.map(5, None, 0, 2 * LEN).expect_err("longer than the blob");
+        assert_eq!(first_byte(&w, 0), None);
+    }
+
+    /// The GPU of the boot after a reset asks its own window, over a new VM, to unmap what the last
+    /// VM wouldn't.
+    #[test]
+    fn a_window_has_nothing_to_unmap_where_it_mapped_nothing() {
+        let (last, _, refuse) = window();
+        last.map(7, None, 0x8000, LEN).expect("mapped");
+        refuse.store(true, Ordering::Relaxed);
+        last.unmap(0x8000, LEN).expect_err("refused");
+        drop(last);
+        let (mut next, _, _) = window();
+        next.slots.unmap = Box::new(|_, _| Err("no guest memory mapped there".into()));
+        next.unmap(0x8000, LEN).expect("nothing there");
+        next.map(7, None, 0x8000, LEN).expect("mapped");
+        next.unmap(0x8000, LEN).expect_err("the VM has this one");
     }
 }

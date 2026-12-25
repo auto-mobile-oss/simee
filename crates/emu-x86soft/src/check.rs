@@ -1,0 +1,242 @@
+//! With `EMU_X86_CHECK=1` every block runs twice: first interpreted, on a copy of the registers and with its stores kept
+//! aside, and then as it was generated. Where the generated code stops, the two have to agree.
+//!
+//! `EMU_X86_CHECK=100` does so for the first 100 runs of each block. A kernel boots in minutes that way; with every run
+//! checked its clock ticks faster than it gets on.
+//!
+//! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
+//! like a mistake, so this is for finding one, not for tests that have to pass.
+
+use std::collections::BTreeMap;
+
+use emu_x86cpu::{CpuState, Exception, Fpu, rflags};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
+use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86run::{Left, Memory};
+use emu_x86walk::{Access, Operation};
+
+use crate::mmu::Bus;
+
+/// More than a block has.
+const MOST: usize = 80;
+/// Of the FXSAVE image, what is compared: FCW, FSW and FTW, then MXCSR, then the registers. The pointers to
+/// the last x87 instruction hold a linear address in one and nothing in the other.
+const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
+
+/// What the interpreter made of the instructions from RIP on.
+pub(crate) struct Trace {
+    /// Before each instruction, and after the last: the registers, how many of `writes` were made, and the flags that the
+    /// manual leaves open there.
+    states: Vec<At>,
+    path: Vec<Insn>,
+    /// The FXSAVE images, one for each state that has another than the one before.
+    images: Vec<Fpu>,
+    writes: Vec<(u64, u8)>,
+    /// It ends before an instruction that reaches more than registers and RAM.
+    cut: bool,
+}
+
+struct At {
+    rip: u64,
+    gpr: [u64; 16],
+    rflags: u64,
+    image: usize,
+    writes: usize,
+    open: u64,
+}
+
+impl At {
+    fn new(s: &CpuState, image: usize, writes: usize, open: u64) -> At {
+        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, image, writes, open }
+    }
+}
+
+/// The bus, but for what others would notice.
+struct Aside<'a, 'b> {
+    bus: &'a mut Bus<'b>,
+    writes: Vec<(u64, u8)>,
+    cut: bool,
+}
+
+impl Trace {
+    pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
+        let mut s = s.clone();
+        let mut aside = Aside { bus, writes: Vec::new(), cut: false };
+        let mut images = vec![s.fpu.clone()];
+        let mut states = vec![At::new(&s, 0, 0, 0)];
+        let mut path = Vec::new();
+        let mut open = 0;
+        while states.len() <= MOST {
+            let mut bytes = [0; MAX_LEN];
+            let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
+            let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
+            let before = aside.writes.len();
+            // Each reads another time, or changes who runs next.
+            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
+            let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
+            if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
+                aside.writes.truncate(before);
+                break;
+            }
+            let flags = insn.flags();
+            let known = if insn.may_keep_flags() { 0 } else { flags.written | flags.cleared | flags.set };
+            open = open & !known | flags.undefined;
+            if images.last().is_some_and(|i| i.0 != s.fpu.0) {
+                images.push(s.fpu.clone());
+            }
+            states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
+            path.push(insn);
+            if insn.ends_block() && ran != Ok(Step::Repeat) {
+                break;
+            }
+        }
+        Trace { states, path, images, writes: aside.writes, cut: aside.cut }
+    }
+
+    /// What generated code that stopped with `s` has done otherwise.
+    pub fn wrong(&self, s: &CpuState, memory: &Memory, left: &Left) -> Option<String> {
+        let there: Vec<_> = self.states.iter().filter(|t| t.rip == s.rip).collect();
+        if there.is_empty() && self.cut {
+            return None;
+        }
+        let mut wrong = String::from("generated code went where the interpreter didn't");
+        for t in there {
+            wrong = self.differs(t, s, memory)?;
+        }
+        let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
+        let (first, writes) = (&self.states[0], &self.writes);
+        Some(format!(
+            "{wrong}\nat {:x}, left by {left:x?}, after {}\nfrom rflags {:x} gpr {:x?}\nto gpr {:x?}\nwrites {writes:x?}",
+            s.rip,
+            path.join("; "),
+            first.rflags,
+            first.gpr,
+            s.gpr
+        ))
+    }
+
+    fn differs(&self, t: &At, s: &CpuState, memory: &Memory) -> Option<String> {
+        for (n, (a, b)) in t.gpr.iter().zip(&s.gpr).enumerate() {
+            if a != b {
+                return Some(format!("register {n}: {a:x} interpreted, {b:x} generated"));
+            }
+        }
+        if (t.rflags ^ s.rflags) & !(t.open & rflags::ARITHMETIC) != 0 {
+            return Some(format!("flags: {:x} interpreted, {:x} generated, {:x} open", t.rflags, s.rflags, t.open));
+        }
+        let fpu = &self.images[t.image];
+        for range in COMPARED {
+            if let Some(at) = range.clone().find(|&at| fpu.0[at] != s.fpu.0[at]) {
+                return Some(format!("byte {at} of the FXSAVE image: {:x} interpreted, {:x} generated", fpu.0[at], s.fpu.0[at]));
+            }
+        }
+        let last: BTreeMap<u64, u8> = self.writes[..t.writes].iter().copied().collect();
+        last.into_iter().find_map(|(at, value)| {
+            let mut now = [0];
+            (memory.read(at, &mut now) && now[0] != value)
+                .then(|| format!("memory at {at:x}: {value:x} interpreted, {:x} generated", now[0]))
+        })
+    }
+}
+
+/// What an access answers that isn't made. The instruction doesn't count.
+const NOTHING: Exception = Exception::protection(0);
+
+impl Aside<'_, '_> {
+    /// Reads the bytes at `at` and answers where each is.
+    fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
+        let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
+        let mut places = Vec::with_capacity(into.len());
+        let (first, second) = into.split_at_mut(room);
+        for (at, part) in [(at, first), (at.wrapping_add(room as u64), second)] {
+            if part.is_empty() {
+                continue;
+            }
+            let place = self.bus.translate(s, at, access)?;
+            if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
+                self.cut = true;
+                return Err(NOTHING);
+            }
+            places.extend((0..part.len() as u64).map(|i| place + i));
+        }
+        if !self.writes.is_empty() {
+            for (to, place) in into.iter_mut().zip(&places) {
+                if let Some((_, value)) = self.writes.iter().rev().find(|(w, _)| w == place) {
+                    *to = *value;
+                }
+            }
+        }
+        Ok(places)
+    }
+
+    fn cut<T>(&mut self, answer: T) -> T {
+        self.cut = true;
+        answer
+    }
+}
+
+impl Env for Aside<'_, '_> {
+    fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
+        self.bus.fetch(s, at, into)
+    }
+    fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
+        self.get(s, at, Access { kind: Operation::Read, by }, into).map(|_| ())
+    }
+    fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
+        let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut vec![0; from.len()])?;
+        self.writes.extend(places.into_iter().zip(from.iter().copied()));
+        Ok(())
+    }
+    fn update(
+        &mut self,
+        s: &CpuState,
+        at: u64,
+        by: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
+        let mut bytes = [0; 16];
+        let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut bytes[..size])?;
+        if let Some(new) = f(u128::from_le_bytes(bytes)) {
+            self.writes.extend(places.into_iter().zip(new.to_le_bytes()));
+        }
+        Ok(())
+    }
+    fn plain(&mut self, _: &CpuState, _: u64, _: bool) -> bool {
+        false
+    }
+    fn port_read(&mut self, _: u16, _: &mut [u8]) {
+        self.cut(());
+    }
+    fn port_write(&mut self, _: u16, _: &[u8]) {
+        self.cut(());
+    }
+    fn msr_read(&mut self, _: u32) -> Result<u64, Exception> {
+        self.cut(Err(NOTHING))
+    }
+    fn msr_write(&mut self, _: u32, _: u64) -> Result<(), Exception> {
+        self.cut(Err(NOTHING))
+    }
+    fn cr8(&mut self) -> u8 {
+        self.cut(0)
+    }
+    fn set_cr8(&mut self, _: u8) {
+        self.cut(());
+    }
+    fn flush(&mut self, _: &CpuState, _: Flush) {
+        self.cut(());
+    }
+    fn tsc(&mut self) -> u64 {
+        self.cut(0)
+    }
+    fn set_tsc_offset(&mut self, _: u64) {
+        self.cut(());
+    }
+    fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
+        self.bus.cpuid(leaf, subleaf)
+    }
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.bus.vector(s, insn, memory)
+    }
+}
