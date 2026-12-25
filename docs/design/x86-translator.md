@@ -270,6 +270,8 @@ bytes behind it before the next is stored there. To stop every CPU for each bloc
 - **Publish**: store the code, raise `stored` to the block's number (release), then insert the block in the table (release).
 - **Enter**, the last thing before translated code: load `serialized`, and go in if it is as the vCPU remembers, the CPU is the one it remembers, and
   nothing is `wanted`. If not: load `stored` (acquire), serialize, and remember the two numbers from before the instruction and the CPU's from after it.
+- **Leave**, the first thing after translated code: on another CPU than the remembered one, forget which it was. The vCPU was moved inside, and the first CPU
+  hasn't serialized for what it reached since.
 - `wanted`: the vCPU found a block that isn't from before the `stored` it remembers, or took an order to forget blocks.
 - **Forget**: take the links away, then give the orders, then clear the marks. The order is taken before the vCPU serializes.
 - **Link**: whoever comes through a link hasn't looked the target up. So one is made only to a block from before the last time that every CPU
@@ -294,6 +296,9 @@ smaller one, so the block isn't from before it.
 - **The instruction** is SERIALIZE where the CPU has it, or an IRETQ to the next instruction. CPUID would leave a VM.
 - **An assumption**: a kernel that uses FRED returns by ERETU, which orders no more than SYSRET does (SDM volume 3A, 8.4.2.4). On such a host nothing says
   that a thread that is moved inside translated code serializes.
+
+- **A signal's handler** returns by a system call. SYSRET takes RIP from RCX and RFLAGS from R11, so a kernel that restores every register of translated code
+  has to use IRET.
 
 ### Code that changes
 
