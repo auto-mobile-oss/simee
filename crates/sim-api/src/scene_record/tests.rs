@@ -964,18 +964,20 @@ fn fnv(frames: &[Vec<u8>]) -> u64 {
     h
 }
 
-/// The hash of this take's PNGs as the software renderer drew them before the renderer seam
-/// (#3888), computed on main at 677ec9d9.
-const SOFTWARE_TAKE_BEFORE_THE_SEAM: u64 = 0x5b11_6e44_425c_8db7;
+/// The hash of this take's pixels as the software renderer drew them before the renderer seam
+/// (#3888). Pixels, not PNG bytes, so a change to the encoder leaves it alone (#5151).
+const SOFTWARE_TAKE_BEFORE_THE_SEAM: u64 = 0x7b48_57bd_05a7_5902;
 
 #[test]
-fn a_software_take_is_byte_identical_to_the_one_before_the_renderer_seam() {
+fn a_software_take_has_the_same_pixels_as_the_one_before_the_renderer_seam() {
     let _g = fresh();
     let (mut s, root) = session("rec-pinned");
     let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 300}]);
     let dir = root.join("pinned");
     call_with(&mut s, json!({"script": script, "output": small(&dir)})).expect("record");
-    let got = fnv(&take_pngs(&dir));
+    let frames: Vec<_> = take_pngs(&dir).iter().map(|p| sim_core::frame::decode_png(p).expect("decode")).collect();
+    let pixels: Vec<_> = frames.iter().map(|f| [&f.width.to_le_bytes()[..], &f.height.to_le_bytes(), &f.rgba].concat()).collect();
+    let got = fnv(&pixels);
     assert_eq!(got, SOFTWARE_TAKE_BEFORE_THE_SEAM, "{got:#x}");
     std::fs::remove_dir_all(root).ok();
 }
