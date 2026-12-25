@@ -263,6 +263,29 @@ fn timeouts_line(var: Option<&str>, software: bool, accel: Option<bool>) -> anyh
     Ok((times > 1).then(|| format!("timeouts  Android's stretched {times} times{when}")))
 }
 
+/// What asks this boot for the image as shipped (`emu_avd::unmodified`), if anything does. An error when something else asks for a
+/// change to the image, or the AVD's setting can't be read.
+pub fn unmodified_image(avd: &Avd, opts: &Opts) -> anyhow::Result<Option<String>> {
+    unmodified_with(avd, opts, timeouts_var().as_deref())
+}
+
+/// [`unmodified_image`], `timeouts` being `EMU_TIMEOUT_MULTIPLIER`'s value.
+fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Result<Option<String>> {
+    use emu_avd::unmodified::{CONFIG_KEY, asked, refuse_changes};
+    let by = asked(opts.unmodified_image, avd.get(CONFIG_KEY)).map_err(anyhow::Error::msg)?;
+    if let Some(by) = &by {
+        let stretched = emu_avd::slow_guest::multiplier(timeouts, false).map_err(anyhow::Error::msg)? > 1;
+        let changes = [
+            ("-debug-boot", opts.debug_boot),
+            ("-balloon", opts.balloon),
+            (emu_avd::slow_guest::MULTIPLIER_ENV, stretched),
+            ("a CA declared for this AVD (simee keeps it in simee/system-ca)", !emu_avd::system_ca::declared(&avd.dir).0.is_empty()),
+        ];
+        refuse_changes(by, &changes).map_err(anyhow::Error::msg)?;
+    }
+    Ok(by)
+}
+
 #[cfg(boots)]
 impl Instance {
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
@@ -277,6 +300,7 @@ impl Instance {
     /// `own_x86_board`: the guest will run on simee's own x86 board, as the caller's pick of the board
     /// has it (`crate::software`).
     pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
+        let unmodified = unmodified_image(avd, opts)?;
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
@@ -325,7 +349,13 @@ impl Instance {
         // Only the hypervisor's boots rebuild their machine on a guest reset, which the
         // authorization's reboot relies on. Decided before user data exists: its marker
         // (`authorize-pending`) is what makes a start after an interrupted first boot retry.
-        let first_boot_key = if cfg!(hv) {
+        let first_boot_key = if let Some(by) = &unmodified {
+            use emu_avd::debug_boot::{FirstBootKey, authorize_pending, first_boot_key};
+            if matches!(first_boot_key(&avd.sysdir, first_boot || authorize_pending(&dir)), FirstBootKey::Authorize(_)) {
+                eprintln!("emu: warning: {by}: this image takes the host's adb key only from a changed ramdisk, so adb says unauthorized");
+            }
+            None
+        } else if cfg!(hv) {
             let mut env = emu_avd::Env::from_env();
             if let Some(sdk) = &avd.sdk_root {
                 env.sdk_root = Some(sdk.clone());
@@ -591,7 +621,9 @@ impl Instance {
     #[cfg(boots)]
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
-        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?;
+        if plan.unmodified.is_none() {
+            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?;
+        }
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -835,7 +867,9 @@ impl Instance {
             bail!("missing {}", missing.display());
         }
         // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts unless others are asked for.
-        plan.timeout_multiplier = qemu_multiplier(accel, timeouts_var().as_deref())?;
+        if plan.unmodified.is_none() {
+            plan.timeout_multiplier = qemu_multiplier(accel, timeouts_var().as_deref())?;
+        }
         plan.warn_unpatched();
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
@@ -1299,6 +1333,8 @@ pub struct BootPlan {
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
     pub wifi: bool,
+    /// What asks for the image as shipped (`emu_avd::unmodified`): the changes below that emu makes by itself are left out then.
+    pub unmodified: Option<String>,
     /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
     /// or why there is none (the boot refuses to start). None on a normal boot.
     pub debug_boot: Option<std::result::Result<emu_avd::debug_boot::Source, String>>,
@@ -1398,6 +1434,9 @@ impl BootPlan {
         }
         let (xr, car) = (is_xr(avd), avd.is_car());
         let ram_bytes = guest_ram_bytes(avd, opts);
+        // What can't be read or contradicts it, `unmodified_image` has refused before a boot.
+        let unmodified = emu_avd::unmodified::asked(opts.unmodified_image, avd.get(emu_avd::unmodified::CONFIG_KEY)).unwrap_or_default();
+        let as_shipped = unmodified.is_some();
         let virtio_snd = sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false));
         let mut plan = BootPlan {
             avd: avd.name.clone(),
@@ -1435,19 +1474,24 @@ impl BootPlan {
             x86_board: avd.is_x86_64().then(X86Board::default),
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
+            unmodified,
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             // Patches are computed from the image this boot reads (#3593): a writable boot's copy
             // may differ from the SDK's image (the guest's writes, or an image updated since).
-            system_ca: system_ca(avd, &patch_source),
-            vendor_fix: emu_avd::vendor_fix::for_image(avd, &patch_source),
+            system_ca: if as_shipped { None } else { system_ca(avd, &patch_source) },
+            vendor_fix: if as_shipped { None } else { emu_avd::vendor_fix::for_image(avd, &patch_source) },
             // Neither x86 board has a balloon device to drive.
-            balloon_driver: (opts.balloon && !avd.is_x86_64())
+            balloon_driver: (opts.balloon && !avd.is_x86_64() && !as_shipped)
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
-            gpu_driver: avd.is_x86_64().then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose()).flatten(),
+            gpu_driver: (avd.is_x86_64() && !as_shipped)
+                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose())
+                .flatten(),
             init: None,
             timeout_multiplier: 1,
         };
-        plan.init = first_stage_init(avd, &plan.ramdisk, std::env::var(emu_avd::init_wait::ENV).ok().as_deref());
+        if !as_shipped {
+            plan.init = first_stage_init(avd, &plan.ramdisk, std::env::var(emu_avd::init_wait::ENV).ok().as_deref());
+        }
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
             // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
             // kernel's default (4 MiB blocks) reports nothing on a settled guest. Kernels from 6.0
@@ -1547,6 +1591,9 @@ impl BootPlan {
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context as _;
         let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
+        if let Some(by) = &self.unmodified {
+            eprintln!("emu: the Android image boots as shipped, nothing of it changed in memory ({by})");
+        }
         // One archive for every driver: a second one's module lists would replace the first's.
         let mut drivers = None::<emu_avd::balloon_driver::Driver>;
         for (what, driver) in [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver)] {
@@ -1677,6 +1724,9 @@ impl std::fmt::Display for BootPlan {
         writeln!(f, "machine   {} vCPUs, {} MB RAM, {w}x{h} @ {dpi} dpi", self.cpus, self.ram_bytes >> 20)?;
         writeln!(f, "kernel    {}", self.kernel.display())?;
         writeln!(f, "ramdisk   {} + bootconfig ({} entries)", self.ramdisk.display(), self.bootconfig.entries().len())?;
+        if let Some(by) = &self.unmodified {
+            writeln!(f, "image     as shipped, nothing of it changed in memory ({by})")?;
+        }
         match &self.debug_boot {
             None => {}
             Some(Ok(s)) => writeln!(
@@ -3626,6 +3676,59 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         plan.init = first_stage_init(&avd, &plan.ramdisk, Some("no"));
         assert!(plan.initrd().expect_err("neither").to_string().contains("expected stock or short"));
         assert_eq!(first_stage_init(&s.env.load("phone").expect("load"), &plan.ramdisk, None), None);
+    }
+
+    /// Everything that emu changes by itself is there in the first plan and gone from the second, with the flag or the AVD's setting.
+    #[test]
+    fn an_unmodified_image_boots_with_nothing_of_it_changed() {
+        const GPU: &[u8] = b"\x7fELF vermagic=6.12.81-android17-0 SMP preempt mod_unload\0";
+        let s = sdk("unmodified");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        let own = emu_avd::testing::waiting_init();
+        let ramdisk = emu_avd::debug_boot::lz4_legacy(&sim_core::initramfs::archive(&[
+            ("init", &own),
+            ("lib/modules/modules.load", b"virtio_mmio.ko\n"),
+            ("lib/modules/modules.dep", b"/lib/modules/virtio_mmio.ko:\n"),
+        ]));
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", GPU), ("modules.dep", b"virtio-gpu.ko:\n")]);
+        let mut avd = s.env.load("x86").expect("load");
+        let added = |p: &BootPlan| p.initrd().expect("initrd").len() - ramdisk.len() - p.bootconfig.encode().len();
+
+        let fast = BootPlan::new(&avd, &Opts::default(), None);
+        assert!(fast.unmodified.is_none() && fast.init.is_some() && matches!(fast.gpu_driver, Some(Ok(_))), "{fast}");
+        assert!(added(&fast) > 0);
+
+        let as_shipped = |p: &BootPlan, by: &str| {
+            assert_eq!(p.unmodified.as_deref(), Some(by));
+            assert!(p.init.is_none() && p.gpu_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(), "{p}");
+            assert!(p.disks.iter().all(|d| d.patch.is_none()), "{p}");
+            assert!(p.initrd().expect("initrd").starts_with(&ramdisk));
+            assert_eq!(added(p), 0, "the ramdisk and the bootconfig, no more");
+            assert!(p.to_string().contains("image     as shipped"), "{p}");
+        };
+        let flag = Opts { unmodified_image: true, ..Opts::default() };
+        as_shipped(&BootPlan::new(&avd, &flag, None), "-unmodified-image");
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.image".into(), "unmodified".into());
+        as_shipped(&BootPlan::new(&avd, &Opts::default(), None), "simee.image=unmodified");
+    }
+
+    #[test]
+    fn an_unmodified_image_and_a_change_to_it_are_refused_together() {
+        let s = sdk("unmodified-refused");
+        let mut avd = s.env.load("phone").expect("load");
+        let flag = || Opts { unmodified_image: true, ..Opts::default() };
+        let why = |avd: &Avd, opts: Opts, var| unmodified_with(avd, &opts, var).expect_err("a contradiction").to_string();
+        assert_eq!(unmodified_with(&avd, &Opts::default(), Some("10")).expect("not asked"), None);
+        assert_eq!(unmodified_with(&avd, &flag(), Some("1")).expect("no change").as_deref(), Some("-unmodified-image"));
+        assert!(why(&avd, flag(), Some("10")).contains("EMU_TIMEOUT_MULTIPLIER would change it"));
+        assert!(why(&avd, Opts { balloon: true, ..flag() }, None).contains("-balloon would change it"));
+        assert!(why(&avd, Opts { debug_boot: true, ..flag() }, None).contains("-debug-boot would change it"));
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.image".into(), "shipped".into());
+        assert!(why(&avd, Opts::default(), None).contains("expected unmodified or fast"));
+        emu_avd::system_ca::declare(&avd.dir, ROOT).expect("declare");
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.image".into(), "unmodified".into());
+        assert!(why(&avd, Opts::default(), None).contains("a CA declared for this AVD"));
     }
 
     #[test]

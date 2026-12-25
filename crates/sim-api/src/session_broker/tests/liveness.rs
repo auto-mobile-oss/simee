@@ -14,12 +14,15 @@ fn kept(_: &Lease) -> Result<(), String> {
     Ok(())
 }
 
+/// The session opened at `T`, on the table's own clock: [`open`] adds the real time it takes, and one
+/// millisecond of that ends the idle window after the scan these tests expect to find it (#5251).
 fn opened(t: &mut Fake, dir: &Path, extra: Value) -> String {
     let mut p = want();
     for (k, v) in extra.as_object().expect("an object") {
         p[k] = v.clone();
     }
-    open(t, dir, &p, T).expect("opens")["session"].as_str().expect("session").to_owned()
+    assert_eq!(t.clock.get(), T);
+    t.open(dir, &p).expect("opens")["session"].as_str().expect("session").to_owned()
 }
 
 /// The session's row after a recovery at `now`.

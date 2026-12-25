@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use emu_vmm::Inputs;
 use sim_core::frame::encode_rgba;
+use sim_core::screenshot::Shape;
 
 pub struct ConsoleInfo {
     pub avd_name: String,
@@ -474,23 +475,40 @@ fn event(info: &ConsoleInfo, words: &[&str]) -> String {
     }
 }
 
-/// `screenshot [path]`: the latest scanout frame as PNG, turned upright as the guest rotated its
-/// display (as `adb screencap` is; stock's gRPC `getScreenshot` follows the accelerometer instead,
+/// `screenshot [path [<format> <size> <quality>]]`: the latest scanout frame as PNG, turned
+/// upright as the guest rotated its display (as `adb screencap` is; stock's gRPC `getScreenshot` follows the accelerometer instead,
 /// which shows the content sideways when the guest doesn't follow it). Encoded straight from the
 /// capture the display stream shares, so a screenshot of a frame already streamed reads nothing
 /// back.
-fn screenshot(info: &ConsoleInfo, path: Option<&str>) -> String {
+///
+/// With the last three words ([`Shape::from_words`]) the picture is resized and encoded as they say,
+/// so a small JPEG costs no copy of the screen to another process (#5152), and the reply names the
+/// picture's own size after the frame: `(1080x2400, frame 7, image 540x1200)`.
+fn screenshot(info: &ConsoleInfo, words: &[&str]) -> String {
+    let (path, shape) = match words {
+        [] => (None, None),
+        [path] => (Some(*path), None),
+        [path, format, size, quality] => match Shape::from_words([format, size, quality]) {
+            Ok(shape) => (Some(*path), Some(shape)),
+            Err(e) => return format!("KO: {e}"),
+        },
+        _ => return "KO: usage: screenshot [<path> [png|jpeg full|scale=<factor>|max=<pixels> <quality>]]".into(),
+    };
     let Some(display) = &info.display else { return "KO: no display (no renderer installed?)".into() };
     if display.frames() == 0 {
         return "KO: no frame presented yet".into();
     }
-    let Some(shot) = display.latest_upright(|c| (c.width, c.height, c.frame, encode_rgba(c.width, c.height, &c.rgba))) else {
+    let encode = |c: &emu_vmm::display::Capture| match shape {
+        None => encode_rgba(c.width, c.height, &c.rgba).map(|png| (png, String::new())),
+        Some(shape) => shape.render_rgba(c.width, c.height, &c.rgba).map(|(w, h, bytes)| (bytes, format!(", image {w}x{h}"))),
+    };
+    let Some(shot) = display.latest_upright(|c| (c.width, c.height, c.frame, encode(c))) else {
         return "KO: the scanout frame couldn't be read".into();
     };
-    let (width, height, frame, png) = shot;
+    let (width, height, frame, picture) = shot;
     let path = path.map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join(format!("simee-{}.png", std::process::id())));
-    match png.and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string())) {
-        Ok(()) => format!("{} ({}x{}, frame {})\r\nOK", path.display(), width, height, frame),
+    match picture.and_then(|(bytes, image)| std::fs::write(&path, bytes).map(|()| image).map_err(|e| e.to_string())) {
+        Ok(image) => format!("{} ({width}x{height}, frame {frame}{image})\r\nOK", path.display()),
         Err(e) => format!("KO: {e}"),
     }
 }
@@ -1354,7 +1372,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             s
         }
         "ping" => "I am alive!\r\nOK".to_string(),
-        "screenshot" => screenshot(info, words.get(1).copied()),
+        "screenshot" => screenshot(info, &words[1..]),
         "event" => event(info, &words[1..]),
         "sensor" => sensor(info, &words[1..]),
         "geo" => geo(info, &words[1..]),
@@ -3373,6 +3391,18 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(reply, format!("{} (2x1, frame 1)\r\nOK", path.display()));
         assert_eq!(sim_core::frame::png_size(&png), Some((2, 1)));
+        // Resized and encoded as asked (#5152), as the caller would have done it.
+        let shape = Shape::new(Some(0.5), None, Some("jpeg"), None).expect("shape");
+        let reply = run(&info, &format!("screenshot {} {}", path.display(), shape.to_words().expect("words")));
+        let jpeg = std::fs::read(&path).expect("written");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(reply, format!("{} (2x1, frame 1, image 1x1)\r\nOK", path.display()));
+        let frame = store.latest_upright(|c| sim_core::frame::Frame { width: c.width, height: c.height, rgba: c.rgba.clone() });
+        assert_eq!(shape.render(&frame.expect("frame")), Ok((1, 1, jpeg)));
+        for bad in ["jpeg", "gif full 80", "jpeg scale=2 80", "jpeg full 80 more"] {
+            assert!(run(&info, &format!("screenshot {} {bad}", path.display())).starts_with("KO: "), "{bad}");
+            assert!(!path.exists(), "{bad}: nothing written");
+        }
         assert_eq!(run(&info, "frames"), "1\r\nOK");
         // The frame monitor's rollup, as `sim-android` parses it.
         let stats = run(&info, "frames stats 2");

@@ -105,3 +105,16 @@ fn an_overview_says_what_it_left_out() {
     assert_eq!((&f["scope"]["applied"], &f["scope"]["nodes_after"]), (&json!(["focus", "overview"]), &json!(8)));
     assert!(ObserveFrame::from_value(&f).is_ok());
 }
+
+#[test]
+fn a_hidden_region_goes_with_its_window() {
+    let region =
+        |window: i64| json!({"window": window, "bounds": {"x": 0, "y": 0, "width": 100, "height": 90}, "reason": "r", "area_percent": 45});
+    let mut f = frame();
+    f["hidden_regions"] = json!([region(1), region(3)]);
+    let mut far = f.clone();
+    apply(&mut f, &Scope { focus: Some(Focus::App), ..Scope::default() }).unwrap();
+    assert_eq!(f["hidden_regions"], json!([region(1)]));
+    apply(&mut far, &Scope { focus: Some(Focus::Node { window: 2, key: "bar".into() }), ..Scope::default() }).unwrap();
+    assert!(far.get("hidden_regions").is_none(), "neither window is left");
+}
