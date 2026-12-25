@@ -3,14 +3,14 @@
 use emu_x86interp::Flush;
 use emu_x86walk::{Page, Size, offset_mask};
 
-use super::leaf::Leaf;
+use super::leaf::{Leaf, Needs};
 
 /// How many pages of each size it holds: one way, by the low bits of the page's number.
-pub(super) const SMALL: usize = 1024;
-pub(super) const LARGE: usize = 64;
+const SMALL: usize = 1024;
+const LARGE: usize = 64;
 const HUGE: usize = 4;
 
-/// Whose a slot is takes the low 12 bits of its tag.
+/// How many numbers there are for whose a slot is: they are the low 12 bits of its tag.
 const SPACES: u16 = 1 << 12;
 
 /// A cached page. Four of them are a cache line.
@@ -34,20 +34,21 @@ impl<const N: usize> Pages<N> {
     }
 }
 
-struct Slots<const S: usize, const L: usize> {
-    small: Pages<S>,
-    large: Pages<L>,
+struct Slots {
+    small: Pages<SMALL>,
+    large: Pages<LARGE>,
     huge: Pages<HUGE>,
 }
 
 /// The interpreter's TLB.
 ///
-/// A page of 2 MiB or 1 GiB is one entry, in a table for its size, so that `invlpg` has one place to look for each size and none to scan.
+/// A page of 2 MiB or 1 GiB is one entry, in the table for its size: `invlpg` looks at one slot for each size, and has no pieces of a
+/// larger page to search for.
 ///
 /// Each PCID's entries carry a number that is given out once, so dropping all of them is giving the PCID another number. When the numbers
-/// run out all entries go, and they begin again. What may be answered, and what an instruction drops, are `emu_x86walk::tlb`'s rules.
-pub(crate) struct Tlb<const S: usize = SMALL, const L: usize = LARGE> {
-    slots: Box<Slots<S, L>>,
+/// run out every entry goes, and they begin again. What may be answered, and what an instruction drops, are `emu_x86walk::tlb`'s rules.
+pub(crate) struct Tlb {
+    slots: Box<Slots>,
     /// By PCID; one below `floor` is no number any more.
     spaces: Box<[u16; 4096]>,
     floor: u16,
@@ -55,9 +56,9 @@ pub(crate) struct Tlb<const S: usize = SMALL, const L: usize = LARGE> {
     global: u16,
 }
 
-impl<const S: usize, const L: usize> Tlb<S, L> {
-    pub fn new() -> Self {
-        let slots = Slots { small: Pages([EMPTY; S]), large: Pages([EMPTY; L]), huge: Pages([EMPTY; HUGE]) };
+impl Tlb {
+    pub fn new() -> Tlb {
+        let slots = Slots { small: Pages([EMPTY; SMALL]), large: Pages([EMPTY; LARGE]), huge: Pages([EMPTY; HUGE]) };
         Tlb { slots: Box::new(slots), spaces: Box::new([0; 4096]), floor: 2, newest: 1, global: 1 }
     }
 
@@ -69,20 +70,24 @@ impl<const S: usize, const L: usize> Tlb<S, L> {
     #[cold]
     fn another(&mut self, pcid: u16) -> u16 {
         if self.newest == SPACES - 1 {
-            *self = Self::new();
+            *self = Tlb::new();
         }
         self.newest += 1;
         self.spaces[usize::from(pcid & 0xfff)] = self.newest;
         self.newest
     }
 
-    pub fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        self.leaf(va, pcid).map(|(leaf, size)| leaf.page(size))
+    fn slot(&mut self, size: Size, va: u64) -> &mut Slot {
+        match size {
+            Size::Small => self.slots.small.slot(size, va),
+            Size::Large => self.slots.large.slot(size, va),
+            Size::Huge => self.slots.huge.slot(size, va),
+        }
     }
 
     #[inline]
-    pub fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
-        // In this order: asking for the space may give the global pages another number.
+    fn leaf(&mut self, va: u64, pcid: u16) -> Option<(Leaf, Size)> {
+        // In this order: the space may be a new one, and then the global pages' number may be another too.
         let (space, global) = (u64::from(self.space(pcid)), u64::from(self.global));
         for size in [Size::Small, Size::Large, Size::Huge] {
             let slot = self.slot(size, va);
@@ -94,20 +99,23 @@ impl<const S: usize, const L: usize> Tlb<S, L> {
         None
     }
 
-    fn slot(&mut self, size: Size, va: u64) -> &mut Slot {
-        match size {
-            Size::Small => self.slots.small.slot(size, va),
-            Size::Large => self.slots.large.slot(size, va),
-            Size::Huge => self.slots.huge.slot(size, va),
-        }
+    /// The page for `va`, if it has what an access needs ([`Needs::of_a_page`]).
+    #[inline]
+    pub fn usable(&mut self, va: u64, pcid: u16, needs: Needs) -> Option<Page> {
+        self.leaf(va, pcid).filter(|(leaf, _)| needs.met(*leaf)).map(|(leaf, size)| leaf.page(size))
+    }
+
+    #[cfg(test)]
+    pub fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
+        self.leaf(va, pcid).map(|(leaf, size)| leaf.page(size))
     }
 
     pub fn insert(&mut self, va: u64, pcid: u16, page: Page) {
         if page.size != Size::Small {
-            // What a smaller one still says of `va` would be found before it.
+            // A smaller one for `va` would be found before it.
             self.drop_page(va, pcid, true);
         }
-        // First, since it may empty everything.
+        // Before `global` is read, as in `leaf`.
         let space = self.space(pcid);
         let whose = if page.global { self.global } else { space };
         *self.slot(page.size, va) = Slot { tag: va & !offset_mask(page.size) | u64::from(whose), leaf: Leaf::new(page) };
@@ -116,11 +124,8 @@ impl<const S: usize, const L: usize> Tlb<S, L> {
     pub fn flush(&mut self, what: Flush) {
         match what {
             Flush::Nothing => {}
+            Flush::All if self.newest == SPACES - 1 => *self = Tlb::new(),
             Flush::All => {
-                if self.newest == SPACES - 1 {
-                    *self = Self::new();
-                    return;
-                }
                 self.newest += 1;
                 self.global = self.newest;
                 self.floor = self.newest + 1;

@@ -26,9 +26,8 @@ fn compare(huge_pages: bool) -> ([u32; 3], u32) {
     let mut random = random_from(0x9e37_79b9_7f4a_7c15);
     let memory = Memory::new(Arc::new(GuestRam::new(0, 1 << 20).expect("RAM")));
     let word = |at: u64| &memory.words(at).expect("RAM")[at as usize / 8 % 512];
-    let mut shortcuts = <Shortcuts>::new();
+    let mut shortcuts = Shortcuts::new();
     let (mut found, mut left) = ([0; 3], 0);
-
     let (mut tree, mut la57, mut no_execute) = (TREES[0], false, true);
     for step in 0..300_000u64 {
         match random(100) {
@@ -109,6 +108,31 @@ fn compare(huge_pages: bool) -> ([u32; 3], u32) {
         }
     }
     (found, left)
+}
+
+/// The epochs come around after 2^21 flushes, and what was found in the first one is gone then.
+#[test]
+fn a_flush_drops_all_however_many_there_were() {
+    const DIRECTORY: u64 = 0x3000;
+    let memory = Memory::new(Arc::new(GuestRam::new(0, 1 << 20).expect("RAM")));
+    let good = PRESENT | WRITABLE | USER | ACCESSED;
+    let set = |at: u64, value: u64| memory.words(at).expect("RAM")[at as usize / 8 % 512].store(value | good, Ordering::Release);
+    set(0x1000, 0x2000);
+    set(0x2000, DIRECTORY);
+    let paging = Paging::new(Cpu { physical_bits: 40, huge_pages: true }, 0, 0x1000, 0, 0, 0);
+    let mut shortcuts = Shortcuts::new();
+    // Flushes so many times, has the directory lead to another page, and answers with the one that is found.
+    let mut frame = |flushes: u64, page: u64| {
+        (0..flushes).for_each(|_| shortcuts.forget());
+        set(DIRECTORY, page | PAGE_SIZE);
+        shortcuts.find(&memory, &paging, 0x1234, Access { kind: Operation::Read, by: By::Supervisor }).map(|page| page.frame)
+    };
+    assert_eq!(frame(0, 0x20_0000), Some(0x20_0000));
+    assert_eq!(frame(0, 0x40_0000), Some(0x20_0000), "as a CPU would, until a flush");
+    for (n, flushes) in [1, EPOCH, EPOCH - 1, EPOCH + 1, 1, 2 * EPOCH].into_iter().enumerate() {
+        let page = (n as u64 + 3) << 21;
+        assert_eq!(frame(flushes, page), Some(page), "after {flushes} more");
+    }
 }
 
 /// Every entry that `they_find_what_the_walk_does` has.

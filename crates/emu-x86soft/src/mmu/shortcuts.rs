@@ -1,5 +1,5 @@
-//! The last tables that a vCPU has at hand, and the large pages, as CPUs keep them too (SDM 5.10.3): the walk's upper levels are read
-//! again only after a flush, or another CR3.
+//! What a vCPU has at hand of the way to its pages, as CPUs keep it too (SDM 5.10.3): the walk's upper levels are read again only after a
+//! flush, or another CR3.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -8,65 +8,51 @@ use emu_x86walk::{ACCESSED, ADDRESS, Access, PAGE_SIZE, PRESENT, Page, Paging, S
 
 use super::leaf::{Leaf, Needs, Way, reserved};
 
-/// How many pieces of 2 MiB a vCPU has at hand: one way, by the low bits of their number.
-pub(super) const PIECES: usize = 256;
-/// How many of 1 GiB, whose directories they are in.
-pub(super) const DIRECTORIES: usize = 16;
+/// How many pieces of 2 MiB it has at hand: one way, by the low bits of their number.
+const PIECES: usize = 64;
+/// The bits of a tag that are the epoch's: those of an address inside 2 MiB.
+const EPOCH: u64 = 0x1f_ffff;
 
 type Words<'a> = &'a [AtomicU64; 512];
 
 /// What is behind 2 MiB of addresses.
 #[derive(Clone, Copy)]
 enum Behind<'a> {
-    /// A table of the last level, and the way there.
+    /// A table of the last level, which is read again each time, and the rights of the way there.
     Table(Words<'a>, Way),
-    /// A part of a large page, with the rights of the way there.
+    /// A large page or a part of one: its entry, with no more rights than the way there has.
     Page(Leaf, Size),
 }
 
+/// Two of them are a cache line.
 #[derive(Clone, Copy)]
 #[repr(align(32))]
 struct Piece<'a> {
-    /// The first linear address, with [`Shortcuts::epoch`] in the low bits. 0 is nobody's.
+    /// The first linear address, and [`Shortcuts::epoch`] when it was found. 0 is no piece.
     tag: u64,
     behind: Behind<'a>,
 }
 
-const NONE: Piece<'_> = Piece { tag: 0, behind: Behind::Page(Leaf(0), Size::Small) };
+const NONE: Piece<'_> = Piece { tag: 0, behind: Behind::Page(Leaf(0), Size::Large) };
 
-/// A page directory, by the 1 GiB that it is for.
-#[derive(Clone, Copy)]
-struct Directory<'a> {
-    tag: u64,
-    words: Option<Words<'a>>,
-    way: Way,
-}
-
-const NO_DIRECTORY: Directory<'_> = Directory { tag: 0, words: None, way: Way::ROOT };
-
-/// The epoch's bits in a tag: those of an address inside 2 MiB.
-const EPOCH: u64 = 0x1f_ffff;
-const GIB: u64 = 0x3fff_ffff;
-
-pub(super) struct Shortcuts<'a, const N: usize = PIECES, const LARGE: bool = true, const D: usize = DIRECTORIES> {
-    pieces: Box<[Piece<'a>; N]>,
-    directories: [Directory<'a>; D],
-    /// Another number after each flush. Any flush drops all: `invlpg` too has to drop those of the whole PCID (SDM 5.10.4.1).
+pub(super) struct Shortcuts<'a> {
+    pieces: Box<[Piece<'a>; PIECES]>,
+    /// Another number after each flush, from 1. Any flush drops all: `invlpg` too has to drop those of the whole PCID (SDM 5.10.4.1).
     epoch: u64,
     /// CR3, and what else decides which entries are good ones.
     registers: (u64, bool, bool),
 }
 
-impl<'a, const N: usize, const LARGE: bool, const D: usize> Shortcuts<'a, N, LARGE, D> {
-    pub fn new() -> Self {
-        let pieces = vec![NONE; N].into_boxed_slice().try_into().ok().expect("as many");
-        Shortcuts { pieces, directories: [NO_DIRECTORY; D], epoch: 1, registers: (0, false, false) }
+impl<'a> Shortcuts<'a> {
+    pub fn new() -> Shortcuts<'a> {
+        Shortcuts { pieces: Box::new([NONE; PIECES]), epoch: 1, registers: (0, false, false) }
     }
 
     pub fn forget(&mut self) {
         self.epoch += 1;
         if self.epoch > EPOCH {
-            *self = Shortcuts { registers: self.registers, ..Self::new() };
+            *self.pieces = [NONE; PIECES];
+            self.epoch = 1;
         }
     }
 
@@ -80,68 +66,50 @@ impl<'a, const N: usize, const LARGE: bool, const D: usize> Shortcuts<'a, N, LAR
             self.forget();
         }
         let tag = va & !EPOCH | self.epoch;
-        let at = (va >> 21) as usize % N;
-        let behind = if self.pieces[at].tag == tag {
-            self.pieces[at].behind
-        } else {
-            let behind = self.descend(memory, paging, va)?;
-            self.pieces[at] = Piece { tag, behind };
-            behind
-        };
-        let needs = Needs::of_an_entry(paging, access);
-        let page = match behind {
-            Behind::Table(words, way) => {
-                let leaf = way.to(words[(va >> 12) as usize % 512].load(Ordering::Acquire));
-                needs.met(leaf).then(|| leaf.page_in(paging, Size::Small))
-            }
-            Behind::Page(leaf, size) => needs.met(leaf).then(|| leaf.page_in(paging, size)),
-        };
-        if page.is_none() {
-            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
-            self.pieces[at].tag = 0;
+        let piece = &mut self.pieces[(va >> 21) as usize % PIECES];
+        if piece.tag != tag {
+            *piece = Piece { tag, behind: descend(memory, paging, va)? };
         }
-        page
+        let (leaf, size) = match piece.behind {
+            Behind::Table(words, way) => (way.to(words[(va >> 12) as usize % 512].load(Ordering::Acquire)), Size::Small),
+            Behind::Page(leaf, size) => (leaf, size),
+        };
+        if Needs::of_an_entry(paging, access).met(leaf) {
+            return Some(leaf.page_in(paging, size));
+        }
+        // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
+        piece.tag = 0;
+        None
     }
+}
 
-    /// What is behind `va`, when every entry on the way has its accessed bit.
-    fn descend(&mut self, memory: &'a Memory, paging: &Paging, va: u64) -> Option<Behind<'a>> {
-        let looked = PRESENT | ACCESSED | reserved(paging);
-        let tag = va & !GIB | self.epoch;
-        let (mut words, mut way, mut level) = (None, Way::ROOT, 0);
-        if D != 0 {
-            let known = &self.directories[(va >> 30) as usize % D.max(1)];
-            if known.tag == tag {
-                (words, way, level) = (known.words, known.way, 2);
-            }
-        }
-        if level == 0 {
-            if !is_canonical(va, paging.la57) {
-                return None;
-            }
-            (words, level) = (Some(memory.words(paging.cr3 & ADDRESS)?), if paging.la57 { 5 } else { 4 });
-        }
-        while level > 1 {
-            let entry = words?[(va >> (3 + 9 * level)) as usize % 512].load(Ordering::Acquire);
-            if entry & looked != PRESENT | ACCESSED {
-                return None;
-            }
-            if entry & PAGE_SIZE != 0 {
-                let size = if level == 2 { Size::Large } else { Size::Huge };
-                // Bit 12 is PAT there, and those above it are reserved.
-                let inside = offset_mask(size) & !0xfff;
-                if !LARGE || level > 3 || level == 3 && !paging.cpu.huge_pages || entry & inside & !(1 << 12) != 0 {
-                    return None;
-                }
-                return Some(Behind::Page(way.to(entry & !inside), size));
-            }
-            (words, way) = (Some(memory.words(entry & ADDRESS)?), way.through(entry));
-            level -= 1;
-            if D != 0 && level == 2 {
-                self.directories[(va >> 30) as usize % D.max(1)] = Directory { tag, words, way };
-            }
-        }
-        Some(Behind::Table(words?, way))
+/// What is behind the 2 MiB that `va` is in, when every entry on the way has its accessed bit. This is `emu_x86walk::step` for all levels
+/// but the last, without what it says of entries that are the walk's.
+fn descend<'a>(memory: &'a Memory, paging: &Paging, va: u64) -> Option<Behind<'a>> {
+    if !is_canonical(va, paging.la57) {
+        return None;
     }
+    let looked = PRESENT | ACCESSED | reserved(paging);
+    let (mut table, mut way) = (paging.cr3 & ADDRESS, Way::ROOT);
+    for level in (2..=if paging.la57 { 5 } else { 4 }).rev() {
+        let entry = memory.words(table)?[(va >> (3 + 9 * level)) as usize % 512].load(Ordering::Acquire);
+        if entry & looked != PRESENT | ACCESSED {
+            return None;
+        }
+        if entry & PAGE_SIZE != 0 {
+            let size = match level {
+                2 => Size::Large,
+                3 if paging.cpu.huge_pages => Size::Huge,
+                _ => return None,
+            };
+            // Of the address bits below the page's, bit 12 is PAT and the others are reserved.
+            let below = offset_mask(size) & ADDRESS;
+            let is_good = entry & below & !(1 << 12) == 0;
+            return is_good.then(|| Behind::Page(way.to(entry & !below), size));
+        }
+        (table, way) = (entry & ADDRESS, way.through(entry));
+    }
+    Some(Behind::Table(memory.words(table)?, way))
 }
 
 #[cfg(test)]

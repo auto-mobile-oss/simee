@@ -283,38 +283,31 @@ impl Others {
 }
 
 trait Pages {
-    fn find(&mut self, va: u64, pcid: u16) -> Option<Page>;
+    /// The page, if it is there and the access may use it.
+    fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page>;
     fn insert(&mut self, va: u64, pcid: u16, page: Page);
     fn flush(&mut self, what: Flush);
-    fn leaf(&mut self, _va: u64, _pcid: u16) -> Option<(leaf::Leaf, Size)> {
-        unreachable!("only the new one has leaves")
+}
+
+impl Pages for Tlb {
+    #[inline]
+    fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
+        self.find(va, pcid).filter(|page| usable(paging, *page, access))
+    }
+    #[inline]
+    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
+        Tlb::insert(self, va, pcid, page);
+    }
+    #[inline]
+    fn flush(&mut self, what: Flush) {
+        Tlb::flush(self, what);
     }
 }
 
-macro_rules! pages {
-    ($what:ty, $find:ident) => {
-        impl Pages for $what {
-            #[inline]
-            fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-                <$what>::$find(self, va, pcid)
-            }
-            #[inline]
-            fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-                <$what>::insert(self, va, pcid, page);
-            }
-            #[inline]
-            fn flush(&mut self, what: Flush) {
-                <$what>::flush(self, what);
-            }
-        }
-    };
-}
-pages!(Tlb, find);
-
-impl<const S: usize, const L: usize> Pages for tlb::Tlb<S, L> {
+impl Pages for tlb::Tlb {
     #[inline]
-    fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        tlb::Tlb::find(self, va, pcid)
+    fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
+        tlb::Tlb::usable(self, va, pcid, leaf::Needs::of_a_page(paging, access))
     }
     #[inline]
     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
@@ -324,16 +317,12 @@ impl<const S: usize, const L: usize> Pages for tlb::Tlb<S, L> {
     fn flush(&mut self, what: Flush) {
         tlb::Tlb::flush(self, what);
     }
-    #[inline]
-    fn leaf(&mut self, va: u64, pcid: u16) -> Option<(leaf::Leaf, Size)> {
-        tlb::Tlb::leaf(self, va, pcid)
-    }
 }
 
 struct NoPages;
 
 impl Pages for NoPages {
-    fn find(&mut self, va: u64, _: u16) -> Option<Page> {
+    fn usable(&mut self, va: u64, _: u16, _: &Paging, _: Access) -> Option<Page> {
         black_box(va);
         None
     }
@@ -341,118 +330,6 @@ impl Pages for NoPages {
     fn flush(&mut self, what: Flush) {
         black_box(what);
     }
-}
-
-/// How `drop_page` finds the pieces of larger pages, where all else is as it was.
-#[derive(Clone, Copy, PartialEq)]
-enum Way {
-    /// In half of the slots: a 2 MiB page's pieces are nowhere else.
-    Half,
-    /// A count for each of 4096 hashes of a page's number in place of a bit for each of 64.
-    Counts,
-    /// A word for each slot, compared one by one.
-    Words,
-    /// Without a branch, which the compiler makes SSE2 of.
-    Lanes,
-}
-
-struct Scan<const WAY: usize> {
-    tlb: Tlb,
-    counts: Box<[u16; 4096]>,
-    /// The first address of a larger page, with 1 for 1 GiB in bit 20 and whose it is below.
-    larger: Box<[u64; SLOTS]>,
-}
-
-impl<const WAY: usize> Scan<WAY> {
-    const WAY: Way = [Way::Half, Way::Counts, Way::Words, Way::Lanes][WAY];
-
-    fn new() -> Self {
-        Scan { tlb: Tlb::new(), counts: Box::new([0; 4096]), larger: Box::new([0; SLOTS]) }
-    }
-    fn count(size: Size, va: u64) -> usize {
-        let number = va >> offset_mask(size).count_ones();
-        ((number ^ number >> 11 ^ u64::from(size == Size::Huge) << 11) & 4095) as usize
-    }
-    fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
-        self.tlb.find(va, pcid)
-    }
-    fn insert(&mut self, va: u64, pcid: u16, page: Page) {
-        let at = (va >> 12) as usize % SLOTS;
-        let was = self.tlb.slots[at];
-        self.tlb.insert(va, pcid, page);
-        match Self::WAY {
-            Way::Half => {}
-            Way::Counts => {
-                if was.space != 0 && was.page.size != Size::Small {
-                    self.counts[Self::count(was.page.size, was.number << 12)] -= 1;
-                }
-                if page.size != Size::Small {
-                    self.counts[Self::count(page.size, va)] += 1;
-                }
-            }
-            Way::Words | Way::Lanes => {
-                let huge = u64::from(page.size == Size::Huge) << 20;
-                let space = self.tlb.slots[at].space;
-                assert!(space < 1 << 20);
-                self.larger[at] = if page.size == Size::Small { 0 } else { va & !offset_mask(page.size) | huge | space };
-            }
-        }
-    }
-    fn flush(&mut self, what: Flush) {
-        let (va, pcid, global_too) = match what {
-            Flush::Page { va, pcid } => (va, pcid, true),
-            Flush::PageNotGlobal { va, pcid } => (va, pcid, false),
-            _ => return self.tlb.flush(what),
-        };
-        let (space, global) = (self.tlb.space(pcid), self.tlb.global);
-        let whose = |s: &Slot| s.space == space || global_too && s.space == global;
-        let first = (va >> 12) as usize % SLOTS;
-        let slot = &mut self.tlb.slots[first];
-        if slot.number == va >> 12 && slot.page.size == Size::Small && whose(slot) {
-            *slot = EMPTY;
-        }
-        let over = |s: &Slot| s.space != 0 && s.page.size != Size::Small && ((s.number << 12) ^ va) & !offset_mask(s.page.size) == 0;
-        match Self::WAY {
-            Way::Half => {
-                let from = (va >> 21) as usize % 2 * 512;
-                self.tlb.slots[from..from + 512].iter_mut().filter(|s| over(s) && whose(s)).for_each(|s| *s = EMPTY);
-            }
-            Way::Counts => {
-                if self.counts[Self::count(Size::Large, va)] == 0 && self.counts[Self::count(Size::Huge, va)] == 0 {
-                    return;
-                }
-                for slot in self.tlb.slots.iter_mut().filter(|s| over(s) && whose(s)) {
-                    self.counts[Self::count(slot.page.size, slot.number << 12)] -= 1;
-                    *slot = EMPTY;
-                }
-            }
-            Way::Words | Way::Lanes => {
-                let global = if global_too { global } else { space };
-                let (large, huge) = (va & !offset_mask(Size::Large), va & !offset_mask(Size::Huge) | 1 << 20);
-                let wanted = [large | space, large | global, huge | space, huge | global];
-                for (words, slots) in self.larger.as_chunks_mut::<8>().0.iter_mut().zip(self.tlb.slots.as_chunks_mut::<8>().0) {
-                    let any = if Self::WAY == Way::Lanes { any_of(words, wanted) } else { first_of(words, wanted) };
-                    if any {
-                        for (word, slot) in words.iter_mut().zip(slots).filter(|(w, _)| wanted.contains(w)) {
-                            (*word, *slot) = (0, EMPTY);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-pages!(Scan<0>, find);
-pages!(Scan<1>, find);
-pages!(Scan<2>, find);
-pages!(Scan<3>, find);
-
-fn any_of(words: &[u64], wanted: [u64; 4]) -> bool {
-    words.iter().fold(false, |any, w| any | (*w == wanted[0]) | (*w == wanted[1]) | (*w == wanted[2]) | (*w == wanted[3]))
-}
-
-fn first_of(words: &[u64], wanted: [u64; 4]) -> bool {
-    words.iter().any(|w| wanted.contains(w))
 }
 
 trait Finds<'a> {
@@ -469,7 +346,7 @@ impl<'a> Finds<'a> for Shortcuts<'a> {
     }
 }
 
-impl<'a, const N: usize, const LARGE: bool, const D: usize> Finds<'a> for shortcuts::Shortcuts<'a, N, LARGE, D> {
+impl<'a> Finds<'a> for shortcuts::Shortcuts<'a> {
     fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
         shortcuts::Shortcuts::find(self, memory, paging, va, access)
     }
@@ -488,17 +365,15 @@ impl Finds<'_> for NoFinds {
     fn forget(&mut self) {}
 }
 
-/// `Bus::page` and `Bus::page_for_area` with these tables. `PAGE` is how `page` goes about it: as it was, with what comes after a miss out
-/// of the way, and with one comparison for the rights besides.
-struct Desk<'a, T, S, const PAGE: u8> {
-    misses: u64,
+/// `Bus::page` and `Bus::page_for_area` with these tables. `APART`: what comes after a miss is a function of its own.
+struct Desk<'a, T, S, const APART: bool> {
     tlb: T,
     shortcuts: S,
     memory: &'a Memory,
     cpu: Cpu,
 }
 
-impl<'a, T: Pages, S: Finds<'a>, const PAGE: u8> Desk<'a, T, S, PAGE> {
+impl<'a, T: Pages, S: Finds<'a>, const APART: bool> Desk<'a, T, S, APART> {
     fn paging(&self, s: &CpuState) -> Paging {
         Paging::new(self.cpu, s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags)
     }
@@ -510,18 +385,10 @@ impl<'a, T: Pages, S: Finds<'a>, const PAGE: u8> Desk<'a, T, S, PAGE> {
         }
         let paging = self.paging(s);
         let pcid = current_pcid(s.cr3, s.cr4);
-        if PAGE == 2 {
-            if let Some((leaf, size)) = self.tlb.leaf(va, pcid)
-                && leaf::Needs::of_a_page(&paging, access).met(leaf)
-            {
-                return Some(leaf.page(size));
-            }
-        } else if let Some(page) = self.tlb.find(va, pcid)
-            && usable(&paging, page, access)
-        {
+        if let Some(page) = self.tlb.usable(va, pcid, &paging, access) {
             return Some(page);
         }
-        if PAGE == 0 { self.missed(&paging, pcid, va, access) } else { self.miss(s, va, access) }
+        if APART { self.miss(s, va, access) } else { self.missed(&paging, pcid, va, access) }
     }
 
     #[inline(never)]
@@ -531,7 +398,6 @@ impl<'a, T: Pages, S: Finds<'a>, const PAGE: u8> Desk<'a, T, S, PAGE> {
 
     #[inline]
     fn missed(&mut self, paging: &Paging, pcid: u16, va: u64, access: Access) -> Option<Page> {
-        self.misses += 1;
         let page = self.shortcuts.find(self.memory, paging, va, access).or_else(|| match walk(&mut &*self.memory, paging, va, access) {
             Outcome::Mapped(page) => Some(page),
             _ => None,
@@ -551,17 +417,15 @@ impl<'a, T: Pages, S: Finds<'a>, const PAGE: u8> Desk<'a, T, S, PAGE> {
     }
 }
 
-type Cut<'a, const N: usize, const LARGE: bool, const D: usize> = shortcuts::Shortcuts<'a, N, LARGE, D>;
-
 /// Which of a window's events an arm gets.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
     /// `page`, `page_for_area` and the flushes: all of the bus's work.
     All,
     /// The shortcuts alone.
     Finds,
-    /// The TLB alone, with a clock around each flush of a page.
-    Tlb,
+    /// The flushes alone, of a TLB that is filled as it was then.
+    Flushes,
 }
 
 type Run<'a> = Box<dyn FnMut(&[Event], &mut Vec<u64>, Option<&mut Others>) -> Duration + 'a>;
@@ -573,30 +437,18 @@ struct Arm<'a> {
     memory: &'a Memory,
     /// Hot, and with others' work in between.
     took: [Duration; 2],
-    flushes: std::rc::Rc<std::cell::Cell<Duration>>,
-    misses: std::rc::Rc<std::cell::Cell<u64>>,
     log: Vec<u64>,
-    hits: u64,
     other: u64,
-    none: u64,
 }
 
-fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a>(name: &'static str, part: Part, tlb: T, shortcuts: S, memory: &'a Memory) -> Arm<'a> {
-    arm_of::<T, S, 0>(name, part, tlb, shortcuts, memory)
-}
-
-fn arm_of<'a, T: Pages + 'a, S: Finds<'a> + 'a, const PAGE: u8>(
+fn arm<'a, T: Pages + 'a, S: Finds<'a> + 'a, const APART: bool>(
     name: &'static str,
     part: Part,
     tlb: T,
     shortcuts: S,
     memory: &'a Memory,
 ) -> Arm<'a> {
-    let flushes = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
-    let clock = flushes.clone();
-    let misses = std::rc::Rc::new(std::cell::Cell::new(0));
-    let missed = misses.clone();
-    let mut bus = Desk::<T, S, PAGE> { misses: 0, tlb, shortcuts, memory, cpu: Cpu { physical_bits: 40, huge_pages: true } };
+    let mut bus = Desk::<T, S, APART> { tlb, shortcuts, memory, cpu: Cpu { physical_bits: 40, huge_pages: true } };
     let mut s = super::tests::kernel();
     s.cr4 |= emu_x86cpu::cr4::PCIDE;
     if name == "nothing" {
@@ -609,50 +461,24 @@ fn arm_of<'a, T: Pages + 'a, S: Finds<'a> + 'a, const PAGE: u8>(
         let begin = Instant::now();
         for event in events {
             let access = |write| Access { kind: if write { Operation::Write } else { Operation::Read }, by };
-            let (va, page) = match *event {
-                Event::Page { va, cr3, write, missed } => {
-                    if part == Part::Finds && !missed {
-                        continue;
-                    }
-                    if let Some(others) = &mut others {
-                        others.work();
-                    }
-                    s.cr3 = cr3;
-                    let page = match part {
-                        Part::All => bus.page(&s, va, access(write)),
-                        Part::Finds => bus.shortcuts.find(memory, &bus.paging(&s), va, access(write)),
-                        Part::Tlb => bus.tlb.find(va, cr3 as u16 & 0xfff),
-                    };
-                    (va, page)
-                }
-                Event::Area { va, cr3, write } => {
-                    if part == Part::Tlb {
-                        continue;
-                    }
-                    if let Some(others) = &mut others {
-                        others.work();
-                    }
-                    s.cr3 = cr3;
-                    let page = match part {
-                        Part::All => bus.page_for_area(&s, va, access(write)),
-                        _ => bus.shortcuts.find(memory, &bus.paging(&s), va, access(write)),
-                    };
-                    (va, page)
-                }
+            let (va, cr3, write, area) = match *event {
+                Event::Page { va, cr3, write, missed } if part == Part::All || part == Part::Finds && missed => (va, cr3, write, false),
+                Event::Area { va, cr3, write } if part != Part::Flushes => (va, cr3, write, true),
+                Event::Page { .. } | Event::Area { .. } => continue,
                 Event::Insert { va, pcid, page } => {
-                    if part == Part::Tlb {
+                    if part == Part::Flushes {
                         bus.tlb.insert(va, pcid, page);
                     }
                     continue;
                 }
                 Event::Flush(what) => {
                     match part {
-                        Part::Tlb if matches!(what, Flush::Page { .. }) => {
+                        Part::Flushes if matches!(what, Flush::Page { .. }) => {
                             let begin = Instant::now();
                             bus.tlb.flush(what);
                             flushes += begin.elapsed();
                         }
-                        Part::Tlb => bus.tlb.flush(what),
+                        Part::Flushes => bus.tlb.flush(what),
                         Part::Finds => bus.shortcuts.forget(),
                         Part::All => {
                             bus.tlb.flush(what);
@@ -662,21 +488,26 @@ fn arm_of<'a, T: Pages + 'a, S: Finds<'a> + 'a, const PAGE: u8>(
                     continue;
                 }
                 Event::Store { at, value } => {
-                    if part != Part::Tlb
-                        && let Some(words) = memory.words(at)
-                    {
-                        words[at as usize / 8 % 512].store(value, Ordering::Release);
+                    if part != Part::Flushes {
+                        memory.words(at).expect("RAM")[at as usize / 8 % 512].store(value, Ordering::Release);
                     }
                     continue;
                 }
             };
+            if let Some(others) = &mut others {
+                others.work();
+            }
+            s.cr3 = cr3;
+            let page = match part {
+                Part::Finds => bus.shortcuts.find(memory, &bus.paging(&s), va, access(write)),
+                _ if area => bus.page_for_area(&s, va, access(write)),
+                _ => bus.page(&s, va, access(write)),
+            };
             log.push(page.map_or(0, |page| physical(page, va) | 1));
         }
-        clock.set(clock.get() + flushes);
-        missed.set(bus.misses);
-        begin.elapsed() - flushes
+        if part == Part::Flushes { flushes } else { begin.elapsed() }
     };
-    Arm { name, part, run: Box::new(run), memory, took: [Duration::ZERO; 2], flushes, misses, log: Vec::new(), hits: 0, other: 0, none: 0 }
+    Arm { name, part, run: Box::new(run), memory, took: [Duration::ZERO; 2], log: Vec::new(), other: 0 }
 }
 
 #[test]
@@ -684,88 +515,53 @@ fn arm_of<'a, T: Pages + 'a, S: Finds<'a> + 'a, const PAGE: u8>(
 fn simd_speed_of_a_boots_questions() {
     const WINDOW: usize = 1 << 18;
     let Some(mut boot) = Boot::open() else { return };
-    let memories: Vec<Memory> = (0..20).map(|_| Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")))).collect();
-    let mut left = memories.iter();
-    let mut memory = || left.next().expect("enough of them");
-    let small = memory();
-    let huge = Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM"));
-    println!("huge pages: {:?}", huge.advise(emu_hvf::RamAdvice { hugepage: true, mergeable: false }));
-    let huge = Memory::new(huge);
+    let memories: Vec<Memory> = (0..9).map(|_| Memory::new(Arc::new(GuestRam::sparse(0, 2 << 30).expect("RAM")))).collect();
+    let m = |i: usize| &memories[i];
     let mut arms = vec![
-        arm("nothing", Part::All, NoPages, NoFinds, memory()),
-        arm("as it is", Part::All, Tlb::new(), Shortcuts::new(), memory()),
-        arm("both new", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 0>::new(), memory()),
-        arm("both new, 16 directories", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 16>::new(), memory()),
-        arm("both new, 64 pieces", Part::All, <tlb::Tlb>::new(), Cut::<64, true, 0>::new(), memory()),
-        arm("both new, no large pieces", Part::All, <tlb::Tlb>::new(), Cut::<64, false, 0>::new(), memory()),
-        arm_of::<_, _, 1>("both new, misses apart", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 0>::new(), memory()),
-        arm_of::<_, _, 2>("and one comparison", Part::All, <tlb::Tlb>::new(), Cut::<256, true, 0>::new(), memory()),
-        arm_of::<_, _, 2>("and 256 large pages", Part::All, tlb::Tlb::<1024, 256>::new(), Cut::<256, true, 0>::new(), memory()),
-        arm_of::<_, _, 2>("and 512 small ones", Part::All, tlb::Tlb::<512, 64>::new(), Cut::<256, true, 0>::new(), memory()),
-        arm_of::<_, _, 2>("and 4096 small ones", Part::All, tlb::Tlb::<4096, 64>::new(), Cut::<256, true, 0>::new(), memory()),
-        arm("nothing", Part::Finds, NoPages, NoFinds, memory()),
-        arm("as it is", Part::Finds, NoPages, Shortcuts::new(), memory()),
-        arm("one comparison, 64 tables", Part::Finds, NoPages, Cut::<64, false, 0>::new(), memory()),
-        arm("large pages too, 64 pieces", Part::Finds, NoPages, Cut::<64, true, 0>::new(), memory()),
-        arm("large pages too, 256 pieces", Part::Finds, NoPages, Cut::<256, true, 0>::new(), memory()),
-        arm("the same on the host's huge pages", Part::Finds, NoPages, Cut::<256, true, 0>::new(), &huge),
-        arm("nothing", Part::Tlb, NoPages, NoFinds, small),
-        arm("as it is", Part::Tlb, Tlb::new(), NoFinds, small),
-        arm("half of the slots", Part::Tlb, Scan::<0>::new(), NoFinds, small),
-        arm("4096 counts", Part::Tlb, Scan::<1>::new(), NoFinds, small),
-        arm("words", Part::Tlb, Scan::<2>::new(), NoFinds, small),
-        arm("words, without branches", Part::Tlb, Scan::<3>::new(), NoFinds, small),
-        arm("a table for each size", Part::Tlb, <tlb::Tlb>::new(), NoFinds, small),
+        arm::<_, _, false>("nothing", Part::All, NoPages, NoFinds, m(0)),
+        arm::<_, _, false>("as it was", Part::All, Tlb::new(), Shortcuts::new(), m(1)),
+        arm::<_, _, true>("as it is", Part::All, tlb::Tlb::new(), shortcuts::Shortcuts::new(), m(2)),
+        arm::<_, _, false>("nothing", Part::Finds, NoPages, NoFinds, m(3)),
+        arm::<_, _, false>("as it was", Part::Finds, NoPages, Shortcuts::new(), m(4)),
+        arm::<_, _, false>("as it is", Part::Finds, NoPages, shortcuts::Shortcuts::new(), m(5)),
+        arm::<_, _, false>("nothing", Part::Flushes, NoPages, NoFinds, m(6)),
+        arm::<_, _, false>("as it was", Part::Flushes, Tlb::new(), NoFinds, m(7)),
+        arm::<_, _, false>("as it is", Part::Flushes, tlb::Tlb::new(), NoFinds, m(8)),
     ];
     let mut others = Others(vec![1; 1 << 18], 0);
-    // What the parts are asked, hot and with others' work, and how many flushes of a page.
+    // What each part is asked, hot and with others' work.
     let mut asked = [[0u64; 2]; 3];
-    let (mut flushes, mut stores, mut window) = (0u64, 0u64, 0);
+    let mut window = 0;
     while boot.fill(WINDOW) {
         window += 1;
         let cold = window % 8 == 0;
-        stores += (boot.before.len() + boot.events.iter().filter(|e| matches!(e, Event::Store { .. })).count()) as u64;
-        flushes += boot.events.iter().filter(|e| matches!(e, Event::Flush(Flush::Page { .. }))).count() as u64;
-        let n = arms.len();
-        for i in 0..n {
-            let arm = &mut arms[(i + window) % n];
-            if arm.part != Part::Tlb {
-                for (at, value) in &boot.before {
-                    arm.memory.words(*at).expect("RAM")[*at as usize / 8 % 512].store(*value, Ordering::Release);
-                }
+        for i in 0..arms.len() {
+            let i = (i + window) % arms.len();
+            let arm = &mut arms[i];
+            for (at, value) in &boot.before {
+                arm.memory.words(*at).expect("RAM")[*at as usize / 8 % 512].store(*value, Ordering::Release);
             }
             arm.log.clear();
             arm.took[usize::from(cold)] += (arm.run)(&boot.events, &mut arm.log, cold.then_some(&mut others));
-            arm.hits += arm.log.iter().filter(|a| **a != 0).count() as u64;
         }
-        for (n, part) in [Part::All, Part::Finds, Part::Tlb].into_iter().enumerate() {
-            let mut of_part = arms.iter_mut().filter(|a| a.part == part).skip(1);
-            let old = of_part.next().expect("as it is");
-            asked[n][usize::from(cold)] += old.log.len() as u64;
-            for arm in of_part {
-                assert_eq!(arm.log.len(), old.log.len());
-                for (new, old) in arm.log.iter().zip(&old.log) {
-                    arm.none += u64::from((*new == 0) != (*old == 0));
-                    arm.other += u64::from(*new != 0 && *old != 0 && new != old);
-                }
-            }
+        let flushes = boot.events.iter().filter(|e| matches!(e, Event::Flush(Flush::Page { .. }))).count();
+        for (part, asked) in arms.chunks_exact_mut(3).zip(&mut asked) {
+            let [_, old, new] = part else { unreachable!() };
+            asked[usize::from(cold)] += if old.part == Part::Flushes { flushes } else { old.log.len() } as u64;
+            assert_eq!(new.log.len(), old.log.len());
+            // The shortcuts have large pages now, where they had no answer.
+            let had_none = old.part == Part::Finds;
+            let differ = |(new, old): &(&u64, &u64)| new != old && !(had_none && **old == 0);
+            new.other += new.log.iter().zip(&old.log).filter(differ).count() as u64;
         }
     }
-    println!("{flushes} flushes of a page, {stores} stores to tables");
-    for (n, part) in [Part::All, Part::Finds, Part::Tlb].into_iter().enumerate() {
-        let [hot, cold] = asked[n];
-        println!("{} questions of {}", hot + cold, ["page, page_for_area and flush", "the shortcuts", "the TLB"][n]);
-        let nothing = arms.iter().find(|a| a.part == part).expect("one").took;
-        let clock = arms.iter().rfind(|a| a.part == part && a.name == "nothing").expect("one").flushes.get();
-        for arm in arms.iter().filter(|a| a.part == part) {
-            let ns = |i: usize, n: u64| (arm.took[i].as_secs_f64() - nothing[i].as_secs_f64()) * 1e9 / n as f64;
+    for (part, [hot, cold]) in arms.chunks_exact(3).zip(asked) {
+        println!("{} times {:?}", hot + cold, part[0].part);
+        for arm in &part[1..] {
+            let ns = |i: usize, n: u64| (arm.took[i].as_secs_f64() - part[0].took[i].as_secs_f64()) * 1e9 / n as f64;
             let boot = ns(0, hot) * (hot + cold) as f64 / 1e9;
-            print!("{:44} {:6.2} ns hot, {:6.2} ns cold, {boot:.3} s a boot", arm.name, ns(0, hot), ns(1, cold));
-            if part == Part::Tlb {
-                let flush = (arm.flushes.get().as_secs_f64() - clock.as_secs_f64()) / flushes as f64 * 1e9;
-                print!(", a flush {flush:.1} ns, {:.3} s a boot", flush * flushes as f64 / 1e9);
-            }
-            println!("; answers {}, others {}, only one of the two {}, TLB misses {}", arm.hits, arm.other, arm.none, arm.misses.get());
+            println!("  {}: {:.2} ns hot, {:.2} ns cold, {boot:.3} s a boot", arm.name, ns(0, hot), ns(1, cold));
         }
+        assert_eq!(part[2].other, 0, "other answers");
     }
 }
