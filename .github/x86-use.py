@@ -708,6 +708,44 @@ class Use:
             to.write("\n".join(lines) + "\n\n")
         print("\n=== PROFILE", *lines, "=== END", sep="\n", flush=True)
 
+    def interrupts(self):
+        """The guest's own counts, all CPUs together: TLB shootdowns, function calls and reschedules by interrupt."""
+        got = {}
+        for line in shell("su 0 cat /proc/interrupts").splitlines():
+            key, colon, rest = line.strip().partition(":")
+            if colon and key in ("TLB", "CAL", "RES"):
+                got[key] = sum(int(n) for n in rest.split() if n.isdigit())
+        return got
+
+    PROTECTS = {
+        "any CPU": "/data/local/tmp/load 'mprotect twice'",
+        "one CPU": "taskset 2 /data/local/tmp/load 'mprotect twice'",
+        "after 4 threads": "/data/local/tmp/load 'the same on 4 threads' 'mprotect twice'",
+    }
+
+    def protect(self, arm):
+        each = {how: [] for how in self.PROTECTS}
+        for i in range(12):
+            for how, command in self.PROTECTS.items():
+                before = self.interrupts()
+                said = shell(command)
+                after = self.interrupts()
+                ns = float(re.search(r"mprotect twice\t([\d.]+)", said)[1])
+                each[how].append(ns)
+                # Five passes of 0.1 s and about as much again before them.
+                ops = 0.6e9 / ns
+                per = " ".join(f"{k} {(after[k] - before[k]) / ops:.2f}" for k in ("TLB", "CAL", "RES"))
+                print(f"PROTECT {self.round} {arm} | {how} | {i} | {ns:.0f} ns | an operation: {per}", flush=True)
+        for how, got in each.items():
+            self.add(arm, f"mprotect twice, {how}, median of 12 processes, ns", statistics.median(got))
+            self.add(arm, f"mprotect twice, {how}, the fastest, ns", min(got))
+            self.add(arm, f"mprotect twice, {how}, the slowest, ns", max(got))
+        for how in ("any CPU", "one CPU"):
+            self.window(arm, f"protect-{self.round}", how, lambda how=how: [shell(self.PROTECTS[how]) for _ in range(10)])
+
+    def part_protect(self, arm, name):
+        self.used(arm, name, self.protect)
+
     def part_profile(self, arm, name):
         def use(arm):
             self.api = Api(str(BIN / "simee"))
