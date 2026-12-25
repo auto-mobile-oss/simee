@@ -76,6 +76,10 @@ entry() { # id, key, created_at, ref, last_accessed_at
   entry 30 ondevice-gradle-build-1111111111111111111111111111111111111111 2026-12-01T00:00:00Z
   printf ,
   entry 31 ondevice-gradle-build-2222222222222222222222222222222222222222 2026-12-05T00:00:00Z
+  printf ,
+  entry 32 verify-lean-Linux-1111111111111111111111111111111111111111111111111111111111111111 2026-12-01T00:00:00Z
+  printf ,
+  entry 33 verify-lean-Linux-2222222222222222222222222222222222222222222222222222222222222222 2026-12-05T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)
@@ -96,6 +100,8 @@ has "an older lockfile suffix goes" "would delete 1 "
 has "an older lockfile suffix goes (macos-release)" "would delete 3 "
 has "an older environment hash goes" "would delete 5 "
 for id in 2 4 6; do lacks "the newest of each prefix stays ($id)" "delete $id "; done
+has "the Lean proofs' older pins go" "would delete 32 "
+lacks "the Lean proofs' newest entry stays" "delete 33 "
 lacks "another ref's entry is left alone" "delete 7 "
 lacks "main's only entry of a prefix stays" "delete 8 "
 has "an older toolchain goes" "would delete 9 "

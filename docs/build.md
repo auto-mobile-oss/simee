@@ -399,8 +399,8 @@ proofs' packages (2.9 GB), which `verify.yml`'s nightly run saved every night an
 runs, 2026-12-20 to 2026-12-24). The nightly now downloads everything, which is what it is there to check, pull
 requests only restore that entry, and only a push to main that touches the proofs saves it.
 
-**The Lean proofs' entry (2026-12-25, #1977).** That entry put the repository at 10.54 GB, and within two hours
-GitHub had evicted it, the Linux desktop's and macOS's. A desktop job without its entry takes 941 to 1,248 s on Linux
+**The Lean proofs' entry (2026-12-25, #1977).** That entry put the repository at 10.54 GB, and the same
+evening it, the Linux desktop's and macOS's were gone. A desktop job without its entry takes 941 to 1,248 s on Linux
 (305 to 584 s with it) and about 2,100 to 2,240 s on Windows (731 to 1,146 s). The proofs' entry held all of
 Mathlib's prebuilt files, though Aeneas's library imports a sixth of them, and Charon's nightly compiler:
 
