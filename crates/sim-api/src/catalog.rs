@@ -327,6 +327,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "setprop" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
+        // Starts, changes or stops a simulated BLE peripheral (#2524); `call_effect` lowers its status.
+        "ble_peripheral" => Act,
         // Deletes an app's keys (#2517), and what they encrypted with them; `call_effect` lowers its reads.
         "keystore" => Destroy,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
@@ -453,6 +455,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
+    // `ble_peripheral {action: status}` only reads.
+    if method == "ble_peripheral" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
         return Some(Effect::Read);
     }
     // `keystore`'s list and attestation leave the app's keys alone.
@@ -840,6 +846,7 @@ pub fn group(method: &str) -> Option<Group> {
         "device_resources" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
+        "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,

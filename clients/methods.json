@@ -5594,7 +5594,7 @@
     },
     {
       "deprecated": null,
-      "description": "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps",
+      "description": "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only",
       "input_schema": {
         "properties": {
           "action": {
@@ -5622,6 +5622,10 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "touches": {
+            "description": "Android only",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5631,7 +5635,7 @@
         "type": "object"
       },
       "name": "record_calls",
-      "parameters": "device, action(begin|status|end), name?; iOS: set?",
+      "parameters": "device, action(begin|status|end), name?; Android: touches?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7163,7 +7167,7 @@
     },
     {
       "deprecated": null,
-      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
       "input_schema": {
         "properties": {
           "backend": {
@@ -7186,17 +7190,11 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
-          "keyboard_profile": {
-            "description": "Android only",
-            "type": "string"
-          },
           "mode": {
             "enum": [
               "keys",
               "paste",
-              "auto",
-              "ime",
-              "ime_keys"
+              "auto"
             ],
             "type": "string"
           },
@@ -7238,7 +7236,7 @@
         "type": "object"
       },
       "name": "type",
-      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
+      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
       "platforms": [
         "Android",
         "iOS"
@@ -7349,15 +7347,22 @@
     },
     {
       "deprecated": null,
-      "description": "Open a URL (Android: `am start` VIEW)",
+      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
       "input_schema": {
         "properties": {
-          "bundle_id": {
+          "accept_prompt": {
             "description": "iOS only",
+            "type": "boolean"
+          },
+          "bundle_id": {
+            "description": "Android: or `package`",
             "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
             "type": "string"
           },
           "platform": {
@@ -7390,7 +7395,7 @@
         "type": "object"
       },
       "name": "open_url",
-      "parameters": "device, url; iOS: route?(auto|app), bundle_id?, set?",
+      "parameters": "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9807,9 +9812,21 @@
     },
     {
       "deprecated": null,
-      "description": "How CtrlProxy's input method types on Android (#2516): {active, profiles: [{id, name, version, evidence, note, behavior}]}. Each imitates a keyboard (direct, gboard, samsung) in how it composes words, deletes and sends Return; `evidence` says how far that was checked against the real one. set makes one active until it is changed again, and answers previous; `type`'s keyboard_profile uses one for a single call. Needs CtrlProxy on the device (`ctrlproxy`); there is no stock path",
+      "description": "Android only (#2524): a simulated BLE peripheral in the device's radio range, which its apps find by scanning, connect to, read, write and subscribe to. The device must have been booted in a netsim group (`SIMEE_BT_NETSIM=<group>` in the environment of what boots it, `emu -bt-netsim <group>`, or a bt-netsim link): the default Bluetooth controller has no peers, and a start says so. start: name (at most 29 bytes) and services ([{uuid, characteristics: [{uuid, properties: [read, write, write_no_response, notify, indicate], value: hex}]}]; at most 16 services of 32 characteristics, a value at most 512 bytes, each characteristic UUID once; the service UUIDs must fit a 31-byte advertisement, which holds one 128-bit UUID), address (F0:F1:F2:F3:F4:F5; default: one made from the device's), connectable (default true) and interval_ms (default 100); returns once it advertises. set: characteristic's new value (hex, \"\" for none), which a subscribed app is notified of (the first MTU - 3 bytes). status: how it is. stop: takes it away. Each returns state (off, starting, advertising, connected, rejoining: netsimd went away and it is joining again, failed), name, address, group, central (the connected device's address), subscribed (characteristic UUIDs) and services with their values now, an app's writes included. Limits: one per device; the radio is netsimd's, so every device in the group sees it and it can't be shown to one alone; one device connects at a time, and it doesn't advertise meanwhile. No pairing or encryption. It lasts until stop or until the emulator exits, through a guest reboot and whatever becomes of the session that started it. Native only: stock answers unsupported, since neither adb nor the stock emulator's console has a command for it",
       "input_schema": {
         "properties": {
+          "action": {
+            "enum": [
+              "status",
+              "start",
+              "set",
+              "stop"
+            ],
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
           "backend": {
             "description": "auto prefers native",
             "enum": [
@@ -9819,8 +9836,23 @@
             ],
             "type": "string"
           },
+          "characteristic": {
+            "type": "string"
+          },
+          "connectable": {
+            "type": "boolean"
+          },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "interval_ms": {
+            "description": "milliseconds",
+            "maximum": 10240,
+            "minimum": 20,
+            "type": "integer"
+          },
+          "name": {
             "type": "string"
           },
           "platform": {
@@ -9830,17 +9862,24 @@
             ],
             "type": "string"
           },
-          "set": {
+          "services": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "value": {
             "type": "string"
           }
         },
         "required": [
-          "device"
+          "device",
+          "action"
         ],
         "type": "object"
       },
-      "name": "keyboard_profiles",
-      "parameters": "device, set?, backend?(auto|native|stock)",
+      "name": "ble_peripheral",
+      "parameters": "device, action(status|start|set|stop), name?, services?:objects, address?, connectable?:bool, interval_ms?(20-10240), characteristic?:str, value?:str, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
@@ -13699,7 +13738,7 @@
     },
     {
       "deprecated": null,
-      "description": "The system alert on top of the screen (Android: an ANR or crash dialog, a runtime permission prompt, any AlertDialog; iOS: a permission or paste prompt, an app's own alert), and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|paste|other), title, message, buttons: [{label, kind(allow|allow_once|deny|other), window, key, id, bounds}], window, process, system_process}}. press is accept (the first allow button, else the first allow-once one), deny (the first deny one), or a button's label matched whole, ignoring case; the result adds {pressed: the button, via}. A crash dialog has only a close button, which accept and deny both press. An ANR of a system process (System UI, the launcher, the phone), or of one the frame doesn't name, is answered with Wait only: accept, deny and `Wait` press it, and a label that names Close app or App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that names no button, is refused before anything is sent (and doesn't fall back to the other path, which would read the same screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS reads the accessibility helper's frame and presses as `act click` does (via ax or hid); it has no stock path. There a permission prompt is an alert with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button. The iOS 27.2 simulator refuses its own paste prompt, so an app's read of the pasteboard gets nothing and shows no alert; `type` pastes without one",
+      "description": "The system alert on top of the screen (Android: an ANR or crash dialog, a runtime permission prompt, the app chooser, any AlertDialog; iOS: a permission or paste prompt, an app's own alert), and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|paste|chooser|other), title, message, buttons: [{label, kind(allow|allow_once|deny|other), window, key, id, bounds}], window, process, system_process}}. press is accept (the first allow button, else the first allow-once one), deny (the first deny one), or a button's label matched whole, ignoring case; the result adds {pressed: the button, via}. An app chooser's buttons are its apps, then Just once (accept) and Always once an app is chosen. A crash dialog has only a close button, which accept and deny both press. An ANR of a system process (System UI, the launcher, the phone), or of one the frame doesn't name, is answered with Wait only: accept, deny and `Wait` press it, and a label that names Close app or App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that names no button, is refused before anything is sent (and doesn't fall back to the other path, which would read the same screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS reads the accessibility helper's frame and presses as `act click` does (via ax or hid); it has no stock path. There a permission prompt is an alert with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button. The iOS 27.2 simulator refuses its own paste prompt, so an app's read of the pasteboard gets nothing and shows no alert; `type` pastes without one",
       "input_schema": {
         "properties": {
           "backend": {

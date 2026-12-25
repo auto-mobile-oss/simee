@@ -27,7 +27,7 @@ mod win;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use hv::*;
-pub use ram::{DISCARD_GRANULE, GuestRam, HostRange, MemError, RamAdvice, phys_footprint};
+pub use ram::{DISCARD_GRANULE, GuestRam, HostMemory, HostRange, MemError, RamAdvice, RamRange, phys_footprint};
 pub use shared::SharedMap;
 #[cfg(unix)]
 pub use shared::SharedView;
