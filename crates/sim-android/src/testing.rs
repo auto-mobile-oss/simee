@@ -2809,6 +2809,7 @@ case "$2" in
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    "settings get system font_scale"|"settings get system 'font_scale'") echo null;;
     # sim_api's `screen_awake` (#2463): the stay-on (the `svc` shim sets it too) and the timeout, a
     # file each beside the script.
     "settings get global "*stay_on_while_plugged_in*) cat "$d/stay_on" 2>/dev/null || echo null;;
