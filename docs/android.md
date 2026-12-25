@@ -1078,7 +1078,8 @@ Where `/dev/kvm` is usable the guest runs on simee's own x86 board, with no QEMU
 the renderer are in emu's process (`emu_vmm::x86::android`, #4791). `linux-x86-boot.yml` boots an API
 36 image this way on every change to the board. `EMU_X86_BOARD=native` insists on that board, so a
 host without KVM is refused instead of moved to QEMU. `EMU_X86_BOARD=qemu` keeps the guest in QEMU
-on KVM, for one release (#4826). So QEMU is needed on a host without KVM, with `-accel off` and with
+on KVM, for one release (#4826). `EMU_X86_CPU=soft` runs simee's own board on simee's own x86-64 CPU, with
+neither KVM nor QEMU (#4827, [design/x86-translator.md](design/x86-translator.md)); see below. So QEMU is needed on a host without KVM, with `-accel off` and with
 `EMU_X86_BOARD=qemu`, and `emu -provision` fetches one only then; the QEMU parts below are about those.
 
 x86_64 has no 16 KB pages, so Google's x86_64 `google_apis_ps16k` images run a 4 KB kernel that emulates them
@@ -1089,6 +1090,13 @@ API 36's image never got a connection to the renderer (#4968). For such an image
 (`emu_gfxstream::capset::GuestPages`), on either board. Through API 35 it also clears `deferredMapping`, because Android
 15's Mesa maps a small allocation at the end of its blob, not where the GPU has it (#1133). arm64's 16 KB images have
 real 16 KB pages and need none of this.
+
+**simee's own x86-64 CPU** is for whoever asks for it: `EMU_X86_CPU=soft emu -avd phone`. Without the variable emu never picks
+it, whether or not KVM is there. It doesn't open `/dev/kvm`, gives the guest the AVD's vCPUs, and stretches Android's timeouts as
+QEMU's TCG does (`EMU_TIMEOUT_MULTIPLIER`). `EMU_X86_CPU=interpreter` is the same without translated code, much slower, for finding
+the translator's mistakes. `-accel off` changes nothing there; `-accel on` and `EMU_X86_BOARD=qemu` contradict it and end the start.
+The console's `clock` changes and `profile start` don't work on it yet. A start's first lines say which CPU runs the guest,
+`guest CPU on KVM`, `guest CPU is simee's own x86-64 CPU` or `guest CPU on TCG`, on every board.
 
 A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a
 fix for stale code in a remapped 2 MiB page: what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one

@@ -575,11 +575,22 @@ impl Instance {
     }
 
     /// `launched`: when the process started, for `-verbose` launch timings.
-    #[cfg(boots)]
+    #[cfg(hv)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
+        self.config_on(false, opts, launched)
+    }
+
+    /// The same for simee's own x86 board, on `cpu`.
+    #[cfg(soft)]
+    pub fn x86_config(&self, opts: &Opts, launched: std::time::Instant, cpu: emu_vmm::hv::x86::Cpu) -> Result<emu_vmm::MachineConfig> {
+        self.config_on(cpu != emu_vmm::hv::x86::Cpu::Kvm, opts, launched)
+    }
+
+    /// The machine for a guest whose CPU is the host's, or software (`emulated`).
+    #[cfg(boots)]
+    fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let mut plan = self.plan(opts);
-        // The host's CPU runs the guest on each of emu's own boards.
-        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), false).map_err(anyhow::Error::msg)?;
+        plan.timeout_multiplier = emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?;
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -1322,6 +1333,8 @@ pub enum X86Board {
     Unpicked,
     /// simee's own, on KVM (`emu_vmm::x86::android`).
     Native,
+    /// simee's own, on simee's own x86-64 CPU.
+    Soft,
     /// QEMU's, its CPU on KVM or in TCG (`emu_vmm::soft`).
     Qemu { kvm: bool },
 }
@@ -1331,6 +1344,7 @@ impl X86Board {
         match self {
             X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux with KVM, QEMU's without",
             X86Board::Native => "simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM",
+            X86Board::Soft => "simee's own x86 board (8250 UART, RTC, goldfish battery), on simee's own x86-64 CPU",
             X86Board::Qemu { kvm: true } => "QEMU's pc board (8250 UART, RTC), CPU on KVM",
             X86Board::Qemu { kvm: false } => "QEMU's pc board (8250 UART, RTC), CPU in TCG",
         }
@@ -4411,6 +4425,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         };
         assert!(board(X86Board::Native).contains("simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM"));
         assert!(!board(X86Board::Native).contains("QEMU") && !board(X86Board::Native).contains("TCG"));
+        assert!(board(X86Board::Soft).contains("goldfish battery), on simee's own x86-64 CPU"));
         assert!(board(X86Board::Qemu { kvm: false }).contains("QEMU's pc board (8250 UART, RTC), CPU in TCG"));
         assert!(board(X86Board::Qemu { kvm: true }).contains("QEMU's pc board (8250 UART, RTC), CPU on KVM"));
         assert!(x86.to_string().contains("simee's own on x86_64 Linux with KVM, QEMU's without"), "{x86}");
