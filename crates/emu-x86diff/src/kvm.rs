@@ -44,7 +44,7 @@ impl Ram for Memory {
     }
 }
 
-/// How long a vCPU may take to come out once it was interrupted. After that nothing in this process gets its thread back.
+/// How long an entry may take in all. One that takes longer ends the run, which would wait for it for the rest of the job.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The cases of the entry under way.
