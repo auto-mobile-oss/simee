@@ -66,6 +66,12 @@ test-group = 'compute'
 filter = 'package(simee-android) & test(=compose_inspector::tests::the_agent_builds_for_both_abis_where_the_host_has_the_tools)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The audio helper's policy test runs `swiftc`, which a loaded host can make take most of the default
+# profile's 30 s (#4103): the same margin.
+[[profile.default.overrides]]
+filter = 'package(simee-audio) & test(=the_helpers_decisions)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # The two corpus tests in simee-prototype's embed_export read and export every valid spec (over 400
 # files). With the crate and serde_json optimized (Cargo.toml) they took 14 to 20 s on a four-CPU VM
 # with eight test threads, and 21 to 25 s under `cargo llvm-cov`; at opt-level 0 they ran past the

@@ -279,7 +279,9 @@ unused_must_use = "deny"
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
 # shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)"] }
+# `simee_no_cross_c`: the Linux and Windows cross-lints from a host with no C compiler for them. It
+# leaves out sim-aap's fake phone, whose certificates need aws-lc's C.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
