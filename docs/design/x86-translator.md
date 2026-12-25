@@ -269,6 +269,8 @@ x86 guests don't say when they write code. Each RAM page has a word of 64 bits, 
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
+  A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
+  to the line then finds nothing to remove, and clears it.
 - **A bit under it**: remove every link into the blocks from that line, serialize, have every vCPU forget its jump cache and
   return stack before it next uses them, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
   must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction. To know, the vCPU
