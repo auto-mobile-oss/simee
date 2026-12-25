@@ -47,6 +47,7 @@
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
+//! | [`COMPARE`](area::stub::COMPARE) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`LEAVE`](area::stub::LEAVE) | `jmp` | | guest address of an instruction for the interpreter | never |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
@@ -54,7 +55,7 @@
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
-//! flags are lost, except that `POLL` gives the flags back and `X87` gives back all three.
+//! flags are lost, except that `POLL` gives the flags back, `X87` gives back all three and `COMPARE` has the flags as its result.
 //!
 //! **The CPU has the guest's x87 and MMX registers only after `X87`**: a block calls it before its first instruction that uses
 //! them, whatever ran before the block. They then stay to the block's end, also when a call of `MISS` or `POLL` comes back. So a guest
@@ -79,6 +80,17 @@
 //! - ZF is 0 and r11 is 0: it is the interpreter's. DF is on, an element crosses a page, or somebody wants the vCPU.
 //!
 //! r10 and r11 are lost otherwise.
+//!
+//! ## `repe cmps` and `repne scas`
+//!
+//! `COMPARE` is to them what `STRING` is to those, but their flags are the last comparison's, or the ones before if the count was 0.
+//! So it takes the guest's flags in the host's, and r11 says how it came back:
+//!
+//! - r11 is 0: it is done, and the host's flags are the guest's.
+//! - r11 is 1: it is the interpreter's, as with `STRING`.
+//! - Anything else: r10 and r11 are what `MISS` takes for a page that isn't in the TLB.
+//!
+//! But for the first the flags are the ones it was called with, since the instruction has written none yet.
 //!
 //! ## `sti`
 //!
@@ -505,6 +517,8 @@ pub mod area {
         pub const STRING: usize = 0x8e0;
         /// The instruction at the address in r11 is for the interpreter.
         pub const LEAVE: usize = 0x8e8;
+        /// `repe cmps` and `repne scas`.
+        pub const COMPARE: usize = 0x8f0;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -517,7 +531,7 @@ pub mod area {
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8f0;
+    pub const RUNTIME: usize = 0x900;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
@@ -544,6 +558,8 @@ pub mod area {
     /// How many page numbers each table has, and how many jumps each jump cache.
     pub const PAGES: usize = 4096;
     pub const JUMPS: usize = 4096;
+    /// How many entries, side by side, an address may be in.
+    pub const JUMP_WAYS: usize = 2;
 
     /// How many entries each TLB has.
     pub const TLB_ENTRIES: u32 = 512;
@@ -558,7 +574,7 @@ pub mod area {
     pub const ACCESS_USER: u32 = 1 << 18;
     /// Keep the page for the stack.
     pub const ACCESS_KEPT: u32 = 1 << 19;
-    /// For [`stub::STRING`]: the elements come from rsi, not from rax.
+    /// For [`stub::STRING`] and [`stub::COMPARE`]: there are elements at rsi, and rax isn't one.
     pub const ACCESS_MOVES: u32 = 1 << 20;
 
     /// The word [`stub::MISS`] takes in r11d for an access of `size` bytes, 1 to 4096, by code of `mode`.
@@ -579,14 +595,19 @@ pub mod area {
         (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
-    /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
+    /// Where the first of `va`'s [`JUMP_WAYS`] entries is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. All bits of the address in its
+    /// page count: a `switch`'s cases and an interpreter's operations are a few bytes apart. What a page's addresses have in common
+    /// changes the same bits in each, so that they have [`JUMP_SETS_IN_PAGE`] sets between them.
     pub const fn jump_offset(va: u64) -> usize {
-        (va ^ va >> 12) as usize & (JUMPS - 1) << 4
+        let mixed = va ^ va >> 12;
+        ((mixed ^ mixed << 8) << 1) as usize & JUMPS_MASK
     }
 
-    /// The addresses of a page are 16 bytes apart in as many entries.
-    pub const JUMPS_IN_PAGE: usize = 256;
+    /// The bits of a set's offset.
+    pub const JUMPS_MASK: usize = (JUMPS / JUMP_WAYS - 1) * 16 * JUMP_WAYS;
+
+    /// The addresses of a page that are 16 bytes apart are in as many sets, and its others in the same ones.
+    pub const JUMP_SETS_IN_PAGE: usize = 256;
 }
 
 #[cfg(test)]
