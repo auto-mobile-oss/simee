@@ -14,7 +14,7 @@ use std::ffi::{c_int, c_void};
 use std::io;
 use std::ops::Range;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering, compiler_fence};
+use std::sync::atomic::{AtomicPtr, Ordering, compiler_fence};
 
 use emu_x86cpu::{CpuState, Exception, cr4};
 
@@ -34,13 +34,14 @@ pub(crate) struct Here {
     pub top: usize,
     /// The inaccessible page of an empty kept entry.
     pub kept: usize,
+    /// Where translated code is.
+    pub code: Range<usize>,
 }
 
 thread_local! {
     /// The area whose code this thread is running, or null. Constant, and nothing to drop, so that reading it in a
     /// signal handler does nothing but read it.
     static HERE: AtomicPtr<Here> = const { AtomicPtr::new(std::ptr::null_mut()) };
-    static CODE: [AtomicUsize; 2] = const { [AtomicUsize::new(0), AtomicUsize::new(0)] };
     static STACK: RefCell<Option<AltStack>> = const { RefCell::new(None) };
 }
 
@@ -55,8 +56,6 @@ mod trap {
 
 /// The handlers that were there before.
 static BEFORE: [OnceLock<libc::sigaction>; 2] = [OnceLock::new(), OnceLock::new()];
-/// How often the return stack ran full, for the tests.
-pub(crate) static OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 
 fn slot(signal: c_int) -> usize {
     usize::from(signal == libc::SIGFPE)
@@ -123,11 +122,7 @@ pub(crate) fn ready_thread() {
 }
 
 /// Marks this thread as in translated code while `run` runs.
-pub(crate) fn guarded(here: &Here, code: Range<usize>, run: impl FnOnce()) {
-    CODE.with(|c| {
-        c[0].store(code.start, Ordering::Relaxed);
-        c[1].store(code.end, Ordering::Relaxed);
-    });
+pub(crate) fn guarded(here: &Here, run: impl FnOnce()) {
     HERE.with(|h| {
         // The handler runs on this thread, so the compiler is all that has to keep the order.
         compiler_fence(Ordering::SeqCst);
@@ -155,7 +150,7 @@ fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
     // SAFETY: `guarded` stored a reference that lives until it clears this, on this same thread.
     let Some(here) = (unsafe { here.as_ref() }) else { return false };
     let rip = regs[libc::REG_RIP as usize] as usize;
-    if !CODE.with(|c| (c[0].load(Ordering::Relaxed)..c[1].load(Ordering::Relaxed)).contains(&rip)) {
+    if !here.code.contains(&rip) {
         return false;
     }
     let trap = regs[libc::REG_TRAPNO as usize];
@@ -166,7 +161,6 @@ fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
                 // A `call` with no room for its return address. It hasn't happened yet: start the stack over and run it
                 // again. The calls that are forgotten return through a lookup.
                 regs[libc::REG_RSP as usize] = here.top as i64;
-                OVERFLOWS.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
             if !(here.kept..here.kept + crate::sys::PAGE).contains(&address) {

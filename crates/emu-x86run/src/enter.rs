@@ -34,6 +34,7 @@ pub(crate) mod reason {
 
 unsafe extern "C" {
     fn simee_x86run_enter();
+    fn simee_x86run_reenter();
     static simee_x86run_miss: u8;
     static simee_x86run_poll: u8;
     static simee_x86run_interpret: u8;
@@ -68,7 +69,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,miss,poll,interpret,exit,indirect,underflow,landing",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     ".endr",
@@ -83,7 +84,12 @@ std::arch::global_asm!(
     "push r15",
     "stmxcsr gs:[{HOST_MXCSR}]",
     "mov gs:[{HOST_RSP}], rsp",
+    // Loading MXCSR is slow, so only one that isn't there already.
+    "mov eax, gs:[{HOST_MXCSR}]",
+    "cmp eax, gs:[{FPU} + 24]",
+    "je 13f",
     "ldmxcsr gs:[{FPU} + 24]",
+    "13:",
     ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
     "movaps xmm\\n, gs:[{FPU} + 160 + 16 * \\n]",
     ".endr",
@@ -108,6 +114,13 @@ std::arch::global_asm!(
     "sahf",
     "mov rax, gs:[{GPR}]",
     "jmp qword ptr gs:[{ENTER_AT}]",
+    // The entry to go on in the miss stub, whose `ret` takes out of the CPU's list of returns what this puts in.
+    "simee_x86run_reenter:",
+    "call 14f",
+    "ud2",
+    "14:",
+    "lea rsp, [rsp + 8]",
+    "jmp simee_x86run_enter",
     // Called by a block whose TLB check failed. r10: the address, r11d: area::access. Finds the page in the
     // second table, copies it to the first and returns the offset in the page in r10 and the host's page in r11.
     ".p2align 6",
@@ -227,7 +240,14 @@ std::arch::global_asm!(
     "mov rcx, gs:[{SAVE} + 8]",
     "mov rax, gs:[{SAVE}]",
     "mov gs:[{GPR}], rax",
-    "pop qword ptr gs:[{SITE}]",
+    "mov gs:[{R10}], r10",
+    "mov r10, [rsp]",
+    "mov gs:[{SITE}], r10",
+    "lea r10, [rip + 83f]",
+    "mov [rsp], r10",
+    "mov r10, gs:[{R10}]",
+    "ret",
+    "83:",
     "jmp 95f",
     // Called; never return to the block, but for poll's, through `Area::go`.
     "simee_x86run_poll:",
@@ -239,7 +259,15 @@ std::arch::global_asm!(
     "simee_x86run_exit:",
     "mov dword ptr gs:[{REASON}], {EXIT}",
     "90:",
-    "pop qword ptr gs:[{SITE}]",
+    // The block's call stays in the CPU's own list of returns until a `ret` takes it out: this one does, and is the only one
+    // that is guessed wrong. Without it each one after it in Rust would be.
+    "mov gs:[{R10}], r10",
+    "mov r10, [rsp]",
+    "mov gs:[{SITE}], r10",
+    "lea r10, [rip + simee_x86run_landing]",
+    "mov [rsp], r10",
+    "mov r10, gs:[{R10}]",
+    "ret",
     // The fault handler's landing: it has stored REASON and SITE.
     "simee_x86run_landing:",
     "mov gs:[{GPR}], rax",
@@ -266,7 +294,13 @@ std::arch::global_asm!(
     "movaps gs:[{FPU} + 160 + 16 * \\n], xmm\\n",
     ".endr",
     "stmxcsr gs:[{FPU} + 24]",
+    // Bits 5:0 are flags, which a function may leave as it likes (SysV x86-64 3.2.1).
+    "mov eax, gs:[{FPU} + 24]",
+    "xor eax, gs:[{HOST_MXCSR}]",
+    "test eax, 0xffc0",
+    "jz 96f",
     "ldmxcsr gs:[{HOST_MXCSR}]",
+    "96:",
     "mov gs:[{RETURN_SP}], rsp",
     "mov rsp, gs:[{HOST_RSP}]",
     "pop r15",
@@ -421,7 +455,7 @@ impl Area {
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
         self.obey(memory);
-        self.go(code, memory, blocks, code.address(at.entry))
+        self.go(code, memory, blocks, code.address(at.entry), simee_x86run_enter)
     }
 
     /// Goes on after [`Left::Miss`] where the block was: the access is made if [`Area::insert`] has allowed it by now,
@@ -439,24 +473,23 @@ impl Area {
         self.obey(memory);
         // Through the stub, as if the block had called it again: r10 and r11 are still in the area.
         self.push_return(resume.site);
-        Some(self.go(code, memory, blocks, stubs()[0].1))
+        Some(self.go(code, memory, blocks, stubs()[0].1, simee_x86run_reenter))
     }
 
-    fn go(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, mut at: usize) -> Left {
+    fn go(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, mut at: usize, mut enter: unsafe extern "C" fn()) -> Left {
         self.ready(code);
         loop {
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
-            fault::guarded(&self.here, code.range(), || {
+            fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set up for this code; `at` is a block the
                 // cache published or one of the stubs. The entry keeps the ABI's registers. Translated code reaches
                 // only the area, the return stack and host pages a `HostPage` named, as its generator promises.
-                unsafe { simee_x86run_enter() }
+                unsafe { enter() }
             });
+            enter = simee_x86run_enter;
             code.left(&self.pages);
-            let left = (self.get(own::HOST_MXCSR) >> 32) as u32;
-            const { assert!(own::REASON == own::HOST_MXCSR + 4) };
-            match left {
+            match self.get32(own::REASON) {
                 reason::POLL if !self.obey(memory) => {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
@@ -471,7 +504,7 @@ impl Area {
     fn left(&mut self, code: &CodeMemory, blocks: &dyn Blocks, why: u32) -> Left {
         let site = self.get(own::SITE) as usize;
         let (r10, r11) = (self.get(own::R10), self.get(own::R11));
-        let host = self.get(own::FLAGS) as u16;
+        let host = self.get_flags(own::FLAGS);
         // Where the host's flags are the guest's, and r11 is where it goes.
         let jump = |area: &mut Area| {
             let s = area.registers_mut();
@@ -498,7 +531,7 @@ impl Area {
         let at = if matches!(why, reason::FAULT | reason::KEPT) { site } else { site - 1 };
         let offset = code.offset(at).unwrap_or_else(|| panic!("left translated code from {at:#x}, which isn't any"));
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
-        let saved = self.get(area::SAVED_FLAGS) as u16;
+        let saved = self.get_flags(area::SAVED_FLAGS);
         let s = self.registers_mut();
         s.rip = key.pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
@@ -522,13 +555,14 @@ impl Area {
         let first = code.range().start;
         if self.code != first {
             self.code = first;
+            self.here.code = code.range();
             self.put(area::CODE_BASE, first as u64);
             code.add_vcpu(&self.pages);
         }
         // `ldmxcsr` faults for a bit that doesn't exist.
         let mxcsr = area::STATE + offset::FPU + 24;
-        let word = self.get(mxcsr);
-        if word & 0xffff_0000 != 0 {
+        if self.get32(mxcsr) & 0xffff_0000 != 0 {
+            let word = self.get(mxcsr);
             self.put(mxcsr, word & !0xffff_0000);
         }
         match self.x87 {
@@ -577,5 +611,43 @@ impl Area {
         to[X87_HEAD].copy_from_slice(&image.0[X87_HEAD]);
         to[X87_REGISTERS].copy_from_slice(&image.0[X87_REGISTERS]);
         self.resume = resume;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// How much of "in and out" is the stubs, in cycles of a chain of adds. The rest is `run` around them.
+    #[test]
+    #[ignore = "a measurement"]
+    fn speed_of_the_bare_entry() {
+        let mut area = Area::new().expect("an area");
+        let code = CodeMemory::new(1 << 16).expect("code memory");
+        // jmp qword ptr gs:[INDIRECT]
+        let mut block = [0x65, 0xff, 0x24, 0x25, 0, 0, 0, 0];
+        block[4..].copy_from_slice(&(area::stub::INDIRECT as u32).to_le_bytes());
+        code.write(0, &block);
+        area.ready(&code);
+        area.put(own::ENTER_AT, code.address(0) as u64);
+        let mut rounds: Vec<f64> = (0..15)
+            .map(|_| {
+                let start = Instant::now();
+                // SAFETY: registers only.
+                unsafe { std::arch::asm!("2:", ".rept 100", "add rax, rdx", ".endr", "dec rcx", "jnz 2b", inout("rcx") 10_000u64 => _, out("rax") _, in("rdx") 1u64) };
+                let cycle = start.elapsed().as_nanos() as f64 / 1e6;
+                let start = Instant::now();
+                for _ in 0..100_000 {
+                    // SAFETY: as in `go`: `ready` ran, and the block only jumps to a stub, which leaves.
+                    unsafe { simee_x86run_enter() };
+                }
+                start.elapsed().as_nanos() as f64 / 1e5 / cycle
+            })
+            .collect();
+        rounds.sort_by(f64::total_cmp);
+        assert_eq!(area.get32(own::REASON), reason::INDIRECT);
+        println!("the entry, a jump to a stub and out, without Rust\t{:.1} cycles", rounds[7]);
     }
 }

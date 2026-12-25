@@ -254,7 +254,13 @@ impl Area {
         returns.guard(PAGE + RETURNS, 2 * PAGE)?;
         let view = |_| View { space: 0, used: 0, code: CodePages::new() };
         let stack = returns.ptr() as usize + PAGE;
-        let here = fault::Here { state: pages.view(0), low: stack - PAGE..stack, top: stack + RETURNS - 16, kept: stack + RETURNS + PAGE };
+        let here = fault::Here {
+            state: pages.view(0),
+            low: stack - PAGE..stack,
+            top: stack + RETURNS - 16,
+            code: 0..0,
+            kept: stack + RETURNS + PAGE,
+        };
         let mut area = Area {
             pages,
             second,
@@ -282,6 +288,10 @@ impl Area {
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
         area.reset_returns();
+        // The jump caches hold zeros, which are an address in entry 0.
+        for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
+            area.clear_jump_table(table);
+        }
         area.clear_tables();
         Ok(area)
     }
@@ -333,6 +343,21 @@ impl Area {
         assert!(at.is_multiple_of(8) && at < area::LEN);
         // SAFETY: as in `put_in`.
         unsafe { self.base().add(at).cast::<u64>().read() }
+    }
+
+    /// [`Area::get`] for a field of 4 bytes. A load that is wider than the store before it waits until that is in the cache.
+    pub(crate) fn get32(&self, at: usize) -> u32 {
+        assert!(at.is_multiple_of(4) && at < area::LEN);
+        // SAFETY: as in `put_in`, 4 bytes.
+        unsafe { self.base().add(at).cast::<u32>().read() }
+    }
+
+    /// The flags at `at`, in the form of `area::SAVED_FLAGS`.
+    pub(crate) fn get_flags(&self, at: usize) -> u16 {
+        const { assert!(own::FLAGS.is_multiple_of(2) && area::SAVED_FLAGS.is_multiple_of(2)) };
+        assert!(at == own::FLAGS || at == area::SAVED_FLAGS);
+        // SAFETY: as in `put_in`, 2 bytes.
+        unsafe { self.base().add(at).cast::<u16>().read() }
     }
 
     // ---- requests
@@ -520,7 +545,9 @@ impl Area {
         let space = self.space(self.pcid);
         self.put_space(space);
         self.clear_view(self.view);
+        self.clock += 1;
         self.views[self.view].space = space;
+        self.views[self.view].used = self.clock;
         self.empty_kept(1);
     }
 
@@ -773,9 +800,14 @@ impl Area {
 
     /// A table's page numbers and jump cache.
     fn clear_code(&mut self, table: Option<usize>) {
+        if self.code_pages(table).jumps {
+            self.clear_jump_table(table);
+        }
+        if !self.code_pages(table).any {
+            return;
+        }
         let (view, pages, _) = self.code_tables(table);
         self.zero(view, pages, 1024 * 4);
-        self.clear_jump_table(table);
         let code = self.code_pages(table);
         code.page.fill(0);
         (code.any, code.pieces, code.local) = (false, false, false);

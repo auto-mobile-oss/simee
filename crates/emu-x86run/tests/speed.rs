@@ -7,11 +7,12 @@ use std::arch::asm;
 use std::hint::black_box;
 use std::time::Instant;
 
+use emu_x86cache::BlockId;
 use emu_x86cpu::CodeMode;
-use emu_x86gen::area;
+use emu_x86gen::{FlagsAt, Key, Point, area};
 use emu_x86walk::tlb::Flush;
 use rig::*;
-use simee_emu_x86run::Left;
+use simee_emu_x86run::{Blocks, Left};
 
 /// Nanoseconds of one cycle: a chain of dependent adds.
 fn cycle() -> f64 {
@@ -45,6 +46,18 @@ fn measure(what: &str, n: u32, mut f: impl FnMut()) -> f64 {
 #[test]
 #[ignore = "a measurement"]
 fn speed_of_the_runtime() {
+    /// Blocks found without a search: the search is the cache's, not the runtime's.
+    #[derive(Debug)]
+    struct One(Key, Point);
+    impl Blocks for One {
+        fn point(&self, _: u32) -> Option<(Key, Point)> {
+            Some((self.0, self.1))
+        }
+        fn block(&self, _: u32) -> Option<BlockId> {
+            Some(BlockId(0))
+        }
+    }
+    let one = One(key(PC, USER), point(0, 0, FlagsAt::Host));
     println!("CPU\t{}\t{:.3} ns a cycle", cpu_name(), cycle());
     let mut rig = Rig::new();
 
@@ -53,17 +66,27 @@ fn speed_of_the_runtime() {
     let indirect = rig.simple(USER, &indirect);
     assert_eq!(rig.run(indirect), Left::NoBlock { from: None });
     measure("in and out, by a jump that finds no block", 100_000, || {
-        black_box(rig.run(indirect));
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, indirect));
     });
     let exit = rig.simple(USER, code!("mov r11d, 0x1000", "mov r10d, 0", "call qword ptr gs:[{S}]"; S = area::stub::EXIT));
     measure("in and out, by an exit that isn't linked", 100_000, || {
-        black_box(rig.run(exit));
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, exit));
     });
     let interpret = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     measure("in and out, for the interpreter", 100_000, || {
-        black_box(rig.run(interpret));
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
 
+    // The least a view switch and an entry can cost.
+    measure("wrgsbase alone", 100_000, || {
+        // SAFETY: writes the value GS has; the runner's kernel allows both, as the runtime's own check found.
+        unsafe { asm!("rdgsbase {0}", "wrgsbase {0}", out(reg) _) };
+    });
+    let mut mxcsr = 0u32;
+    measure("stmxcsr and ldmxcsr", 100_000, || {
+        // SAFETY: loads what was stored.
+        unsafe { asm!("stmxcsr [{0}]", "ldmxcsr [{0}]", in(reg) &mut mxcsr) };
+    });
     for pcid in 0..4 {
         rig.area.select(pcid);
     }
@@ -75,7 +98,7 @@ fn speed_of_the_runtime() {
     measure("view switch, then in and out", 100_000, || {
         pcid = (pcid + 1) % 4;
         rig.area.select(pcid);
-        black_box(rig.run(interpret));
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
 
     // The stub: the loop asks for one address again and again without the check in line.
@@ -110,11 +133,11 @@ fn speed_of_the_runtime() {
     let remote = rig.area.remote();
     measure("taking a page's write tags, one page", 2_000, || {
         remote.clear_write_tags(black_box(0x5000));
-        black_box(rig.run(interpret));
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
     measure("state() and the x87 registers back in", 20_000, || {
         black_box(rig.area.state());
-        black_box(rig.run(interpret));
+        black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
     let mut jump = code!("mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT).to_vec();
     put_word(&mut jump, USER.0);

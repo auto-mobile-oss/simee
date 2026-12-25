@@ -81,3 +81,39 @@ fn a_fault_that_is_not_the_guests_reaches_the_earlier_handler() {
     std::thread::spawn(|| load_from(0x40)).join().expect("the thread goes on");
     assert_eq!((SEEN.load(Ordering::SeqCst), ADDRESS.load(Ordering::SeqCst)), (1, 0x40));
 }
+
+/// Run by the next test in a process of its own: nobody handles the fault that follows.
+#[test]
+#[ignore = "ends the process"]
+fn child_that_faults() {
+    for signal in [libc::SIGSEGV, libc::SIGFPE] {
+        // SAFETY: gives up the handler Rust installed.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    let mut rig = Rig::new();
+    let ok = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    assert_eq!(rig.run(ok), Left::Interpret);
+    if std::env::var_os("SIMEE_TEST_SENT").is_some() {
+        // A signal somebody sent: no instruction would fault again.
+        // SAFETY: raises a signal.
+        unsafe { libc::raise(libc::SIGFPE) };
+    } else {
+        load_from(0x50);
+    }
+    unreachable!("went on after a fault nobody handles");
+}
+
+#[test]
+fn a_fault_nobody_handles_ends_the_program() {
+    use std::os::unix::process::ExitStatusExt;
+
+    for (sent, signal) in [(false, libc::SIGSEGV), (true, libc::SIGFPE)] {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("this program"));
+        child.args(["--ignored", "--exact", "child_that_faults"]);
+        if sent {
+            child.env("SIMEE_TEST_SENT", "1");
+        }
+        let out = child.output().expect("the child");
+        assert_eq!(out.status.signal(), Some(signal), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+}

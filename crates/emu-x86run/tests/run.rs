@@ -40,6 +40,12 @@ fn fill(area: &mut Area, flags: u64) -> CpuState {
     s.clone()
 }
 
+fn assert_state(got: &CpuState, expect: &CpuState, what: &str) {
+    assert_eq!((got.gpr, got.rip, got.rflags), (expect.gpr, expect.rip, expect.rflags), "{what}");
+    assert_eq!(got.fpu.0, expect.fpu.0, "{what}");
+    assert!(got == expect, "{what}: something no block touches");
+}
+
 fn all_flags() -> impl Iterator<Item = u64> {
     let bits = [rflags::CF, rflags::PF, rflags::AF, rflags::ZF, rflags::SF, rflags::OF];
     (0..64u32).map(move |n| bits.iter().enumerate().filter(|(i, _)| (n >> i) & 1 != 0).map(|(_, b)| b).sum())
@@ -76,8 +82,8 @@ fn every_way_out_leaves_the_state_exact() {
             assert_eq!(rig.run(block), left);
             assert_eq!(rig.area.take_requests(), if requested { 4 } else { 0 });
             expect.rip = rip;
-            assert_eq!(*rig.area.registers_mut(), expect, "{left:?}, without x87");
-            assert_eq!(*rig.area.state(), expect, "{left:?}");
+            assert_state(rig.area.registers_mut(), &expect, &format!("{left:?}, without x87"));
+            assert_state(rig.area.state(), &expect, &format!("{left:?}"));
         }
     }
 }
@@ -152,7 +158,7 @@ fn a_miss_is_filled_and_then_hits_without_rust() {
     assert_eq!(rig.run(load), Left::Miss { va: VA + 0x18, access });
     expect.rip = PC;
     expect.rflags &= !rflags::ARITHMETIC;
-    assert_eq!(*rig.area.registers(), expect, "as it was before the load");
+    assert_state(rig.area.registers(), &expect, "as it was before the load");
     assert_eq!(rig.resume(), Some(Left::Miss { va: VA + 0x18, access }), "still not there");
     rig.insert(VA, 77, 0, USER_PAGE);
     assert_eq!(rig.resume(), Some(Left::Interpret));
@@ -349,8 +355,8 @@ fn a_page_that_is_never_canonical_is_for_the_interpreter_even_through_an_empty_k
     *rig.area.state() = expect.clone();
     assert_eq!(rig.run(push), Left::Interpret);
     expect.rip = PC;
-    expect.rflags |= rflags::CF | rflags::SF | rflags::AF | rflags::PF; // 5 - 7
-    assert_eq!(*rig.area.state(), expect);
+    expect.rflags |= rflags::CF | rflags::SF | rflags::AF; // 5 - 7
+    assert_state(rig.area.state(), &expect, "");
 }
 
 #[test]
@@ -373,7 +379,7 @@ fn a_division_that_faults_is_the_guests() {
         expect.gpr[3] += 1;
         expect.rip = PC + 4;
         expect.rflags = (expect.rflags & !rflags::ARITHMETIC) | rflags::ZF | rflags::PF;
-        assert_eq!(*rig.area.state(), expect, "{high} by {by}");
+        assert_state(rig.area.state(), &expect, &format!("{high} by {by}"));
     }
     let s = rig.area.state();
     (s.gpr[0], s.gpr[2], s.gpr[1]) = (100, 0, 7);
@@ -405,7 +411,7 @@ fn a_misaligned_operand_is_a_protection_fault() {
         } else {
             assert_eq!(left, Left::Exception(Exception::protection(0)));
             expect.rip = PC;
-            assert_eq!(*rig.area.state(), expect, "{offset}");
+            assert_state(rig.area.state(), &expect, &format!("{offset}"));
         }
     }
 }
@@ -584,15 +590,27 @@ fn processes_keep_their_translations_apart() {
             }
         }
     }
+    // Eight that use one address, as forked processes do, all still have it.
+    rig.area.flush(Flush::All);
+    rig.insert(shared, 1, 0, KERNEL_PAGE);
+    for pcid in 0..8 {
+        rig.area.select(pcid);
+        rig.insert(VA, 100 + u64::from(pcid), pcid, USER_PAGE);
+        rig.insert(own + (u64::from(pcid) << 12), 200 + u64::from(pcid), pcid, Kind { global: false, ..KERNEL_PAGE });
+    }
+    for pcid in 0..8 {
+        rig.area.select(pcid);
+        assert_eq!(read(&mut rig, user, VA), Some(100 + u64::from(pcid)));
+    }
     // Without a flush a PCID keeps its entries; with one it loses them, and only it.
     rig.area.select(3);
     rig.area.flush(Flush::Pcid(3));
     assert_eq!(read(&mut rig, user, VA), None);
-    assert_eq!(read(&mut rig, kernel, own), None);
+    assert_eq!(read(&mut rig, kernel, own + (u64::from(3u16) << 12)), None);
     assert_eq!(read(&mut rig, kernel, shared), Some(1));
     rig.area.select(4);
     assert_eq!(read(&mut rig, user, VA), Some(104));
-    assert_eq!(read(&mut rig, kernel, own), Some(204));
+    assert_eq!(read(&mut rig, kernel, own + (u64::from(4u16) << 12)), Some(204));
     rig.area.flush(Flush::Pcid(5));
     rig.area.select(5);
     assert_eq!(read(&mut rig, user, VA), None, "flushed while another ran");
@@ -773,21 +791,26 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         }
     }
     // The last mode's are there, and another's aren't taken for them.
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(13));
-    assert_eq!(go(&mut rig, jumps[1].1, pcs[0]), None);
-    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), Some(1));
+    let pc = pcs[1];
+    assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
+    assert_eq!(go(&mut rig, jumps[1].1, pc), None);
+    assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
+    // The third has the first's place.
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
 
     // Another process has its own user part, and shares the kernel's.
     rig.area.select(7);
-    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), None);
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(13));
+    assert_eq!(go(&mut rig, jumps[0].1, pc), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
     rig.area.select(0);
-    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), Some(1));
+    assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
 
     // An invalidation takes the page's jumps, both kinds of code's, and no other page's.
-    rig.area.flush(Flush::Page { va: pcs[1] + 0x20, pcid: 0 });
-    assert_eq!(go(&mut rig, jumps[0].1, pcs[0]), None);
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
+    rig.area.flush(Flush::Page { va: pc + 0x20, pcid: 0 });
+    assert_eq!(go(&mut rig, jumps[0].1, pc), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pc), None);
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));
     rig.area.remote().forget();
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), None);
@@ -890,7 +913,7 @@ fn relink(code: CodeMemory) {
     let counters: &'static [AtomicU64; 2] = Box::leak(Box::new([AtomicU64::new(0), AtomicU64::new(0)]));
     let hub = code!(
         "980:", "cmp dword ptr gs:[{R}], 0", "jne 981f",
-        ".p2align 2, 0x90", ".byte 0x0f, 0x1f, 0x00", mark!(1), "jmp 982f",
+        ".p2align 2, 0x90", ".byte 0x0f, 0x1f, 0x00", mark!(1), ".byte 0xe9", ".long 982f - 970f", "970:",
         "981:", "call qword ptr gs:[{POLL}]", "jmp 980b",
         "982:", "mov r11d, 0x4000", "mov r10d, 0", "call qword ptr gs:[{EXIT}]";
         R = area::REQUEST, POLL = area::stub::POLL, EXIT = area::stub::EXIT);
@@ -904,8 +927,8 @@ fn relink(code: CodeMemory) {
             ".p2align 2, 0x90",
             ".byte 0x0f, 0x1f, 0x00",
             mark!(1),
-            "jmp 983f",
-            "983:",
+            ".byte 0xe9",
+            ".long 0",
             "ud2"
         )
         .to_vec();
