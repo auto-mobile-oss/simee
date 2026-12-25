@@ -144,9 +144,9 @@ impl Second {
         (s.host != 0).then_some(s)
     }
 
-    /// The page of RAM that slot `i` leads to.
+    /// Where the page of RAM is that slot `i` leads to.
     pub fn frame(&self, i: usize) -> u64 {
-        self.frames[i]
+        u64::from(self.frames[i]) << 12
     }
 
     /// The slot in `set` for a new entry: a free one, or each in turn.

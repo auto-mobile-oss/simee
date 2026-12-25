@@ -107,7 +107,7 @@ mod tests {
                     let global = random(4) == 0;
                     let frame = (step << 12) & !offset_mask(size);
                     let page = Page { frame, size, writable: true, user: false, no_execute: false, global, dirty: true };
-                    let other = all.iter().any(|e| answers(*e, va, pcid));
+                    let other = all.iter().any(|e| answers(*e, va, pcid) && e.page != page);
                     assert!(known.insert(va, pcid, page) || !other, "step {step}: {va:#x} had another page");
                     all.retain(|e| !answers(*e, va, pcid) && !(global && *e == entry(va, e.pcid, e.page) && e.page.size == size));
                     all.push(entry(va, pcid, page));

@@ -283,6 +283,7 @@ enum Made {
 impl Vcpu<'_> {
     /// Runs blocks from RIP on, until one asks for something that the loop has to see to.
     pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Stop> {
+        self.bus.limit_known();
         self.pass_on();
         if !suits(self.regs.get()) {
             self.because(Why::State);
@@ -480,9 +481,6 @@ impl Vcpu<'_> {
     /// Runs `block`, and says whether it did what the interpreter does, if that is to be checked. `None` when it wasn't run, as it may
     /// be gone.
     fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
-        if check {
-            self.bus.limit_known();
-        }
         let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
         // It may have found that a page is another one by now.
         self.pass_on();
@@ -807,6 +805,47 @@ mod tests {
         Env::flush(&mut cpu.bus, &s, Flush::Page { va: THERE, pcid: 0 });
         cpu.pass_on();
         refused(&mut cpu);
+    }
+
+    /// A block that is found where nothing is mapped any more: a mistake from this vCPU's `invlpg` on, and not before.
+    #[test]
+    fn a_block_at_an_address_that_is_not_mapped_is_a_mistake() {
+        const AT: u64 = 0x8_0000;
+        const ALIAS: u64 = 0x9_1000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // mov eax, 7; ret
+        assert!(r.inner.memory.write(AT, &[0xb8, 7, 0, 0, 0, 0xc3]));
+        let entry_at = TABLE + (ALIAS >> 12) * 8;
+        assert!(r.inner.memory.write(entry_at, &(AT | PRESENT | WRITABLE | USER | ACCESSED).to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = ALIAS;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block");
+        // As if a lookup had found it.
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4]) = (ALIAS, 0, 0x9_0800);
+            assert!(cpu.checked(code, block, &place.key).is_ok());
+            cpu.regs.get_mut().gpr[0]
+        };
+        // The interpreter's TLB may lose it at any time.
+        for _ in 0..2 {
+            assert_eq!(run(&mut cpu), 7);
+            cpu.bus.tlb.flush(Flush::All);
+        }
+        assert!(r.inner.memory.write(entry_at, &[0; 8]));
+        assert_eq!(run(&mut cpu), 7);
+
+        let s = cpu.regs.get_mut().clone();
+        Env::flush(&mut cpu.bus, &s, Flush::Page { va: ALIAS, pcid: 0 });
+        cpu.pass_on();
+        let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
+        let said = missed.expect_err("nothing is mapped there");
+        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
     }
 
     /// The same for the block's own page, which the store in the block is the first to find changed.
