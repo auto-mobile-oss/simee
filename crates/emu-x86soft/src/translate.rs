@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
-use emu_x86dec::Model;
+use emu_x86dec::{MAX_LEN, Model};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, Left, Remote};
@@ -28,6 +28,8 @@ use crate::{Inner, Registers};
 const PAGE: u64 = 4096;
 /// Bytes of guest code to give the generator: more than its longest block of 64 instructions takes.
 const SOURCE: usize = 1024;
+/// What it gets at first. Nearly every block is far shorter, and one that isn't is made again from [`SOURCE`].
+const FIRST: usize = 256;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
 const RETIRE_EVERY: u64 = 250;
 const RETIRE: usize = 500;
@@ -209,6 +211,8 @@ pub(crate) struct Ahead {
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
     interpreted: bool,
     unit: Unit,
+    /// The guest's bytes for it.
+    source: Bytes,
     made: u64,
     /// The blocks that ran while they are checked.
     checked: HashMap<u32, Runs>,
@@ -217,6 +221,14 @@ pub(crate) struct Ahead {
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
     removals: u64,
+}
+
+struct Bytes([u8; SOURCE]);
+
+impl Default for Bytes {
+    fn default() -> Self {
+        Bytes([0; SOURCE])
+    }
 }
 
 /// Whether blocks do all that this state asks for. They know nothing of a single step, breakpoints, or an instruction
@@ -516,23 +528,30 @@ impl Vcpu<'_> {
         }
         let (cache, grace) = (&code.translator.cache, &code.inner.grace);
         let from = key.pc & (PAGE - 1);
-        let len = SOURCE.min((PAGE - from) as usize);
-        let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
-        let lines = u64::MAX >> (63 - (last - first)) << first;
+        let most = SOURCE.min((PAGE - from) as usize);
+        let mut len = FIRST.min(most);
         let ahead = &mut self.ahead;
         let page = cache.page(key);
         let number = page.map(|id| id.0);
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
             loop {
+                let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
+                let lines = u64::MAX >> (63 - (last - first)) << first;
                 let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
-                let mut bytes = [0; SOURCE];
-                if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
+                let bytes = &mut ahead.source.0[..len];
+                if !bus.memory.read(key.frame + from, bytes) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
+                let made = generate(code.translator.cpu, code.inner.decodes, key, number, bytes, &mut ahead.unit);
+                // The first instruction, which it couldn't translate, was all there.
                 if made.is_err() {
                     return Made::Never;
+                }
+                // It may have stopped because the bytes did: at their end, or at an instruction that goes on after it.
+                if len < most && usize::from(ahead.unit.source_len) + MAX_LEN > len {
+                    len = most;
+                    continue;
                 }
                 match cache.publish(&source, key, page, &ahead.unit, &code) {
                     Ok(_) => break,
@@ -662,6 +681,28 @@ mod tests {
         code.translator.cache.link_all(&[], &code);
         cpu.link(code, links[0]);
         assert_eq!(cpu.ahead.links, [(links[1], 1)]);
+    }
+
+    /// The bytes it is made from at first are fewer than the longest block takes.
+    #[test]
+    fn a_long_block_is_as_long_as_from_all_its_bytes() {
+        const CODE: u64 = 0x8_0000;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // mov rax, imm64: 10 bytes, so one goes on after the first bytes end. Then ret.
+        let mut bytes = [0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8].repeat(50);
+        bytes.push(0xc3);
+        assert!(bytes.len() > FIRST && !FIRST.is_multiple_of(10) && r.inner.memory.write(CODE, &bytes));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = CODE;
+        let place = cpu.place().expect("mapped");
+        assert!(cpu.find(code, &place, false).is_ok());
+        assert_eq!(cpu.ahead.unit.source_len as usize, bytes.len());
+        // A store to its last line takes it away, and none to the next one does.
+        assert_eq!(code.store(CODE + 512, 1, || ()).gone().len(), 0);
+        assert_eq!(code.store(CODE + bytes.len() as u64 - 1, 1, || ()).gone().len(), 1);
     }
 
     /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.
