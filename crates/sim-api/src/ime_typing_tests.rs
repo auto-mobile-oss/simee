@@ -58,8 +58,10 @@ impl Keyboard for Phone {
             }
             "request_commit_text" => {
                 assert!(self.current.as_deref().is_some_and(is_ours), "typed through another keyboard");
-                let (text, delivery) =
-                    (f["text"].as_str().expect("text").to_owned(), f["delivery"].as_str().unwrap_or("commit").to_owned());
+                let (text, delivery) = (
+                    f.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                    f.get("delivery").and_then(Value::as_str).unwrap_or("commit").to_owned(),
+                );
                 self.note(format!("{delivery} {text} as {}", self.profile))?;
                 if delivery == "clearField" {
                     self.field.clear()
