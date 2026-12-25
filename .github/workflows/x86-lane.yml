@@ -1,0 +1,139 @@
+name: x86 lane
+
+# Lane branches only: builds and tests the translator's crates off the Mac. Dropped before a pull request.
+on:
+  push:
+    branches: [work/x86-*, "!work/x86-links", "!work/x86-links-*", "!work/x86-next", "!work/x86-next-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: |
+          lscpu | grep 'Model name'
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      # Speed figures: the ignored tests whose name starts with `speed`.
+      - run: |
+          lscpu | grep 'Model name'
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo test --locked --release --no-fail-fast "${p[@]}" --tests -- --ignored --nocapture --test-threads=1 speed
+  # Guests with several vCPUs, long enough for what is rare.
+  smp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: litmus, times: 5, args: --test litmus -- --nocapture }
+          - { name: guests, times: 15, args: --test smp }
+          # Every block against the interpreter.
+          - { name: checked, times: 1, args: --test smp, check: 1 }
+          - { name: mapping changes, times: 1, args: --test mmstress -- --ignored --nocapture }
+    name: smp, ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - env:
+          TIMES: ${{ matrix.times }}
+          ARGS: ${{ matrix.args }}
+          EMU_X86_CHECK: ${{ matrix.check || 0 }}
+        run: |
+          lscpu | grep 'Model name'
+          read -ra args <<< "$ARGS"
+          for _ in $(seq "$TIMES"); do timeout 10m cargo test --locked --release -p simee-emu-x86soft "${args[@]}" || exit 1; done
+  clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
+      - run: |
+          cargo fmt --all --check
+          rustup target add aarch64-apple-darwin
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo clippy --locked "${p[@]}" --all-targets -- -D warnings
+          cargo clippy --locked "${p[@]}" --all-targets --target aarch64-apple-darwin -- -D warnings
+          python3 scripts/check-map.py
+          scripts/repo-rules.sh
+  # Weaker memory ordering than x86's, for the block cache's and grace's own threads.
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo test --locked --release -p simee-emu-x86cache
+          for _ in 1 2 3 4 5; do cargo test -q --locked --release -p simee-emu-x86cache at_once; cargo test -q --locked --release -p simee-emu-x86cache no_vcpu; done
+  tear:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy
+      - id: rev
+        run: echo "rev=$(sed -n 's/^tear-host = .*rev = "\([0-9a-f]*\)".*/\1/p' tear/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - id: cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/tear
+          key: tear-cli-${{ runner.os }}-${{ steps.rev.outputs.rev }}
+      - if: steps.cli.outputs.cache-hit != 'true'
+        run: scripts/tear.sh install
+      - run: |
+          for t in x86-blocks x86-first-translation x86-grace x86-smp; do
+            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
+          done
+          exit "${rc:-0}"
+      - if: ${{ !cancelled() }}
+        run: |
+          for t in x86-blocks x86-first-translation x86-grace x86-smp; do
+            scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
+          done
+          exit "${rc:-0}"
+      - if: ${{ !cancelled() }}
+        # Only this branch's files: x86_timers.rs has findings from before it.
+        run: |
+          cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
+          ! grep -A3 -E '^(warning|error)' clippy.log | grep -E 'src/(x86cache|x86smp).rs'
