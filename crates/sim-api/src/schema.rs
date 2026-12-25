@@ -294,6 +294,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "recursive" | "fail_fast" if matches!(method, "plan_suite" | "plan_list") => Bool,
         "params" if method == "plan_suite" => Obj,
         "screenshots" if method == "plan_suite" => Str,
+        // build_app (#4784): the project, its tool and what each tool is told to build.
+        "project" | "tool" | "target_os" | "configuration" | "scheme" | "simulator" | "derived_data" | "module" | "variant" | "target"
+            if method == "build_app" =>
+        {
+            Str
+        }
+        "timeout_s" if method == "build_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
@@ -1446,6 +1453,12 @@ mod tests {
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
             (Platform::Android, "touch_latency") => text(crate::touch_latency::Options::parse(p)),
+            (_, "build_app") => {
+                let mut p = p.clone();
+                p["project"] = json!("app.xcodeproj");
+                p["scheme"] = json!("App");
+                text(crate::build_app::options(&p))
+            }
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
