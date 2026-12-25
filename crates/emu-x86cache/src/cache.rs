@@ -301,7 +301,7 @@ impl Cache {
         let mut books = self.books();
         self.clear_out(&mut books, usize::MAX, true, host);
         let start = books.empty_oldest() * books.regions.region_size();
-        Removed { gone: Vec::from([start..start + books.regions.region_size()]) }
+        Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
     }
 
     /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there: the offset is

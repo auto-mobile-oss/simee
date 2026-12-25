@@ -33,7 +33,7 @@ const SLOTS: usize = 5;
 /// Buckets a segment, 128 KiB.
 const SEGMENT: usize = 1024;
 /// Blocks a bucket, on average, before the table grows.
-const LOAD: usize = 4;
+const LOAD: usize = 3;
 
 /// A key as the table compares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
