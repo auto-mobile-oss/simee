@@ -176,7 +176,12 @@ fn a_cpu_agrees_with_itself() {
         println!("{}-bit code:\n{report}", mode.bits());
         wrong += report.failures.len();
         // KVM can't emulate SYSENTER, which AMD's CPUs refuse in long mode, for a guest it told it has Intel's.
-        wrong += report.skipped.keys().filter(|why| !(is_amd() && why.starts_with("Sysenter"))).count();
+        // Nor what a case runs into once it has turned paging off, on Intel's.
+        let known = |why: &str| {
+            let on = if is_amd() { "Sysenter" } else { "Mov_cr" };
+            why.starts_with(on) && why.contains("couldn't emulate")
+        };
+        wrong += report.skipped.keys().filter(|why| !known(why)).count();
     }
     assert_eq!(wrong, 0);
 }

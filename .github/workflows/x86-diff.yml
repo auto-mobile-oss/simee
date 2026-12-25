@@ -69,12 +69,6 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - name: Which forms leave the guest, and which of those KVM runs in software
         run: target/release/x86-diff exits
-      - name: tmp emu-kvm
-        if: ${{ !cancelled() }}
-        run: |
-          rustup component add clippy
-          cargo test --locked -p simee-emu-kvm
-          cargo clippy --locked -p simee-emu-kvm --all-targets -- -D warnings
 
   forms:
     if: github.event_name != 'push'
