@@ -14,6 +14,7 @@ use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point
 
 use crate::books::{Books, Exit, New, pack};
 use crate::lines::Lines;
+use crate::once::Once;
 use crate::table::Table;
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
@@ -84,7 +85,7 @@ pub enum Refused {
 #[must_use = "the bytes can't be read before `clear` and `Settling::wait`"]
 pub struct Watched {
     source: Source,
-    /// Somebody may have a write tag for the page, or a store on its way that used one. It doesn't matter
+    /// Somebody may have a write tag for the page, or a store on its way that used one or [`Cache::allow_store`]. It doesn't matter
     /// whether the page was marked before: whoever did that may still be waiting.
     tagged: bool,
 }
@@ -126,6 +127,7 @@ pub struct Cache {
     /// See [`Cache::removals`].
     removals: AtomicU64,
     cpus: usize,
+    once: Once,
 }
 
 /// The pages and their lines that the `len` bytes at `at` touch.
@@ -166,7 +168,14 @@ impl Cache {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
         let books = Books::new(Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
-        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), removals: AtomicU64::new(0), cpus })
+        Some(Cache {
+            table,
+            lines: Lines::new(ram_pages),
+            books: Mutex::new(books),
+            removals: AtomicU64::new(0),
+            cpus,
+            once: Once::new(cpus),
+        })
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -202,7 +211,8 @@ impl Cache {
         let mut books = self.books();
         books.frame(frame);
         self.lines.mark(frame, lines);
-        Watched { source: Source { frame, lines, changes: books.changes }, tagged: self.lines.tagged(frame) }
+        let tagged = self.lines.tagged(frame) || self.once.is_allowed(frame, lines);
+        Watched { source: Source { frame, lines, changes: books.changes }, tagged }
     }
 
     /// The lines of the page that hold code, and maybe some that did or that a translator reads. All, past the end of RAM.
@@ -215,12 +225,28 @@ impl Cache {
     ///
     /// A vCPU may use a tag only between [`Grace::enter`] and its next [`Inside::point`] or the end of [`Inside`]: the check and the
     /// store that relies on it are both in there. That is all [`Settling::wait`] waits for. After a `point` the tag has to be checked again.
-    /// Every other store goes through [`Cache::store`], those that the vCPU's own thread makes outside included.
+    /// Every other store goes through [`Cache::store`], those that the vCPU's own thread makes outside included, or [`Cache::allow_store`].
     ///
     /// After it got a tag, a vCPU may go on in the block it is in only if [`Cache::find`] still has that block: see [`Cache::store`].
     #[must_use = "false: take the tag away again"]
     pub fn allow_writes(&self, frame: u64, insert: impl FnOnce()) -> bool {
         self.lines.allow_writes(frame, insert)
+    }
+
+    /// Whether the vCPU that is inside may store to the `len` bytes at `at` as if it had a write tag, once: none of their lines
+    /// holds code, though others of the page may. False too for a store to two pages.
+    ///
+    /// The store is made before the vCPU's next [`Inside::point`], its next `allow_store` and [`Cache::store_is_over`]. As after a new
+    /// tag, it may go on in its block only if [`Cache::still_has`] that.
+    #[must_use = "false: the store is for `store`"]
+    pub fn allow_store(&self, inside: &Inside<'_>, at: u64, len: u64) -> bool {
+        let frame = at & !0xfff;
+        len != 0 && page_piece(at, len) == len && self.once.allow(inside.cpu(), frame, line_mask(at, len), || self.lines.get(frame))
+    }
+
+    /// Before the vCPU's next `point`, or its leaving. A translator would wait for it without need.
+    pub fn store_is_over(&self, inside: &Inside<'_>) {
+        self.once.over(inside.cpu());
     }
 
     /// Finds room for `unit`, has `host` write it there and adds the block. The block that got there first
