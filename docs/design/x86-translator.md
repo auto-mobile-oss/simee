@@ -468,6 +468,9 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
   Of one repeated string instruction it checks the first pages only, or a long one would take minutes. At the end it says how
   many runs it compared only in part, and why.
+  A CPU may use a page until its `invlpg`, also when another CPU has changed its entry in memory by then. The interpreter and
+  generated code don't throw out the same pages, so one alone would find such a change. While blocks are checked a vCPU therefore
+  remembers every page until an instruction drops it, for both. One that generated code uses after that is still found.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
 
