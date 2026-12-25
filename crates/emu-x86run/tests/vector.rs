@@ -45,7 +45,15 @@ impl Env for Guest {
         self.memory[at as usize..][..from.len()].copy_from_slice(from);
         Ok(())
     }
-    fn update(&mut self, _: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
+    fn update(
+        &mut self,
+        _: &CpuState,
+        at: u64,
+        _: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         let mut old = [0; 16];
         old[..size].copy_from_slice(&self.memory[at as usize..][..size]);
         if let Some(new) = f(u128::from_le_bytes(old)) {
@@ -75,6 +83,9 @@ impl Env for Guest {
         unreachable!()
     }
     fn tsc(&mut self) -> u64 {
+        unreachable!()
+    }
+    fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
