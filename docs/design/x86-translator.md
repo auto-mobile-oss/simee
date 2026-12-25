@@ -233,6 +233,7 @@ instruction's bytes there, read from RAM, have to be the same. If not, the inter
 long as the block is there, as a block's own page does. When those bytes have changed for good, the instruction stays the interpreter's
 until the block goes, with its first page or by eviction. Such instructions are few in the code and
 many in its time: a boot to completed ran 12 to 15 million (interpreted instructions with and without these blocks, 1 and 4 vCPUs).
+Such a block is never copied (section 4): at another address of its page another page may come next.
 
 | Exit | How | Cycles, measured |
 |---|---|---|
@@ -837,6 +838,8 @@ impl Cache {
     pub fn watch(&self, frame: u64, lines: u64) -> Watched;
     /// `page` is the number that `unit` compares at its outer entry. With `moves` it can be copied to other addresses.
     pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, moves: Option<&Moves>, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// For a block that goes on in the next page: that page and its number. It can't be copied.
+    pub fn publish_across(&self, source: &Source, key: &Key, page: Option<PageId>, next: (&Key, PageId), unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
     /// Copies a living block of the same guest code from another virtual address to `key`'s.
     pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied;
     /// The lines of the page that hold code.
