@@ -33,6 +33,8 @@ boot() {
   if [ "$board" = native ]; then
     # A QEMU that can't run: the native board must not look for one.
     export EMU_X86_BOARD=native EMU_QEMU=/nonexistent
+  else
+    export EMU_X86_BOARD=qemu
   fi
   "$emu" -avd "$avd" -port "$port" -profile full -no-audio -verbose -show-kernel -logcat-output "$dir/logcat" >"$dir/log" 2>&1 &
   pid=$!
