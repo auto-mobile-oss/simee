@@ -7,16 +7,46 @@
 //! element the estimator finds no text-like region in (an image, a label drawn over a photo) has
 //! nothing to judge and no finding, which is what `contrast_check` does with the same pixels.
 
+use std::collections::HashSet;
+
 use sim_a11y::audit::{Contrast, Finding, Level, NotEvaluated, Rule, collect, finding};
 use sim_a11y::{A11yNode, Bounds};
 
 use crate::contrast::{self, Kind, Options, Rect, Region};
 use crate::frame::Frame;
 
+/// The ids of the elements another window is drawn over, wholly or in part: the screenshot's pixels
+/// there are that window's, so they say nothing of the element (#5138, AutoMobile's
+/// `ContrastCoverage.ts`). `tree` is Android's of every window, the topmost last. An accessibility
+/// service's overlay doesn't count: it draws over the app without hiding it.
+pub fn covered(tree: &A11yNode) -> HashSet<String> {
+    let kind = |w: &A11yNode| w.native.get("window_kind").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let mut out = HashSet::new();
+    for (i, window) in tree.children.iter().enumerate() {
+        let above: Vec<Bounds> = tree.children[i + 1..].iter().filter(|w| kind(w) != "overlay").filter_map(|w| w.bounds).collect();
+        let mut nodes = Vec::new();
+        collect(window, &mut nodes);
+        let under = |b: &Bounds| {
+            above.iter().any(|a| {
+                let both = a.intersection(b);
+                both.width > 0 && both.height > 0
+            })
+        };
+        out.extend(nodes.iter().filter(|n| n.bounds.as_ref().is_some_and(under)).map(|n| n.id.clone()));
+    }
+    out
+}
+
 /// The findings and what couldn't run, for `tree` as drawn in `frame`. `scale` is the pixels per
 /// dp/pt; without it large text can't be told from small, so nothing is judged. `level` picks the
-/// thresholds: AA's 1.4.3 or AAA's 1.4.6.
-pub fn evaluate(tree: &A11yNode, frame: &Frame, scale: Option<f64>, level: Level) -> (Vec<Finding>, Vec<NotEvaluated>) {
+/// thresholds: AA's 1.4.3 or AAA's 1.4.6. An element whose id is in `covered` isn't judged.
+pub fn evaluate(
+    tree: &A11yNode,
+    frame: &Frame,
+    scale: Option<f64>,
+    level: Level,
+    covered: &HashSet<String>,
+) -> (Vec<Finding>, Vec<NotEvaluated>) {
     let rule = Rule::InsufficientContrast;
     let mut nodes = Vec::new();
     collect(tree, &mut nodes);
@@ -29,8 +59,12 @@ pub fn evaluate(tree: &A11yNode, frame: &Frame, scale: Option<f64>, level: Level
         };
         return (Vec::new(), reasons);
     };
-    let (mut out, mut boxless) = (Vec::new(), 0);
+    let (mut out, mut boxless, mut hidden) = (Vec::new(), 0, 0);
     for n in text {
+        if covered.contains(&n.id) {
+            hidden += 1;
+            continue;
+        }
         let Some(rect) = n.bounds.and_then(|b| clip(b, frame)) else {
             boxless += usize::from(n.bounds.is_none());
             continue;
@@ -43,8 +77,12 @@ pub fn evaluate(tree: &A11yNode, frame: &Frame, scale: Option<f64>, level: Level
             out.push(f);
         }
     }
-    let not_evaluated =
-        if boxless > 0 { vec![NotEvaluated { rule, reason: format!("{boxless} labeled element(s) have no bounds") }] } else { Vec::new() };
+    let mut not_evaluated = Vec::new();
+    for (count, why) in [(boxless, "have no bounds"), (hidden, "are under the keyboard or another window")] {
+        if count > 0 {
+            not_evaluated.push(NotEvaluated { rule, reason: format!("{count} labeled element(s) {why}") });
+        }
+    }
     (out, not_evaluated)
 }
 

@@ -1458,6 +1458,16 @@ impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
         crate::android_prototype::ask(self.android, self.d, r)
     }
+    fn before(&mut self) -> Option<crate::ime_typing::Before> {
+        crate::ime_typing::Before::read(&self.d.state_dir()?)
+    }
+    fn remember(&mut self, before: Option<&crate::ime_typing::Before>) -> Result<(), String> {
+        let dir = self.d.state_dir().ok_or("this device has no AVD directory to keep it in")?;
+        crate::ime_typing::Before::write(&dir, before).map_err(|e| e.to_string())
+    }
+    fn wait(&mut self, time: Duration) {
+        sleep(time);
+    }
 }
 
 /// `type`'s request. Text that can't be entered is refused here, before the clear: it must not

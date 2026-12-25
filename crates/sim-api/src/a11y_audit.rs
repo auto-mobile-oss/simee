@@ -217,14 +217,16 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
     // A tree read through Android's UI server holds every window (#2114); the keyboard's keys aren't
     // the app's, so they're left out unless asked for. A dump marks no window's kind, and iOS's
     // trees mark theirs the same way but are audited whole.
-    if !o.include_keyboard && source == sim_android::a11y::SOURCE_SERVER {
+    let windows = source == sim_android::a11y::SOURCE_SERVER;
+    let covered = if windows { sim_core::a11y_contrast::covered(&tree) } else { Default::default() };
+    if !o.include_keyboard && windows {
         sim_a11y::drop_keyboard_windows(&mut tree);
     }
     let scale = scale.or_else(|| t.scale()).filter(|s| s.is_finite() && *s > 0.0);
     let (mut findings, mut not_evaluated) = audit::evaluate(&tree, scale);
     if o.rules.contains(&Rule::InsufficientContrast) {
         let frame = t.capture()?;
-        let (f, n) = sim_core::a11y_contrast::evaluate(&tree, &frame, scale, o.level);
+        let (f, n) = sim_core::a11y_contrast::evaluate(&tree, &frame, scale, o.level, &covered);
         findings.extend(f);
         not_evaluated.extend(n);
     }

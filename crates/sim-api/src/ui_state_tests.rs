@@ -18,6 +18,9 @@ struct Form {
     scrolled: bool,
     notes: String,
     deaf: bool,
+    /// Typing brings up a keyboard over all below the name, and whether it goes when told to.
+    keyboard: Option<bool>,
+    keys: bool,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -38,6 +41,8 @@ impl Default for Form {
             scrolled: false,
             notes: String::new(),
             deaf: false,
+            keyboard: None,
+            keys: false,
             sent: Vec::new(),
             now: 0,
         }
@@ -92,6 +97,13 @@ impl Form {
             all.extend([caption("Notes", 1_500), input("notes", 1_560, &self.notes, &[])]);
         }
         let mut s = screen(all);
+        if self.keys {
+            let mut w = s["windows"][0].clone();
+            (w["id"], w["layer"], w["kind"]) = (json!(9), json!(3), json!("keyboard"));
+            w["bounds"] = json!({"x": 0, "y": 180, "width": 1_000, "height": 1_820});
+            w["root"] = node("keys", "group", "", [0, 180, 1_000, 1_820], json!({"actions": [], "native": {"flags": ["visible_to_user"]}}));
+            s["windows"].as_array_mut().expect("windows").insert(0, w);
+        }
         if self.open {
             let choices = ["Red", "Green", "Blue"]
                 .iter()
@@ -132,6 +144,7 @@ impl Io for Form {
         match method {
             "act" => {
                 let text = call["args"]["text"].as_str().unwrap_or_default();
+                self.keys = self.keyboard.is_some();
                 match (call["key"].as_str().expect("key"), call["action"].as_str().expect("action")) {
                     ("name", "set_text" | "clear_text") if !self.deaf => self.text = (self.format)(text),
                     ("secret", "set_text") => self.secret = text.to_owned(),
@@ -143,7 +156,13 @@ impl Io for Form {
                 }
                 Ok(json!({"accepted": true}))
             }
+            "keyboard" => {
+                assert_eq!(call["hide"], true);
+                self.keys = self.keyboard == Some(false);
+                Ok(Value::Null)
+            }
             "tap" => {
+                assert!(!self.keys, "a tap on the keyboard");
                 match (call["y"].as_i64().expect("y"), self.open) {
                     (y, true) => {
                         self.open = false;
@@ -262,6 +281,20 @@ fn a_field_out_of_sight_is_scrolled_to_after_those_on_screen() {
     let mut f = Form::default();
     let r = f.fill(json!([{"selector": on("Notes"), "value": "Ring"}, {"selector": on("Name"), "value": "Ada"}]));
     assert_eq!((&r["set"], f.notes.as_str(), f.methods()), (&json!(true), "Ring", vec!["act", "swipe", "act"]), "{r}");
+}
+
+/// #5118: the keyboard the first field brought up covers the next, and the form can't scroll.
+#[test]
+fn a_field_behind_the_keyboard_is_set_once_the_keyboard_is_gone() {
+    let fields = json!([{"selector": on("Name"), "value": "Ada"}, {"selector": on("Newsletter"), "selected": true}]);
+    let mut f = Form { keyboard: Some(true), ..Form::default() };
+    let r = f.fill(fields.clone());
+    assert_eq!((&r["set"], f.news, f.methods()), (&json!(true), true, vec!["act", "keyboard", "tap"]), "{r}");
+    // One that stays is told once.
+    let mut f = Form { keyboard: Some(false), ..Form::default() };
+    let r = f.fill(fields);
+    assert_eq!((&r["set"], f.news), (&json!(false), false), "{r}");
+    assert_eq!(f.methods().iter().filter(|m| **m == "keyboard").count(), 1);
 }
 
 #[test]

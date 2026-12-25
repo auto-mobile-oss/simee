@@ -3355,6 +3355,7 @@ dependencies = [
  "simee-whep-tests",
  "simee-winpipe",
  "tungstenite",
+ "unicode-normalization",
 ]
 
 [[package]]

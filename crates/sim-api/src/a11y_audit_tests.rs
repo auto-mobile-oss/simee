@@ -507,3 +507,16 @@ fn the_keyboard_is_left_out_of_an_audit_unless_asked_for() {
     assert!(in_keyboard(&all) > 20, "Gboard's keys: {all}");
     assert!(options(&json!({"include_keyboard": "yes"})).is_err());
 }
+
+/// #5138: the keyboard is out of the tree, and its pixels are still in the screenshot.
+#[test]
+fn text_behind_the_keyboard_is_not_evaluated_for_contrast() {
+    let (tree, _) = tree_with_a_window_above_the_keyboard();
+    let audit = |source| {
+        let mut d = Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, source);
+        let r = run(&mut d, &json!({"rules": ["insufficient-contrast"], "fail_on": "never"}), &dir("kb-contrast")).expect("audit");
+        r["not_evaluated"].to_string()
+    };
+    assert!(audit(SERVER).contains("under the keyboard or another window"));
+    assert!(!audit("fake").contains("under the keyboard"), "a tree whose windows aren't known to be layers");
+}

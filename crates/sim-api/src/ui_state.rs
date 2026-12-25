@@ -325,6 +325,8 @@ struct Form<'a> {
     req: &'a Request,
     start: u64,
     path: Map<String, Value>,
+    /// The keyboard didn't go when it was told to.
+    keyboard_stays: bool,
 }
 
 impl Form<'_> {
@@ -557,18 +559,25 @@ impl Form<'_> {
             let (i, done) = match (failed, here) {
                 (Some(failed), _) => failed,
                 (None, Some((i, at))) => (i, self.set(&fields[i], &at, &frame)),
-                (None, None) => match self.find(&fields[first]) {
-                    Ok(()) => {
-                        frame = self.read()?;
-                        if matches!(spot(&frame, &fields[first]), Ok(None)) {
-                            let e = "it was scrolled to, but nothing of it can be pressed".to_owned();
-                            (first, Done { error: Some(e), ..Done::default() })
-                        } else {
-                            continue;
-                        }
+                (None, None) => {
+                    // The keyboard of the field before may be all that covers this one (#5118).
+                    if let Some(next) = self.without_keyboard(&frame)? {
+                        frame = next;
+                        continue;
                     }
-                    Err(e) => (first, Done { error: Some(e), ..Done::default() }),
-                },
+                    match self.find(&fields[first]) {
+                        Ok(()) => {
+                            frame = self.read()?;
+                            if matches!(spot(&frame, &fields[first]), Ok(None)) {
+                                let e = "it was scrolled to, but nothing of it can be pressed".to_owned();
+                                (first, Done { error: Some(e), ..Done::default() })
+                            } else {
+                                continue;
+                            }
+                        }
+                        Err(e) => (first, Done { error: Some(e), ..Done::default() }),
+                    }
+                }
             };
             let ok = done.error.is_none();
             results[i] = Some(done.json(&fields[i]));
@@ -598,6 +607,23 @@ impl Form<'_> {
         o.insert("waited_ms".into(), json!(self.io.now_ms().saturating_sub(self.start)));
         o.extend(self.path);
         Ok(Value::Object(o))
+    }
+
+    /// The screen with its keyboard put away; `None` when `frame` shows none or it didn't go.
+    fn without_keyboard(&mut self, frame: &Screen) -> Result<Option<Screen>, String> {
+        let keyboard = |f: &Screen| f.windows.iter().any(|w| w.kind == "keyboard");
+        // One that wouldn't go is not asked again.
+        if self.keyboard_stays || !keyboard(frame) {
+            return Ok(None);
+        }
+        let call = self.call(json!({"hide": true}));
+        self.keyboard_stays = true;
+        if self.io.send("keyboard", Value::Object(call)).is_err() {
+            return Ok(None);
+        }
+        let next = self.settled()?;
+        self.keyboard_stays = keyboard(&next);
+        Ok((!self.keyboard_stays).then_some(next))
     }
 
     /// Reads until two reads in a row say the same, for a second.
@@ -665,7 +691,7 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     let keys: &[&str] = if platform == Platform::Android { &["device", "platform", "backend"] } else { &["device", "platform", "set"] };
     let base = keys.iter().filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone()))).collect();
     let start = io.now_ms();
-    Form { io, platform, base, req, start, path: Map::new() }.run()
+    Form { io, platform, base, req, start, path: Map::new(), keyboard_stays: false }.run()
 }
 
 #[cfg(test)]
