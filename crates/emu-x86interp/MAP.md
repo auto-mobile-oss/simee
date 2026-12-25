@@ -5,6 +5,7 @@
 The interpreter of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 7 and 8).
 Not built yet: each group of instructions is a module with an empty `step`, for the piece that owns it.
 
+- `access.rs` (what the groups share: registers by width, operands, segment, canonical and alignment checks, the `Stack` pointer of an instruction that pushes or pops, near branch targets, the TSS's port permissions)
 - `alu.rs` (integer arithmetic, logic, shifts, multiply and divide, bit tests)
 - `atomic.rs` (read-modify-write under `lock`: `xadd`, `cmpxchg`, `cmpxchg8b` and `cmpxchg16b`, `xchg` with memory)
 - `deliver.rs` (`deliver`: exceptions and interrupts through the IDT)

@@ -10,6 +10,8 @@
 //! can be written at once. No group has an instruction, so [`step`] panics on every one, and [`deliver`] on every
 //! event.
 
+#[allow(dead_code)] // The groups that use it come next.
+mod access;
 mod alu;
 mod atomic;
 mod deliver;
