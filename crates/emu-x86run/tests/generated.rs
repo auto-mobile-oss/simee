@@ -4,29 +4,50 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
-use emu_x86dec::{Feature, Insn, Mode, Model, decode};
+use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{By, Env, Flush, step, undefined_flags_in, undefined_result};
+use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
 use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector, sha_aes};
 
-/// Where a program starts, or near the end of that page. Its pages, and the number each has in this process.
-const CODE: u64 = 0x40_1000;
+/// Where a program and its data are.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    /// Programs start here, or near the end of this page.
+    code: u64,
+    /// Pages 0 and 1 may be written, 2 is missing, 3 is read-only, 4 is the kernel's or the user's, whichever the
+    /// program isn't.
+    data: u64,
+}
+
+const PAGES: u64 = 5;
+/// The number of the program's first page in this process. The next has the next one.
 const NUMBER: u32 = 7;
 
-fn number(pc: u64) -> u32 {
-    NUMBER + ((pc - CODE) >> 12) as u32
+const CODE: u64 = 0x40_1000;
+const LOW: Place = Place { code: CODE, data: 0x7f12_3456_0000 };
+/// Far from the data and near it, which an operand relative to RIP needs; and where addresses are more than 31 bits,
+/// more than 31 but negative ones that fit, and more than 32 either way.
+const PLACES: [Place; 5] = [
+    LOW,
+    Place { code: CODE, data: 0x50_0000 },
+    Place { code: 0x7f12_3450_1000, data: 0x7f12_3456_0000 },
+    Place { code: 0xffff_ffff_8100_1000, data: 0xffff_ffff_8180_0000 },
+    Place { code: 0xffff_c900_0010_1000, data: 0xffff_c900_4000_0000 },
+];
+
+impl Place {
+    fn number(&self, pc: u64) -> u32 {
+        NUMBER + ((pc - self.code) >> 12) as u32
+    }
 }
-/// Data: pages 0 and 1 may be written, 2 is missing, 3 is read-only, 4 is the kernel's or the user's, whichever the
-/// program isn't.
-const DATA: u64 = 0x7f12_3456_0000;
-const PAGES: u64 = 5;
 
 /// splitmix64.
 struct Random(u64);
@@ -48,30 +69,31 @@ impl Random {
     }
 }
 
-/// Who may use a data page, by its number. `None` where there is none.
-fn page(va: u64, user: bool) -> Option<Page> {
-    let n = (va.wrapping_sub(DATA)) >> 12;
-    (n < PAGES && n != 2).then(|| Page {
-        frame: (n + 16) << 12,
-        size: Size::Small,
-        writable: n != 3,
-        user: user != (n == 4),
-        no_execute: true,
-        global: false,
-        dirty: n != 3,
-    })
-}
-
 /// The interpreter's way to a memory.
 struct World {
     ram: Arc<GuestRam>,
+    place: Place,
     user: bool,
     vector: Vector,
 }
 
 impl World {
-    fn new(ram: Arc<GuestRam>) -> World {
-        World { ram, user: true, vector: Vector::new().expect("stub memory") }
+    fn new() -> World {
+        World { ram: ram(), place: LOW, user: true, vector: Vector::new().expect("stub memory") }
+    }
+
+    /// Who may use a data page, by its number. `None` where there is none.
+    fn page(&self, va: u64) -> Option<Page> {
+        let n = va.wrapping_sub(self.place.data) >> 12;
+        (n < PAGES && n != 2).then(|| Page {
+            frame: (n + 16) << 12,
+            size: Size::Small,
+            writable: n != 3,
+            user: self.user != (n == 4),
+            no_execute: true,
+            global: false,
+            dirty: n != 3,
+        })
     }
 
     /// The physical address of each byte.
@@ -82,7 +104,7 @@ impl World {
                 let va = at.wrapping_add(i);
                 let allowed = |p: &Page| (!write || p.writable) && (if user { p.user } else { !p.user || s.rflags & rflags::AC != 0 });
                 let code = u32::from(write) << 1 | u32::from(user) << 2;
-                match page(va, self.user) {
+                match self.page(va) {
                     Some(p) if allowed(&p) => Ok(p.frame | va & 4095),
                     p => Err(Exception::page_fault(code | u32::from(p.is_some()), va)),
                 }
@@ -157,6 +179,17 @@ impl Env for World {
     }
 }
 
+/// The interpreter, and `stac` and `clac`, which are a system instruction's piece (SDM 2B, STAC). Only ring 0 has them here.
+fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exception> {
+    match insn.op() {
+        Op::Stac => s.rflags |= rflags::AC,
+        Op::Clac => s.rflags &= !rflags::AC,
+        _ => return emu_x86interp::step(s, world, insn).map(|_| ()),
+    }
+    s.rip = insn.next_pc();
+    Ok(())
+}
+
 /// A program: its instructions with their addresses, and where it ends.
 #[derive(Clone, Debug)]
 struct Program {
@@ -212,7 +245,7 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
 
 /// Whether the result itself is undefined.
 fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
-    use emu_x86dec::{Op, Operand};
+    use emu_x86dec::Operand;
     let source = match insn.operand(1) {
         Some(Operand::Reg(r)) if r.is_gpr() && r.size() > 1 => s.gpr[r.number()],
         Some(Operand::Mem(m)) if matches!(insn.op(), Op::Bsf | Op::Bsr) => {
@@ -278,6 +311,10 @@ struct Seen {
     exceptions: u64,
     requests: u64,
     blocks: u64,
+    /// Blocks of as many instructions as one may have.
+    full: u64,
+    /// Returns to a call whose block is for another mode.
+    another_mode: u64,
 }
 
 /// The CPU with generated code.
@@ -299,12 +336,12 @@ fn ram() -> Arc<GuestRam> {
 
 impl Cpu {
     fn new() -> Cpu {
-        let ram = ram();
+        let world = World::new();
         Cpu {
             area: Area::new().expect("an area"),
             code: CodeMemory::new(CACHE).expect("code memory"),
-            memory: Memory::new(ram.clone()),
-            world: World::new(ram),
+            memory: Memory::new(world.ram.clone()),
+            world,
             table: Table::default(),
             next: 0,
             seen: Seen::default(),
@@ -314,7 +351,13 @@ impl Cpu {
     fn translate(&mut self, key: Key, source: &[u8]) -> Option<Block> {
         let mut unit = Unit::default();
         let page = &source[..source.len().min(4096 - (key.pc & 4095) as usize)];
-        generate(HostCpu::default(), &offered(), &key, Some(number(key.pc)), page, &mut unit).ok()?;
+        generate(HostCpu::default(), &offered(), &key, Some(self.world.place.number(key.pc)), page, &mut unit).ok()?;
+        let mut left = &page[..usize::from(unit.source_len)];
+        let mut count = 0;
+        while let Ok(insn) = decode(&offered(), Mode::Bits64, left, 0) {
+            (left, count) = (&left[insn.len()..], count + 1);
+        }
+        self.seen.full += u64::from(count == 64);
         let start = self.next;
         self.next += (unit.code.len() as u32).next_multiple_of(16);
         self.code.write(start, &unit.code);
@@ -337,15 +380,15 @@ impl Cpu {
 
     /// Runs the program from `state` to its end.
     fn run(&mut self, program: &Program, state: &CpuState, random: &mut Random) -> End {
-        let mode = state.code_mode();
-        self.world.user = mode.cpl() == 3;
+        let place = self.world.place;
+        self.world.user = state.cpl() == 3;
         if self.next > CACHE - (1 << 20) {
             (self.code, self.table, self.next) = (CodeMemory::new(CACHE).expect("code memory"), Table::default(), 0);
         }
         self.area.flush(Flush::All);
         self.area.reset_returns();
         *self.area.state() = state.clone();
-        let mut found: HashMap<u64, Block> = HashMap::new();
+        let mut found: HashMap<(u64, u32), Block> = HashMap::new();
         let mut from = None;
         self.seen.programs += 1;
         loop {
@@ -353,20 +396,21 @@ impl Cpu {
             if !program.insns.contains_key(&rip) {
                 return End { state: self.area.state().clone(), fault: None };
             }
+            // `stac` and `clac`, which the interpreter runs, change it.
+            let mode = self.area.registers().code_mode();
             let key = Key { pc: rip, frame: rip & !4095, mode };
-            let block = match found.get(&rip) {
+            let block = match found.get(&(rip, mode.0)) {
                 Some(b) => *b,
                 None => {
                     let Some(block) = self.translate(key, &program.bytes[(rip - program.order[0]) as usize..]) else {
-                        // It crosses into the next page.
-                        assert!((rip & 4095) + program.insns[&rip].len() as u64 > 4096, "the generator takes {:?}", program.insns[&rip]);
+                        assert!(refused(&program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
                         from = None;
                         if let Some(e) = self.interpret(program, None) {
                             return e;
                         }
                         continue;
                     };
-                    found.insert(rip, block);
+                    found.insert((rip, mode.0), block);
                     block
                 }
             };
@@ -375,7 +419,7 @@ impl Cpu {
             }
             if random.one_in(2) {
                 let code = Page {
-                    frame: CODE,
+                    frame: place.code,
                     size: Size::Small,
                     writable: false,
                     user: mode.cpl() == 3,
@@ -383,7 +427,7 @@ impl Cpu {
                     global: false,
                     dirty: false,
                 };
-                self.area.set_page(&key, entry(rip, 0, code), PageId(if random.one_in(8) { 99 } else { number(rip) }));
+                self.area.set_page(&key, entry(rip, 0, code), PageId(if random.one_in(8) { 99 } else { place.number(rip) }));
                 self.area.set_jump(&key, block);
             }
             if random.one_in(4) {
@@ -392,20 +436,25 @@ impl Cpu {
             if random.one_in(8) {
                 self.area.remote().request(1);
             }
+            let calls = self.area.returns_left();
             let mut left = self.area.run(&self.code, &self.memory, &self.table, block);
             while let Left::Miss { va, access } = left {
                 self.seen.misses += 1;
                 let by_user = access.by == By::User;
-                let both = state.rflags & rflags::AC != 0;
+                let both = self.area.registers().rflags & rflags::AC != 0;
                 let ok = |p: &Page| (access.kind != Operation::Write || p.writable) && (p.user == by_user || both);
-                let Some(p) = page(va, self.world.user).filter(ok) else { break };
+                let Some(p) = self.world.page(va).filter(ok) else { break };
                 let e: Entry = entry(va, 0, p);
                 let host = self.memory.page(p.frame).expect("RAM");
                 self.area.insert(va, e, host, p.writable);
                 left = self.area.resume(&self.code, &self.memory, &self.table).expect("where the miss was");
             }
             match left {
-                Left::NoBlock { from: exit } => from = exit,
+                Left::NoBlock { from: exit } => {
+                    // It came out behind a call of its own, which wasn't for this mode or address.
+                    self.seen.another_mode += u64::from(exit.is_none() && calls > self.area.returns_left());
+                    from = exit;
+                }
                 Left::Request => {
                     self.area.take_requests();
                     self.seen.requests += 1;
@@ -451,6 +500,21 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
     matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
+/// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode, or its operand is
+/// at a known place where an access can't be checked.
+fn refused(insn: &Insn) -> bool {
+    let crosses = |at: u64, len: u64, piece: u64| at % piece + len > piece;
+    let known = |m: emu_x86dec::Mem| {
+        let locked = insn.lock() || insn.op() == Op::Xchg;
+        let far = [seg::FS, seg::GS].contains(&m.seg.number()) && i32::try_from(m.disp as i64).is_err();
+        let size = u64::from(m.size);
+        far || crosses(m.disp, size, 4096) || locked && crosses(m.disp, size, 64)
+    };
+    crosses(insn.pc(), insn.len() as u64, 4096)
+        || matches!(insn.op(), Op::Stac | Op::Clac)
+        || insn.mem().filter(|m| m.base.is_none() && m.index.is_none()).is_some_and(known)
+}
+
 /// An instruction the generator takes.
 fn instruction(r: &mut Random) -> Vec<u8> {
     loop {
@@ -493,10 +557,6 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         b.truncate(insn.len());
         // An AMD CPU takes a misaligned operand, which Intel's and the interpreter refuse; `x86-diff` compares those.
         if insn.mem().is_some() && insn.form().cpuid_features().contains(&Feature::SHA) && amd() {
-            continue;
-        }
-        // What it reads there would be the program's own code, which isn't data here.
-        if insn.mem().is_some_and(|m| m.rip_relative) {
             continue;
         }
         let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
@@ -569,8 +629,31 @@ fn floats(r: &mut Random, image: &mut [u8; 512]) {
     }
 }
 
+/// Has the operands at known places, relative to RIP or not, name data. A `nop` for one that can't reach it.
+fn aimed(r: &mut Random, parts: &mut [Vec<u8>], start: u64, data: Range<u64>) {
+    let mut at = start;
+    for part in parts {
+        let here = |b: &[u8]| decode(&offered(), Mode::Bits64, b, at).ok();
+        let old = here(part).expect("an instruction");
+        if old.mem().is_some_and(|m| m.base.is_none() && m.index.is_none()) {
+            let to = data.start + r.below(data.end - data.start);
+            // Where its displacement is, is found by trying.
+            let new = (1..old.len().saturating_sub(3)).find_map(|field| {
+                [to.wrapping_sub(at + old.len() as u64), to].into_iter().find_map(|value| {
+                    let mut b = part.clone();
+                    b[field..field + 4].copy_from_slice(&(value as u32).to_le_bytes());
+                    let same = |i: &Insn| i.op() == old.op() && i.len() == old.len() && i.mem().is_some_and(|m| m.disp == to);
+                    here(&b).filter(same).map(|_| b)
+                })
+            });
+            *part = new.unwrap_or_else(|| vec![0x90; old.len()]);
+        }
+        at += part.len() as u64;
+    }
+}
+
 /// 64-bit code in ring 3 or 0, with registers that often point at data.
-fn state(r: &mut Random) -> CpuState {
+fn state(r: &mut Random, place: Place) -> CpuState {
     let mut s = CpuState::reset(true);
     let user = r.one_in(2);
     let dpl = if user { 3 << 5 } else { 0 };
@@ -584,20 +667,20 @@ fn state(r: &mut Random) -> CpuState {
     s.rflags = rflags::ONE | rflags::IF | r.next() & rflags::ARITHMETIC | if !user && r.one_in(2) { rflags::AC } else { 0 };
     for reg in &mut s.gpr {
         *reg = match r.below(8) {
-            0..=3 => DATA + r.below(PAGES * 4096),
+            0..=3 => place.data + r.below(PAGES * 4096),
             4 => r.below(80),
             5 => r.next(),
             6 => [0, 1, u64::MAX, 1 << 63, i64::MAX as u64, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff][r.below(8) as usize],
-            _ => DATA + 4096 - r.below(20),
+            _ => place.data + 4096 - r.below(20),
         };
     }
     if !r.one_in(4) {
-        s.gpr[4] = DATA + 4096 + 8 * r.below(400);
+        s.gpr[4] = place.data + 4096 + 8 * r.below(400);
     }
     for n in [seg::FS, seg::GS] {
-        s.seg[n].base = [DATA, DATA + 0x800, 0, DATA.wrapping_neg()][r.below(4) as usize];
+        s.seg[n].base = [place.data, place.data + 0x800, 0, place.data.wrapping_neg()][r.below(4) as usize];
     }
-    s.rip = CODE;
+    s.rip = place.code;
     s
 }
 
@@ -608,15 +691,16 @@ fn data(ram: &GuestRam) -> Vec<u8> {
 }
 
 /// Runs one program both ways and compares.
-fn compare(cpu: &mut Cpu, other: &mut World, parts: &[Vec<u8>], start: &CpuState, fill: u64, random: &mut Random) {
+fn compare(cpu: &mut Cpu, other: &mut World, place: Place, parts: &[Vec<u8>], start: &CpuState, fill: u64, random: &mut Random) {
+    (cpu.world.place, other.place) = (place, place);
     let mut memory = Vec::new();
     let mut r = Random(fill);
     // Data that is often an address or small, like the registers.
     while memory.len() < (PAGES as usize) << 12 {
         let v = match r.below(4) {
-            0 => DATA + r.below(PAGES * 4096),
+            0 => place.data + r.below(PAGES * 4096),
             1 => r.below(256),
-            2 => CODE,
+            2 => place.code,
             _ => r.next(),
         };
         memory.extend(v.to_le_bytes());
@@ -653,7 +737,7 @@ fn compare(cpu: &mut Cpu, other: &mut World, parts: &[Vec<u8>], start: &CpuState
     };
     let show = || {
         let list: Vec<String> = parts.iter().map(|p| format!("{p:02x?}")).collect();
-        format!("fill {fill:#x}\nfrom {:x?} flags {:#x}\n{}", start.gpr, start.rflags, list.join("\n"))
+        format!("{place:x?} fill {fill:#x}\nfrom {:x?} flags {:#x}\n{}", start.gpr, start.rflags, list.join("\n"))
     };
     assert_eq!(got.fault, expect.fault, "{}", show());
     assert_eq!(
@@ -675,19 +759,21 @@ fn compare(cpu: &mut Cpu, other: &mut World, parts: &[Vec<u8>], start: &CpuState
 fn programs(seed: u64, count: u64, len: u64, jumps: bool) -> Seen {
     let times = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let count = count * times;
-    let (mut cpu, mut other) = (Cpu::new(), World::new(ram()));
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
     for n in 0..count {
         let mut r = Random(seed ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let mut parts: Vec<Vec<u8>> = (0..1 + r.below(len)).map(|_| instruction(&mut r)).collect();
-        let mut start = state(&mut r);
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut start = state(&mut r, place);
         if r.one_in(4) {
             start.rip += 4096 - r.below(4 * len);
         }
         if jumps {
             joined(&mut r, &mut parts, start.rip);
         }
+        aimed(&mut r, &mut parts, start.rip, place.data..place.data + PAGES * 4096);
         let fill = r.next();
-        compare(&mut cpu, &mut other, &parts, &start, fill, &mut r);
+        compare(&mut cpu, &mut other, place, &parts, &start, fill, &mut r);
     }
     println!("{:?}", cpu.seen);
     cpu.seen
@@ -714,18 +800,18 @@ fn programs_with_jumps_do_what_the_interpreter_does() {
 /// Instructions that may write no flags at all, between a compare and what reads its flags.
 #[test]
 fn a_shift_by_nothing_keeps_the_flags_before_it() {
-    let (mut cpu, mut other) = (Cpu::new(), World::new(ram()));
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
     let mut r = Random(4);
     // eax, dword ptr [rsi], and shld eax, edx: by cl.
     let shifts: [&[u8]; 4] = [&[0xd3, 0xe0], &[0xd3, 0x3e], &[0xd3, 0xd0], &[0x0f, 0xa5, 0xd0]];
     for shift in shifts {
         for count in [0, 1, 32, 33, 64] {
             for (a, b) in [(1, 1), (1, 2), (2, 1), (1 << 31, 1)] {
-                let mut s = state(&mut r);
-                (s.gpr[0], s.gpr[1], s.gpr[2], s.gpr[3], s.gpr[6]) = (a, count, 5, b, DATA);
+                let mut s = state(&mut r, LOW);
+                (s.gpr[0], s.gpr[1], s.gpr[2], s.gpr[3], s.gpr[6]) = (a, count, 5, b, LOW.data);
                 // cmp eax, ebx; the shift; jz over mov edi, 1
                 let parts = [vec![0x39, 0xd8], shift.to_vec(), vec![0x74, 5], vec![0xbf, 1, 0, 0, 0]];
-                compare(&mut cpu, &mut other, &parts, &s, 1, &mut r);
+                compare(&mut cpu, &mut other, LOW, &parts, &s, 1, &mut r);
             }
         }
     }
@@ -780,19 +866,136 @@ fn flags_get_to_the_end_of_a_block() {
         &[0x74, 0],
         &[0x89, 0x3a],
     ];
-    let (mut cpu, mut other) = (Cpu::new(), World::new(ram()));
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
     let mut r = Random(5);
     for maker in makers {
         for (first, second) in between.iter().flat_map(|a| between.iter().map(move |b| (a, b))) {
             for end in ends {
-                for target in [CODE, 1 << 47] {
-                    let mut s = state(&mut r);
+                for good in [true, false] {
+                    let place = PLACES[r.below(PLACES.len() as u64) as usize];
+                    let (target, data) = (if good { place.code } else { 1 << 47 }, place.data);
+                    let mut s = state(&mut r, place);
                     (s.gpr[2], s.gpr[4], s.gpr[5], s.gpr[6]) =
-                        (DATA + 0x2000, DATA + 0x1000 + 8 * r.below(400), target, DATA + 8 * r.below(400));
-                    s.rip = CODE + 0x100;
+                        (data + 0x2000, data + 0x1000 + 8 * r.below(400), target, data + 8 * r.below(400));
+                    s.rip = place.code + 0x100;
                     let parts: Vec<Vec<u8>> = [maker, first, second, end].iter().filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
                     let fill = r.next();
-                    compare(&mut cpu, &mut other, &parts, &s, fill, &mut r);
+                    compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+                }
+            }
+        }
+    }
+}
+
+/// As many instructions as a block may have, and more.
+#[test]
+fn long_blocks_do_what_the_interpreter_does() {
+    // push rax and pop rdx; mov ecx, [rsi]; add [rsi + 8], rcx; inc edi; adc ebx, eax; imul ecx, edi; cmp eax, ecx;
+    // cmovb ebx, edi; mov r10d, ebx; xor r11, r10; mov [rsp - 16], r11; lea rax, [rax + rcx*4]; shl edx, cl; mov eax, [rip + ..]
+    let safe: [&[u8]; 14] = [
+        &[0x50, 0x5a],
+        &[0x8b, 0x0e],
+        &[0x48, 0x01, 0x4e, 8],
+        &[0xff, 0xc7],
+        &[0x11, 0xc3],
+        &[0x0f, 0xaf, 0xcf],
+        &[0x39, 0xc8],
+        &[0x0f, 0x42, 0xdf],
+        &[0x41, 0x89, 0xda],
+        &[0x4d, 0x31, 0xd3],
+        &[0x4c, 0x89, 0x5c, 0x24, 0xf0],
+        &[0x48, 0x8d, 0x04, 0x88],
+        &[0xd3, 0xe2],
+        &[0x8b, 0x05, 0, 0, 0, 0],
+    ];
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(6);
+    for place in PLACES.repeat(100) {
+        let mut s = state(&mut r, place);
+        (s.gpr[4], s.gpr[6]) = (place.data + 0x1800, place.data + r.below(4000));
+        let picked: Vec<&[u8]> = (0..60 + r.below(100)).map(|_| safe[r.below(14) as usize]).collect();
+        // push and pop are two.
+        let mut parts: Vec<Vec<u8>> =
+            picked.iter().flat_map(|p| if p[0] == 0x50 { p.chunks(1).collect() } else { vec![*p] }).map(<[u8]>::to_vec).collect();
+        aimed(&mut r, &mut parts, s.rip, place.data..place.data + 0x1ffc);
+        let fill = r.next();
+        compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+    }
+    assert!(cpu.seen.full > 100, "{:?}", cpu.seen);
+}
+
+/// A callee that changes the mode its caller was translated for: `stac` or `clac` before its return. What the caller
+/// does next, to a page of the user's, is allowed only after one of them.
+#[test]
+fn a_return_into_a_block_of_another_mode() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(7);
+    for place in PLACES.repeat(40) {
+        for (change, back) in [(0xcb, 0xca), (0xca, 0xcb), (0xcb, 0xcb)] {
+            let mut s = state(&mut r, place);
+            while s.cpl() != 0 {
+                s = state(&mut r, place);
+            }
+            (s.gpr[3], s.gpr[4]) = (3, place.data + 0x1800);
+            (s.gpr[6], s.gpr[7]) = (place.data, place.data + 0x4000 + 8 * r.below(500));
+            // call f; mov eax, [rdi]; add [rdi + 4], eax; clac or stac; dec ebx; jne to the call; jmp to the end;
+            // f: mov ecx, [rsi]; stac or clac; ret
+            let parts: [&[u8]; 10] = [
+                &[0xe8, 14, 0, 0, 0],
+                &[0x8b, 0x07],
+                &[0x01, 0x47, 4],
+                &[0x0f, 0x01, back],
+                &[0xff, 0xcb],
+                &[0x75, 0xef],
+                &[0xeb, 6],
+                &[0x8b, 0x0e],
+                &[0x0f, 0x01, change],
+                &[0xc3],
+            ];
+            let fill = r.next();
+            compare(&mut cpu, &mut other, place, &parts.map(<[u8]>::to_vec), &s, fill, &mut r);
+        }
+    }
+    assert!(cpu.seen.another_mode > 100, "{:?}", cpu.seen);
+}
+
+/// Every locked access near the end of a cache line. The interpreter gets those that cross it, and no others.
+#[test]
+fn a_locked_access_across_a_cache_line_is_the_interpreters() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(8);
+    // add, adc, bts by 3, cmpxchg, xadd, not, and xchg without a prefix: the opcode and its digit or register.
+    let kinds: [(&[u8], u8, &[u8]); 7] = [
+        (&[0x01], 0, &[]),
+        (&[0x11], 0, &[]),
+        (&[0x0f, 0xba], 5, &[3]),
+        (&[0x0f, 0xb1], 1, &[]),
+        (&[0x0f, 0xc1], 1, &[]),
+        (&[0xf7], 2, &[]),
+        (&[0x87], 1, &[]),
+    ];
+    for place in PLACES {
+        for (opcode, reg, imm) in kinds {
+            for (size, prefix) in [(2, &[0x66][..]), (4, &[]), (8, &[0x48])] {
+                // [rsi], [rsp], and relative to RIP
+                for rm in [&[0x06][..], &[0x04, 0x24], &[0x05, 0, 0, 0, 0]] {
+                    for offset in 52..68 {
+                        let lock: &[u8] = if opcode == [0x87] { &[] } else { &[0xf0] };
+                        let mut code = [lock, prefix, opcode, rm, imm].concat();
+                        let modrm = lock.len() + prefix.len() + opcode.len();
+                        code[modrm] |= reg << 3;
+                        let mut s = state(&mut r, place);
+                        let at = place.data + 64 * r.below(50) + offset;
+                        (s.gpr[4], s.gpr[6]) = (at, at);
+                        if rm.len() == 5 {
+                            let Ok(away) = i32::try_from(at.wrapping_sub(s.rip + code.len() as u64) as i64) else { continue };
+                            code[modrm + 1..modrm + 5].copy_from_slice(&away.to_le_bytes());
+                        }
+                        let (before, fill) = (cpu.seen.interpreted, r.next());
+                        compare(&mut cpu, &mut other, place, &[code.clone()], &s, fill, &mut r);
+                        let crosses = offset % 64 + size > 64;
+                        assert_eq!(cpu.seen.interpreted - before, u64::from(crosses), "{code:02x?} at {offset} in a line");
+                    }
                 }
             }
         }
@@ -806,9 +1009,9 @@ const WIDE: u64 = 0x7f00_0010_0000;
 fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     let mut cpu = Cpu::new();
     let mut r = Random(1);
-    let mut s = state(&mut r);
+    let mut s = state(&mut r, LOW);
     while s.cpl() != 3 {
-        s = state(&mut r);
+        s = state(&mut r, LOW);
     }
     for &(n, v) in gpr {
         s.gpr[n] = v;
@@ -923,6 +1126,11 @@ fn speed_of_generated_code() {
         .chain(on)
         .collect();
     looped("eight adds to memory", &one, 8, "an add");
+    // The same with a lock, and with one on bytes, which can't cross a line and aren't looked at.
+    for (what, opcode) in [("eight locked adds of 8 bytes", 0x01), ("eight locked adds of a byte", 0x00)] {
+        let one: Vec<u8> = (0..8).flat_map(|n| [0xf0, 0x48, opcode, 0x54, 0x1e, n * 8]).chain(on).collect();
+        looped(what, &one, 8, "an add");
+    }
     looped("push and pop", &[0x50, 0x5a].repeat(8), 8, "a pair");
     // mov rdx, [rsp + 8n]
     let one: Vec<u8> = (0..8).flat_map(|n| [0x48, 0x8b, 0x54, 0x24, n * 8]).collect();

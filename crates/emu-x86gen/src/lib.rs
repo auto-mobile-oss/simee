@@ -75,6 +75,8 @@
 //! - **An address that was checked is good until the next call of a stub**, whichever stub. Rust may have run, and
 //!   another vCPU may have been told that this one is done with the page. An instruction with two
 //!   memory operands makes its first access before it checks for the second, or checks again.
+//! - **A locked access that crosses a cache line is the interpreter's**, which runs it with the other vCPUs stopped.
+//!   Generated code never makes one: on the host it would be a split lock.
 //! - When there is no translation, the runtime leaves the block with the state before the instruction.
 //!   Once there is one, `MISS` returns as if nothing had happened.
 //! - **An instruction is never skipped inside a block.** One that the interpreter runs instead (MMIO, an
@@ -135,7 +137,8 @@
 //!
 //! A poll belongs to the branch it guards and comes before anything the branch does (a call's push, a
 //! return's change of rsp): its [`Point`] names the branch, which runs again if the vCPU has something
-//! else to do first. `POLL` gives the host's flags back as they were at the `call`.
+//! else to do first. **An exit without a poll before it goes to a higher address of the same page**, so there
+//! is no loop without one; behind a returned call the callee's `ret` was the poll. `POLL` gives the host's flags back as they were at the `call`.
 //!
 //! ## Exits
 //!
