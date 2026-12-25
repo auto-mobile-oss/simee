@@ -534,7 +534,8 @@ without a view applies the same rule to the reader's frame.
   differ only while display 0 has no focused or active window and another display has). The
   view's rules (one primary window, one occlusion scope, one node budget) are a display's, so `all` (#4552, `observe` only) answers
   the `active` display's frame with `other_displays`: a whole frame for each other display in `displays`, by id, all from the
-  same read. AutoMobile's `display: "all"` lists physical panels only; this has every display with a window. `watch` and `scope` take one display.
+  same read. AutoMobile's `display: "all"` lists physical panels only; this has every display with a window. `watch` and `scope` take one display, and
+  `supplement` fills the `active` display's frame only.
 - Without `display`, `observe` and `watch` read every display as they did before the parameter: callers that name none
   (`act`, `tap`, `plan_run`, `screen_compare`, recordings, the desktop) are unchanged. A display the frame has no window on
   is a bad parameter, not an empty frame.

@@ -2743,7 +2743,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          active window, else the first display with one), all and none are every display, as before. \
          view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display \
          (display, active by default, plus the keyboard and SystemUI windows of the others; all answers the active one's with every \
-         other display's frame in other_displays, for observe only and without scope): each window pruned and occlusion-marked as \
+         other display's frame in other_displays, for observe only and without scope; supplement fills the active one's only): each window pruned and occlusion-marked as \
          its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by \
          and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
          keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \

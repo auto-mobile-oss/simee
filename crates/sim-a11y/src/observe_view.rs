@@ -166,7 +166,10 @@ pub fn view_of(observe: &Value, key: ViewKey, api: Option<u32>) -> Result<Value,
     match (key.display.resolve(&frame), key.automobile) {
         (None, false) => Ok(observe.clone()),
         (None, true) => {
-            let main = target_display(&frame);
+            // A target the reader couldn't describe isn't in `displays`: the lowest that is.
+            let target = target_display(&frame);
+            let listed = |id: i64| frame.displays.iter().any(|d| d.id == id);
+            let main = if listed(target) { target } else { frame.displays.iter().map(|d| d.id).min().unwrap_or(target) };
             let mut out = automobile_of(observe, &frame, main, api)?;
             let mut ids: Vec<i64> = frame.displays.iter().map(|d| d.id).filter(|&d| d != main).collect();
             ids.sort_unstable();

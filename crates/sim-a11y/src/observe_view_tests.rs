@@ -994,6 +994,14 @@ fn a_view_of_a_display_selection_is_the_cut_the_tree_or_the_frame_as_it_is() {
     let others = all.as_object_mut().expect("a frame").remove(OTHER_DISPLAYS);
     assert_eq!(all, tree);
     assert_eq!(others, Some(json!([automobile(&raw, 0, Some(36)).expect("display 0's")])));
+    // No window in use, and display 0 not described: the lowest that is, not an error about display 0.
+    let mut odd = raw.clone();
+    odd["displays"].as_array_mut().expect("displays").retain(|d| d["id"] != 0);
+    let windows = odd["windows"].as_array_mut().expect("windows");
+    windows.retain(|w| w["display"] != 0);
+    windows.iter_mut().for_each(|w| (w["focused"], w["active"]) = (json!(false), json!(false)));
+    let all = view_of(&odd, key(true, DisplaySel::All), Some(36)).expect("a tree");
+    assert_eq!((&all["view"]["display"], &all[OTHER_DISPLAYS]), (&json!(1), &json!([])));
 }
 
 #[test]
