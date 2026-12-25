@@ -8,9 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
+use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86gen::{HostCpu, Key, Moves, Point, Unit, generate_movable};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
@@ -86,6 +86,9 @@ pub(crate) struct Code<'a> {
 impl Host for Code<'_> {
     fn write(&self, at: u32, code: &[u8]) {
         self.translator.code.write(at, code);
+    }
+    fn read(&self, at: u32, into: &mut [u8]) {
+        self.translator.code.read(at, into);
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
@@ -188,6 +191,7 @@ pub(crate) struct Ahead {
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
     interpreted: bool,
     unit: Unit,
+    moves: Moves,
     made: u64,
     /// How often each block ran, while they are checked.
     checked: HashMap<u32, u32>,
@@ -195,6 +199,16 @@ pub(crate) struct Ahead {
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
     removals: u64,
+}
+
+impl Ahead {
+    /// There is a new block.
+    fn made_one(&mut self, code: Code<'_>) {
+        self.made += 1;
+        if self.made.is_multiple_of(RETIRE_EVERY) {
+            code.translator.cache.retire(RETIRE, &code);
+        }
+    }
 }
 
 /// Whether blocks do all that this state asks for. They know nothing of a single step, breakpoints, or an instruction
@@ -391,6 +405,16 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
+        match self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code)) {
+            Copied::Block(block) => {
+                self.bus.counters.copied += 1;
+                self.bus.counters.blocks += 1;
+                self.ahead.made_one(code);
+                return Ok(block);
+            }
+            Copied::Unfit => self.bus.counters.unfit += 1,
+            Copied::Nothing => {}
+        }
         match self.make(code, &place.key) {
             Made::Block => {}
             Made::Never => {
@@ -427,11 +451,19 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
+                let made = generate_movable(
+                    code.translator.cpu,
+                    code.inner.decodes,
+                    key,
+                    number,
+                    &bytes[..len],
+                    &mut ahead.unit,
+                    &mut ahead.moves,
+                );
                 if made.is_err() {
                     return Made::Never;
                 }
-                match cache.publish(&source, key, page, &ahead.unit, &code) {
+                match cache.publish(&source, key, page, &ahead.unit, Some(&ahead.moves), &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
@@ -443,10 +475,7 @@ impl Vcpu<'_> {
                 }
             }
             bus.counters.blocks += 1;
-            ahead.made += 1;
-            if ahead.made.is_multiple_of(RETIRE_EVERY) {
-                cache.retire(RETIRE, &code);
-            }
+            ahead.made_one(code);
             Made::Block
         })
     }

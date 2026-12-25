@@ -9,12 +9,12 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use emu_x86gen::{Key, Point, Unit};
+use emu_x86gen::{Key, Moves, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, find_point, line_mask, page_piece};
 
-use crate::books::{Books, Exit, New, pack};
+use crate::books::{At, Books, Copy, Exit, New, pack};
 use crate::lines::Lines;
-use crate::table::Table;
+use crate::table::{Packed, Table};
 use crate::{Exclusive, Grace, Host, Inside, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
@@ -51,6 +51,17 @@ pub enum Refused {
     Full(Evictions),
     /// Not a block the cache can hold: interpret.
     Broken,
+}
+
+/// What [`Cache::copy`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copied {
+    /// The block, a copy or one that was there already.
+    Block(Block),
+    /// There is no living block of the same code, or no room: translate it.
+    Nothing,
+    /// There is one, but at this address its code has another form: translate it.
+    Unfit,
 }
 
 /// The first step of a translation is done: the lines are marked.
@@ -192,13 +203,24 @@ impl Cache {
 
     /// Finds room for `unit`, has `host` write it there and adds the block. The block that got there first
     /// if two threads raced. `page` is what [`Cache::page`] said, and what `unit` compares at its [`Unit::outer`]; any time may have passed since.
-    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused> {
+    ///
+    /// With `moves`, what the generator said of this very unit, [`Cache::copy`] can use it for other addresses.
+    pub fn publish(
+        &self,
+        source: &Source,
+        key: &Key,
+        page: Option<PageId>,
+        unit: &Unit,
+        moves: Option<&Moves>,
+        host: &dyn Host,
+    ) -> Result<BlockId, Refused> {
         let packed = pack(key).ok_or(Refused::Broken)?;
         let lines = line_mask(key.pc, unit.source_len.into());
         let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
         let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
         let mut exits = exits(unit).ok_or(Refused::Broken)?;
         let points = points(unit).ok_or(Refused::Broken)?;
+        let spots: Option<Vec<u32>> = moves.filter(|m| !m.pinned).and_then(|m| m.spots.iter().map(|s| s.pack()).collect());
         let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
         if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
             return Err(Refused::Broken);
@@ -229,13 +251,58 @@ impl Cache {
             Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
             Placement::Never => return Err(Refused::Broken),
         };
-        for e in &mut exits {
+        let outer = unit.outer.map(|o| entry + o);
+        let new = New { key: packed, entry, len, outer, source_len: unit.source_len, exits: &[], points: &points, spots: spots.as_deref() };
+        Ok(self.add(&mut books, new, &mut exits, &unit.code, host))
+    }
+
+    /// Copies a living block of the same guest code, made for another virtual address, to `key`'s. The code of a library is translated once
+    /// for each process otherwise: each has it at an address of its own.
+    ///
+    /// The result is what the generator would have made, byte for byte ([`emu_x86gen::moved`]). The vCPU can stay inside, and no byte of
+    /// the guest's is read: this is one step under the lock. A living block's lines are marked, all vCPUs' write tags for the page were gone
+    /// before it was published, and a store to the lines takes the lock and removes it before anything lands. So the block is up to date
+    /// here, and a store that comes in between waits, and then finds the copy as well.
+    pub fn copy(&self, _inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied {
+        let Some(packed) = pack(key) else { return Copied::Nothing };
+        let mut books = self.books();
+        if let Some(b) = self.table.find(packed) {
+            return Copied::Block(b);
+        }
+        let Some(sibling) = books.sibling(packed) else { return Copied::Nothing };
+        let Some(page) = books.page(packed) else { return Copied::Nothing };
+        let mut copy = std::mem::take(&mut books.copy);
+        let did = self.copy_from(&mut books, sibling, packed, page, &mut copy, host);
+        books.copy = copy;
+        did
+    }
+
+    fn copy_from(&self, books: &mut Books, from: At, key: Packed, page: PageId, copy: &mut Copy, host: &dyn Host) -> Copied {
+        if !books.copy(from, key, page, host, copy) {
+            return Copied::Unfit;
+        }
+        let len = copy.code.len() as u32;
+        if !books.has_numbers(copy.exits.len()) {
+            return Copied::Nothing;
+        }
+        // When it is full, whoever translates the block evicts.
+        let Placement::At(entry) = books.regions.place(len) else { return Copied::Nothing };
+        let outer = Some(entry + copy.outer);
+        let Copy { code, exits, source_len, points, spots, .. } = copy;
+        let new = New { key, entry, len, outer, source_len: *source_len, exits: &[], points, spots: Some(spots) };
+        let id = self.add(books, new, exits, code, host);
+        Copied::Block(Block { id, entry })
+    }
+
+    /// Adds a block, whose exits have offsets from its start still, writes its code and lets it be found.
+    fn add(&self, books: &mut Books, new: New<'_>, exits: &mut [Exit], code: &[u8], host: &dyn Host) -> BlockId {
+        let (key, entry) = (new.key, new.entry);
+        for e in &mut *exits {
             e.at += entry;
             e.stub += entry;
         }
-        let outer = unit.outer.map(|o| entry + o);
-        let id = books.add(&New { key: packed, entry, len, outer, source_len: unit.source_len, exits: &exits, points: &points });
-        host.write(entry, &unit.code);
+        let id = books.add(&New { exits, ..new });
+        host.write(entry, code);
         // A CPU that ran the code that was here may still have some of it, fetched ahead. After new code is stored, and before a CPU
         // runs it, that CPU has to serialize (SDM volume 3A, "Handling Self- and Cross-Modifying Code"). `evict` did so too, but
         // before the store. Nobody finds the block until this is done.
@@ -243,8 +310,8 @@ impl Cache {
             host.serialize();
         }
         // Release: who finds the block finds its code.
-        books.publish(&self.table, packed, id, entry);
-        Ok(id)
+        books.publish(&self.table, key, id, entry);
+        id
     }
 
     /// Sends exit `exit` of `from` straight to `to`. False when it stays as it is: a block is gone, the exit

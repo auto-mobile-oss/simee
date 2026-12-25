@@ -219,7 +219,7 @@ mod vector;
 pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
-pub use moved::{Moves, Spot, What, moved};
+pub use moved::{Moves, Spot, What, move_to, moved};
 
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;

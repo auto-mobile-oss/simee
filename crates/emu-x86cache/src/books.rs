@@ -12,9 +12,10 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 use emu_x86cpu::CodeMode;
-use emu_x86gen::{ExitKind, Key};
+use emu_x86gen::{ExitKind, Key, Spot, move_to};
 use emu_x86math::{REGIONS, Regions, line_mask};
 
+use crate::siblings::Siblings;
 use crate::table::{Packed, Table, Writer};
 use crate::{BlockId, Host, PageId, Patch};
 
@@ -56,6 +57,9 @@ pub struct Record {
     /// Its first exit, and its first byte of points, in the region's arrays.
     exits_at: u32,
     points_at: u32,
+    /// Its first field that depends on its address, and whether those are all: then it can be copied to another.
+    spots_at: u32,
+    movable: bool,
     /// The first exit that goes to it.
     incoming: At,
     /// Its neighbors in the list of its page of RAM.
@@ -96,6 +100,20 @@ pub struct New<'a> {
     pub source_len: u16,
     /// As [`emu_x86math::encode_point`] writes them.
     pub points: &'a [u8],
+    /// The fields that depend on its address, as [`emu_x86gen::Spot::pack`] writes them, if it can be copied to another.
+    pub spots: Option<&'a [u32]>,
+}
+
+/// A block's code and what goes with it, for a copy.
+#[derive(Debug, Default)]
+pub struct Copy {
+    pub code: Vec<u8>,
+    /// Offsets are from the block's start, as in a [`emu_x86gen::Unit`].
+    pub outer: u32,
+    pub exits: Vec<Exit>,
+    pub source_len: u16,
+    pub points: Vec<u8>,
+    pub spots: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -106,6 +124,8 @@ struct Region {
     exits: Vec<Exit>,
     /// Every block's points, one after the other.
     points: Vec<u8>,
+    /// Every block's fields that depend on its address.
+    spots: Vec<u32>,
     /// For each [`PIECE`] of the region, up to the last block's entry, the first block that begins in it or after it.
     starts: Vec<u32>,
     /// It held other code before.
@@ -141,6 +161,9 @@ pub struct Books {
     pub regions: Regions,
     region: Vec<Region>,
     writer: Writer,
+    siblings: Siblings,
+    /// Kept for its memory: each copy is made in it.
+    pub copy: Copy,
     pub frames: HashMap<u64, Frame, BuildHasherDefault<Mix>>,
     pages: HashMap<(u64, u64), Page, BuildHasherDefault<Mix>>,
     /// How many there may be before the next sweep: twice as many as the last one left, so that a sweep costs little for each
@@ -212,6 +235,8 @@ impl Record {
 impl Books {
     pub fn new(regions: Regions) -> Books {
         Books {
+            siblings: Siblings::new((REGIONS * regions.region_size() / PIECE) as usize),
+            copy: Copy::default(),
             regions,
             region: (0..REGIONS).map(|_| Region::default()).collect(),
             writer: Writer::default(),
@@ -287,13 +312,13 @@ impl Books {
 
     /// Whether every region's arrays can take another block with `exits` exits. They always can, unless exits overlap.
     pub fn has_numbers(&self, exits: usize) -> bool {
-        self.region.iter().all(|r| r.blocks.len() < MOST && r.exits.len() + exits < MOST && r.points.len() < MOST)
+        self.region.iter().all(|r| r.blocks.len() < MOST && r.exits.len() + exits < MOST && r.points.len() < MOST && r.spots.len() < MOST)
     }
 
     /// Adds a block and returns its number. Nobody finds it before [`Books::publish`]. If it has an outer entry, its page has the
     /// number that is compared there ([`Books::keep_number`]).
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
-        let &New { key, entry, len, outer, exits, source_len, points } = new;
+        let &New { key, entry, len, outer, exits, source_len, points, spots } = new;
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
         let r = self.regions.region_of(entry) as usize;
@@ -315,6 +340,8 @@ impl Books {
             outer,
             exits_at: region.exits.len() as u32,
             points_at: region.points.len() as u32,
+            spots_at: region.spots.len() as u32,
+            movable: spots.is_some(),
             incoming: NONE,
             next,
             prev: NONE,
@@ -324,6 +351,10 @@ impl Books {
         });
         region.exits.extend_from_slice(exits);
         region.points.extend_from_slice(points);
+        region.spots.extend_from_slice(spots.unwrap_or_default());
+        if spots.is_some() {
+            self.siblings.add(key, at);
+        }
         if let Some(n) = next.get() {
             self.block(n).prev = at;
         }
@@ -331,6 +362,46 @@ impl Books {
             self.numbered(key).blocks += 1;
         }
         id
+    }
+
+    /// The living block of the same guest code as `key`'s, at another address. It is up to date: the lines it was made from are marked as long
+    /// as it lives, so every store to them goes through [`Books::remove_lines`] first.
+    pub fn sibling(&self, key: Packed) -> Option<At> {
+        self.siblings.of(key).find(|at| {
+            let b = self.region[at.region()].blocks.get(at.index());
+            b.is_some_and(|b| b.alive && b.movable && b.key.place == key.place && b.key.pc % 4096 == key.pc % 4096)
+        })
+    }
+
+    /// Puts in `copy` what `at` was published with, at `to`'s address and with `page` for its page's number. False when its code
+    /// there would have another form.
+    pub fn copy(&self, at: At, to: Packed, page: PageId, host: &dyn Host, copy: &mut Copy) -> bool {
+        let region = &self.region[at.region()];
+        let b = &region.blocks[at.index()];
+        // Without one it was made when the page had no number.
+        let Some(outer) = b.outer else { return false };
+        let next = region.blocks.get(at.index() + 1);
+        let end = |all: usize, first: fn(&Record) -> u32| next.map_or(all, |n| first(n) as usize);
+        let by = to.pc.wrapping_sub(b.key.pc);
+        copy.code.resize(b.len as usize, 0);
+        host.read(b.entry, &mut copy.code);
+        copy.exits.clear();
+        for e in &region.exits[b.exits_at as usize..][..usize::from(b.exits)] {
+            // It may be linked to a block of the other address.
+            let (at, stub) = (e.at - b.entry, e.stub - b.entry);
+            let Some(field) = copy.code.get_mut(at as usize..).and_then(|f| f.first_chunk_mut()) else { return false };
+            *field = stub.wrapping_sub(at + 4).to_le_bytes();
+            // The other kinds have none.
+            let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage);
+            let target = if goes { e.target.wrapping_add(by) } else { e.target };
+            copy.exits.push(Exit::new(at, stub, e.kind, target));
+        }
+        copy.spots.clear();
+        copy.spots.extend_from_slice(&region.spots[b.spots_at as usize..end(region.spots.len(), |n| n.spots_at)]);
+        copy.points.clear();
+        copy.points.extend_from_slice(&region.points[b.points_at as usize..end(region.points.len(), |n| n.points_at)]);
+        (copy.outer, copy.source_len) = (outer - b.entry, b.source_len);
+        move_to(&mut copy.code, copy.spots.iter().map(|&s| Spot::unpack(s)), b.key.pc, to.pc, page.0).is_some()
     }
 
     /// The page of a block with an outer entry.
@@ -496,6 +567,7 @@ impl Books {
         region.blocks.clear();
         region.exits.clear();
         region.points.clear();
+        region.spots.clear();
         region.starts.clear();
         region.reused = true;
         self.cleared = 0;
@@ -553,7 +625,7 @@ mod tests {
             for len in [1, 16, 17, 239, 256, 257, 1, 1024, 3, 600].into_iter().skip(round) {
                 let key = Packed { pc: n, place: 1 << 24 };
                 n += 64;
-                let id = b.add(&New { key, entry: at, len, outer: None, exits: &[], source_len: 1, points: &[] });
+                let id = b.add(&New { key, entry: at, len, outer: None, exits: &[], source_len: 1, points: &[], spots: None });
                 all.push((at, len, id));
                 at += len.next_multiple_of(16);
             }
@@ -571,6 +643,7 @@ mod tests {
     struct Nobody;
     impl Host for Nobody {
         fn write(&self, _: u32, _: &[u8]) {}
+        fn read(&self, _: u32, _: &mut [u8]) {}
         fn patch(&self, _: Patch) {}
         fn serialize(&self) {}
         fn forget(&self, _: usize) {}
@@ -583,7 +656,8 @@ mod tests {
     fn pages_without_blocks_cost_a_bounded_amount() {
         let mut b = Books::new(Regions::new(1 << 16).expect("room"));
         let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
-        let new = |n| New { key: key(n), entry: n as u32 * 16, len: 16, outer: Some(0), exits: &[], source_len: 1, points: &[] };
+        let new =
+            |n| New { key: key(n), entry: n as u32 * 16, len: 16, outer: Some(0), exits: &[], source_len: 1, points: &[], spots: None };
         let kept: Vec<_> = (0..100).map(|n| b.page(key(n)).expect("numbers left")).collect();
         for n in 0..100 {
             b.add(&new(n));

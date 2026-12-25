@@ -40,6 +40,20 @@ pub struct Spot {
     pub what: What,
 }
 
+impl Spot {
+    const WHAT: [What; 7] = [What::Address, What::Opposite, What::Low, What::Entry, What::PageSlot, What::Number, What::ShortNumber];
+
+    /// In 32 bits, for who keeps many. `None` in a block of 512 MiB.
+    pub fn pack(self) -> Option<u32> {
+        (self.at < 1 << 29).then_some(self.at << 3 | self.what as u32)
+    }
+
+    /// What [`Spot::pack`] made. `None` for anything else.
+    pub fn unpack(packed: u32) -> Option<Spot> {
+        Some(Spot { at: packed >> 3, what: *Spot::WHAT.get(packed as usize & 7)? })
+    }
+}
+
 /// What [`moved`] has to know of a block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Moves {
@@ -103,16 +117,25 @@ fn in_table(offset: u32, by: u32, mask: u32) -> u32 {
 /// Puts in `out` the code that [`generate`](crate::generate) makes of the same source at `to`, given what it made at `from`, whose
 /// page has the number `page` there. `None` when that has another form, or may have: generate it.
 pub fn moved(code: &[u8], moves: &Moves, from: u64, to: u64, page: u32, out: &mut Vec<u8>) -> Option<()> {
-    let by = to.wrapping_sub(from);
-    if moves.pinned || !by.is_multiple_of(PAGE) || !movable(from) || !movable(to) {
+    if moves.pinned {
         return None;
     }
     out.clear();
     out.extend_from_slice(code);
+    move_to(out, moves.spots.iter().map(|&s| Some(s)), from, to, page)
+}
+
+/// [`moved`] in place, for a block that isn't [`pinned`](Moves::pinned). After a `None`, or with a spot that is `None`, `code` is of no use.
+pub fn move_to(code: &mut [u8], spots: impl IntoIterator<Item = Option<Spot>>, from: u64, to: u64, page: u32) -> Option<()> {
+    let by = to.wrapping_sub(from);
+    if !by.is_multiple_of(PAGE) || !movable(from) || !movable(to) {
+        return None;
+    }
     let number = page.wrapping_neg();
     let short = i8::try_from(number as i32);
-    for spot in &moves.spots {
-        let field = out.get_mut(spot.at as usize..)?;
+    for spot in spots {
+        let spot = spot?;
+        let field = code.get_mut(spot.at as usize..)?;
         match spot.what {
             What::Address => change(field, |v| u64::from_le_bytes(v).wrapping_add(by).to_le_bytes())?,
             What::Opposite => change(field, |v| u64::from_le_bytes(v).wrapping_sub(by).to_le_bytes())?,

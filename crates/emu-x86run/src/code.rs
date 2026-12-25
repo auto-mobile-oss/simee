@@ -95,6 +95,15 @@ impl CodeMemory {
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.writable.ptr().add(start), code.len()) };
     }
 
+    /// The code at offset `at`, which stays as it is meanwhile: the caller has the cache's lock, and so keeps everybody from
+    /// [`CodeMemory::write`] and [`CodeMemory::patch`].
+    pub fn read(&self, at: u32, into: &mut [u8]) {
+        let start = at as usize;
+        assert!(into.len() <= self.writable.len() && start <= self.writable.len() - into.len(), "code outside the cache");
+        // SAFETY: inside the mapping, which nobody writes meanwhile, as the caller promises.
+        unsafe { std::ptr::copy_nonoverlapping(self.writable.ptr().add(start), into.as_mut_ptr(), into.len()) };
+    }
+
     /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
     /// cache for a block that was written here is the caller's promise, as in [`CodeMemory::write`].
     ///

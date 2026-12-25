@@ -16,11 +16,12 @@
 //! match cache.find(&inside, &key) {
 //!     Some(block) => // link the exit it came from, run, and keep `inside` until it is out again
 //!     None => {
+//!         // `cache.copy` may have it already, from another address; else:
 //!         drop(inside);
 //!         let page = cache.page(&key);
 //!         let source = cache.watch(frame, lines).clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
 //!         // read the bytes, generate, with the page's number
-//!         match cache.publish(&source, &key, page, &unit, host) {
+//!         match cache.publish(&source, &key, page, &unit, moves, host) {
 //!             Ok(_) => // once more
 //!             Err(Refused::Full(seen)) => // cache.evict(&grace.exclusive(..), seen, host), and publish again
 //!             Err(_) => // interpret an instruction
@@ -36,9 +37,10 @@ mod cache;
 mod grace;
 mod host;
 mod lines;
+mod siblings;
 mod table;
 
-pub use cache::{Block, BlockId, Cache, Evictions, PageId, Refused, Removed, Settling, Source, Watched};
+pub use cache::{Block, BlockId, Cache, Copied, Evictions, PageId, Refused, Removed, Settling, Source, Watched};
 #[cfg(feature = "tear")]
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};

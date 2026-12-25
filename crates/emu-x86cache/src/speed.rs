@@ -13,6 +13,7 @@ use super::*;
 struct Nowhere;
 impl Host for Nowhere {
     fn write(&self, _: u32, _: &[u8]) {}
+    fn read(&self, _: u32, _: &mut [u8]) {}
     fn patch(&self, p: Patch) {
         black_box(p);
     }
@@ -52,7 +53,7 @@ fn filled(blocks: u64, grace: &Grace) -> (Cache, Vec<BlockId>) {
         let k = key(n);
         let source = cache.watch(k.frame, !0).clear(&cache, grace, None, &Nowhere).wait(&cache, &Nowhere);
         // The target's address is wrong in most: only the test of links uses it, on the first thousand.
-        cache.publish(&source, &k, cache.page(&k), &units[n as usize % 1000], &Nowhere).expect("room")
+        cache.publish(&source, &k, cache.page(&k), &units[n as usize % 1000], None, &Nowhere).expect("room")
     });
     let ids = ids.collect();
     per(&format!("watch and publish, {blocks} blocks"), blocks, started);
@@ -129,7 +130,7 @@ fn speed_lookup_beside_a_writer() {
             while !over.load(std::sync::atomic::Ordering::Relaxed) {
                 let k = key(200_000 + n % 1000);
                 let source = cache.watch(k.frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
-                if let Err(Refused::Full(_)) = cache.publish(&source, &k, cache.page(&k), &u, &Nowhere) {
+                if let Err(Refused::Full(_)) = cache.publish(&source, &k, cache.page(&k), &u, None, &Nowhere) {
                     break;
                 }
                 let _ = cache.store(k.frame, 4096, &Nowhere, || ());
@@ -196,7 +197,7 @@ fn speed_link_invalidate_evict() {
     let u = unit(1);
     for n in 1_000_000..1_270_000 {
         let source = cache.watch(key(n).frame, !0).clear(&cache, &grace, None, &Nowhere).wait(&cache, &Nowhere);
-        cache.publish(&source, &key(n), cache.page(&key(n)), &u, &Nowhere).expect("room");
+        cache.publish(&source, &key(n), cache.page(&key(n)), &u, None, &Nowhere).expect("room");
     }
     per("watch and publish, when the table is large", 270_000, started);
     loop {
