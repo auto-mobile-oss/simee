@@ -1048,7 +1048,7 @@ impl Area {
         let sets: &mut [[[u64; 2]; area::JUMP_WAYS]; area::JUMP_SETS_IN_PAGE] =
             unsafe { &mut *self.pages.view(view).add(jumps + first).cast() };
         let goes = |va: u64| (va ^ page) & PAGE_MASK == 0;
-        for (n, group) in sets.chunks_exact_mut(8).enumerate() {
+        for (n, group) in sets.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             if !group.iter().flatten().fold(false, |found, [va, _]| found | goes(*va)) {
                 continue;
             }

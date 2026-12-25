@@ -36,7 +36,7 @@ fn a_pages_jumps_are_in_sets_of_its_own() {
     for page in [0, 0x1000, 0x7f12_3456_7000, 0xffff_ffff_8123_4000, 0xffff_ffff_ffff_f000] {
         let first = area::jump_offset(page);
         let mut places: Vec<usize> = (0..4096).map(|i| area::jump_offset(page | i)).collect();
-        assert!(places.iter().enumerate().all(|(i, at)| *at == first ^ (i & !15) * area::JUMP_WAYS));
+        assert!(places.iter().enumerate().all(|(i, at)| *at == first ^ ((i & !15) * area::JUMP_WAYS)));
         places.dedup();
         assert_eq!(places.len(), area::JUMP_SETS_IN_PAGE);
     }
