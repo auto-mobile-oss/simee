@@ -244,7 +244,7 @@ fn library(mut f: impl FnMut(&Key, u64, &[u8]) -> usize) -> Option<()> {
 }
 
 #[test]
-fn a_librarys_blocks_move() {
+fn blocks_of_a_library_move() {
     let (mut a, mut b, mut moves, mut out) = (Unit::default(), Unit::default(), Moves::default(), Vec::new());
     let (mut blocks, mut refused) = (0, 0);
     let found = library(|key, to, page| {
