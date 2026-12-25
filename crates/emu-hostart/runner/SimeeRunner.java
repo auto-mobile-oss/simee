@@ -34,8 +34,13 @@
 //   {"event":"started","class":C,"test":T}
 //   {"event":"finished","class":C,"test":T,"status":S,"ms":N[,"stack":...]}
 //   {"event":"done","tests":N,"engines":[...]}
+// Names are the source's. In the dex a character a dex name can't hold, as in Kotlin's `a, b`, is U+F000
+// plus that character (prepare/test-dex.py, HostArtDexer.kt): names read from a class are turned back
+// before they are compared with an argument or written, and an argument's class name is turned
+// into the dex's to load it.
 // S is ok, failure (an assertion), error (any other throwable), ignored or assumption_failure,
 // the names of `am instrument`'s status codes 0, -2, -1, -3 and -4.
+import android.system.StructAddrinfo;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -44,8 +49,10 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -54,9 +61,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import libcore.io.ForwardingOs;
+import libcore.io.Os;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.engine.support.descriptor.ClassSource;
@@ -81,6 +91,8 @@ import org.junit.runner.notification.RunListener;
 
 public final class SimeeRunner {
   private static final int STACK_MAX = 8192;
+  /** What a dex has in place of a character no name of its own can hold: this plus the character. */
+  private static final int CODED = 0xF000;
 
   private static OutputStream out;
   private static int tests;
@@ -123,10 +135,10 @@ public final class SimeeRunner {
       out.close();
       Runtime.getRuntime().halt(0);
     }
+    DeviceHosts.install();
     if (nativeLib != null) {
       try {
-        System.load(nativeLib);
-        if (props != null) setProperties(props);
+        loadNative(nativeLib, props);
         if (fonts != null) loadFonts(fonts);
         prepareMainLooper();
       } catch (Throwable t) {
@@ -145,6 +157,7 @@ public final class SimeeRunner {
     final Map<String, String> methods = new HashMap<>();
     for (String s : select) {
       int hash = s.indexOf('#');
+      if (hash >= 0 && present(coded(s, false))) hash = -1; // a class with a # in its name
       String cls = hash < 0 ? s : s.substring(0, hash);
       selected.add(cls);
       if (hash >= 0) methods.put(cls, s.substring(hash + 1));
@@ -165,7 +178,7 @@ public final class SimeeRunner {
       // A class of the test dex the classpath can't link (a missing dependency) or that can't run
       // here: its tests don't run, and it says so.
       try {
-        Class<?> c = Class.forName(name, false, SimeeRunner.class.getClassLoader());
+        Class<?> c = load(name);
         // A class nested in one that isn't there (D8 refused it) loads, and then breaks whoever asks.
         c.getEnclosingClass();
         String why = robolectric(c);
@@ -195,13 +208,13 @@ public final class SimeeRunner {
     PlatformRun platformRun = platform.isEmpty() ? null : discover(platform, methods, methodGlob);
     Set<String> onPlatform = platformRun == null ? new LinkedHashSet<>() : platformRun.classes();
     Set<String> holding = new LinkedHashSet<>();
-    for (Class<?> c : junit4.keySet()) holding.add(c.getName());
+    for (Class<?> c : junit4.keySet()) holding.add(original(c.getName()));
     holding.addAll(onPlatform);
     for (String c : holding) event("class", c);
     write("{\"event\":\"announced\"}");
     List<String> engines = new ArrayList<>();
     for (Map.Entry<Class<?>, Runner> c : junit4.entrySet()) {
-      String name = c.getKey().getName();
+      String name = original(c.getKey().getName());
       runJUnit4(c.getValue(), methods.containsKey(name) ? methods.get(name) : methodGlob);
       // The platform's engines say it when its other tests are to come.
       if (!onPlatform.contains(name)) event("class_done", name);
@@ -230,6 +243,84 @@ public final class SimeeRunner {
       for (String s; (s = r.readLine()) != null; ) if (!s.trim().isEmpty()) l.add(s.trim());
     }
     return l;
+  }
+
+  /**
+   * The system properties while the native library loads: its JNI_OnLoad registers SystemProperties,
+   * asks System.getProperty for "graphics_native_classes", and only then works out
+   * ro.product.cpu.abilist from ro.system.product.cpu.abilist64, once. Set any later, the list stays
+   * empty and android.os.Build's initializer indexes it (#4720). So the answer to that question is a
+   * Properties that first sets the build.prop.
+   */
+  private static final class Seed extends Properties {
+    private final String path;
+    private boolean done;
+    Exception error;
+
+    Seed(Properties real, String path) {
+      super(real);
+      this.path = path;
+    }
+
+    boolean done() { return done; }
+
+    @Override public String getProperty(String key, String def) {
+      if (!done && key.equals("graphics_native_classes")) {
+        done = true;
+        try {
+          setProperties(path);
+        } catch (Exception e) {
+          error = e; // rethrown by loadNative: the caller here is native code
+        }
+      }
+      return super.getProperty(key, def);
+    }
+  }
+
+  /**
+   * "localhost" as a device's /system/etc/hosts has it, 127.0.0.1 alone. The host's own file often
+   * lists ::1 too, and its getaddrinfo answers that first: a test server on "localhost" then
+   * listens where nothing that dials 127.0.0.1 finds it.
+   */
+  private static final class DeviceHosts extends ForwardingOs {
+    private DeviceHosts(Os os) {
+      super(os);
+    }
+
+    static void install() {
+      Os os = Os.getDefault();
+      if (!Os.compareAndSetDefault(os, new DeviceHosts(os))) throw new IllegalStateException("libcore's Os changed");
+    }
+
+    @Override
+    public InetAddress[] android_getaddrinfo(String node, StructAddrinfo hints, int netId) throws android.system.GaiException {
+      if (!"localhost".equalsIgnoreCase(node)) return super.android_getaddrinfo(node, hints, netId);
+      try {
+        return new InetAddress[] {InetAddress.getByAddress(node, new byte[] {127, 0, 0, 1})};
+      } catch (java.net.UnknownHostException e) {
+        throw new AssertionError(e); // four bytes are an address
+      }
+    }
+  }
+
+  /** System.load, with the build.prop at props (if any) set on the way. */
+  private static void loadNative(String lib, String props) throws Exception {
+    if (props == null) {
+      System.load(lib);
+      return;
+    }
+    Field f = System.class.getDeclaredField("props"); // System.setProperties would copy the Seed
+    f.setAccessible(true);
+    Properties real = (Properties) f.get(null);
+    Seed seed = new Seed(real, props);
+    f.set(null, seed);
+    try {
+      System.load(lib);
+    } finally {
+      f.set(null, real);
+    }
+    if (seed.error != null) throw seed.error;
+    if (!seed.done()) setProperties(props);
   }
 
   /** Sets each key=value of a build.prop through SystemProperties (the native runtime keeps them). */
@@ -319,8 +410,9 @@ public final class SimeeRunner {
                     return org.junit.platform.engine.FilterResult.included("a container");
                   }
                   MethodSource src = (MethodSource) d.getSource().get();
-                  String g = methods.containsKey(src.getClassName()) ? methods.get(src.getClassName()) : methodGlob;
-                  return g == null || glob(g, src.getMethodName())
+                  String cls = original(src.getClassName());
+                  String g = methods.containsKey(cls) ? methods.get(cls) : methodGlob;
+                  return g == null || glob(g, original(src.getMethodName()))
                       ? org.junit.platform.engine.FilterResult.included("method")
                       : org.junit.platform.engine.FilterResult.excluded("method filter");
                 });
@@ -335,7 +427,7 @@ public final class SimeeRunner {
       if (!id.isContainer() || !id.getSource().isPresent() || !(id.getSource().get() instanceof ClassSource)) return null;
       TestIdentifier parent = plan.getParent(id).orElse(null);
       if (parent == null || parent.getParentId().isPresent()) return null;
-      return ((ClassSource) id.getSource().get()).getClassName();
+      return original(((ClassSource) id.getSource().get()).getClassName());
     }
 
     /** The classes the engines found tests in. */
@@ -358,15 +450,21 @@ public final class SimeeRunner {
       // A dynamic test may have no source of its own: its class is its nearest parent's.
       for (TestIdentifier at = id; at != null; at = plan.getParent(at).orElse(null)) {
         Object s = at.getSource().orElse(null);
-        if (s instanceof MethodSource) return ((MethodSource) s).getClassName();
-        if (s instanceof ClassSource) return ((ClassSource) s).getClassName();
+        if (s instanceof MethodSource) return original(((MethodSource) s).getClassName());
+        if (s instanceof ClassSource) return original(((ClassSource) s).getClassName());
       }
       return "<unknown>";
     }
 
     /** A test's display name, as Gradle's reports name it (`adds()`, `[1] 2`). */
     private String nameOf(TestIdentifier id) {
-      return id.isTest() || !(id.getSource().orElse(null) instanceof ClassSource) ? id.getDisplayName() : "<class>";
+      Object s = id.getSource().orElse(null);
+      if (!id.isTest() && s instanceof ClassSource) return "<class>";
+      String name = id.getDisplayName();
+      if (!(s instanceof MethodSource)) return name;
+      // Only one made of a changed name is turned back: another's text may hold such a character itself.
+      String from = ((MethodSource) s).getClassName() + ((MethodSource) s).getMethodName();
+      return original(from).equals(from) ? name : original(name);
     }
 
     @Override
@@ -423,7 +521,7 @@ public final class SimeeRunner {
         ((Filterable) runner).filter(new Filter() {
           @Override
           public boolean shouldRun(Description d) {
-            if (d.getMethodName() != null) return glob(methodGlob, d.getMethodName());
+            if (d.getMethodName() != null) return glob(methodGlob, name(d));
             for (Description child : d.getChildren()) if (shouldRun(child)) return true;
             return d.getChildren().isEmpty();
           }
@@ -456,7 +554,7 @@ public final class SimeeRunner {
         }
       }.runnerForClass(c);
       for (Description d : r.getDescription().getChildren()) {
-        if (d.getMethodName() != null && (methodGlob == null || glob(methodGlob, d.getMethodName()))) out.add(d);
+        if (d.getMethodName() != null && (methodGlob == null || glob(methodGlob, name(d)))) out.add(d);
       }
     } catch (Throwable t) {
       // The class is ignored and can't be read either: it is reported as one ignored entry.
@@ -478,7 +576,7 @@ public final class SimeeRunner {
           public void testStarted(Description d) {
             reported.remove(key(d));
             begun.put(key(d), System.nanoTime());
-            started(d.getClassName(), name(d));
+            started(original(d.getClassName()), name(d));
           }
 
           @Override
@@ -492,15 +590,15 @@ public final class SimeeRunner {
             }
             // A test and its @After can both fail: one record, the first.
             if (!reported.add(key(d))) return;
-            finished(d.getClassName(), name(d), t instanceof AssertionError ? "failure" : "error", since(begun.get(key(d))), t);
+            finished(original(d.getClassName()), name(d), t instanceof AssertionError ? "failure" : "error", since(begun.get(key(d))), t);
           }
 
           @Override
           public void testAssumptionFailure(Failure f) {
             Description d = f.getDescription();
-            if (d.getMethodName() == null) started(d.getClassName(), "<class>");
+            if (d.getMethodName() == null) started(original(d.getClassName()), "<class>");
             if (!reported.add(key(d))) return;
-            finished(d.getClassName(), name(d), "assumption_failure", since(begun.get(key(d))), f.getException());
+            finished(original(d.getClassName()), name(d), "assumption_failure", since(begun.get(key(d))), f.getException());
           }
 
           @Override
@@ -511,15 +609,15 @@ public final class SimeeRunner {
               if (!c.isEmpty()) in = c;
             }
             for (Description t : in) {
-              started(t.getClassName(), name(t));
-              finished(t.getClassName(), name(t), "ignored", 0, (Throwable) null);
+              started(original(t.getClassName()), name(t));
+              finished(original(t.getClassName()), name(t), "ignored", 0, (Throwable) null);
             }
           }
 
           @Override
           public void testFinished(Description d) {
             if (!reported.contains(key(d))) {
-              finished(d.getClassName(), name(d), "ok", since(begun.get(key(d))), (Throwable) null);
+              finished(original(d.getClassName()), name(d), "ok", since(begun.get(key(d))), (Throwable) null);
             }
           }
         });
@@ -527,7 +625,57 @@ public final class SimeeRunner {
   }
 
   private static String name(Description d) {
-    return d.getMethodName() == null ? "<class>" : d.getMethodName();
+    String name = d.getMethodName();
+    if (name == null) return "<class>";
+    int args = name.indexOf('['); // Parameterized's, whose text is the test's own
+    return args < 0 ? original(name) : original(name.substring(0, args)) + name.substring(args);
+  }
+
+  private static boolean isCoded(int c, boolean spaces) {
+    return c >= 0 && c < 0x20
+        || c >= 0x20 && c < 0x7F && "!\"#%&'()*+,:<=>?@\\]^`{|}~".indexOf(c) >= 0
+        || c >= 0x7F && c < 0xA0
+        || c >= 0x200B && c < 0x2010
+        || c >= 0x2028 && c < 0x202F
+        || c == 0xFEFF
+        || c >= 0xFFF0 && c < 0x10000
+        // A dex for API 29 or lower holds no spaces either.
+        || spaces && (c == ' ' || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c < 0x200B || c == 0x202F || c == 0x205F || c == 0x3000);
+  }
+
+  /** The name in the dex of one in the source. */
+  private static String coded(String name, boolean spaces) {
+    StringBuilder b = new StringBuilder();
+    for (int i = 0; i < name.length(); i++) {
+      char c = name.charAt(i);
+      if (isCoded(c, spaces)) b.appendCodePoint(CODED + c);
+      else b.append(c);
+    }
+    return b.toString();
+  }
+
+  /** The name in the source of one in the dex. */
+  private static String original(String name) {
+    StringBuilder b = null;
+    for (int i = 0, c; i < name.length(); i += Character.charCount(c)) {
+      c = name.codePointAt(i);
+      boolean coded = isCoded(c - CODED, true);
+      if (coded && b == null) b = new StringBuilder().append(name, 0, i);
+      if (b != null) b.appendCodePoint(coded ? c - CODED : c);
+    }
+    return b == null ? name : b.toString();
+  }
+
+  /** The class a name in the source stands for. */
+  private static Class<?> load(String name) throws ClassNotFoundException {
+    String coded = coded(name, false);
+    try {
+      return Class.forName(coded, false, SimeeRunner.class.getClassLoader());
+    } catch (ClassNotFoundException e) {
+      String older = coded(name, true);
+      if (older.equals(coded)) throw e;
+      return Class.forName(older, false, SimeeRunner.class.getClassLoader());
+    }
   }
 
   private static long since(Long t0) {
@@ -616,7 +764,7 @@ public final class SimeeRunner {
       try {
         nested = k.getDeclaredClasses();
       } catch (LinkageError e) {
-        classError(c.getName(), "none of the nested classes of " + k.getName() + " ran, since one of them can't be read: " + stack(e));
+        classError(c.getName(), "none of the nested classes of " + original(k.getName()) + " ran, since one of them can't be read: " + stack(e));
         continue;
       }
       for (Class<?> n : nested) if (isNested(n)) unreadableNested(n);
@@ -635,13 +783,14 @@ public final class SimeeRunner {
     return null;
   }
 
-  /** The classes of `paths` that may hold tests, narrowed by a class glob. */
+  /** The classes of `paths` that may hold tests, by their names in the source, narrowed by a class glob. */
   private static Set<String> candidates(List<String> paths, String classGlob) throws IOException {
     Set<String> names = new LinkedHashSet<>();
     for (String path : paths) {
       for (String n : classNames(path)) {
         if (n.equals("SimeeRunner") || n.startsWith("SimeeRunner$")) continue;
-        if ((classGlob == null || glob(classGlob, n)) && mayHoldTests(n, outerSelected(classGlob, n))) names.add(n);
+        String name = original(n);
+        if ((classGlob == null || glob(classGlob, name)) && mayHoldTests(n, outerSelected(classGlob, name))) names.add(name);
       }
     }
     return names;
@@ -740,6 +889,7 @@ public final class SimeeRunner {
 
   /** A class none of whose tests ran, and why. */
   private static void classError(String cls, String why) {
+    cls = original(cls);
     started(cls, "<class>");
     finished(cls, "<class>", "error", 0, why);
   }
@@ -762,10 +912,13 @@ public final class SimeeRunner {
     write(s.append('}').toString());
   }
 
+  /** The stack, its frames with the source's names. A message stays as it is: its text is the test's own. */
   private static String stack(Throwable t) {
     StringWriter w = new StringWriter();
     t.printStackTrace(new PrintWriter(w));
-    return w.toString();
+    StringBuilder b = new StringBuilder();
+    for (String line : w.toString().split("(?<=\n)")) b.append(line.trim().startsWith("at ") ? original(line) : line);
+    return b.toString();
   }
 
   private static synchronized void write(String line) {

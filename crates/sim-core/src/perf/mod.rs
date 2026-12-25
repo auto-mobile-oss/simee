@@ -43,6 +43,7 @@ pub mod tier;
 pub const METRICS: &[(&str, &str)] = &[
     ("frames.fps", "frames/s"),
     ("frames.long", "frames"),
+    ("frames.still", "1 while nothing moves"),
     ("cpu.pct", "% of a core"),
     ("mem.footprint", "bytes"),
     ("energy.w", "W"),

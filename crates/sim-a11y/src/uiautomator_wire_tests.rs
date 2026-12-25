@@ -188,6 +188,17 @@ fn window_kinds_follow_the_native_rules_where_a_dump_can() {
 }
 
 #[test]
+fn a_dump_that_failed_leaves_what_uiautomator_said() {
+    // API 36, a timer running on the screen (2026-12-25).
+    let read = "611.19 2076.66\nPhysical size: 720x1280\nPhysical density: 320\nERROR: could not get idle state.\n";
+    for tail in ["", "--simee-window-displays-- sdk=36\n--simee-window-displays-end--\n"] {
+        let p = split_read(&format!("{read}{tail}"));
+        assert_eq!(p.xml, "ERROR: could not get idle state.");
+        assert_eq!((p.uptime_ms, p.size, p.density), (Some(611_190), Some((720, 1280)), Some(320)));
+    }
+}
+
+#[test]
 fn a_dump_that_failed_says_what_uiautomator_printed() {
     let e =
         observe_frame(&split_read("90.1 1.0\nPhysical size: 720x1280\nPhysical density: 320\nKilled \n"), &read()).expect_err("no dump");
