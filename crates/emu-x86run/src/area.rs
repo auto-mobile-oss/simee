@@ -938,13 +938,18 @@ impl Area {
 
     /// Empties a jump cache: the lines that have something.
     fn clear_jump_table(&mut self, table: Option<usize>) {
+        let mut cleared = false;
         let (view, _, jumps) = self.code_tables(table);
         let mut from = 0;
         while let Some(slot) = self.code_pages(table).next(from) {
             for line in self.code_pages(table).without_jumps(slot).lines() {
+                cleared = true;
                 self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
             }
             from = slot + 1;
+        }
+        if cleared {
+            self.zero(view, jumps, area::JUMPS * 16);
         }
         self.put_in(view, jumps, empty_jump(0));
     }
