@@ -212,7 +212,7 @@ impl Shape {
         s.flags = effect(insn, raw, &s);
         // What isn't a string or a branch has no use for F2 and F3 but as part of the opcode, where they
         // are kept. `pause` is one of those.
-        if s.reg_is.how == Use::None {
+        if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
             s.reg = raw.modrm >> 3 & 7;
         }
         if let Some(m) = insn.mem().filter(|_| s.rm_is != NONE) {

@@ -90,4 +90,31 @@ fn speed_translate() {
         best[0] / n,
         best[1] / n
     );
+
+    // What iced-x86's encoder alone would take for the same host code, for emit.rs to be worth having.
+    let mut all = Vec::new();
+    let mut translated = 0;
+    blocks(code, |key, page| {
+        if all.len() > 200_000 || generate(HostCpu::default(), &Model::ANDROID, key, Some(7), page, &mut unit).is_err() {
+            return past(key, page);
+        }
+        translated += 1;
+        all.extend(iced_x86::Decoder::with_ip(64, &unit.code, 0, iced_x86::DecoderOptions::NONE));
+        unit.source_len.into()
+    });
+    let mut encoder = iced_x86::Encoder::new(64);
+    let mut least = f64::MAX;
+    for _ in 0..9 {
+        let start = Instant::now();
+        for i in &all {
+            std::hint::black_box(encoder.encode(i, i.ip()).expect("an instruction"));
+        }
+        least = least.min(start.elapsed().as_nanos() as f64);
+        encoder.take_buffer();
+    }
+    println!(
+        "iced-x86 encodes the {:.0} host instructions of a block in {:.0} ns",
+        all.len() as f64 / f64::from(translated),
+        least / f64::from(translated)
+    );
 }
