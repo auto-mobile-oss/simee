@@ -528,7 +528,8 @@ impl Instance {
     #[cfg(soft)]
     fn own_board_multiplier(cpu: emu_vmm::hv::x86::Cpu, var: Option<&str>) -> Result<u32> {
         match cpu {
-            emu_vmm::hv::x86::Cpu::Kvm => Ok(1),
+            // TEMPORARY, the soak's (#4841): KVM as the control with the same timeouts, when asked.
+            emu_vmm::hv::x86::Cpu::Kvm => var.map_or(Ok(1), |v| emu_avd::slow_guest::multiplier(Some(v)).map_err(anyhow::Error::msg)),
             emu_vmm::hv::x86::Cpu::Soft(_) => emu_avd::slow_guest::multiplier(var).map_err(anyhow::Error::msg),
         }
     }
