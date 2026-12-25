@@ -242,6 +242,7 @@ jobs:
       # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
       - if: ${{ matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
         name: Leave simee's crates out of the cache
+        continue-on-error: true
         run: scripts/ci/cache-mtimes.sh --purge desktop/target
       # xcodegen and xcodebuild on either runner: they make the .xctestrun simee reads (ci.yml's
       # pull request half builds with Bazel on the Mac).

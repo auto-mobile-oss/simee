@@ -101,6 +101,7 @@ jobs:
       # keeps them because they live outside desktop/ (#1977).
       - if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.rust-cache.outputs.cache-hit != 'true' }}
         name: Leave simee's crates out of the cache
+        continue-on-error: true
         working-directory: .
         shell: bash
         run: scripts/ci/cache-mtimes.sh --purge desktop/target

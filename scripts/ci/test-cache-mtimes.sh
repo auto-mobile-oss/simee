@@ -190,6 +190,14 @@ if [ "$rc" = 0 ] && grep -q -- "clean --manifest-path desktop/Cargo.toml --profi
 else
   fail "--purge only deletes the desktop's and the root's crates"
 fi
+# A failing `cargo clean` must not leave an entry without its dependencies.
+mkdir -p "$repo/desktop/target/ci/deps"
+CLEAN_FAILS=1 run --purge desktop/target
+if [ "$rc" = 0 ] && [ -d "$repo/desktop/target/ci/deps" ] && [[ $out == *"::warning::"* ]]; then
+  pass "--purge leaves the target dir alone when cargo clean fails"
+else
+  fail "--purge leaves the target dir alone when cargo clean fails"
+fi
 run --purge --stamp "$stamp" target
 if [ "$rc" = 2 ]; then pass "--purge takes no stamp"; else fail "--purge takes no stamp"; fi
 run --purge

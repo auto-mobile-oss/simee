@@ -1533,6 +1533,7 @@ jobs:
       # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
       - if: ${{ matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
         name: Leave simee's crates out of the cache
+        continue-on-error: true
         run: scripts/ci/cache-mtimes.sh --purge desktop/target
       # The on-device iOS projects (ondevice/ios, #2453, #2455), built by Bazel (docs/bazel.md
       # "On-device iOS"): the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and

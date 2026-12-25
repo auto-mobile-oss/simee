@@ -37,8 +37,8 @@
 #   `cargo llvm-cov report` would still count as an object. Deleting rather than only touching
 #   every file keeps such leftovers out of the coverage report.
 #
-# `--purge` only deletes the workspace crates' artifacts and touches no file: the last step of a job
-# whose cache holds dependencies alone. The desktop jobs need it although rust-cache drops workspace
+# `--purge` only deletes the workspace crates' artifacts and touches no file (and leaves the target dir
+# as it is when `cargo clean` fails): for a job whose cache holds dependencies alone. The desktop jobs need it although rust-cache drops workspace
 # crates itself: it knows a crate by its path, and the root's crates, which `desktop/` builds from
 # `../crates`, look like dependencies to it (#1977).
 #
@@ -139,6 +139,11 @@ purge() {
     # Not --offline: when Cargo.lock changed, `clean` resolves crates the restored registry may
     # not hold yet. If it still fails, the whole profile goes: a full build, never a stale one.
     if ! "$cargo" clean ${manifest[@]+"${manifest[@]}"} --profile ci --target-dir "$dir" "${packages[@]}" ${triples[@]+"${triples[@]}"}; then
+      # Only a smaller entry was wanted: without the profile it would hold no dependencies at all.
+      if [[ $purge_only -eq 1 ]]; then
+        echo "::warning::cache-mtimes: cargo clean failed; $dir keeps the workspace crates"
+        continue
+      fi
       echo "cache-mtimes: cargo clean failed; removing $dir/ci instead (a full build)"
       rm -rf "${dir:?}/ci"
       local t

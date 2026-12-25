@@ -1527,7 +1527,7 @@ dependencies (#1768). The rules:
 - The desktop's entries hold dependencies only. rust-cache drops a workspace's own crates before it
   saves, but tells them by their path, and `desktop/` builds the root's crates from `../crates`, so it
   kept them as dependencies although every run builds them again (#1977). Each job that saves a desktop
-  entry therefore ends with `scripts/ci/cache-mtimes.sh --purge desktop/target`.
+  entry therefore runs `scripts/ci/cache-mtimes.sh --purge desktop/target` after its last desktop build.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel` (nightly and
   manual runs only) restores and saves nothing, neither its `macos-x86_64` rust-cache entry nor
   the rust-toolchain action's Intel `rustup-*` entry (Apple silicon only), since the nightly-only
