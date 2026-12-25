@@ -11,7 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=crates/emu-x86soft/tests/mistakes
 git diff --quiet || {
-  echo "commit your changes first: the patches are applied to the files here" >&2; exit 2
+  echo "commit your changes first: the patches are applied to the files here" >&2
+  exit 2
 }
 names=("$@")
 if [[ $# == 0 ]]; then
