@@ -212,17 +212,21 @@ mod flow;
 mod group;
 mod link;
 mod mem;
+mod moved;
 mod regs;
 mod vector;
 
 pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
+pub use moved::{Moves, Spot, What, move_to, moved};
+
+use std::cell::Cell;
 
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Mode, Model};
+use emu_x86dec::{Model, Op, Reader};
 use flags::Flags;
 use flow::OutOfLine;
 
@@ -242,9 +246,16 @@ pub struct HostCpu {
     pub bmi2: bool,
     /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
     pub tsc: bool,
+    /// The host's CPUs' counters are a little apart: a read that is ordered after what comes before it first lets [`APART`] counts pass.
+    pub waits: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
 }
+
+/// With [`HostCpu::waits`]: how many counts lie between what comes before an ordered read of the counter and the value that it gives. What the
+/// guest knows of another vCPU's counter by then is that much older, and a word from there takes some 50 more: so it doesn't see its time go back
+/// while the host's CPUs are apart by less. Below 128, for an immediate of one byte.
+pub const APART: u8 = 64;
 
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
@@ -302,21 +313,54 @@ pub fn generate_counting(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
+    translate(host, model, key, page, source, out, counts, None)
+}
+
+/// [`generate`], listing in `moves` what [`moved`] has to know to copy the block to another address.
+pub fn generate_movable(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    out: &mut Unit,
+    moves: &mut Moves,
+) -> Result<(), Interpret> {
+    translate(host, model, key, page, source, out, &mut Counts::default(), Some(moves))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn translate(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    out: &mut Unit,
+    counts: &mut Counts,
+    mut moves: Option<&mut Moves>,
+) -> Result<(), Interpret> {
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
-    let (block, unknown) = decode(host, model, key, source);
+    let mut kept = KEPT.take();
+    let unknown = decode(host, model, key, source, &mut kept.block);
+    let Kept { block, cold } = kept;
     if block.is_empty() {
+        KEPT.set(Kept { block, cold });
         return Err(Interpret);
     }
     out.code.clear();
     out.exits.clear();
     out.points.clear();
+    if let Some(m) = &mut moves {
+        m.begin(model, key, page, &block, unknown, source);
+    }
     counts.blocks += 1;
     counts.instructions += block.len() as u64;
     let mut g = Gen {
         host,
-        asm: Asm { code: &mut out.code },
+        asm: Asm { code: &mut out.code, moves: moves.filter(|m| !m.pinned) },
         exits: &mut out.exits,
         points: &mut out.points,
         counts,
@@ -327,7 +371,8 @@ pub fn generate_counting(
         mode: key.mode,
         held: false,
         x87: false,
-        cold: Vec::with_capacity(16),
+        fenced: false,
+        cold,
     };
     g.tally_block(&block);
     let mut ended = false;
@@ -337,6 +382,7 @@ pub fn generate_counting(
             ended = true;
         } else {
             g.instruction(d, block.get(i + 1));
+            g.fenced |= matches!(d.insn.op(), Op::Lfence | Op::Mfence);
             if d.shape.kind != Kind::Release {
                 g.let_go();
             }
@@ -355,33 +401,44 @@ pub fn generate_counting(
     g.mode = key.mode;
     let outer = page.map(|number| g.outer(number));
     g.finish();
+    g.cold.clear();
+    KEPT.set(Kept { block, cold: g.cold });
     out.outer = outer;
     Ok(())
 }
 
-/// The block's instructions, and whether it ends before one that is the interpreter's.
-fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
-    let mut block: Vec<Decoded> = Vec::with_capacity(16);
-    let mut at = 0;
+/// Room for a block's parts, which the next one uses again.
+#[derive(Default)]
+struct Kept {
+    block: Vec<Decoded>,
+    cold: Vec<OutOfLine>,
+}
+
+thread_local! {
+    static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new() }) };
+}
+
+/// Leaves the block's instructions in `block`, and says whether it ends before one that is the interpreter's.
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], block: &mut Vec<Decoded>) -> bool {
+    block.clear();
+    let mut left = source.len();
+    let mut reader = Reader::new(model, source, key.pc);
     let mut unknown = false;
-    while at < source.len() && block.len() < MAX_INSTRUCTIONS {
-        let bytes = &source[at..];
-        let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
-            let raw = Raw::new(&bytes[..insn.len()]);
-            let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
-            let counts = matches!(shape.kind, Kind::Counter { .. });
-            if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
-                return None;
-            }
-            Some(Decoded { insn, raw, shape, flags_wanted: true })
-        });
-        let Some(d) = decoded else {
-            unknown = true;
+    while left > 0 && block.len() < MAX_INSTRUCTIONS {
+        unknown = true;
+        let Some(insn) = reader.next() else { break };
+        let raw = Raw::new(&insn);
+        let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw) } else { Shape::new(&insn, &raw) };
+        let Some(shape) = shape else { break };
+        let counts = matches!(shape.kind, Kind::Counter { .. });
+        if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
             break;
-        };
-        at += d.insn.len();
-        block.push(d);
-        if let Kind::Flow(_) = d.shape.kind {
+        }
+        unknown = false;
+        left -= insn.len();
+        let ends = matches!(shape.kind, Kind::Flow(_));
+        block.push(Decoded { insn, raw, shape, flags_wanted: true });
+        if ends {
             break;
         }
     }
@@ -392,7 +449,7 @@ fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8]) -> (Vec<Decode
         d.flags_wanted = wanted;
         wanted = d.shape.shows_flags() || d.shape.reads_flags || wanted && d.shape.flags != Effect::Full;
     }
-    (block, unknown)
+    unknown
 }
 
 /// A block being translated.
@@ -415,6 +472,8 @@ struct Gen<'a> {
     held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
+    /// The block has had an `lfence` or `mfence`.
+    fenced: bool,
     cold: Vec<OutOfLine>,
 }
 

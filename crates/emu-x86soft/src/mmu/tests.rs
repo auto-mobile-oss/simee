@@ -5,7 +5,7 @@ use emu_hvf::GuestRam;
 use emu_lapic::{BASE_ADDRESS, BASE_BSP, BASE_ENABLE, BASE_X2APIC, Lapic};
 use emu_x86cpu::{Segment, cr4, efer, seg};
 use emu_x86walk::tlb::{self, answers, entry};
-use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, USER, WRITABLE};
+use emu_x86walk::{ACCESSED, DIRTY, NO_EXECUTE, PAGE_SIZE, PRESENT, Size, USER, WRITABLE, offset_mask};
 
 use super::*;
 use crate::{Clock, Message};
@@ -585,6 +585,88 @@ fn a_block_that_did_something_else_is_noticed() {
     // Past the device it doesn't know.
     s.rip = 0x801a;
     assert_eq!(compare(&s), Verdict::Partly(Short::Reach));
+}
+
+/// Host memory that is mapped for the guest, as a renderer's buffer is, changes under both of them. The same in RAM is a mistake.
+#[test]
+fn what_others_do_to_mapped_memory_is_no_mistake_of_a_block() {
+    use crate::check::{Short, Trace, Verdict};
+    use emu_x86run::Left;
+
+    // mov [rbx], eax; mov ecx, [rbx]; jmp to the first
+    let code = [0x89, 0x03, 0x8b, 0x0b, 0xeb, 0xfa];
+    for (at, window) in [(0xd000_0000, true), (0x9000, false)] {
+        let (r, mut s) = (Rig::new(1), kernel());
+        let other = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
+        r.inner.memory.map(Arc::new(emu_hvf::RamRange::new(other, 0, 1 << 16).expect("in it")), 0xd000_0000).expect("free");
+        let mut b = r.bus(0);
+        assert!(b.memory.write(0x8000, &code));
+        (s.rip, s.gpr[0], s.gpr[3]) = (0x8000, 5, at);
+        let trace = Trace::new(&s, &mut b);
+        assert_eq!(r.peek(at), 0);
+        assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same, "before the first access");
+
+        // Generated code stored 5, somebody else 6, and then it loaded that: after the store, before the jump, and back at the start.
+        r.word(at, 6);
+        for (rip, loaded) in [(0x8002, 0), (0x8004, 6), (0x8000, 6)] {
+            let mut end = s.clone();
+            (end.rip, end.gpr[1]) = (rip, loaded);
+            let verdict = trace.compare(&end, &r.inner.memory, &Left::Interpret);
+            if window {
+                assert_eq!(verdict, Verdict::Partly(Short::Window), "at {rip:x}");
+            } else {
+                assert!(matches!(verdict, Verdict::Wrong(_)), "at {rip:x}");
+            }
+        }
+    }
+}
+
+/// Up to a page that isn't there, whose fault is the interpreter's to raise.
+#[test]
+fn a_rep_that_faults_half_way_is_checked_as_far_as_it_got() {
+    use crate::check::{Trace, Verdict};
+    use emu_x86run::Left;
+
+    // rep movsd
+    let (r, mut s) = (Rig::new(1), kernel());
+    r.word(TABLE + 0xb * 8, 0);
+    let mut b = r.bus(0);
+    assert!(b.memory.write(0x8000, &[0xf3, 0xa5]) && b.memory.write(0x900c, &[7; 0xff4]));
+    (s.rip, s.gpr[1], s.gpr[6], s.gpr[7]) = (0x8000, 0xd6a, 0x900c, 0xa00c);
+    let trace = Trace::new(&s, &mut b);
+    assert_eq!(r.peek(0xa010), 0, "nobody saw that");
+    assert!(b.memory.write(0xa00c, &[7; 0xff4]));
+    (s.gpr[1], s.gpr[6], s.gpr[7]) = (0xd6a - 0x3fd, 0xa000, 0xb000);
+    assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same);
+    s.gpr[7] += 4;
+    s.gpr[1] += 0xd6a;
+    assert!(matches!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Wrong(_)), "it can't count up");
+}
+
+/// The trace ends at the clock, and generated code reads it and comes back: a kernel measures its clock in such a loop.
+#[test]
+fn a_loop_around_the_clock_is_checked_in_part() {
+    use crate::check::{Short, Trace, Verdict};
+    use emu_x86run::Left;
+
+    // rdtsc, or a load from a device, which the interpreter makes; dec esi; jmp to the first
+    let clock: &[u8] = &[0x0f, 0x31];
+    let device: &[u8] = &[0x67, 0x8b, 0x14, 0x25, 0, 0, 0, 0xd0];
+    for (first, goes_on) in [(clock, true), (device, false)] {
+        let (r, mut s) = (Rig::new(1), kernel());
+        let mut b = r.bus(0);
+        assert!(b.memory.write(0x8000, &[first, &[0xff, 0xce, 0xeb, 0u8.wrapping_sub(first.len() as u8 + 4)]].concat()));
+        (s.rip, s.gpr[6]) = (0x8000, 9);
+        let trace = Trace::new(&s, &mut b);
+        assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same);
+        (s.gpr[0], s.gpr[6]) = (0x1234, 8);
+        let verdict = trace.compare(&s, &r.inner.memory, &Left::Interpret);
+        if goes_on {
+            assert_eq!(verdict, Verdict::Partly(Short::Reach));
+        } else {
+            assert!(matches!(verdict, Verdict::Wrong(_)), "it can't have gone past the device");
+        }
+    }
 }
 
 /// The interpreter follows a `rep stos` for a few pages only, and generated code is done with it: that counts as checked in part.
