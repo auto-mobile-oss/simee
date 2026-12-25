@@ -1,9 +1,0 @@
-# Script tests that start first in scripts/script-tests.sh, longest first (#3309): the two that
-# scope the whole tree several times (about 45 s and 35 s of one core each on a CI runner) and the
-# slowest of the rest. A test not listed starts after these; one that is gone fails the run.
-# Times: docs/build.md "The checks job".
-scripts/test-ci-scope.sh
-scripts/ci/test-job-scope.sh
-scripts/bench/test-quiet.sh
-scripts/bench/test-ios-slim.sh
-scripts/bench/test-renderers.sh

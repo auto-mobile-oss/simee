@@ -1,4 +1,0 @@
-        PASS [   3.1s] pkg::bin slow::tier_two
-        PASS [   0.2s] pkg::bin once_slow
-        PASS [   6.0s] pkg slow::tier_one
-        PASS [   0.010s] pkg fast

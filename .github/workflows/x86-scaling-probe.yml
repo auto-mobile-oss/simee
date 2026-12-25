@@ -1,0 +1,63 @@
+name: x86 scaling probe
+
+# This lane's branch only: what the runner's CPU counts. Dropped before a pull request.
+on:
+  push:
+    branches: ['x86-scaling-probe/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-scaling-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: |
+          lscpu; uname -r
+          sudo apt-get install -yq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          ls /sys/bus/event_source/devices; ls /sys/bus/event_source/devices/cpu/{events,caps} || true
+          sudo dmesg | grep -iE 'pmu|pebs|ibs|perf' || true
+          cat > shared.c <<'C'
+          #include <pthread.h>
+          #include <stdatomic.h>
+          #include <stdlib.h>
+          static _Atomic long shared[64];
+          static char big[1 << 28];
+          static void *go(void *p) {
+            long i = (long)p, sum = 0;
+            for (long n = 0; n < 30000000; n++) { shared[i]++; sum += big[(n * 4099 * 64 + i) & (sizeof big - 1)]; }
+            return (void *)sum;
+          }
+          int main(void) {
+            pthread_t t[4];
+            for (long i = 0; i < 4; i++) pthread_create(&t[i], 0, go, (void *)i);
+            for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+          }
+          C
+          gcc -O1 -g -pthread -o shared shared.c
+          try() { echo "::group::$*"; timeout 60 "$@" 2>&1 | cut -c1-200 | head -60 || true; echo "::endgroup::"; }
+          intel=cpu/event=0xd2,umask=0x04,name=hitm/,cpu/event=0xd1,umask=0x08,name=l1_miss/,cpu/event=0xd1,umask=0x10,name=l2_miss/,cpu/event=0xd1,umask=0x20,name=l3_miss/
+          code=cpu/event=0x24,umask=0x24,name=l2_code_miss/,cpu/event=0x24,umask=0xe4,name=l2_code_all/,cpu/event=0x24,umask=0x21,name=l2_data_miss/,cpu/event=0x80,umask=0x04,name=icache_stalls/
+          amd=cpu/event=0x44,umask=0x04,name=fill_same_ccx/,cpu/event=0x44,umask=0x01,name=fill_l2/,cpu/event=0x44,umask=0x02,name=fill_l3/,cpu/event=0x44,umask=0x08,name=fill_dram/
+          try sudo perf stat -a -e "$intel" ./shared
+          try sudo perf stat -a -e "$code" ./shared
+          try sudo perf stat -a -e "$amd" ./shared
+          try sudo perf stat --topdown -a ./shared
+          try sudo perf stat -M TopdownL1 -a ./shared
+          try sudo perf stat -e cycles,instructions,L1-dcache-load-misses,L1-icache-load-misses,iTLB-load-misses,dTLB-load-misses,LLC-load-misses ./shared
+          try sudo perf c2c record -o c2c.data ./shared
+          try sudo perf c2c report -i c2c.data --stdio
+          try sudo perf mem record -o mem.data ./shared
+          try sudo perf mem report -i mem.data --stdio
+          try sudo perf record -d -e cpu/event=0xd2,umask=0x04/pp -o hitm.data ./shared
+          try sudo perf report -i hitm.data --stdio --sort sym,symbol_daddr
+          try sudo perf record -d -e cpu/event=0xd1,umask=0x08/pp -c 10007 -o l1.data ./shared
+          try sudo perf script -i l1.data -F ip,addr,event
+          try sudo perf record -d -e ibs_op// -a -o ibs.data ./shared
+          try sudo perf script -i ibs.data -F ip,addr,event

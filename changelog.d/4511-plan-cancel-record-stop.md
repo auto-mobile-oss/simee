@@ -1,4 +1,0 @@
----
-kind: fixed
----
-`plan_run`: a cancel now reaches the reads inside a tap, swipe or other call (the alert check before and the settle wait after), not only the lookup and `waitFor` observes, so cancelling no longer waits for a UI server start in software mode (part of #4511). A cancel before a tap's gesture stops the gesture. A step a cancel cuts is `interrupted`, never `passed`, and its error says whether the call was sent: "not sent" only where that is certain, else "may or may not have been sent", with what the step's earlier calls and retries sent. Recording: the server's exit waits up to 600 s for stops that are running (a stock stop can take more than 135 s; it waited 60 s), says which recordings it is finishing, and the host service units allow 660 s before the manager kills it, and a stop that panics no longer leaves its take in the being-stopped list (part of #4481).

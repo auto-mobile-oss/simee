@@ -1,9 +1,0 @@
-# Script tests scripts/script-tests.sh does not run: path|where it runs instead|why (#4027).
-# Every entry needs all three fields and an existing file.
-scripts/test-check-new-crates.sh|ci.yml linux job|asks cargo for the workspace's crates
-scripts/test-coverage-prune.sh|ci.yml linux job|part of the coverage steps, which need that job's tools
-scripts/test-coverage-report.sh|ci.yml linux job|part of the coverage steps, which need that job's tools
-scripts/test-windows-matrix-summary.sh|windows-matrix.yml|reads the matrix's own cell files
-scripts/bench/test-renderer-compare.sh|renderer-compare.yml|needs the renderers that workflow builds
-scripts/bench/test-linux-history.sh|bench-linux.yml|reads the Linux bench history that workflow keeps
-scripts/test-x86-boot-stage.sh|windows-x86-boot.yml|stages the x86 boot images that workflow builds

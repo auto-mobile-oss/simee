@@ -1,6 +1,0 @@
-The aNN-off.json files in this directory are derived from AutoMobile
-(https://github.com/auto-mobile-oss/auto-mobile, commit c3d9a7e29f26e7e1395431c38a91af09bd82b7b8),
-Copyright AutoMobile authors and contributors, licensed under the Apache License, Version 2.0
-(http://www.apache.org/licenses/LICENSE-2.0). They are trimmed copies of simee's
-ondevice/test/fixtures/android-wrapper-pruning/aNN-off.json (ondevice/NOTICE); provenance.jsonc
-says what was changed.

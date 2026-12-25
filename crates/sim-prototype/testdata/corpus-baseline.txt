@@ -1,4 +1,0 @@
-# Invalid corpus fixtures this crate does not reject yet (see tests/corpus.rs): empty, every one
-# of them now matches. A fixture that stops matching must be fixed, not listed here; the list only
-# shrinks. `PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it.
-

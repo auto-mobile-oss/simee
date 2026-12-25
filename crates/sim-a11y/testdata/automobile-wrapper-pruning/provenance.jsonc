@@ -1,9 +1,0 @@
-{
-  "provenance": "derived",
-  "summary": "AutoMobile's wrapper-pruning captures with pruning forced off, one per API level 30 to 36, trimmed to data.hierarchy and the screen size; ported for #2114",
-  "source": "simee's ondevice/test/fixtures/android-wrapper-pruning/aNN-off.json, imported from AutoMobile (https://github.com/auto-mobile-oss/auto-mobile) at commit c3d9a7e29f26e7e1395431c38a91af09bd82b7b8 (ondevice/NOTICE); AutoMobile PR #16067, issue #13956",
-  "derivedFrom": "raw CtrlProxy websocket request_hierarchy captures of the Playground launch screen on Pixel 6 google_apis arm64 userdebug AVDs, API 30-36 (issue #13956), as ondevice/test/fixtures/android-wrapper-pruning/provenance.jsonc describes them",
-  "edits": "upstream: null-valued keys removed, whitespace stripped, decoded from the issue's gzip+base64 blocks; here: every key but data.hierarchy and the screen size dropped",
-  "license": "Apache-2.0, Copyright AutoMobile authors and contributors; see NOTICE beside this file",
-  "date": "2026-10-31",
-}

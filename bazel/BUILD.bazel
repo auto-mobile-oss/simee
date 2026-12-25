@@ -1,6 +1,0 @@
-exports_files([
-    "rules_apple-visionos-ui-test-constraints.patch",
-    "rules_android-no-desugar-deps-check.patch",
-    "rules_kotlin-associates-across-modules.patch",
-    "rules_rust-build-script-data.patch",
-])

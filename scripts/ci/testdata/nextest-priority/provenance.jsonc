@@ -1,6 +1,0 @@
-{
-  "provenance": "synthetic",
-  "summary": "Three job logs of nextest PASS lines: one test slow in every run (6 s), one in the second tier (3 s), one slow in a single run, one fast",
-  "source": "issue #4251",
-  "reason": "authored to test scripts/ci/nextest-priority.py's tiers, medians and the every-run rule; the line format is nextest's",
-}

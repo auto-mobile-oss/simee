@@ -1,8 +1,0 @@
-# The Fly app of simee's Linux CI runners (docs/development.md "Fly runners"). Only the image is
-# deployed from here: scripts/ci/fly-runners.sh creates the machines, one per volume, with no
-# services (a runner dials out to GitHub; nothing dials in).
-app = "simee-runners"
-primary_region = "iad"
-
-[build]
-  dockerfile = "Dockerfile"

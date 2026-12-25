@@ -1,6 +1,0 @@
-# crates/emu-fdt: module map
-
-<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
-
-The device tree writer.
-

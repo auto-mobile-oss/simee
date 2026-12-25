@@ -1,6 +1,0 @@
-{
-  "provenance": "synthetic",
-  "summary": "A one-module Gradle project of JUnit 3, JUnit 4 and Jupiter tests: the *Test classes pass, fail, error and are ignored, in nested classes, with parameters, made at run time and under names no dex can hold; the *Case classes exit the process, hang, crash it, touch android.*, extend a class that isn't there and are of a class file version D8 can't read",
-  "source": "issue #4486",
-  "reason": "authored for apps/simee/tests/e2e_host_test.rs, which runs it through Gradle (stock) and, dexed by scripts/host-art/test-dex.py, on host ART (native) and compares the two"
-}

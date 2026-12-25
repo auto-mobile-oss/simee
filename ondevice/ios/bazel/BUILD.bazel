@@ -1,4 +1,0 @@
-# Shared Starlark for the on-device iOS build (swift.bzl, plist.bzl), and the `Bundle.module` SwiftPM
-# generates for CtrlProxyTests' fixtures, which a Bazel test reads from its runfiles.
-
-exports_files(["CtrlProxyTestsBundle.swift"])

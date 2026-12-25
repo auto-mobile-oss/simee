@@ -1,7 +1,0 @@
-{
-  "reuseAndroidCleanDevices": true,
-  "androidResetMode": "keep-booted",
-  "androidKeepBootedMaxUses": 20,
-  "androidKeepBootedFallback": "snapshot",
-  "androidIdleTtlMs": 900000
-}

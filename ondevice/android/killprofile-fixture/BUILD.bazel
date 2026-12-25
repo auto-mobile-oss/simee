@@ -1,9 +1,0 @@
-load("//bazel/android:defs.bzl", "android_app_module")
-
-# docs/bazel.md "On-device Android".
-android_app_module(
-    package = "dev.jasonpearson.automobile.killprofilefixture",
-    application_id = "dev.jasonpearson.automobile.killprofilefixture",
-    min_sdk = 31,
-    deps = ["@maven//:androidx_work_work_runtime"],
-)
