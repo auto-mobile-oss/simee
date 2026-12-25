@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.google.common.collect.ImmutableList
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -209,7 +210,7 @@ class AndroidDeviceStatusSourceTest {
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
     shadowOf(manager).setOutputDevices(listOf(speaker, bluetooth))
-    shadowOf(manager).setAudioDevicesForAttributes(media, listOf(speaker))
+    shadowOf(manager).setAudioDevicesForAttributes(media, ImmutableList.of(speaker))
     val source = AndroidAudioStatusSource(context)
     assertEquals(JsonPrimitive("speaker"), source.state.value["route"])
     source.close()
@@ -221,7 +222,7 @@ class AndroidDeviceStatusSourceTest {
     manager.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
     val source = AndroidAudioStatusSource(context)
     assertEquals(JsonPrimitive(false), source.state.value["muted"])
-    shadowOf(manager).setStreamVolume(AudioManager.STREAM_MUSIC, 0)
+    shadowOf(manager).setStreamVolume(0)
     context.sendBroadcast(Intent(STREAM_MUTE_CHANGED_ACTION))
     shadowOf(Looper.getMainLooper()).idle()
     assertEquals(JsonPrimitive(true), source.state.value["muted"])
