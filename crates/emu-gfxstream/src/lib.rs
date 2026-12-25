@@ -118,7 +118,7 @@ fn retry_without_vulkan_cap(features: Option<&str>, mut attempt: impl FnMut(Opti
     if kept.len() == list.split(',').count() {
         return first;
     }
-    eprintln!("emu: the renderer rejected GuestVulkanMaxApiVersion; retrying without it (the guest's Vulkan version isn't capped)");
+    eprintln!("emu: the renderer didn't start with GuestVulkanMaxApiVersion set; retrying without it (the guest's Vulkan version isn't capped)");
     attempt(Some(&kept.join(",")))
 }
 
