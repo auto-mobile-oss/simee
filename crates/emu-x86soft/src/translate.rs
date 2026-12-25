@@ -648,11 +648,11 @@ mod tests {
     use emu_hvf::{GuestRam, RamRange};
     use emu_x86cpu::{Segment, efer, seg};
     use emu_x86interp::{Env, Flush};
-    use emu_x86walk::By;
+    use emu_x86walk::{ACCESSED, By, DIRTY, PAGE_SIZE, PRESENT, USER, WRITABLE};
 
     use super::*;
     use crate::Machine;
-    use crate::mmu::tests::{Rig, kernel};
+    use crate::mmu::tests::{Rig, TABLE, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
     #[test]
@@ -774,6 +774,89 @@ mod tests {
         code.translator.cache.link_all(&[], &code);
         cpu.link(code, links[0]);
         assert_eq!(cpu.ahead.links, [(links[1], 1)]);
+    }
+
+    /// A page fault drops what is cached for its address (SDM 5.10.4.1), so the guest's handler may map another page without an `invlpg`.
+    /// Both engines, each way that a write faults, each table that an entry is in, and a large page's too.
+    #[test]
+    fn after_a_page_fault_nobody_has_the_old_page() {
+        const VA: u64 = 0x20_0000;
+        const BLOCKS: u64 = 0x7_0000;
+        const STACK: u64 = 0x7_8000;
+        const OLD: u64 = 0x9_0000;
+        const NEW: u64 = 0xa_0000;
+        // Each goes back to address 0. RSI is the address, RBP the stack; the ones with RSP or RDI there say so.
+        const READS: [(&str, &[u8]); 3] = [
+            ("mov", &[0x8b, 0x06, 0xc3]),
+            // From RSP: the entry for the stack is kept in one more place.
+            ("pop", &[0x58, 0x48, 0x89, 0xec, 0xc3]),
+            // It is run: page numbers and jump caches.
+            ("jmp", &[0xff, 0xe6]),
+        ];
+        const WRITES: [(&str, &[u8]); 4] = [
+            ("mov", &[0x89, 0x0e, 0xc3]),
+            ("push", &[0x51, 0x48, 0x89, 0xec, 0xc3]),
+            // Four bytes before the page, and then the fault.
+            ("rep stosb", &[0xf3, 0xaa, 0xc3]),
+            // One that the interpreter runs.
+            ("sgdt", &[0x0f, 0x01, 0x06, 0xc3]),
+        ];
+        // mov eax, 1 or 2; ret
+        let code_of = |n: u8| [0xb8, n, 0, 0, 0, 0xc3, 0, 0];
+        let mut stale = Vec::new();
+        for (translated, large) in [(false, false), (false, true), (true, false), (true, true)] {
+            for ((write, writes), (read, reads)) in WRITES.into_iter().flat_map(|w| READS.map(|r| (w, r))) {
+                let mut r = Rig::new(1);
+                if translated {
+                    r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+                }
+                let word = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
+                assert!(r.inner.memory.write(BLOCKS, reads) && r.inner.memory.write(BLOCKS + 0x100, writes));
+                // The large page is at 0, and its first 4 KiB are nobody's.
+                assert!(r.inner.memory.write(if large { 0 } else { OLD }, &code_of(1)) && r.inner.memory.write(NEW, &code_of(2)));
+                let (all, readable) = (PRESENT | WRITABLE | USER | ACCESSED | DIRTY, PRESENT | USER | ACCESSED);
+                // The page before it may be written.
+                word(TABLE + 0x1ff * 8, 0x6_f000 | all);
+                word(0x6000, OLD | readable);
+                word(0x3000 + 8, if large { readable | PAGE_SIZE } else { 0x6000 | all });
+
+                let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+                cpu.bus.enter();
+                let code = r.inner.code();
+                let mut run = |block: u64, on_stack: u64| {
+                    let s = cpu.regs.get_mut();
+                    (s.rip, s.gpr[0], s.gpr[1], s.gpr[6], s.gpr[7]) = (block, 0, 8, VA, VA - 4);
+                    (s.gpr[4], s.gpr[5]) = (if on_stack == 0 { STACK } else { on_stack }, STACK);
+                    for _ in 0..200 {
+                        let done = match code {
+                            Some(code) => cpu.translated(code),
+                            None => cpu.instruction(),
+                        };
+                        let s = cpu.regs.get_mut();
+                        if done.is_err() || s.rip == 0 {
+                            return (done.is_ok(), s.gpr[0] as u32, s.cr2, s.gpr[1], cpu.bus.counters.interpreted);
+                        }
+                    }
+                    panic!("{write}, {read}: it stays at {:#x}", cpu.regs.get_mut().rip);
+                };
+                let on_stack = if read == "pop" { VA } else { 0 };
+                let result = |n: u8| if read == "jmp" { n.into() } else { u32::from_le_bytes([0xb8, n, 0, 0]) };
+                let warm: Vec<_> = (0..12).map(|_| run(BLOCKS, on_stack)).collect();
+                assert!(warm.iter().all(|w| w.0 && w.1 == result(1)), "{warm:?}");
+                assert_eq!(warm[11].4 == warm[8].4, translated, "whose the last ones were");
+
+                // There are no handlers here, so the fault ends the vCPU, with the instruction still to run.
+                let (ok, _, at, left, _) = run(BLOCKS + 0x100, if write == "push" { VA + 8 } else { 0 });
+                assert_eq!((ok, at, left), (false, VA, if write == "rep stosb" { 4 } else { 8 }), "{write}");
+                word(0x6000, NEW | all);
+                word(0x3000 + 8, 0x6000 | all);
+                let after = run(BLOCKS, on_stack);
+                if (after.0, after.1) != (true, result(2)) {
+                    stale.push((translated, large, write, read, after));
+                }
+            }
+        }
+        assert!(stale.is_empty(), "translated, a large page, the write, the read: {stale:#x?}");
     }
 
     /// The bytes it is made from at first are fewer than the longest block takes.
