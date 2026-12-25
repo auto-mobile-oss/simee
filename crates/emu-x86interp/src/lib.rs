@@ -6,10 +6,9 @@
 //! It shares the decoder with the code generator and nothing else: no description of what an
 //! instruction does. `emu-x86diff` compares the two with a real CPU.
 //!
-//! Not built yet: these are the signatures the pieces of the design's section 9 fill in, so that they
-//! can be written at once. No group has an instruction, so [`step`] panics on every one, and [`deliver`] on every
-//! event.
+//! Not built yet: the system instructions, [`deliver`], and SSE, MMX and x87. [`step`] panics on them.
 
+mod access;
 mod alu;
 mod atomic;
 mod deliver;
@@ -19,15 +18,22 @@ mod msr;
 mod segment;
 mod string;
 mod system;
+#[cfg(test)]
+mod tests;
+mod undefined;
 mod vector;
 
 pub use deliver::deliver;
 pub use emu_x86walk::{By, tlb::Flush};
+pub use undefined::{undefined_flags, undefined_flags_in, undefined_result};
 
-use emu_x86cpu::{CpuState, Exception};
-use emu_x86dec::Insn;
+use emu_x86cpu::{CpuState, Exception, rflags};
+use emu_x86dec::{Insn, Op};
 
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
+///
+/// No other CPU may see part of an aligned access of 1, 2, 4 or 8 bytes (SDM 11.1.1). A longer one is many elements
+/// of a string instruction: every aligned 8 bytes in it are copied whole, and at its ends the largest aligned pieces.
 ///
 /// `s` is the state the access is made in: its CPL, control registers and RFLAGS.AC decide what is
 /// allowed, with `by`.
@@ -37,7 +43,8 @@ pub trait Env {
     fn read(&mut self, s: &CpuState, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception>;
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception>;
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
-    /// before `f` runs. `f` runs again if another CPU got in between.
+    /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
+    /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
     fn update(
         &mut self,
         s: &CpuState,
@@ -46,6 +53,12 @@ pub trait Env {
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception>;
+    /// Whether the page at `at` is plain memory that such an access may touch. A string instruction then
+    /// reads or writes many elements at once in it, up to the page's end. Where the answer is no, which is always safe,
+    /// it makes one access for each element: a device sees them as the guest made them, and a fault is that element's.
+    fn plain(&mut self, _s: &CpuState, _at: u64, _write: bool) -> bool {
+        false
+    }
     fn port_read(&mut self, port: u16, into: &mut [u8]);
     fn port_write(&mut self, port: u16, from: &[u8]);
     /// The MSRs that aren't in `CpuState::msr`: the local APIC's and the TSC deadline.
@@ -76,12 +89,19 @@ pub struct Shutdown;
 /// What a group answers: `None` when the instruction isn't one of its.
 type Ran = Option<Result<Step, Exception>>;
 
-/// Runs `insn`, which is at RIP. After an error `s` is as before it.
+/// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
+/// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
+/// addresses in 64-bit code the upper halves of its registers are gone even if no iteration ended.
+///
+/// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
+/// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the
+/// caller: the trap after an instruction that began with RFLAGS.TF, and ending the hold when a fault is delivered.
 ///
 /// Each group of instructions is a module with a `step` of its own, asked in turn, so that the pieces
 /// that write them share no file.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
-    mov::step(s, env, insn)
+    let before = s.blocked;
+    let ran = mov::step(s, env, insn)
         .or_else(|| alu::step(s, env, insn))
         .or_else(|| flow::step(s, env, insn))
         .or_else(|| string::step(s, env, insn))
@@ -90,5 +110,14 @@ pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, 
         .or_else(|| system::step(s, env, insn))
         .or_else(|| msr::step(s, env, insn))
         .or_else(|| segment::step(s, env, insn))
-        .unwrap_or_else(|| unimplemented!("no interpreter for {:?}", insn.form()))
+        .unwrap_or_else(|| unimplemented!("no interpreter for {:?}", insn.form()))?;
+    if ran != Step::Repeat {
+        s.blocked.after_sti &= !before.after_sti;
+        s.blocked.after_mov_ss &= !before.after_mov_ss;
+        // IRET loads RF for the instruction it returns to.
+        if s.rflags & rflags::RF != 0 && !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
+            s.rflags &= !rflags::RF;
+        }
+    }
+    Ok(ran)
 }

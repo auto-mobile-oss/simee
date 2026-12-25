@@ -55,8 +55,18 @@ struct PrototypeMapBounds: Equatable, Sendable {
     let south: Double
     let north: Double
     let west: Double
+    /// Past 180 when the points lie on both sides of the antimeridian, so `east - west` is their span.
     let east: Double
     let padding: Double
+
+    /// The box's left edge and width as fractions of a Web-Mercator world, at least `minimumDegrees`
+    /// wide around its center. The left edge is in `0 ..< 1`; a right edge past 1 crosses the
+    /// antimeridian, which MapKit's map rects allow.
+    func horizontalSpan(minimumDegrees: Double) -> (x: Double, width: Double) {
+        let degrees = Swift.min(360, Swift.max(minimumDegrees, east - west))
+        let left = ((west + east) / 2 - degrees / 2 + 180) / 360
+        return (x: left - left.rounded(.down), width: degrees / 360)
+    }
 }
 
 struct PrototypeMapStyle: Equatable, Sendable {
@@ -198,10 +208,23 @@ extension PrototypeMap {
 
     static func bounds(_ points: [PrototypeMapCoordinate]) -> PrototypeMapBounds? {
         guard let first = points.first else { return nil }
+        let longitudes = longitudes(points.map(\.lng).sorted())
         return PrototypeMapBounds(
             south: points.map(\.lat).min() ?? first.lat, north: points.map(\.lat).max() ?? first.lat,
-            west: points.map(\.lng).min() ?? first.lng, east: points.map(\.lng).max() ?? first.lng, padding: 32
+            west: longitudes.west, east: longitudes.east, padding: 32
         )
+    }
+
+    /// The shortest arc holding every longitude of an ascending, non-empty list: the circle less the
+    /// widest gap between neighbours. 179 and -179 span 2 degrees (179 to 181), not 358.
+    private static func longitudes(_ sorted: [Double]) -> (west: Double, east: Double) {
+        var result = (west: sorted[0], east: sorted[sorted.count - 1])
+        var widest = result.west + 360 - result.east
+        for (left, right) in zip(sorted, sorted.dropFirst()) where right - left > widest {
+            widest = right - left
+            result = (west: right, east: left + 360)
+        }
+        return result
     }
 
     private static func rows(_ path: String, data: [String: JSONValue]?) -> [JSONValue] {

@@ -33,13 +33,26 @@ const RULES: &[(&str, Rule)] = &[
     ("wait_for", wait_for),
     ("media_session", media_session),
     ("set_ui_state", set_ui_state),
+    ("navigate_to", navigate_to),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
     ("plan_run", plan_run),
     ("screenshot_compare", compare),
     ("screen_compare", compare),
     ("host_test", host_test),
+    ("build_app", build_app),
 ];
+
+/// `build_app`'s build left no app: its first error, or that it ran out of time.
+fn build_app(_: &Value, r: &Value) -> Option<String> {
+    let first = r["errors"][0].as_str().unwrap_or("it printed nothing").trim();
+    match r["status"].as_str()? {
+        "built" => None,
+        "no_artifact" => Some(first.to_owned()),
+        "timeout" => Some(format!("the build was stopped at its deadline after {} ms (give a longer timeout_s)", r["duration_ms"])),
+        _ => Some(format!("the build failed: {first}")),
+    }
+}
 
 /// `host_test`'s run didn't pass: the tests that failed, or how the process ended.
 fn host_test(_: &Value, r: &Value) -> Option<String> {
@@ -79,6 +92,10 @@ fn media_session(p: &Value, r: &Value) -> Option<String> {
 
 fn wait_for(_: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| format!("{} didn't come within {} ms: {}", text(&r["for"]), r["waited_ms"], text(&r["reason"])))
+}
+
+fn navigate_to(_: &Value, r: &Value) -> Option<String> {
+    (r["reached"] == json!(false)).then(|| format!("`{}` wasn't reached: {}", text(&r["screen"]), text(&r["error"])))
 }
 
 fn set_ui_state(_: &Value, r: &Value) -> Option<String> {

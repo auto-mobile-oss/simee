@@ -1002,7 +1002,11 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
   (`emu_vmm::qcow2`, #4723). That covers `default` and `google_apis`. On any other API 35 image,
   `google_apis_playstore` included (its vendor partition isn't ext4), the renderer's YUV cache stays
-  off and the image's decoder crashes, since with it on the whole display would restart.
+  off and the image's decoder crashes, since with it on the whole display would restart. API 35's
+  `default` image gets a second fix the same way (#4726): its Vulkan driver works out the deadline
+  of a fence wait with no timeout wrongly, so a wait during which the guest's clock passed a whole
+  second never ended, and a boot could stay on its animation. `google_apis` ships the corrected
+  driver.
 
 - **CPU: QEMU's TCG, 11.1 or newer, one translator thread per vCPU.** It is the fastest
   translator available and is multi-threaded; a translator library (Unicorn) runs one thread

@@ -64,6 +64,10 @@ entry() { # id, key, created_at, ref, last_accessed_at
   entry 28 deps-Linux-X64-linux-ca46dc2f37b98696-d7134170aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-8323988014bc41d2 2026-12-01T00:00:00Z
   printf ,
   entry 29 deps-Linux-X64-linux-ca46dc2f37b98696-e8245281bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-9a34c0d1e2f3a4b5 2026-12-05T00:00:00Z
+  printf ,
+  entry 32 verify-lean-Linux-1111111111111111111111111111111111111111111111111111111111111111 2026-12-01T00:00:00Z
+  printf ,
+  entry 33 verify-lean-Linux-2222222222222222222222222222222222222222222222222222222222222222 2026-12-05T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)
@@ -84,6 +88,8 @@ has "an older lockfile suffix goes" "would delete 1 "
 has "an older lockfile suffix goes (macos-release)" "would delete 3 "
 has "an older environment hash goes" "would delete 5 "
 for id in 2 4 6; do lacks "the newest of each prefix stays ($id)" "delete $id "; done
+has "the Lean proofs' older pins go" "would delete 32 "
+lacks "the Lean proofs' newest entry stays" "delete 33 "
 lacks "another ref's entry is left alone" "delete 7 "
 lacks "main's only entry of a prefix stays" "delete 8 "
 has "an older toolchain goes" "would delete 9 "
@@ -97,7 +103,7 @@ for id in 21 22; do lacks "the newest system image per tag and ABI stays ($id)" 
 has "an older ci-setup toolchain goes" "would delete 26 "
 has "an older ci-setup dependency entry goes" "would delete 28 "
 for id in 27 29; do lacks "the newest ci-setup entry per family stays ($id)" "delete $id "; done
-has "reports the total" "9.00 GB"
+has "reports the total" "10.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?

@@ -132,7 +132,7 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   `Package.swift` (the libraries, `AXBridge`, and one `swift_test` per test target) and
   `project.yml` (each variant's host app and UI-test bundle, with the same bundle IDs, deployment
   targets and source lists). `sdk-wire/BUILD.bazel` and `ondevice/ios/BUILD.bazel` (the placeholder)
-  do the same for theirs. A runner's sources build only inside its bundle, which sets the platform
+  do the same for theirs, and `prototype-agent/BUILD.bazel` for the prototype agent's core and its tests. A runner's sources build only inside its bundle, which sets the platform
   (`target_compatible_with`), so `bazel build //ondevice/ios/...` skips them on the Mac.
 - **Mac tests as SwiftPM runs them.** `mac_swift_test` (`ondevice/ios/bazel/swift.bzl`) defines
   `SWIFT_PACKAGE`, gives a test the files it reads at the paths its `#filePath` expects (the
@@ -151,7 +151,7 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   visionOS UI-test bundle rule lacks the platform constraint attributes its unit-test rule has, so
   analysis fails before it can tell its CPU.
 
-Not covered by Bazel: the prototype agent (`ios:prototype-agent` builds it with `swiftc` and the
+Not covered by Bazel: the prototype agent's dylib (`ios:prototype-agent` builds it with `swiftc` and the
 Metal toolchain as before) and the `.xctestrun` files.
 ## On-device Android
 

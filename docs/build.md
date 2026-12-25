@@ -393,11 +393,28 @@ one commit old). Two causes:
 The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
 save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
 what it replaced. The entries add up to 7.6 GB (2026-12-24, after a run), and about 2.2 GB more while a run on main
-saves, just under the 10 GB cap: a new entry of more than a few hundred MB needs room made for it. Two that didn't
+saves: a new entry of more than a few hundred MB needs room made for it (below, "The Lean proofs' entry"). Two that didn't
 earn theirs went that day: a second copy of the Windows desktop's build (1.2 GB, `demo-render.yml`), and the Lean
 proofs' packages (2.9 GB), which `verify.yml`'s nightly run saved every night and never found the next (5 of 5
 runs, 2026-12-20 to 2026-12-24). The nightly now downloads everything, which is what it is there to check, pull
 requests only restore that entry, and only a push to main that touches the proofs saves it.
+
+**The Lean proofs' entry (2026-12-25, #1977).** That entry put the repository at 10.54 GB, and the same
+evening it, the Linux desktop's and macOS's were gone. A desktop job without its entry takes 941 to 1,248 s on Linux
+(305 to 584 s with it) and about 2,100 to 2,240 s on Windows (731 to 1,146 s). The proofs' entry held all of
+Mathlib's prebuilt files, though Aeneas's library imports a sixth of them, and Charon's nightly compiler:
+
+| in the entry | before | after |
+|---|---|---|
+| Mathlib's prebuilt files | 9,117 | 1,504 (`scripts/verify.sh` asks for the imported modules) |
+| Charon's nightly compiler | 458 MB | none (rustup installs it in about 20 s) |
+| whole entry | 2,870 MB | about 720 MB (compressed with `zstd -3` in run 51697003220) |
+
+This does not get the repository under the cap. The other entries, one of each, add up to 9.7 GB (2026-12-25 01:50Z; the
+three desktop entries are 3.7 GB of it), and main's jobs save about 2.4 GB of new ones beside the old before
+`cache-usage` prunes, so GitHub still evicts. `cache-prune-early` shortens that overlap: it prunes once before `linux`
+saves the largest, when the shorter jobs have saved theirs (1.4 GB).
+
 `mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
 desktop's crates never replaces one that has them.
 
@@ -684,6 +701,27 @@ Dispatched twice on main and twice on the branch at the same time (2026-12-24 23
 
 The longer half went from 548 and 560 s to 470 and 381 s. `windows-openh264` took 391 to 490 s in the same four runs, so it is now
 about as long.
+
+### Lints beside the tests on Windows
+
+`windows-openh264` ran `cargo check --workspace`, clippy and the tests one after another (a median of 69, 100 and 218 s in
+16 runs of main, 2026-12-24 and 2026-12-25). Each is mostly a chain of a few long crates that leaves CPUs idle, but cargo locks a target directory
+for a whole build, so they can't share one. `scripts/ci/lint-beside-tests.sh` copies the restored target directory (1.1 GB,
+2 to 3 s) and runs the lints in the copy while the tests build and run. Dispatched twice on main and twice on the branch
+(2026-12-25 01:10Z), the same 1,609 tests:
+
+| | main, 51699546871 and 51699556620 | branch, 51699542130 and 51699551631 |
+|---|---|---|
+| `windows-openh264` | 527 s, 479 s | 369 s, 388 s |
+
+Tried and not adopted:
+
+- The same for `windows (big)`: 482 and 332 s, against 434 and 497 s on main. It builds many crates that don't wait for each
+  other, so its CPUs are already busy; two runs each don't show a gain.
+- `rust-lld` instead of MSVC's linker for `windows-openh264`: 483 s in its one run, against 355 s for a run without it.
+- `--test-threads 16` for `linux-coverage`: 190 s for the tests in its one run, inside the 163 to 226 s of seven runs at 8.
+- `--tests` for `linux-coverage`, as `linux` has: 418 and 559 s, against 528 and 482 s on main. No gain shown, and the job is the only
+  one that links the 36 examples on Linux.
 
 Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
 build with no dependency cache, then its tests):

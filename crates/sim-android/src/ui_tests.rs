@@ -1643,6 +1643,23 @@ fn a_push_goes_to_a_temporary_name_and_spares_this_version() {
     assert!(!calls.iter().any(|c| c.contains("rm -f /data/local/tmp/simee-ui-*.dex")), "{calls:?}");
 }
 
+/// A guest stopped before it wrote the pushed dex out keeps its name with 0 bytes: every start then
+/// failed for good, as the probe called it pushed. The probe on a real shell.
+#[cfg(unix)]
+#[test]
+fn an_empty_dex_is_pushed_again() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let script = probe_script().replace(DEVICE_TMP, &dir.to_string_lossy());
+    for (bytes, pushed) in [(&b""[..], false), (b"dex", true)] {
+        std::fs::write(dir.join(dex_name()), bytes).expect("dex");
+        let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+        assert_eq!(parse_probe(&String::from_utf8_lossy(&out.stdout)).pushed, pushed, "{} bytes", bytes.len());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The install step on a real shell: the pushed file takes this version's name in one rename, and
 /// only other versions' dexes go.
 #[cfg(unix)]

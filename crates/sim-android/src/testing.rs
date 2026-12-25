@@ -755,6 +755,7 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     write_script(&shims.join("cmd"), FAKE_CMD);
     // `svc power stayon true|false` writes the row `settings get` reads back.
     write_script(&shims.join("svc"), "case \"$*\" in 'power stayon true') v=15;; *) v=0;; esac\necho $v > \"${0%/*}/../stay_on\"\n");
+    write_script(&shims.join("settings"), FAKE_SETTINGS);
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -766,6 +767,17 @@ case "$*" in
   "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
+/// The guest's `settings` as an exec line runs it: `font_scale`, kept beside it (`null` until one
+/// is put, as a guest whose size was never changed answers); anything else fails loudly.
+const FAKE_SETTINGS: &str = r#"f="${0%/*}/font_scale"
+case "$*" in
+  "get system font_scale") cat "$f" 2>/dev/null || echo null;;
+  "put system font_scale "*) echo "$4" > "$f";;
+  "delete system font_scale") rm -f "$f"; echo "Deleted 1 rows";;
+  *) echo "fake settings: unhandled: $*" >&2; exit 127;;
 esac
 "#;
 
@@ -1334,6 +1346,7 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "am broadcast -a androidx.work.diagnostics.REQUEST_DIAGNOSTICS -p "*) printf 'Broadcasting: Intent { act=x }\nBroadcast completed: result=0\n';;
     # sim_android::wear: Play services' pairing broadcasts, the watch's companion choice, the
     # package versions and the companion's activity, answered per serial from `wear.<what>.<serial>`
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
@@ -1690,7 +1703,7 @@ net_traffic() {
   net_owners
 }
 case "$2" in
-    "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
+    "cmd jobscheduler run -f com.example.app "*|"cmd jobscheduler run -f -n "*" com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
     "cmd jobscheduler run "*) echo "Package not found";;
@@ -1916,6 +1929,7 @@ case "$2" in
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # WorkManager's work (#2513): the broadcast it answers, and `logcat.work`, what it logged.
     # Home-screen widgets (#3050): no provider installed, nothing bound.
     "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
@@ -3128,6 +3142,8 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    "logcat -d -v brief -v uid"*) if [ -e "$d/logcat.work" ]; then cat "$d/logcat.work"; fi;;
+    "date +%s.%N") echo 1798143723.945709927;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
     "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;

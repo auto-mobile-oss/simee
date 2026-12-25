@@ -179,6 +179,9 @@ const PHRASES: &[(&str, &str)] = &[
     ("not booted", "device_not_booted"),
     ("not supported", "unsupported"),
     ("unsupported", "unsupported"),
+    ("isn't supported", "unsupported"),
+    ("no touch screen", "unsupported"),
+    ("button doesn't exist on", "unsupported"),
     ("install failed", "app_install_failed"),
     ("failed to install", "app_install_failed"),
     ("install_failed", "app_install_failed"),
@@ -311,6 +314,9 @@ mod tests {
             ("adb: install failed: INSTALL_FAILED_OLDER_SDK", "app_install_failed"),
             ("wait_idle timed out after 5000 ms", "timeout"),
             ("not supported on iOS", "unsupported"),
+            ("`tap` isn't supported on Apple TV, which has no touch screen: use `button`", "unsupported"),
+            ("tv has no touch screen (hw.screen=no-touch); use button up|down|left|right|select", "unsupported"),
+            ("the back button doesn't exist on an Apple phone", "unsupported"),
         ] {
             assert_eq!(classify(text).code, code, "{text}");
         }

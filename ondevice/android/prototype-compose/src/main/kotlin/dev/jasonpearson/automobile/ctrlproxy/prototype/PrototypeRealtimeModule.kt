@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -89,7 +90,9 @@ internal class PrototypeRealtimeModule(
         try {
           work()
         } catch (cancelled: CancellationException) {
-          throw cancelled
+          // This inbox's own cancellation ends it; one that escaped the work ends that entry only.
+          currentCoroutineContext().ensureActive()
+          sink.warn("Realtime inbox work was cancelled: ${cancelled.message}")
         } catch (@Suppress("TooGenericExceptionCaught") error: Exception) {
           // The controller isolates its own work; this catches what escapes a lifecycle call.
           sink.warn("Realtime inbox work failed: ${error.message}")

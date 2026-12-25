@@ -78,7 +78,7 @@ fn wifi_level(bars: u64) -> u8 {
 fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
     let pick = |key: &str, table: &[&str]| -> Result<Option<u64>, String> {
         match str_param(p, key) {
-            Some(name) => debug::index_of(table, name).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
+            Some(name) => debug::index_of(table, debug::status_bar_name(name)).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
             None => Ok(None),
         }
     };
@@ -226,6 +226,7 @@ mod tests {
         // Wi-Fi as the data network shows Wi-Fi, unless wifi_mode says otherwise.
         let wifi = demo_status_bar(&json!({"data_network": "wifi"})).expect("wifi");
         assert_eq!((wifi.wifi, wifi.datatype), (Some(Radio::Up(4)), None));
+        assert!(demo_status_bar(&json!({"wifi_mode": "notSupported"})).is_ok(), "simctl's spelling");
         let hidden = demo_status_bar(&json!({"data_network": "wifi", "wifi_mode": "not-supported"})).expect("hidden");
         assert_eq!(hidden.wifi, Some(Radio::Hidden));
         // Bars and a level past iOS's range are refused, not clamped (#4191).

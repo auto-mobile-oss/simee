@@ -28,6 +28,7 @@ android_app_module(
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
         "@maven//:androidx_compose_ui_ui_test_junit4",
+        "@maven//:com_google_guava_guava",
         "@maven//:com_squareup_okhttp3_mockwebserver3",
         "@maven//:io_ktor_ktor_client_cio",
         "@maven//:io_ktor_ktor_client_content_negotiation",

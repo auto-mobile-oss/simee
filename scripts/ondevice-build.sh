@@ -28,7 +28,7 @@
 #            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
 #            with each variant's simulator platform installed, and xcodegen only. With --test,
-#            also runs control-proxy's and sdk-wire's SwiftPM unit tests on the Mac.
+#            also runs control-proxy's, sdk-wire's and prototype-agent's SwiftPM unit tests on the Mac.
 #            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device iOS"): the same
 #            apps and UI-test bundles (`ios:<variant>,...` narrows them; the prototype agent still
 #            builds as above), the SwiftPM tests as `swift_test` targets, Swift compiled
@@ -337,10 +337,11 @@ build_ios() {
     ) >&2
     list_ios_products "$cdd" "Debug-$products" "ctrlproxy-$name" "${scheme}_"
   done
-  # The runner's and sdk-wire's SwiftPM unit tests, on the Mac (they read ondevice/test/fixtures).
+  # The runner's, sdk-wire's and the prototype agent core's SwiftPM unit tests, on the Mac (they read
+  # ondevice/test/fixtures).
   if ((run_tests)); then
     local pkg
-    for pkg in sdk-wire control-proxy; do
+    for pkg in sdk-wire control-proxy prototype-agent; do
       swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done
   fi

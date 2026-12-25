@@ -29,6 +29,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
     "host_test",
+    // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
+    "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).
@@ -137,8 +139,13 @@ pub const LONG_RUNNING: &[&str] = &[
     "hit_test",
     // Waits up to 60 s, and its first read may start the reader as observe does (#4768).
     "wait_for",
+    // A path through an app, and up to an hour of pressing (#4035).
+    "navigate_to",
+    "explore",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
+    // Looks through a long share sheet a swipe at a time (#4100).
+    "share_sheet",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",

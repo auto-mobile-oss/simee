@@ -45,6 +45,7 @@
 - `boot_ready.rs` (`ready` of `boot` and `settle` on iOS, #2485: `booted|ui`, what a read must show to count as SpringBoard's screen readable, and the deadline-bounded poll both backends share)
 - `boot_watch.rs` (an iOS boot's stages and deadline, #2380: `Watchdog`, the watchdog threads blocking service calls run on and the count of abandoned ones that refuses a retry, `Budget`, the one deadline a boot's steps share, `Stage`/`Seen`, how far the wait got from each look, and the stalled-call and timed-out messages)
 - BGRA→RGBA conversion
+- `build_app.rs` (`build_app`'s pure half, #4784: which tool a directory shows, the `xcodebuild`, Gradle and Bazel command lines, the artifacts each names, and the error lines of a failed build's output)
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)
 - `ca_trust.rs` (where a device keeps the CAs it trusts and which stores HTTPS inspection puts the simee CA in on each platform and Android API level, #182, #873 (research in `docs/research/ca-trust.md`))
 - `car_handshake.rs` (a DHU's handshake with the phone, #3353: `classify` reads `dhu.log` and `ss` output as connected, stalled, dropped or pending)
@@ -119,6 +120,7 @@
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `error_detail.rs` (typed errors, #4279: the published table of error codes with class, retry and same-device hints, and `classify`, which reads a code prefix or a backend's phrase off the error text; `error_detail` rides beside `error` on the socket and in MCP's `structuredContent`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
+- `explore.rs` (which element an exploring run presses next, #4035: the elements of a frame that may lead on, AutoMobile's scores and strategies, and what was tried on each screen);
 - `failure_feed.rs` (`failures_watch`'s cursor, #2469: DropBox crashes after a time-and-count cursor, oldest first, no state on the host)
 - `failure_group.rs` (failure groups, #3344: signatures for DropBox crashes, ANRs, tombstones and iOS `.ips` reports, normalized so one bug on many devices is one group; an unparsable report groups by its first line)
 - `fault.rs` (Android fault injection, #165: the conditions `fault` puts a device in and takes it out of as adb shell commands, and `fault_state`'s reading of what is active; no I/O)
@@ -247,6 +249,7 @@
 - `safe_area.rs` (a device's safe area as the running OS reports it, #190: the insets a full-screen app keeps clear of, the cutout and where the numbers came from, for `safe_area` and the desktop's overlay)
 - `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
+- `screen_graph.rs` (an app's screens and the calls between them, learned from the accessibility tree, #4035: matching a frame to a known screen, transitions as selectors with typed text left out, the cheapest path; `nav_graph.rs` is the SDK's);
 - `screen_lock.rs` (Android's screen lock credential, #2473: `locksettings set-pin|set-password|clear` commands, a request that never prints or logs its credential, and the reading of output that exits 0 on failure)
 - `screen_spec.rs` (a device screen as plain data, mm: display, face, pixels, density, outline and cutout; below the 3D body table, which builds on it, so the device model never names the body module; `tests/layers.rs` fails if it does; #2637)
 - `screenshot.rs` (a screenshot's size and format as a caller asks for it, #200: full-size PNG by default, else scaled (a factor or a cap on the longest side) and encoded as PNG or JPEG)
@@ -295,7 +298,7 @@
 - `ui_events.rs` (transient UI events beside `watch`'s frames, #3048: the Android reader's toast, snackbar, live-region, announcement and notification events normalized into `UiEvent`, the repeats of one appearance dropped (`Dedupe`), and `watch`'s `kinds` filter)
 - `uikit_updates.rs` (`ui_updates {source: "uikit"}` on iOS, #741: one app's UIKit `UpdateSequence` and Core Animation `Commit` signposts from `log stream --signpost --style ndjson` summed over a window: update cycles, their time and `instructionCountDelta`, commits with the cycles before each, and a row per signpost kind (`TableView`'s `CellForRow` and the rest))
 - `vad.rs` (`audio_wait`'s detector, #2951: a tap's stamped s16 buffers cut into 20 ms windows, each's RMS in dBFS (or one frequency's by Goertzel, when it carries 40% of the window), active and quiet with hysteresis, the wait met once the asked-for state holds `min_ms`; holes and idle time past a slack are silence)
-- `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
+- `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542; API 35's x86_64 Vulkan driver ends a fence wait with no timeout; #4726)
 - `vision.rs` (visionOS input: the head pose, gaze ray and hands as Paloma events on the simulator's HID channel (visionOS ignores digitizer touches))
 - `visual_baseline.rs` (named screenshot baselines per kind of screen, #4772: the store under the state directory, the text changes between two screens and the picture of the changed pixels)
 - `wake_unlock.rs` (`wake_and_unlock`'s step plan, #2450: wake if off, done if no keyguard, refuse a keyguard an activity shows over, dismiss, then wait out a swipe lock (dismissed twice at most) or type the PIN once SystemUI says the PIN bouncer is on screen (`android_pin_bouncer`), nothing typed if it never shows; `Pin`, never printed; over the `Unlock` trait so it runs on a fake device in `wake_unlock/tests.rs`)

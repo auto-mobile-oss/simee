@@ -325,6 +325,20 @@ pub fn responsible() -> Option<Responsible> {
     }
 }
 
+/// Whether the responsible app holds macOS's Screen & System Audio Recording permission, which
+/// covers audio taps (#4103), read without a prompt; `None` where the host has none or can't say.
+/// `false` says nothing about the narrower System Audio Recording Only, which no public call reads.
+pub fn screen_capture_access() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::avf::screen_capture_access()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn host_responsible() -> Option<Responsible> {
     let me = std::process::id() as i32;
