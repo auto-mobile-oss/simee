@@ -72,7 +72,8 @@ impl Ble {
 }
 
 fn set(r: &Running, characteristic: Uuid, value: &[u8]) -> Result<(), String> {
-    let handle = r.value_handle(&characteristic.to_string()).ok_or_else(|| format!("the peripheral has no characteristic {characteristic}"))?;
+    let handle =
+        r.value_handle(&characteristic.to_string()).ok_or_else(|| format!("the peripheral has no characteristic {characteristic}"))?;
     if r.set_value(handle, value) { Ok(()) } else { Err(format!("characteristic {characteristic} didn't take the value")) }
 }
 
@@ -124,7 +125,11 @@ mod tests {
             name: "Lock".into(),
             services: vec![Service {
                 uuid: "180F".into(),
-                characteristics: vec![Characteristic { uuid: "2A19".into(), properties: vec!["read".into(), "notify".into()], value: "5a".into() }],
+                characteristics: vec![Characteristic {
+                    uuid: "2A19".into(),
+                    properties: vec!["read".into(), "notify".into()],
+                    value: "5a".into(),
+                }],
             }],
             ..Default::default()
         }

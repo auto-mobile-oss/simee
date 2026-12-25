@@ -560,6 +560,7 @@ mod tests {
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
                         include_str!("android_prototype.rs"),
+                        include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),

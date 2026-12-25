@@ -450,7 +450,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                                 Command::Set { characteristic, value } => {
                                     let is = |uuid: &str| sim_core::ble_peripheral::Uuid::parse(uuid) == Ok(characteristic);
                                     let c = ble.services.iter_mut().flat_map(|s| &mut s.characteristics).find(|c| is(&c.uuid));
-                                    c.map(|c| c.value = sim_core::ble_peripheral::to_hex(&value)).ok_or_else(|| "no such characteristic".into())
+                                    c.map(|c| c.value = sim_core::ble_peripheral::to_hex(&value))
+                                        .ok_or_else(|| "no such characteristic".into())
                                 }
                                 Command::Status => Ok(()),
                                 Command::Stop => {

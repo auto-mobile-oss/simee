@@ -51,9 +51,7 @@ impl Command {
                 p.validate()?;
                 Ok(Command::Start(p))
             }
-            ["set", uuid, value @ ..] if value.len() <= 1 => {
-                Command::set(uuid, value.first().copied().unwrap_or_default())
-            }
+            ["set", uuid, value @ ..] if value.len() <= 1 => Command::set(uuid, value.first().copied().unwrap_or_default()),
             ["status"] => Ok(Command::Status),
             ["stop"] => Ok(Command::Stop),
             _ => Err(USAGE.into()),
