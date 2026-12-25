@@ -307,6 +307,39 @@ mod tests {
         assert!(matches!(Running::of(&Weak::new()), Running::Never));
     }
 
+    /// Unmapping is done when the machine has ended, so by then no vCPU may run and nothing be mapped.
+    #[test]
+    fn a_machine_has_not_ended_while_a_vcpu_runs_and_lets_go_of_what_was_mapped() {
+        let ram = Arc::new(GuestRam::new(0, 1 << 20).expect("ram"));
+        // jmp to itself
+        ram.write(0x100, &[0xeb, 0xfe]).expect("in RAM");
+        let hv = Hypervisor::new(1, Engine::Interpret);
+        hv.map_ram(&ram).expect("a machine");
+        let machine = hv.machine().expect("it is there").clone();
+        let mut state = CpuState::reset(true);
+        (state.rip, state.seg[seg::CS].base) = (0x100, 0);
+        machine.set_boot_state(state).expect("it hasn't run");
+        let blob = Arc::new(GuestRam::new(0, 0x4000).expect("ram"));
+        let owner = Arc::new(RamRange::new(blob, 0, 0x4000).expect("in RAM"));
+        let owner_left = Arc::downgrade(&owner);
+        machine.map_host(owner, 0x1000_0000).expect("nothing is there");
+
+        let left = Arc::downgrade(&machine);
+        let board = Board { cpus: Arc::new(Cpus::new(Bus::new(), 1, Arc::new(Nothing))), doorbells: Vec::new(), eoi: Arc::new(|_| ()) };
+        let vcpu = std::thread::spawn(move || machine.run(0, &board).expect("it runs once"));
+        drop(hv);
+        let Running::Yes(machine) = Running::of(&left) else { panic!("a vCPU runs") };
+        assert_eq!(owner_left.strong_count(), 1);
+        while !vcpu.is_finished() {
+            machine.stop();
+            std::thread::yield_now();
+        }
+        assert_eq!(vcpu.join().expect("no panic"), End::Stopped);
+        drop(machine);
+        assert!(matches!(Running::of(&left), Running::Ended));
+        assert_eq!(owner_left.strong_count(), 0);
+    }
+
     #[test]
     fn a_doorbell_is_rung_and_other_stores_reach_the_device() {
         let device = Arc::new(Device::default());
