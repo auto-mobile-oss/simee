@@ -12,7 +12,7 @@
 //! | `0x8000` | data, supervisor only |
 //! | `0xf000` | data, before the end of what 16 bits address |
 //! | `0x7fff_ffff_f000` | data, before the end of the canonical addresses |
-//! | `0xffff_8000_0000_0000` up | all physical memory, supervisor only: the monitor's view |
+//! | `0xffff_9000_0000_0000` up | all physical memory, supervisor only: the monitor's view |
 //! | `0xffff_8080_0000_0000` | the slot's control page, supervisor only ([`FRAME`]) |
 //!
 //! Nothing else is mapped, and only code can be executed.
@@ -53,8 +53,9 @@ impl Ram for Vec<u8> {
 }
 
 pub const PAGE: u64 = 0x1000;
-/// Where physical address 0 is for the monitor.
-pub const HIGH: u64 = 0xffff_8000_0000_0000;
+/// Where physical address 0 is for the monitor. Not at the first canonical address of the upper half, which
+/// cases like to reach.
+pub const HIGH: u64 = 0xffff_9000_0000_0000;
 pub const MONITOR: u64 = HIGH + 0x1000;
 pub const STUBS: u64 = HIGH + 0x2000;
 const IDT: u64 = HIGH + 0x3000;
@@ -318,9 +319,9 @@ pub fn build<R: Ram>(ram: &mut R, slots: u64) {
         ram.set_word(slot + PML4 + 8 * 255, (slot + PDPT) | table);
         ram.set_word(slot + PDPT + 8 * 511, (slot + PD) | table);
         ram.set_word(slot + PD + 8 * 511, (slot + PT) | table);
-        ram.set_word(slot + PML4 + 8 * 256, HIGH_PDPT | PRESENT | WRITABLE | ACCESSED);
+        ram.set_word(slot + PML4 + 8 * (HIGH >> 39 & 511), HIGH_PDPT | PRESENT | WRITABLE | ACCESSED);
         let [pdpt, pd, pt] = FRAME_TABLES.map(|t| slot + t);
-        for (entry, to) in [(slot + PML4 + 8 * 257, pdpt), (pdpt, pd), (pd, pt)] {
+        for (entry, to) in [(slot + PML4 + 8 * (FRAME >> 39 & 511), pdpt), (pdpt, pd), (pd, pt)] {
             ram.set_word(entry, to | PRESENT | WRITABLE | ACCESSED);
         }
         ram.set_word(pt, slot | PRESENT | ACCESSED);

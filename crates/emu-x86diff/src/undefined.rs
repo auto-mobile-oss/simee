@@ -12,6 +12,18 @@ pub struct Undefined {
     pub flags: u64,
     /// By general register.
     pub gpr: [u64; 16],
+    /// What it stored.
+    pub memory: bool,
+}
+
+impl Undefined {
+    fn or(self, other: Undefined) -> Undefined {
+        Undefined {
+            flags: self.flags | other.flags,
+            gpr: std::array::from_fn(|n| self.gpr[n] | other.gpr[n]),
+            memory: self.memory | other.memory,
+        }
+    }
 }
 
 const ALL: u64 = CF | PF | AF | ZF | SF | OF;
@@ -86,10 +98,11 @@ pub fn by(insn: &Insn, cl: Option<u8>) -> Undefined {
     out
 }
 
-/// The destination's low `bits` are undefined, when it is a register.
+/// The destination's low `bits` are undefined.
 fn forget(out: &mut Undefined, insn: &Insn, bits: u32) {
-    if let Some(Operand::Reg(r)) = insn.operand(0) {
-        out.gpr[r.number()] |= if bits >= 64 { u64::MAX } else { (1 << bits) - 1 };
+    match insn.operand(0) {
+        Some(Operand::Reg(r)) => out.gpr[r.number()] |= if bits >= 64 { u64::MAX } else { (1 << bits) - 1 },
+        _ => out.memory = true,
     }
 }
 
@@ -106,26 +119,23 @@ fn defines(insn: &Insn, undefined: u64) -> u64 {
 }
 
 /// What may differ when `case` ended at `rip`: 1 past the `int3` when `ran_out`, else the instruction that
-/// faulted. After a branch only the registers would tell which instructions ran, so it is everything any
-/// of them may have left.
+/// faulted. A branch may have led there as well, and only the registers would tell: with one, it is
+/// everything any of the instructions before it may have left too.
 pub fn after(case: &Case, rip: u64, ran_out: bool) -> Undefined {
     let end = if ran_out { rip.wrapping_sub(1) } else { rip };
-    let insns = case.instructions();
     let mut now = Undefined::default();
     let mut left = Undefined::default();
-    for (n, insn) in insns.iter().enumerate() {
+    for (n, insn) in case.instructions().iter().enumerate() {
         if insn.pc() == end {
-            return now;
+            return now.or(left);
         }
         let new = by(insn, (n == 0).then_some(case.gpr[1] as u8));
-        now.flags = now.flags & !defines(insn, new.flags) | new.flags;
-        now.gpr.iter_mut().zip(new.gpr).for_each(|(a, b)| *a |= b);
+        now = Undefined { flags: now.flags & !defines(insn, new.flags), ..now }.or(new);
         if insn.ends_block() {
-            left.flags |= now.flags;
-            left.gpr.iter_mut().zip(now.gpr).for_each(|(a, b)| *a |= b);
+            left = left.or(now);
         }
     }
-    if end == case.end() { now } else { left }
+    if end == case.end() { now.or(left) } else { left }
 }
 
 /// Whether an instruction could use what an earlier one left undefined: such a case has no right answer.
@@ -139,7 +149,7 @@ pub fn is_used(insns: &[Insn]) -> bool {
         }
         let new = by(insn, None);
         undefined = undefined & !defines(insn, new.flags) | new.flags;
-        registers |= new.gpr != [0; 16];
+        registers |= new.gpr != [0; 16] || new.memory;
     }
     false
 }
@@ -178,7 +188,9 @@ mod tests {
         assert_eq!(flags(&[0xc1, 0xc0, 2], None), OF);
         // shld ax, cx, 17: the destination as well.
         let insn = case(&[0x66, 0x0f, 0xa4, 0xc8, 17]).instructions()[0];
-        assert_eq!(by(&insn, None), Undefined { flags: ALL, gpr: std::array::from_fn(|n| if n == 0 { 0xffff } else { 0 }) });
+        assert_eq!(by(&insn, None), Undefined { flags: ALL, gpr: std::array::from_fn(|n| if n == 0 { 0xffff } else { 0 }), memory: false });
+        // shld [rax], cx, 17
+        assert!(by(&case(&[0x66, 0x0f, 0xa4, 0x08, 17]).instructions()[0], None).memory);
     }
 
     /// iced's table agrees, wherever the answer doesn't depend on a count.
@@ -207,6 +219,26 @@ mod tests {
         }
     }
 
+    /// The interpreter's list was written apart from this one: they agree on every form, with every count.
+    #[test]
+    fn the_interpreters_list_is_the_same() {
+        use crate::forms::{Group, forms};
+        use crate::generate::{Generator, group_of};
+        let mut seen = 0;
+        for mode in [Mode::Bits64, Mode::Bits32, Mode::Bits16] {
+            let generator = Generator::new(mode, &[Group::Integer]);
+            for &form in forms(mode).keys().filter(|f| group_of(**f) == Some(Group::Integer)) {
+                for case in (0..200).filter_map(|seed| generator.case(form, seed)) {
+                    let insn = case.instructions()[0];
+                    let theirs = emu_x86interp::undefined_flags_in(&case.state(0), &insn);
+                    assert_eq!(by(&insn, Some(case.gpr[1] as u8)).flags, theirs, "{:?}: {case}", insn.form());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100_000, "{seen}");
+    }
+
     #[test]
     fn a_later_instruction_defines_flags_again_only_if_it_ran() {
         // and eax, ecx; add eax, ecx; mov eax, [0]
@@ -219,6 +251,9 @@ mod tests {
         // and eax, ecx; jz +0x40: where a branch went says nothing.
         let branch = self::case(&[0x21, 0xc8, 0x74, 0x40, 0x01, 0xc8]);
         assert_eq!(after(&branch, branch.at + 0x45, true).flags, AF);
+        // and eax, ecx; loop to the end; add eax, ecx: the loop may skip the add.
+        let skips = self::case(&[0x21, 0xc8, 0xe2, 0x02, 0x01, 0xc8]);
+        assert_eq!(after(&skips, skips.end() + 1, true).flags, AF);
         // and eax, ecx; lahf
         assert!(is_used(&self::case(&[0x21, 0xc8, 0x9f]).instructions()));
         // bsf eax, ecx; nop: what it left in eax might be used.

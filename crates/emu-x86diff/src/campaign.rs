@@ -66,6 +66,18 @@ pub struct Failure {
     pub second: Outcome,
 }
 
+impl Failure {
+    /// The instruction to blame, which is the last left, and what it got wrong.
+    pub fn kind(&self) -> String {
+        let to_blame = self.case.instructions().last().map(|i| i.form());
+        let name = to_blame.map_or_else(|| "nothing".into(), |f| format!("{f:?}"));
+        let first = self.differences.first().map_or("nothing", |d| d.what.as_str());
+        let vector = |o: &Outcome| end_name(&o.end);
+        let ends = if first == "end" { format!(": {} and {}", vector(&self.first), vector(&self.second)) } else { String::new() };
+        format!("{name}, {first}{ends}")
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{:?} in {}-bit code, seed {:#x}", self.form, self.mode.bits(), self.seed)?;
@@ -115,8 +127,17 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // One mistake shows in many forms' cases: a few of each kind are enough to read.
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
         for failure in &self.failures {
-            writeln!(f, "{failure}")?;
+            let n = kinds.entry(failure.kind()).or_default();
+            *n += 1;
+            if *n <= 3 {
+                writeln!(f, "{failure}")?;
+            }
+        }
+        for (kind, n) in &kinds {
+            writeln!(f, "{n} of {kind}")?;
         }
         let seconds = self.elapsed.as_secs_f64();
         let rate = self.cases as f64 / seconds.max(1e-9);
@@ -151,7 +172,7 @@ pub fn covered(plan: &Plan) -> Vec<(Mode, Form)> {
 }
 
 /// Why a case has no answer to compare, for a pair of engines: a known difference between CPUs, say.
-pub type Skip = dyn Fn(&Case, &Outcome, &Outcome) -> Option<String> + Sync;
+pub type Skip = dyn Fn(&Case, &Outcome, &Outcome, &[Difference]) -> Option<String> + Sync;
 pub type Make = dyn Fn() -> Result<Box<dyn Engine>, String> + Sync;
 
 /// Runs the plan. An engine that can't be made is an error.
@@ -233,7 +254,7 @@ fn one_form(plan: &Plan, generator: &Generator, mode: Mode, form: Form, a: &mut 
             if differences.is_empty() {
                 continue;
             }
-            if let Some(why) = skip(case, x, y) {
+            if let Some(why) = skip(case, x, y, &differences) {
                 *report.skipped.entry(why).or_default() += 1;
                 continue;
             }
@@ -262,8 +283,12 @@ fn failure(
     let mut both = |case: &Case| (a.run_one(case), b.run_one(case));
     let mut ask = |case: &Case| {
         let (x, y) = both(case);
-        let none = no_answer(&x, &y).is_some() || skip(case, &x, &y).is_some();
-        if none { None } else { compare(case, &x, &y).into_iter().next().map(|d| d.what) }
+        if no_answer(&x, &y).is_some() {
+            return None;
+        }
+        let differences = compare(case, &x, &y);
+        let skipped = !differences.is_empty() && skip(case, &x, &y, &differences).is_some();
+        differences.into_iter().next().filter(|_| !skipped).map(|d| d.what)
     };
     // The fewest instructions from the start that differ at all: the last of them is the one to blame, and
     // what it got wrong is what to hold on to. Later ones only make another difference of it.
@@ -278,6 +303,6 @@ fn failure(
 }
 
 /// Nothing is skipped.
-pub fn all(_: &Case, _: &Outcome, _: &Outcome) -> Option<String> {
+pub fn all(_: &Case, _: &Outcome, _: &Outcome, _: &[Difference]) -> Option<String> {
     None
 }

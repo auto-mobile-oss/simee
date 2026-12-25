@@ -61,7 +61,9 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     add("gsbase", number(first.gs_base), number(second.gs_base));
     fpu(first, second, wide, &mut add);
     let writes = |o: &Outcome| o.writes.iter().map(|(at, b)| format!("{at:x}:{}", hex(b))).collect::<Vec<_>>().join(" ");
-    add("memory", writes(first), writes(second));
+    if !ignore.memory {
+        add("memory", writes(first), writes(second));
+    }
     add("ports", format!("{:x?}", first.ports), format!("{:x?}", second.ports));
     if let (Some(a), Some(b)) = (&first.system, &second.system)
         && a != b

@@ -16,6 +16,7 @@ x86-64 Linux with `/dev/kvm`.
 - `interpreter.rs` (simee's interpreter as an engine)
 - `kvm.rs` (the real CPU as an engine: batches of cases in one VM entry; x86-64 Linux only)
 - `layout.rs` (the guest's memory: page tables, GDT, IDT, TSS and a slot for each case)
+- `leeway.rs` (what the manuals leave to each CPU: orders of faults, wrapping segments, what a fault halfway leaves)
 - `lib.rs` (what the crate is)
 - `main.rs` (`x86-diff`, the command line)
 - `monitor.rs` (the ring 0 program that enters each case and writes down how it ended)

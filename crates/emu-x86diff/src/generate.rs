@@ -163,7 +163,7 @@ fn registers(case: &mut Case, rng: &mut Rng) {
     if !wide && !case.kernel && rng.chance(8) {
         use selector as s;
         let n = rng.below(4) as usize;
-        case.data[n] = rng.pick(&[s::USER_SMALL, s::USER_DOWN, s::USER_READ_ONLY, 0, 3]);
+        case.data[n] = rng.pick(&[s::USER_SMALL, s::USER_DOWN, s::USER_READ_ONLY, 0]);
     }
 }
 
@@ -452,6 +452,13 @@ fn operands(case: &mut Case, insn: &Insn, chosen: &mut Chosen, rng: &mut Rng) {
         floats(case, rng);
     }
     let sp = if case.mode == Mode::Bits16 { case.gpr[4] & 0xffff } else { case.gpr[4] };
+    if matches!(insn.op(), Op::Rdmsr | Op::Wrmsr) {
+        // SYSENTER's three, EFER, STAR to FMASK, the bases, PAT, and one that no CPU has. Others count time or say
+        // which host this is.
+        let list = [0x174, 0x175, 0x176, 0xc000_0080, 0xc000_0081, 0xc000_0082, 0xc000_0083, 0xc000_0084];
+        let more = [0xc000_0100, 0xc000_0101, 0xc000_0102, 0x277, 0x1234_5678];
+        case.gpr[1] = if rng.chance(60) { rng.pick(&list) } else { rng.pick(&more) };
+    }
     let near = |o: Option<Operand>| matches!(o, Some(Operand::Reg(_) | Operand::Mem(_)));
     if insn.rep() || insn.repne() {
         if !chosen.has(1) {

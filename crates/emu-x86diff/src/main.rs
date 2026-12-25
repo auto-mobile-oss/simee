@@ -15,6 +15,14 @@ use simee_emu_x86diff::campaign::Plan;
 use simee_emu_x86diff::forms::Group;
 
 fn main() -> ExitCode {
+    // An instruction the interpreter doesn't have yet is counted in the report, not told each time.
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let text = panic.payload().downcast_ref::<String>();
+        if !text.is_some_and(|t| t.starts_with("not implemented: ")) {
+            usual(panic);
+        }
+    }));
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
@@ -81,6 +89,7 @@ mod real {
     use simee_emu_x86diff::generate::Generator;
     use simee_emu_x86diff::interpreter::Interpreter;
     use simee_emu_x86diff::kvm::{Kvm, host_cpu};
+    use simee_emu_x86diff::leeway::leeway;
     use simee_emu_x86diff::outcome::End;
 
     fn kvm() -> Result<Kvm, String> {
@@ -94,7 +103,7 @@ mod real {
         let interpreter = move || Ok(Box::new(Interpreter::new(bits)) as Box<dyn Engine>);
         let report = match with {
             "kvm" => campaign::run(plan, &real, &real, &campaign::all)?,
-            "interpreter" => campaign::run(plan, &real, &interpreter, &campaign::all)?,
+            "interpreter" => campaign::run(plan, &real, &interpreter, &leeway)?,
             _ => return Err(format!("no engine {with}")),
         };
         println!("{report}");

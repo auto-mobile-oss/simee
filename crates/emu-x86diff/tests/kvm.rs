@@ -221,7 +221,9 @@ fn one_instruction_at_a_time_is_the_same() {
             .map(|inner| Box::new(Planted { inner, bug: |_: &Insn, _: &Case, _: &mut Outcome| {} }) as Box<dyn Engine>)
             .map_err(|e| e.to_string())
     };
-    let plan = Plan { groups: vec![Group::Integer], cases: 6, threads: 4, ..Plan::default() };
+    // Not 16-bit code: each entry would clear the half of ESP above SP again.
+    let modes = vec![Mode::Bits64, Mode::Bits32];
+    let plan = Plan { modes, groups: vec![Group::Integer], cases: 12, threads: 4, ..Plan::default() };
     let report = campaign::run(&plan, &real, &steps, &campaign::all).expect("both engines");
     println!("{report}");
     assert!(report.failures.is_empty());
