@@ -167,6 +167,33 @@ fn no_alert_is_a_quiet_report_after_one_read() {
     assert!(io.slept.is_empty() && io.pressed.is_empty());
 }
 
+/// iOS's contacts prompt (#4854): "Continue" only opens a second page, which another process puts up
+/// about a second later.
+#[test]
+fn a_prompt_with_a_second_page_is_answered_to_the_end() {
+    let mut first = permission(0);
+    first.title = Some("Allow “Ask” to access your contacts?".into());
+    first.buttons = vec![button("no", "Don’t Allow", ButtonKind::Deny, 0), button("go", "Continue", ButtonKind::Allow, 0)];
+    first.buttons[1].id = Some("kTCCServiceAddressBook-learn-more-button".into());
+    let mut second = permission(0);
+    second.title = Some("How do you want to share contacts?".into());
+    second.buttons = vec![button("some", "Select Contacts", ButtonKind::Other, 0), button("all", "Share All", ButtonKind::Allow, 0)];
+    let page = |a: &Alert| Ok(Some(a.clone()));
+    // Two reads that agree; the page on its way out, then nothing for a while; the second page.
+    let mut reads = vec![page(&first), page(&first), page(&first), Ok(None), Ok(None), Ok(None)];
+    let gone = reads.clone();
+    reads.extend([page(&second), page(&second), page(&second), Ok(None)]);
+    let mut io = Script::new(reads);
+    let r = run(Phase::After, &policy(Mode::Allow), &mut io);
+    assert_eq!(io.pressed, ["Continue", "Share All"]);
+    assert!(r.warnings.is_empty() && r.answered.len() == 2, "{:?}", r.warnings);
+
+    let mut io = Script::new(gone);
+    let r = run(Phase::After, &policy(Mode::Allow), &mut io);
+    assert_eq!(io.pressed, ["Continue"]);
+    assert!(r.warnings.len() == 1 && r.warnings[0].contains("second page"), "{:?}", r.warnings);
+}
+
 #[test]
 fn an_alert_is_pressed_once_two_reads_agree_and_the_next_read_finds_none() {
     // First read: the dialog sliding in (x moves); the second and third agree; then it is gone.

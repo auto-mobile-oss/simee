@@ -987,3 +987,21 @@ fn a_press_goes_to_the_apps_activation_point_unless_something_covers_it() {
     // Its point is under the bar, so the press goes where the row shows, as without one.
     assert_eq!(at(1, Some((0.5, 1.0))), at(1, None));
 }
+
+/// Control Center open over an app (#4856): its window is above the app's, has the focus, and
+/// takes every touch, also where it draws nothing the reader lists.
+#[test]
+fn control_center_is_above_the_app_and_covers_it() {
+    let mut o = with_springboard(app(vec![row(0, 800, 200)], false));
+    let cc = o.windows.last().expect("a window").clone();
+    let power = boxed(Role::Button, "Power", "cc/power", (1005, 69, 87, 87), vec![]);
+    let root = boxed(Role::Group, "", "com.apple.springboard/SBControlCenterWindow[0]", (0, 0, 1206, 2622), vec![power]);
+    o.windows.push(Window { class: Some("SBControlCenterWindow".into()), root, ..cc });
+    let open = o.windows.len() - 1;
+    let order = crate::ios_wire::window_ids(&o);
+    assert_eq!(order[0].0, open, "topmost");
+    let id = order.iter().find(|&&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+    let c = covered_by(press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0));
+    assert_eq!(c.label.as_deref(), Some("Power"), "{c:?}");
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
+}
