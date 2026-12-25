@@ -7,13 +7,12 @@
 use std::ops::Range;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{Acquire, Release};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use emu_x86gen::{Key, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, find_point, line_mask, page_piece};
 
 use crate::books::{Books, Exit, New, pack};
-use crate::known::Known;
 use crate::lines::Lines;
 use crate::table::Table;
 use crate::{Exclusive, Grace, Host, Inside, Waiting};
@@ -98,8 +97,6 @@ pub struct Cache {
     table: Table,
     lines: Lines,
     books: Mutex<Books>,
-    /// [`Books::losses`].
-    losses: Arc<AtomicU64>,
     /// See [`Cache::removals`].
     removals: AtomicU64,
     cpus: usize,
@@ -143,8 +140,7 @@ impl Cache {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
         let books = Books::new(Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
-        let losses = books.losses.clone();
-        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), losses, removals: AtomicU64::new(0), cpus })
+        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), removals: AtomicU64::new(0), cpus })
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -155,18 +151,6 @@ impl Cache {
     /// have been given out: such a page's blocks have no [`Unit::outer`], and no other page links to them.
     pub fn page(&self, key: &Key) -> Option<PageId> {
         self.books().page(pack(key)?)
-    }
-
-    /// [`Cache::page`], which most often `known` answers: numbers this vCPU got here before, while no page has lost its own.
-    pub fn page_known(&self, known: &mut Known, key: &Key) -> Option<PageId> {
-        // Before the question, so that a number that is lost after the answer is known to be.
-        known.start(self.losses.load(Acquire));
-        let page = pack(key)?.page();
-        known.get(page).or_else(|| {
-            let id = self.page(key)?;
-            known.set(page, id);
-            Some(id)
-        })
     }
 
     /// Takes no lock.

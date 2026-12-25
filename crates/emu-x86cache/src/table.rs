@@ -111,13 +111,6 @@ pub struct Writer {
     spill: Vec<u32>,
 }
 
-impl Writer {
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.blocks
-    }
-}
-
 type Entry = (Packed, Block);
 
 fn pack(b: Block) -> u64 {
@@ -128,26 +121,15 @@ fn unpack(v: u64) -> Block {
     Block { id: BlockId((v >> 32) as u32), entry: v as u32 & !1 }
 }
 
-impl Slot {
-    fn fill(&self, key: Packed, block: Block) {
-        self.pc.store(key.pc, Relaxed);
-        self.place.store(key.place, Relaxed);
-        self.block.store(pack(block), Relaxed);
-    }
-
-    /// For writers.
-    fn get(&self) -> Option<Entry> {
-        let v = self.block.load(Relaxed);
-        (v & 1 == 1).then(|| (Packed { pc: self.pc.load(Relaxed), place: self.place.load(Relaxed) }, unpack(v)))
-    }
-}
-
 impl Bucket {
-    /// Stops at the block. Which slot it is in can't be predicted, but it is most often one of the first two, and to look at the others
-    /// is to wait for the bucket's second line.
+    /// Looks at every slot: which one it is can't be predicted, and a wrong guess costs more.
     fn find(&self, key: Packed) -> Option<Block> {
-        let holds = |s: &&Slot| s.pc.load(Relaxed) == key.pc && s.place.load(Relaxed) == key.place && s.block.load(Relaxed) & 1 == 1;
-        self.slots.iter().find(holds).map(|s| unpack(s.block.load(Relaxed)))
+        let found = self.slots.iter().fold(0, |found, s| {
+            let v = s.block.load(Relaxed);
+            let hit = (s.pc.load(Relaxed) == key.pc) & (s.place.load(Relaxed) == key.place);
+            found | if hit { v } else { 0 }
+        });
+        (found & 1 == 1).then(|| unpack(found))
     }
 
     fn fill(&self, entries: &[Entry]) {
@@ -156,21 +138,17 @@ impl Bucket {
                 s.block.store(0, Relaxed);
                 continue;
             };
-            s.fill(*key, *block);
+            s.pc.store(key.pc, Relaxed);
+            s.place.store(key.place, Relaxed);
+            s.block.store(pack(*block), Relaxed);
         }
     }
 
     fn entries(&self) -> impl Iterator<Item = Entry> {
-        self.slots.iter().filter_map(Slot::get)
-    }
-
-    /// Runs `f`, which changes a slot of this home bucket or of its spill buckets, all of which it keeps.
-    fn edit(&self, f: impl FnOnce()) {
-        let head = self.head.load(Relaxed);
-        self.head.store(head.wrapping_add(1 << 32), Relaxed);
-        fence(Release);
-        f();
-        self.head.store(head.wrapping_add(2 << 32), Release);
+        self.slots.iter().filter_map(|s| {
+            let v = s.block.load(Relaxed);
+            (v & 1 == 1).then(|| (Packed { pc: s.pc.load(Relaxed), place: s.place.load(Relaxed) }, unpack(v)))
+        })
     }
 
     fn next(&self) -> Option<usize> {
@@ -238,12 +216,7 @@ impl Table {
     /// Adds a block, whose key isn't in the table.
     pub fn insert(&self, w: &mut Writer, key: Packed, block: Block) {
         let buckets = self.buckets.load(Relaxed);
-        let i = Self::index(key.hash(), buckets);
-        let home = self.home.make(i);
-        match home.slots.iter().find(|s| s.block.load(Relaxed) & 1 == 0) {
-            Some(empty) => home.edit(|| empty.fill(key, block)),
-            None => self.change(w, i, |all| all.push((key, block))),
-        }
+        self.change(w, Self::index(key.hash(), buckets), |all| all.push((key, block)));
         w.blocks += 1;
         if w.blocks > buckets as usize * LOAD && (buckets as usize) < self.home.capacity() {
             self.grow(w, buckets);
@@ -253,60 +226,14 @@ impl Table {
     /// Takes the block `id` out, if `key` is its.
     pub fn remove(&self, w: &mut Writer, key: Packed, id: BlockId) {
         let i = Self::index(key.hash(), self.buckets.load(Relaxed));
-        let home = self.home.make(i);
         let mut gone = 0;
-        if home.next().is_none() {
-            if let Some(s) = home.slots.iter().find(|s| s.get().is_some_and(|(k, b)| k == key && b.id == id)) {
-                home.edit(|| s.block.store(0, Relaxed));
+        self.change(w, i, |all| {
+            if let Some(at) = all.iter().position(|(k, b)| *k == key && b.id == id) {
+                all.swap_remove(at);
                 gone = 1;
             }
-        } else {
-            // One from a spill bucket takes its place.
-            self.change(w, i, |all| {
-                if let Some(at) = all.iter().position(|(k, b)| *k == key && b.id == id) {
-                    all.swap_remove(at);
-                    gone = 1;
-                }
-            });
-        }
+        });
         w.blocks -= gone;
-    }
-
-    /// Has the CPU fetch these keys' buckets, which are to be changed next: all at once, where each change would wait for its own.
-    pub fn touch(&self, keys: impl Iterator<Item = Packed>) {
-        let buckets = self.buckets.load(Relaxed);
-        let heads = keys.filter_map(|k| self.home.get(Self::index(k.hash(), buckets))).fold(0, |all, b| all ^ b.head.load(Relaxed));
-        std::hint::black_box(heads);
-    }
-
-    #[cfg(test)]
-    /// Puts `block` in the place of the key's. A lookup finds one or the other.
-    pub fn replace(&self, _: &mut Writer, key: Packed, block: Block) {
-        let home = self.home.make(Self::index(key.hash(), self.buckets.load(Relaxed)));
-        let mut next = Some(home);
-        while let Some(b) = next {
-            if let Some(s) = b.slots.iter().find(|s| s.get().is_some_and(|(k, _)| k == key)) {
-                return home.edit(|| s.fill(key, block));
-            }
-            next = b.next().map(|i| self.spill.make(i));
-        }
-    }
-
-    #[cfg(test)]
-    /// Takes out all that `keep` is false for.
-    pub fn retain(&self, w: &mut Writer, keep: impl Fn(Block) -> bool) {
-        for i in 0..self.buckets.load(Relaxed) as usize {
-            let home = self.home.make(i);
-            if home.next().is_some() || !home.entries().all(|(_, b)| keep(b)) {
-                let mut gone = 0;
-                self.change(w, i, |all| {
-                    gone = all.len();
-                    all.retain(|&(_, b)| keep(b));
-                    gone -= all.len();
-                });
-                w.blocks -= gone;
-            }
-        }
     }
 
     /// Bucket `n` takes the blocks from its parent that belong to it.
