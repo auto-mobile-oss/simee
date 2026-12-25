@@ -82,7 +82,9 @@ jobs:
             libxcb1 libxcb-shm0 libwayland-client0 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1 \
             linux-tools-common "linux-tools-$(uname -r)"
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          echo "PERF_BIN=$(find /usr/lib/linux-tools* -name perf | head -1)" >> "$GITHUB_ENV"
+          for p in /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf; do [ ! -x "$p" ] || break; done
+          "$p" --version
+          echo "PERF_BIN=$p" >> "$GITHUB_ENV"
       - name: Provision
         run: |
           target/release/emu -provision 36 -tag default -abi x86_64
