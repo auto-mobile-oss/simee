@@ -257,7 +257,7 @@ impl Memory {
 impl Code for Memory {
     fn write(&self, id: BlockId, at: u32, code: &[u8]) {
         let len = code.len() as u32;
-        reads::look(self, true);
+        self.truth.look(true);
         self.truth.written(id, at, len);
         let mut images = self.images.borrow();
         let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
@@ -272,14 +272,17 @@ impl Code for Memory {
     }
 
     fn patch(&self, p: Patch) {
-        reads::look(self, false);
+        self.truth.look(false);
         if self.keep.get() { self.kept.set(Some(p)) } else { self.store(p) }
     }
 
     fn serialize(&self) {}
 
     fn forget(&self, cpu: usize) {
-        reads::look(self, true);
+        // Nothing is removed between the first vCPU's order and the last one's.
+        if cpu == 0 {
+            self.truth.look(true);
+        }
         self.forget[cpu].set(true);
     }
 

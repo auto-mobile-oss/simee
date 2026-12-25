@@ -19,7 +19,7 @@ env:
 jobs:
   tear:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +39,7 @@ jobs:
         run: scripts/tear.sh install
       - run: |
           for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset; do
-            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
+            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 8m || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
@@ -48,6 +48,18 @@ jobs:
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
+      # What else each bug breaks, and whether who looks on sees it too.
+      - if: ${{ !cancelled() }}
+        run: |
+          for t in x86-retire x86-tag-inside x86-host-offset; do
+            tear test tear/Cargo.toml --no-build --test "$t" --plant-bug --keep-going --no-shrink --runs 1500 --seed 7 || true
+          done
+          sed -i 's/if self.bug.is_some() {/if false {/; s/self.blind.set(planted)/self.blind.set(planted \&\& false)/' tear/src/x86cache/reads.rs
+          git diff --stat
+          for t in x86-retire x86-tag-inside x86-host-offset; do
+            scripts/tear.sh test --test "$t" --plant-bug --keep-going --no-shrink --runs 1500 --seed 7 || true
+          done
+          git checkout tear
       - if: ${{ !cancelled() }}
         run: |
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log

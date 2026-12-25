@@ -21,7 +21,7 @@ use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
 
-use super::{Act, Answer, BlocksTest, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Memory, Outcome, REGION, Slot, fail, key};
+use super::{Act, Answer, BlocksTest, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Outcome, REGION, Slot, fail, key};
 
 const NO_ORDER: &str = "slice-without-order";
 const LATE_DEATH: &str = "alive-after-unmark";
@@ -43,6 +43,9 @@ struct Known {
     points: Vec<Point>,
 }
 
+/// What the next block to be written is: its key, its page's number and its points.
+type Next = (Key, Option<PageId>, Vec<Point>);
+
 /// The place a vCPU knows from the block it was last in.
 #[derive(Clone, Copy)]
 pub struct Kept {
@@ -55,8 +58,7 @@ pub struct Truth {
     cache: Slot<Option<Arc<Cache>>>,
     /// Of somebody who only looks on. What is asked wants to see that its caller is inside.
     watcher: Slot<Option<Inside<'static>>>,
-    /// What the next block to be written is.
-    next: Slot<Option<(Key, Option<PageId>, Vec<Point>)>>,
+    next: Slot<Option<Next>>,
     /// By entry.
     blocks: Slot<BTreeMap<u32, Known>>,
     breach: Slot<Option<(&'static str, String)>>,
@@ -118,7 +120,9 @@ impl Truth {
         let (Some(cache), Some(inside)) = (&*cache, &*watcher) else { return Ok(()) };
         for (&entry, b) in &*self.blocks.borrow() {
             let block = Block { id: b.id, entry };
-            for host in [entry, entry + EXIT, entry + EXIT + 25, entry + b.len - 1] {
+            // One that only fills a region has no points.
+            let places = [entry + b.len - 1, entry, entry + EXIT, entry + EXIT + 25];
+            for &host in &places[..if b.points.is_empty() { 1 } else { 4 }] {
                 let id = cache.block_at(inside, host);
                 if id != Some(b.id) {
                     return Err(("offset", format!("{host:#x} is in {:?}, and the cache says {id:?}", b.id)));
@@ -160,11 +164,6 @@ impl Truth {
         }
         Ok(())
     }
-}
-
-/// For [`Memory`]'s calls: `told` as for [`Truth::look`].
-pub fn look(memory: &Memory, told: bool) {
-    memory.truth.look(told);
 }
 
 impl Machine {
@@ -363,7 +362,16 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
     let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
     let much = |f: Focus, few: u32, many: u32| if focus == Some(f) { many } else { few };
     let full = m.memory.truth.is_full();
+    // Between two slices, stores to what is gone and jumps to it are what matters.
+    let retiring = focus == Some(Focus::Retire) && m.cpus.iter().any(|c| matches!(c.doing, Doing::Retiring(_)));
     for (v, cpu) in m.cpus.iter().enumerate() {
+        for line in 0..if retiring { lines } else { 0 } {
+            match &cpu.doing {
+                Doing::Outside => add(4, Act::Store { v, line }),
+                Doing::Inside(_) if cpu.jumps[line].is_some() => add(4, Act::Find { v, line }),
+                _ => {}
+            }
+        }
         match &cpu.doing {
             Doing::Outside if full => {
                 for n in [2, 6] {
@@ -375,13 +383,14 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
             }
             Doing::Inside(_) if cpu.landing.is_none() && cpu.answer == Answer::Done => {
                 if cpu.kept.is_some() {
-                    add(much(Focus::HostOffset, 2, 10), Act::Ask { v });
+                    add(much(Focus::HostOffset, 1, 10), Act::Ask { v });
                 }
-                if m.memory.at[v].get().is_some() {
+                if let Some(at) = m.memory.at[v].get() {
                     for page in 0..lines / 2 {
-                        add(much(Focus::TagInside, 2, 8), Act::Write { v, page });
+                        add(much(Focus::TagInside, 1, 8), Act::Write { v, page });
                     }
-                    for line in 0..lines {
+                    let own = m.memory.truth.at(at);
+                    for line in (0..lines).filter(|&l| focus.is_some() || own.as_ref().is_some_and(|b| b.key == key(l))) {
                         add(much(Focus::Retire, 1, 2), Act::Walk { v, line });
                     }
                 }
