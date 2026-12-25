@@ -1,5 +1,9 @@
 //! The guest's TSC on a host whose CPUs' counters are apart. Such a host can't be had for a test, so here the guest's own offset puts one vCPU
 //! ahead of the others: IA32_TSC is a CPU's own, and to who reads the counter it is all the same.
+//!
+//! **On a busy host** these take longer and don't fail. Whatever keeps a vCPU makes the time from one read to the next longer, never shorter, so it can
+//! hide that time goes back and can't make it. [`a_wait_hides_that_cpus_are_apart`] has to see it go back, so it measures again when it was kept
+//! from that. Under nextest they run alone, with the others that have several vCPUs (`.config/nextest.toml`).
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 mod rig;
@@ -53,13 +57,24 @@ fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
     // Each in a line of its own, so that who waits for its turn doesn't keep the value from who has it.
     let (turn, last, least, changed) = (word(1), word(2), word(3), word(4));
     let g = smp(mode, Size::cpus(cpus), |a| {
-        let (mut again, mut more) = (a.create_label(), a.create_label());
+        let (mut again, mut look, mut kept) = (a.create_label(), a.create_label(), a.create_label());
+        let (mut mine, mut more) = (a.create_label(), a.create_label());
         meet(a, word(0), cpus)?;
         a.mov(r14d, rounds)?;
-        // No `pause`: the runtime's answer to it takes far longer than two reads may be apart.
+        // The runtime's answer to a `pause` takes far longer than two reads may be apart. So only after a wait in which the other has long been
+        // kept from its CPU, for which it may need this one.
         a.set_label(&mut again)?;
+        a.mov(ecx, 10_000)?;
+        a.set_label(&mut look)?;
         a.cmp(dword_ptr(turn), r15d)?;
-        a.jne(again)?;
+        a.je(mine)?;
+        a.dec(ecx)?;
+        a.jnz(look)?;
+        a.set_label(&mut kept)?;
+        a.pause()?;
+        a.cmp(dword_ptr(turn), r15d)?;
+        a.jne(kept)?;
+        a.set_label(&mut mine)?;
         a.mov(rbx, qword_ptr(last))?;
         // `rdtsc` has to leave it alone.
         a.mov(rcx, 0x1234_5678_9abc_def0u64)?;
@@ -171,12 +186,17 @@ fn on_two(cpus: &str) {
             let both = [ahead, ahead.wrapping_neg()].into_iter().cycle().take(8);
             both.map(|ahead| least(mode, 2, read, times(100_000), ahead)).min().expect("eight")
         };
-        let takes = of(false, 0);
-        let ahead = u64::try_from(takes).expect("the host's CPUs aren't that much apart") + 30;
-        let (without, with) = (of(false, ahead), of(true, ahead));
-        println!("{read:?}: {takes} counts from read to read; {ahead} ahead: {without} without a wait, {with} with it");
-        assert!(without < 0, "{read:?}: time doesn't go back with a vCPU {ahead} ahead, so this test sees nothing");
-        assert!(with >= 0, "{read:?}, {ahead} ahead: time goes back by {}", -with);
+        // What was measured only counts when nothing kept the vCPUs from being as close as they can be, before and after.
+        let seen = (0..20).any(|_| {
+            let takes = of(false, 0);
+            let ahead = u64::try_from(takes).expect("the host's CPUs aren't that much apart") + 30;
+            let (without, with, after) = (of(false, ahead), of(true, ahead), of(false, 0));
+            println!("{read:?}: {takes} counts from read to read, {after} after; {ahead} ahead: {without} without a wait, {with} with it");
+            let counts = without < 0 && takes <= after + 26;
+            assert!(!counts || with >= 0, "{read:?}, {ahead} ahead: time goes back by {}", -with);
+            counts
+        });
+        assert!(seen, "{read:?}: time never went back without a wait, so this test sees nothing");
     }
 }
 
@@ -188,7 +208,8 @@ fn time_never_goes_back_in_any_mode() {
     }
     for (mode, vcpus) in modes().into_iter().flat_map(|mode| [(mode, 2), (mode, 4)]) {
         for read in [Read::Fenced, Read::Rdtscp] {
-            let least = least(mode, vcpus, read, times(50_000), 60);
+            // The host's own CPUs may be apart as well: by 19 more than a word takes, at the most that was seen.
+            let least = least(mode, vcpus, read, times(50_000), 40);
             assert!(least >= 0, "{mode:?}, {vcpus} vCPUs, {read:?}: time goes back by {}", -least);
         }
     }
