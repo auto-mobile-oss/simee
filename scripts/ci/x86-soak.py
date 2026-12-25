@@ -367,14 +367,15 @@ class Soak:
         said = ""
         for channel in ("stable", "stable", "canary"):
             cmd = [self.emu_bin, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", self.avd]
-            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)]
+            # Where KVM is usable emu fetches QEMU only for who says that the guest won't run on it.
+            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)] + (["-accel", "off"] if self.kind == "qemu" else [])
             got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
             said = got.stdout.decode(errors="replace")
             (self.out / "provision.log").write_text(said)
-            if got.returncode == 0:
+            if got.returncode == 0 and (self.kind != "qemu" or re.search(r"^(have|installed) QEMU ", said, re.M)):
                 return True
             time.sleep(5)
-        self.note("boot", False, 0, f"provision: {last_line(said)}")
+        self.note("boot", False, 0, f"provision: {last_line(said) if got.returncode else 'no QEMU was installed'}")
         return False
 
     def wait_completed(self, limit):
@@ -401,6 +402,8 @@ class Soak:
         ours = dict(ARMS[self.kind])
         if fork := re.search(r"\+(fork\d)", a.arm):
             ours["SIMEE_RENDERER"] = str(Path("bin", fork[1], "lib64").resolve())
+            # emu takes a renderer named this way for a stranger's, and would draw with SwiftShader.
+            cmd += ["-gpu", "lavapipe"]
         env = {**os.environ, **ours}
         print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
@@ -419,9 +422,12 @@ class Soak:
         if held != wanted:
             raise Wrong(f"the arm {a.arm} {'runs' if held else 'does not run'} on KVM")
         # A build of the renderer that emu passed over would be compared with itself.
-        if "SIMEE_RENDERER" in ours and ours["SIMEE_RENDERER"] not in self.path("log").read_text(errors="replace"):
-            self.note("cpu", False, 0, f"emu didn't take the renderer of the arm {a.arm}")
-            raise Wrong(f"the arm {a.arm} runs with another renderer")
+        if "SIMEE_RENDERER" in ours:
+            log = self.path("log").read_text(errors="replace")
+            for sign, what in ((ours["SIMEE_RENDERER"], "renderer"), ("using Lavapipe ICD", "Vulkan driver")):
+                if sign not in log:
+                    self.note("cpu", False, 0, f"emu didn't take the {what} of the arm {a.arm}")
+                    raise Wrong(f"the arm {a.arm} runs with another {what}")
         self.booted += 1
         self.boot_took = took
         self.note("boot", True, took)
