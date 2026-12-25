@@ -372,7 +372,7 @@ impl Machine {
     }
 
     /// No line loses its mark while a vCPU gets to a removed block of it, and hasn't been told to forget it. As it does it serializes, and
-    /// that is what keeps its CPU from bytes it fetched ahead.
+    /// that is what keeps its CPU from bytes it fetched ahead. One that did, and went on in the block it was in, may stay there until it polls.
     fn untold(&self) -> Outcome {
         let lives = |entry: u32| {
             self.memory.truth.at(entry).filter(|b| {
@@ -389,7 +389,8 @@ impl Machine {
             for (entry, line) in jumps.chain(at) {
                 let marked = self.cache.watched(key(line).frame) >> (line % 2) & 1 == 1;
                 let lives = lives(entry).is_some_and(|b| b.key == key(line));
-                if !lives && !marked && !self.memory.forget[v].get() {
+                let told = self.memory.forget[v].get() || self.cpus[v].old == Some(entry);
+                if !lives && !marked && !told {
                     let msg =
                         format!("vCPU {v} gets to the removed block of line {line} at {entry:#x}, isn't told, and nobody watches the line");
                     return Err(fail("untold", msg));
