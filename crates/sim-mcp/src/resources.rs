@@ -1025,7 +1025,7 @@ mod tests {
     #[test]
     fn the_icon_lookup_an_unknown_icon_error_names_is_served() {
         let (fake, all) = (Fake::with_devices(), Toolsets::all());
-        let spec = json!({"id": "p", "root": {"type": "icon", "name": "arrow_bck"}});
+        let spec = json!({"id": "p", "root": {"type": "icon", "name": "arrow_nowhere"}});
         let error = format!("{:?}", sim_prototype::validate_value(&spec, &sim_prototype::ValidationOptions::default()));
         let named = format!("{}?query=<substring>", prototype_guide::ICONS_ALIAS);
         assert!(error.contains(&named), "{error}");
