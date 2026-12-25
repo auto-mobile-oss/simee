@@ -740,7 +740,7 @@ class Soak:
         the page goes on. Stopping a process, or tracing it, has the kernel start its threads' system calls again: whoever slept on
         something that had come true already finds out. Whose restart helps is who had missed it.
         """
-        self.until = min(time.monotonic() + 240, self.end - 20)
+        self.until = min(time.monotonic() + (240 if self.is_root else 360), self.end - 20)
         path, those = self.path(f"{why}-{self.asked}"), {}
 
         def add(title, command, seconds=60):
@@ -752,6 +752,9 @@ class Soak:
         try:
             those = self.those()
             print(f"{why} {self.asked}: {those}", flush=True)
+            if why == "stuck" and not self.is_root:
+                self.anr_stacks(path)
+                return
             if self.hangs >= self.args.looks:
                 # Enough to know the hang again.
                 self.hangs += why == "stuck"
@@ -776,6 +779,22 @@ class Soak:
             self.host_stacks(self.path(f"{why}-{self.asked}.host"))
         except Late as e:
             print(f"{why}: {e}", flush=True)
+
+    def anr_stacks(self, to):
+        """Where a user's build lets no shell trace an app: Android writes its stacks down once a tap has had no answer in time."""
+        entries = "dumpsys dropbox --print data_app_anr"
+        head = re.compile(r"(?m)^(?=\d{4}-\d\d-\d\d \d\d:\d\d:\d\d data_app_anr )")
+        before = len(head.findall(self.shell(entries)))
+        self.shell("input tap 200 400")
+        # 5 s, stretched ten times on a slow CPU, and then as long again to write them.
+        until = min(time.monotonic() + 200, self.until)
+        while time.monotonic() < until:
+            time.sleep(5)
+            said = head.split(self.shell(entries))
+            if len(said) - 1 > before and f"Process: {APP}" in said[-1]:
+                to.write_text(said[-1])
+                return
+        print(f"stuck {self.asked}: Android didn't write down where the app is", flush=True)
 
     def host_stacks(self, to):
         """Where emu's own threads are, the renderer's among them. It stops emu for some seconds, so it comes last."""

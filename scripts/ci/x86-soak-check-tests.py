@@ -158,6 +158,9 @@ class Soak(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("2, told apart below", self.row(out, "**vulkan-order**"))
         self.assertIn("soft 1 of 1 pages", out)
+        # What Android writes down of an app that doesn't respond says it too.
+        (hung / "boot-1.stuck-3").write_text(real("soft-vulkan-order-anr.txt"))
+        self.assertEqual(self.check("soak")[0], 0)
         # Either thread alone is another hang, and so is one that nobody looked into.
         one, two = stacks.split('"Chrome_InProcGp"')
         for other in (one, two, ""):

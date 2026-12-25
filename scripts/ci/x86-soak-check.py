@@ -101,15 +101,15 @@ def once(events):
 
 
 def vulkan_order(text):
-    """Whether `debuggerd -b` of an app shows the deadlock of the guest's Vulkan driver with gfxstream's order of commands.
+    """Whether `debuggerd -b` of an app, or Android's report that it doesn't respond, shows the deadlock of the guest's Vulkan driver with gfxstream's order of commands.
 
     One thread submits and waits for the host's answer with the driver's lock held. Another has the number that the host
     waits for, and waits for that lock before it sends. Both have to be there, in one process.
     """
     for process in re.split(r"(?m)^(?:==== stacks of |-----  ?pid )", text):
-        threads = re.split(r'(?m)^"[^"\n]*" sysTid=', process)[1:]
-        submits = any("::on_vkQueueSubmit" in t and "VkEncoder::vkQueueWaitIdle(" in t and "AddressSpaceStream::" in t for t in threads)
-        holds = any("recursive_mutex::lock(" in t and "DestroyMapping::mapHandles_" in t and "VkEncoder::vk" in t for t in threads)
+        threads = re.split(r'(?m)^"[^"\n]*" ', process)[1:]
+        submits = any("::on_vkQueueSubmit" in t and "VkEncoder::vkQueueWaitIdle" in t and "AddressSpaceStream::" in t for t in threads)
+        holds = any("recursive_mutex::lock" in t and "DestroyMapping::mapHandles_" in t and "VkEncoder::vk" in t for t in threads)
         if submits and holds:
             return True
     return False
