@@ -795,14 +795,15 @@ impl Forget {
     }
 }
 
-/// After the others have answered, nobody reads the page that was there. As a kernel frees one.
+/// After the others have answered, nobody reads the page that was there. As a kernel frees one. Each has read by the next round: a vCPU
+/// that goes from one interrupt to the next would show nothing.
 #[test]
 fn after_a_shootdown_nobody_uses_the_old_page() {
     const CPUS: usize = 4;
     const VA: u64 = 0x1e_0000;
     const FRAMES: u64 = 0x20_0000;
     let rounds = meetings(10_000);
-    let (round, answers, quit, wrong) = (word(0), word(1), word(2), word(3));
+    let (round, answers, quit, wrong, seen) = (word(0), word(1), word(2), word(3), word(5));
     for (mode, how) in modes().into_iter().flat_map(|m| [Forget::Invlpg, Forget::Cr3, Forget::Global, Forget::Invpcid].map(|d| (m, d))) {
         let flags = if matches!(how, Forget::Global) { 0x103 } else { 3 };
         let g = smp(mode, Size::cpus(CPUS), |a| {
@@ -821,6 +822,7 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.iretq()?;
             a.set_label(&mut over)?;
             a.xor(r11d, r11d)?;
+            a.xor(r12d, r12d)?;
             a.test(r15, r15)?;
             a.jnz(ready)?;
             gate(a, FLUSH, handler, 0)?;
@@ -835,28 +837,29 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.mov(r14d, 1)?;
             let mut again = a.create_label();
             a.set_label(&mut again)?;
-            // rbx: this round's frame. One is used again after four rounds, so what says that it is old stays for three.
+            // rbx: this round's frame.
             a.mov(ebx, r14d)?;
-            a.and(ebx, 3)?;
+            a.and(ebx, 1)?;
             a.shl(ebx, 12)?;
             a.mov(qword_ptr(rbx + FRAMES as i32), r14)?;
             a.mov(qword_ptr(round), r14)?;
             a.mov(dword_ptr(answers), 0)?;
+            a.mov(dword_ptr(seen), 0)?;
             a.lea(rax, qword_ptr(rbx + (FRAMES | flags) as i32))?;
             a.mov(qword_ptr(TABLE + (VA >> 12) * 8), rax)?;
             icr(a, 0, 0xc_4000 | u32::from(FLUSH))?;
             how.write(a, byte_ptr(VA))?;
             wait_for(a, answers, CPUS as i32 - 1)?;
-            a.sub(ebx, 0x1000)?;
-            a.and(ebx, 0x3000)?;
+            a.xor(ebx, 0x1000)?;
             a.mov(qword_ptr(rbx + FRAMES as i32), -1)?;
+            wait_for(a, seen, CPUS as i32 - 1)?;
             a.inc(r14d)?;
             a.cmp(r14d, rounds)?;
             a.jbe(again)?;
             a.mov(dword_ptr(quit), 1)?;
             finish(a, CPUS)?;
 
-            let (mut bad, mut read) = (a.create_label(), a.create_label());
+            let (mut bad, mut read, mut again) = (a.create_label(), a.create_label(), a.create_label());
             a.set_label(&mut bad)?;
             a.mov(qword_ptr(wrong + 8), rax)?;
             a.mov(qword_ptr(wrong + 16), r10)?;
@@ -866,6 +869,12 @@ fn after_a_shootdown_nobody_uses_the_old_page() {
             a.set_label(&mut read)?;
             a.mov(r10, r11)?;
             a.mov(rax, qword_ptr(VA))?;
+            // The first time in this round.
+            a.cmp(r12, r10)?;
+            a.je(again)?;
+            a.mov(r12, r10)?;
+            a.lock().inc(dword_ptr(seen))?;
+            a.set_label(&mut again)?;
             a.cmp(rax, -1)?;
             a.je(bad)?;
             a.cmp(rax, r10)?;
