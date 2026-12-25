@@ -506,11 +506,11 @@ fn a_table_across_4_gib_goes_on_at_0() {
         s.gdt = Table { base, limit: 0xff };
         let fresh = descriptor(0, 0xf_ffff, 0x92, 0xc).to_le_bytes();
         for (n, byte) in fresh.iter().enumerate() {
-            ram.poke(at + n as u64 & 0xffff_ffff, &[*byte]);
+            ram.poke((at + n as u64) & 0xffff_ffff, &[*byte]);
         }
         assert_eq!(move_to(&mut s, &mut ram, seg::DS, 0x10), Ok(()));
         assert_eq!(s.seg[seg::DS].attrs, 0xc093);
-        assert_eq!(ram.peek(at + 5 & 0xffff_ffff, 1), 0x93, "{base:x}");
+        assert_eq!(ram.peek((at + 5) & 0xffff_ffff, 1), 0x93, "{base:x}");
         assert!(ram.accesses.iter().all(|&(at, len)| at + len as u64 <= 1 << 32), "{:x?}", ram.accesses);
     }
 }

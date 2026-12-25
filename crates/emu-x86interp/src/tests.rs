@@ -71,6 +71,7 @@ impl std::fmt::Debug for Ram {
 impl Ram {
     fn check(&mut self, at: u64, len: usize, write: bool) -> Result<(), Exception> {
         self.accesses.push((at, len));
+        assert!(self.accesses.len() < 1 << 20, "this never ends");
         // An access that goes on at 0 is two (`Env`).
         assert!(at.checked_add(len as u64 - 1).is_some(), "{len} bytes at {at:x} wrap");
         for i in 0..len as u64 {
