@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
-use emu_x86cpu::{CpuState, Segment, Table, cr0, cr4, efer, seg};
+use emu_x86cpu::{CpuModel, CpuState, Segment, Table, cr0, cr4, efer, seg};
 use iced_x86::code_asm::*;
 use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, host_model};
 
@@ -193,8 +193,11 @@ impl Guest {
     }
 
     pub fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+        Guest::with_model(engine, size, code, clock, host_model(40))
+    }
+
+    pub fn with_model(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>, model: CpuModel) -> Guest {
         let ram = Arc::new(GuestRam::new(0, size.ram).expect("RAM"));
-        let model = host_model(40);
         let config = Config { cpus: size.cpus, ram: ram.clone(), model, engine, code_cache: size.code_cache, clock };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());

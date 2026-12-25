@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Insn, Mode, Model, Op, Operand, decode};
-use emu_x86interp::{By, Env, Flush, step};
+use emu_x86interp::{By, Env, Flush, Random, step};
 use simee_emu_x86run::{Vector, sha_aes};
 
 /// Flat memory from address 0, and the CPU.
@@ -86,6 +86,9 @@ impl Env for Guest {
         unreachable!()
     }
     fn set_tsc_offset(&mut self, _: u64) {
+        unreachable!()
+    }
+    fn random(&mut self, _: Random) -> Option<u64> {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {

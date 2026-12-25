@@ -9,7 +9,7 @@ use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{By, Env, Flush, step};
+use emu_x86interp::{By, Env, Flush, Random, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
 use emu_x86walk::{Access, Operation, Outcome as Walk, Page, physical, walk};
@@ -142,6 +142,9 @@ impl Env for Machine {
         unreachable!()
     }
     fn set_tsc_offset(&mut self, _: u64) {
+        unreachable!()
+    }
+    fn random(&mut self, _: Random) -> Option<u64> {
         unreachable!()
     }
     fn tsc(&mut self) -> u64 {

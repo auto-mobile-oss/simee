@@ -239,6 +239,53 @@ fn the_android_model_is_the_abi_and_the_kernels_extras_and_no_avx() {
     assert!(Model::EVERY.has(Feature::AVX) && !Model::none().has(Feature::INTEL8086));
 }
 
+/// SDM volume 2B, RDRAND and RDSEED: 0F C7 /6 and /7 with a register, of 16, 32 and 64 bits. "NFx" there: with F2 or F3 it is
+/// another instruction or none. LOCK is #UD.
+#[test]
+fn random_numbers_are_decoded_where_the_model_has_them() {
+    for (modrm, feature, op) in [(0xf0, Feature::RDRAND, Op::Rdrand), (0xf8, Feature::RDSEED, Op::Rdseed)] {
+        let alone = Model::ANDROID.with(&[feature]);
+        let other = if feature == Feature::RDRAND { Feature::RDSEED } else { Feature::RDRAND };
+        assert!(alone.has(feature) && !alone.has(other) && !Model::ANDROID_SHA_AES.has(feature) && Model::ANDROID_ALL.has(feature));
+        // With 66, 67 and segment prefixes, REX.W over 66, and REX.B's registers.
+        for (before, reg) in [
+            (&[][..], Reg::EBX),
+            (&[0x66], Reg::BX),
+            (&[0x48], Reg::RBX),
+            (&[0x66, 0x48], Reg::RBX),
+            (&[0x41], Reg::R11D),
+            (&[0x66, 0x41], Reg::R11W),
+            (&[0x49], Reg::R11),
+            (&[0x67], Reg::EBX),
+            (&[0x64], Reg::EBX),
+        ] {
+            let bytes = [before, &[0x0f, 0xc7, modrm | 3]].concat();
+            let i = decode(&alone, Mode::Bits64, &bytes, 0).expect("offered");
+            assert_eq!((i.op(), i.len(), i.operand(0), i.operand(1)), (op, bytes.len(), Some(Operand::Reg(reg)), None), "{bytes:02x?}");
+            for without in [Model::ANDROID_SHA_AES, Model::ANDROID.with(&[other])] {
+                let fault = decode(&without, Mode::Bits64, &bytes, 0).expect_err("not offered");
+                assert!(matches!(fault, Fault::NotOffered(_, f) if f == feature), "{bytes:02x?}: {fault:?}");
+            }
+            let f = i.flags();
+            assert_eq!((f.read, f.written, f.cleared, f.set, f.undefined), (0, 1, 1 << 2 | 1 << 4 | 1 << 6 | 1 << 7 | 1 << 11, 0, 0));
+            assert!(!i.ends_block() && !i.privileged());
+        }
+        for (mode, word, long) in [(Mode::Bits16, &[][..], &[0x66][..]), (Mode::Bits32, &[0x66], &[])] {
+            for (before, reg) in [(word, Reg::BX), (long, Reg::EBX)] {
+                let bytes = [before, &[0x0f, 0xc7, modrm | 3]].concat();
+                assert_eq!(decode(&alone, mode, &bytes, 0).expect("offered").operand(0), Some(Operand::Reg(reg)), "{mode:?} {bytes:02x?}");
+            }
+        }
+        for before in [&[0xf0][..], &[0xf2], &[0xf3], &[0x66, 0xf0], &[0x66, 0xf2], &[0x66, 0xf3], &[0xf3, 0x48]] {
+            let bytes = [before, &[0x0f, 0xc7, modrm | 3]].concat();
+            let fault = decode(&Model::ANDROID_ALL, Mode::Bits64, &bytes, 0).expect_err("no such instruction");
+            assert!(matches!(fault, Fault::Undefined | Fault::NotOffered(..)), "{bytes:02x?}: {fault:?}");
+        }
+        // With memory it is VMX's: vmptrld and vmptrst.
+        assert!(decode(&Model::ANDROID_ALL, Mode::Bits64, &[0x0f, 0xc7, modrm & 0x3f | 3], 0).is_err());
+    }
+}
+
 /// Random bytes, and random bytes behind an instruction's real beginning, never panic, never read
 /// past 15 bytes, and give a length within what was offered.
 #[test]

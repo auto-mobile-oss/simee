@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Fault, Insn, Mode, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::Vector;
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
@@ -162,6 +162,14 @@ impl Env for Machine {
     fn flush(&mut self, _: &CpuState, _: Flush) {}
 
     fn set_tsc_offset(&mut self, _: u64) {}
+
+    /// The host's, as in the guest it is compared with.
+    fn random(&mut self, from: Random) -> Option<u64> {
+        match from {
+            Random::Rdrand => emu_x86run::rdrand(),
+            Random::Rdseed => emu_x86run::rdseed(),
+        }
+    }
 
     fn tsc(&mut self) -> u64 {
         0

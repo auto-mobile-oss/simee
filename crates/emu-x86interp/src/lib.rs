@@ -92,6 +92,9 @@ pub trait Env {
     /// The guest has written its counter, and `Msrs::tsc_offset` is now `offset`. An armed TSC deadline is a value of
     /// the guest's counter (SDM 11.5.4.1), so when it comes has changed.
     fn set_tsc_offset(&mut self, offset: u64);
+    /// 64 bits from the host's own instruction, or `None` when that says there are none now. Never a value from anywhere else: the
+    /// guest makes keys of it. Asked only where the guest is offered the instruction, which is where the host has it.
+    fn random(&mut self, from: Random) -> Option<u64>;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu`, `s.gpr` and the flags. `memory` is its operand, read
     /// before and written after by the caller. After an error `s` is as before it, but for the flags that MXCSR
@@ -99,6 +102,13 @@ pub trait Env {
     ///
     /// The x87's pointers to its last instruction and operand stay as they are: [`step`] sets them.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
+}
+
+/// The instruction a random number comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Random {
+    Rdrand,
+    Rdseed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

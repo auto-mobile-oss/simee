@@ -7,13 +7,14 @@
 use std::time::Instant;
 
 use emu_x86cpu::rflags;
-use emu_x86dec::{Insn, Mode, Op, Operand};
+use emu_x86dec::{Feature, Insn, Mode, Op, Operand};
 use simee_emu_x86diff::campaign::{self, Failure, Plan};
 use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::engine::{Engine, Planted};
-use simee_emu_x86diff::forms::Group;
-use simee_emu_x86diff::kvm::{Kvm, host_cpu};
+use simee_emu_x86diff::forms::{Group, offered};
+use simee_emu_x86diff::interpreter::Interpreter;
+use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
 
 fn kvm() -> Option<Kvm> {
@@ -362,6 +363,53 @@ fn speed_of_cases() {
             let start = Instant::now();
             let report = campaign::run(&plan, &real, &real, &campaign::all).expect("both engines");
             println!("{name}, {threads} threads, each case twice, {:.1} s:\n{report}\n", start.elapsed().as_secs_f64());
+        }
+    }
+}
+
+/// RDRAND and RDSEED on the CPU: what is around the number, and the prefixes with which there is none (SDM 2B, "NFx" and LOCK). F3 with
+/// the second is RDPID, which a guest runs where the host has it, whatever its CPUID says.
+#[test]
+fn a_random_number_is_all_that_may_differ() {
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host_cpu());
+    let mut interpreter = Interpreter::new(40).on_amd(is_amd());
+    for (feature, last) in [(Feature::RDRAND, "f0"), (Feature::RDSEED, "f8")] {
+        if !offered().has(feature) {
+            println!("no {feature:?} here");
+            continue;
+        }
+        let old = 0x1111_2222_3333_4444u64;
+        for (prefix, kept) in [("", 0), ("66", !0xffff), ("48", 0), ("6648", 0), ("67", 0)] {
+            let case: Case = format!("64 user code={prefix}0fc7{last} rax={old:x} flags=8d7").parse().unwrap();
+            let (mut numbers, mut none) = (Vec::new(), 0);
+            for _ in 0..200 {
+                for real in [kvm.run_one(&case), interpreter.run_one(&case)] {
+                    assert_eq!((&real.end, real.rip), (&vector(3, None, None), case.end() + 1), "{case}");
+                    assert_eq!(real.gpr[0] & kept, old & kept, "{case}: {real}");
+                    assert!(prefix.contains("48") || kept != 0 || real.gpr[0] >> 32 == 0, "{case}: {real}");
+                    assert_eq!(real.rflags & rflags::ARITHMETIC & !rflags::CF, 0, "{case}: {real}");
+                    assert!(real.writes.is_empty(), "{case}: {real}");
+                    if real.rflags & rflags::CF != 0 {
+                        numbers.push(real.gpr[0] & !kept);
+                    } else {
+                        assert_eq!(real.gpr[0] & !kept, 0, "{case}: {real}");
+                        none += 1;
+                    }
+                }
+                let (a, b) = (kvm.run_one(&case), interpreter.run_one(&case));
+                assert!(compare(&case, &a, &b).is_empty(), "{case}: {a} and {b}");
+            }
+            println!("{case}: {} numbers, and {none} times none", numbers.len());
+            let different: std::collections::HashSet<_> = numbers.iter().collect();
+            assert!(different.len() * 10 > numbers.len() * 9, "{case}: {numbers:x?}");
+        }
+        for prefix in ["f0", "f2", "66f2", "f3"].iter().filter(|p| (**p, last) != ("f3", "f8")) {
+            let case: Case = format!("64 user code={prefix}0fc7{last} rax={old:x}").parse().unwrap();
+            let (real, ours) = (kvm.run_one(&case), interpreter.run_one(&case));
+            println!("{case}: {:?}", real.end);
+            assert_eq!((&real.end, real.gpr[0]), (&vector(6, None, None), old), "{case}");
+            assert_eq!((ours.end, ours.gpr[0]), (real.end, old), "{case}");
         }
     }
 }

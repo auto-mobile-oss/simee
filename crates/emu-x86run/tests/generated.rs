@@ -12,7 +12,7 @@ use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
+use emu_x86interp::{By, Env, Flush, Random, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
 use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector, sha_aes};
@@ -172,6 +172,9 @@ impl Env for World {
         unreachable!()
     }
     fn set_tsc_offset(&mut self, _: u64) {
+        unreachable!()
+    }
+    fn random(&mut self, _: Random) -> Option<u64> {
         unreachable!()
     }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
