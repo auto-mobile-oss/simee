@@ -12,5 +12,19 @@ publish = false
 [lib]
 doctest = false
 
+[[bin]]
+name = "x86-diff"
+path = "src/main.rs"
+
+[dependencies]
+emu-x86cpu.workspace = true
+emu-x86dec.workspace = true
+emu-x86interp.workspace = true
+emu-x86walk.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+emu-hvf.workspace = true
+emu-kvm.workspace = true
+
 [lints]
 workspace = true

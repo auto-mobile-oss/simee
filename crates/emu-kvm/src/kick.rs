@@ -117,6 +117,12 @@ impl Running<'_> {
         }
         Ok(exit)
     }
+
+    /// [`Vcpu::complete`].
+    #[cfg(target_arch = "x86_64")]
+    pub fn complete(&mut self) -> Result<()> {
+        self.vcpu.complete()
+    }
 }
 
 impl Deref for Running<'_> {
