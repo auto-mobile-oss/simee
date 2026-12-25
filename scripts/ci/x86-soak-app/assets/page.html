@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>simee soak</title>
+<style>
+  body { font: 16px sans-serif; background: linear-gradient(#246, #8bd); color: #fff }
+  p { display: inline-block; margin: 2px; padding: 4px; background: #135; border-radius: 6px }
+</style>
+<h1 id="title">Working</h1>
+<div id="list"></div>
+<canvas id="canvas" width="64" height="64"></canvas>
+<script src="page.js"></script>
+<script>
+  // Main.java's `Page` hears it: the work's answer, then what the page itself did.
+  window.onerror = (what, file, line) => soak.failed(`${what} (${file}:${line})`);
+  function dom() {
+    const list = document.getElementById("list");
+    for (let i = 0; i < 300; i++) list.appendChild(document.createElement("p")).textContent = i;
+    for (let i = 0; i < 300; i += 3) list.children[i].remove?.();
+    let sum = 0;
+    for (const p of list.children) sum += Number(p.textContent);
+    const canvas = document.getElementById("canvas").getContext("2d");
+    canvas.fillStyle = "#c86432";
+    canvas.fillRect(8, 8, 32, 32);
+    const [r, g, b] = canvas.getImageData(20, 20, 1, 1).data;
+    return `${list.children.length} ${sum} ${r},${g},${b} ${list.offsetHeight > 0}`;
+  }
+  let frames = 0;
+  const answers = [];
+  function frame() {
+    document.getElementById("title").textContent = `Frame ${++frames}`;
+    if (frames === 5) answers.push(work(), dom());
+    if (frames < 30) requestAnimationFrame(frame);
+    else soak.done(answers[0], answers[1]);
+  }
+  requestAnimationFrame(frame);
+</script>
