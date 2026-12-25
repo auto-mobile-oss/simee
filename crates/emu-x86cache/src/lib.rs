@@ -47,6 +47,8 @@ pub use host::{Host, Patch};
 pub use known::Known;
 
 #[cfg(test)]
+mod simd_speed;
+#[cfg(test)]
 mod speed;
 #[cfg(test)]
 mod tests;
