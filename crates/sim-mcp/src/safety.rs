@@ -93,12 +93,10 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads), and
 /// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does a `kill_profile`
-/// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps lose their free
-/// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use).
-/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does `kill_profile` with
-/// `recents-swipe-kill`), `kind: storage_fill` filling `/data` (the device's apps lose their free
-/// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use),
-/// and `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
+/// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
+/// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
+/// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
+/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
