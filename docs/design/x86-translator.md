@@ -168,8 +168,9 @@ Three kinds of operand, chosen when the block is translated:
    Estimated at 20 to 30 cycles.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
-   The vCPU keeps 64 tables of the last level at hand, so most walks read one entry. Any flush drops them, as `invlpg` has to
-   drop the upper levels of the whole PCID (SDM 5.10.4.1), and a fault is only believed after a walk from the root.
+   The vCPU keeps what is behind 64 pieces of 2 MiB at hand, a table of the last level or a large page's entry, so most walks read
+   one entry or none. Any flush drops them, as `invlpg` has to drop the upper levels of the whole PCID (SDM 5.10.4.1), and a fault is
+   only believed after a walk from the root.
 3. The entry goes in the first and the second table and the instruction runs again. An access that crosses a page is interpreted.
    The `movdqu` stores left to the interpreter are those: up to 0.7 million in a boot to zygote, about 0.1 s.
 
@@ -191,6 +192,12 @@ that nobody has to take away: no block is made from it, so the cache isn't asked
 - **Dropping entries** follows `emu_x86walk::tlb::drops` for every slot, in both tables. An entry remembers the size of the guest page
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
+- **An invalidation scans no table.** Nearly all of them are for one small page, about 580,000 in a boot of Android 36 with one vCPU, and
+  a look at every slot cost more than everything else they do. So each table says where a page's entries can be: counts of the 4 KiB
+  pieces of large pages by the page's number, apart for the kernel's half of the addresses, whose memory is in large pages at any time;
+  the set of filled slots; and for each page of code the lines of the jump cache that have jumps to it. The interpreter's TLB has a
+  table for each page size, so it looks at three slots. What these miss would be a stale translation or stale code, so a model with
+  the plain scan is compared with them after each of thousands of random operations (`area/model.rs`, `mmu/tlb/tests.rs`).
 - **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
   `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
   a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
@@ -267,8 +274,49 @@ entered by the jump cache when that has it.
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
-  a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
+  8 at a time, after every 4th new block, once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
   the cache full at the same time, the first evicts, and the others find that somebody has.
+- **One lock, held briefly.** Who changes something takes it. Many short holds in a row keep the others out as long as one long hold does, for who
+  unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
+  forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
+  them finds that its page is owed an order, gives it, and waits for who is in translated code, though it removes nothing itself
+  (`Removed::has_told`). Shorter holds yet didn't help: 2 blocks after every new one, or in the hold that adds it, made a boot with 4 vCPUs
+  no faster than 8 after every 4th.
+- **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
+  page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
+  last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
+- **Copies**: a library's code is at another address in each process, and 68 to 78% of the user blocks made on the way to zygote are the same
+  code (page of RAM, offset, mode) as a block that lives at another address (counted). `Cache::copy` makes those from that block's bytes:
+  the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
+  generated where an encoding would have another length. The result is byte for byte what the generator makes. Nothing is waited for and no guest
+  byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
+  The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
+  whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
+  Boots of API 36 with and without copies, 3 of each in turn on one hosted runner (AMD EPYC 9V74), 2026-12-25, the median and all three in seconds:
+
+  | | without | with |
+  |---|---|---|
+  | zygote, 1 vCPU | 25.8 (25.8 25.8 26.9) | 24.4 (24.1 24.4 25.4) |
+  | zygote, 4 vCPUs | 19.7 (19.7 19.5 20.8) | 19.1 (19.1 19.2 18.1) |
+  | `sys.boot_completed`, 1 vCPU | 85.1 (84.9 85.1 88.4) | 83.0 (83.0 82.2 87.4) |
+  | `sys.boot_completed`, 4 vCPUs | 52.8 (52.8 52.6 53.9) | 52.1 (52.1 51.5 52.2) |
+
+  About half of the blocks made until then are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
+  lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
+- **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
+  each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
+  times per block on an EPYC 9V74 and 7763, not booted:
+
+  | | zygote (47.8 s) | second boot's end | first boot's end |
+  |---|---|---|---|
+  | user blocks at another address | 1.19 million | 2.03 million | 3.51 million |
+  | runs of user blocks | 0.87 billion | 4.8 billion | 11.8 billion |
+  | sharing saves | 2.3 to 2.5 s | 3.9 to 4.2 s | 6.8 to 7.3 s |
+  | sharing costs | 0.06 to 0.5 s | 0.3 to 2.9 s | 0.8 to 7.1 s |
+  | it stops paying at | 8 cycles | 2.5 cycles | 1.8 cycles |
+  | copies save, by the same estimate | 1.6 s | 2.7 s | 4.7 s |
+
+  The cost goes on after the boot and the gain doesn't, so sharing needs a way to give hot blocks today's form first.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
@@ -366,7 +414,7 @@ is a ring entry on a page without code.
 when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
 any address, and allows a store inside an aligned 8 bytes under a CPU that runs them (APM volume 2, 7.6.1). A page's bits are by physical
 address, and a store that removed blocks returns when nobody is in one, which is more than either asks. It doesn't wait for who is still in a
-block that was retired before, of which it finds nothing. No guest that serializes can
+block that was retired, and that the vCPUs were told to forget, before the store. No guest that serializes can
 tell whether the store waited: its serializing instruction ends the block. One that only watches for a flag can.
 
 **What Android does.** ART's JIT writes code through a second mapping of the same memory, then publishes a pointer, and other threads jump through it.
@@ -466,7 +514,8 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
-  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. At the end it says how
+  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. A block is checked up to its first
+  access to host memory that is mapped for the guest, which the renderer writes to as well. At the end it says how
   many runs it compared only in part, and why.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
@@ -694,6 +743,8 @@ pub struct Patch { pub at: u32, pub to: u32 }
 /// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Without the lock, beside `patch`.
+    fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
     /// Every CPU that runs code. Without the lock.
     fn serialize(&self);
@@ -713,6 +764,13 @@ pub enum Refused {
     /// Interpret.
     Broken,
 }
+pub enum Copied {
+    Block(Block),
+    /// No such block, or no room: translate.
+    Nothing,
+    /// Its code has another form at this address: translate.
+    Unfit,
+}
 /// Which blocks exist, where, and what links to what. Holds no code and touches none. Every method may be called
 /// from any thread.
 pub struct Cache { /* private */ }
@@ -724,8 +782,10 @@ impl Cache {
     /// A translation: `watch(..).clear(..).wait(..)` gives the `Source` that `publish` asks for. Read the bytes once there is one.
     /// Panics without a line, or when `frame` isn't a page's address.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched;
-    /// `page` is the number that `unit` compares at its outer entry.
-    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// `page` is the number that `unit` compares at its outer entry. With `moves` it can be copied to other addresses.
+    pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, moves: Option<&Moves>, host: &dyn Host) -> Result<BlockId, Refused>;
+    /// Copies a living block of the same guest code from another virtual address to `key`'s.
+    pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied;
     /// The lines of the page that hold code.
     pub fn watched(&self, frame: u64) -> u64;
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only
