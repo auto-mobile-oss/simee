@@ -58,7 +58,10 @@ pub fn compare(case: &Case, first: &Outcome, second: &Outcome) -> Vec<Difference
     }
     add("fsbase", number(first.fs_base), number(second.fs_base));
     add("gsbase", number(first.gs_base), number(second.gs_base));
-    fpu(first, second, wide, &mut add);
+    // KVM's own copy of the registers, which is all there is after `hlt`, has no MXCSR.
+    if first.end != End::Halt {
+        fpu(first, second, wide, &mut add);
+    }
     let writes = |o: &Outcome| o.writes.iter().map(|(at, b)| format!("{at:x}:{}", hex(b))).collect::<Vec<_>>().join(" ");
     if !ignore.memory {
         add("memory", writes(first), writes(second));
@@ -124,8 +127,10 @@ mod tests {
         let a = ended(case.end() + 1);
         let mut b = a.clone();
         assert!(compare(&case, &a, &b).is_empty());
-        b.rflags = rflags::AF | rflags::RF;
-        assert!(compare(&case, &a, &b).is_empty(), "AF is undefined, RF says how it ended");
+        b.rflags = rflags::AF;
+        assert!(compare(&case, &a, &b).is_empty(), "AF is undefined");
+        b.rflags = rflags::RF;
+        assert_eq!(names(&case, &a, &b), ["flags"], "RF says how it ended");
         b.rflags = rflags::CF;
         b.gpr[9] = 1;
         b.writes = vec![(0x4000, vec![1])];

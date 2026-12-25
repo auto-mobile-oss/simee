@@ -12,6 +12,9 @@ use crate::outcome::{End, Outcome};
 
 /// Why these differences between two correct CPUs are possible, if they are.
 pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
+    if let Some(why) = system(case, first, differences) {
+        return Some(why.into());
+    }
     let (End::Vector { vector: a, address: at_a, .. }, End::Vector { vector: b, address: at_b, .. }) = (&first.end, &second.end) else {
         return None;
     };
@@ -63,12 +66,63 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     two_reads.then(|| "which of an instruction's two reads faults first".into())
 }
 
+/// What KVM does in software, and what a change to 32-bit code leaves. `real` is the CPU's outcome.
+fn system(case: &Case, real: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    use Op::*;
+    let insns = case.instructions();
+    let has = |f: &dyn Fn(Op) -> bool| insns.iter().any(|i| f(i.op()));
+    if has(&|op| matches!(op, Insb | Insw | Insd))
+        && (insns.iter().any(|i| i.rep() || i.repne()) || !matches!(real.end, End::Vector { vector: 3, .. }) || case.rflags & 1 << 18 != 0)
+    {
+        return Some("KVM does INS in software: many at a time, and halfway before a fault");
+    }
+    if has(&|op| op == Hlt) && case.rflags & 1 << 8 != 0 {
+        return Some("KVM stops at HLT before its single step");
+    }
+    // Bits 63:32 are undefined after a change of mode (SDM 1 3.4.1.1).
+    let long = |cs: u16| matches!(cs & !3, 0x08 | 0x30 | 0x90 | 0x0c);
+    let only_rsp = !differences.is_empty() && differences.iter().all(|d| d.what == "rsp" || d.what == "memory");
+    if case.mode == Mode::Bits64 && !long(real.selectors[1]) && only_rsp {
+        return Some("RSP's upper half after a change to 32-bit code");
+    }
+    if case.mode != Mode::Bits64 && differences.iter().all(|d| d.what == "memory") && has(&|op| matches!(op, Call | Jmp)) {
+        return Some("RSP's upper half in a frame pushed from 32-bit code");
+    }
+    None
+}
+
+/// System and segment instructions on AMD's CPUs, by what an EPYC 9V74 did.
+fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
+    let form = format!("{:?}", insn.form());
+    let rf = |o: &Outcome| o.rflags & !(1 << 16);
+    if a == b && matches!(*a, DB | 8) && differences.iter().all(|d| d.what == "flags") && rf(first) == rf(second) {
+        return Some("RF in the frame of a trap halfway through a string instruction, and of a double fault");
+    }
+    if form.ends_with("m1664") && matches!(insn.op(), Op::Lfs | Op::Lgs | Op::Lss | Op::Call | Op::Jmp) {
+        return Some("REX.W doesn't widen a far pointer");
+    }
+    if insn.op() == Op::Int1 && first.rip.wrapping_add(insn.len() as u64) == second.rip {
+        return Some("KVM delivers INT1 as a fault");
+    }
+    let null_stack = matches!(insn.operand(0), Some(Operand::Reg(Reg::SS))) || insn.op() == Op::Lss;
+    if case.kernel && null_stack && *b == GP && matches!(second.end, End::Vector { code: Some(0), .. }) && *a != GP {
+        return Some("a null SS may have any RPL");
+    }
+    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq | Op::Retf) && *a == PF && *b == PF {
+        return Some("the order IRET reads its frame in");
+    }
+    None
+}
+
 /// The same where the real CPU is AMD's: the model is an Intel CPU, and these are not like one. Each was seen on an
 /// EPYC 9V74 or 9V45 and not on a Xeon 6975P-C.
 pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
     leeway(case, first, second, differences).or_else(|| {
         let insns = case.instructions();
         let why = insns.iter().find_map(|insn| amd_differs(case, insn));
+        let system = |insn| amd_system(case, insn, first, second, differences);
+        let why = why.or_else(|| insns.iter().find_map(system));
         let why = why.or_else(|| amd_keeps_upper_halves(case, &insns, first, second, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;

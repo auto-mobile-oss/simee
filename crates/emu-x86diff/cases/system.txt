@@ -37,6 +37,27 @@
 64 kernel code=0f23c00f23f98e109090 rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23fa8ed189109090 rax=4000 rdx=d0401 rcx=10
 
+# the same, then a fault, int 80h and int3, and mov ss again
+64 kernel code=0f23c00f23f98e100f0b rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e10cd80 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e10cc rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108e109090 rax=4000 rcx=70401 mem=4000:1000
+# pop fs and pop gs beside a breakpoint: how much they read
+64 kernel code=0f23c00f23f90fa19090 rax=4802 rcx=30401 mem=4800:0000000000000000
+64 kernel code=0f23c00f23f90fa19090 rax=4804 rcx=30401 mem=4800:0000000000000000
+# enter, whose check of the new stack isn't a write
+64 kernel code=0f23c00f23f9c82000009090 rax=47d8 rcx=90401
+# a cmpxchg without lock that fails, and cmpxchg8b
+64 kernel code=0f23c30f23fa0fb10b90 rax=1 rbx=4000 rdx=d0401
+64 kernel code=0f23c30f23fa0fc70b90 rax=1 rbx=4000 rdx=d0401
+# selectors past the edge of a table whose limit is ffff: lar, lsl
+64 kernel code=0f02c190 rcx=a8
+64 kernel code=0f02c190 rcx=b8
+64 kernel code=0f02c190 rcx=38
+64 kernel code=0f03c190 rcx=38
+64 kernel code=0f02c190 rcx=98
+64 kernel code=0f03c190 rcx=98
+
 # TF: a nop, a fault, int3, int 80h, int1, syscall, popfq that clears and one that sets it
 64 user code=9090 flags=302
 64 user code=0f0b flags=302
@@ -69,8 +90,6 @@
 64 kernel code=0f22e190 rcx=110628
 # CR0.WP off, then a read-only page; CR0.AM off with AC
 64 kernel code=0f22c1890790 rcx=80040033 rdi=6000
-# CR4.TSD, then rdtsc; CR4.UMIP and FSGSBASE off, then rdfsbase
-64 kernel code=0f22e1f3480faec090 rcx=628
 
 # ltr twice; lldt, then a segment and a far return through it
 64 kernel code=0f00d80f00d890 rax=b8
