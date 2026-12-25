@@ -489,8 +489,13 @@ class PrototypeRealtimeRuntimeTest {
 
   private class ThrowingStateSink : PrototypeChannelSink {
     var failNextState = false
+    var cancelNextState = false
 
     override suspend fun state(channel: String, state: JsonObject) {
+      if (cancelNextState) {
+        cancelNextState = false
+        throw CancellationException("stray")
+      }
       if (failNextState) {
         failNextState = false
         throw IllegalStateException("sink down")
@@ -546,6 +551,41 @@ class PrototypeRealtimeRuntimeTest {
     assertTrue(disconnected.isCompleted)
     assertTrue(sink.warnings.toString(), sink.warnings.any { "sink down" in it })
     assertEquals(PlatformCallResult.Success(JsonObject(emptyMap())), reconnected.await())
+    assertEquals(2, transport.opened.size)
+  }
+
+  @Test
+  fun `a stray cancellation in one inbox entry leaves the next ones running`() = runTest {
+    val transport = FakeTransport()
+    val sink = ThrowingStateSink()
+    val module =
+      PrototypeRealtimeModule(
+        "realtime",
+        PrototypeRealtimeConfig(PrototypeChannelTransports(transport, transport), Random(0)),
+        sink,
+        backgroundScope,
+        { "id" },
+      )
+    module.update(chatDeclaration)
+    module.show()
+    runCurrent()
+    transport.last.listener.onOpen(null)
+    runCurrent()
+    fun channelCall(name: String) =
+      PlatformCall("call", name, obj("channel" to JsonPrimitive("chat")))
+
+    sink.cancelNextState = true
+    val disconnected = backgroundScope.async {
+      module.call(channelCall(PrototypeRealtimeModule.DISCONNECT))
+    }
+    runCurrent()
+    val reconnected = backgroundScope.async {
+      module.call(channelCall(PrototypeRealtimeModule.CONNECT))
+    }
+    runCurrent()
+
+    assertTrue(disconnected.isCompleted)
+    assertTrue("the inbox still runs", reconnected.isCompleted)
     assertEquals(2, transport.opened.size)
   }
 

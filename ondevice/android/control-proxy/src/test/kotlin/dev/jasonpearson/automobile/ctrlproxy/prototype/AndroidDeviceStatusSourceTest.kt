@@ -3,6 +3,7 @@ package dev.jasonpearson.automobile.ctrlproxy.prototype
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.BatteryManager
@@ -193,6 +194,38 @@ class AndroidDeviceStatusSourceTest {
     context.sendBroadcast(Intent(AudioManager.RINGER_MODE_CHANGED_ACTION))
     shadowOf(Looper.getMainLooper()).idle()
     assertEquals(last, source.state.value)
+  }
+
+  @Test
+  fun `the route is the output media plays through, not every connected one`() {
+    val manager = context.getSystemService(AudioManager::class.java)
+    val speaker =
+      AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build()
+    val bluetooth =
+      AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP).build()
+    val media =
+      AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+    shadowOf(manager).setOutputDevices(listOf(speaker, bluetooth))
+    shadowOf(manager).setAudioDevicesForAttributes(media, listOf(speaker))
+    val source = AndroidAudioStatusSource(context)
+    assertEquals(JsonPrimitive("speaker"), source.state.value["route"])
+    source.close()
+  }
+
+  @Test
+  fun `muting the stream refreshes without a settings change`() {
+    val manager = context.getSystemService(AudioManager::class.java)
+    manager.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
+    val source = AndroidAudioStatusSource(context)
+    assertEquals(JsonPrimitive(false), source.state.value["muted"])
+    shadowOf(manager).setStreamVolume(AudioManager.STREAM_MUSIC, 0)
+    context.sendBroadcast(Intent(STREAM_MUTE_CHANGED_ACTION))
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(JsonPrimitive(true), source.state.value["muted"])
+    source.close()
   }
 
   @Test
