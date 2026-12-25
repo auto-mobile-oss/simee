@@ -233,6 +233,8 @@ coherence! {
     smc_in_the_running_block, long_smc_in_the_running_block, 60, in_the_running_block;
     smc_over_the_edge_of_a_line, long_smc_over_the_edge_of_a_line, 600, over_the_edge;
     smc_over_two_pages, long_smc_over_two_pages, 1_000, over_two_pages;
+    smc_in_both_pages, long_smc_in_both_pages, 1_000, in_both_pages;
+    protect_the_second_page, long_protect_the_second_page, 500, protects_the_second;
     smc_beside, long_smc_beside, 3_000, stores_beside;
     smc_in_a_loop, long_smc_in_a_loop, 20_000, in_a_loop;
     smc_of_forgotten_blocks, long_smc_of_forgotten_blocks, 20_000, forgotten;
@@ -1346,6 +1348,73 @@ fn over_two_pages(rounds: u32) {
     }
 }
 
+/// An instruction over the end of a page changes by a store to its bytes in the first page, to those in the second, and to all of them at
+/// once. Between those are stores beside it in both pages, which change nothing, and another frame behind the second.
+///
+/// A store to the first page has the instruction translated anew, from the bytes that are there then: what follows finds a block that would
+/// still be right but for the change.
+fn in_both_pages(rounds: u32) {
+    const SECOND: u64 = VA + PAGE;
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let check = |a: &mut CodeAssembler| {
+                for entry in [SECOND - 3, SECOND - 4] {
+                    a.mov(edi, entry as u32)?;
+                    ask(a, c, act::CALL)?;
+                }
+                round(a)
+            };
+            // What the constant is now, in r13d, which only the peers use otherwise.
+            a.xor(r12d, r12d)?;
+            a.xor(r13d, r13d)?;
+            repeat(a, rounds, |a| {
+                next(a)?;
+                a.mov(word_ptr(SECOND - 2), r12w)?;
+                a.mov(r13w, r12w)?;
+                a.mov(ebp, r13d)?;
+                check(a)?;
+                a.mov(qword_ptr(VA + 0x800), r12)?;
+                a.mov(qword_ptr(SECOND + 0x800), r12)?;
+                check(a)?;
+                next(a)?;
+                a.mov(word_ptr(SECOND), r12w)?;
+                a.rol(r13d, 16)?;
+                a.mov(r13w, r12w)?;
+                a.rol(r13d, 16)?;
+                a.mov(ebp, r13d)?;
+                check(a)?;
+                next(a)?;
+                a.imul_3(r13d, r12d, 0x1_0003)?;
+                a.mov(dword_ptr(SECOND - 2), r13d)?;
+                a.mov(ebp, r13d)?;
+                check(a)?;
+                // The first frame keeps its bytes, so whoever still looks there finds nothing changed.
+                a.not(r12d)?;
+                a.mov(word_ptr(frame(2)), r12w)?;
+                a.rol(ebp, 16)?;
+                a.mov(bp, r12w)?;
+                a.rol(ebp, 16)?;
+                a.not(r12d)?;
+                a.push(rbp)?;
+                a.mov(qword_ptr(PTES + 8), (frame(2) | 7) as i32)?;
+                shoot(a, c, SECOND, Flush::Invlpg)?;
+                a.pop(rbp)?;
+                check(a)?;
+                a.mov(qword_ptr(PTES + 8), (frame(1) | 7) as i32)?;
+                shoot(a, c, SECOND, Flush::Invlpg)?;
+                a.mov(ebp, r13d)?;
+                check(a)
+            })
+        });
+        // nop; mov eax, n; ret
+        g.ram.write(frame(1) - 4, &[0x90, 0xb8, 0, 0, 0, 0, 0xc3]).expect("in RAM");
+        g.ram.write(frame(2) + 2, &[0xc3]).expect("in RAM");
+        g.word(PTES, frame(0) | 7);
+        g.word(PTES + 8, frame(1) | 7);
+        drive("smc-both-pages", &how, g, rounds * 6, alone);
+    }
+}
+
 /// Stores to the other lines of a page with code that everybody runs, and that the lead rewrites. Each vCPU has lines of its own there.
 fn stores_beside(rounds: u32) {
     const LINES: u64 = 0x200;
@@ -2022,6 +2091,49 @@ const RIGHTS: [(u64, [i32; 6]); 7] = [
     (5 | NO_EXECUTE, [3, 0x11, -1, 7, 0x15, -1]),
     (1, [3, -1, -1, 7, 0x15, 5]),
 ];
+
+/// The rights of the second page of an instruction change, and the first page's never. A fault is the second page's.
+fn protects_the_second(rounds: u32) {
+    const SECOND: u64 = VA + PAGE;
+    /// Goes on to the instruction in the same block, and the other one by a jump.
+    const ENTRIES: [u64; 2] = [SECOND - 3 - 5, SECOND - 32];
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                for (rights, ends) in RIGHTS {
+                    set_word(a, PTES + 8, if rights == 0 { 0 } else { frame(1) | rights })?;
+                    shoot(a, c, SECOND, Flush::Invlpg)?;
+                    for entry in ENTRIES {
+                        ask_must(a, c, FETCH, entry, ends[FETCH as usize])?;
+                        ask_must(a, c, FETCH | BY_USER, entry, ends[3 + FETCH as usize])?;
+                    }
+                    // Its bytes change while it may not run, or while it may.
+                    next(a)?;
+                    a.shl(ebp, 16)?;
+                    a.mov(word_ptr(frame(1)), r12w)?;
+                    // The same byte, for a new block: only the rights change after that, and not what the block would look at.
+                    a.mov(byte_ptr(SECOND - 3), 0xb8)?;
+                    set_word(a, PTES + 8, frame(1) | 7)?;
+                    shoot(a, c, SECOND, Flush::Invlpg)?;
+                    for entry in ENTRIES {
+                        a.mov(edi, entry as u32)?;
+                        ask(a, c, act::CALL)?;
+                    }
+                    round(a)?;
+                }
+                Ok(())
+            })
+        });
+        // mov edi, SECOND, which is where a fault has to be; then, or by a jump, mov eax, n << 16; ret
+        let [b0, b1, b2, b3] = (SECOND as u32).to_le_bytes();
+        g.ram.write(frame(1) - 8, &[0xbf, b0, b1, b2, b3, 0xb8, 0, 0, 0, 0, 0xc3]).expect("in RAM");
+        g.ram.write(frame(1) - 32, &[0xbf, b0, b1, b2, b3, 0xeb, 32 - 7 - 3]).expect("in RAM");
+        g.word(PTES, frame(0) | 7);
+        g.word(PTES + 8, frame(1) | 7);
+        drive("protect-second", &how, g, rounds * 7, alone);
+    }
+}
 
 fn protects(rounds: u32) {
     const WP: i32 = 1 << 16;

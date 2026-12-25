@@ -89,7 +89,7 @@ fn speed_translate() {
         let mut block = Vec::new();
         let start = Instant::now();
         blocks(code, |key, page| {
-            let _ = super::super::decode(HostCpu::default(), &Model::ANDROID, key, page, &mut block);
+            let _ = super::super::decode(HostCpu::default(), &Model::ANDROID, key, page, super::super::MAX_INSTRUCTIONS, &mut block);
             let len: usize = std::hint::black_box(&block).iter().map(|d| d.insn.len()).sum();
             if len == 0 { past(key, page) } else { len }
         });
