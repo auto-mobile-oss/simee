@@ -272,7 +272,9 @@ pub fn report() -> String {
         let n = r.ran[0].load(Ordering::Relaxed);
         s.add("0 blocks translated", 1);
         s.add("0 bytes of them, with the counting", r.length.into());
-        if n == 0 {
+        // The emulator has 15 s to end. A block that ran a few times has no weight, and there are a great many.
+        if n < 500 {
+            s.add("0 blocks begun of those that ran under 500 times, which aren't looked at", n);
             continue;
         }
         count(&mut s, r, n);
