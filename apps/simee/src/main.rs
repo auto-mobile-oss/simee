@@ -1349,6 +1349,25 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: the media sessions apps have open as JSON, or a transport key sent to the one that
+    /// takes them (play, pause, play-pause, next, previous, stop, fast-forward, rewind)
+    MediaSession {
+        device: String,
+        #[arg(default_value = "get")]
+        action: String,
+        /// get: this app's sessions. A key: refuse to send it when another app would get it.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// get: wait until a session reports this state (playing, paused, stopped, ...).
+        #[arg(long)]
+        state: Option<String>,
+        /// With --state: how long to wait (default 10000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run `<id>`
     /// (and --bundle-id), start that job now.
     Jobs {
@@ -4716,6 +4735,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
             let r = call("connectivity", params)?;
             write_json_or(out, json, &r, text_out::connectivity)?;
+        }
+        Cmd::MediaSession { device, action, bundle_id, state, timeout_ms, backend } => {
+            let params = json!({"device": device, "action": action, "bundle_id": bundle_id, "state": state, "timeout_ms": timeout_ms,
+                "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("media_session", params)?)?)?;
         }
         Cmd::Jobs { device, bundle_id, run, force, backend } => {
             let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
