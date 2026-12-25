@@ -1,6 +1,7 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -45,8 +46,9 @@ internal constructor(
           closed -> PrototypeBiometricOutcome.UNAVAILABLE
           gateway.sdk < 28 || (gateway.sdk == 28 && request.allowDeviceCredential) ->
             PrototypeBiometricOutcome.NO_HARDWARE
-          !gateway.foreground -> PrototypeBiometricOutcome.UNAVAILABLE
+          // The prompt itself takes the activity's window focus, so busy is asked first.
           finish != null -> PrototypeBiometricOutcome.BUSY
+          !gateway.foreground -> PrototypeBiometricOutcome.UNAVAILABLE
           else -> biometricError(gateway.canAuthenticate(request.allowDeviceCredential))
         }
       if (refusal != null) {
@@ -96,6 +98,13 @@ internal fun biometricError(code: Int): PrototypeBiometricOutcome? =
     else -> PrototypeBiometricOutcome.ERROR
   }
 
+/**
+ * API 29's `canAuthenticate()` knows biometrics alone: it refuses a device whose PIN, pattern or
+ * password the prompt would take. [credentialSet] is true when the request allows one and it is set.
+ */
+internal fun api29Preflight(credentialSet: Boolean, biometric: () -> Int): Int =
+  if (credentialSet) 0 else biometric()
+
 private class FrameworkBiometricGateway(private val activity: Activity) : AndroidBiometricGateway {
   override val sdk
     get() = Build.VERSION.SDK_INT
@@ -111,7 +120,11 @@ private class FrameworkBiometricGateway(private val activity: Activity) : Androi
           .getSystemService(BiometricManager::class.java)
           .canAuthenticate(authenticators(credential))
       Build.VERSION.SDK_INT >= 29 ->
-        activity.getSystemService(BiometricManager::class.java).canAuthenticate()
+        api29Preflight(
+          credential && activity.getSystemService(KeyguardManager::class.java).isDeviceSecure,
+        ) {
+          activity.getSystemService(BiometricManager::class.java).canAuthenticate()
+        }
       // API 28 exposes no BiometricManager. The prompt reports enrollment and lockout errors.
       activity.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) -> 0
       else -> BIOMETRIC_ERROR_HW_NOT_PRESENT

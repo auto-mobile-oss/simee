@@ -87,7 +87,7 @@
     },
     {
       "deprecated": null,
-      "description": "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), free disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status. `simee doctor` renders it",
+      "description": "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status. `simee doctor` renders it",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -5341,6 +5341,51 @@
       },
       "name": "plan_runs",
       "parameters": "plan?, device?, status?(running|passed|failed|canceled|interrupted|skipped), days?(30), latest?, order?(desc|asc), limit?(100)",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "begin",
+              "status",
+              "end"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "record_calls",
+      "parameters": "device, action(begin|status|end), name?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -13566,7 +13611,7 @@
     },
     {
       "deprecated": null,
-      "description": "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, and without host the system's own calls use up the limit too. On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
+      "description": "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, and without host the system's own calls use up the limit too. On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
       "input_schema": {
         "properties": {
           "device": {
@@ -14851,7 +14896,7 @@
     },
     {
       "deprecated": null,
-      "description": "Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file of simee's that the stop measures and removes); one capture per device; simee's emu only",
+      "description": "Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file of simee's that the stop measures and removes); one capture per device; simee's emu only. iOS needs the System Audio Recording permission for the app that started simee; without it a tap starts and is silent, and macOS has no public way to read it, so `permission` {name, state: granted|likely_missing|unknown, note} is inferred: likely_missing (with a `warning` that says how to allow it) when the device played for 1 s and only digital silence came",
       "input_schema": {
         "properties": {
           "device": {
@@ -14892,7 +14937,7 @@
     },
     {
       "deprecated": null,
-      "description": "Stop a capture: frames, sample_rate, duration_ms, rms, peak, dbfs, path. Android adds channels, dropped_frames, format and peak_hz (the strongest tone's frequency, null for silence)",
+      "description": "Stop a capture: frames, sample_rate, duration_ms, rms, peak, dbfs, path. Android adds channels, dropped_frames, format and peak_hz (the strongest tone's frequency, null for silence). iOS: the file runs from the start to the stop, with silence for time no audio came (silence_ms; rms and dbfs leave it out); gaps [{start_ms, duration_ms}] (the first 64; gap_count is all of them) are the times the tap didn't cover the device while it was rebuilt for a changed set of audio apps; degraded {since_ms, failures, message} when it couldn't be rebuilt; permission and warning as audio_capture_start's",
       "input_schema": {
         "properties": {
           "capture_id": {
@@ -15076,7 +15121,7 @@
     },
     {
       "deprecated": null,
-      "description": "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), but never while an iOS tap rebuilds, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when nothing was)",
+      "description": "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), but never while an iOS tap rebuilds, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when nothing was). warning says what was wrong with an iOS tap meanwhile: dropped audio, a tap that couldn't be rebuilt, or silence that looks like a missing System Audio Recording permission; null otherwise",
       "input_schema": {
         "properties": {
           "device": {
