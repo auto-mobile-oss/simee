@@ -228,6 +228,7 @@ impl Machine {
         if engine == Engine::Translate {
             let mut translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
             translator.cpu.tsc = inner.source.is_hosts();
+            translator.cpu.waits = Counter::new().waits();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
