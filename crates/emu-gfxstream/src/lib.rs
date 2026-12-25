@@ -688,22 +688,26 @@ impl Renderer {
     /// as this does: the post worker is one thread, so its GL context still has one owner. The
     /// table's other entries are kept.
     ///
-    /// Fails, changing nothing, when the renderer's revision isn't one whose table is known to
-    /// be `WindowOps` (`window_ops_known`) or it lacks the two symbols.
+    /// Fails, changing nothing, when the renderer isn't a build whose table is known to be
+    /// `WindowOps` (one of [`FORK_BUILDS`], or a Google package revision: `window_ops_known`) or
+    /// it lacks the two symbols.
     pub fn run_ui_tasks_inline(&self) -> Result<()> {
-        window_ops_known(self.revision.as_deref()).map_err(Error::Unavailable)?;
+        window_ops_known(self.revision.as_deref(), self.loaded_build()).map_err(Error::Unavailable)?;
         let h = self.handle;
         let get: GetWindowOps = sym!(h, @GET_WINDOW_OPS);
         let set: SetWindowOps = sym!(h, @SET_WINDOW_OPS);
         // SAFETY: get_gfxstream_window_operations returns a reference to the renderer's static
         // table (never null in practice; checked). Its layout is `WindowOps` (five function
         // pointers, the order of gfxstream's `gfxstream_window_ops`): nothing in the library
-        // states the struct's size, so this runs only for a package revision in
-        // `WINDOW_OPS_REVISIONS`, whose setter was disassembled and copies exactly 40 bytes. The
-        // revision comes from the package's properties file beside `lib64`, which identifies
-        // the build only as far as that file is the package's own (a hand-copied library under
-        // another package's file would pass). set_ copies the struct; our function stays valid
-        // for the process.
+        // states the struct's size, so this runs only for a build whose setter was disassembled
+        // and copies exactly 40 bytes, identified in one of two ways. simee's fork: the loaded
+        // image's own `LC_UUID` is in `FORK_BUILDS`, whose rows were also checked against the
+        // struct in the release's source; the linker derives that id from what it links, so no
+        // other build has it, whatever files lie beside the library. Google's: a package
+        // revision in `WINDOW_OPS_REVISIONS`, read from the properties file beside `lib64`, which
+        // identifies the build only as far as that file is the package's own (a hand-copied
+        // library under another package's file would pass). set_ copies the struct; our function
+        // stays valid for the process.
         unsafe {
             let cur = get();
             if cur.is_null() {
@@ -713,6 +717,14 @@ impl Renderer {
             set(&ops);
         }
         Ok(())
+    }
+
+    /// The `LC_UUID` of the backend image this process loaded; `None` where images have none.
+    fn loaded_build(&self) -> Option<[u8; 16]> {
+        #[cfg(target_os = "macos")]
+        return loaded_uuid(self.handle);
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     fn init_attempt(&self, width: u32, height: u32, renderer_flags: u64, features: Option<&str>) -> Result<()> {
@@ -2011,15 +2023,57 @@ struct WindowOps {
 /// after checking its setter the same way.
 const WINDOW_OPS_REVISIONS: &[&str] = &["37.2.13", "37.3.10"];
 
+/// A release build of simee's gfxstream fork for macOS arm64, the one host whose renderer composes
+/// with GL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkBuild {
+    /// The fork's release tag.
+    pub release: &'static str,
+    /// The SHA-256 of the release's macos-arm64 archive, as `emu-sdk`'s `renderer-pin.txt` has it.
+    pub archive_sha256: &'static str,
+    /// The `LC_UUID` of that archive's `libgfxstream_backend.dylib`.
+    pub uuid: [u8; 16],
+}
+
+/// The fork's builds whose `gfxstream_window_ops` is `WindowOps`. A fork install has no
+/// `Pkg.Revision`, and its marker file says what was installed, not what is loaded, so a build is
+/// known by the id in the library itself.
+///
+/// The build `renderer-pin.txt` names must be here (a test in `apps/emu` holds the two together):
+/// without its row, guests on the GLES encoder (API 30 to 34) fall back to Vulkan composition,
+/// which draws their video wrong (#1542). To add a release, check at its tag that
+/// `host/include/render-utils/window_operations.h` still has the five pointers in `WindowOps`'s
+/// order, and in the macos-arm64 archive's library that the setter copies 40 bytes (`ldp q0, q1` +
+/// `ldr x8, [x0, #0x20]`), then take the id:
+///
+/// ```text
+/// otool -tV -p __ZN9gfxstream4host31set_gfxstream_window_operationsERK20gfxstream_window_ops <dylib> | head
+/// otool -l <dylib> | grep -A2 LC_UUID
+/// ```
+///
+/// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
+/// macOS job runs it on the pinned release whenever the pin changes.
+pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
+    release: "simee-2026.12.26",
+    archive_sha256: "560a21e89bbb3a4d5fbce2627e3f9a765e4d2db463faa8a8c30014bed09f3873",
+    // 59664625-CD8C-3D38-A20C-C804B06381CA
+    uuid: 0x5966_4625_cd8c_3d38_a20c_c804_b063_81ca_u128.to_be_bytes(),
+}];
+
 /// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
-/// a revision in [`WINDOW_OPS_REVISIONS`]. `Err` says why not.
-fn window_ops_known(revision: Option<&str>) -> std::result::Result<(), String> {
+/// a loaded image (`uuid`) in [`FORK_BUILDS`] or a package revision in [`WINDOW_OPS_REVISIONS`].
+/// `Err` says why not.
+fn window_ops_known(revision: Option<&str>, uuid: Option<[u8; 16]>) -> std::result::Result<(), String> {
+    if uuid.is_some_and(|u| FORK_BUILDS.iter().any(|b| b.uuid == u)) {
+        return Ok(());
+    }
     match revision {
         Some(r) if WINDOW_OPS_REVISIONS.contains(&r) => Ok(()),
         Some(r) => Err(format!("renderer {r}'s window-ops table isn't one known to match (known: {})", WINDOW_OPS_REVISIONS.join(", "))),
-        None => {
-            Err("the renderer's revision is unknown (no Pkg.Revision beside its lib64), so its window-ops table can't be trusted".into())
-        }
+        None => Err(format!(
+            "the renderer's build is unknown (not simee's {}, and no Pkg.Revision beside its lib64), so its window-ops table can't be trusted",
+            FORK_BUILDS.iter().map(|b| b.release).collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 
@@ -2087,21 +2141,50 @@ mod tests {
         assert!(mangled::SET_DMA_UNLOCK.ends_with(&format!("PFv{want}E")));
     }
 
+    /// The one check of a [`FORK_BUILDS`] id against the bytes it names, read and never loaded.
+    /// `SIMEE_FORK_LIB64` is a release's `lib64`, unpacked or installed, whose path has its tag.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs SIMEE_FORK_LIB64, a macos-arm64 release's lib64"]
+    fn fork_build_id_matches_the_real_library() {
+        let lib64 = std::env::var("SIMEE_FORK_LIB64").expect("SIMEE_FORK_LIB64");
+        let b = FORK_BUILDS.iter().find(|b| lib64.contains(b.release)).unwrap_or_else(|| panic!("no FORK_BUILDS row for {lib64}"));
+        let commands = macho::load_commands(&Path::new(&lib64).join("libgfxstream_backend.dylib")).expect("the library");
+        let hex = |u: [u8; 16]| format!("{:032x}", u128::from_be_bytes(u));
+        assert_eq!(macho::image_uuid(&commands).map(hex), Some(hex(b.uuid)), "LC_UUID of {} against its row", b.release);
+    }
+
     #[test]
     fn window_ops_match_the_renderers_table() {
         // 37.3.10's set_gfxstream_window_operations copies 40 bytes: five function pointers, the
-        // second of them run_on_ui_thread (its default table's relocations, in this order).
+        // second of them run_on_ui_thread (its default table's relocations, in this order). So does
+        // the fork's, whose header (host/include/render-utils/window_operations.h) has them so.
         assert_eq!(std::mem::size_of::<WindowOps>(), 5 * std::mem::size_of::<usize>());
         assert_eq!(std::mem::offset_of!(WindowOps, run_on_ui_thread), std::mem::size_of::<usize>());
     }
 
     #[test]
     fn window_ops_only_for_revisions_known_to_match() {
-        assert!(window_ops_known(Some("37.3.10")).is_ok());
-        assert!(window_ops_known(Some("37.2.13")).is_ok());
-        let newer = window_ops_known(Some("38.0.0")).expect_err("newer");
+        assert!(window_ops_known(Some("37.3.10"), None).is_ok());
+        assert!(window_ops_known(Some("37.2.13"), Some([7; 16])).is_ok());
+        let newer = window_ops_known(Some("38.0.0"), None).expect_err("newer");
         assert!(newer.contains("38.0.0") && newer.contains("37.3.10"), "{newer}");
-        assert!(window_ops_known(None).expect_err("unknown").contains("unknown"));
+        assert!(window_ops_known(None, None).expect_err("unknown").contains("unknown"));
+    }
+
+    #[test]
+    fn window_ops_of_a_fork_build_are_known_by_the_id_of_the_loaded_library() {
+        for b in FORK_BUILDS {
+            assert!(window_ops_known(None, Some(b.uuid)).is_ok(), "{b:?}");
+            assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
+        }
+        // The id as `otool -l` prints it, in the order the load command holds it.
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x59, 0x66, 0x46, 0x25]);
+        // A fork build nobody checked: refused, and the reason names the ones that were.
+        let mut other = FORK_BUILDS[0].uuid;
+        other[15] ^= 1;
+        let why = window_ops_known(None, Some(other)).expect_err("another build");
+        assert!(why.contains(FORK_BUILDS[0].release), "{why}");
     }
 
     #[test]
