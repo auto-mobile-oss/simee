@@ -1579,6 +1579,7 @@ mod tests {
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
             }
+            (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);

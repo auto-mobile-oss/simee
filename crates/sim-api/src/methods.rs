@@ -2707,6 +2707,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
+    // The open share sheet (#4100).
+    (
+        "share_sheet",
+        "device, action(list|select|dismiss), label?, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, \
+         suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id \
+         (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. \
+         Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
+    ),
     // A form in one call (#4776).
     (
         "set_ui_state",
@@ -3968,6 +3977,7 @@ const ALL_PLATFORMS: &[&str] = &[
     // A wait on observe's reads (#4768).
     "wait_for",
     "set_ui_state",
+    "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
     "act",
@@ -6556,6 +6566,20 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: true,
         };
         return crate::wait_for::run(&mut live, &req);
+    }
+    // The open share sheet (#4100): read by this session's `observe`, worked by its gestures.
+    if method == "share_sheet" {
+        let req = crate::share_sheet::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        return crate::share_sheet::run(&mut live, platform, p, &req);
     }
     // A form (#4776): read by this session's `observe`, set by its gestures.
     if method == "set_ui_state" {
@@ -10145,6 +10169,10 @@ pub(crate) mod tests {
         (
             "wait_for",
             "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
+        ),
+        (
+            "share_sheet",
+            "reads through the device's UI reader, which the shared fake adb can't run: share_sheet_tests.rs runs it on a fake sheet",
         ),
         (
             "set_ui_state",

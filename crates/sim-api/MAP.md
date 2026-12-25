@@ -115,6 +115,7 @@ the JSON-lines unix socket API:
 - `scene_view.rs` (`scene_describe`, `scene_render`, `scene_locate` and `scene_tap` (#156): a device's 3D scene as the desktop would frame it for a client with no window, and a picture point mapped to the device pixel it lands on)
 - `schema.rs` (JSON Schemas for the method table's parameters from `METHODS`' short grammar, and the type each parameter name has, for the MCP server's tool definitions)
 - `settle.rs` (the settle wait's API side (options, result, wait loop) over `sim_core::settle`'s rule and `Settler`, with Android's tree read through `sim_android::settle`)
+- `share_sheet.rs`, `share_sheet_tests.rs` (`share_sheet`, #4100: an open share sheet's targets listed, one tapped by label or package after its whole list was looked through, or the sheet closed, over `by_selector`'s seam)
 - `shrink.rs` (a screenshot shrunk to cost an agent a few hundred tokens (MCP's `screen` resource), leaving the method's own answer full size)
 - `shutdown.rs` (shutting down on SIGINT and SIGTERM (#388): `sim-api-core`'s handler plus the setup step this crate owns, stopped by a second signal's hard exit)
 - `startup.rs` (`startup_time` (#166): the parameters and answer both platforms share, over `sim_core::startup`, with the Android starts from `sim-android` and the iOS ones from `ios.rs`)

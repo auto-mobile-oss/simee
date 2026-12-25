@@ -1508,6 +1508,12 @@ class Methods:
         params.update(extra)
         return self.call("wait_for", {k: v for k, v in params.items() if v is not None})
 
+    def share_sheet(self, *, action: Literal["list", "select", "dismiss"], device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, label: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"action": action, "device": device, "backend": backend, "bundle_id": bundle_id, "label": label, "package": package, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("share_sheet", {k: v for k, v in params.items() if v is not None})
+
     def set_ui_state(self, *, device: str, fields: List[Any], backend: Optional[Literal["auto", "native", "stock"]] = None, direction: Optional[Literal["up", "down"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, timeout_ms: Optional[int] = None, **extra: Any) -> Any:
         """Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) starts no field after it Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "fields": fields, "backend": backend, "direction": direction, "platform": platform, "set": set, "timeout_ms": timeout_ms}
@@ -2276,6 +2282,7 @@ METHOD_NAMES = (
     "global_action",
     "hit_test",
     "wait_for",
+    "share_sheet",
     "set_ui_state",
     "foreground",
     "wake_and_unlock",

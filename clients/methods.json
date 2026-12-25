@@ -12689,6 +12689,67 @@
     },
     {
       "deprecated": null,
+      "description": "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "select",
+              "dismiss"
+            ],
+            "type": "string"
+          },
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "share_sheet",
+      "parameters": "device, action(list|select|dismiss), label?, bundle_id?, backend?(auto|native|stock); iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) starts no field after it",
       "input_schema": {
         "properties": {
