@@ -276,6 +276,7 @@
     {"method": "connectivity", "variant": "set", "phase": "state", "params": {"device": "{device}", "wifi": true}},
     {"method": "display_profile", "variant": "set", "phase": "state", "params": {"device": "{device}", "nav_mode": "gesture"}},
     {"method": "screen_lock", "phase": "state", "params": {"device": "{device}", "none": true}},
+    {"method": "setprop", "phase": "state", "params": {"device": "{device}", "key": "debug.simee.e2e", "value": "1"}},
     {"method": "clock", "variant": "set", "phase": "state", "params": {"device": "{device}", "offset_s": 0}},
     {"method": "window_mode", "phase": "state", "params": {"device": "{device}", "bundle_id": "{app}", "mode": "fullscreen"}, "before": [{"method": "launch", "params": {"device": "{device}", "bundle_id": "{app}"}, "timeout": 120}]},
     {"method": "app_ops", "variant": "set", "phase": "state", "params": {"device": "{device}", "bundle_id": "{fixture_id}", "op": "WAKE_LOCK", "mode": "allow"}},

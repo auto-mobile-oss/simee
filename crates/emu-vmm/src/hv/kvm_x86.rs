@@ -10,10 +10,9 @@
 //! - **Doorbells:** a disk's or network's is an ioeventfd ([`Hypervisor::serve_notifies`]) that wakes
 //!   its thread straight from the kernel. The other devices' exit.
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use anyhow::Context;
 use emu_hvf::GuestRam;
@@ -22,24 +21,25 @@ use emu_kvm::{Exit, Kicks, Kvm, LongMode, Msi, Table, Vcpu, Vm};
 
 use super::kvm_notify::Doorbells;
 use super::{ApicInfo, Eoi, QueueNotify};
+use crate::profile::hub::{Bound, Hub};
+use crate::profile::x86::{self as sampled, Regs};
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 use crate::x86::boot::{LongModeState, Segment};
 use crate::x86::inject::{Inject, Interrupt};
 use crate::x86::layout::{KVM_RESERVED_BASE, LAPIC_BASE};
 use crate::x86::msi;
 
-/// How often a stop kicks vCPU threads again: a kick that lands just before a thread enters
-/// `KVM_RUN` is lost, the next one isn't.
-const KICK_RETRY: Duration = Duration::from_millis(1);
 /// Failed injections logged before the log goes quiet.
 const LOGGED_FAILURES: u64 = 8;
 
 pub struct Hypervisor {
     kvm: Kvm,
     vm: Arc<Vm>,
-    kicks: Arc<Kicks>,
-    kicking: AtomicBool,
+    kicks: Kicks,
     doorbells: Doorbells,
+    /// The profiler's marks and the RAM its walks read ([`Hypervisor::use_profiler`]). After `vm`:
+    /// the RAM stays mapped until the VM is gone.
+    profiler: OnceLock<(Arc<Bound>, Arc<GuestRam>)>,
 }
 
 impl Hypervisor {
@@ -53,9 +53,9 @@ impl Hypervisor {
         let vm = Arc::new(kvm.create_vm(0).context("creating the KVM VM")?);
         vm.reserve_real_mode_pages(KVM_RESERVED_BASE)?;
         vm.split_irqchip()?;
-        let kicks = Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?);
+        let kicks = Kicks::new(cpus as usize).context("installing the vCPU kick signal")?;
         super::kvm_raw::set_current(&vm);
-        Ok(Hypervisor { kvm, vm, kicks, kicking: AtomicBool::new(false), doorbells: Doorbells::default() })
+        Ok(Hypervisor { kvm, vm, kicks, doorbells: Doorbells::default(), profiler: OnceLock::new() })
     }
 
     /// Maps `ram` at its base. The caller keeps it alive as long as the machine.
@@ -75,6 +75,19 @@ impl Hypervisor {
     /// What the IOAPIC and MSIs deliver through: the kernel's local APICs.
     pub fn injector(&self) -> Arc<dyn Inject> {
         Arc::new(KvmInject { vm: self.vm.clone(), failed: AtomicU64::new(0) })
+    }
+
+    /// Lets `hub` sample this boot's vCPUs (#4825): a round kicks them all out of the guest and each
+    /// samples itself, walking its stack through `mem`. Call before [`Hypervisor::start_vcpus`].
+    pub fn use_profiler(self: &Arc<Self>, hub: &Hub, cpus: u32, mem: &Arc<GuestRam>) {
+        // Weak: the hub can hold the kick for longer than the machine lives.
+        let hv = Arc::downgrade(self);
+        let kick = move |_| {
+            if let Some(hv) = hv.upgrade() {
+                hv.kicks.kick_running();
+            }
+        };
+        let _ = self.profiler.set((hub.bind(cpus, Box::new(kick)), mem.clone()));
     }
 
     /// Completes each store in the kernel (ioeventfd), which rings its bell, or runs its `on` on a
@@ -109,15 +122,22 @@ impl Hypervisor {
             let vcpu = vcpus[idx].take().expect("each vCPU is spawned once");
             std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
                 let r = hv.run(&cpus, idx, vcpu, &eoi);
+                if let Some((bound, _)) = hv.profiler.get() {
+                    bound.away(idx, true);
+                }
                 cpus.finish(idx, r);
             })
         })
     }
 
     /// vCPU `idx`'s loop: runs the guest, serves each exit, until the machine stops.
-    fn run(&self, cpus: &Cpus, idx: usize, mut vcpu: Vcpu, eoi: &Eoi) -> Result<(), Error> {
-        let _running = self.kicks.register(idx);
+    fn run(&self, cpus: &Cpus, idx: usize, vcpu: Vcpu, eoi: &Eoi) -> Result<(), Error> {
+        let mut vcpu = self.kicks.register(idx, vcpu);
         let stats = &cpus.stats[idx];
+        let profiler = self.profiler.get();
+        if let Some((bound, _)) = profiler {
+            bound.away(idx, false);
+        }
         while !cpus.is_stopping() {
             let t = cpus.entering_guest();
             let exit = vcpu.run();
@@ -145,6 +165,12 @@ impl Hypervisor {
                 }
                 Exit::Interrupted => {
                     stats.canceled.fetch_add(1, Ordering::Relaxed);
+                    // Only here: a kick makes the next run end this way whatever the vCPU was doing.
+                    if let Some((bound, mem)) = profiler
+                        && let Some(round) = bound.wanted(idx)
+                    {
+                        sample(&vcpu, idx, bound, mem, round);
+                    }
                     continue;
                 }
                 Exit::TripleFault => "triple fault".to_string(),
@@ -160,6 +186,16 @@ impl Hypervisor {
     }
 }
 
+/// Answers the profiler's `round` for vCPU `idx`, which is out of the guest until this returns.
+fn sample(vcpu: &Vcpu, idx: usize, bound: &Bound, mem: &GuestRam, round: u64) {
+    let start = bound.now_ns();
+    let sample = vcpu.registers().ok().map(|r| {
+        let regs = r.map(|r| Regs { rip: r.rip, rbp: r.rbp, user: r.cpl == 3, cr0: r.cr0, cr3: r.cr3, cr4: r.cr4, efer: r.efer });
+        sampled::sample(mem, idx as u32, start, regs)
+    });
+    bound.answer(idx, round, sample, bound.now_ns().saturating_sub(start));
+}
+
 impl Drop for Hypervisor {
     fn drop(&mut self) {
         super::kvm_raw::clear_current(&self.vm);
@@ -167,18 +203,10 @@ impl Drop for Hypervisor {
 }
 
 impl ForceExit for Hypervisor {
-    /// Kicks every running vCPU, and keeps kicking from a helper thread until none is left: the
-    /// caller may be a vCPU thread (a guest power-off), which mustn't wait for itself.
+    /// Kicks every running vCPU once, which none can miss, and waits for none: the caller may be a
+    /// vCPU thread (a guest power-off).
     fn force_exit_all(&self) {
-        if self.kicks.kick_running() == 0 || self.kicking.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let kicks = self.kicks.clone();
-        let _ = std::thread::Builder::new().name("vcpu-kick".into()).spawn(move || {
-            while kicks.kick_running() > 0 {
-                std::thread::sleep(KICK_RETRY);
-            }
-        });
+        self.kicks.kick_running();
     }
 }
 

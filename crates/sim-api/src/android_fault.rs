@@ -65,6 +65,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 #[derive(Debug, PartialEq)]
 pub(crate) enum Plan {
     Doze(bool),
+    LightDoze,
     StandbyBucket {
         package: String,
         bucket: Option<u32>,
@@ -116,7 +117,7 @@ pub(crate) enum Plan {
 impl Plan {
     fn kind(&self) -> Kind {
         match self {
-            Plan::Doze(_) => Kind::Doze,
+            Plan::Doze(_) | Plan::LightDoze => Kind::Doze,
             Plan::StandbyBucket { .. } => Kind::StandbyBucket,
             Plan::Inactive { .. } => Kind::Inactive,
             Plan::BatterySaver(_) => Kind::BatterySaver,
@@ -163,7 +164,11 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
         }
     };
     Ok(match kind {
-        Kind::Doze => Plan::Doze(on),
+        Kind::Doze => match (opt_bool(p, "light")?, on) {
+            (Some(_), false) => return Err("`fault` doze with on: false takes no `light`: it ends either".into()),
+            (Some(true), true) => Plan::LightDoze,
+            _ => Plan::Doze(on),
+        },
         Kind::StandbyBucket => {
             let bucket = when_on("bucket")?.map(fault::bucket).transpose()?;
             Plan::StandbyBucket { package: package()?, bucket }
@@ -336,6 +341,7 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
     match plan {
         Plan::Reset => return reset(sh, record_path, record),
         Plan::Doze(on) => unplugged(sh, &record, &Fault::Doze(*on), &mut ran)?,
+        Plan::LightDoze => unplugged(sh, &record, &Fault::LightDoze, &mut ran)?,
         Plan::BatterySaver(on) => unplugged(sh, &record, &Fault::BatterySaver(*on), &mut ran)?,
         Plan::DataSaver(on) => run_all(sh, &Fault::DataSaver(*on), &mut ran)?,
         Plan::Thermal(status) => run_all(sh, &Fault::Thermal(*status), &mut ran)?,
@@ -752,7 +758,7 @@ fn survivor(sh: &impl Shell, package: &str, ran: &mut Vec<String>) -> Result<(),
 /// nothing on that `fault_state` would show.
 fn unplugged(sh: &impl Shell, record: &Record, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
     let Err(e) = run_all(sh, fault, ran) else { return Ok(()) };
-    if !matches!(fault, Fault::Doze(true) | Fault::BatterySaver(true) | Fault::Inactive { on: true, .. }) {
+    if !matches!(fault, Fault::Doze(true) | Fault::LightDoze | Fault::BatterySaver(true) | Fault::Inactive { on: true, .. }) {
         return Err(e);
     }
     match read_state(sh, &Record::default()) {
@@ -863,6 +869,8 @@ mod tests {
     #[test]
     fn parameters_are_checked_per_kind() {
         assert_eq!(parse(&json!({"kind": "doze"})), Ok(Plan::Doze(true)));
+        assert_eq!(parse(&json!({"kind": "doze", "light": true})), Ok(Plan::LightDoze));
+        assert!(parse(&json!({"kind": "doze", "on": false, "light": true})).expect_err("off").contains("ends either"));
         assert_eq!(parse(&json!({"kind": "thermal", "status": "critical"})), Ok(Plan::Thermal(Some(4))));
         assert_eq!(parse(&json!({"kind": "thermal", "on": false})), Ok(Plan::Thermal(None)));
         assert_eq!(

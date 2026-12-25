@@ -7,8 +7,8 @@
 //! translator is no boundary against speculation.
 //!
 //! For whoever runs `rdmsr` and `wrmsr`: `IA32_SPEC_CTRL` is [`crate::Msrs::spec_ctrl`], whose one
-//! writable bit here is [`SPEC_CTRL_IBRS`]; a write of 1 to `IA32_PRED_CMD` does nothing; every other bit
-//! of both raises #GP(0).
+//! writable bit here is [`SPEC_CTRL_IBRS`]; bit 1 (STIBP) is ignored, as on a CPU that has IBRS and not STIBP;
+//! a write of 1 to `IA32_PRED_CMD` does nothing; every other bit of both raises #GP(0).
 
 pub const IA32_SPEC_CTRL: u32 = 0x48;
 pub const IA32_PRED_CMD: u32 = 0x49;

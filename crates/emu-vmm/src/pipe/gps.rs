@@ -48,6 +48,15 @@ impl Gps {
         self.changed.notify_all();
     }
 
+    /// Forgets the fix: open pipes send nothing until the next one, as before the first.
+    pub fn clear_fix(&self) {
+        let mut s = self.lock();
+        s.fix = None;
+        s.version += 1;
+        drop(s);
+        self.changed.notify_all();
+    }
+
     pub fn fix(&self) -> Option<Fix> {
         self.lock().fix
     }

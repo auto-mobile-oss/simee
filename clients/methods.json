@@ -7829,14 +7829,19 @@
     },
     {
       "deprecated": null,
-      "description": "Simulated location",
+      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one",
       "input_schema": {
         "properties": {
+          "clear": {
+            "description": "give one of `latitude`, `clear`",
+            "type": "boolean"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
           },
           "latitude": {
+            "description": "give one of `latitude`, `clear`",
             "type": "number"
           },
           "longitude": {
@@ -7855,14 +7860,12 @@
           }
         },
         "required": [
-          "device",
-          "latitude",
-          "longitude"
+          "device"
         ],
         "type": "object"
       },
       "name": "location",
-      "parameters": "device, latitude, longitude; iOS: set?",
+      "parameters": "device, latitude | clear, longitude?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -8477,6 +8480,49 @@
     },
     {
       "deprecated": null,
+      "description": "Set one of Android's system properties and read it back: {key, value, prior (null: it had none), commands}. value is a string, a number or a boolean of at most 91 bytes; \"\" clears it. As the shell, else as root (an image with `su 0` or a root adbd), since most names outside debug. are refused to the shell. ro. names are read-only and ctl. ones act instead of holding a value: both are refused. A leased device's change is put back by journal_revert. backend as getprop's. Not on iOS",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "device",
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "name": "setprop",
+      "parameters": "device, key, value, backend?(auto|native|stock)",
+      "platforms": [
+        "Android"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Drives a Wear OS watch (refuses any other device): ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index); watch_face sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX number as text) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?}, backend_used, fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS",
       "input_schema": {
         "properties": {
@@ -8738,7 +8784,7 @@
     },
     {
       "deprecated": null,
-      "description": "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. Native (API 30+, which auto prefers) is simee's guest agent: it reads the clock and zone in the guest and sets the time through the alarm service's own `set-time` command, as stock does, with no shell (no emulator console sets a running guest's wall time; emu's console `clock` is its timer rate and steps). Not on iOS",
+      "description": "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from what the guest reads now, host: true puts it back on the host's time (one of the three). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. Native (API 30+, which auto prefers) is simee's guest agent: it reads the clock and zone in the guest and sets the time through the alarm service's own `set-time` command, as stock does, with no shell (no emulator console sets a running guest's wall time; emu's console `clock` is its timer rate and steps). Not on iOS",
       "input_schema": {
         "properties": {
           "backend": {
@@ -8753,6 +8799,9 @@
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "host": {
+            "type": "boolean"
           },
           "offset_s": {
             "description": "seconds",
@@ -8776,7 +8825,7 @@
         "type": "object"
       },
       "name": "clock",
-      "parameters": "device, time_s?, offset_s?, backend?(auto|native|stock)",
+      "parameters": "device, time_s?, offset_s?, host?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
@@ -9151,7 +9200,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android's screen lock (#2473): set a PIN (digits, 4+) or a password (printable ASCII, 4+), or clear the lock with none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is never logged or echoed, and `commands` shows it as ***. A set credential is kept in memory for this serve session (never on disk): old may then be left out (#3614). Returns {lock: pin|password|none, commands, backend_used}. backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
+      "description": "Android's screen lock (#2473): set a PIN (digits, 4+), a password (printable ASCII, 4+) or a pattern (4 to 9 different digits, the dots 1-9 it joins, row by row), or clear the lock with none: true; exactly one of the four. old is the credential in force now, which the framework needs to change or clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is never logged or echoed, and `commands` shows it as ***. A set credential is kept in memory for this serve session (never on disk): old may then be left out (#3614). Returns {lock: pin|password|pattern|none, commands, backend_used}. backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
       "input_schema": {
         "properties": {
           "backend": {
@@ -9176,6 +9225,9 @@
           "password": {
             "type": "string"
           },
+          "pattern": {
+            "type": "string"
+          },
           "pin": {
             "type": "string"
           },
@@ -9193,7 +9245,7 @@
         "type": "object"
       },
       "name": "screen_lock",
-      "parameters": "device, pin?, password?, none?, old?, backend?(auto|native|stock)",
+      "parameters": "device, pin?, password?, pattern?, none?, old?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
@@ -9431,7 +9483,7 @@
     },
     {
       "deprecated": null,
-      "description": "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an IANA name) or forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's), each read back: returns {setting, value, bundle_id?, commands, restarted, restart_ms?, note}. iOS: AppleLanguages and AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to pick each up. Android over adb: language and locale both set the system locales (`settings put system system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset puts back the host's zone the emulator gave at boot), `debug.force_rtl` (apps lay out with it from their next start)",
+      "description": "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each read back: returns {setting, value, bundle_id?, commands, restarted, restart_ms?, note}. iOS: AppleLanguages and AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to pick each up. Android over adb: language and locale both set the system locales (`settings put system system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset puts back the host's zone the emulator gave at boot), `debug.force_rtl` (apps lay out with it from their next start)",
       "input_schema": {
         "properties": {
           "bundle_id": {
@@ -9465,7 +9517,8 @@
               "locale",
               "app_language",
               "time_zone",
-              "rtl"
+              "rtl",
+              "hour_cycle"
             ],
             "type": "string"
           },
@@ -9478,7 +9531,7 @@
         "type": "object"
       },
       "name": "locale",
-      "parameters": "device, setting(language|locale|app_language|time_zone|rtl), value?, reset?, bundle_id?; iOS: set?",
+      "parameters": "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -13895,7 +13948,7 @@
     },
     {
       "deprecated": null,
-      "description": "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle force-idle deep`, off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket, read back: `bucket` is the one in effect, `requested` the one asked for, and a `note` says when Android kept another, as API 35 does for system apps and restricted; off puts back the one it had, and leaves an app simee never set alone), inactive (`am set-inactive`, read back as `inactive`, with a `note` when Android keeps the app active), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze, battery saver and inactive first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once none is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and `reset` restores the real battery the same way. trim_memory (`am send-trim-memory` to bundle_id or pid at trim_level; a foreground app takes only running_moderate, running_low and running_critical, and the error names that cause; `already` is true when the process was at that level or past it) and kill (`am kill`: a background app's processes; an app still running afterwards is an error saying it is in the foreground) act once. package_disable (`pm disable-user --user 0`, off `pm enable`), package_hide (`pm hide`, off `pm unhide`, as root where the device gives it: Android refuses adb's own user) and hibernate (`cmd app_hibernation set-state`, API 31+; off clears it) take bundle_id and read the state back, so a command that exits 0 and changed nothing is an error. selinux_permissive (`setenforce 0`, off `1`) and readonly_data (`mount -o remount,ro /data`, off `rw`) need root: a google_apis or userdebug image with adbd running as root (otherwise the error says so), and one already permissive or read-only is left alone and not put back. memory_pressure holds `mb` MiB (1 to 8192) of incompressible memory in a shell process kept for an hour at most, so the low-memory killer picks off cached apps; it returns when the memory is held, and off or a new `mb` replaces it (native: the on-device lmk-pressure helper, not built yet). kill_profile applies a named bundle of the kinds above to bundle_id (`profile`: samsung-sleeping is the restricted standby bucket, samsung-auto-disable hibernation, recents-swipe-kill `am kill`, doze-restricted Doze plus the restricted bucket; each recipe's gaps are in docs/android.md, Fault injection), each step recorded like its own kind, and off undoes what can be undone. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
+      "description": "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle force-idle deep`, or light with light: true; off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket, read back: `bucket` is the one in effect, `requested` the one asked for, and a `note` says when Android kept another, as API 35 does for system apps and restricted; off puts back the one it had, and leaves an app simee never set alone), inactive (`am set-inactive`, read back as `inactive`, with a `note` when Android keeps the app active), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze, battery saver and inactive first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once none is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and `reset` restores the real battery the same way. trim_memory (`am send-trim-memory` to bundle_id or pid at trim_level; a foreground app takes only running_moderate, running_low and running_critical, and the error names that cause; `already` is true when the process was at that level or past it) and kill (`am kill`: a background app's processes; an app still running afterwards is an error saying it is in the foreground) act once. package_disable (`pm disable-user --user 0`, off `pm enable`), package_hide (`pm hide`, off `pm unhide`, as root where the device gives it: Android refuses adb's own user) and hibernate (`cmd app_hibernation set-state`, API 31+; off clears it) take bundle_id and read the state back, so a command that exits 0 and changed nothing is an error. selinux_permissive (`setenforce 0`, off `1`) and readonly_data (`mount -o remount,ro /data`, off `rw`) need root: a google_apis or userdebug image with adbd running as root (otherwise the error says so), and one already permissive or read-only is left alone and not put back. memory_pressure holds `mb` MiB (1 to 8192) of incompressible memory in a shell process kept for an hour at most, so the low-memory killer picks off cached apps; it returns when the memory is held, and off or a new `mb` replaces it (native: the on-device lmk-pressure helper, not built yet). kill_profile applies a named bundle of the kinds above to bundle_id (`profile`: samsung-sleeping is the restricted standby bucket, samsung-auto-disable hibernation, recents-swipe-kill `am kill`, doze-restricted Doze plus the restricted bucket; each recipe's gaps are in docs/android.md, Fault injection), each step recorded like its own kind, and off undoes what can be undone. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
       "input_schema": {
         "properties": {
           "bucket": {
@@ -13941,6 +13994,9 @@
               "reset"
             ],
             "type": "string"
+          },
+          "light": {
+            "type": "boolean"
           },
           "mb": {
             "type": "integer"
@@ -14002,7 +14058,7 @@
         "type": "object"
       },
       "name": "fault",
-      "parameters": "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|package_disable|package_hide|selinux_permissive|readonly_data|memory_pressure|hibernate|kill_profile|reset), on?, bundle_id?, pid?, bucket?(active|working_set|frequent|rare|restricted), status?(none|light|moderate|severe|critical|emergency|shutdown), trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
+      "parameters": "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|package_disable|package_hide|selinux_permissive|readonly_data|memory_pressure|hibernate|kill_profile|reset), on?, bundle_id?, pid?, bucket?(active|working_set|frequent|rare|restricted), status?(none|light|moderate|severe|critical|emergency|shutdown), trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, light?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
       "platforms": [
         "Android"
       ]

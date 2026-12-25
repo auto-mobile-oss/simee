@@ -2,7 +2,7 @@
 //! as the adb shell commands that do it, and `fault_state`'s reading of what is active. No I/O:
 //! `sim-api`'s `android_fault.rs` runs the commands over adb.
 //!
-//! - Doze and app standby: `dumpsys deviceidle force-idle deep` / `unforce`,
+//! - Doze and app standby: `dumpsys deviceidle force-idle deep` (or `light`) / `unforce`,
 //!   `am set-standby-bucket <package> <bucket>`, `am set-inactive <package> true|false`.
 //! - Battery saver, data saver and thermal: `settings put global low_power 1|0`,
 //!   `cmd netpolicy set restrict-background true|false`, `cmd thermalservice override-status <n>`
@@ -136,7 +136,8 @@ impl Kind {
     /// meant for another kind is never silently dropped.
     pub fn params(self) -> &'static [&'static str] {
         match self {
-            Kind::Doze | Kind::BatterySaver | Kind::DataSaver | Kind::AlwaysFinishActivities => &["on"],
+            Kind::Doze => &["on", "light"],
+            Kind::BatterySaver | Kind::DataSaver | Kind::AlwaysFinishActivities => &["on"],
             Kind::StandbyBucket => &["on", "bundle_id", "bucket"],
             Kind::Inactive => &["on", "bundle_id"],
             Kind::Thermal => &["on", "status"],
@@ -153,7 +154,7 @@ impl Kind {
 }
 
 /// Every parameter some kind reads, for [`Kind::params`]' check.
-pub const PARAMS: &[&str] = &["on", "bundle_id", "pid", "bucket", "status", "trim_level", "free_mib", "mb", "profile"];
+pub const PARAMS: &[&str] = &["on", "light", "bundle_id", "pid", "bucket", "status", "trim_level", "free_mib", "mb", "profile"];
 
 /// An app standby bucket `standby_bucket` sets, by name and the number the framework uses.
 pub const BUCKETS: &[(&str, u32)] = &[("active", 10), ("working_set", 20), ("frequent", 30), ("rare", 40), ("restricted", 45)];
@@ -233,6 +234,8 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     Doze(bool),
+    /// Light Doze, from whatever Doze was forced before.
+    LightDoze,
     /// The bucket to put the app in, by number.
     StandbyBucket {
         package: String,
@@ -294,6 +297,11 @@ impl Fault {
         Ok(match self {
             Fault::Doze(true) => vec![argv(&["dumpsys", "battery", "unplug"]), argv(&["dumpsys", "deviceidle", "force-idle", "deep"])],
             Fault::Doze(false) => vec![argv(&["dumpsys", "deviceidle", "unforce"])],
+            Fault::LightDoze => vec![
+                argv(&["dumpsys", "battery", "unplug"]),
+                argv(&["dumpsys", "deviceidle", "unforce"]),
+                argv(&["dumpsys", "deviceidle", "force-idle", "light"]),
+            ],
             Fault::StandbyBucket { package, bucket } => {
                 check_package(package)?;
                 let named = BUCKETS.iter().find(|(_, b)| b == bucket).map_or_else(|| bucket.to_string(), |(n, _)| (*n).to_owned());
@@ -855,6 +863,8 @@ pub struct State {
     pub doze: Option<bool>,
     /// The deep idle state (`ACTIVE`, `IDLE`, …).
     pub idle_state: Option<String>,
+    /// The light idle state, by the same names.
+    pub light_idle_state: Option<String>,
     pub battery_saver: Option<bool>,
     pub data_saver: Option<bool>,
     pub thermal_override: Option<bool>,
@@ -918,6 +928,8 @@ pub fn parse_state(text: &str, record: &Record) -> State {
     if let Some(b) = get("doze") {
         st.doze = after(b, "mForceIdle=").and_then(|v| v.parse().ok());
         st.idle_state = after(b, "mState=").and_then(|v| v.split_whitespace().next()).map(str::to_owned);
+        // On `mState`'s own line.
+        st.light_idle_state = b.split_once("mLightState=").and_then(|(_, v)| v.split_whitespace().next()).map(str::to_owned);
     }
     st.battery_saver = get("low_power").and_then(flag);
     st.data_saver = get("restrict").and_then(|b| {
@@ -1010,6 +1022,7 @@ mod tests {
         let cases: Vec<(Fault, Vec<&str>)> = vec![
             (Fault::Doze(true), vec!["dumpsys battery unplug", "dumpsys deviceidle force-idle deep"]),
             (Fault::Doze(false), vec!["dumpsys deviceidle unforce"]),
+            (Fault::LightDoze, vec!["dumpsys battery unplug", "dumpsys deviceidle unforce", "dumpsys deviceidle force-idle light"]),
             (Fault::StandbyBucket { package: "com.example.app".into(), bucket: 40 }, vec!["am set-standby-bucket com.example.app rare"]),
             (Fault::StandbyBucket { package: "com.example.app".into(), bucket: 5 }, vec!["am set-standby-bucket com.example.app 5"]),
             (

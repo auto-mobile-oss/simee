@@ -65,6 +65,63 @@ fn a_page_at_a_time() {
 }
 
 #[test]
+fn a_misaligned_copy_goes_by_pages_too() {
+    // rep movsq, rep movsd and rep stosq over 8 pages, with one or both ends across every page's end.
+    for (bytes, size) in [(&[0xf3, 0x48, 0xa5][..], 8), (&[0xf3, 0xa5], 4), (&[0xf3, 0x48, 0xab], 8)] {
+        for (from, to) in [(0x2_0004, 0x4_0000), (0x2_0000, 0x4_0002), (0x2_0004, 0x4_0002), (0x2_0001, 0x4_0001)] {
+            let mut s = long();
+            (s.gpr[0], s.gpr[1], s.gpr[6], s.gpr[7]) = (0x0102_0304_0506_0708, 0x8000 / size, from, to);
+            let mut many = Ram { plain: true, ..Ram::default() };
+            many.poke(from, &(0..0x8000u32).map(|i| (i * 7 + i / 256) as u8).collect::<Vec<_>>());
+            let (mut s2, mut one) = (s.clone(), Ram { plain: false, ..many.clone() });
+            finish(&mut s, &mut many, bytes);
+            finish(&mut s2, &mut one, bytes);
+            assert_eq!((&s, &many), (&s2, &one), "{bytes:02x?} {from:x} {to:x}");
+            // At most two pieces and two single elements a page, with two accesses and two questions each.
+            let calls = many.accesses.len() + many.asked;
+            assert!(calls <= 9 * 4 * 4, "{bytes:02x?} {from:x} {to:x}: {calls} calls");
+        }
+    }
+}
+
+#[test]
+fn repeating_with_32_bit_addresses_clears_the_upper_halves() {
+    let high = 0xff << 32;
+    // Which of RSI and RDI it does that to: movs, stos, lods, cmps, scas, as a Xeon 6975P-C did.
+    for (op, from, to) in [(0xa4, true, true), (0xaa, false, true), (0xac, false, false), (0xa6, false, false), (0xae, false, false)] {
+        let left = |used: bool, value: u64| if used { value } else { high | value };
+        for prefix in [0xf2, 0xf3] {
+            let bytes = [0x67, prefix, op];
+            // A count of 0.
+            let (mut s, mut ram) = start(high);
+            (s.gpr[6], s.gpr[7]) = (high | 5, high | 6);
+            ok(&mut s, &mut ram, &bytes);
+            assert_eq!((s.gpr[1], s.gpr[6], s.gpr[7]), (0, left(from, 5), left(to, 6)), "{bytes:02x?}");
+            assert!(ram.accesses.is_empty());
+            // A first element that isn't there, and one that a trap follows.
+            (s.gpr[1], s.gpr[6], s.gpr[7], s.rip) = (high | 3, high | DATA, high | DATA, CODE);
+            let mut trapped = s.clone();
+            ram.no_read.insert(DATA);
+            ram.no_write.insert(DATA);
+            assert_eq!(run(&mut s, &mut ram, &bytes).expect_err("a fault").address, Some(DATA));
+            assert_eq!((s.gpr[1], s.gpr[6], s.gpr[7], s.rip), (3, left(from, DATA), left(to, DATA), CODE), "{bytes:02x?}");
+            trapped.rflags |= rflags::TF;
+            run(&mut trapped, &mut Ram::default(), &bytes).expect("no fault");
+            assert_eq!(trapped.gpr[1], 2);
+        }
+    }
+    // Without a prefix nothing changes before a fault; with 64-bit addresses nothing is cut.
+    let (mut s, mut ram) = start(high);
+    s.gpr[6] |= high;
+    ram.no_read.insert(DATA);
+    fault(&s, &ram, &[0x67, 0xac]);
+    s.gpr[1] = 0;
+    let gpr = s.gpr;
+    ok(&mut s, &mut ram, &[0xf3, 0xa4]);
+    assert_eq!(s.gpr, gpr);
+}
+
+#[test]
 fn without_a_prefix_one_element() {
     let (mut s, mut ram) = start(9);
     ok(&mut s, &mut ram, &[0x48, 0xa5]);

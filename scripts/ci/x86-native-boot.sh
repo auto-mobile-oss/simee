@@ -6,8 +6,8 @@
 #   scripts/ci/x86-native-boot.sh <emu> <adb> <avd> <image dir> <output dir>
 #
 # 1. A boot with the kernel's log on the console, to Android's second-stage init and an adb shell:
-#    the disks, the devices and their slots, the input order, the network, and 32 MiB written and
-#    synced. Then emu is killed with SIGKILL, as a crash would.
+#    the disks, the devices and their slots, the input order, the network, the battery, and 32 MiB
+#    written and synced. Then emu is killed with SIGKILL, as a crash would.
 # 2. A quiet boot on the same disks: the file reads back whole, and emu stops in order on SIGINT.
 # 3. The system and vendor images hold the bytes they had before.
 set -euo pipefail
@@ -70,6 +70,15 @@ done
 adb shell 'ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip rule add pref 1 lookup main; ip -o addr
   ping -c 3 -W 2 10.0.2.2' 2>&1 | tr -d '\r' | tee "$out/net.txt" || true
 grep -q ' 0% packet loss' "$out/net.txt" || fail "the guest can't reach the host over eth0"
+adb emu power capacity 37 >/dev/null
+battery=
+for _ in $(seq 1 50); do
+  battery=$(adb shell 'cat /sys/class/power_supply/battery/capacity /sys/class/power_supply/ac/online' 2>/dev/null | tr -d '\r' | xargs)
+  [ "$battery" != "37 1" ] || break
+  sleep 0.2
+done
+[ "$battery" = "37 1" ] || fail "the console set the battery to 37% on AC, and the guest reads '$battery'"
+echo "the guest's battery follows the console: 37%, on AC"
 sum=$(adb shell 'cd /data/local/tmp && dd if=/dev/urandom of=synced bs=1048576 count=32 2>/dev/null && fsync synced && sha256sum synced' | cut -d' ' -f1)
 [ "${#sum}" = 64 ] || fail "couldn't write and sync a file on /data"
 kill -KILL "$pid"

@@ -276,3 +276,32 @@ fn running_off_the_end_of_code() {
     assert_eq!(run(&mut s, &mut Ram::default(), &[0x90]), Ok(Step::Next));
     assert_eq!(s.rip, 0);
 }
+
+#[test]
+fn pusha_by_the_edge_of_a_real_mode_stack() {
+    let real = state(Mode::Bits16);
+    let mut virtual_8086 = user(state(Mode::Bits16));
+    virtual_8086.cr0 |= cr0::PE;
+    virtual_8086.rflags |= rflags::VM;
+    for mut s in [real, virtual_8086] {
+        for bytes in [&[0x60][..], &[0x66, 0x60]] {
+            // The upper half of ESP doesn't count: the stack is 16 bits wide.
+            for sp in 0..=16 {
+                s.gpr[4] = 0x7_0000 | sp;
+                match sp {
+                    7 | 9 | 11 | 13 | 15 => assert_eq!(fault(&s, &Ram::default(), bytes), GP, "{bytes:02x?} {sp}"),
+                    1 | 3 | 5 => assert_eq!(fault(&s, &Ram::default(), bytes), SS, "{bytes:02x?} {sp}"),
+                    0 | 4 | 8 | 12 | 16 => ok(&mut s.clone(), &mut Ram::default(), bytes),
+                    // Words fit; doublewords cross the end.
+                    _ if bytes.len() == 1 => ok(&mut s.clone(), &mut Ram::default(), bytes),
+                    _ => assert_eq!(fault(&s, &Ram::default(), bytes), SS, "{bytes:02x?} {sp}"),
+                }
+            }
+        }
+    }
+    // Protected mode has only the limit.
+    let mut s = state(Mode::Bits32);
+    s.seg[seg::SS] = Segment { attrs: 0x93, limit: 0xffff, ..s.seg[seg::SS] };
+    s.gpr[4] = 7;
+    assert_eq!(fault(&s, &Ram::default(), &[0x66, 0x60]), SS);
+}

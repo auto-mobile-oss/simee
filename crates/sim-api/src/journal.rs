@@ -48,7 +48,7 @@ pub enum Coverage {
 /// prior with the method named as its reader (a read half of its own).
 pub const COVERAGE: &[(&str, Coverage)] = &[
     ("settings", Coverage::Journaled("setting:<namespace>:<key>", "settings get")),
-    ("locale", Coverage::Journaled("locale:<language|locale|app_language|time_zone|rtl>", "locale")),
+    ("locale", Coverage::Journaled("locale:<language|locale|app_language|time_zone|rtl|hour_cycle>", "locale")),
     (
         "location",
         Coverage::Unreadable(
@@ -65,6 +65,9 @@ pub const COVERAGE: &[(&str, Coverage)] = &[
     ("system", Coverage::Journaled("system:dnd, or setting:<system|global>:<key>", "system")),
     ("display_profile", Coverage::Journaled("display_profile:<cutout|nav_mode|force_dark>", "display_profile")),
     ("app_links", Coverage::Journaled("app_links", "app_links get")),
+    ("setprop", Coverage::Journaled("property:<key>", "getprop")),
+    ("clock", Coverage::Journaled("clock", "clock")),
+    ("screen_lock", Coverage::Journaled("screen_lock", "screen_lock set in this process")),
 ];
 
 static JOURNAL: Mutex<Journal> = Mutex::new(Journal::new());
@@ -145,7 +148,7 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
         "ime" if matches!(str_param(p, "action"), Some("set" | "enable" | "disable" | "reset")) => "ime",
         "rotate" => "rotate",
         "status_bar" | "clear_status_bar" | "network_shape" | "network_clear" | "locale" | "privacy" | "system" | "display_profile"
-        | "app_links" => COVERAGE.iter().find(|(m, _)| *m == method)?.0,
+        | "app_links" | "setprop" | "clock" | "screen_lock" => COVERAGE.iter().find(|(m, _)| *m == method)?.0,
         _ => return None,
     };
     let device = crate::lease::device_key(s, p).ok()?;
@@ -210,7 +213,8 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
             req.puts().iter().map(|(ns, key, _)| setting(s, ns.as_str(), key)).collect()
         }
         _ if group.is_some() => Vec::new(),
-        "clear_status_bar" | "locale" | "network_shape" | "network_clear" | "privacy" | "display_profile" | "app_links" => return None,
+        "clear_status_bar" | "locale" | "network_shape" | "network_clear" | "privacy" | "display_profile" | "app_links" | "setprop"
+        | "clock" | "screen_lock" => return None,
         "settings" => {
             let (ns, key) = (str_param(p, "namespace")?, str_param(p, "key")?);
             delete = str_param(p, "action") == Some("delete");

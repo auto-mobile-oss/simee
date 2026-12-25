@@ -22,7 +22,9 @@ pub struct CpuModel {
     /// MAXPHYADDR.
     pub physical_bits: u8,
     /// The guest's TSC frequency when it counts at a constant rate in every state. `None` when it
-    /// doesn't: the guest is then told neither a frequency nor that the TSC is invariant.
+    /// doesn't: the guest is then told neither a frequency nor that the TSC is invariant. It may still take the
+    /// TSC for a constant clock from the family and model (SDM 3B, "Time-Stamp Counter"), so on such a host
+    /// `rdtsc` has to answer from a clock that is.
     pub tsc_hz: Option<u64>,
 }
 
