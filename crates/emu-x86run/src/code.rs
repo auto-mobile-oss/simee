@@ -21,13 +21,18 @@ pub struct CodeMemory {
     /// How often each region was begun: code that was in it before is gone.
     begun: [AtomicU32; REGIONS as usize],
     barrier: Barrier,
-    /// The code of the blocks before this one is stored.
-    stored: AtomicU32,
+    stored: Stored,
     /// How often [`CodeMemory::serialize`] was called. Raised before it does anything.
     serialized: AtomicU32,
     /// Another number for each. Its address could be a dropped one's.
     stamp: u64,
 }
+
+/// The code of the blocks before this one is stored. Written for each block, so it has cache lines of its own: every vCPU reads the
+/// fields beside it on each way in. Two, as a CPU may fetch them in pairs.
+#[derive(Debug)]
+#[repr(align(128))]
+struct Stored(AtomicU32);
 
 /// What a vCPU's last serializing instruction was good for. Its own thread's.
 #[derive(Debug)]
@@ -88,6 +93,8 @@ impl CodeMemory {
     }
 
     fn with(bytes: u32, sync_core: bool) -> Result<CodeMemory, Error> {
+        // The first call looks up where the number is, which can sleep. `entering` can't have that after its instruction.
+        let _ = sys::cpu_number();
         let too_small = || Error::Os("a code cache under 64 KiB", io::ErrorKind::InvalidInput.into());
         let regions = Regions::new(bytes).ok_or_else(too_small)?;
         let len = (bytes as usize).next_multiple_of(PAGE);
@@ -111,7 +118,7 @@ impl CodeMemory {
             regions,
             begun: Default::default(),
             barrier,
-            stored: AtomicU32::new(0),
+            stored: Stored(AtomicU32::new(0)),
             serialized: AtomicU32::new(0),
             stamp: new_stamp(),
         })
@@ -137,7 +144,7 @@ impl CodeMemory {
     pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]) {
         self.write(at, code);
         // Release, and after the bytes: a vCPU that reads this and then serializes gets them.
-        self.stored.store(id.0.wrapping_add(1), Ordering::Release);
+        self.stored.0.store(id.0.wrapping_add(1), Ordering::Release);
     }
 
     /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
@@ -214,10 +221,6 @@ impl CodeMemory {
     /// From here to the way out there is no system call, so the thread gets to another CPU only by an interrupt or a fault, and comes back from
     /// that by IRET, which serializes. (A kernel that uses FRED returns by ERETU, which orders no more than SYSRET does, SDM volume 3A,
     /// 8.4.2.4: on such a host it is an assumption that a CPU has nothing of the code from before a switch between threads.)
-    ///
-    /// A signal's handler does come back by a system call, and into translated code when the return stack was full. But SYSRET takes RIP from
-    /// RCX and RFLAGS from R11 (SDM volume 2B, "SYSRET"), which here are the guest's RCX and a scratch register: so a kernel that gives the
-    /// thread all its registers back does it by IRET. The other ways out of the handler lead to a stub that leaves.
     pub(crate) fn entering(&self, pages: &Pages, mark: &mut Mark) {
         let asks = matches!(self.barrier, Barrier::Ask(_));
         if asks {
@@ -238,10 +241,10 @@ impl CodeMemory {
         };
         *why += 1;
         // Acquire, and before the instruction: it is good for what was stored by then.
-        let stored = BlockId(self.stored.load(Ordering::Acquire));
+        let stored = BlockId(self.stored.0.load(Ordering::Acquire));
         sys::serialize();
         // Only now: a thread that is moved after the instruction comes to the other CPU by IRET, so that one has serialized too. The number
-        // from before could be of a CPU that hasn't, and the thread may wake there later.
+        // from before could be of a CPU that hasn't, and the thread may wake there later. No system call: `with` made the first call.
         *mark = Mark { stored, serialized, cpu: sys::cpu_number(), wanted: false, done: mark.done };
         if asks {
             pages.serialized.store(serialized, Ordering::SeqCst);
@@ -326,7 +329,7 @@ mod tests {
 
     /// See `CodeMemory::left`. The thread is moved between the way in and the way out, as an interrupt can.
     #[test]
-    fn a_vcpu_that_came_out_on_another_cpu_serializes_where_it_was_before_too() {
+    fn a_vcpu_that_was_moved_serializes_inside_or_outside() {
         // SAFETY: a zeroed cpu_set_t is an empty one, and the calls get pointers to locals of its size.
         let (allowed, go_to) = unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
@@ -341,6 +344,9 @@ mod tests {
         };
         let [a, b, ..] = allowed[..] else { return };
         if sys::cpu_number().is_none() {
+            // Each way in serializes then.
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "the hosted runners' C library has an rseq area");
+            eprintln!("not tested: this thread has no rseq area");
             return;
         }
         let (code, pages, mut mark) = (CodeMemory::new(1 << 16).expect("code memory"), Pages::new().expect("pages"), Mark::new());
@@ -355,6 +361,11 @@ mod tests {
         go_to(a);
         code.entering(&pages, &mut mark);
         assert_eq!((mark.cpu, mark.done.moved), (Some(a as u32), 1));
+        // And when it is moved while it is outside.
+        code.left(&pages, &mut mark);
+        go_to(b);
+        code.entering(&pages, &mut mark);
+        assert_eq!((mark.cpu, mark.done.moved), (Some(b as u32), 2));
     }
 
     #[test]
