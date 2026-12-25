@@ -1581,6 +1581,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
+    ("integrity", |p| sim_core::integrity::Request::parse(p).map(drop)),
     ("setprop", |p| crate::android_users::assignment(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
@@ -2325,6 +2326,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        // What an app's root and emulator checks find (#2514).
+        "integrity" => {
+            let req = sim_core::integrity::Request::parse(p)?;
+            crate::integrity::call(&d.adb(&android)?, crate::android_fault::record_path(&d).as_deref(), &req)
+        }
         m if crate::android_transfer::METHODS.contains(&m) => crate::android_transfer::call(&android, &d, m, p),
         m if crate::android_display_profile::METHODS.contains(&m) => crate::android_display_profile::call(&android, &d, p),
         // Wake and unlock (#2450): `sim_core::wake_unlock`'s plan over simee's adb client or the `adb` binary.

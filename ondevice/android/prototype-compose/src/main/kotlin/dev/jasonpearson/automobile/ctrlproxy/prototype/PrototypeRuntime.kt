@@ -1829,6 +1829,46 @@ class PrototypeRuntime(
     }
   }
 
+  /** Events held back while a platform call's follow-ups run, and which of them need `inFlight`. */
+  private class HeldEvents {
+    val events = mutableListOf<PrototypeEvent>()
+    val inFlightOf = mutableMapOf<Int, String>()
+  }
+
+  private var held: HeldEvents? = null
+
+  private fun markHeldInFlight(call: String) {
+    held?.let { it.inFlightOf[it.events.lastIndex] = call }
+  }
+
+  /**
+   * Runs [block] with every event it emits held, then sends them in order with the `inFlight` of
+   * the marked ones read now. A nested call's block joins the outer one. The events are sent even
+   * when [block] throws or is cancelled.
+   */
+  private suspend fun holdingEvents(block: suspend () -> Unit) {
+    if (held != null) return block()
+    val mine = HeldEvents()
+    held = mine
+    try {
+      block()
+    } finally {
+      held = null
+      withContext(NonCancellable) {
+        mine.events.forEachIndexed { index, event ->
+          val module = mine.inFlightOf[index]
+          val payload = event.payload as? JsonObject
+          val inFlight = module?.let { platformReporting.outcomeMetadata(it)["inFlight"] }
+          sink.send(
+            if (payload != null && inFlight != null) {
+              event.copy(payload = JsonObject(payload + ("inFlight" to inFlight)))
+            } else event,
+          )
+        }
+      }
+    }
+  }
+
   private suspend fun finishPlatformCall(
     call: PrototypePlatformDispatcher.Pending,
     result: PlatformCallResult,
@@ -1855,12 +1895,17 @@ class PrototypeRuntime(
       call.action.statusKey?.let {
         if (writeStatus(it, if (error == null) "success" else "error")) emitStateChange(listOf(it))
       }
-      emit(
-        PrototypeEventKind.EMIT,
-        PrototypePlatform.CALL_EVENT_NAME,
-        platformOutcomePayload(call, error, duration),
-      )
-      runPlatformFollowUp(call, error)
+      // The completion event keeps its place before the follow-ups' own events, but its `inFlight`
+      // counts the calls they start, so the events are held until the follow-ups have run (#4980).
+      holdingEvents {
+        emit(
+          PrototypeEventKind.EMIT,
+          PrototypePlatform.CALL_EVENT_NAME,
+          platformOutcomePayload(call, error, duration),
+        )
+        markHeldInFlight(call.action.call)
+        runPlatformFollowUp(call, error)
+      }
     } finally {
       interactionRevision = null
       if (current.active) storage?.record(current.spec, current.stacks)
@@ -2349,7 +2394,7 @@ class PrototypeRuntime(
     resolved: ResolvedEmitContext? = null,
     keys: List<String>? = null,
   ) {
-    sink.send(
+    val event =
       PrototypeEvent(
         timestamp = clock(),
         id = current.spec.id,
@@ -2367,8 +2412,12 @@ class PrototypeRuntime(
             validity().takeIf { it.isNotEmpty() }
           else null,
         keys = keys,
-      ),
-    )
+      )
+    held?.let {
+      it.events += event
+      return
+    }
+    sink.send(event)
   }
 
   private val checkedNodeCache =

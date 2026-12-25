@@ -79,6 +79,8 @@ pub mod codesign;
 pub mod colorvision;
 pub mod compat;
 pub mod compose_inspector;
+pub mod integrity;
+pub mod kill_profile;
 pub mod serve_log;
 pub use sim_trace::compose_trace;
 pub mod connectivity;

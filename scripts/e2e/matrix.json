@@ -81,6 +81,7 @@
     {"method": "app_compat", "phase": "read", "params": {"device": "{device}", "action": "list", "bundle_id": "{app}"}},
     {"method": "app_links", "phase": "read", "params": {"device": "{device}", "bundle_id": "{app}", "action": "get"}, "android": {"expect_error": "no web domains|printed nothing|no app links"}},
     {"method": "fault_state", "phase": "read", "params": {"device": "{device}"}},
+    {"method": "integrity", "phase": "read", "params": {"device": "{device}"}},
     {"method": "connectivity", "phase": "read", "params": {"device": "{device}"}},
     {"method": "display_profile", "phase": "read", "params": {"device": "{device}"}},
     {"method": "system", "phase": "read", "params": {"device": "{device}"}},
