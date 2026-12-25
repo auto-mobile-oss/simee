@@ -3,7 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The interpreter of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 7 and 8).
-The integer core is built; the other groups are modules with an empty `step`, for the piece that owns them.
+The integer core, SSE, MMX and x87 are built; the other groups are modules with an empty `step`, for the piece that owns them.
 
 - `access.rs` (what the groups share: registers by width, operands, segment, canonical and alignment checks, the `Stack` pointer of an instruction that pushes or pops, near branch targets, the TSS's port permissions)
 - `alu.rs` (integer arithmetic, logic, shifts, multiply and divide, bit tests, decimal adjustment, flag instructions)
@@ -18,6 +18,6 @@ The integer core is built; the other groups are modules with an empty `step`, fo
 - `system.rs` (control and debug registers, `hlt`, `cli` and `sti`, ports, TLB invalidation, `syscall` and `iret`)
 - `tests.rs` (unit tests: a memory with planted faults, and modules beside it for each group and for small programs)
 - `undefined.rs` (`undefined_flags` and its kin: what the manual leaves undefined, for the comparison with a real CPU)
-- `vector.rs` (SSE, MMX and x87: the memory operand around `Env::vector`, `fxsave`)
+- `vector.rs` (SSE, MMX and x87: which exception comes first, the memory operand around `Env::vector`, moves, and saving and loading the state)
 
 Outside `src/`: `tests/speed.rs` measures an instruction (ignored: a release build), `tests/model.rs` holds the guest's CPUID (`emu-x86cpu`) against the decoder's model, both ways.

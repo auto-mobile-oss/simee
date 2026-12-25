@@ -1,6 +1,6 @@
 name: x86 diff
 
-# simee's x86-64 interpreter against a real CPU through KVM (crates/emu-x86diff, #4834): a minute of cases
+# simee's x86-64 interpreter and generated code against a real CPU through KVM (crates/emu-x86diff, #4834): a minute of cases
 # on a push that touches the translator, and 10,000 cases of every instruction form each night or by hand.
 # Never a required check: a hosted runner's CPU model varies, and with it what a case finds. The log names
 # the CPU and the seed; `x86-diff case '<line>'` runs one printed case again.
@@ -20,7 +20,7 @@ on:
         default: "10000"
       groups:
         description: "integer, segment, system, mmx, x87 and sse, with commas"
-        default: integer
+        default: integer,mmx,x87,sse
       with:
         description: "The second engine: interpreter, or kvm for the CPU against itself"
         default: interpreter
@@ -53,11 +53,21 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - name: The CPU against itself, every group
         run: target/release/x86-diff run --with kvm --cases 60 --seconds 30 --seed "$GITHUB_RUN_NUMBER"
-      - name: The interpreter's groups against the CPU
+      - name: The interpreter against the CPU, integer instructions
         if: ${{ !cancelled() }}
         run: target/release/x86-diff run --with interpreter --groups integer --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+      - name: The same, SSE
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups sse --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+      - name: The same, MMX
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups mmx --cases 1000 --seconds 20 --seed "$GITHUB_RUN_NUMBER"
+      - name: The same, x87
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups x87 --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
 
-  # The comparison's own tests: that the CPU agrees with itself, and that planted bugs are found.
+  # The comparison's own tests: that the CPU agrees with itself, that planted bugs are found, what comes before a vector
+  # instruction's own work, and generated code.
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -67,7 +77,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/enable-kvm
-      - run: cargo test --locked -p simee-emu-x86diff --test kvm
+      - run: cargo test --locked -p simee-emu-x86diff --test kvm --test vector --test generated -- --nocapture
         env:
           # Without KVM they fail, not pass.
           EMU_X86DIFF_NEEDS_KVM: 1
@@ -102,7 +112,7 @@ jobs:
       - run: cargo build --locked --release -p simee-emu-x86diff
       - env:
           CASES: ${{ inputs.cases || '10000' }}
-          FORM_GROUPS: ${{ inputs.groups || 'integer' }}
+          FORM_GROUPS: ${{ inputs.groups || 'integer,mmx,x87,sse' }}
           WITH: ${{ inputs.with || 'interpreter' }}
           SEED: ${{ inputs.seed || github.run_number }}
           SHARD: ${{ matrix.shard }}/4

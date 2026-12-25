@@ -17,7 +17,7 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   dex jar), the way Soong compiles core-all: javac with `--patch-module java.base`, then D8 (R8
   9.6.3, sha256-checked: the tag's own D8 can't read Java 21 class files). aconfig flags compile
   as `Flags` classes that read false, like the C headers. Lays out the runtime root
-  (`out/root`, ICU's data).
+  (`out/root`: ICU's data and the time zone files).
 - `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++) and
   `shims/java`, compile-only stand-ins for other APEXes' classes, left out of the jar.
 - `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs

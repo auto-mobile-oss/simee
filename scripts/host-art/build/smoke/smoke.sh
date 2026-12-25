@@ -18,6 +18,7 @@ echo "$got"
 # The French line groups with U+202F, so the pattern skips over the separators.
 if ! grep -q '^hello from simee-built host ART .* 100 ' <<<"$got" || ! grep -q '^1.*234.*567,89$' <<<"$got" ||
   ! grep -q '^deflate round trip ok$' <<<"$got" || ! grep -q '^wait ok$' <<<"$got" ||
+  ! grep -q '^time zones ok$' <<<"$got" ||
   ! grep -q '^large arrays ok$' <<<"$got"; then
   echo "smoke.sh: unexpected output" >&2
   exit 1
