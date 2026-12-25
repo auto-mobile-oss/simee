@@ -480,7 +480,7 @@ fn install_dma_translator(
     }
 }
 
-/// How often the renderer asked for memory it may not have, since [`dma_refusals`] was last called.
+/// How often the renderer asked for memory it may not have, since `dma_refusals` was last called.
 static DMA_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// How often [`dma_pointer`] refused this boot's renderer.
