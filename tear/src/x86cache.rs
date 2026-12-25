@@ -78,6 +78,10 @@ pub enum Act {
     Follow {
         v: usize,
     },
+    /// An interrupt, or whatever else sets a bit in its request word and has nothing to do with blocks.
+    Ring {
+        v: usize,
+    },
     /// It looks at its request word, takes the bits and does what they ask.
     Poll {
         v: usize,
@@ -414,6 +418,7 @@ impl Machine {
             Act::Enter { v }
             | Act::Find { v, .. }
             | Act::Follow { v }
+            | Act::Ring { v }
             | Act::Poll { v }
             | Act::Point { v }
             | Act::Again { v }
@@ -432,6 +437,10 @@ impl Machine {
         }
         let outside = matches!(self.cpus[v].doing, Doing::Outside);
         match action {
+            Act::Ring { .. } => {
+                self.memory.poked[v].set(true);
+                Ok(())
+            }
             Act::Enter { .. } if outside => {
                 if let Some(inside) = self.grace.enter(v) {
                     self.look(v);
@@ -754,6 +763,7 @@ impl Test for BlocksTest {
                 Doing::Inside(_) if cpu.answer == Answer::Pointed => add(10, Act::Again { v }),
                 Doing::Inside(_) => {
                     add(3, Act::Poll { v });
+                    add(6, Act::Ring { v });
                     add(4, Act::Leave { v });
                     if m.memory.at[v].get().is_some() {
                         add(20, Act::Follow { v });
