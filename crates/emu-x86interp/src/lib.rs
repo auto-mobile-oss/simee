@@ -1,12 +1,12 @@
 //! The interpreter of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 7 and
-//! 8): [`step`] runs one decoded instruction on a [`CpuState`], and [`deliver`] takes an exception or an
+//! 8): [`step`] runs one decoded instruction on a [`CpuState`], and [`deliver()`] takes an exception or an
 //! interrupt through the IDT. Plain Rust on every host; what an instruction reaches outside the
 //! registers goes through [`Env`].
 //!
 //! It shares the decoder with the code generator and nothing else: no description of what an
 //! instruction does. `emu-x86diff` compares the two with a real CPU.
 //!
-//! [`turn`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
+//! [`turn()`] puts them together: it fetches, decodes and runs the instruction at RIP and delivers what comes of it.
 //!
 //! Not built: task switches, which long mode doesn't have. One ends in [`Step::Unsupported`] or
 //! [`Stop::Unsupported`]: no instruction of the guest's may panic.
@@ -158,10 +158,10 @@ fn moved(ran: Result<(), impl Into<Refusal>>) -> Ran {
 /// string instruction with more to do, where it goes on; and the hold on interrupts that an `sti` or a
 /// load of SS put on this one instruction ends. `int n` and its kin enter their handler here.
 ///
-/// Left to the caller, and done by [`turn`]: delivering the error, with RIP where it is; the traps after
+/// Left to the caller, and done by [`turn()`]: delivering the error, with RIP where it is; the traps after
 /// an instruction, a single step's and data breakpoints'; instruction breakpoints before it.
 ///
-/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver`] brings an interrupt. After
+/// [`Step::Halt`] comes with `s.activity` set. Nothing runs until [`deliver()`] brings an interrupt. After
 /// [`Step::Unsupported`] `s` is as before, but that IRET has let NMIs in.
 ///
 /// Each group of instructions is a module with a `step` of its own, asked in turn, so that the pieces
