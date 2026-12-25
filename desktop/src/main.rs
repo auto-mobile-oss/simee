@@ -2840,8 +2840,7 @@ fn main() {
             return popout::run_scene(rune_args(args));
         }
         let setting = std::env::var("SIMEE_GPU_BACKEND").ok();
-        // Before the window's state is made: it reads whether the 3D view can draw. Both
-        // backends draw it (Rune's native Metal one since anomalyco/rune#2563, #193).
+        // Before the window's state is made: it reads whether the 3D view can draw.
         scene::set_supported(true);
         // `--scene-script` is planned before any window; a script the run can't play ends it here,
         // its private state folder removed (#2153).
@@ -2940,18 +2939,17 @@ fn on_main_close(s: &mut State, tx: &mut Tx) {
     sim_api::end_android_log_streams();
 }
 
-/// The GPU backend `SIMEE_GPU_BACKEND` chooses on macOS: `metal` (Rune's native Metal backend,
-/// what the window and the 3D view draw with when it is unset) or `wgpu` (wgpu's Metal backend).
-/// Unset or empty keeps Rune's default; an unknown name is an error the caller reports before
-/// keeping it. `RUNE_GPU_BACKEND` still wins over either. What each costs is in docs/desktop.md
-/// and docs/benchmarks.md.
+/// The GPU backend `SIMEE_GPU_BACKEND` chooses on macOS: `metal`, Rune's native Metal backend and
+/// the only one there is (Rune retired wgpu, #3613). Unset or empty keeps Rune's default; `wgpu`,
+/// which used to choose wgpu's Metal backend, and an unknown name are errors the caller reports
+/// before keeping it.
 #[cfg_attr(feature = "hot", allow(dead_code))]
 fn gpu_backend(setting: Option<&str>) -> Result<Option<rune::GpuBackend>, String> {
     match setting.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         None | Some("") => Ok(None),
         Some("metal") => Ok(Some(rune::GpuBackend::Metal)),
-        Some("wgpu") => Ok(Some(rune::GpuBackend::Wgpu)),
-        Some(other) => Err(format!("SIMEE_GPU_BACKEND={other}: expected metal or wgpu; drawing with the default")),
+        Some("wgpu") => Err("SIMEE_GPU_BACKEND=wgpu: Rune no longer has a wgpu backend; drawing with Metal".to_owned()),
+        Some(other) => Err(format!("SIMEE_GPU_BACKEND={other}: expected metal; drawing with the default")),
     }
 }
 
@@ -7089,10 +7087,16 @@ mod tests {
     }
 
     #[test]
-    fn the_gpu_backend_setting_names_either_backend() {
-        assert_eq!(gpu_backend(Some("wgpu")), Ok(Some(rune::GpuBackend::Wgpu)));
-        assert_eq!(gpu_backend(Some(" WGPU ")), Ok(Some(rune::GpuBackend::Wgpu)));
+    fn the_gpu_backend_setting_names_metal() {
         assert_eq!(gpu_backend(Some("metal")), Ok(Some(rune::GpuBackend::Metal)));
+        assert_eq!(gpu_backend(Some(" METAL ")), Ok(Some(rune::GpuBackend::Metal)));
+    }
+
+    /// Rune retired wgpu (#3613): the old name says so instead of being passed to Rune.
+    #[test]
+    fn the_retired_wgpu_backend_is_reported() {
+        let err = gpu_backend(Some(" WGPU ")).expect_err("no wgpu backend");
+        assert!(err.contains("no longer") && err.contains("Metal"), "{err}");
     }
 
     /// Unset, empty or misspelt, the window keeps Rune's default (its native Metal backend on macOS).

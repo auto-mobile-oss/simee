@@ -459,6 +459,8 @@ mod tests {
         }
         // `device_resources`' (#2519), whose lines are written out in sim-api.
         let mut lines = vec![("activity", "get-current-user"), ("role", "get-role-holders"), ("package", "list"), ("package", "dump")];
+        // `intent`'s dry run (#4966).
+        lines.extend(["query-activities", "resolve-activity", "query-services", "query-receivers"].map(|verb| ("package", verb)));
         lines.extend((0..=4).map(|n| ("package", sim_core::device_resources::enabled_verb(n))));
         for (service, verb) in lines {
             assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");

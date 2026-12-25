@@ -27,14 +27,14 @@ pub struct HostTestArgs {
     /// Processes that share the test classes (default: the host's physical cores, 1 for one class; with Bazel, the target's own shards).
     #[arg(long)]
     pub jobs: Option<u64>,
-    /// Put the API 35 system image's android.* on the boot classpath, for tests that touch the framework
+    /// Put a system image's android.* (API 35 on Linux, 36 on a Mac) on the boot classpath, for tests that touch the framework
     /// (already on for an Android `--module` with no `--tests`).
     #[arg(long)]
     pub framework: bool,
-    /// The system image for `--framework`, else the SDK's API 35 x86_64 image.
+    /// The system image for `--framework`, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
     #[arg(long)]
     pub system_image: Option<String>,
-    /// Fetch the pinned host ART runtime (about 92 MB kept of a 979 MB download) if it isn't installed.
+    /// Fetch the pinned host ART runtime (about 92 MB kept of a 979 MB download; on a Mac 54 MB of 24 MB) if it isn't installed.
     #[arg(long)]
     pub install: bool,
     /// The project's directory: its tests are dexed for host ART, or run by its Bazel or Gradle build.

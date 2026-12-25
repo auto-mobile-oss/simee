@@ -48,6 +48,7 @@ on:
       - "crates/sim-host/**"
       - "crates/sim-hostclock/**"
       - "crates/sim-netshape/**"
+      - "crates/sim-png/**"
       - "crates/sim-rtc/**"
       - "crates/sim-trace/**"
       - "crates/sim-winpipe/**"
