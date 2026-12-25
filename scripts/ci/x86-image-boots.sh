@@ -7,13 +7,15 @@
 # fresh AVD on each board to `sys.boot_completed`, looked at 20 s later (a screenshot that isn't one
 # color, native crashes, kernel faults, emu's memory) and deleted. A row per boot goes to
 # <output dir>/boots.tsv. Fails if the native board didn't boot an image, drew nothing, or its kernel
-# faulted.
+# faulted; not for an image emu itself turns down on a Linux host, whatever the board.
 set -uo pipefail
 emu=${1:?emu} out=${2:?output dir}
 shift 2
 here=$(dirname "$0")
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 port=5554 bad=0 pid=
+# An image whose GL needs a host GLES, which emu has none of on Linux (#2239, #2270).
+refused="this image draws with the host's GL"
 mkdir -p "$out"
 adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
@@ -88,7 +90,7 @@ for spec in "$@"; do
       row=$(printf -- '-\tno\t-\t-\t-\tprovision: %s' "$(tail -1 "$out/provision.log" | cut -c1-200)")
     fi
     printf '%s:%s\t%s\t%s\t%s\n' "$api" "$tag" "$shape" "$board" "$row" | tee -a "$out/boots.tsv"
-    if [ "$ok$board" = 1native ]; then
+    if [ "$ok$board" = 1native ] && ! grep -q "$refused" <<<"$row"; then
       echo "::error::$spec: the native board failed"
       bad=1
     fi
