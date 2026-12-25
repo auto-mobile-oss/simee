@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
-use emu_x86dec::Model;
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
+use emu_x86gen::{Beyond, HostCpu, Key, Point, Unit, generate, generate_across};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
@@ -278,7 +278,7 @@ impl Vcpu<'_> {
             Err(None) => return self.interpret(),
         };
         if code.translator.check != 0 {
-            return self.checked(code, block, &place.key);
+            return self.checked(code, block, &place);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if (std::mem::take(&mut self.ahead.missed) || first)
@@ -397,9 +397,13 @@ impl Vcpu<'_> {
     /// Another vCPU's store between the two looks like a mistake. So with several, one that differs is only counted, and the block's
     /// next runs keep the others out: they have to agree.
     #[cold]
-    fn checked(&mut self, code: Code<'_>, block: Block, key: &Key) -> Result<(), Stop> {
+    fn checked(&mut self, code: Code<'_>, block: Block, place: &Place) -> Result<(), Stop> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
+        // A block whose instruction goes on in the next page looks for that page's number.
+        if let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
+            area.set_page(&place.key, place.entry, id);
+        }
         let runs = self.ahead.checked.entry(block.id.0).or_default();
         let check = runs.count < code.translator.check;
         let alone = check && runs.alone != 0;
@@ -412,7 +416,7 @@ impl Vcpu<'_> {
             let mut stopped = code.inner.grace.exclusive(Some(self.bus.cpu), &|c| code.poke(c));
             let inside = stopped.enter().expect("a vCPU's step");
             // Unless it went away before the others stopped.
-            let block = code.translator.cache.find(&inside, key);
+            let block = code.translator.cache.find(&inside, &place.key);
             let ran = block.and_then(|block| self.compared(code, &inside, block, true));
             drop(inside);
             drop(stopped);
@@ -520,6 +524,7 @@ impl Vcpu<'_> {
         let len = SOURCE.min((PAGE - from) as usize);
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
+        let beyond = self.beyond(code, key, len);
         let ahead = &mut self.ahead;
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
@@ -530,11 +535,20 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, page.map(|id| id.0), &bytes[..len], &mut ahead.unit);
+                let (host_cpu, number, own) = (code.translator.cpu, page.map(|id| id.0), &bytes[..len]);
+                let made = generate(host_cpu, code.inner.decodes, key, number, own, &mut ahead.unit);
+                let across = beyond.as_ref().filter(|_| made.is_err());
+                let made = match across {
+                    Some((_, page, host, next)) => {
+                        let beyond = Beyond { number: page.0, host: *host, bytes: next };
+                        generate_across(host_cpu, code.inner.decodes, key, number, own, beyond, &mut ahead.unit)
+                    }
+                    None => made,
+                };
                 if made.is_err() {
                     return Made::Never;
                 }
-                match cache.publish(&source, key, page, &ahead.unit, &code) {
+                match cache.publish_across(&source, key, page, across.map(|(next, page, ..)| (next, *page)), &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
@@ -552,6 +566,26 @@ impl Vcpu<'_> {
             }
             Made::Block
         })
+    }
+
+    /// For an instruction at RIP that goes on in the next page: where, that page's number, where it is in the host, and its first bytes.
+    /// `None` for another one, and where the fetch fails or isn't from RAM: that is the interpreter's.
+    fn beyond(&mut self, code: Code<'_>, key: &Key, len: usize) -> Option<(Key, PageId, u64, [u8; MAX_LEN])> {
+        let mut bytes = [0; MAX_LEN];
+        let first = bytes.get_mut(..len).filter(|_| len < MAX_LEN)?;
+        // The guest's CPU fetches from the next page only if it has to, and so does this. The bytes are read again once they are watched.
+        if !self.bus.memory.read(key.frame + (key.pc & (PAGE - 1)), first)
+            || !matches!(emu_x86dec::decode(code.inner.decodes, Mode::Bits64, first, key.pc), Err(Fault::NeedMore))
+        {
+            return None;
+        }
+        let next = key.pc.wrapping_add(len as u64);
+        let page = self.bus.code_page(self.regs.get(), next)?;
+        let frame = physical(page, next) & !(PAGE - 1);
+        let host = self.bus.memory.words(frame)?.as_ptr().addr() as u64;
+        self.bus.memory.read(frame, &mut bytes).then_some(())?;
+        let next = Key { pc: next, frame, mode: key.mode };
+        Some((next, code.translator.cache.page(&next)?, host, bytes))
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
@@ -802,6 +836,230 @@ mod tests {
         assert!(matches!(fill(0x800, Some(8)), Filled::No), "the block is gone");
     }
 
+    /// Nobody tells its block when the second page changes, so it looks each time.
+    #[test]
+    fn an_instruction_across_two_pages_is_translated_and_always_the_one_that_is_there() {
+        const SECOND: u64 = 0x8_1000;
+        const OTHER: u64 = 0x8_5000;
+        const FLUSH: u64 = 0x8_8000;
+        const PAGE_TABLE: u64 = 0x4000;
+        const LOOP: u64 = SECOND - 3;
+        const END: u64 = LOOP + 11;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // add rax, 0x01020304, whose constant's last three bytes are in the next page; dec rcx; jnz back to it; hlt
+        let code = [0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5, 0xf4];
+        assert!(r.inner.memory.write(LOOP, &code));
+        assert!(r.inner.memory.write(OTHER, &code[3..]) && r.inner.memory.write(OTHER, &[5]));
+        // invlpg [rdx]
+        assert!(r.inner.memory.write(FLUSH, &[0x0f, 0x01, 0x3a]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let translator = r.inner.code().expect("a translator");
+        let turns = |cpu: &mut Vcpu<'_>, n: u64| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[1]) = (LOOP, 0, n);
+            let before = cpu.bus.counters.interpreted;
+            while cpu.regs.get().rip != END {
+                cpu.translated(translator).ok()?;
+            }
+            Some((cpu.regs.get().gpr[0], cpu.bus.counters.interpreted - before))
+        };
+        let map_second = |cpu: &mut Vcpu<'_>, entry: u64| {
+            assert!(r.inner.memory.write(PAGE_TABLE + (SECOND >> 12) * 8, &entry.to_le_bytes()));
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[2]) = (FLUSH, SECOND);
+            assert!(cpu.instruction().is_ok());
+        };
+
+        let (sum, interpreted) = turns(&mut cpu, 1000).expect("no fault");
+        assert_eq!(sum, 1000 * 0x0102_0304);
+        assert!(interpreted < 20, "{interpreted} of 1000 interpreted");
+        assert_eq!(turns(&mut cpu, 1000), Some((1000 * 0x0102_0304, 0)));
+
+        // A store that tells nobody, as if another vCPU's were on its way.
+        assert!(r.inner.memory.write(SECOND, &[7]));
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0704);
+        assert!(r.inner.memory.write(SECOND, &[3]));
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0304);
+
+        // Another page there, then the first one again, which has lost nothing.
+        map_second(&mut cpu, OTHER | 7);
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0504);
+        map_second(&mut cpu, SECOND | 7);
+        assert_eq!(turns(&mut cpu, 10).expect("no fault").0, 10 * 0x0102_0304);
+
+        // It may not be executed any more: a page fault, and without a table of handlers the vCPU stops.
+        map_second(&mut cpu, SECOND | 7 | 1 << 63);
+        assert_eq!(turns(&mut cpu, 10), None);
+        assert_eq!(cpu.regs.get().gpr[0], 0);
+    }
+
+    /// The block does what the interpreter does, wherever the page ends in the instruction, and for the kernel and a process.
+    #[test]
+    fn an_instruction_across_two_pages_does_what_the_interpreter_does() {
+        const DATA: u64 = 0x9_4000;
+        let all: &[&[u8]] = &[
+            // add, adc and sbb with constants, mov r64, imm64
+            &[0x48, 0x05, 4, 3, 2, 1],
+            &[0x48, 0x81, 0xd3, 4, 3, 2, 0x81],
+            &[0x66, 0x81, 0xd9, 0x34, 0x92],
+            &[0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 0x88],
+            // mov dword ptr [rbx + rcx * 4 + 100h], imm32, and qword ptr with two prefixes that say nothing
+            &[0xc7, 0x84, 0x8b, 0, 1, 0, 0, 9, 8, 7, 6],
+            &[0x2e, 0x2e, 0x48, 0xc7, 0x84, 0xcb, 0, 1, 0, 0, 9, 8, 7, 0x86],
+            // add r8, [rip + 100h]; lea rax, [rip + 100h]; adc ebx, ebx; setc al; cmovc rax, rbx
+            &[0x4c, 0x03, 0x05, 0, 1, 0, 0],
+            &[0x48, 0x8d, 0x05, 0, 1, 0, 0],
+            &[0x11, 0xdb],
+            &[0x0f, 0x92, 0xc0],
+            &[0x48, 0x0f, 0x42, 0xc3],
+            // push imm32; push [rbx]; pop r9; leave with rbp set; popfq's like
+            &[0x68, 1, 2, 3, 0x84],
+            &[0xff, 0x33],
+            &[0x41, 0x59],
+            // call rel32; jz and jc rel32; jz rel8; jmp rel32; ret 8; call [rbx]; jmp rax; jrcxz; jecxz
+            &[0xe8, 0x20, 0, 0, 0],
+            &[0x0f, 0x84, 0x20, 0, 0, 0],
+            &[0x0f, 0x82, 0x20, 0, 0, 0],
+            &[0x74, 0x20],
+            &[0xe9, 0x20, 0, 0, 0],
+            &[0xc2, 8, 0],
+            &[0xff, 0x13],
+            &[0xff, 0xe0],
+            &[0xe3, 0x20],
+            &[0x67, 0xe3, 0x20],
+            // jc back, before the instruction, and over the whole page
+            &[0x0f, 0x82, 0, 0xff, 0xff, 0xff],
+            &[0xe9, 0, 0xf0, 0xff, 0xff],
+            // rep movsb; rep stosq; repe cmpsb; repne scasq
+            &[0xf3, 0xa4],
+            &[0xf3, 0x48, 0xab],
+            &[0xf3, 0xa6],
+            &[0xf2, 0x48, 0xaf],
+            // lock xadd [rbx], rax; lock cmpxchg [rbx], rcx; bt [rbx], rax; xchg [rbx], rax
+            &[0xf0, 0x48, 0x0f, 0xc1, 0x03],
+            &[0xf0, 0x48, 0x0f, 0xb1, 0x0b],
+            &[0x48, 0x0f, 0xa3, 0x03],
+            &[0x48, 0x87, 0x03],
+            // shl rax, 5; imul rax, rbx, 77h; div rcx; movzx eax, byte ptr [rbx + 1]
+            &[0x48, 0xc1, 0xe0, 5],
+            &[0x48, 0x6b, 0xc3, 0x77],
+            &[0x48, 0xf7, 0xf1],
+            &[0x0f, 0xb6, 0x43, 1],
+            // movdqu xmm0, [rbx]; paddd xmm0, xmm1; pshufb xmm0, [rbx]; movups [rbx + 10h], xmm1; fld qword ptr [rbx]
+            &[0xf3, 0x0f, 0x6f, 0x03],
+            &[0x66, 0x0f, 0xfe, 0xc1],
+            &[0x66, 0x0f, 0x38, 0x00, 0x03],
+            &[0x0f, 0x11, 0x4b, 0x10],
+            &[0xdd, 0x03],
+        ];
+        let fill = |r: &Rig| {
+            let mut data: Vec<u8> = (0..512u32).map(|n| ((n * 37) >> 3) as u8 & 0x3f).collect();
+            // Where `call [rbx]` goes.
+            data[..8].copy_from_slice(&0x2_9000u64.to_le_bytes());
+            assert!(r.inner.memory.write(DATA, &data) && r.inner.memory.write(DATA + 0x1000, &data));
+        };
+        let look = |r: &Rig, at: u64| {
+            let mut data = [0; 512];
+            assert!(r.inner.memory.read(at, &mut data));
+            data
+        };
+        let (mut blocks, mut wrong) = (0, Vec::new());
+        for user in [false, true] {
+            for own in all {
+                let (mut r, plain) = (Rig::new(1), Rig::new(1));
+                r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+                let mut start = kernel();
+                if user {
+                    start.seg[seg::CS] = Segment { selector: 0x2b, attrs: 0xa0fb, limit: u32::MAX, base: 0 };
+                    start.seg[seg::SS] = Segment { selector: 0x23, attrs: 0xc0f3, limit: u32::MAX, base: 0 };
+                }
+                start.cr4 |= emu_x86cpu::cr4::OSFXSR;
+                let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, start.clone());
+                let mut other = Vcpu::new(&plain.inner, 0, &plain.devices, start.clone());
+                cpu.bus.enter();
+                other.bus.enter();
+                let code = r.inner.code().expect("a translator");
+                for split in 1..own.len() {
+                    let second = 0x2_0000 + 0x2000 * split as u64;
+                    let pc = second - split as u64;
+                    for m in [&r.inner.memory, &plain.inner.memory] {
+                        // And a block in the second page, which gets it its number: nop; jmp
+                        assert!(m.write(pc, own) && m.write(second + 0x40, &[0x90, 0xeb, 0x10]));
+                    }
+                    for flags in [0, rflags::ARITHMETIC] {
+                        let mut s = start.clone();
+                        s.rflags = rflags::fixed(flags);
+                        s.gpr = [0x2_9000, 5, 0, DATA, DATA + 0x800, DATA, DATA + 0x1000, DATA + 0x40, 7, 8, 9, 10, 11, 12, 13, 14];
+                        s.rip = pc;
+                        let undefined = emu_x86dec::decode(r.inner.decodes, Mode::Bits64, own, pc).expect("one").flags().undefined;
+                        fill(&plain);
+                        *other.regs.get_mut() = s.clone();
+                        while other.regs.get().rip == pc {
+                            assert!(other.instruction().is_ok(), "{own:02x?}");
+                        }
+                        let mut last = u64::MAX;
+                        for _ in 0..6 {
+                            fill(&r);
+                            let to = cpu.regs.get_mut();
+                            *to = s.clone();
+                            to.rip = second + 0x40;
+                            cpu.ahead.missed = true;
+                            assert!(cpu.translated(code).is_ok());
+                            assert_eq!(cpu.regs.get().rip, second + 0x53);
+                            *cpu.regs.get_mut() = s.clone();
+                            let before = cpu.bus.counters.interpreted;
+                            while cpu.regs.get().rip == pc {
+                                assert!(cpu.translated(code).is_ok(), "{own:02x?}");
+                            }
+                            last = cpu.bus.counters.interpreted - before;
+                            let (a, b) = (cpu.regs.get(), other.regs.get());
+                            let same = (a.rip, a.gpr) == (b.rip, b.gpr)
+                                && (a.rflags ^ b.rflags) & !undefined & !rflags::RF == 0
+                                && a.fpu.0[32..416] == b.fpu.0[32..416]
+                                && look(&r, DATA) == look(&plain, DATA)
+                                && look(&r, DATA + 0x700) == look(&plain, DATA + 0x700);
+                            assert!(
+                                same,
+                                "{own:02x?} after {split}, user {user}\n{:x} {:x} {:x?}\n{:x} {:x} {:x?}",
+                                a.rip, a.rflags, a.gpr, b.rip, b.rflags, b.gpr
+                            );
+                        }
+                        blocks += 1;
+                        if last != 0 {
+                            wrong.push((own, split, user, last));
+                        }
+                    }
+                }
+            }
+        }
+        println!("{blocks} blocks");
+        assert!(wrong.is_empty(), "still interpreted: {wrong:02x?}");
+    }
+
+    /// Checked runs are of generated code there too.
+    #[test]
+    fn an_instruction_across_two_pages_is_checked() {
+        const SECOND: u64 = 0x8_1000;
+        const LOOP: u64 = SECOND - 3;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // add rax, 0x01020304; dec rcx; jnz back to it
+        assert!(r.inner.memory.write(LOOP, &[0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let s = cpu.regs.get_mut();
+        (s.rip, s.gpr[1]) = (LOOP, 1000);
+        while cpu.regs.get().rip != LOOP + 11 {
+            assert!(cpu.translated(code).is_ok());
+        }
+        assert_eq!(cpu.regs.get().gpr[0], 1000 * 0x0102_0304);
+        assert!(cpu.bus.counters.interpreted < 20, "{} of 1000 interpreted", cpu.bus.counters.interpreted);
+    }
+
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.
     #[test]
     fn code_in_mapped_host_memory_is_interpreted_and_the_page_gets_write_tags() {
@@ -845,19 +1103,20 @@ mod tests {
         const AT: u64 = 0x8_0ffe;
         let mut r = Rig::new(1);
         r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
-        // mov eax, imm32
-        assert!(r.inner.memory.write(AT, &[0xb8, 1, 2, 3, 4]));
+        // enter imm16, 0, which no block has
+        assert!(r.inner.memory.write(AT, &[0xc8, 8, 1, 0]));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
         cpu.bus.enter();
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = AT;
         let place = cpu.place().expect("mapped");
         assert!(matches!(cpu.find(code, &place, true), Err(None)), "no block, and nothing known of it");
-        for last in [4, 5] {
+        for last in [1, 2] {
             // In the second page alone.
-            assert!(r.inner.memory.write(AT + 4, &[last]));
-            cpu.regs.get_mut().rip = AT;
-            if last == 4 {
+            assert!(r.inner.memory.write(AT + 2, &[last]));
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[4]) = (AT, 0x9_0800);
+            if last == 1 {
                 let Err(Some(plain)) = cpu.find(code, &place, true) else { panic!("it is known") };
                 cpu.plain(plain).expect("it runs");
             } else {
@@ -865,7 +1124,7 @@ mod tests {
                 cpu.instruction().expect("it runs");
             }
             let s = cpu.regs.get();
-            assert_eq!((s.gpr[0], s.rip), (u64::from(last) << 24 | 0x03_0201, AT + 5));
+            assert_eq!((s.gpr[5] - s.gpr[4], s.rip), (u64::from(last) << 8 | 8, AT + 4));
         }
         // Without the second page there is a page fault, and here no handler for it.
         assert!(r.inner.memory.write(0x4000 + 0x81 * 8, &[0; 8]));
