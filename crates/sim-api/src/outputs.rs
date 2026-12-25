@@ -943,7 +943,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "prototype",
-        r#"{id: string, revision: number, device?: object, device_revision?: number|null, dismissed?: [string],
+        r#"{id?: string, revision?: number, uploaded?: [string], saved?: object|[object]|null, pin?: object|null, pin_error?: string, deleted?: boolean, cleared?: number,
+            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             connected?: boolean, supported_commands?: [string]|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",

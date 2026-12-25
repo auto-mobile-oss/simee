@@ -36,7 +36,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
 use sim_core::screenshot::Format;
@@ -2520,12 +2520,12 @@ enum Cmd {
     /// prints the result
     Prototype {
         device: String,
-        /// show, patch, dismiss, status, inspect or await_event.
+        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.
         action: String,
-        /// show: the spec as a file path or JSON text.
+        /// show and save: the spec as a file path or JSON text.
         #[arg(long)]
         spec: Option<String>,
-        /// patch, dismiss, status and await_event: the prototype's id.
+        /// The prototype's id, for every action but show, save, inspect and list_saved.
         #[arg(long)]
         id: Option<String>,
         /// patch: the ops as a file path or JSON text (an array).
@@ -2549,6 +2549,8 @@ enum Cmd {
         /// await_event: only an event after this sequence number.
         #[arg(long)]
         after_sequence: Option<u64>,
+        #[command(flatten)]
+        more: Box<PrototypeMore>,
         /// auto (default) or native; stock answers unsupported.
         #[arg(long)]
         backend: Option<String>,
@@ -5455,11 +5457,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
-        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, backend } => {
+        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, more, backend } => {
             let ops = patch.as_deref().map(prototype_ops).transpose()?;
-            let params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
+            let mut params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
                 "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
                 "backend": backend});
+            put(&mut params, more.params()?);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
         }
         Cmd::Siri { device, phrase, backend } => {
@@ -6705,6 +6708,62 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
         params["backend"] = json!(b);
     }
     params
+}
+
+/// `simee prototype`'s parameters for `simulate` and `save`.
+#[derive(Args, Clone, Debug, Default)]
+struct PrototypeMore {
+    /// simulate: step the prototype's clock by this many milliseconds.
+    #[arg(long)]
+    advance_time_ms: Option<u64>,
+    /// simulate: a platform event to deliver, such as battery.changed; needs --data.
+    #[arg(long)]
+    event: Option<String>,
+    /// simulate: the event's payload as JSON.
+    #[arg(long)]
+    data: Option<String>,
+    /// simulate: the platform call whose next answer is --outcome, such as share.open.
+    #[arg(long)]
+    call: Option<String>,
+    /// simulate: {"result": ...} or {"error": {"code": ..., "message": ...}} as JSON.
+    #[arg(long)]
+    outcome: Option<String>,
+    /// show and save: a file the spec names, as id=path (repeat for more).
+    #[arg(long = "asset", value_name = "ID=PATH")]
+    assets: Vec<String>,
+    /// save: the name to list it by (default the spec's id).
+    #[arg(long)]
+    label: Option<String>,
+    /// save: the id of an --asset to use as its icon.
+    #[arg(long)]
+    icon: Option<String>,
+    /// save: ask the launcher for a home-screen shortcut too.
+    #[arg(long)]
+    pin: bool,
+}
+
+impl PrototypeMore {
+    fn params(&self) -> Result<[(&'static str, Value); 9]> {
+        let read = |name: &str, v: &Option<String>| -> Result<Value> {
+            v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
+        };
+        let mut files = Vec::new();
+        for a in &self.assets {
+            let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
+            files.push(json!({"id": id, "path": std::path::absolute(path)?}));
+        }
+        Ok([
+            ("advance_time_ms", json!(self.advance_time_ms)),
+            ("event", json!(self.event)),
+            ("data", read("data", &self.data)?),
+            ("call", json!(self.call)),
+            ("outcome", read("outcome", &self.outcome)?),
+            ("assets", if files.is_empty() { Value::Null } else { json!(files) }),
+            ("label", json!(self.label)),
+            ("icon", json!(self.icon)),
+            ("pin", json!(self.pin.then_some(true))),
+        ])
+    }
 }
 
 /// `prototype --patch`: the ops, from JSON text or the file that holds it.
