@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use emu_x86cpu::vector::{AC, BR, DB, GP, NP, PF, SS, TS};
-use emu_x86dec::{Form, Insn, Mode, Op, Operand, Reg};
+use emu_x86dec::{Feature, Form, Insn, Mode, Op, Operand, Reg};
 
 use crate::case::{Case, MXCSR, NAMES, XMM};
 use crate::compare::Difference;
@@ -101,7 +101,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         let why = insns.iter().find_map(|insn| amd_differs(case, insn));
         let why = why.or_else(|| amd_keeps_upper_halves(case, &insns, first, second, differences));
         let why = why.or_else(|| zen5_copies_old_bytes(case, &insns, first, differences));
-        let why = why.or_else(|| amd_vectors(&insns, first, second, differences));
+        let why = why.or_else(|| amd_vectors(case, &insns, first, second, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
             if amd_checks_the_offset(case, last, first) {
@@ -210,7 +210,7 @@ fn offset(insn: &Insn, end: &Outcome) -> Option<u64> {
 }
 
 /// SSE, MMX and x87.
-fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+fn amd_vectors(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let saves = |i: &Insn| matches!(i.op(), Op::Fnstenv | Op::Fnsave | Op::Fxsave | Op::Fxsave64);
     let saved = insns.iter().filter(|i| saves(i)).count();
     if saved > 0 && differences.iter().any(|d| d.what == "memory") {
@@ -228,7 +228,9 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         // Something else only if a later instruction could have read those bytes.
         let read = insns.iter().skip_while(|i| !saves(i)).skip(1).any(|i| i.mem().is_some_and(|m| m.size > 0));
         let short = runs <= saved && (read || differences.iter().all(|d| d.what == "memory"));
-        return short.then_some("the pointers that fnstenv saves after any instruction, selectors too, or fxsave's MXCSR mask");
+        if short {
+            return Some("the pointers that fnstenv saves after any instruction, selectors too, or fxsave's MXCSR mask");
+        }
     }
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     // What follows is about the instruction that the CPU stopped at.
@@ -275,7 +277,25 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         }
     }
     let mxcsr = |o: &Outcome| u32::from_le_bytes(std::array::from_fn(|i| o.fpu.0[MXCSR + i]));
-    let refused = insns.iter().find(|i| i.pc() == second.rip).is_some_and(|i| matches!(i.op(), Op::Ldmxcsr | Op::Fxrstor | Op::Fxrstor64));
+    let refuser = insns.iter().find(|i| i.pc() == second.rip);
+    // Intel's are "Type 4", like other SSE instructions (SDM 2B, SHA1MSG1): #GP for a misaligned operand, whatever else is
+    // wrong with it. AES's are that on both.
+    let misaligned = |i: &Insn| {
+        let base = i.mem().map_or(0, |m| {
+            if m.seg == Reg::FS {
+                case.fs_base
+            } else if m.seg == Reg::GS {
+                case.gs_base
+            } else {
+                0
+            }
+        });
+        offset(i, second).is_some_and(|at| base.wrapping_add(at) & 15 != 0)
+    };
+    if *b == GP && refuser.is_some_and(|i| i.form().cpuid_features().contains(&Feature::SHA) && misaligned(i)) {
+        return Some("an operand of SHA needn't be aligned");
+    }
+    let refused = refuser.is_some_and(|i| matches!(i.op(), Op::Ldmxcsr | Op::Fxrstor | Op::Fxrstor64));
     (*b == GP && refused && mxcsr(first) & 1 << 17 != 0).then_some("MXCSR has a bit 17, for misaligned operands")
 }
 
@@ -396,6 +416,12 @@ mod tests {
         assert!(why("64 user code=dd10", (fault(PF, 0), ran()), on) && !why("64 user code=dd00", (fault(PF, 0), ran()), on));
         // movups xmm0, [rax]; fld qword [rax]
         assert!(why("64 user code=0f1000", (fault(AC, 0), ran()), on) && !why("64 user code=dd00", (fault(AC, 0), ran()), on));
+        // sha256rnds2 xmm0, [rax]; aesenc xmm0, [rax]: misaligned or not, and with FS's base
+        assert!(why("64 user code=0f38cb00 rax=4001", (ran(), fault(GP, 0)), same));
+        assert!(why("64 user code=0f38cb00 rax=4001", (fault(PF, 0x4001), fault(GP, 0)), same));
+        assert!(why("64 user code=640f38cb00 rax=4000 fsbase=8", (ran(), fault(GP, 0)), same));
+        assert!(!why("64 user code=0f38cb00 rax=4000", (ran(), fault(GP, 0)), same));
+        assert!(!why("64 user code=660f38dc00 rax=4001", (ran(), fault(GP, 0)), same));
         // ldmxcsr [rax], with bit 17 and without
         assert!(!why("64 user code=0fae10", (ran(), fault(GP, 0)), same));
     }
