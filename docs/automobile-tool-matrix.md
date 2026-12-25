@@ -69,6 +69,13 @@ on the same AVD type and simulator type as above:
 | Not read back | 0 | 1: a Face ID match, which nothing on a fresh simulator asks for |
 | Time | under 1 minute | about 2 and a half minutes, most of it Settings and Safari starting |
 
+On other Android versions, the same rows on 2026-12-25 (M3 Max, Google APIs phone images):
+
+| | API 30 | API 35 |
+| --- | --- | --- |
+| Pass | 40 of 40, in 2 of 2 runs | 40 of 40, in 2 of 2 runs |
+| Time | about 1 minute | about 1 minute |
+
 One tool call of simee's server isn't counted: it lists the installed simulator runtimes in the background
 (`simctl runtime list`) for its storage figures, whichever device is in use. A pass says that simee does the
 job of the call as the harness makes it, not that every option of AutoMobile's tool has a counterpart.
