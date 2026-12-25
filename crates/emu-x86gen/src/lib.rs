@@ -238,7 +238,7 @@ use std::cell::Cell;
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Model, Op, Reader};
+use emu_x86dec::{Fault, MAX_LEN, Mode, Model, Op, Reader};
 use flags::Flags;
 use flow::OutOfLine;
 
@@ -315,6 +315,37 @@ pub fn generate(host: HostCpu, model: &Model, key: &Key, page: Option<u32>, sour
     generate_counting(host, model, key, page, source, out, &mut Counts::default())
 }
 
+/// The next page, for an instruction that goes on there.
+#[derive(Clone, Copy, Debug)]
+pub struct Beyond<'a> {
+    /// The page's number, for the block's own mode.
+    pub number: u32,
+    /// Where the page is in the host, as long as any block runs.
+    pub host: u64,
+    /// Its first bytes.
+    pub bytes: &'a [u8],
+}
+
+/// Translates the one instruction at `key.pc`, whose first bytes, up to the end of the page, are `source`, and which goes on in the next.
+///
+/// Nobody watches the second page for this block, so the block looks each time it runs: the page has to have its number, which it loses with
+/// its mapping, and the instruction's bytes there have to be these. If not, the instruction is the interpreter's this time.
+///
+/// So it is for these two pages alone, and `moves`, which is what an earlier block left there, says that this one can't be moved.
+pub fn generate_across(
+    host: HostCpu,
+    model: &Model,
+    key: &Key,
+    page: Option<u32>,
+    source: &[u8],
+    beyond: Beyond<'_>,
+    out: &mut Unit,
+    moves: &mut Moves,
+) -> Result<(), Interpret> {
+    moves.pin();
+    generate_any(host, model, key, page, source, Some(beyond), out, &mut Counts::default(), None)
+}
+
 /// [`generate`], adding to `counts` how it kept the guest's flags.
 pub fn generate_counting(
     host: HostCpu,
@@ -325,7 +356,7 @@ pub fn generate_counting(
     out: &mut Unit,
     counts: &mut Counts,
 ) -> Result<(), Interpret> {
-    translate(host, model, key, page, source, out, counts, None)
+    generate_any(host, model, key, page, source, None, out, counts, None)
 }
 
 /// [`generate`], listing in `moves` what [`moved`] has to know to copy the block to another address.
@@ -338,16 +369,17 @@ pub fn generate_movable(
     out: &mut Unit,
     moves: &mut Moves,
 ) -> Result<(), Interpret> {
-    translate(host, model, key, page, source, out, &mut Counts::default(), Some(moves))
+    generate_any(host, model, key, page, source, None, out, &mut Counts::default(), Some(moves))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn translate(
+fn generate_any(
     host: HostCpu,
     model: &Model,
     key: &Key,
     page: Option<u32>,
     source: &[u8],
+    beyond: Option<Beyond<'_>>,
     out: &mut Unit,
     counts: &mut Counts,
     mut moves: Option<&mut Moves>,
@@ -356,9 +388,17 @@ fn translate(
         return Err(Interpret);
     }
     let mut kept = KEPT.take();
-    let unknown = decode(host, model, key, source, &mut kept.block);
+    let both;
+    let (code, most) = match beyond {
+        None => (source, MAX_INSTRUCTIONS),
+        Some(b) => {
+            both = [source, b.bytes].concat();
+            (&both[..], 1)
+        }
+    };
+    let unknown = decode(host, model, key, code, most, &mut kept.block);
     let Kept { block, cold } = kept;
-    if block.is_empty() {
+    if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
         KEPT.set(Kept { block, cold });
         return Err(Interpret);
     }
@@ -387,6 +427,9 @@ fn translate(
         cold,
     };
     g.tally_block(&block);
+    if let Some(b) = beyond {
+        g.goes_on(&b, block[0].insn.len() - source.len());
+    }
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
         if let Kind::Flow(flow) = d.shape.kind {
@@ -401,7 +444,8 @@ fn translate(
         }
         g.guest += d.insn.len() as u16;
     }
-    out.source_len = g.guest;
+    // Of its own page.
+    out.source_len = g.guest.min(source.len() as u16);
     // What an `sti` holds back waits for the next instruction, which isn't here.
     if unknown || g.held {
         g.tally(Tally::Interpret, 1);
@@ -430,15 +474,29 @@ thread_local! {
     static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new() }) };
 }
 
-/// Leaves the block's instructions in `block`, and says whether it ends before one that is the interpreter's.
-fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], block: &mut Vec<Decoded>) -> bool {
+/// Whether the last `left` bytes of `source`, which no instruction is in, begin one that goes on in the next page.
+#[cold]
+fn goes_on(model: &Model, key: &Key, source: &[u8], left: usize) -> bool {
+    let end = key.pc.wrapping_add(source.len() as u64);
+    let last = &source[source.len() - left..];
+    end.is_multiple_of(emu_x86math::PAGE)
+        && left < MAX_LEN
+        && matches!(emu_x86dec::decode(model, Mode::Bits64, last, end.wrapping_sub(left as u64)), Err(Fault::NeedMore))
+}
+
+/// Leaves the block's instructions in `block`, `most` at the most, and says whether it ends before one that is the interpreter's. One that
+/// goes on in the next page has a block of its own.
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize, block: &mut Vec<Decoded>) -> bool {
     block.clear();
     let mut left = source.len();
     let mut reader = Reader::new(model, source, key.pc);
     let mut unknown = false;
-    while left > 0 && block.len() < MAX_INSTRUCTIONS {
+    while left > 0 && block.len() < most {
         unknown = true;
-        let Some(insn) = reader.next() else { break };
+        let Some(insn) = reader.next() else {
+            unknown = !goes_on(model, key, source, left);
+            break;
+        };
         let raw = Raw::new(&insn);
         let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw) } else { Shape::new(&insn, &raw) };
         let Some(shape) = shape else { break };
