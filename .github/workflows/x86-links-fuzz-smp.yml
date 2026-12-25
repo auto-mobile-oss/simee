@@ -36,10 +36,14 @@ jobs:
           cargo clippy --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- -D warnings
       - name: Many seeds
         timeout-minutes: 14
-        run: set -o pipefail; time SIMEE_X86_INVALIDATE_SEED=1000 SIMEE_X86_INVALIDATE_SEEDS=2000 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
+        run: |
+          set -o pipefail
+          time SIMEE_X86_INVALIDATE_SEED=1000 SIMEE_X86_INVALIDATE_SEEDS=2000 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
       - name: Checked
         timeout-minutes: 6
-        run: set -o pipefail; time EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
+        run: |
+          set -o pipefail
+          time EMU_X86_CHECK=20 SIMEE_X86_ENGINE=translate SIMEE_X86_INVALIDATE_SEEDS=60 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture 2>&1 | grep -v '^invalidate_smp: seed'
       - name: Deliberate mistakes
         timeout-minutes: 30
         run: |
