@@ -11,7 +11,7 @@ use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
-use crate::{Beyond, Exit, ExitKind, Gen, Tally, area};
+use crate::{Beyond, Exit, ExitKind, Gen, SHARED_INNER, Tally, area};
 
 /// How an exit leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +35,9 @@ impl Gen<'_> {
             Go::Jump | Go::Returned => (0xe9, 1),
             Go::Call => (0xe8, 1),
         };
-        // A link is to a block of this one's mode. The one behind a returned call has looked.
-        if self.mode != self.key.mode && how != Go::Returned {
+        // A link is to a block of this one's mode. The one behind a returned call has looked. A shared block doesn't know what is at its
+        // address in another page.
+        if self.mode != self.key.mode && how != Go::Returned || self.asm.shared && self.leaves(target) {
             self.asm.low(opcode, len as usize + 4);
             self.out_of_line(Cold::Away(self.asm.here() - 4, target));
             return;
@@ -105,6 +106,11 @@ impl Gen<'_> {
     pub fn returned(&mut self, next: u64) {
         self.mode = self.key.mode;
         given(&self.asm);
+        // It could compare the offset, but not whose page this is: another's word is in the area by now.
+        if self.asm.shared {
+            self.jump(area::stub::INDIRECT);
+            return;
+        }
         let rcx = Rm::area(area::SPILL);
         self.asm.store(rcx, RCX);
         let away = self.key.mode.0.wrapping_neg() as i32;
@@ -128,6 +134,27 @@ impl Gen<'_> {
         self.tally_with(RCX, Tally::Returned, 1);
         self.asm.load(RCX, rcx, 8);
         self.exit(Go::Returned, next);
+    }
+
+    /// How a shared block begins: where the jump cache leads to, which comes with the block's address in [`SCRATCH2`], and [`SHARED_INNER`]
+    /// bytes on, where its own page does. One run in some asks for a block of today's address.
+    pub fn shared_start(&mut self) {
+        given(&self.asm);
+        let offset = (self.key.pc % PAGE) as u32;
+        // lea r11, [r11 - offset]; mov gs:[PAGE_BASE], r11
+        let base = area::PAGE_BASE as u32;
+        self.asm
+            .template([0x4d, 0x8d, 0x9b, 0, 0, 0, 0, 0x65, 0x4c, 0x89, 0x1c, 0x25, 0, 0, 0, 0], [(3, offset.wrapping_neg()), (12, base)]);
+        debug_assert_eq!(self.asm.here(), SHARED_INNER);
+        let left = Rm::area(area::SHARED_LEFT);
+        self.asm.mov(SCRATCH2, RCX);
+        self.asm.load(RCX, left, 4);
+        self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: -1 }, 4);
+        self.asm.modrm(Opcode::sized(0x89, 4), RCX, left, Bytes::None, &[]);
+        // jrcxz to the jump past the short one
+        self.asm.bytes(&[0xe3, 2, 0xeb, 5, 0xe9, 0, 0, 0, 0]);
+        self.out_of_line(Cold::Own(self.asm.here() - 4));
+        self.asm.mov(RCX, SCRATCH2);
     }
 
     /// Goes on only if the next page is the one that `beyond` says and begins with the same `len` bytes. Before anything else in the block.

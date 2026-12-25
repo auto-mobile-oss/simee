@@ -8,7 +8,7 @@ use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId};
 use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
-use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
+use emu_x86gen::{HostCpu, Key, Point, Unit, generate, shared_key};
 use emu_x86interp::{By, Env, Flush, Random, step};
 use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector};
 use emu_x86walk::tlb::entry;
@@ -191,6 +191,10 @@ pub struct Generated {
     slot: Slot,
     table: Table,
     next: u32,
+    /// User code gets blocks for every address where it can.
+    shared: bool,
+    /// How many such there were.
+    made_shared: u64,
 }
 
 impl Generated {
@@ -209,6 +213,8 @@ impl Generated {
             slot: Slot::new(0),
             table: Table::default(),
             next: 0,
+            shared: false,
+            made_shared: 0,
         }
     }
 
@@ -258,11 +264,16 @@ impl Generated {
             }
             let key = Key { pc: s.rip, frame: s.rip & !(PAGE - 1), mode: s.code_mode() };
             let mut unit = Unit::default();
-            if !found.contains_key(&key) && generate(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit).is_ok() {
+            let shared = shared_key(&key).filter(|_| self.shared);
+            let mut made = |key: &Key| generate(HostCpu::default(), &offered(), key, Some(1), &page, &mut unit).is_ok();
+            let known = found.contains_key(&key);
+            let in_table = if known { None } else { shared.filter(|k| made(k)).or_else(|| made(&key).then_some(key)) };
+            if let Some(name) = in_table {
+                self.made_shared += u64::from(name != key);
                 self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
                 found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
-                blocks.push((self.next, key, unit.points));
+                blocks.push((self.next, name, unit.points));
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }
             let Some(&block) = found.get(&key) else {
@@ -356,6 +367,16 @@ impl Engine for Generated {
     }
 
     fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
-        cases.iter().map(|c| self.one(c)).collect()
+        let one = |c| {
+            self.shared = false;
+            let own = self.one(c);
+            self.shared = true;
+            let shared = self.one(c);
+            assert_eq!(own, shared, "a block for every address differs: {:02x?}", c.instructions().iter().map(Insn::bytes).collect::<Vec<_>>());
+            own
+        };
+        let all = cases.iter().map(one).collect();
+        eprintln!("{} blocks for every address so far", self.made_shared);
+        all
     }
 }

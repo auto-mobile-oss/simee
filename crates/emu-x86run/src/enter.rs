@@ -34,6 +34,8 @@ pub(crate) mod reason {
     pub const LEAVE: u32 = 9;
     /// A `call` that found the return stack full. It is empty now, and the call hasn't happened.
     pub const FULL: u32 = 10;
+    /// A shared block asks for one of its own address, which is in r11.
+    pub const OWN: u32 = 11;
 }
 
 unsafe extern "C" {
@@ -53,10 +55,11 @@ unsafe extern "C" {
     static simee_x86run_string: u8;
     static simee_x86run_leave: u8;
     static simee_x86run_compare: u8;
+    static simee_x86run_own: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 10] {
+pub(crate) fn stubs() -> [(usize, usize); 11] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
@@ -68,6 +71,7 @@ pub(crate) fn stubs() -> [(usize, usize); 10] {
         (area::stub::STRING, (&raw const simee_x86run_string).addr()),
         (area::stub::LEAVE, (&raw const simee_x86run_leave).addr()),
         (area::stub::COMPARE, (&raw const simee_x86run_compare).addr()),
+        (area::stub::OWN, (&raw const simee_x86run_own).addr()),
     ]
 }
 
@@ -90,7 +94,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,compare",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,compare,own",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     // So that a profile names them.
@@ -324,6 +328,9 @@ std::arch::global_asm!(
     "mov r10, gs:[{R10}]",
     "ret",
     // Jumped to. r11: the guest address.
+    "simee_x86run_own:",
+    "mov dword ptr gs:[{REASON}], {OWN}",
+    "jmp simee_x86run_landing",
     "simee_x86run_leave:",
     "mov dword ptr gs:[{REASON}], {LEAVE}",
     // The fault handler's landing: it has stored REASON and SITE.
@@ -817,6 +824,7 @@ std::arch::global_asm!(
     EXIT = const reason::EXIT,
     INDIRECT = const reason::INDIRECT,
     LEAVE = const reason::LEAVE,
+    OWN = const reason::OWN,
     INDIRECT_POLL = const reason::INDIRECT_POLL,
 );
 
@@ -873,6 +881,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.put(own::R11, self.registers().rip);
         self.learn_calls();
         self.obey(memory);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
@@ -891,6 +900,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.put(own::R11, self.registers().rip);
         Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
     }
 
@@ -1033,6 +1043,10 @@ impl Area {
                 jump(self);
                 return Left::Interpret;
             }
+            reason::OWN => {
+                jump(self);
+                return Left::Own;
+            }
             _ => {}
         }
         // A fault names its instruction; a call the one after it.
@@ -1041,8 +1055,11 @@ impl Area {
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
         let saved = self.get_flags(area::SAVED_FLAGS);
         let x87 = self.used_x87();
+        // A shared block's key doesn't say where it is.
+        let shared = key.mode.has(emu_x86cpu::CodeMode::SHARED);
+        let pc = if shared { self.get(area::PAGE_BASE) | key.pc % sys::PAGE as u64 } else { key.pc };
         let s = self.registers_mut();
-        s.rip = key.pc.wrapping_add(point.guest.into());
+        s.rip = pc.wrapping_add(point.guest.into());
         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
         match why {
             reason::MISS => {

@@ -96,6 +96,8 @@ pub enum Left {
     Request,
     /// The instruction at RIP is for the interpreter.
     Interpret,
+    /// The shared block at RIP asks for one of its own there.
+    Own,
     /// A host fault that is the guest's.
     Exception(Exception),
 }

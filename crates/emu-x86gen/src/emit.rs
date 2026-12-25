@@ -2,6 +2,8 @@
 //! the guest's own opcode with other operands, so all that has to be built is a prefix, REX, ModRM and a
 //! displacement (SDM 2A chapter 2), and nothing has to be looked up by form.
 
+use crate::{SHARED_PAGE, area};
+
 /// Host registers with a role, by the number instructions encode.
 pub(crate) const RAX: u8 = 0;
 
@@ -106,6 +108,10 @@ impl Piece {
 #[derive(Debug)]
 pub(crate) struct Asm<'a> {
     pub code: &'a mut Vec<u8>,
+    /// For every virtual address: the block's own come from the area.
+    pub shared: bool,
+    /// One of those was too far away, and the code is of no use.
+    pub far: bool,
 }
 
 impl Asm<'_> {
@@ -225,6 +231,17 @@ impl Asm<'_> {
             let [a, b, c, d, e, f, g, h] = value.to_le_bytes();
             self.bytes(&[0x48 | rex_b, 0xb8 | low, a, b, c, d, e, f, g, h]);
         }
+    }
+
+    /// `mov to, value` for an address that moves with the block's page: worked out from the area's word in a shared block. Leaves the flags.
+    pub fn own_address(&mut self, to: u8, value: u64) {
+        if !self.shared {
+            return self.constant(to, value);
+        }
+        let away = i32::try_from(value.wrapping_sub(SHARED_PAGE) as i64);
+        self.far |= away.is_err();
+        self.load(to, Rm::area(area::PAGE_BASE), 8);
+        self.lea(to, Address { base: Some(to), index: None, disp: away.unwrap_or(0) }, 8);
     }
 
     /// `op rm, value` with 2, 4 or 8 bytes.

@@ -357,6 +357,7 @@ impl Area {
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
         area.hold_interrupt(true);
+        area.count_shared(u32::MAX);
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
@@ -845,6 +846,23 @@ impl Area {
         };
         code.local |= flags & flag::GLOBAL == 0;
         self.put_page_number(table, slot, id.0);
+    }
+
+    /// Whether [`Area::set_page`] was told of this page, and it still holds.
+    pub fn has_page(&self, key: &Key, entry: Entry) -> bool {
+        let table = self.table_for(key.mode);
+        let code = table.map_or(&self.kernel, |view| &self.views[view].code);
+        code.page[area::page_offset(key.pc) / 4] == key.pc & PAGE_MASK | flags_of(entry)
+    }
+
+    /// Whether the exit of the last [`Left::NoBlock`] was a shared block's.
+    pub fn left_shared(&self) -> bool {
+        self.get32(own::R10) & emu_x86gen::SHARED_EXIT != 0
+    }
+
+    /// After how many more runs of shared blocks one asks for its own.
+    pub fn count_shared(&mut self, runs: u32) {
+        self.put32(area::SHARED_LEFT, runs);
     }
 
     fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {

@@ -367,7 +367,11 @@ impl Books {
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
-            ExitKind::SamePage if from.key.page() == to.key.page() => Some(to.entry),
+            ExitKind::SamePage if from.key.page() == to.key.page() => {
+                // A shared block's start sets the page's address, which `from` has.
+                let shared = to.key.mode() & u64::from(CodeMode::SHARED) != 0;
+                Some(to.entry + if shared { emu_x86gen::SHARED_INNER } else { 0 })
+            }
             // No exit changes the mode: the interpreter does that.
             ExitKind::OtherPage if from.key.mode() == to.key.mode() => to.outer,
             _ => None,
