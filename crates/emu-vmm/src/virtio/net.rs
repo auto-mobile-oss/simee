@@ -1,7 +1,8 @@
 //! virtio-net at the stock board's net slot, so the guest has an `eth0`.
 //!
 //! The ranchu radio HAL configures `eth0` itself from the modem's `+CGCONTRDP` reply (address,
-//! gateway, DNS; no DHCP) and fails every data call while the interface is missing. The device
+//! gateway, DNS; no DHCP) and fails every data call while the interface is missing. On API 30 and
+//! older it only reads the interface, which the image's `dhcpclient` configures. The device
 //! moves Ethernet frames between the guest and a [`Backend`]: the user-mode NAT (`crate::net`),
 //! or [`LinkOnly`] (the link comes up, nothing gets through) when the NAT can't start.
 //!

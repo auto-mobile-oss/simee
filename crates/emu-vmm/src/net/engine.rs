@@ -703,6 +703,12 @@ impl Engine {
         if let Some(m) = packet::src_mac(&frame) {
             self.out.guest_mac = Some(m);
         }
+        // The guest's address is the link's, as ARP is: `network loss` and `gsm data off` don't
+        // take it, or a guest that booted under them would stay without one.
+        if let Some(reply) = self.cfg.dhcp.as_ref().and_then(|l| l.serve(&frame)) {
+            self.wire.push_all(&mut reply.into_iter().collect());
+            return;
+        }
         // Lost on the way out, after the upload's rate took its share.
         if self.loss.drop_up(&frame) {
             return;

@@ -177,6 +177,9 @@ impl Env for World {
     fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
+    fn random(&mut self, _: emu_x86interp::Random) -> Option<u64> {
+        unreachable!()
+    }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }

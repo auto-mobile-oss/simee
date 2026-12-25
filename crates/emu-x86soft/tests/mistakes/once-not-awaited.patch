@@ -1,0 +1,13 @@
+Found by: coherence first_translation
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -211,7 +211,7 @@ impl Cache {
+         let mut books = self.books();
+         books.frame(frame);
+         self.lines.mark(frame, lines);
+-        let tagged = self.lines.tagged(frame) || self.once.is_allowed(frame, lines);
++        let tagged = self.lines.tagged(frame) || false && self.once.is_allowed(frame, lines);
+         Watched { source: Source { frame, lines, changes: books.changes }, tagged }
+     }
+ 
