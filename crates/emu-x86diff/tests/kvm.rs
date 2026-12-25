@@ -95,7 +95,7 @@ fn the_cpu_answers_as_the_manual_says() {
 fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
     let Some(mut kvm) = kvm() else { return };
     let plain: Case = "64 user code=4801c8 rax=1 rcx=2".parse().unwrap();
-    let want = kvm.run_one(&plain);
+    let want = Outcome { system: None, ..kvm.run_one(&plain) };
     for (text, end) in [
         ("64 kernel code=f4", Some(End::Halt)),
         // lidt [rax] of zeros, then ud2: nothing can deliver it.
@@ -178,7 +178,7 @@ impl Checked {
     fn engine() -> Result<Box<dyn Engine>, String> {
         let mut inner = Kvm::new().map_err(|e| e.to_string())?;
         let plain: Case = "64 user code=4801c8 rax=1 rcx=2".parse()?;
-        let want = inner.run_one(&plain);
+        let want = Outcome { system: None, ..inner.run_one(&plain) };
         Ok(Box::new(Checked { inner, plain, want }))
     }
 }
@@ -190,7 +190,8 @@ impl Engine for Checked {
 
     fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
         let out = self.inner.run(cases);
-        let after = self.inner.run_one(&self.plain);
+        // The system registers are there only when it ran alone.
+        let after = Outcome { system: None, ..self.inner.run_one(&self.plain) };
         if after != self.want {
             let all: Vec<String> = cases.iter().zip(&out).map(|(c, o)| format!("{c}\n    {o}")).collect();
             panic!("a plain case went another way: {after}\nafter one of:\n{}", all.join("\n"));

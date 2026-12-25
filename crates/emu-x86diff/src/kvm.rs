@@ -305,8 +305,8 @@ impl Kvm {
         Ok((outcome, counters))
     }
 
-    /// One case in an entry of its own, and again if KVM emulated anything. On an EPYC the first entries after a hang or a
-    /// shutdown now and then count one that isn't the case's: what KVM does for an instruction of the case, it does each time.
+    /// One case in an entry of its own, and again if KVM emulated anything. On EPYCs an entry
+    /// now and then counts one that isn't the case's: what KVM does for an instruction of the case, it does each time.
     fn settled(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
         let once = self.entry(case)?;
         if once.1.as_ref().is_some_and(|c| c.emulated > self.own) { self.entry(case) } else { Ok(once) }

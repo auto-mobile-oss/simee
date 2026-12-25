@@ -149,7 +149,7 @@ pub fn home(linear: u64) -> u64 {
     let ends = |shift: u32, last: u64| matches!(linear >> shift & 511, n if n == 0 || n == last);
     let mapped = linear >> 47 == 0 && ends(39, 255) && ends(30, 511) && ends(21, 511);
     let page = PAGES.iter().find(|p| mapped && p.number() == linear / PAGE % 512);
-    page.map_or(linear, |p| p.linear | linear % PAGE)
+    page.map_or(linear, |p| p.linear + linear % PAGE)
 }
 
 /// The byte that fills the code pages: `int3`.
