@@ -255,6 +255,10 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 area.select(pcid);
                 assert_eq!(area.owners.0[area.view], area.spaces[usize::from(pcid)]);
                 exact = false;
+                if space == 0 || !owners.contains(&space) {
+                    let now = tables(&area);
+                    assert!(!now.pages.keys().chain(now.jumps.keys()).any(|(table, _)| *table == Some(area.view)), "another's code");
+                }
                 // What a new process finds: no other's entry, by `check`, and of code only the kernel's global pages.
                 if pcid != current {
                     assert!(tables(&area).pages.iter().all(|((t, _), (page, _))| t.is_some() || page & flag::GLOBAL != 0));
@@ -307,7 +311,11 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 memory = ram();
                 assert!(!area.obey(&memory));
                 let now = tables(&area);
-                assert!(now.second.iter().all(Option::is_none) && now.pages.is_empty() && now.jumps.is_empty());
+                assert!(now.second.iter().all(Option::is_none));
+                // The other views are nobody's now, and emptied when they get an owner.
+                assert_eq!(area.owners.0.iter().filter(|space| **space != 0).count(), 1);
+                let reached = |table: Option<usize>| table.is_none_or(|view| view == area.view);
+                assert!(!now.pages.keys().chain(now.jumps.keys()).any(|(table, _)| reached(*table)));
                 *dropped.entry(("other memory", "entry")).or_default() += before.second.iter().flatten().count() as u32;
                 exact = false;
                 ("other memory", nothing())

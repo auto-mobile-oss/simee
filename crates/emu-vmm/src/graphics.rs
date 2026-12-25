@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
 use crate::config::GpuSpec;
+use crate::devices::goldfish_as::dma_addr;
 use crate::layout::slots;
 #[cfg(target_os = "macos")]
 use crate::pipe;
@@ -954,8 +955,7 @@ mod tests {
         .expect("caps thread");
         assert!(caps > 0, "no capability sets");
         let ram = Arc::new(GuestRam::new(RAM_BASE, 16 << 20).expect("ram"));
-        let translate: emu_gfxstream::DmaTranslator =
-            Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |h| h.as_ptr()));
+        let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| dma_addr(Some(&ram), None, gpa));
         assert!(r.set_dma_translator(Some(translate)).is_ok());
         let _ = r.set_dma_translator(None);
         println!("vulkan ok: {}, capsets: {caps}", emu_gfxstream::vulkan_ok());
