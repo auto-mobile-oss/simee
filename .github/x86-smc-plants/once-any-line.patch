@@ -2,10 +2,10 @@
 +++ b/crates/emu-x86cache/src/cache.rs
 @@ -241,7 +241,7 @@ impl Cache {
      #[must_use = "false: the store is for `store`"]
-     pub fn allow_store(&self, _inside: &Inside<'_>, cpu: usize, at: u64, len: u64) -> bool {
+     pub fn allow_store(&self, inside: &Inside<'_>, at: u64, len: u64) -> bool {
          let frame = at & !0xfff;
--        len != 0 && page_piece(at, len) == len && self.once.allow(cpu, frame, line_mask(at, len), || self.lines.get(frame))
-+        len != 0 && page_piece(at, len) == len && self.once.allow(cpu, frame, line_mask(at, len), || 0)
+-        len != 0 && page_piece(at, len) == len && self.once.allow(inside.cpu(), frame, line_mask(at, len), || self.lines.get(frame))
++        len != 0 && page_piece(at, len) == len && self.once.allow(inside.cpu(), frame, line_mask(at, len), || 0)
      }
  
      /// Before the vCPU's next `point`, or its leaving. A translator would wait for it without need.

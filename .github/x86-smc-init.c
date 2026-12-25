@@ -1,6 +1,6 @@
 // The first program of a small Linux guest that only runs tcg-coherence.c: for a machine without a disk or Android.
 //
-//   gcc -O2 -static -o init coherence-init.c
+//   gcc -O2 -static -o init x86-smc-init.c
 //
 // An initramfs holds it as /init and the test as /tcg-coherence. From the kernel's command line, as `NAME=value`:
 //   COHERENCE_SECONDS  for each test, default 3
