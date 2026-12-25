@@ -4,8 +4,8 @@ name: x86 code that changes, in Linux
 # Linux guest, an SDK image's kernel with an initramfs, on simee's own x86-64 CPU (#4838). KVM runs it too: what fails
 # there is the program's mistake. Dropped before a pull request.
 #
-# `[long]` in the pushed commit's message runs each test for 30 s instead, on several runners at once, as they have
-# different CPUs. The tables: gh run view <run> -R auto-mobile-oss/simee --log | grep -A60 '=== TABLE'
+# `[long]` in the pushed commit's message also runs each test for 30 s, on several runners at once, as they have different
+# CPUs. The tables: gh run view <run> -R auto-mobile-oss/simee --log | grep -A60 '=== TABLE'
 on:
   push:
     branches: [work/x86-smc-linux, work/x86-smc]
@@ -36,15 +36,14 @@ jobs:
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
+          arms=$(jq -nc '[
+            {name: "kvm", arms: "kvm:1 kvm:2"},
+            {name: "soft", arms: "soft:1 soft:2 soft:4"},
+            {name: "interpreter", arms: "interpreter:1 interpreter:2"},
+            {name: "both ways", arms: "check100:1 check100:2"}
+          ] | map(. + {seconds: 3})')
           if [[ $MESSAGE == *'[long]'* ]]; then
-            arms=$(jq -nc '[range(1; 7) | {name: "long \(.)", seconds: 30, arms: "soft:1 soft:2 soft:4"}]')
-          else
-            arms=$(jq -nc '[
-              {name: "kvm", arms: "kvm:1 kvm:2"},
-              {name: "soft", arms: "soft:1 soft:2 soft:4"},
-              {name: "interpreter", arms: "interpreter:1 interpreter:2"},
-              {name: "both ways", arms: "check100:1 check100:2"}
-            ] | map(. + {seconds: 3})')
+            arms=$(jq -c '. + [range(1; 7) | {name: "long \(.)", seconds: 30, arms: "soft:1 soft:2 soft:4"}]' <<< "$arms")
           fi
           echo "arms=$arms" >> "$GITHUB_OUTPUT"
       - name: The guest
@@ -59,6 +58,14 @@ jobs:
         run: |
           cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
           cp target/dist/examples/x86_boot bin/
+      # `xor eax, eax; syscall` leaves AF open and then has it in R11, where the check calls it a mistake: the interpreter
+      # keeps AF, a CPU clears it. Until crates/emu-x86soft/src/check.rs knows, a check ends there, as it does before `pushf`.
+      - name: The machine that checks
+        run: |
+          sed -i 's/insn\.op() == Op::Pushfq &&/matches!(insn.op(), Op::Pushfq | Op::Syscall) \&\&/' crates/emu-x86soft/src/check.rs
+          git diff
+          cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
+          cp target/dist/examples/x86_boot bin/x86_boot-check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: x86-smc-linux-bin
@@ -89,7 +96,7 @@ jobs:
           ARMS: ${{ matrix.run.arms }}
           SECONDS_EACH: ${{ matrix.run.seconds }}
         run: |
-          chmod +x bin/x86_boot
+          chmod +x bin/x86_boot*
           read -ra arms <<< "$ARMS"
           python3 -I .github/x86-smc-linux.py run bin/x86_boot "$RUNNER_TEMP/kernel-ranchu" bin/initramfs --seconds "$SECONDS_EACH" "${arms[@]}"
       - if: ${{ !cancelled() }}

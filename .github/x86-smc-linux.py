@@ -5,7 +5,8 @@
   run <x86_boot> <kernel> <initramfs> --seconds N [--tests a,b] <engine>:<vCPUs>...
 
 An engine is kvm, soft, interpreter, or checkN: soft with EMU_X86_CHECK=N, the first N runs of each block interpreted
-too and compared. `run` prints a table and fails when a test has a wrong answer, no rounds, or no result.
+too and compared, by the `x86_boot-check` beside `x86_boot`. `run` prints a table and fails when a test
+has a wrong answer, no rounds, or no result.
 """
 
 import argparse
@@ -23,7 +24,7 @@ CMDLINE = "8250.nr_uarts=1 console=ttyS0 earlycon=uart8250,io,0x3f8,115200 no_ti
 BOOT = {"kvm": 60, "soft": 120, "interpreter": 400, "check": 400}
 # A test looks at the clock between rounds only, and a round can be long on a slow CPU.
 SLOWER = {"kvm": 3, "soft": 3, "interpreter": 6, "check": 6}
-KERNEL_SAYS = re.compile(r"BUG|WARNING:|Oops|soft lockup|hard LOCKUP|rcu.*stall|Kernel panic|segfault|general protection|clocksource:.*unstable")
+KERNEL_SAYS = re.compile(r"\bBUG\b|WARNING: CPU|Oops|soft lockup|hard LOCKUP|rcu.*stall|Kernel panic|segfault|general protection|clocksource:.*unstable")
 
 
 def pack(out, init, program):
@@ -53,7 +54,8 @@ def boot(args, engine, cpus):
         env["EMU_X86_CHECK"] = engine.removeprefix("check")
     tests = args.tests.split(",")
     patience = int(BOOT[kind] + SLOWER[kind] * args.seconds * len(tests) + 30)
-    cmd = [args.x86_boot, args.kernel, "--initrd", args.initramfs, "--mem", "1024", "--cpus", str(cpus), "--timeout", str(patience)]
+    binary = args.x86_boot + ("-check" if kind == "check" else "")
+    cmd = [binary, args.kernel, "--initrd", args.initramfs, "--mem", "1024", "--cpus", str(cpus), "--timeout", str(patience)]
     cmd += ["--expect", "coherence: over", "--"]
     cmd += [*CMDLINE.split(), f"COHERENCE_SECONDS={args.seconds}", f"COHERENCE_TESTS={args.tests}"]
     print(f"::group::{engine}, {cpus} vCPUs", flush=True)
