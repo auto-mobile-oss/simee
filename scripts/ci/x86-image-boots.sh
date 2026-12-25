@@ -78,6 +78,16 @@ android_logs() {
   adb shell dumpsys dropbox --print >"$1/dropbox" 2>/dev/null || true
 }
 
+# on_kvm <pid>: whether it or a process that it started has KVM open: /dev/kvm, or a VM or vCPU made with it.
+on_kvm() {
+  local child
+  [ -z "$(find "/proc/$1/fd" \( -lname /dev/kvm -o -lname 'anon_inode:kvm-*' \) 2>/dev/null)" ] || return 0
+  for child in $(pgrep -P "$1"); do
+    ! on_kvm "$child" || return 0
+  done
+  return 1
+}
+
 # reached <dir>: the last stage of a boot that its logs show.
 reached() {
   if grep -aqE 'START u0 .*android\.intent\.category\.HOME' < <(logcat_of "$1"); then
@@ -139,6 +149,14 @@ boot() {
     fi
     sleep 0.2
   done
+  # A board that isn't on the CPU it was asked for shows nothing.
+  if [ "$took" != - ]; then
+    if [ "$board" = native ]; then
+      on_kvm "$pid" || took=- note='not the board asked for: emu has not opened KVM'
+    elif on_kvm "$pid"; then
+      took=- note='not the board asked for: emu runs it on KVM'
+    fi
+  fi
   if [ "$took" != - ]; then
     sleep "$settle"
     echo "the guest's ro.hw_timeout_multiplier: $(adb shell getprop ro.hw_timeout_multiplier 2>/dev/null | tr -d '\r')" >>"$dir/environment"

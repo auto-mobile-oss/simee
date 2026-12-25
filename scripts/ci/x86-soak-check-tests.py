@@ -443,6 +443,23 @@ class Soak(Case):
         self.shard("soft")
         self.assertIn("KVM ran without Android's timeouts stretched", self.check("soak")[1])
 
+    def test_more_anrs_than_qemu_are_named_where_none_fails(self):
+        anrs = "".join(real("soft-anr.logcat").replace("12-25 ", f"12-{d} ") for d in range(10, 20))
+        self.shard("kvm", timeouts=3)
+        self.shard("qemu", timeouts=3)
+        self.shard("soft", timeouts=3, logcat=anrs)
+        code, out = self.check("soak")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"soft runs out of time clearly more often than QEMU\*\*: \d+ in 0\.3 hours, QEMU 0 in 0\.3")
+
+    def test_an_arm_on_another_cpu_than_its_own_fails(self):
+        self.shard("kvm", events=[{"what": "cpu", "ok": True}])
+        self.shard("soft", events=[{"what": "cpu", "note": "emu has opened KVM, on the arm soft"}])
+        self.shard("qemu", events=[{"what": "cpu", "note": "emu has opened KVM, on the arm qemu"}])
+        code, out = self.check("soak")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.row(out, "**cpu**").count("**FAIL**"), 2)
+
     def test_too_few_tries(self):
         self.shard("kvm")
         self.shard("soft", asked={"tries": 15}, rounds=9)

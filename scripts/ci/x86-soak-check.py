@@ -359,11 +359,12 @@ def table(rows):
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
 STEPS = ("launch", "rotate", "install", "uninstall", "webview", "frames", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete"}
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "cpu": "cpu"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
     "complete": "every job ran to its end and left its logs",
+    "cpu": "each arm runs on its own CPU: KVM is open on kvm, and on no other",
     "boot": "emu reaches `sys.boot_completed`",
     "reboot": "`adb reboot` does too",
     "stop": "emu ends on SIGINT",
@@ -594,6 +595,15 @@ def oftener(mine, theirs):
     return ways / math.comb(n + m, a + b) < 0.01
 
 
+def denser(mine, theirs):
+    """Whether there are more events an hour than the control's explain: chance gives such a difference in under 1 of 100 runs."""
+    (a, x), (b, y) = mine, theirs
+    if not a or not x or not y:
+        return False
+    p = x / (x + y)
+    return sum(math.comb(a + b, i) * p**i * (1 - p) ** (a + b - i) for i in range(a, a + b + 1)) < 0.01
+
+
 def hides(tried, seen_by=0.05):
     """The rate up to which failures can stay unseen in so many tries, with 95% certainty."""
     return 1 - seen_by ** (1 / tried)
@@ -677,8 +687,8 @@ def soak(paths, runs):
         return oks.count(False), len(oks)
 
     def fails(e):
-        if e.rule == "complete" or is_control(e.arm):
-            return e.rule == "complete"
+        if e.rule in ("complete", "cpu") or is_control(e.arm):
+            return e.rule in ("complete", "cpu")
         if apart(e):
             return False
         same_too = {k.arm for k in twins(e) if excuses(k.arm)}
@@ -755,6 +765,11 @@ def soak(paths, runs):
                 hours = sum(uptime(s) for s in own if s.arm == arm)
                 kinds = ", ".join(f"{n} {r} of {cell(w)}" for (r, w), n in Counter((e.rule, base(e.who)) for e in mine).items())
                 out.append(f"- {cell(arm)}, {hours:.1f} hours: {kinds or 'none'}")
+        qemu = [s for s in own if s.arm == "qemu"]
+        for arm in arms:
+            (a, x), (b, y) = [(sum(apart(e) and e.arm == w for e in events), sum(uptime(s) for s in own if s.arm == w)) for w in (arm, "qemu")]
+            if qemu and not is_control(arm) and denser((a, x), (b, y)):
+                out += ["", f"**{cell(arm)} runs out of time clearly more often than QEMU**: {a} in {x:.1f} hours, QEMU {b} in {y:.1f}."]
     out += power(arms, tries, {a: sum(map(uptime, of[a])) for a in arms}, {a: sum(e["what"] in ("boot", "reboot") and bool(e["ok"]) for s in of[a] for e in s.steps) for a in arms})
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]

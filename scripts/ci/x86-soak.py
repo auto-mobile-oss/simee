@@ -65,6 +65,33 @@ class Gone(Exception):
     """This device is lost: emu exited, or Android doesn't answer. The next step needs a new boot."""
 
 
+class Wrong(Exception):
+    """This arm isn't the arm it was asked to be: nothing that it does counts."""
+
+
+def on_kvm(pid, proc=Path("/proc")):
+    """Whether this process or one that it started has KVM open: `/dev/kvm`, or a VM or vCPU made with it."""
+    kinds = ("/dev/kvm", "anon_inode:kvm-vm", "anon_inode:kvm-vcpu")
+    look, seen = [str(pid)], set()
+    while look:
+        one = look.pop()
+        if one in seen:
+            continue
+        seen.add(one)
+        for fd in (proc / one / "fd").glob("*"):
+            try:
+                if os.readlink(fd).startswith(kinds):
+                    return True
+            except OSError:
+                pass  # Closed since.
+        for children in (proc / one / "task").glob("*/children"):
+            try:
+                look += children.read_text().split()
+            except OSError:
+                pass
+    return False
+
+
 def slowness(arm):
     kind, _, percent = arm.partition("@")
     return 100 / int(percent.removesuffix("all")) if percent else SLOWER.get(kind, 1)
@@ -376,6 +403,10 @@ class Soak:
             cut = time.monotonic() >= self.work_end and self.booted > 0
             self.note("boot", None if cut else False, took, f"{'cut off by the end' if cut else 'not completed'} after {took:.0f} s")
             raise Gone("no boot")
+        held, wanted = on_kvm(self.emu.pid), a.arm.partition("@")[0] == "kvm"
+        self.note("cpu", held == wanted, 0, f"emu {'has' if held else 'has not'} opened KVM, on the arm {a.arm}")
+        if held != wanted:
+            raise Wrong(f"the arm {a.arm} {'runs' if held else 'does not run'} on KVM")
         self.booted += 1
         self.boot_took = took
         self.note("boot", True, took)
@@ -962,7 +993,10 @@ def main():
     soak.write_run()
     good = False
     try:
-        good = soak.run()
+        try:
+            good = soak.run()
+        except Wrong as e:
+            print(f"stopped: {e}", flush=True)
         soak.over.set()
         soak.write_run(round(time.time()))
     finally:
