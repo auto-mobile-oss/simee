@@ -3351,7 +3351,6 @@ dependencies = [
  "simee-recording",
  "simee-rtc",
  "simee-trace",
- "simee-whep-tests",
  "simee-winpipe",
  "tungstenite",
 ]
@@ -3473,6 +3472,7 @@ version = "0.5.1"
 dependencies = [
  "block2",
  "font8x8",
+ "jpeg-encoder",
  "libc",
  "objc2",
  "objc2-foundation",
@@ -3790,6 +3790,7 @@ dependencies = [
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
  "simee-emu-x86cpu",
+ "simee-emu-x86run",
  "simee-emu-x86soft",
  "simee-emu-x86walk",
  "simee-hostclock",
@@ -3850,6 +3851,7 @@ dependencies = [
  "simee-emu-x86interp",
  "simee-emu-x86run",
  "simee-emu-x86walk",
+ "vmm-sys-util",
 ]
 
 [[package]]
@@ -4061,9 +4063,8 @@ dependencies = [
  "base64 0.23.1",
  "rustix",
  "serde_json",
+ "simee-android",
  "simee-api",
- "simee-core",
- "simee-emu-avd",
  "simee-encode",
  "simee-mcp",
  "simee-rtc",

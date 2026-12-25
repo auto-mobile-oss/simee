@@ -1,0 +1,210 @@
+# Several system instructions that only mean something together, which the generator doesn't put in one case.
+# `x86-diff cases crates/emu-x86diff/cases/system.txt` runs each on the CPU and on the interpreter.
+
+# mov dr0, rax; mov dr7, rcx; mov [rax], edx; nop: a write breakpoint, on the first byte and on the fourth
+64 kernel code=0f23c00f23f9891090 rax=4000 rcx=d0401
+64 kernel code=0f23c00f23f989109090 rax=4003 rcx=10401 rdx=4000
+64 kernel code=0f23c00f23f989129090 rax=4003 rcx=10401 rdx=4000
+64 kernel code=0f23c00f23f989129090 rax=4004 rcx=10401 rdx=4000
+# reads against a write breakpoint and a read one, and an unaligned one of 4 bytes
+64 kernel code=0f23c00f23f98b109090 rax=4000 rcx=d0401
+64 kernel code=0f23c00f23f98b109090 rax=4000 rcx=f0401
+64 kernel code=0f23c00f23f98b129090 rax=4003 rcx=f0401 rdx=4000
+# 8 bytes long
+64 kernel code=0f23c00f23f9880290 rax=4000 rcx=90401 rdx=4007
+# hit but not enabled, and enabled beside one that isn't
+64 kernel code=0f23c00f23f9891090 rax=4000 rcx=d0400
+64 kernel code=0f23c00f23c80f23f9891090 rax=4000 rcx=dd0404
+# push onto it; call; a failed and a good lock cmpxchg; xchg; add [rbx], ecx
+64 kernel code=0f23c00f23f95090 rax=47f8 rcx=90401
+64 kernel code=0f23c30f23faf00fb10b90 rax=1 rbx=4000 rdx=d0401
+64 kernel code=0f23c30f23fa870b90 rbx=4000 rdx=f0401
+64 kernel code=0f23c30f23fa010b90 rbx=4000 rdx=d0401
+# rep stosb and rep movsb run into it, by watching a byte in the middle, and lodsb reads it
+64 kernel code=0f23c00f23faf3aa90 rax=4005 rdx=10401 rdi=4000 rcx=20
+64 kernel code=0f23c00f23faf3a490 rax=4005 rdx=30401 rdi=5000 rsi=4000 rcx=20
+64 kernel code=0f23c00f23faac90 rax=4005 rdx=30401 rsi=4005
+# instruction breakpoints: the next one, one further on, with RF (popfq; nop), and with a length, which is undefined
+64 kernel code=0f23c00f23f990909090 rax=1406 rcx=401
+64 kernel code=0f23c00f23f990909090 rax=1408 rcx=401
+64 kernel code=0f23c00f23f99d909090 rax=1407 rcx=401 mem=4800:0202010000000000
+# a port, with CR4.DE as every case has it
+64 kernel code=0f23c00f23f9e68090 rax=80 rcx=20401
+64 kernel code=0f23c00f23f9e58290 rax=80 rcx=e0401
+# general detect: writing DR7, then reading DR0
+64 kernel code=0f23f90f21c090 rcx=2401
+# the same after four other accesses, without GD and with it, and with RF from a popf: KVM lets the CPU have its debug
+# registers after the first access, so equal exits say that the CPU itself raised the #DB, whose frame has RF off
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=401
+64 kernel code=0f23c00f23c80f23d00f23f90f21c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f23c090 rcx=2401
+64 kernel code=0f23c00f23c80f23d00f23f90f23f890 rcx=2401
+# mov ss, [rax] on a breakpoint; mov ss, ecx, then an access that hits
+64 kernel code=0f23c00f23f98e109090 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23fa8ed189109090 rax=4000 rdx=d0401 rcx=10
+
+# the same, then a fault, int 80h and int3, and mov ss again
+64 kernel code=0f23c00f23f98e100f0b rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e10cd80 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e10cc rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108e109090 rax=4000 rcx=70401 mem=4000:1000
+# the same, then int1, into, and faults that KVM leaves to the CPU: #DE, #GP from a selector, #PF, #NP
+64 kernel code=0f23c00f23f98e10f1 rax=4000 rcx=70401 mem=4000:1000
+32 kernel code=0f23c00f23f98e10ce rax=4000 rcx=70401 flags=a02 mem=4000:1000
+64 kernel code=0f23c00f23f98e10f7f2 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108ee9 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108b18 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108b042500700000 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e108edb rax=4000 rcx=70401 rbx=80 mem=4000:1000
+64 kernel code=0f23c00f23f98e100f05 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e10f3aa90 rax=4000 rcx=70402 rdi=5000 mem=4000:1000
+# pop fs and pop gs beside a breakpoint: how much they read
+64 kernel code=0f23c00f23f90fa19090 rax=4802 rcx=30401 mem=4800:0000000000000000
+64 kernel code=0f23c00f23f90fa19090 rax=4804 rcx=30401 mem=4800:0000000000000000
+# enter, whose check of the new stack isn't a write
+64 kernel code=0f23c00f23f9c82000009090 rax=47d8 rcx=90401
+# a cmpxchg without lock that fails, and cmpxchg8b
+64 kernel code=0f23c30f23fa0fb10b90 rax=1 rbx=4000 rdx=d0401
+64 kernel code=0f23c30f23fa0fc70b90 rax=1 rbx=4000 rdx=d0401
+# descriptors in an LDT at 0: whether lar and lsl read 16 bytes, and what they ask of the second half
+64 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008200000000000000000000
+64 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008200000000000000010000
+64 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008900000000000000000000
+64 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008900000000000000010000
+64 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008c00000000000000000000
+64 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008c00000000000000010000
+64 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008200000000000000000000
+64 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008200000000000000010000
+64 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008900000000000000000000
+64 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008900000000000000010000
+64 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008c00000000000000000000
+64 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008c00000000000000010000
+32 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008200000000000000000000
+32 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008200000000000000010000
+32 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008900000000000000000000
+32 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008900000000000000010000
+32 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008c00000000000000000000
+32 kernel code=0f02c190 rcx=4004 mem=4000:0f000048008c00000000000000010000
+32 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008200000000000000000000
+32 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008200000000000000010000
+32 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008900000000000000000000
+32 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008900000000000000010000
+32 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008c00000000000000000000
+32 kernel code=0f03c190 rcx=4004 mem=4000:0f000048008c00000000000000010000
+64 kernel code=0f02c190 rcx=6ffc mem=6ff8:0f00004800820000
+64 kernel code=0f03c190 rcx=6ffc mem=6ff8:0f00004800820000
+32 kernel code=0f02c190 rcx=6ffc mem=6ff8:0f00004800820000
+32 kernel code=0f03c190 rcx=6ffc mem=6ff8:0f00004800820000
+# the same for lldt and ltr of one in the gdt from 32-bit code
+32 kernel code=0f00d190 rcx=a8
+32 kernel code=0f00d190 rcx=0
+# iretq and retfq to 32-bit code, with something in the offset's upper half
+64 user code=48cf rsp=5000 mem=5000:80110000010000002300000000000000020200000000000000580000000000002b00000000000000
+64 user code=48cb rsp=5000 mem=5000:80110000010000002300000000000000
+# iretq with every flag, which once hung
+64 user code=4fcf rsp=4227 mem=4227:8a100000000000003300000000000000160a000000000000f98f0000000000002b00000000000000 mem=4238:811f3dd66a00
+# the same, a flag at a time: AC, RF, TF, AC and TF, VIF and VIP, NT, VM
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020204000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020201000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020300000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020304000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020218000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000024200000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020202000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4400 mem=4400:80110000000000003300000000000000020305000000000000580000000000002b00000000000000
+# far returns from CPL 0 to 32-bit code at CPL 3, with something in the offset's upper half: canonical, and not
+64 kernel code=48cb rsp=5000 mem=5000:8011000000000000230000000000000000580000000000002b00000000000000
+64 kernel code=48cf rsp=5000 mem=5000:80110000000000002300000000000000020200000000000000580000000000002b00000000000000
+64 user code=48cf rsp=5000 mem=5000:80110000000000002300000000000000020200000000000000580000000000002b00000000000000
+64 kernel code=48cb rsp=5000 mem=5000:8011000001000000230000000000000000580000000000002b00000000000000
+64 kernel code=48cf rsp=5000 mem=5000:80110000010000002300000000000000020200000000000000580000000000002b00000000000000
+64 user code=48cf rsp=5000 mem=5000:80110000010000002300000000000000020200000000000000580000000000002b00000000000000
+64 kernel code=48cb rsp=5000 mem=5000:801100003e446838230000000000000000580000000000002b00000000000000
+64 kernel code=48cf rsp=5000 mem=5000:801100003e4468382300000000000000020200000000000000580000000000002b00000000000000
+64 user code=48cf rsp=5000 mem=5000:801100003e4468382300000000000000020200000000000000580000000000002b00000000000000
+# iretq from a misaligned stack, and one that loads AC from there
+64 user code=48cf rsp=4227 mem=4227:80110000000000003300000000000000020200000000000000580000000000002b00000000000000
+64 user code=48cf rsp=4227 mem=4227:80110000000000003300000000000000020204000000000000580000000000002b00000000000000
+# the accessed bit of a descriptor in a page that can't be written: which byte faults
+64 kernel code=8ed890 rax=60bc mem=60b8:ffff000000f2cf00
+32 user code=8ed890 rax=60bf mem=60b8:ffff000000f2cf00
+# iretq at the end of a page: whether it reads more than a selector
+64 user code=48cf rsp=6fde mem=6fde:80110000000000003300000000000000020200000000000000580000000000002b00
+# selectors past the edge of a table whose limit is ffff: lar, lsl
+64 kernel code=0f02c190 rcx=a8
+64 kernel code=0f02c190 rcx=b8
+64 kernel code=0f02c190 rcx=38
+64 kernel code=0f03c190 rcx=38
+64 kernel code=0f02c190 rcx=98
+64 kernel code=0f03c190 rcx=98
+
+# TF: a nop, a fault, int3, int 80h, int1, syscall, popfq that clears and one that sets it
+64 user code=9090 flags=302
+64 user code=0f0b flags=302
+64 user code=cc flags=302
+64 user code=cd80 flags=302
+64 user code=f1 flags=302
+64 user code=0f05 flags=302
+64 kernel code=9d9090 flags=302 mem=4800:0202000000000000
+64 kernel code=9d9090 flags=202 mem=4800:0203000000000000
+64 kernel code=48cf flags=302 mem=4800:0010000000000000080000000000000002000000000000000048000000000000100000000000000090
+64 kernel code=48cf flags=2 mem=4800:001000000000000008000000000000000201000000000000004800000000000010000000000000009090
+# mov ss, eax; nop; nop, and pop ss through a repeated instruction
+64 kernel code=8ed09090 flags=302 rax=10
+64 kernel code=8ed0f3aa90 flags=302 rax=10 rdi=4000 rcx=3
+64 kernel code=8ed00f0b flags=302 rax=10
+64 kernel code=8ed0cd80 flags=302 rax=10
+64 kernel code=f3aa90 flags=302 rdi=4000 rcx=3
+64 kernel code=f3aa90 flags=302 rdi=4000 rcx=1
+64 kernel code=f3aa90 flags=302 rdi=4000 rcx=0
+64 kernel code=f490 flags=302
+64 kernel code=f490 flags=2
+32 user code=ce90 flags=b02
+32 user code=ce90 flags=a02
+32 user code=ce90 flags=202
+
+# CR4.SMAP, then a user page, with AC and without; CR4.SMEP, then the code itself
+64 kernel code=0f22e18b0790 rcx=210628 rdi=4000
+64 kernel code=0f22e10f01cb8b0790 rcx=210628 rdi=4000
+64 kernel code=0f22e18b0790 rcx=210628 rdi=4000 flags=40202
+64 kernel code=0f22e190 rcx=110628
+# CR0.WP off, then a read-only page; CR0.AM off with AC
+64 kernel code=0f22c1890790 rcx=80040033 rdi=6000
+
+# ltr twice; lldt, then a segment and a far return through it
+64 kernel code=0f00d80f00d890 rax=b8
+64 kernel code=0f00d08ed990 rax=a8 rcx=7
+64 kernel code=0f00d08ed990 rax=a8 rcx=c
+64 kernel code=0f00d08ed990 rax=a8 rcx=14
+64 kernel code=0f00d048cb rax=a8 mem=4800:00100000000000000c00000000000000
+64 kernel code=0f00d00f00c390 rax=a8
+# a call gate from CPL 3 and from CPL 0, and a jump through it
+64 user code=48ff18 rax=4000 mem=4000:00000000000000009b00
+64 kernel code=48ff18 rax=4000 mem=4000:00000000000000009800
+64 kernel code=48ff28 rax=4000 mem=4000:00000000000000009800
+64 user code=48ff28 rax=4000 mem=4000:00000000000000009b00
+32 user code=9a000000009b00
+32 user code=ea000000009b00
+16 user code=9a00009b00
+
+# An IDT that ends early: #UD in it; int 20h, whose #GP isn't, a double fault; and without that
+64 kernel code=0f01180f0b rax=4000 mem=4000:8f0000300000 mem=4006:0090ffff
+64 kernel code=0f0118cd20 rax=4000 mem=4000:8f0000300000 mem=4006:0090ffff
+64 kernel code=0f0118cd20 rax=4000 mem=4000:7f0000300000 mem=4006:0090ffff
+64 kernel code=0f0118cd20 rax=4000 mem=4000:df0000300000 mem=4006:0090ffff
+# sti; hlt, and the other three
+64 kernel code=fbfaf490 flags=2
+64 user code=fa
+64 user code=fa flags=3202
+# swapgs; wrgsbase; swapgs
+64 kernel code=0f01f8f3480faed80f01f890 rax=4000 gsbase=5000
+# int 80h, int1 and into from each kind of code, and one its gate refuses
+16 user code=cd80
+32 user code=cd81
+16 kernel code=ce90 flags=a02

@@ -53,6 +53,9 @@ pub mod settings;
 pub mod settings_agent;
 pub mod settle;
 pub mod state;
+/// A device's display socket serving a screen a test controls: unix only.
+#[cfg(all(unix, any(test, feature = "synthetic-display")))]
+pub mod synthetic_display;
 pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
@@ -2138,10 +2141,32 @@ impl Device {
         if r.alive() { Err(format!("{} is still running after `kill`", self.info.name)) } else { Ok(()) }
     }
 
-    /// The current screen at full resolution, from the emulator's renderer, decoded.
+    /// The current screen's pixels at full resolution: under simee's emu one frame off the display
+    /// socket, which is the capture its `screenshot` command encodes; under the stock emulator (or
+    /// when the socket gives none), its screenshot, decoded.
     pub fn screenshot(&self) -> Result<Frame, String> {
+        // Asked for at any width, emu sends the frame as it is.
+        if let Some(Ok(frame)) = self.socket_frame(|| u32::MAX) {
+            return Ok(frame);
+        }
         let (_, _, png) = self.screenshot_png()?;
         sim_core::frame::decode_png(&png)
+    }
+
+    /// The newest frame off the display socket, shrunk by emu for `max_width` as `hello` asks.
+    /// `None` on a device that isn't running under simee's emu.
+    fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Frame, String>> {
+        let avd = self.avd.as_ref().filter(|_| self.running.as_ref().is_some_and(|r| r.simee))?;
+        let read = || {
+            let mut display = display::Display::connect(&avd.dir)?;
+            let mut socket = display.try_clone()?;
+            // emu sends the newest frame at once after `hello`; a stalled one mustn't hold the caller.
+            emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+            display.send(&Input::Hello { max_width: max_width() })?;
+            let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
+            Ok(Frame { width: header.width, height: header.height, rgba })
+        };
+        Some(read())
     }
 
     /// The current screen as the emulator encodes it: width, height and PNG bytes, with no
@@ -2181,19 +2206,10 @@ impl Device {
     /// shrinks it and nothing full-size crosses; under the stock emulator, its screenshot shrunk
     /// here. A device that isn't running fails: a thumbnail never boots one.
     pub fn thumbnail(&self, long_edge: u32) -> Result<sim_core::frame::Frame, String> {
-        let r = self.running()?;
-        if r.simee
-            && let Some(avd) = &self.avd
-        {
-            let size = self.layout_size().unwrap_or((1080, 2400));
-            let mut display = display::Display::connect(&avd.dir)?;
-            let mut socket = display.try_clone()?;
-            // emu sends the newest frame at once after `hello`; a stalled one mustn't hold the caller.
-            emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
-            display.send(&Input::Hello { max_width: sim_core::pixels::hello_width_for(size, long_edge) })?;
-            let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
-            let frame = sim_core::frame::Frame { width: header.width, height: header.height, rgba };
-            return Ok(sim_core::thumbnail::shrink(&frame, long_edge));
+        self.running()?;
+        let width = || sim_core::pixels::hello_width_for(self.layout_size().unwrap_or((1080, 2400)), long_edge);
+        if let Some(frame) = self.socket_frame(width) {
+            return Ok(sim_core::thumbnail::shrink(&frame?, long_edge));
         }
         let (_, _, png) = self.screenshot_png()?;
         Ok(sim_core::thumbnail::shrink(&sim_core::frame::decode_png(&png)?, long_edge))
@@ -4532,8 +4548,9 @@ mod tests {
                 "fold status",
             ]
         );
+        // The pixels come off the display socket (4x2 here); the PNG is the emulator's own (2x1).
         let shot = d.screenshot().expect("screenshot");
-        assert_eq!((shot.width, shot.height, shot.rgba[0]), (2, 1, 9));
+        assert_eq!((shot.width, shot.height, shot.rgba[0]), (4, 2, 40));
         let (w, h, png) = d.screenshot_png().expect("png");
         assert_eq!((w, h, sim_core::frame::png_size(&png)), (2, 1, Some((2, 1))));
         let to = f.root.join("shot.png");
@@ -4541,7 +4558,7 @@ mod tests {
         assert!(std::fs::read(&to).expect("written").starts_with(b"\x89PNG"), "the emulator wrote it there");
 
         d.play(&sim_core::gesture::tap(sim_core::geometry::Point::new(100.0, 200.0), Duration::ZERO)).expect("tap");
-        assert_eq!(wait_for(&fake.display, 2), ["touch 100 200 down", "touch 100 200 up"]);
+        assert_eq!(wait_for(&fake.display, 3), ["hello 4294967295", "touch 100 200 down", "touch 100 200 up"]);
         assert!(d.rotary(1).expect_err("not a watch").starts_with("rotary input needs a Wear OS watch (Rotary input)"));
         assert!(f.android.delete(&d).expect_err("running").contains("is running"));
     }
@@ -4616,6 +4633,8 @@ mod tests {
         s.android.create("thumbstock", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let _stock = fake_stock_emulator(&s.android, "thumbstock");
         let d = s.android.device("thumbstock").expect("running");
+        let shot = d.screenshot().expect("stock's own PNG, decoded");
+        assert_eq!((shot.width, shot.height, shot.rgba[0]), (2, 1, 9));
         // The stock fake's 2x1 screenshot, already under the long edge.
         let t = d.thumbnail(240).expect("thumbnail");
         assert_eq!((t.width, t.height, t.rgba[0]), (2, 1, 9));
