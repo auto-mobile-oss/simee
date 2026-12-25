@@ -15,6 +15,7 @@
 //! - A TLB entry's host address comes from a [`HostPage`], which only a [`Memory`] makes. An area forgets
 //!   its entries when it is run with another memory, or after one of the memory's mappings went away.
 
+mod apart;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -32,6 +33,8 @@ mod flags;
 mod link;
 mod ram;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod random;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod second;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sys;
@@ -45,8 +48,10 @@ pub use code::CodeMemory;
 pub use counter::Counter;
 pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
+pub use elsewhere::{Area, CodeMemory, Remote, Vector, has_rdrand, has_rdseed, rdrand, rdseed, sha_aes};
 pub use ram::{HostPage, Memory, aligned_pieces};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use random::{has_rdrand, has_rdseed, rdrand, rdseed};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use vector::{Vector, sha_aes};
 

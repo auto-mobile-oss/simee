@@ -6,8 +6,10 @@ Numbers are from [benchmarks.md](benchmarks.md).
 ## What stays the same
 
 Nothing downstream has to change. An Android device on emu has the stock emulator's board,
-ports, console and `emulator-<port>` serial, and boots Google's unmodified system images, so
-`adb`, `adb emu`, Gradle and test harnesses treat it as the SDK emulator. An iOS device is the
+ports, console and `emulator-<port>` serial, and boots Google's own system images, so
+`adb`, `adb emu`, Gradle and test harnesses treat it as the SDK emulator. The image files stay as
+they are; in memory emu makes [a few small changes](android.md#what-emu-changes-in-the-android-image),
+one of them to `/init`, for a faster boot of x86_64 images. An iOS device is the
 same CoreSimulator device `simctl` and Xcode see; simee is another client of the same service.
 You can mix the two: boot with simee, install with Xcode.
 
@@ -85,10 +87,12 @@ name and that screen's coordinates.
 
 - Android whole-machine snapshots: the SDK emulator restores a saved state in seconds. emu always boots; `device_snapshot` puts back apps, their data and settings only.
 - Hosts: the SDK emulator runs on Intel Macs, Linux and Windows with hardware virtualization.
-  emu needs Apple silicon, or x86_64 Linux in software mode, which boots in 168 s against the
-  SDK emulator's 2302 s there but draws about 7 frames a second
-  ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It has no Linux KVM,
-  Intel Mac or Windows backend yet.
+  emu needs Apple silicon or x86_64 Linux. On Linux with a usable `/dev/kvm` it runs the guest on its
+  own x86 board, whose speed against the SDK emulator has no published numbers yet
+  ([what is owed](benchmarks-pending.md)). Without KVM it needs QEMU 11.1 or newer, boots in 168 s
+  against the SDK emulator's 2302 s there, and draws about 7 frames a second
+  ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It can't boot a guest on
+  Intel Macs or Windows yet, and no Android image has been booted on arm64 Linux with KVM.
 - Android coverage: VM snapshots are the one AutoMobile harness tool that fails on API 36
   ([the score](automobile-tool-matrix.md#harness-score)). Automotive and XR images have not been
   booted.

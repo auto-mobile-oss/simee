@@ -2319,10 +2319,11 @@ fn remember_interface(udid: &str, o: Orientation) {
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
 /// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
-/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture.
+/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture. So is
+/// one whose pixels another method wants ([`crate::params::shot_frame`]).
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let which = display(p)?;
-    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() {
+    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() || crate::params::frame_wanted(p) {
         return screenshot_result(&capture(s, p)?, p);
     }
     let looked = on_display(s, p, which, |screens, d, device| {
@@ -7787,6 +7788,7 @@ mod tests {
             automation: None,
             helper_ms: 0.0,
             turn: None,
+            card_hits: vec![],
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
         let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");

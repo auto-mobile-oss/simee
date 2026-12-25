@@ -1,0 +1,13 @@
+Found by: coherence invpcid
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -621,7 +621,7 @@ impl Area {
+                 }
+             }
+             Flush::Page { va, pcid } => self.drop_page(va, pcid, true),
+-            Flush::PageNotGlobal { va, pcid } => self.drop_page(va, pcid, false),
++            Flush::PageNotGlobal { va, .. } => self.drop_page(va, self.pcid, false),
+         }
+     }
+ 

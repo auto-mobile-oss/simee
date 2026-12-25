@@ -322,15 +322,21 @@ fn nothing_else_is_offered() {
     assert_eq!(one[EDX], bits(&[0, 2, 3, 4, 5, 6, 8, 9, 11, 13, 15, 16, 19, 23, 24, 25, 26]));
     assert_eq!(m.cpuid(7, 0, 0, 1), [0, bits(&[0, 7, 9, 10, 20]), 0, bits(&[4, 26, 29])]);
     assert_eq!(m.cpuid(0x8000_0001, 0, 0, 1), [0, 0, 1, bits(&[11, 20, 26, 27, 29])]);
-    // On a host that has them, SHA and AES, and nothing with them.
-    let more = m.clone().with_sha_aes();
-    for leaf in [0, 1, 7, 0x8000_0001] {
-        let (mut plain, offered) = (m.cpuid(leaf, 0, 0, 1), more.cpuid(leaf, 0, 0, 1));
-        plain[ECX] |= if leaf == 1 { 1 << 25 } else { 0 };
-        plain[EBX] |= if leaf == 7 { 1 << 29 } else { 0 };
-        assert_eq!(offered, plain, "{leaf:#x}");
+    // On a host that has them, SHA and AES, RDRAND, and RDSEED, and nothing with them: leaf 1's ECX, leaf 7's EBX.
+    for (more, ecx, ebx) in [
+        (m.clone().with_sha_aes(), 1 << 25, 1 << 29),
+        (m.clone().with_rdrand(), 1 << 30, 0),
+        (m.clone().with_rdseed(), 0, 1 << 18),
+        (m.clone().with_rdseed().with_sha_aes().with_rdrand(), 1 << 25 | 1 << 30, 1 << 18 | 1 << 29),
+    ] {
+        for (leaf, subleaf) in [(0, 0), (1, 0), (7, 0), (7, 1), (0x8000_0001, 0)] {
+            let (mut plain, offered) = (m.cpuid(leaf, subleaf, 0, 1), more.cpuid(leaf, subleaf, 0, 1));
+            plain[ECX] |= if leaf == 1 { ecx } else { 0 };
+            plain[EBX] |= if (leaf, subleaf) == (7, 0) { ebx } else { 0 };
+            assert_eq!(offered, plain, "{leaf:#x}.{subleaf}");
+        }
+        assert_eq!((more.cr4_allowed(), more.efer_allowed()), (m.cr4_allowed(), m.efer_allowed()));
     }
-    assert_eq!((more.cr4_allowed(), more.efer_allowed()), (m.cr4_allowed(), m.efer_allowed()));
     // No MWAIT, performance counters or XSAVE, and no second page of features.
     for (leaf, subleaf) in [(5, 0), (7, 1), (0xa, 0), (0xd, 0), (0xd, 1), (0x14, 0), (0x8000_0005, 0)] {
         assert_eq!(m.cpuid(leaf, subleaf, 0, 1), [0; 4], "{leaf:#x}.{subleaf}");

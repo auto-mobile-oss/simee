@@ -5,8 +5,11 @@
 //! Scaling only shrinks the picture. Coordinates a caller sends back (`tap`, `swipe`) stay in the
 //! full-size screen's units, whatever size the image was sent at.
 
+use std::borrow::Cow;
+
 use crate::colorvision::Simulation;
 use crate::frame::{Frame, encode_rgba};
+use sim_png::strips;
 
 mod jpeg;
 
@@ -147,30 +150,39 @@ impl Shape {
         }
     }
 
+    /// The whole number of screen pixels a side of an image pixel covers, when it is the same over 1
+    /// on both sides of a `width` x `height` screen: [`crate::pixels::downscale`] by it is then all the
+    /// resizing there is, so whoever holds the pixels may do it, and [`Shape::at_full_size`] the rest.
+    pub fn whole_factor(&self, width: u32, height: u32) -> Option<u32> {
+        let (w, h) = self.target(width, height);
+        let factor = width.checked_div(w)?;
+        (factor > 1 && (w * factor, h * factor) == (width, height)).then_some(factor)
+    }
+
+    /// This shape for a frame that has its size already.
+    pub fn at_full_size(self) -> Self {
+        Self { size: Size::Full, ..self }
+    }
+
+    /// `frame`'s pixels at this shape, before any encoding: resized and simulated as it says.
+    pub fn pixels<'a>(&self, frame: &'a Frame) -> Cow<'a, Frame> {
+        let (w, h) = self.target(frame.width, frame.height);
+        let src = if (w, h) == (frame.width, frame.height) { Cow::Borrowed(frame) } else { Cow::Owned(resize(frame, w, h)) };
+        match self.simulate {
+            Some(sim) => Cow::Owned(sim.frame(&src)),
+            None => src,
+        }
+    }
+
     /// `frame` at this shape: the image's width, height and encoded bytes.
     pub fn render(&self, frame: &Frame) -> Result<(u32, u32, Vec<u8>), String> {
-        let (w, h) = self.target(frame.width, frame.height);
-        let resized;
-        let src = if (w, h) == (frame.width, frame.height) {
-            frame
-        } else {
-            resized = resize(frame, w, h);
-            &resized
-        };
-        let simulated;
-        let src = match self.simulate {
-            Some(sim) => {
-                simulated = sim.frame(src);
-                &simulated
-            }
-            None => src,
-        };
+        let src = self.pixels(frame);
         let bytes = match self.format {
             Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
-            Format::Jpeg => encode_jpeg(src, self.quality)?,
-            Format::Raw => src.rgba.clone(),
+            Format::Jpeg => encode_jpeg(&src, self.quality)?,
+            Format::Raw => return Ok((src.width, src.height, src.into_owned().rgba)),
         };
-        Ok((w, h, bytes))
+        Ok((src.width, src.height, bytes))
     }
 }
 
@@ -221,7 +233,7 @@ pub fn write_error(path: &std::path::Path, e: &std::io::Error) -> String {
 
 /// `frame` shrunk to `width` x `height` (each at most the frame's) by area averaging: each output
 /// pixel is the mean of the source area it covers, fractional edges weighted. Reads the frame
-/// once, keeping one source-width row of sums, never a full-size copy. A whole factor that
+/// once, keeping one source-width row of sums a thread, never a full-size copy. A whole factor that
 /// divides both sides takes [`crate::pixels::downscale`]'s faster block average.
 pub fn resize(frame: &Frame, width: u32, height: u32) -> Frame {
     let (sw, sh) = (frame.width as usize, frame.height as usize);
@@ -234,29 +246,40 @@ pub fn resize(frame: &Frame, width: u32, height: u32) -> Frame {
         let (w, h, rgba) = crate::pixels::downscale(frame.width, frame.height, &frame.rgba, (sw / dw) as u32);
         return Frame { width: w, height: h, rgba };
     }
+    // Each output row reads its own source rows, so a large frame's are shared between threads.
+    let bands = sh.div_ceil(strips::rows_per_strip(sw, sh));
+    Frame { width, height, rgba: average(frame, dw, dh, bands, strips::threads()) }
+}
+
+/// [`resize`]'s area average, the output cut into `bands` for `threads` threads.
+fn average(frame: &Frame, dw: usize, dh: usize, bands: usize, threads: usize) -> Vec<u8> {
+    let (sw, sh) = (frame.width as usize, frame.height as usize);
     let (cols, rows) = (taps(sw, dw), taps(sh, dh));
-    let mut sums = vec![0f32; sw * 4];
-    let mut rgba = Vec::with_capacity(dw * dh * 4);
-    for (start, weights) in &rows {
-        sums.fill(0.0);
-        for (k, wy) in weights.iter().enumerate() {
-            let row = &frame.rgba[(start + k) * sw * 4..][..sw * 4];
-            for (s, &v) in sums.iter_mut().zip(row) {
-                *s += wy * f32::from(v);
-            }
-        }
-        for (start, weights) in &cols {
-            let mut px = [0f32; 4];
-            for (k, wx) in weights.iter().enumerate() {
-                let s = &sums[(start + k) * 4..][..4];
-                for c in 0..4 {
-                    px[c] += wx * s[c];
+    let mut rgba = vec![0u8; dw * dh * 4];
+    let band = dh.div_ceil(bands.max(1));
+    let work = rgba.chunks_mut(band * dw * 4).zip(rows.chunks(band)).collect();
+    strips::each(work, threads, |(out, rows)| {
+        let mut sums = vec![0f32; sw * 4];
+        for (out, (start, weights)) in out.chunks_exact_mut(dw * 4).zip(rows) {
+            sums.fill(0.0);
+            for (k, wy) in weights.iter().enumerate() {
+                let row = &frame.rgba[(start + k) * sw * 4..][..sw * 4];
+                for (s, &v) in sums.iter_mut().zip(row) {
+                    *s += wy * f32::from(v);
                 }
             }
-            rgba.extend(px.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8));
+            for (out, (start, weights)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+                let mut px = [0f32; 4];
+                for (s, wx) in sums[start * 4..].as_chunks::<4>().0.iter().zip(weights) {
+                    for c in 0..4 {
+                        px[c] += wx * s[c];
+                    }
+                }
+                *out = px.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
+            }
         }
-    }
-    Frame { width, height, rgba }
+    });
+    rgba
 }
 
 /// For each of `dst` output positions, the first of the `src` positions it covers and each one's
@@ -362,6 +385,21 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_factor_shrinks_before_the_shape_does_with_the_same_result() {
+        let shape = |size| Shape { size, format: Format::Raw, ..Shape::default() };
+        assert_eq!(shape(Size::Factor(0.5)).whole_factor(1080, 2400), Some(2));
+        assert_eq!(shape(Size::MaxSide(800)).whole_factor(1080, 2400), Some(3));
+        assert_eq!(shape(Size::Full).whole_factor(1080, 2400), None);
+        assert_eq!(shape(Size::Factor(0.5)).whole_factor(1080, 2401), None, "an odd side");
+        assert_eq!(shape(Size::MaxSide(1024)).whole_factor(1080, 2400), None);
+        assert_eq!(shape(Size::Factor(0.01)).whole_factor(4, 2), None, "4 and 2 to a side");
+        assert_eq!(shape(Size::MaxSide(800)).whole_factor(0, 0), None);
+        let (frame, half) = (busy(80, 60), shape(Size::Factor(0.5)).simulating(Some("protanopia"), None).expect("shape"));
+        let (width, height, rgba) = crate::pixels::downscale(80, 60, &frame.rgba, 2);
+        assert_eq!(half.at_full_size().render(&Frame { width, height, rgba }), half.render(&frame));
+    }
+
+    #[test]
     fn resizing_averages_the_area_each_pixel_covers() {
         // 3x1: red, green, blue. To 2x1 each output covers 1.5 source pixels.
         let frame = Frame { width: 3, height: 1, rgba: [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].concat() };
@@ -380,6 +418,17 @@ mod tests {
         // The same size, or bigger, is the frame as it is.
         assert_eq!(resize(&frame, 8, 6), frame);
         assert_eq!(resize(&frame, 80, 60), frame);
+    }
+
+    #[test]
+    fn a_resize_is_the_same_on_any_number_of_threads() {
+        let frame = busy(301, 217);
+        let whole = average(&frame, 100, 71, 1, 1);
+        assert_eq!(whole.len(), 100 * 71 * 4);
+        for (bands, threads) in [(2, 1), (3, 4), (8, 4), (71, 2), (500, 4)] {
+            assert!(average(&frame, 100, 71, bands, threads) == whole, "{bands} bands, {threads} threads");
+        }
+        assert!(resize(&frame, 100, 71).rgba == whole);
     }
 
     #[test]

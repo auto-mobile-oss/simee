@@ -86,9 +86,10 @@ fn speed_translate() {
         }
         best[1] = best[1].min(start.elapsed().as_nanos() as f64);
         // The first of generate's two steps.
+        let mut block = Vec::new();
         let start = Instant::now();
         blocks(code, |key, page| {
-            let (block, _) = super::super::decode(HostCpu::default(), &Model::ANDROID, key, page);
+            let _ = super::super::decode(HostCpu::default(), &Model::ANDROID, key, page, super::super::MAX_INSTRUCTIONS, &mut block);
             let len: usize = std::hint::black_box(&block).iter().map(|d| d.insn.len()).sum();
             if len == 0 { past(key, page) } else { len }
         });
