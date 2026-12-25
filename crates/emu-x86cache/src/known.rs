@@ -59,8 +59,9 @@ mod tests {
     fn a_number_is_of_its_page_alone() {
         let cache = Cache::new(1 << 20, 8, 1).expect("room");
         let mut known = Known::default();
-        // Page 0 has the place that is empty; others have it too, and one place is asked for in turn.
+        // The first is what an empty place holds. The next ones share its place, and the others share one.
         let keys = [
+            Key { mode: CodeMode(0), ..key(0) },
             key(0),
             key(PAGES as u64),
             key(1),
@@ -75,7 +76,7 @@ mod tests {
                 assert_eq!((id, cache.page_known(&mut known, k)), (cache.page(k), id));
             }
         }
-        assert_eq!(cache.page_known(&mut known, &keys[5]), cache.page(&keys[2]), "one page");
+        assert_eq!(cache.page_known(&mut known, &keys[6]), cache.page(&keys[3]), "one page");
     }
 
     #[test]

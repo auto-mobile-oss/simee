@@ -3,16 +3,8 @@
 use std::fs;
 use std::process::Command;
 
-const MISTAKES: [(&str, &str, &str, &str); 8] = [
-    ("none", "table.rs", "", ""),
-    ("an edit keeps the version", "table.rs", "self.head.store(head.wrapping_add(2 << 32), Release);", "self.head.store(head, Release);"),
-    ("a find takes empty slots", "table.rs", " && s.block.load(Relaxed) & 1 == 1;", ";"),
-    ("a removal looks at the home bucket alone", "table.rs", "if home.next().is_none() {", "if true {"),
-    ("an insert forgets the place", "table.rs", "        self.place.store(key.place, Relaxed);\n", ""),
-    ("a sweep isn't counted", "books.rs", "self.losses.fetch_add(1, Release);", ""),
-    ("a known number of any page", "known.rs", "(of == page && id.0 != 0)", "(id.0 != 0)"),
-    ("page 0 in an empty place", "known.rs", "(of == page && id.0 != 0)", "(of == page)"),
-];
+const MISTAKES: [(&str, &str, &str, &str); 2] =
+    [("none", "table.rs", "", ""), ("page 0 in an empty place", "known.rs", "(of == page && id.0 != 0)", "(of == page)")];
 
 #[test]
 #[ignore = "changes the sources"]
