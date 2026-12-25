@@ -62,6 +62,7 @@ the JSON-lines unix socket API:
 - `compare_baseline.rs` (`screenshot_compare {baseline}`, #4772: the live screen or one element against a named screenshot of the same kind of screen, recorded with `mode`)
 - `compare_baseline_tests.rs` (`compare_baseline.rs` on a fake `Capture`: a recording, a match, a changed picture or text, and what is refused)
 - `compare_tests.rs` (`compare.rs`'s tests: the fixture images and observe frames, a fake `Capture`, the size cap on a PNG's header and the file-source refusals)
+- `content_seed.rs` (`seed` on Android, #2512: runs `sim_core::content_seed`'s plan through the guest's `content` or the guest agent, messages and photos as root, counting what each provider lists before and after)
 - `contrast.rs` (`contrast_check`: text and controls below WCAG contrast read from a screenshot's pixels, over a `Target` each backend supplies so a test drives it with a fake device)
 - `db.rs` (an app's SQLite databases on both platforms, #185: `db_list` finds them, `db_tables` lists tables and columns, `db_query` reads read-only with a row limit and `db_exec` writes, through `sqlite3 -json` on the host (iOS) or as the app's uid through `run-as` (Android); its tests in `db/tests.rs`)
 - `demo_list.rs` (`demo_list`, #3605: the clips under a `demos/` directory read and checked by `sim_core::demo` against `docs/benchmarks.md`, each with its feature, duration and needs, a failing clip listed with its error; tests in `demo_list_tests.rs`, which also checks the clips the repository ships)

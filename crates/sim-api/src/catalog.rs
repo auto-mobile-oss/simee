@@ -345,6 +345,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "device_resources" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
+        "seed" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
         "ime" => Set,
         // A bind adds an id each time; a remove deletes one.
@@ -852,6 +853,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_awake" => Settings,
         "device_resources" => Settings,
         "content" => Settings,
+        "seed" => Settings,
         "connectivity" => Settings,
         "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,

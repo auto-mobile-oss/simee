@@ -973,6 +973,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             result?: string|null, bundle?: {*: string|null}|null}"#,
     ),
     (
+        "seed",
+        r#"{namespace: string, backend_used: "native"|"stock", fallback_reason?: string, notes?: [string],
+            removed: {contacts?: number, calendar?: number, call_log?: number, sms_inbox?: number},
+            inserted: {contacts?: number, calendar?: number, call_log?: number, sms_inbox?: number}}"#,
+    ),
+    (
         "widgets",
         r#"{count?: number, providers?: [{provider: string, package: string, user: number, min: {width: number, height: number, unit: string},
             min_resize: {width: number, height: number, unit: string}, update_period_ms: number, resize_mode: number,

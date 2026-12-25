@@ -1997,6 +1997,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing, so auto runs stock for that call and says why; command is the content line or the provider call. Neither \
          path caps a query's rows. Not on iOS",
     ),
+    (
+        "seed",
+        "device, contacts?, calendar?, call_log?, sms_inbox?, namespace?, reset?, backend?(auto|native|stock)",
+        "Fill the device's own providers with made-up people and history, so an app that reads them has something to show: \
+         contacts [{name, phones?, emails?, photo_path?}] (photo_path: an absolute host path to a PNG or JPEG of at most \
+         512 KB), calendar [{title, start, end, all_day?, location?, calendar?}] (calendar: a local calendar's name, made when \
+         missing, the namespace by default; an all-day event starts and ends, exclusive, at midnight UTC), call_log [{number, \
+         type: incoming|outgoing|missed, date, duration_s?}] and sms_inbox [{address, body, date, read?}], at most 100 of each; \
+         a date is epoch milliseconds or ISO 8601. Every row is tagged with `namespace` (seed by default), and reset: true \
+         first removes that namespace's rows of the sections given, or of all four when none is: other rows are never \
+         touched, and sending the same plan with reset again gives the same content. Returns {namespace, removed, inserted}, each \
+         a count per section read back from the provider. Messages and photos need a device with root (an AVD without Google \
+         Play); a plan with one is refused before anything is written where there is none. `sms` sends a message that arrives \
+         through the modem instead. backend: stock is the guest's `content` command over adb, which can't carry a `:` in a \
+         contact's, event's or call's text; native is simee's guest agent (API 30+), which can. Not on iOS",
+    ),
     // Android's device-wide state (#2446).
     (
         "system",
@@ -4358,8 +4374,9 @@ const ANDROID_ONLY: &[&str] = &[
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
-    // A content provider's rows and calls (#2476).
+    // A content provider's rows and calls (#2476), and made-up rows (#2512).
     "content",
+    "seed",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
     // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
@@ -10420,6 +10437,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "seed",
+            "requires one or more of five record lists or `reset`, none of them alone: content_seed.rs drives its parameters on a fake guest",
+        ),
         (
             "integrity",
             "every parameter is optional and it reads as root, which the shared fake adb refuses: integrity_tests.rs runs it on a fake guest",

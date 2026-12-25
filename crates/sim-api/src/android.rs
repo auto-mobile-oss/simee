@@ -1577,6 +1577,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
     ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
     ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("seed", crate::content_seed::early),
     ("device_resources", crate::android_resources::early),
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
@@ -2013,6 +2014,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_content::run(&adb, &req),
             ),
         ),
+        "seed" => crate::content_seed::call(&android, &d, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => {
             // One path on Android (`uiautomator dump`): a caller who named one is told.
@@ -2962,6 +2964,7 @@ mod tests {
             "system" | "clock" | "screen_awake" => json!({}),
             "ime" => json!({"action": "current"}),
             "content" => json!({"action": "query", "uri": "content://settings/system"}),
+            "seed" => json!({"call_log": [{"number": "555", "type": "missed", "date": 5}]}),
             "key" => json!({"android_keycode": "CTRL+C"}),
             "tap" => json!({"x": 10, "y": 20}),
             "swipe" => json!({"x1": 10, "y1": 20, "x2": 300, "y2": 400, "duration_ms": 50}),
@@ -3254,6 +3257,8 @@ mod tests {
                         | "observe"
                         | "act"
                         | "add_files"
+                        // `content_seed.rs` drives it on a fake phone that keeps rows.
+                        | "seed"
                         // `android_resources.rs` drives it on a fake phone that keeps packages and settings.
                         | "device_resources"
                         | "widgets"

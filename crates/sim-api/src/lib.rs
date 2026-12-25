@@ -94,6 +94,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod content_seed;
 mod contrast;
 mod db;
 mod devtools;
