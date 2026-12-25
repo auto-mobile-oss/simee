@@ -48,7 +48,7 @@ jobs:
               "the data segments": after(E, '"cmp ecx, 0x60"', '"jb 68f",', '"nop",'),
               "the flags it holds": after(E, '"test rdx, gs:[{HELD_FLAGS}]"', '"jnz 68f",', '"nop",'),
               "a canonical RIP": after(E, '"test rdx, gs:[{HELD_FLAGS}]"', '"ja 68f",', '"nop",'),
-              "RF stays on": after(E, '"77:"', "{NOT_RF}", "-1"),
+              "RF stays on": after(E, '"77:"', "{NOT_RF}", "{NOT_RF} + 0x10000"),
               "RF is lost": after(E, "IRET_KEEPS = const", "!rflags::VM", "!(rflags::VM | rflags::RF)"),
               "RF after a poll": after(E, "reason::INDIRECT_POLL if", " && self.registers().rflags & rflags::RF == 0", ""),
               "a register": after(E, '"lea rsp, [rsp + 8]",\n    "jmp 74b"', '"mov rcx, gs:[{KEEP} + 24]"', '"nop"'),
