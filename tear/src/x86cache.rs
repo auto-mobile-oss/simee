@@ -797,7 +797,7 @@ impl Test for BlocksTest {
                     for line in 0..lines {
                         add(2, Act::Find { v, line });
                         add(1 + 5 * (first - once), Act::Check { v, line });
-                        add(1 + 8 * once, Act::Allow { v, line });
+                        add(9 * once, Act::Allow { v, line });
                     }
                 }
                 _ => add(12, Act::Step { v }),
