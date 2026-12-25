@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{Acquire, Release};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use emu_x86gen::{Key, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, find_point, line_mask, page_piece};
@@ -15,7 +15,7 @@ use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point
 use crate::books::{Books, Exit, New, pack};
 use crate::lines::Lines;
 use crate::table::Table;
-use crate::{Exclusive, Grace, Host, Inside, Waiting};
+use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
 ///
@@ -144,7 +144,14 @@ impl Cache {
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
-        self.books.lock().unwrap_or_else(PoisonError::into_inner)
+        match self.books.try_lock() {
+            Ok(books) => books,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let _waits = Timed::begun(Wait::Lock);
+                self.books.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        }
     }
 
     /// The number of `key`'s page, a new one the first time, and when it lost its old one ([`PageId`]). `None` once 2^32 - 1

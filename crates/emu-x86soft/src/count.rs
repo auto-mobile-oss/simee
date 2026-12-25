@@ -7,6 +7,7 @@ use emu_x86dec::{Insn, Op};
 use emu_x86gen::Tally;
 
 use crate::Registers;
+use crate::spent::Paused;
 
 /// Why the interpreter has an instruction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -32,6 +33,7 @@ pub(crate) struct Count {
     pub why: Why,
     interpreted: HashMap<(Option<What>, Why), u64>,
     left: HashMap<&'static str, u64>,
+    pub paused: Paused,
 }
 
 impl Count {

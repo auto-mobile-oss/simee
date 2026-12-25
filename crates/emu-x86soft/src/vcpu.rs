@@ -14,6 +14,7 @@ use crate::idle::Spin;
 use crate::irq::Irq;
 use crate::mailbox::request;
 use crate::mmu::Bus;
+use crate::spent::Part;
 use crate::time::NEVER;
 use crate::translate::Ahead;
 use crate::{Board, End, Inner, Registers};
@@ -147,6 +148,8 @@ impl<'a> Vcpu<'a> {
     }
 
     pub fn run(mut self) -> End {
+        self.bus.counters.spent.start(self.count.is_some());
+        self.publish_counters();
         self.bus.enter();
         let end = loop {
             if let Some(end) = self.once() {
@@ -154,6 +157,7 @@ impl<'a> Vcpu<'a> {
             }
         };
         self.inner.alarm.set(self.cpu, NEVER);
+        self.bus.counters.spent.end();
         self.publish_counters();
         let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
@@ -163,7 +167,8 @@ impl<'a> Vcpu<'a> {
         end
     }
 
-    fn publish_counters(&self) {
+    fn publish_counters(&mut self) {
+        self.bus.counters.spent.collect();
         *self.inner.counters(self.cpu) = self.bus.counters;
     }
 
@@ -295,6 +300,8 @@ impl<'a> Vcpu<'a> {
 
     /// Sleeps until there may be something to do: a request, or the timer.
     fn wait(&mut self) {
+        let halted = self.regs.get().activity != Activity::WaitForSipi;
+        let before = self.bus.counters.spent.turn_to(if halted { Part::Halted } else { Part::Unstarted });
         self.publish_counters();
         // This thread keeps the time itself, which saves waking the other one.
         self.arm(NEVER);
@@ -304,9 +311,12 @@ impl<'a> Vcpu<'a> {
             Registers::Own(_) => self.inner.mail[self.cpu].bell.wait(until),
             Registers::Area(area) => area.wait(until),
         }
+        self.bus.counters.spent.back_to(before);
         self.bus.enter();
         if self.inner.source.now() >= self.deadline {
             self.expire();
+            // A request does that itself.
+            self.publish_counters();
         }
         self.forget_timer();
     }
@@ -320,6 +330,7 @@ impl<'a> Vcpu<'a> {
 
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
     pub fn instruction(&mut self) -> Result<(), Stop> {
+        self.bus.counters.spent.enter(Part::Interpreting);
         let s = self.regs.get();
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
@@ -332,7 +343,9 @@ impl<'a> Vcpu<'a> {
         if let Some(count) = &mut self.count {
             count.interprets(None);
         }
-        turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ())
+        let done = turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ());
+        self.bus.counters.spent.leave(Part::Rest);
+        done
     }
 
     /// The same for one that is decoded, with no trap after it.
@@ -341,17 +354,27 @@ impl<'a> Vcpu<'a> {
         self.bus.counters.interpreted += 1;
         if let Some(count) = &mut self.count {
             count.interprets(Some(&known.insn));
+            self.bus.counters.spent.enter(Part::Interpreting);
+            if known.insn.op() == Op::Pause {
+                self.bus.counters.spent.pause(&mut count.paused, known.pc, self.bus.counters.interpreted);
+            }
         }
         let s = self.regs.get_mut();
         if known.insn.op() == Op::Pause && self.spin.round(s.rip) {
             self.bus.counters.yields += 1;
-            self.bus.outside(|_| std::thread::yield_now());
+            self.bus.outside(|b| {
+                let before = b.counters.spent.turn_to(Part::Spinning);
+                std::thread::yield_now();
+                b.counters.spent.back_to(before);
+            });
         }
-        match step(s, &mut self.bus, &known.insn) {
+        let done = match step(s, &mut self.bus, &known.insn) {
             Ok(Step::Unsupported) => Err(Stop::Unsupported),
             Ok(_) => Ok(()),
             Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
-        }
+        };
+        self.bus.counters.spent.leave(Part::Rest);
+        done
     }
 
     fn stopped(&self, stop: Stop) -> End {

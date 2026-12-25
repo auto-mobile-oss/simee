@@ -344,6 +344,11 @@ never run has no translation, and code that was run is watched.
 - **More vCPUs than CPUs.** A run of `pause` in one loop gives up the CPU after 64 rounds. On KVM, the
   paravirtual TLB flush made a protection change over 150 times faster there ([kvm-paravirt.md](../research/kvm-paravirt.md));
   offering the guest the same comes after the first boot.
+- **Where a vCPU's time went** (`Counters::spent`, in the line `emu -verbose` ends with): halts, CPUs given up, and each kind of
+  wait (a grace period, an exclusive step, another's exclusive step, the cache's lock, `membarrier`) with how often. A wait that is over
+  at once reads no clock and isn't counted. With `EMU_X86_COUNT=1` also translated code, translating, the interpreter, the devices and
+  all of a loop around a `pause`: that reads the clock twice for each way into translated code and each interpreted instruction. The
+  rest is one number.
 
 ## 6. The CPU the guest sees
 
@@ -813,6 +818,7 @@ impl Machine {
 pub struct Counters {
     pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
     pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
+    pub spent: Spent,
 }
 ```
 
