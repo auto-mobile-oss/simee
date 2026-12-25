@@ -51,29 +51,16 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             {
                 Some("the registers a popa loaded before it faulted".into())
             }
-            // Which registers were loaded when the operand turned out to wrap around its 4 GiB segment.
-            Op::Frstor
-                if a == b
-                    && [SS, GP].contains(a)
-                    && offset(insn, first).is_some_and(|at| at + 108 > 1 << 32)
-                    && differences.iter().all(|d| d.what == "fsw" || d.what == "ftw" || d.what == "fcw" || d.what.starts_with("st")) =>
-            {
-                Some("what an frstor that wraps around a 4 GiB segment loaded before its fault".into())
+            // How far it was when the operand turned out to wrap around its 4 GiB segment.
+            _ if a == b && around(first, *a) && differences.iter().all(|d| !NAMES.contains(&d.what.as_str())) => {
+                Some("what moved of the x87's state before the fault of an operand that wraps around a 4 GiB segment".into())
             }
             // The mantissa and the rest are two stores.
-            Op::Fstp | Op::Fbstp if is_80_bits && a == b && *a == PF && only(&["memory"]) => {
+            Op::Fstp | Op::Fbstp if is_80_bits && a == b && [SS, GP, PF].contains(a) && only(&["memory"]) => {
                 Some("what an 80-bit store left before a fault".into())
             }
             _ => None,
         };
-    }
-    // "Exceptions associated with addressing memory" for a mask of zeros are "implementation dependent" (SDM 2B, MASKMOVDQU).
-    if op == Op::Maskmovdqu && a == b && *a == PF {
-        let mask = insn.operand(2).and_then(|o| if let Operand::Reg(r) = o { Some(r.number()) } else { None })?;
-        let bytes = &first.fpu.0[XMM + 16 * mask..][..16];
-        if bytes.iter().all(|b| b & 0x80 == 0) {
-            return Some("where a maskmovdqu that stores nothing faults".into());
-        }
     }
     let most = if is_state(op) { 512 } else { 16 };
     let wraps = |at: &Option<u64>| at.is_some_and(|at| !(16..(1 << 32) - 16).contains(&at)) || around(first, *a) || around(second, *b);
@@ -82,8 +69,13 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         return Some("an access that wraps around a 4 GiB segment".into());
     }
     // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
+    let several = most == 512 || is_80_bits || op == Op::Maskmovdqu;
+    let past = insn.mem().filter(|m| m.addr_size == 2).zip(offset(insn, first)).is_some_and(|(m, at)| at + u64::from(m.size) > 1 << 16);
+    if several && past && a != b && [SS, GP, PF].contains(a) && [SS, GP, PF].contains(b) {
+        return Some("an x87 or maskmovdqu operand that wraps around 64 KiB".into());
+    }
     if let (PF, PF, Some(at_a), Some(at_b)) = (*a, *b, at_a, at_b)
-        && (most == 512 || is_80_bits || op == Op::Maskmovdqu)
+        && several
         && (0x1_0000 - most..=0x1_0000).contains(&at_a.abs_diff(*at_b))
     {
         return Some("an x87 or maskmovdqu operand that wraps around 64 KiB".into());
@@ -269,6 +261,14 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         }
         if x87 && first.rip != second.rip {
             return Some("an x87 store that an exception holds back checks its operand");
+        }
+        // "Exceptions associated with addressing memory" for bytes that aren't stored are "implementation dependent"
+        // (SDM 2B, MASKMOVDQU).
+        if let (Op::Maskmovdqu, Some(Operand::Reg(mask))) = (insn.op(), insn.operand(2))
+            && first.fpu.0[XMM + 16 * mask.number()..][..8].iter().all(|b| b & 0x80 == 0)
+            && differences.iter().all(|d| d.what == "end")
+        {
+            return Some("a maskmovdqu looks at a low half that it doesn't store");
         }
         if *a == AC && size >= 8 && group(insn) != Group::X87 {
             return Some("the alignment check of an operand that needn't be aligned");
