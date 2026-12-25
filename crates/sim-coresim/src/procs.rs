@@ -198,6 +198,116 @@ pub fn list() -> Vec<Proc> {
     all().into_iter().filter_map(proc).collect()
 }
 
+/// `PROC_PIDUNIQIDENTIFIERINFO` and `PROC_PIDCOALITIONINFO` (`sys/proc_info.h`, private flavors
+/// libc doesn't name). Unlike `proc_pid_rusage` and the task flavors, the kernel answers both for
+/// any process, other users' included: they need no root.
+const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
+const PROC_PIDCOALITIONINFO: i32 = 20;
+
+/// `struct proc_uniqidentifierinfo`: the executable's UUID, then the process's unique id.
+#[repr(C)]
+struct UniqIdentifierInfo {
+    uuid: [u8; 16],
+    unique_id: u64,
+    parent_unique_id: u64,
+    id_version: i32,
+    orig_ppid_version: i32,
+    reserved: [u64; 2],
+}
+
+/// `struct proc_pidcoalitioninfo`: one coalition id per type (resource, jetsam), then reserved.
+#[repr(C)]
+struct CoalitionInfo {
+    ids: [u64; 2],
+    reserved: [u64; 3],
+}
+
+const _: () = {
+    assert!(size_of::<UniqIdentifierInfo>() == 56);
+    assert!(size_of::<CoalitionInfo>() == 40);
+};
+
+/// `pid`'s unique id: the kernel numbers every process it starts in one sequence that a reboot
+/// alone restarts, so with the pid it names one process, as the start time does. Readable for any
+/// process (root's too), where [`usage`]'s start time is not. `None` when it has exited.
+pub fn unique_id(pid: i32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<UniqIdentifierInfo>::zeroed();
+    let size = size_of::<UniqIdentifierInfo>() as i32;
+    // SAFETY: `info` is a writable proc_uniqidentifierinfo (layout checked above), `size` bytes,
+    // what this flavor fills; the kernel writes at most that.
+    let n = unsafe { libc::proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 0, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a call that wrote the whole struct; every field is plain data.
+    Some(unsafe { info.assume_init() }.unique_id)
+}
+
+/// The id of `pid`'s resource coalition: the group of processes launchd starts a job in (a daemon,
+/// its XPC services and what it spawns), which the kernel bills CPU to as a whole. Readable for any
+/// process. `None` when it has exited or belongs to none.
+pub fn coalition(pid: i32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<CoalitionInfo>::zeroed();
+    let size = size_of::<CoalitionInfo>() as i32;
+    // SAFETY: `info` is a writable proc_pidcoalitioninfo (layout checked above), `size` bytes,
+    // what this flavor fills; the kernel writes at most that.
+    let n = unsafe { libc::proc_pidinfo(pid, PROC_PIDCOALITIONINFO, 0, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a call that wrote the whole struct; every field is plain data.
+    let id = unsafe { info.assume_init() }.ids[0];
+    (id != 0).then_some(id)
+}
+
+/// `int coalition_info_resource_usage(uint64_t cid, struct coalition_resource_usage *, size_t)`,
+/// libsystem_kernel's private wrapper of the `coalition_info` syscall.
+type CoalitionUsageFn = unsafe extern "C" fn(u64, *mut c_void, usize) -> i32;
+
+/// The resource-usage record's leading fields (`tasks_started`, `tasks_exited`, `time_nonempty`,
+/// `cpu_time`, …); the buffer is sized past the whole record, which the kernel copies at most of.
+#[repr(C)]
+struct CoalitionUsage {
+    tasks_started: u64,
+    tasks_exited: u64,
+    time_nonempty: u64,
+    /// Mach absolute time units.
+    cpu_time: u64,
+    rest: [u64; 124],
+}
+
+/// The CPU time (user and system, nanoseconds) coalition `id`'s processes have used, the exited
+/// ones included, and how many it has started. The kernel answers it for any coalition without
+/// root, so it is how another user's daemon (bluetoothd, mds, WirelessRadioManagerd) is seen
+/// spinning, a launchd job at a time. `None` when the coalition is gone or this host's
+/// libsystem_kernel lacks the call (looked up by name, so a missing one is never a crash).
+pub fn coalition_usage(id: u64) -> Option<CoalitionCpu> {
+    static FN: OnceLock<Option<CoalitionUsageFn>> = OnceLock::new();
+    let f = (*FN.get_or_init(|| {
+        let ptr = crate::rt::default_symbol(c"coalition_info_resource_usage").ok()?;
+        // SAFETY: the symbol is libsystem_kernel's function with the signature `CoalitionUsageFn`
+        // names (`coalition.h`); a data pointer to a function is its address on Darwin.
+        Some(unsafe { std::mem::transmute::<*mut c_void, CoalitionUsageFn>(ptr.as_ptr()) })
+    }))?;
+    let mut info = std::mem::MaybeUninit::<CoalitionUsage>::zeroed();
+    // SAFETY: `info` is a writable buffer of the size passed, larger than the kernel's record; the
+    // call copies at most that many bytes into it.
+    let rc = unsafe { f(id, info.as_mut_ptr().cast(), size_of::<CoalitionUsage>()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a successful call; every field is a plain integer.
+    let info = unsafe { info.assume_init() };
+    Some(CoalitionCpu { cpu_ns: to_ns(info.cpu_time), tasks_started: info.tasks_started })
+}
+
+/// A coalition's accumulated CPU, from [`coalition_usage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoalitionCpu {
+    pub cpu_ns: u64,
+    pub tasks_started: u64,
+}
+
 /// The process's arguments, NUL-separated, from `KERN_PROCARGS2` (after `argc`: the executable
 /// path, then argv). `None` when the process has exited or can't be inspected.
 pub fn args(pid: i32) -> Option<Vec<u8>> {
@@ -707,6 +817,23 @@ mod tests {
         let ru = unsafe { ru.assume_init() };
         let tv = |t: libc::timeval| t.tv_sec as f64 + f64::from(t.tv_usec) / 1e6;
         tv(ru.ru_utime) + tv(ru.ru_stime)
+    }
+
+    #[test]
+    fn unique_ids_and_coalitions_read_for_any_process() {
+        let me = std::process::id() as i32;
+        let (a, b) = (unique_id(me).expect("own unique id"), unique_id(1).expect("launchd's, root's: no root needed"));
+        assert!(a > b, "launchd started first: {b} then {a}");
+        assert_eq!(unique_id(me), Some(a), "stable for one process");
+        let mine = coalition(me).expect("own coalition");
+        busy_cpu(0.05);
+        let u = coalition_usage(mine).expect("own coalition's usage");
+        assert!(u.cpu_ns >= 50_000_000 && u.tasks_started >= 1, "{u:?}");
+        // A root daemon's (launchd's first job, whatever it is): readable without root.
+        let root = list().into_iter().find(|p| p.ppid == 1 && usage(p.pid).is_none()).and_then(|p| coalition(p.pid));
+        if let Some(id) = root {
+            assert!(coalition_usage(id).is_some(), "coalition {id}");
+        }
     }
 
     #[test]

@@ -59,13 +59,98 @@ impl Kind {
     }
 }
 
+/// A process's short name, kept inline (no allocation per process per pass): the kernel's own
+/// names are at most 16 bytes (macOS `p_comm`; Linux `comm`, 15), and a longer one is cut at
+/// [`Name::CAP`] bytes, on a character boundary.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Name {
+    len: u8,
+    bytes: [u8; Name::CAP],
+}
+
+impl Name {
+    /// The longest name kept, in bytes (libproc's `pbi_name` holds 32 with its NUL).
+    pub const CAP: usize = 31;
+
+    pub fn new(s: &str) -> Name {
+        let mut end = s.len().min(Name::CAP);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut bytes = [0u8; Name::CAP];
+        bytes[..end].copy_from_slice(&s.as_bytes()[..end]);
+        Name { len: end as u8, bytes }
+    }
+
+    pub fn as_str(&self) -> &str {
+        // Always whole characters: `new` cuts on a boundary.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+// Hashed as its text, so a map keyed by `Name` is looked up by `&str` (`Borrow`).
+impl std::hash::Hash for Name {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl From<&str> for Name {
+    fn from(s: &str) -> Name {
+        Name::new(s)
+    }
+}
+
+impl From<String> for Name {
+    fn from(s: String) -> Name {
+        Name::new(&s)
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One row of the process table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proc {
     pub pid: i32,
     pub ppid: i32,
     /// The short name (`p_comm`, up to 16 bytes: `qemu-system-aarch64` is `qemu-system-aar`).
-    pub name: String,
+    pub name: Name,
     /// argv (argv\[0\] first), read only for the processes [`wants_argv`] names; empty otherwise.
     pub argv: Vec<String>,
     /// The executable's own path (the `KERN_PROCARGS2` record's, which a bare argv\[0\] doesn't
@@ -718,79 +803,35 @@ pub struct Report {
 pub const AVAILABLE: bool = cfg!(target_os = "macos");
 const UNAVAILABLE: &str = "per-device attribution reads libproc, which only macOS has";
 
-/// Reads observations from the host: keeps each device process's arguments, by pid and start
-/// time, so a process's are read once.
+impl Observation {
+    /// The observation one walk of the table makes: who belongs to which device, and the counters
+    /// of every attributed process the walk could read.
+    pub fn from_walk(w: &crate::walk::Walk) -> Observation {
+        let attribution = attribute(&w.procs);
+        let attributed: HashSet<i32> =
+            attribution.devices.iter().flat_map(|g| g.pids.iter()).chain(attribution.simee.iter()).copied().collect();
+        let counters = w
+            .procs
+            .iter()
+            .zip(&w.info)
+            .filter(|(p, _)| attributed.contains(&p.pid))
+            .filter_map(|(p, i)| Some((p.pid, i.counters?)))
+            .collect();
+        Observation { at_ns: w.at_ns, attribution, counters, host_ticks: w.host_ticks }
+    }
+}
+
+/// Reads observations from the host, one [`crate::walk`] each (which keeps each device process's
+/// arguments, by pid and start time, so a process's are read once).
 #[derive(Default)]
 pub struct Reader {
-    #[cfg(target_os = "macos")]
-    argv: HashMap<i32, (u64, Vec<String>, String, Option<String>)>,
+    walker: crate::walk::Walker,
 }
 
 impl Reader {
-    /// One pass over the host's processes; `None` where they can't be read.
-    #[cfg(target_os = "macos")]
+    /// One pass over the host's processes; `None` where they can't be read (not macOS).
     pub fn observe(&mut self) -> Option<Observation> {
-        use sim_coresim::procs;
-        let at_ns = procs::now_ns();
-        let counters_of = |u: procs::Usage| Counters {
-            start_ns: u.start_ns,
-            cpu_ns: u.cpu_ns,
-            child_cpu_ns: u.reaped_children_cpu_ns,
-            resident_bytes: u.resident_bytes,
-            footprint_bytes: u.footprint_bytes,
-            disk_read_bytes: u.disk_read_bytes,
-            disk_written_bytes: u.disk_written_bytes,
-            energy_nj: u.energy_nj,
-        };
-        let table = procs::list();
-        let mut read: HashMap<i32, Counters> = HashMap::new();
-        let mut procs_out = Vec::with_capacity(table.len());
-        // A simulator's own children are read for the app label they were started under (#666).
-        let simulators: HashSet<i32> = table.iter().filter(|r| r.name() == "launchd_sim").map(|r| r.pid).collect();
-        for row in &table {
-            let name = row.name();
-            let (mut argv, mut exe, mut app) = (Vec::new(), String::new(), None);
-            let device_child = simulators.contains(&row.ppid);
-            if (wants_argv(name) || device_child)
-                && let Some(c) = procs::usage(row.pid).map(counters_of)
-            {
-                (argv, exe, app) = match self.argv.get(&row.pid) {
-                    Some((start, a, e, app)) if *start == c.start_ns => (a.clone(), e.clone(), app.clone()),
-                    _ => {
-                        let b = procs::procargs(row.pid);
-                        // Only the processes that name a device keep their arguments.
-                        let (a, e) = if wants_argv(name) {
-                            (
-                                b.as_deref().map(argv_from_procargs).unwrap_or_default(),
-                                b.as_deref().map(exe_from_procargs).unwrap_or_default(),
-                            )
-                        } else {
-                            (Vec::new(), String::new())
-                        };
-                        let app = b.as_deref().filter(|_| device_child).and_then(sim_core::app_usage::app_of_procargs);
-                        self.argv.insert(row.pid, (c.start_ns, a.clone(), e.clone(), app.clone()));
-                        (a, e, app)
-                    }
-                };
-                read.insert(row.pid, c);
-            }
-            procs_out.push(Proc { pid: row.pid, ppid: row.ppid, name: name.to_owned(), argv, exe, app });
-        }
-        self.argv.retain(|pid, _| read.contains_key(pid));
-        let attribution = attribute(&procs_out);
-        let mut counters = HashMap::new();
-        for &pid in attribution.devices.iter().flat_map(|g| g.pids.iter()).chain(attribution.simee.iter()) {
-            if let Some(c) = read.get(&pid).copied().or_else(|| procs::usage(pid).map(counters_of)) {
-                counters.insert(pid, c);
-            }
-        }
-        Some(Observation { at_ns, attribution, counters, host_ticks: sim_coresim::host::cpu_ticks() })
-    }
-
-    /// One pass over the host's processes; `None` where they can't be read.
-    #[cfg(not(target_os = "macos"))]
-    pub fn observe(&mut self) -> Option<Observation> {
-        None
+        self.walker.walk().map(|w| Observation::from_walk(&w))
     }
 }
 

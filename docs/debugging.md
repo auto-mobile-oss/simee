@@ -112,21 +112,25 @@ holds the verdict with a reason in the same shape as the others, such as
 hold, since the load check already weighs it. A device's own processes and simee's are never hogs.
 
 Hogs are read each second while `host` is being read, without forking: `/proc/<pid>/stat` on Linux;
-on macOS libproc's process table and one `proc_pid_rusage` per process (`hogs_read_cost` below
-measures a pass). Windows sets `hogs_unavailable`. A crash
-loop faster than one sample (a process that starts and exits between two seconds) reads as no
-respawns.
+on macOS one walk of libproc's process table a tick, shared with per-device usage (`devices_usage`):
+the table, one `proc_pid_rusage` per process simee may read, and one CPU read per launchd job for
+the rest. Windows sets `hogs_unavailable`. A crash loop faster than one sample (a process that
+starts and exits between two seconds) reads as no respawns.
 
-What simee can't see without root: on macOS, `proc_pid_rusage` reads only the processes of the user
-simee runs as. Other users' processes, the system daemons among them (`bluetoothd`, `mds`,
-`WirelessRadioManagerd` run as root), are in the table with no CPU time, so they are reported when
-they respawn but not when they spin, and `hogs_note` says how many there are. `ps` and `top` read
-them because they are setuid root. Run `simee serve` as root to see them spin, or read
-`launchctl print system/com.apple.bluetoothd` (its `runs` count, readable without root) and
-Activity Monitor.
+Other users' processes on macOS: `proc_pid_rusage` reads only the processes of the user simee runs
+as, so the system daemons (`bluetoothd`, `mds`, `WirelessRadioManagerd` run as root) refuse it. A
+pid that refused is not asked again until it exits. Their CPU is read by launchd job instead: the
+kernel bills each job's processes (a daemon, its XPC services, what it spawns) to one resource
+coalition and reports its CPU to any user. Each job's CPU is charged to its eldest child of launchd,
+so a spinning `bluetoothd` is reported as itself, and a busy `mdworker` in `mds`'s job is reported
+as `mds`. `hogs_note` says how many jobs were read that way, and how many processes could be read
+neither way (judged by respawns only). What else was tried without root, on macOS 26: the task
+flavors of `proc_pidinfo`, `task_name_for_pid` and `processor_set_tasks` refuse a root process, and
+`sysctl kern.proc` reads 0 for its CPU fields; `ps` and `top` read it because they are setuid root.
 
-Measure the read cost with
-`cargo test -p simee-host --release --lib -- --ignored --nocapture hogs_read_cost`.
+Measure a tick's cost with
+`cargo test -p simee-host --release --lib -- --ignored --nocapture tick_procs_cost` (the median of
+25 passes, with the load average it ran at).
 
 Hints match the OS they are shown on, from one table in `crates/sim-host/src/hogs.rs`. What simee
 can't fix without root: stopping or unloading a system service. Fixes for an admin:

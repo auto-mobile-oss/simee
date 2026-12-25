@@ -24,6 +24,7 @@ pub mod sysfs;
 pub mod threads;
 pub mod usage;
 pub mod verdict;
+pub mod walk;
 
 pub use hogs::Hog;
 pub use ring::{Average, Point, Ring, ThermalTime, Trend};
@@ -450,8 +451,9 @@ pub struct Report {
     /// Why `hogs` is always empty here (set where the host's processes can't be read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_unavailable: Option<&'static str>,
-    /// Set when some host processes' CPU time can't be read (macOS without root: other users'
-    /// processes, the system daemons among them): those are judged by respawns only.
+    /// How other users' processes were read (macOS without root, the system daemons among them):
+    /// by their launchd job's CPU, and, for any whose job couldn't be read either, by respawns
+    /// only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_note: Option<String>,
     /// Set while the ring covers less than 15 minutes: the 15 minute average (and under 5 minutes
@@ -465,12 +467,11 @@ pub struct Report {
 
 /// Builds a report from a snapshot and the ring behind it.
 pub fn report(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds) -> Report {
-    report_with(snapshot, ring, thresholds, &[], 0)
+    report_with(snapshot, ring, thresholds, &[], hogs::Reach::default())
 }
 
-/// [`report`] with the hogs the sampler found, and how many host processes it couldn't read the
-/// CPU time of.
-pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs: &[Hog], unreadable: usize) -> Report {
+/// [`report`] with the hogs the sampler found, and how much of the host's CPU it could read.
+pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs: &[Hog], reach: hogs::Reach) -> Report {
     let throttled = ring.throttle_events(60).is_some_and(|n| n > 0);
     let reading = snapshot.reading(throttled);
     let mut verdict = decide(&reading, &thresholds);
@@ -497,14 +498,30 @@ pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs
         reasons: verdict.reasons.clone(),
         hogs: hogs.to_vec(),
         hogs_unavailable: (!hogs::AVAILABLE).then_some(hogs::UNAVAILABLE),
-        hogs_note: (unreadable > 0).then(|| {
-            format!(
-                "the CPU time of {unreadable} host processes (other users', the system daemons among them) needs root to read: \
-                 they are reported when they respawn, not when they spin"
-            )
-        }),
+        hogs_note: hogs_note(reach),
         verdict,
         snapshot,
+    }
+}
+
+/// What `hogs_note` says of the processes whose own CPU time this user may not read.
+fn hogs_note(reach: hogs::Reach) -> Option<String> {
+    let jobs = (reach.jobs > 0).then(|| {
+        format!(
+            "other users' processes (the system daemons among them) are read by their launchd job: \
+             each of {} jobs' CPU is charged to its eldest process",
+            reach.jobs
+        )
+    });
+    let blind = (reach.unreadable > 0).then(|| {
+        format!(
+            "the CPU time of {} host processes can't be read without root: they are reported when they respawn, not when they spin",
+            reach.unreadable
+        )
+    });
+    match (jobs, blind) {
+        (Some(j), Some(b)) => Some(format!("{j}; {b}")),
+        (j, b) => j.or(b),
     }
 }
 
@@ -724,19 +741,28 @@ trait Source: Send {
     }
 }
 
-/// The live host: sysctls or procfs, and libproc.
+/// The live host: sysctls or procfs, and libproc. On macOS one [`walk`] of the process table a
+/// tick serves both usage and hogs: `observe` walks and keeps the hogs table, which `procs` (called
+/// right after it) takes. Linux has no per-device usage, and hogs read `/proc`.
 #[derive(Default)]
-struct Live(usage::Reader, hogs::Reader);
+struct Live {
+    walker: walk::Walker,
+    hogs: hogs::Reader,
+    table: Option<hogs::Table>,
+}
 
 impl Source for Live {
     fn sample(&mut self) -> Snapshot {
         sample()
     }
     fn observe(&mut self) -> Option<usage::Observation> {
-        self.0.observe()
+        let w = self.walker.walk()?;
+        let o = usage::Observation::from_walk(&w);
+        self.table = Some(hogs::Table::from_walk(&w, &o.attribution));
+        Some(o)
     }
     fn procs(&mut self) -> Option<hogs::Table> {
-        self.1.read()
+        self.table.take().or_else(|| self.hogs.read())
     }
 }
 
@@ -798,8 +824,8 @@ impl Sampler {
         self.shared.read();
         let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         match st.latest.clone() {
-            Some(s) => report_with(s, &st.ring, thresholds, st.hogs.hogs(), st.hogs.unreadable()),
-            None => report_with(sample(), &st.ring, thresholds, &[], 0),
+            Some(s) => report_with(s, &st.ring, thresholds, st.hogs.hogs(), st.hogs.reach()),
+            None => report_with(sample(), &st.ring, thresholds, &[], hogs::Reach::default()),
         }
     }
 
@@ -1379,5 +1405,24 @@ mod tests {
         // At 1 Hz, a sample's duration as a fraction of a second is its share of one core.
         println!("one sample: {per:?} = {:.4}% of a core at 1 Hz", per.as_secs_f64() * 100.0);
         assert!(per < Duration::from_millis(1), "{per:?}: over the 0.1% budget");
+    }
+    /// One sampler tick's process work (per-device usage and hogs), the median of 25 passes:
+    /// `cargo test -p simee-host --release tick_procs_cost -- --ignored --nocapture`
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[ignore = "measures the per-tick process-table cost"]
+    fn tick_procs_cost() {
+        let mut live = Live::default();
+        let _ = (live.observe(), live.procs());
+        let mut passes: Vec<Duration> = (0..25)
+            .map(|_| {
+                let t = Instant::now();
+                std::hint::black_box((live.observe(), live.procs()));
+                t.elapsed()
+            })
+            .collect();
+        passes.sort();
+        let load = sample().load.map(|l| l.one);
+        println!("one tick's process passes: median {:?} (min {:?}, max {:?}) over 25; load1 {load:?}", passes[12], passes[0], passes[24]);
     }
 }

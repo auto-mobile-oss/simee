@@ -9,3 +9,4 @@ Host health for simulator farms: load, memory pressure, swap, disk, an admit/hol
 - `threads.rs`: wakeups per second per thread from sampled thread CPU, grouped by name, with a Linux `/proc` reader
 - `usage.rs`: the host's load attributed to each running device
 - `verdict.rs`: the admit / hold / backoff verdict and its thresholds
+- `walk.rs`: one walk of the host's process table per tick, shared by usage and hogs: refused pids remembered, other users' CPU read by launchd job

@@ -16,16 +16,18 @@
 //!
 //! Limits: a process that starts and exits between two 1 s samples is never seen, so a crash loop
 //! faster than the sampling interval reads as no respawns; names are matched as the kernel keeps
-//! them (Linux `comm`, 15 bytes; macOS `p_comm`, 16). Linux reads `/proc/<pid>/stat`; macOS reads
-//! libproc's table and one `proc_pid_rusage` per process (both through `sim-coresim`, no fork). A
-//! process whose CPU time this user may not read (macOS without root: other users' processes) is
-//! judged by respawns only. Windows reports none ([`AVAILABLE`]).
+//! them (Linux `comm`, 15 bytes; macOS `p_comm`, 16). Linux reads `/proc/<pid>/stat`; macOS takes
+//! the sampler's one [`crate::walk`] of libproc's table per tick, shared with per-device usage.
+//! Without root, macOS reads another user's process (a root daemon) by its launchd job: the job's
+//! CPU is charged to its eldest process, so a spinning `bluetoothd` or `mds` is seen as itself
+//! when it is alone in its job and as its job's eldest process otherwise. Where neither can be
+//! read, a process is judged by respawns only. Windows reports none ([`AVAILABLE`]).
 
 use std::collections::{HashMap, VecDeque};
 
 use serde::Serialize;
 
-use crate::usage::{self, Proc};
+use crate::usage::{self, Name, Proc};
 
 /// Whether this host's processes can be read for hogs.
 pub const AVAILABLE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
@@ -55,7 +57,8 @@ pub struct Row {
     /// When it started, in the host's own unit (it only has to differ for a reused pid).
     pub start: u64,
     /// CPU time used so far (user and system), nanoseconds; `None` when this user may not read it
-    /// (macOS: another user's process, such as a root daemon), so it is judged by respawns only.
+    /// (macOS: another user's process, such as a root daemon, whose job another process stands for
+    /// or couldn't be read), so it is judged by respawns only.
     pub cpu_ns: Option<u64>,
 }
 
@@ -67,12 +70,23 @@ pub struct Table {
     /// Seconds since the Unix epoch, for `since`.
     pub wall_s: u64,
     rows: Vec<Row>,
+    reach: Reach,
+}
+
+/// How much of the host's CPU a table could read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Host processes (devices excluded) whose CPU time this user may read neither from them nor
+    /// from their launchd job: judged by respawns only.
+    pub unreadable: usize,
+    /// launchd jobs (macOS resource coalitions) whose CPU stands for processes this user may not
+    /// read (other users', the root daemons among them), each charged to its eldest process.
+    pub jobs: usize,
 }
 
 impl Table {
-    /// Host processes (devices excluded) whose CPU time this user may not read.
-    pub fn unreadable(&self) -> usize {
-        self.rows.iter().filter(|r| r.cpu_ns.is_none()).count()
+    pub fn reach(&self) -> Reach {
+        self.reach
     }
 }
 
@@ -81,15 +95,36 @@ impl Table {
     /// ([`usage::attribute`]'s rules), and the descendants of either.
     pub fn new(at_ns: u64, wall_s: u64, rows: Vec<Row>) -> Table {
         let procs: Vec<Proc> = rows.iter().map(|r| r.proc.clone()).collect();
-        let owned = usage::attribute(&procs);
-        let skip: std::collections::HashSet<i32> = owned.devices.iter().flat_map(|g| g.pids.iter().copied()).chain(owned.simee).collect();
-        let rows = rows.into_iter().filter(|r| !skip.contains(&r.proc.pid)).collect();
-        Table { at_ns, wall_s, rows }
+        let skip = skipped(&usage::attribute(&procs));
+        let rows: Vec<Row> = rows.into_iter().filter(|r| !skip.contains(&r.proc.pid)).collect();
+        let reach = Reach { unreadable: rows.iter().filter(|r| r.cpu_ns.is_none()).count(), jobs: 0 };
+        Table { at_ns, wall_s, rows, reach }
+    }
+
+    /// The table of one shared walk, `owned` being its attribution ([`usage::Observation::from_walk`]
+    /// makes the same one). The kernel (pid 0) is left out; its time is the thermal check's.
+    pub fn from_walk(w: &crate::walk::Walk, owned: &usage::Attribution) -> Table {
+        let skip = skipped(owned);
+        let mut reach = Reach::default();
+        let mut rows = Vec::with_capacity(w.procs.len());
+        for (p, i) in w.procs.iter().zip(&w.info).filter(|(p, _)| p.pid > 0 && !skip.contains(&p.pid)) {
+            reach.jobs += usize::from(i.by_job);
+            reach.unreadable += usize::from(i.counters.is_none() && i.job.is_none());
+            // Only what hogs read: no arguments (they name devices, which are skipped).
+            let proc = Proc { pid: p.pid, ppid: p.ppid, name: p.name, ..Proc::default() };
+            rows.push(Row { proc, start: i.start, cpu_ns: i.cpu_ns });
+        }
+        Table { at_ns: w.at_ns, wall_s: w.wall_s, rows, reach }
     }
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
+}
+
+/// The pids of the devices and of simee.
+fn skipped(owned: &usage::Attribution) -> std::collections::HashSet<i32> {
+    owned.devices.iter().flat_map(|g| g.pids.iter().copied()).chain(owned.simee.iter().copied()).collect()
 }
 
 /// A host process that is starving the devices.
@@ -199,7 +234,7 @@ pub fn hint_for_os(os: Os, name: &str) -> Option<&'static str> {
 type Key = (i32, u64);
 
 struct Hist {
-    name: String,
+    name: Name,
     /// (monotonic ns, cpu ns), oldest first.
     samples: VecDeque<(u64, u64)>,
 }
@@ -214,13 +249,15 @@ struct Single {
 #[derive(Default)]
 pub struct Tracker {
     hist: HashMap<Key, Hist>,
-    singles: HashMap<String, Single>,
+    singles: HashMap<Name, Single>,
     /// Monotonic times of each daemon's replacements.
-    respawns: HashMap<String, VecDeque<u64>>,
-    since: HashMap<String, u64>,
+    respawns: HashMap<Name, VecDeque<u64>>,
+    since: HashMap<Name, u64>,
     hogs: Vec<Hog>,
     tables: u64,
-    unreadable: usize,
+    reach: Reach,
+    /// The live keys, kept between tables so a pass allocates nothing for them.
+    live: std::collections::HashSet<Key>,
 }
 
 impl Tracker {
@@ -233,9 +270,9 @@ impl Tracker {
         self.tables
     }
 
-    /// Host processes whose CPU time the last table couldn't read (judged by respawns only).
-    pub fn unreadable(&self) -> usize {
-        self.unreadable
+    /// How much of the host's CPU the last table could read.
+    pub fn reach(&self) -> Reach {
+        self.reach
     }
 
     /// The hogs as of the last table, worst first.
@@ -245,7 +282,7 @@ impl Tracker {
 
     pub fn update(&mut self, t: &Table) {
         self.tables += 1;
-        self.unreadable = t.unreadable();
+        self.reach = t.reach;
         self.track_cpu(t);
         self.track_respawns(t);
         self.classify(t);
@@ -253,12 +290,13 @@ impl Tracker {
 
     fn track_cpu(&mut self, t: &Table) {
         let keep_from = t.at_ns.saturating_sub((WINDOW_S + 2) * NS);
-        let mut live: std::collections::HashSet<Key> = std::collections::HashSet::new();
+        let live = &mut self.live;
+        live.clear();
         for r in &t.rows {
             let Some(cpu_ns) = r.cpu_ns else { continue };
             let key = (r.proc.pid, r.start);
             live.insert(key);
-            let h = self.hist.entry(key).or_insert_with(|| Hist { name: r.proc.name.clone(), samples: VecDeque::new() });
+            let h = self.hist.entry(key).or_insert_with(|| Hist { name: r.proc.name, samples: VecDeque::new() });
             if h.samples.back().is_some_and(|&(at, cpu)| t.at_ns <= at || cpu_ns < cpu) {
                 // A clock that went back or a counter that did: start the process over.
                 h.samples.clear();
@@ -273,33 +311,31 @@ impl Tracker {
     }
 
     fn track_respawns(&mut self, t: &Table) {
-        let mut by_name: HashMap<&str, Vec<Key>> = HashMap::new();
+        // Each name's first key and how many processes have it.
+        let mut by_name: HashMap<Name, (Key, usize)> = HashMap::new();
         // Only the init system restarts a crashed daemon: a script that runs `gh` or `cut` every
         // few seconds also makes one new process at a time, but under its shell, not pid 1.
         for r in t.rows.iter().filter(|r| r.proc.ppid == 1) {
-            by_name.entry(r.proc.name.as_str()).or_default().push((r.proc.pid, r.start));
+            by_name.entry(r.proc.name).or_insert(((r.proc.pid, r.start), 0)).1 += 1;
         }
         let window = RESPAWN_WINDOW_S * NS;
-        for (name, keys) in &by_name {
-            match keys.as_slice() {
-                [key] => {
-                    if let Some(s) = self.singles.get(*name)
-                        && s.key != *key
-                        && t.at_ns.saturating_sub(s.seen_ns) <= window
-                    {
-                        self.respawns.entry((*name).to_owned()).or_default().push_back(t.at_ns);
-                    }
-                    self.singles.insert((*name).to_owned(), Single { key: *key, seen_ns: t.at_ns });
+        for (name, &(key, n)) in &by_name {
+            if n == 1 {
+                if let Some(s) = self.singles.get(name)
+                    && s.key != key
+                    && t.at_ns.saturating_sub(s.seen_ns) <= window
+                {
+                    self.respawns.entry(*name).or_default().push_back(t.at_ns);
                 }
+                self.singles.insert(*name, Single { key, seen_ns: t.at_ns });
+            } else {
                 // Several at once: not a daemon, and what it replaced says nothing.
-                _ => {
-                    self.singles.remove(*name);
-                    self.respawns.remove(*name);
-                }
+                self.singles.remove(name);
+                self.respawns.remove(name);
             }
         }
         // A daemon that is down keeps its place for the window, so a restart after a gap counts.
-        self.singles.retain(|n, s| by_name.contains_key(n.as_str()) || t.at_ns.saturating_sub(s.seen_ns) <= window);
+        self.singles.retain(|n, s| by_name.contains_key(n) || t.at_ns.saturating_sub(s.seen_ns) <= window);
         for q in self.respawns.values_mut() {
             while q.front().is_some_and(|&at| t.at_ns.saturating_sub(at) > window) {
                 q.pop_front();
@@ -319,7 +355,7 @@ impl Tracker {
 
     fn classify(&mut self, t: &Table) {
         let window = WINDOW_S * NS;
-        let mut found: HashMap<String, Hog> = HashMap::new();
+        let mut found: HashMap<Name, Hog> = HashMap::new();
         for (&(pid, _), h) in &self.hist {
             let (Some(&(first, _)), Some(&(last, _))) = (h.samples.front(), h.samples.back()) else { continue };
             // Seen for most of the window, so a young process is judged when it has the history.
@@ -332,7 +368,7 @@ impl Tracker {
             if steady {
                 let cpu_pct = Tracker::pct(&h.samples, start, last);
                 let hog = Hog {
-                    process: h.name.clone(),
+                    process: h.name.to_string(),
                     pid,
                     cpu_pct: Some(cpu_pct),
                     respawns_per_min: 0.0,
@@ -342,7 +378,7 @@ impl Tracker {
                 match found.get(&h.name) {
                     Some(o) if o.cpu_pct.unwrap_or_default() >= cpu_pct => {}
                     _ => {
-                        found.insert(h.name.clone(), hog);
+                        found.insert(h.name, hog);
                     }
                 }
             }
@@ -363,8 +399,8 @@ impl Tracker {
                 let (last, _) = h.samples.back().copied().unwrap_or_default();
                 Tracker::pct(&h.samples, last.saturating_sub(window), last)
             });
-            let hog = found.entry(name.clone()).or_insert_with(|| Hog {
-                process: name.clone(),
+            let hog = found.entry(*name).or_insert_with(|| Hog {
+                process: name.to_string(),
                 pid: live,
                 cpu_pct: cpu,
                 respawns_per_min: 0.0,
@@ -421,10 +457,8 @@ pub fn parse_stat(text: &str) -> Option<Stat> {
 pub struct Reader {
     #[cfg(target_os = "linux")]
     began: Option<std::time::Instant>,
-    /// macOS: the arguments and executable of the processes that name a device, by pid with their
-    /// start time, so a process's are read once.
     #[cfg(target_os = "macos")]
-    argv: HashMap<i32, (u64, Vec<String>, String)>,
+    walker: crate::walk::Walker,
 }
 
 impl Reader {
@@ -452,52 +486,18 @@ impl Reader {
             } else {
                 Vec::new()
             };
-            let proc = Proc { pid, ppid: st.ppid, name: st.name, argv, ..Proc::default() };
+            let proc = Proc { pid, ppid: st.ppid, name: Name::from(st.name), argv, ..Proc::default() };
             rows.push(Row { proc, start: st.start_ticks, cpu_ns: Some(st.cpu_ticks.saturating_mul(NS / hz)) });
         }
         Some(Table::new(at_ns, wall_s, rows))
     }
 
-    /// One pass over libproc's table: the table (every process, with its parent and name), then
-    /// one `proc_pid_rusage` per process for its start time and CPU time. Without root that call
-    /// reads only this user's processes (and those of the users it may inspect): the rest, root
-    /// daemons such as `bluetoothd`, `mds` and `WirelessRadioManagerd` among them, have no CPU time
-    /// and are judged by respawns only (a pid names one process: macOS doesn't reuse pids within a
-    /// minute). The kernel (pid 0) is left out; its time is the thermal check's business.
+    /// One walk of libproc's table ([`crate::walk`]). The sampler doesn't call this: it shares
+    /// one walk per tick between usage and hogs.
     #[cfg(target_os = "macos")]
     pub fn read(&mut self) -> Option<Table> {
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        use sim_coresim::procs;
-        let at_ns = procs::now_ns();
-        let wall_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let table = procs::list();
-        let mut rows = Vec::with_capacity(table.len());
-        let mut seen = std::collections::HashSet::new();
-        for p in table.iter().filter(|p| p.pid > 0) {
-            let name = p.name();
-            let u = procs::usage(p.pid);
-            let (argv, exe) = match u {
-                Some(u) if usage::wants_argv(name) => {
-                    seen.insert(p.pid);
-                    match self.argv.get(&p.pid) {
-                        Some((start, a, e)) if *start == u.start_ns => (a.clone(), e.clone()),
-                        _ => {
-                            let b = procs::procargs(p.pid);
-                            let a = b.as_deref().map(usage::argv_from_procargs).unwrap_or_default();
-                            let e = b.as_deref().map(usage::exe_from_procargs).unwrap_or_default();
-                            self.argv.insert(p.pid, (u.start_ns, a.clone(), e.clone()));
-                            (a, e)
-                        }
-                    }
-                }
-                _ => (Vec::new(), String::new()),
-            };
-            let proc = Proc { pid: p.pid, ppid: p.ppid, name: name.to_owned(), argv, exe, ..Proc::default() };
-            rows.push(Row { proc, start: u.map_or(0, |u| u.start_ns), cpu_ns: u.map(|u| u.cpu_ns) });
-        }
-        self.argv.retain(|pid, _| seen.contains(pid));
-        (!rows.is_empty()).then(|| Table::new(at_ns, wall_s, rows))
+        let w = self.walker.walk()?;
+        Some(Table::from_walk(&w, &usage::attribute(&w.procs)))
     }
 
     /// One pass over the host's processes; `None` where they can't be read (see [`UNAVAILABLE`]).
@@ -512,7 +512,7 @@ mod tests {
     use super::*;
 
     fn row(pid: i32, ppid: i32, name: &str, start: u64, cpu_s: f64) -> Row {
-        Row { proc: Proc { pid, ppid, name: name.to_owned(), ..Proc::default() }, start, cpu_ns: Some((cpu_s * NS as f64) as u64) }
+        Row { proc: Proc { pid, ppid, name: name.into(), ..Proc::default() }, start, cpu_ns: Some((cpu_s * NS as f64) as u64) }
     }
 
     fn table(t_s: u64, rows: Vec<Row>) -> Table {
@@ -643,14 +643,43 @@ mod tests {
         assert_eq!((h.process.as_str(), h.pid, h.cpu_pct), ("bluetoothd", 508, None));
         assert!(h.respawns_per_min >= RESPAWNS_PER_MIN, "{}", h.respawns_per_min);
         assert!(h.why().contains("respawning"), "{}", h.why());
-        assert_eq!(tr.unreadable(), 1);
+        assert_eq!(tr.reach().unreadable, 1);
     }
 
     #[test]
     fn an_unreadable_steady_process_is_never_a_cpu_hog() {
         let tr = run(WINDOW_S + 5, |_| vec![unreadable(605, "mds"), unreadable(756, "WirelessRadioManagerd")]);
         assert!(tr.hogs().is_empty(), "{:?}", tr.hogs());
-        assert_eq!(tr.unreadable(), 2);
+        assert_eq!(tr.reach().unreadable, 2);
+    }
+
+    #[test]
+    fn a_root_daemon_spinning_is_seen_through_its_job() {
+        use crate::walk::{Info, Walk};
+        // bluetoothd (root) refuses its own usage; its job's CPU grows 0.7 s a second.
+        let walk = |t: u64| {
+            let procs = vec![
+                Proc { pid: 640, ppid: 1, name: "bluetoothd".into(), ..Proc::default() },
+                Proc { pid: 641, ppid: 640, name: "bthelper".into(), ..Proc::default() },
+                Proc { pid: 0, ppid: 0, name: "kernel_task".into(), ..Proc::default() },
+            ];
+            let mut info = vec![
+                Info { start: 9001, job: Some(345), ..Info::default() },
+                Info { start: 9002, job: Some(345), ..Info::default() },
+                Info { start: 1, ..Info::default() },
+            ];
+            crate::walk::charge_jobs(&procs, &mut info, |_| Some(t * NS * 7 / 10));
+            Walk { at_ns: t * NS, wall_s: 1_000_000 + t, procs, info, host_ticks: None }
+        };
+        let mut tr = Tracker::new();
+        for t in 0..=WINDOW_S + 2 {
+            let w = walk(t);
+            tr.update(&Table::from_walk(&w, &usage::attribute(&w.procs)));
+        }
+        let [h] = tr.hogs() else { panic!("{:?}", tr.hogs()) };
+        assert_eq!((h.process.as_str(), h.pid), ("bluetoothd", 640));
+        assert!(h.cpu_pct.is_some_and(|c| (c - 70.0).abs() < 1.0), "{:?}", h.cpu_pct);
+        assert_eq!(tr.reach(), Reach { unreadable: 0, jobs: 1 }, "the kernel is left out; the helper is in the job");
     }
 
     #[test]
