@@ -708,7 +708,7 @@ mod tests {
         for page in 8..40 {
             let key = Key { pc: page << 12, frame: page << 12, mode: kernel().code_mode() };
             let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
-            cache.publish(&source, &key, None, &unit, &code).expect("room");
+            cache.publish(&source, &key, None, &unit, None, &code).expect("room");
         }
         assert_eq!(cache.retire(1, &code), 1);
         let machine = Machine { inner: Arc::new(r.inner), alarm: None };
