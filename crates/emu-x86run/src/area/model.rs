@@ -1,8 +1,9 @@
 //! What an area drops, compared after each of many random operations with a plain model that looks at every entry of every table, and
 //! what has to be true of its tables at any time.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use emu_hvf::GuestRam;
 use emu_x86cache::BlockId;
 use emu_x86walk::{Page, Size, offset_mask};
 
@@ -159,9 +160,16 @@ fn page(r: &mut Random, va: u64, globals: bool) -> Page {
     Page { frame, size, writable: true, user, no_execute: false, global, dirty: true }
 }
 
-fn run(seed: u64, times: u32, globals: bool, pcids: u64) {
+/// How often each kind of thing was dropped by each operation, so that a test knows that it saw it.
+type Dropped = BTreeMap<(&'static str, &'static str), u32>;
+
+fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) {
     let mut r = Random(seed);
     let mut area = Area::new(&Model::ANDROID).expect("an area");
+    let remote = area.remote();
+    let ram = || Memory::new(Arc::new(GuestRam::new(0, 1 << 14).expect("RAM")));
+    let mut memory = ram();
+    assert!(!area.obey(&memory));
     // As after a run: jumps are kept only for one code memory.
     (area.code, area.here.code) = (1, 0..1 << 32);
     let mut last = address(&mut r);
@@ -181,7 +189,7 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64) {
         let (what, (entry_goes, page_goes)): (&str, Goes<'_>) = match r.next(32) {
             0..=9 => {
                 let (page, writable) = (page(&mut r, va, globals), !r.one_in(3));
-                let host = HostPage { address: 1 << 40 | (physical(page, va) & PAGE_MASK) as usize, stamp: 1 };
+                let host = HostPage { address: 1 << 40 | (physical(page, va) & PAGE_MASK) as usize, stamp: memory.stamp() };
                 area.insert(va, Entry { base: va & !offset_mask(page.size), pcid, page }, host, writable);
                 // It replaces what answers for the address, and may put one other in its set out.
                 then.second = tables(&area).second;
@@ -254,18 +262,55 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64) {
                 ("select", nothing())
             }
             27 => {
+                // From another thread, one page's or more than are kept apart.
+                let many = r.one_in(8);
                 let frame =
                     before.second.iter().flatten().map(|s| s.host).nth(r.next(8) as usize).map_or(0, |h| h & PAGE_MASK & !(1 << 40));
-                area.take_write_tags(frame);
-                let tagged = |s: &Slot| s.host & PAGE_MASK & !(1 << 40) == frame && s.has(flag::WRITABLE);
-                assert!(!(0..SLOTS).filter_map(|i| area.second.get(i)).any(|s| tagged(&s)));
-                exact = false;
+                for i in 0..if many { MOST_FRAMES as u64 + 1 } else { 1 } {
+                    remote.clear_write_tags(frame + (i << 32));
+                }
+                assert!(!area.obey(&memory));
+                let goes = |s: &Slot| many || s.host & PAGE_MASK & !(1 << 40) == frame;
+                for (was, now) in before.second.iter().zip(&tables(&area).second) {
+                    match (was, now) {
+                        (Some(was), Some(now)) if goes(was) => {
+                            assert!(!now.has(flag::WRITABLE) && (now.va(), now.space()) == (was.va(), was.space()));
+                            assert_eq!(now.host, was.host & !flag::WRITABLE);
+                            *dropped.entry(("write tags", "entry")).or_default() += u32::from(was.has(flag::WRITABLE));
+                        }
+                        _ => assert!(was == now, "step {step}: not that page's"),
+                    }
+                }
+                then.second = tables(&area).second;
                 ("take write tags", nothing())
             }
             28 if r.one_in(4) => {
-                area.clear_jumps();
+                // Blocks were removed: nothing here leads into one afterwards, and the CPU serializes before it runs another.
+                area.put(own::RETURN_SP, 0);
+                area.mark.wanted = false;
+                remote.forget();
+                assert!(!area.obey(&memory));
+                assert!(area.mark.wanted && area.get(own::RETURN_SP) == area.here.top as u64);
+                *dropped.entry(("forget", "jump")).or_default() += then.jumps.len() as u32;
                 then.jumps.clear();
                 ("forget jumps", nothing())
+            }
+            29 if r.one_in(16) => {
+                area.forget_code();
+                *dropped.entry(("other code", "page")).or_default() += then.pages.len() as u32;
+                then.pages.clear();
+                then.jumps.clear();
+                ("other code", nothing())
+            }
+            29 if r.one_in(16) => {
+                // A mapping went away: no host page from before may be used.
+                memory = ram();
+                assert!(!area.obey(&memory));
+                let now = tables(&area);
+                assert!(now.second.iter().all(Option::is_none) && now.pages.is_empty() && now.jumps.is_empty());
+                *dropped.entry(("other memory", "entry")).or_default() += before.second.iter().flatten().count() as u32;
+                exact = false;
+                ("other memory", nothing())
             }
             _ => {
                 for _ in 0..8 {
@@ -280,10 +325,30 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64) {
         let now = tables(&area);
         // When the numbers of spaces ran out, all went.
         if exact && area.next_space >= next_space {
+            for s in then.second.iter().flatten().filter(|s| entry_goes(s)) {
+                let kind = match (s.size(), s.has(flag::GLOBAL)) {
+                    (Size::Small, false) => "small entry",
+                    (Size::Small, true) => "small global entry",
+                    (Size::Large, _) => "large entry",
+                    (Size::Huge, _) => "huge entry",
+                };
+                *dropped.entry((what, kind)).or_default() += 1;
+            }
             then.second.iter_mut().for_each(|s| *s = s.filter(|s| !entry_goes(s)));
             let gone: Vec<_> = then.pages.iter().filter(|((t, _), (page, _))| page_goes(*t, *page)).map(|(k, v)| (k.0, v.0)).collect();
             then.pages.retain(|(t, _), (page, _)| !page_goes(*t, *page));
+            for (_, page) in &gone {
+                let kind = match (crate::held::page_size(*page), page & flag::GLOBAL != 0) {
+                    (Size::Small, false) => "small page",
+                    (Size::Small, true) => "small global page",
+                    (Size::Large, _) => "large page",
+                    (Size::Huge, _) => "huge page",
+                };
+                *dropped.entry((what, kind)).or_default() += 1;
+            }
+            let jumps = then.jumps.len();
             then.jumps.retain(|(t, _), [va, _]| !gone.iter().any(|(table, page)| table == t && (page ^ *va) & PAGE_MASK == 0));
+            *dropped.entry((what, "jump")).or_default() += (jumps - then.jumps.len()) as u32;
             assert!(now.second == then.second, "step {step}, {what}: other entries than the model's");
             assert!(now.pages == then.pages, "step {step}, {what} {va:#x}: other pages than the model's");
             assert!(now.jumps == then.jumps, "step {step}, {what} {va:#x}: other jumps than the model's");
@@ -294,8 +359,17 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64) {
 
 #[test]
 fn an_area_drops_what_a_plain_model_drops() {
+    let mut dropped = Dropped::new();
     for (seed, globals, pcids) in [(1, true, 3), (2, true, 12), (3, false, 4)] {
-        run(seed, if cfg!(debug_assertions) { 3000 } else { 20_000 }, globals, pcids);
+        run(seed, if cfg!(debug_assertions) { 3000 } else { 20_000 }, globals, pcids, &mut dropped);
+    }
+    let kinds = ["small entry", "small global entry", "large entry", "huge entry"];
+    let kinds = kinds.into_iter().chain(["small page", "small global page", "large page", "huge page", "jump"]);
+    let page = kinds.map(|kind| ("flush a page", kind));
+    let others = [("flush a PCID", "small entry"), ("flush a PCID", "small page"), ("flush a PCID", "jump")];
+    let orders = [("write tags", "entry"), ("forget", "jump"), ("other code", "page"), ("other memory", "entry")];
+    for what in page.chain(others).chain(orders) {
+        assert!(dropped.get(&what).is_some_and(|n| *n >= 10), "{what:?} hardly happened: {dropped:?}");
     }
 }
 
