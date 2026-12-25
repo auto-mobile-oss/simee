@@ -1,5 +1,7 @@
 Found by: coherence smc_in_both_pages
 Found by: coherence smc_over_two_pages
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86gen/src/link.rs
 +++ b/crates/emu-x86gen/src/link.rs
