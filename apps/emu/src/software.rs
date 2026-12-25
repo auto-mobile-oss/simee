@@ -4,23 +4,27 @@
 //! everything else (`emu_vmm::soft`). The console port, `display.sock` and adb work as on a Mac.
 //!
 //! `EMU_X86_BOARD=native` or `qemu` names the board; `qemu` on KVM is kept for one release (#4826).
+//! `soft` is simee's own board on simee's own x86-64 CPU, which needs neither KVM nor QEMU (#4830). It is
+//! slower than QEMU so far, so only naming it gets it.
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
+use emu_vmm::hv::x86::{Cpu, Engine};
 use emu_vmm::soft::Accel;
 
 use crate::{args, console, display_server, instance};
 
-/// Names the board, `native` or `qemu`; unset, KVM decides.
+/// Names the board, `native`, `qemu` or `soft`; unset, KVM decides.
 const BOARD_VAR: &str = "EMU_X86_BOARD";
 
-/// What runs the guest: simee's own x86 board on KVM, or QEMU.
+/// What runs the guest: simee's own x86 board on KVM, QEMU, or that board on simee's own CPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Native,
     Qemu,
+    Soft(Engine),
 }
 
 /// The board that [`BOARD_VAR`]'s value `var` names, if it names one.
@@ -29,7 +33,16 @@ fn named_board(var: Option<&str>) -> std::result::Result<Option<Kind>, String> {
         None | Some("") => Ok(None),
         Some("native") => Ok(Some(Kind::Native)),
         Some("qemu") => Ok(Some(Kind::Qemu)),
-        Some(other) => Err(format!("{BOARD_VAR}={other}: use native or qemu")),
+        Some("soft") => Ok(Some(Kind::Soft(Engine::Translate))),
+        Some(other) => Err(format!("{BOARD_VAR}={other}: use native, qemu or soft")),
+    }
+}
+
+/// `board`, on the CPU that `EMU_X86_CPU` asks for: a software one names [`Kind::Soft`] too, but for a guest in QEMU.
+fn with_cpu(board: Option<Kind>, cpu: Cpu) -> Option<Kind> {
+    match (board, cpu) {
+        (Some(Kind::Qemu), _) | (_, Cpu::Kvm) => board,
+        (_, Cpu::Soft(engine)) => Some(Kind::Soft(engine)),
     }
 }
 
@@ -50,6 +63,7 @@ enum WhyQemu {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
     Native,
+    Soft(Engine),
     Qemu(WhyQemu),
 }
 
@@ -61,6 +75,10 @@ fn pick_board(
     kvm: impl FnOnce() -> std::result::Result<(), String>,
 ) -> std::result::Result<Pick, String> {
     match (named, accel) {
+        (Some(Kind::Soft(_)), Some(true)) => {
+            Err(format!("-accel on is KVM, and {BOARD_VAR}=soft runs the guest without it: drop one of them"))
+        }
+        (Some(Kind::Soft(engine)), _) => Ok(Pick::Soft(engine)),
         (Some(Kind::Native), Some(false)) => {
             Err(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use QEMU's TCG"))
         }
@@ -75,7 +93,8 @@ fn pick_board(
 
 /// [`pick_board`] for this host and environment.
 fn board_here(accel: Option<bool>) -> std::result::Result<Pick, String> {
-    pick_board(named_board(std::env::var(BOARD_VAR).ok().as_deref())?, accel, kvm_device)
+    let cpu = emu_vmm::hv::x86::cpu().map_err(|e| e.to_string())?;
+    pick_board(with_cpu(named_board(std::env::var(BOARD_VAR).ok().as_deref())?, cpu), accel, kvm_device)
 }
 
 /// Says that the QEMU board lacks `what`, and how to get simee's own board, which has it.
@@ -91,13 +110,15 @@ fn not_on_qemu(what: &str, why: &WhyQemu) -> String {
 
 /// Whether guests here run in QEMU, so that provisioning has to fetch one.
 pub fn needs_qemu(accel: Option<bool>) -> bool {
-    board_here(accel) != Ok(Pick::Native)
+    !matches!(board_here(accel), Ok(Pick::Native | Pick::Soft(_)))
 }
 
 /// What a boot with `-accel` would put the guest on, for `-dry-run`; the error is the boot's own.
 pub fn x86_board(accel: Option<bool>) -> std::result::Result<instance::X86Board, String> {
-    if board_here(accel)? == Pick::Native {
-        return Ok(instance::X86Board::Native);
+    match board_here(accel)? {
+        Pick::Native => return Ok(instance::X86Board::Native),
+        Pick::Soft(_) => return Ok(instance::X86Board::Soft),
+        Pick::Qemu(_) => {}
     }
     // As `board` asks, except that a QEMU that isn't there yet doesn't end a dry run.
     let usable = if accel == Some(false) { Ok(()) } else { find_qemu().map_or_else(kvm_device, |q| kvm(&q)) };
@@ -108,20 +129,29 @@ pub fn x86_board(accel: Option<bool>) -> std::result::Result<instance::X86Board,
 /// What runs the guest, ready to start.
 enum Board {
     Qemu(std::path::PathBuf, Accel, WhyQemu),
-    Native,
+    /// simee's own.
+    Own(Cpu),
 }
 
 /// Finds what the picked board needs.
 fn board(opts: &args::Opts, pick: Pick) -> Result<Board> {
+    let own = |cpu, line: &str| {
+        if opts.verbose {
+            eprintln!("{line}");
+        }
+        if let Some(notice) = unused_qemu(std::env::var("EMU_QEMU").ok().as_deref()) {
+            eprintln!("{notice}");
+        }
+        Ok(Board::Own(cpu))
+    };
     let why = match pick {
-        Pick::Native => {
-            if opts.verbose {
-                eprintln!("emu: guest CPU on KVM, on simee's own x86 board");
-            }
-            if let Some(notice) = unused_qemu(std::env::var("EMU_QEMU").ok().as_deref()) {
-                eprintln!("{notice}");
-            }
-            return Ok(Board::Native);
+        Pick::Native => return own(Cpu::Kvm, "emu: guest CPU on KVM, on simee's own x86 board"),
+        Pick::Soft(engine) => {
+            let how = if engine == Engine::Interpret { ", interpreted" } else { "" };
+            return own(
+                Cpu::Soft(engine),
+                &format!("emu: guest CPU in simee's own x86-64 CPU{how}, on simee's own x86 board, without KVM"),
+            );
         }
         Pick::Qemu(why) => why,
     };
@@ -162,10 +192,26 @@ fn with_qemu_hint(failure: &str, named: Option<&str>) -> String {
     format!("{}; -accel off{unset} runs the guest in QEMU, without KVM", failure.trim_end_matches('.'))
 }
 
-/// Runs the guest on the native board until it powers off, faults or is stopped, booting it again
+/// How many vCPUs a guest gets on `cpu` when its AVD has `avd` and `-cores` asks for `asked`, and what to say when the AVD
+/// doesn't get its own. More than simee's own CPU has, asked for by name, is the machine's to refuse.
+fn vcpus(cpu: Cpu, asked: Option<u32>, avd: u32) -> (u32, Option<String>) {
+    match (cpu, asked) {
+        (Cpu::Soft(_), None) if avd > 1 => {
+            (1, Some(format!("emu: the guest gets 1 vCPU, not the AVD's {avd}: simee's own x86-64 CPU runs no more yet")))
+        }
+        _ => (asked.unwrap_or(avd), None),
+    }
+}
+
+/// Runs the guest on simee's own board, on `cpu`, until it powers off, faults or is stopped, booting it again
 /// when it resets; the exit code.
-fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time::Instant, stop: &Arc<AtomicBool>) -> Result<i32> {
-    let mut cfg = inst.machine_config(opts, launched)?;
+fn run_own(inst: &instance::Instance, opts: &args::Opts, cpu: Cpu, launched: std::time::Instant, stop: &Arc<AtomicBool>) -> Result<i32> {
+    let (cpus, notice) = vcpus(cpu, opts.cores, inst.plan(opts).cpus);
+    if let Some(notice) = notice {
+        eprintln!("{notice}");
+    }
+    let config = || inst.x86_config(opts, launched, cpu, cpus);
+    let mut cfg = config()?;
     if opts.quit_after_boot.is_some() {
         let stopping = stop.clone();
         crate::quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
@@ -175,7 +221,7 @@ fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time:
     inst.start_native_renderer(opts)?;
     let named = std::env::var(BOARD_VAR).ok();
     loop {
-        let out = emu_vmm::x86::android::run(cfg, stop.clone())
+        let out = emu_vmm::x86::android::run_on(cpu, cfg, stop.clone())
             .map_err(|e| if is_kvms(&e) { anyhow::Error::msg(with_qemu_hint(&format!("{e:#}"), named.as_deref())) } else { e })?;
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
             // Not on a reset: a capture goes on through a guest reboot. Writes out what is queued and
@@ -189,7 +235,7 @@ fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time:
             emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {
                 emu_vmm::teardown_step(None, opts.verbose);
                 inst.booted.store(false, Ordering::Release);
-                cfg = inst.machine_config(opts, launched)?;
+                cfg = config()?;
             }
             emu_vmm::StopReason::Fault(msg) => {
                 let msg = if is_kvms_fault(&msg) { with_qemu_hint(&msg, named.as_deref()) } else { msg };
@@ -278,6 +324,7 @@ fn choose_qemu(
 pub fn accel_check() -> (bool, String) {
     let why = match board_here(None) {
         Ok(Pick::Native) => return (true, NATIVE_USABLE.into()),
+        Ok(Pick::Soft(_)) => return (true, SOFT_USABLE.into()),
         Ok(Pick::Qemu(why)) => why,
         Err(why) => return (false, why),
     };
@@ -289,6 +336,9 @@ pub fn accel_check() -> (bool, String) {
 
 /// [`accel_check`]'s line for the native board.
 const NATIVE_USABLE: &str = "KVM is usable; simee's own x86 board runs the guest, without QEMU";
+
+/// [`accel_check`]'s line for simee's own CPU, whether or not KVM is usable.
+const SOFT_USABLE: &str = "simee's own x86-64 CPU runs the guest on simee's own board, without KVM and without QEMU (EMU_X86_BOARD=soft)";
 
 /// Whether this process can run guests on KVM: `/dev/kvm` opens, has what QEMU needs, and makes
 /// a VM (which fails with EBUSY while another hypervisor holds VT-x on kernels before 6.12). The
@@ -451,10 +501,10 @@ pub fn boot(
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: true,
             rotation_unknown: instance::rotation_unknown(&avd),
-            // The native board binds its vCPUs to both. QEMU keeps its own clock and its vCPUs can't be
-            // sampled, so `clock` and `profile start` say there.
-            clock: if matches!(board, Board::Native) { inst.clock.clone() } else { Default::default() },
-            profiler: if matches!(board, Board::Native) { inst.profiler.clone() } else { Default::default() },
+            // simee's own board binds its vCPUs to both on KVM. QEMU keeps its own clock and its vCPUs can't be
+            // sampled, nor can simee's own CPU's yet, so `clock` and `profile start` say there.
+            clock: if matches!(board, Board::Own(_)) { inst.clock.clone() } else { Default::default() },
+            profiler: if matches!(board, Board::Own(_)) { inst.profiler.clone() } else { Default::default() },
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
@@ -466,7 +516,7 @@ pub fn boot(
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
     let grpc_lines = match &board {
-        Board::Native => crate::start_grpc(&inst, opts),
+        Board::Own(_) => crate::start_grpc(&inst, opts),
         Board::Qemu(_, _, why) => {
             // No sound device there, so audio calls would hang or record nothing.
             let asked = crate::grpc::wanted(opts.grpc, std::env::var(crate::grpc::GRPC_VAR).ok().as_deref());
@@ -482,7 +532,7 @@ pub fn boot(
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
     let code = match board {
-        Board::Native => run_native(&inst, opts, launched, &stop)?,
+        Board::Own(cpu) => run_own(&inst, opts, cpu, launched, &stop)?,
         Board::Qemu(qemu, accel, _) => match emu_vmm::soft::run(inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?, stop)? {
             // 130 or 143 when a signal stopped it.
             emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
@@ -547,7 +597,7 @@ mod tests {
         for (var, named) in [(None, None), (Some(""), None), (Some("qemu"), Some(Kind::Qemu)), (Some(" native "), Some(Kind::Native))] {
             assert_eq!(named_board(var), Ok(named), "{var:?}");
         }
-        assert_eq!(named_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native or qemu".into()));
+        assert_eq!(named_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native, qemu or soft".into()));
         let pick = |named, accel, kvm: bool| pick_board(named, accel, || if kvm { Ok(()) } else { Err("no /dev/kvm".into()) });
         for (named, accel, with_kvm, without) in [
             (None, None, Ok(Pick::Native), Ok(Pick::Qemu(NoKvm("no /dev/kvm".into())))),
@@ -563,6 +613,37 @@ mod tests {
         }
         let why = pick(Some(Kind::Native), Some(false), true).expect_err("no KVM asked");
         assert!(why.contains("drop -accel off"), "{why}");
+    }
+
+    #[test]
+    fn simees_own_cpu_runs_a_guest_only_when_it_is_named_and_never_asks_kvm() {
+        let ours = Kind::Soft(Engine::Translate);
+        assert_eq!(named_board(Some("soft")), Ok(Some(ours)));
+        let pick = |named, accel| pick_board(named, accel, || panic!("KVM was asked"));
+        for accel in [None, Some(false)] {
+            assert_eq!(pick(Some(ours), accel), Ok(Pick::Soft(Engine::Translate)), "{accel:?}");
+        }
+        assert!(pick(Some(ours), Some(true)).expect_err("KVM or fail").contains("-accel on is KVM"));
+        // What `EMU_X86_CPU` asks for is that board by another name, and nothing without it.
+        for board in [None, Some(Kind::Native), Some(ours)] {
+            assert_eq!(with_cpu(board, Cpu::Soft(Engine::Interpret)), Some(Kind::Soft(Engine::Interpret)), "{board:?}");
+        }
+        assert_eq!(with_cpu(Some(Kind::Qemu), Cpu::Soft(Engine::Translate)), Some(Kind::Qemu));
+        for board in [None, Some(Kind::Native), Some(Kind::Qemu), Some(ours)] {
+            assert_eq!(with_cpu(board, Cpu::Kvm), board);
+        }
+    }
+
+    #[test]
+    fn an_avds_guest_gets_the_one_vcpu_there_is_and_one_asked_for_by_name_what_it_asks() {
+        let soft = Cpu::Soft(Engine::Translate);
+        let (n, said) = vcpus(soft, None, 4);
+        assert_eq!(n, 1);
+        assert!(said.expect("a notice").contains("not the AVD's 4"));
+        assert_eq!(vcpus(soft, None, 1), (1, None));
+        assert_eq!(vcpus(soft, Some(2), 4), (2, None), "the machine refuses it with what to do");
+        assert_eq!(vcpus(Cpu::Kvm, None, 4), (4, None));
+        assert_eq!(vcpus(Cpu::Kvm, Some(2), 4), (2, None));
     }
 
     #[test]

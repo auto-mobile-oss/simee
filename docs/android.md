@@ -970,7 +970,9 @@ Where `/dev/kvm` is usable the guest runs on simee's own x86 board, with no QEMU
 the renderer are in emu's process (`emu_vmm::x86::android`, #4791). `linux-x86-boot.yml` boots an API
 36 image this way on every change to the board. `EMU_X86_BOARD=native` insists on that board, so a
 host without KVM is refused instead of moved to QEMU. `EMU_X86_BOARD=qemu` keeps the guest in QEMU
-on KVM, for one release (#4826). So QEMU is needed on a host without KVM, with `-accel off` and with
+on KVM, for one release (#4826). `EMU_X86_BOARD=soft` runs simee's own
+board on simee's own x86-64 CPU, with neither KVM nor QEMU (#4827): one vCPU, slower than QEMU so far, and only when it is
+named. So QEMU is needed on a host without KVM, with `-accel off` and with
 `EMU_X86_BOARD=qemu`, and `emu -provision` fetches one only then; the QEMU parts below are about those.
 
 A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a

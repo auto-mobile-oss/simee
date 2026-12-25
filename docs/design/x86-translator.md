@@ -850,9 +850,9 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 - `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
   `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
   the board and `Cpus` are the same on both.
-- Until `-accel` chooses, the environment does: `EMU_X86_CPU=soft` is the translator, `interpreter` is its interpreter alone,
-  and `kvm` is the default. Neither falls back to the other. `Hypervisor::new` alone reads it. A caller that has
-  chosen names the CPU itself: `x86::android::run_on`.
+- Until `-accel` chooses, the environment does: `EMU_X86_BOARD=soft` is the translator, and nobody gets it without asking.
+  `EMU_X86_CPU=soft` means the same, and `interpreter` is its interpreter alone. Neither CPU falls back to the other. emu
+  chooses (`apps/emu/src/software.rs`) and names the CPU: `x86::android::run_on`.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
