@@ -20,7 +20,7 @@ const LOST: &[u8] = &[0x48, 0x29, 0xeb, 0x48, 0x8b, 0x12];
 const READS: &[u8] = &[0x11, 0xdb, 0xf4];
 
 /// Instructions by brute force: prefixes, REX, opcode, ModRM and what may follow.
-fn every(mut f: impl FnMut(&[u8])) {
+pub(super) fn every(mut f: impl FnMut(&[u8])) {
     let prefixes: [&[u8]; 9] = [&[], &[0x66], &[0xf3], &[0xf2], &[0xf0], &[0x64], &[0x65], &[0x67], &[0xf0, 0x66]];
     for prefix in prefixes {
         for rex in [0, 0x40, 0x48, 0x4f, 0x45] {

@@ -137,7 +137,7 @@ impl Gen<'_> {
                 Cold::Landing(number) => {
                     let exit = self.exits[usize::from(number)];
                     self.asm.land(exit.at);
-                    self.asm.constant(SCRATCH2, exit.target);
+                    self.asm.own_address(SCRATCH2, exit.target);
                     self.asm.constant(SCRATCH, number.into());
                     self.call(area::stub::EXIT);
                 }
@@ -147,7 +147,7 @@ impl Gen<'_> {
                 }
                 Cold::Away(at, target) => {
                     self.asm.land(at);
-                    self.asm.constant(SCRATCH2, target);
+                    self.asm.own_address(SCRATCH2, target);
                     self.indirect();
                 }
                 Cold::String { at, on, moves, size } => {
@@ -179,7 +179,7 @@ impl Gen<'_> {
     pub fn interpret(&mut self) {
         let mut uncounted = crate::Counts::default();
         self.flags.bring_back(&mut self.asm, &mut uncounted);
-        self.asm.constant(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
+        self.asm.own_address(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
         self.jump(area::stub::LEAVE);
     }
 
@@ -293,7 +293,7 @@ impl Gen<'_> {
                 // jrcxz
                 self.asm.bytes(&[0xe3, 0]);
                 let refused = self.asm.here() - 1;
-                self.asm.constant(RCX, next);
+                self.asm.own_address(RCX, next);
                 self.jump(area::stub::SYSCALL);
                 self.asm.land_short(refused);
                 self.asm.mov(RCX, SCRATCH2);
@@ -349,7 +349,7 @@ impl Gen<'_> {
             self.touch();
             self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
         } else {
-            self.asm.constant(SCRATCH2, next);
+            self.asm.own_address(SCRATCH2, next);
             self.touch();
             self.asm.store(to, SCRATCH2);
         }
