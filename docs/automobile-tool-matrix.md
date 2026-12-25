@@ -199,8 +199,8 @@ A method not named below passed on each platform it names.
 **Problems were found**, and fixed on 2026-12-24. The issues have the calls and the evidence:
 [#4752](https://github.com/auto-mobile-oss/simee/issues/4752), [#4844](https://github.com/auto-mobile-oss/simee/issues/4844), [#4845](https://github.com/auto-mobile-oss/simee/issues/4845), [#4846](https://github.com/auto-mobile-oss/simee/issues/4846), [#4849](https://github.com/auto-mobile-oss/simee/issues/4849), [#4850](https://github.com/auto-mobile-oss/simee/issues/4850), [#4851](https://github.com/auto-mobile-oss/simee/issues/4851), [#4852](https://github.com/auto-mobile-oss/simee/issues/4852), [#4853](https://github.com/auto-mobile-oss/simee/issues/4853), [#4854](https://github.com/auto-mobile-oss/simee/issues/4854), [#4855](https://github.com/auto-mobile-oss/simee/issues/4855), [#4856](https://github.com/auto-mobile-oss/simee/issues/4856), [#4857](https://github.com/auto-mobile-oss/simee/issues/4857), [#4858](https://github.com/auto-mobile-oss/simee/issues/4858), [#4864](https://github.com/auto-mobile-oss/simee/issues/4864), [#4865](https://github.com/auto-mobile-oss/simee/issues/4865), [#4866](https://github.com/auto-mobile-oss/simee/issues/4866), [#4867](https://github.com/auto-mobile-oss/simee/issues/4867), [#4868](https://github.com/auto-mobile-oss/simee/issues/4868), [#4874](https://github.com/auto-mobile-oss/simee/issues/4874).
 
-One thing is left: `button apple-pay` on an iPhone 17 (iOS 27.2) answers ok and shows nothing. It wasn't tried while an
-app shows a payment sheet.
+`button apple-pay` on an iPhone 17 (iOS 27.2) answers ok and changes nothing, also while an app shows a payment sheet and
+with Face ID enrolled: a simulator's sheet offers only "Pay with Passcode". Tap that button, and the app gets its payment.
 
 **Not run, or only refused:**
 
@@ -533,12 +533,12 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec`, `content` | covered (native and stock) | #2476, #2775 |
 | `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `content` | partial: rows one at a time; no role holder or ready-made contacts, calendar and call log | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
-| `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs`, `alarms` | covered | stock path (adb); the native path is open on #2513 |
+| `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs` (`workers`, `run`, `run_worker`), `alarms` | covered | stock path (adb); the native path is open on #2513 |
 | `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions | #2520 |
 | `dumpsys wear_service`, tiles, watch faces, complications (server/wearSurfaceTool.ts:158) | wearSurface | `wear` | partial: tiles, faces and complications; #2523 lists the rest | #2523 |
 | `cmd car_service inject-vhal-event` (features/deviceCondition/vehicleProperties.ts:8) | vehicle state | `vehicle` | covered | |
 | `am start -a ANDROID_AUTO_SETTINGS`, `svc power stayon`, `install-multiple` Android Auto APKs (features/androidAuto/AndroidAutoPhone.ts:143) | Android Auto phone setup | `car_prepare`, `car_start`, `car_stop` | covered | #2523 |
-| `dumpsys accessibility`, `settings get secure enabled_accessibility_services`, `dumpsys package` for TalkBack (ctrlProxy/accessibility/AccessibilityDetector.ts:218; features/accessibility/TalkBackToggle.ts:319) | accessibility toggles, TalkBack | `accessibility` (display accommodations) | partial: no TalkBack toggle or screen-reader state | #673 |
+| `dumpsys accessibility`, `settings get secure enabled_accessibility_services`, `dumpsys package` for TalkBack (ctrlProxy/accessibility/AccessibilityDetector.ts:218; features/accessibility/TalkBackToggle.ts:319) | accessibility toggles, TalkBack | `accessibility` (`talkback` sets and reads; its prompt is `blocking_prompt`) | covered | none |
 | `dumpsys user`, `settings` for CtrlProxy accessibility service enable (ctrlProxy/AndroidCtrlProxyAccessibility.ts:83) | install and enable CtrlProxy | `ctrlproxy` | covered | #2456 |
 | `am instrument` for pointer dispatch (features/action/pointer/instrumentationDispatch.ts:15) | pointer and hover input | `pointer`, `touch` | covered | |
 | `ps`, `top` host processes; `ps -axo` (daemon/processTable.ts:26) | daemon process table (host, not adb) | `processes` (device), `devices_usage` (host) | unverified | |
