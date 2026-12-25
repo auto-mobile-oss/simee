@@ -2013,10 +2013,12 @@ fn aliases(rounds: u32) {
 
 /// A page of code at two addresses that are high enough for its blocks to be copied from one to the other, as a library's in two processes.
 /// The function says which address it runs at. The other one is an instruction that ends in the next page, and each address has another page
-/// there: it isn't the same instruction, and it changes without a store to the page that it begins in.
+/// there: it isn't the same instruction, and it changes without a store to the page that it begins in. A jump in the same page leads to it, so
+/// that the block translated before it is one that can be copied.
 fn copied(rounds: u32) {
     const HIGH: [u64; 2] = [8 << 30, 16 << 30];
     const EDGE: u64 = PAGE - 3;
+    const JUMP: u64 = 0x800;
     for how in ways(&[1, 2, 4]) {
         let g = guest(&how, None, None, |a, c| {
             let whole = |a: &mut CodeAssembler, i: usize| {
@@ -2025,7 +2027,7 @@ fn copied(rounds: u32) {
                 ask(a, c, act::CALL)
             };
             let across = |a: &mut CodeAssembler, i: usize| {
-                a.mov(rdi, HIGH[i] + EDGE)?;
+                a.mov(rdi, HIGH[i] + JUMP)?;
                 a.mov(ebp, r12d)?;
                 if i == 1 {
                     a.not(ebp)?;
@@ -2062,7 +2064,9 @@ fn copied(rounds: u32) {
         // mov eax, n; lea rcx, [rip]; shr rcx, 30; add eax, ecx; ret
         let function = [0xb8, 0, 0, 0, 0, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0x48, 0xc1, 0xe9, 30, 0x01, 0xc8, 0xc3];
         g.ram.write(frame(0) + FUNCTION, &function).expect("in RAM");
-        // mov eax, n << 16; ret
+        // jmp to: mov eax, n << 16; ret
+        let [by, more, ..] = (EDGE - JUMP - 5).to_le_bytes();
+        g.ram.write(frame(0) + JUMP, &[0xe9, by, more, 0, 0]).expect("in RAM");
         g.ram.write(frame(0) + EDGE, &[0xb8, 0, 0]).expect("in RAM");
         for n in [1, 2] {
             g.ram.write(frame(n), &[0, 0, 0xc3]).expect("in RAM");
