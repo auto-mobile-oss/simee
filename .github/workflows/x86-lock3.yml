@@ -39,6 +39,17 @@ jobs:
         env:
           EMU_X86DIFF_NEEDS_KVM: 1
         run: cargo test --locked --no-fail-fast -p simee-emu-x86run -p simee-emu-x86soft -p simee-emu-x86diff --all-targets
+      - name: Format, clippy, the map
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+          cargo clippy --locked -p simee-emu-x86cache --all-targets --features tear -- -D warnings
+          python3 scripts/check-map.py
+          scripts/repo-rules.sh
+      - name: Many vCPUs that translate at once
+        if: ${{ !cancelled() }}
+        run: STRESS_THREADS='1 2 4' cargo test --release -p simee-emu-x86cache -- --ignored --nocapture stress
       - name: Several vCPUs, long enough for what is rare
         if: ${{ !cancelled() }}
         run: for _ in $(seq 10); do timeout 5m cargo test --locked --release -p simee-emu-x86soft --test smp || exit 1; done
@@ -48,14 +59,6 @@ jobs:
       - name: Mapping changes
         if: ${{ !cancelled() }}
         run: timeout 8m cargo test --locked --release -p simee-emu-x86soft --test mmstress -- --ignored
-      - name: Format, clippy, the map
-        if: ${{ !cancelled() }}
-        run: |
-          cargo fmt --all --check
-          cargo clippy --locked -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
-          cargo clippy --locked -p simee-emu-x86cache --all-targets --features tear -- -D warnings
-          python3 scripts/check-map.py
-          scripts/repo-rules.sh
   # Weaker memory ordering than x86's, and Tear, which doesn't mind the CPU.
   arm:
     runs-on: ubuntu-24.04-arm
@@ -95,7 +98,7 @@ jobs:
           done
           exit "${rc:-0}"
         env:
-          TESTS: x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp
+          TESTS: x86-early-number x86-old-chunk x86-closed-chunk x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp
       - if: ${{ !cancelled() }}
         run: |
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
