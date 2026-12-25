@@ -37,7 +37,9 @@ use crate::virtio::pci::VirtioPci;
 /// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
 /// ([`start_renderer`](crate::start_renderer)) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
-    run_on(Cpu::Kvm, cfg, stop)
+    let cpu = crate::hv::x86::cpu()?;
+    eprintln!("emu: bench: the guest's CPU is {cpu:?}");
+    run_on(cpu, cfg, stop)
 }
 
 /// [`run`], with the guest's CPU chosen by the caller.
