@@ -69,9 +69,11 @@ the right RFLAGS. No choice here trades exactness for speed. How often each is n
   NaNs and the sticky exception flags then come from the CPU itself. A call into Rust saves and restores all of it: 7 to
   11 ns (measured).
 - A memory operand goes through the TLB, then the same instruction runs on the host address.
-- x87 and MMX state stays in the host's x87 registers, which Rust doesn't use. `fxsave` runs in the interpreter, which
-  replaces the last-instruction pointers (host addresses) with guest ones.
-- `CR0.TS` and `CR0.EM` are part of the block's mode: a block that would raise #NM is translated to raise it.
+- x87 and MMX state stays in the host's x87 registers, which Rust doesn't use. The CPU's pointers to the last x87
+  instruction and its operand are host addresses then, and the guest never sees them: they read as 0 after translated code,
+  and as the guest's own after the interpreter. `fxsave`, `fnstenv` and their kind run in the interpreter.
+- `CR0.TS`, `CR0.EM` and `CR4.OSFXSR` are part of the block's mode: where they forbid an instruction, a block ends before it, and
+  the interpreter raises #NM or #UD.
 
 ### Back to an exact guest instruction
 
@@ -81,9 +83,10 @@ instruction, and the flags are where the record says.
 
 - **Page faults aren't host faults.** The TLB check fails, the slow path walks, and a real fault leaves the block with
   the guest instruction's number.
-- **Three host faults can happen**: `div` (SIGFPE), an unmasked SSE exception (SIGFPE), and a misaligned 16-byte
-  operand (SIGSEGV; the host address has the guest's low 12 bits, so the host checks alignment for free). The handler
-  puts a landing address in RIP and returns; 1.4 to 2.9 µs (measured), paid only by a guest that faults.
+- **Four host faults can happen**: `div` (SIGFPE), an unmasked SSE exception (SIGFPE), an unmasked x87 exception at the next
+  x87 or MMX instruction (SIGFPE), and a misaligned 16-byte operand (SIGSEGV; the host address has the guest's low
+  12 bits, so the host checks alignment for free). The handler puts a landing address in RIP and returns; 1.4 to 2.9 µs
+  (measured), paid only by a guest that faults.
 - Each block has a table from host offset to guest instruction and flags record, read only on these paths. A SIGSEGV
   outside the code cache goes to the handler that was installed before, since the renderer's libraries have their own.
 - Whatever the generator doesn't handle, it doesn't half-handle: it ends the block before the instruction and the
