@@ -1338,6 +1338,14 @@ rootcanal, as stock emulators on one host do (#435, #1454).
 - **Failure**: a group whose netsimd can't be started or reached prints why and boots with the
   built-in controller. A link that drops (netsimd restarted) reconnects every 500 ms and sends the
   device again; the guest's stack restarts its controller as it does on stock.
+- **A simulated BLE peripheral** (#2524): `ble_peripheral` (console `ble start|set|status|stop`) puts one
+  in the guest's radio range as one more device in the group, with a name, an address and GATT services of the
+  caller's (`emu_vmm::bt::ble`). Without a group there is no radio to put it in, and a start says so. The radio
+  is netsimd's, so every device in the group sees the peripheral and it can't be shown to one of them alone;
+  devices of other groups and stock emulators never see it. One runs per device, one central connects
+  at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
+  emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
+  while it is there. Not yet checked with an app on a booted AVD.
 
 ### What stock does (evidence, 2026-12-01)
 

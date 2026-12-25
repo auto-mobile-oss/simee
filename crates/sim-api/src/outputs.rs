@@ -933,6 +933,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "ble_peripheral",
+        r#"{state: "off"|"starting"|"advertising"|"connected"|"rejoining"|"failed", name: string|null, address: string|null, group: string|null,
+            central: string|null, subscribed: [string], services: [{uuid: string, characteristics: [{uuid: string, properties: [string],
+            value: string}]}], backend_used: "native"}"#,
+    ),
+    (
         "prototype",
         r#"{id: string, revision: number, device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,

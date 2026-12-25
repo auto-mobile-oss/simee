@@ -75,6 +75,7 @@ mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
+mod ble_peripheral;
 mod by_selector;
 mod ui_state;
 mod wait_for;

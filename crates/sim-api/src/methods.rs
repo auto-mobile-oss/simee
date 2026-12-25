@@ -2136,6 +2136,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          binary. Not on iOS yet (#2948's in-process shim)",
     ),
     (
+        "ble_peripheral",
+        "device, action(status|start|set|stop), name?, services?:objects, address?, connectable?:bool, interval_ms?(20-10240), \
+         characteristic?:str, value?:str, backend?(auto|native|stock)",
+        "Android only (#2524): a simulated BLE peripheral in the device's radio range, which its apps find by scanning, connect to, \
+         read, write and subscribe to. The device must have been booted in a netsim group (`SIMEE_BT_NETSIM=<group>` in the \
+         environment of what boots it, `emu -bt-netsim <group>`, or a bt-netsim link): the default Bluetooth controller has no \
+         peers, and a start says so. start: name (at most 29 bytes) and services ([{uuid, characteristics: [{uuid, properties: \
+         [read, write, write_no_response, notify, indicate], value: hex}]}]; at most 16 services of 32 characteristics, a value at \
+         most 512 bytes, each characteristic UUID once; the service UUIDs must fit a 31-byte advertisement, which holds one \
+         128-bit UUID), address (F0:F1:F2:F3:F4:F5; default: one made from the device's), connectable (default true) and \
+         interval_ms (default 100); returns once it advertises. set: characteristic's new value (hex, \"\" for none), which a \
+         subscribed app is notified of (the first MTU - 3 bytes). status: how it is. stop: takes it away. Each returns state (off, \
+         starting, advertising, connected, rejoining: netsimd went away and it is joining again, failed), name, address, group, \
+         central (the connected device's address), subscribed (characteristic UUIDs) and services with their values now, an app's \
+         writes included. Limits: one per device; the radio is netsimd's, so every device in the group sees it and it can't be \
+         shown to one alone; one device connects at a time, and it doesn't advertise meanwhile. No pairing or encryption. It lasts until stop or until the \
+         emulator exits, through a guest reboot and whatever becomes of the session that started it. Native only: stock answers \
+         unsupported, since neither adb nor the stock emulator's console has a command for it",
+    ),
+    (
         "keystore",
         "device, action(list|reset|attestation), bundle_id?, alias?, all?, backend?(auto|native|stock)",
         "Android only (#2517): an app's KeyStore keys, and a key attestation chain, with no code in the app. list: bundle_id's \
@@ -4304,6 +4324,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // A simulated BLE peripheral on the netsimd emu's Bluetooth joined (#2524); a simulator has no Bluetooth.
+    "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
     // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
@@ -4600,6 +4622,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
             "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
             "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
             _ => None,
