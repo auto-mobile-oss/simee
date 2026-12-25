@@ -2435,7 +2435,9 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   conversion 11 ms; `Fast` (fdeflate) encodes in 11.5 ms for a file 1.7× larger, and a conversion
   loop per pixel format (no per-pixel `match`) takes 7.8 ms: 86 → 19 ms. The API passes the
   emulator's PNG straight through (with `path`, emu writes the file itself) instead of decoding
-  and re-encoding it, and the display socket's frame loop no longer clones the whole frame just
+  and re-encoding it. A smaller or JPEG screenshot is made by emu too: the console's `screenshot <path>
+  jpeg scale=0.5 80` (`png` or `jpeg`; `full`, `scale=` or `max=`; the quality) resizes and encodes the
+  capture emu holds, so no pixels go to another process (#5152). The display socket's frame loop no longer clones the whole frame just
   to read its size. The display socket's per-frame downscale (a box filter) went from 22.7 to
   7.2 ms at factor 2 (16.4 to 7.5 ms at 3): const-generic kernels for factors 2–4 and division by
   a reciprocal, identical output.
