@@ -334,7 +334,8 @@ fn install_fork(sdk: &Sdk) -> Option<Value> {
     }
     let pin = fork::pin().ok().filter(|p| p.asset_for(host).is_some())?;
     let lavapipe = fork::lavapipe_pin().ok();
-    Some(match sdk.install_renderer_fork(&pin, lavapipe.as_ref(), host, &fork::base_url()) {
+    let lvp_base = fork::lavapipe_base_url();
+    Some(match sdk.install_renderer_fork(&pin, lavapipe.as_ref().map(|l| (l, lvp_base.as_str())), host, &fork::base_url()) {
         Ok(i) => json!({"release": pin.release, "dir": i.lib64()}),
         Err(e) => json!({"release": pin.release, "reason": format!("{e}; `emu -provision-renderer` tries again")}),
     })

@@ -228,6 +228,7 @@ fn every_destructive_method_is_annotated_destructive() {
         "kill",
         "clear_container",
         "reset_keychain",
+        "keystore",
         "shutdown",
         "uninstall",
         "terminate",

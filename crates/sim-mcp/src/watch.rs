@@ -82,7 +82,9 @@ impl Pace {
     fn of(&self, uri: &str) -> Duration {
         match resources::parse(uri) {
             Some(Target::Screen(_) | Target::Screenshot(_)) => self.screen,
-            Some(Target::Logs(_) | Target::Network(_) | Target::Db(_) | Target::Tree(_)) => self.logs,
+            Some(
+                Target::Logs(_) | Target::Network(_) | Target::NetworkPart(..) | Target::NetworkStats(_) | Target::Db(_) | Target::Tree(_),
+            ) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
         }
@@ -313,11 +315,11 @@ impl Schedule {
                 item.sdk_cursor = polled.as_ref().and_then(|p| p.cursor.clone());
                 reset = polled.as_ref().is_some_and(|p| p.reset);
                 polled.is_some_and(|p| p.changed)
-            } else if let Some(Target::Network(device)) = target {
+            } else if let Some((device, part)) = target.as_ref().and_then(resources::feed) {
                 // Only a request logged after the last one seen is a change: inspection turning on
                 // or off, and the log aging, say nothing. Unreadable drops the cursor, so the
                 // log read when it comes back is a new baseline.
-                let polled = resources::network_poll(backend, &device, item.cursor);
+                let polled = resources::network_poll(backend, device, part, item.cursor);
                 item.cursor = polled.map(|(cursor, _)| cursor);
                 reset = polled.is_some_and(|(_, change)| change == resources::Change::Reset);
                 polled.is_some_and(|(_, change)| change.changed())

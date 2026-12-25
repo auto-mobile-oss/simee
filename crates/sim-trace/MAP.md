@@ -5,6 +5,7 @@
 - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time)
 - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
 - `art_trace.rs` (ART's streaming method trace, `am profile start --streaming`: methods, threads, exact calls and wall time per method with self time, composables by their `Composer` parameter; a cut or foreign file is an error or `Cut`, never a panic; `testing::Writer` encodes one; #723, docs/research/compose-method-trace.md)
+- `capture.rs` (on-demand traces, #668: each template's and category's `perfetto` text config with its own time limit, and the summary of a finished trace (the app's frames, top functions, launch phases) or why there is none)
 - `choreographer.rs` (Android frames from a Perfetto trace's `Choreographer#doFrame` slices, no `trace_processor_shell`: the emulator emits no FrameTimeline; counts over the refresh budget, percentiles, the worst; #668)
 - `compose_trace.rs` (Compose's own trace sections as recomposition passes, per-frame work and per-composable counts, and the capture's config; docs/research/compose-trace.md)
 - `frames.rs` (the always-on frame monitor, #665: a ring of presentation times, rollups with interval percentiles and long frames, and `dumpsys gfxinfo` frame stats)
@@ -16,3 +17,4 @@
 - `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)
 - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, the capture `Template`s and each one's Instruments template or refusal (`frames` is refused on a simulator: Animation Hitches is unsupported; #668), exported tables and the SwiftUI instrument's)
 - `xctrace_profile.rs` (an Instruments export's `time-profile` stacks, `potential-hangs` and `swiftui-updates` rows, reading the nested `<frame>` elements and `ref`s the flat table reader drops; #4120)
+- `xctrace_stream.rs` (the innermost functions of a `time-profile` export of any size, one tag at a time with bounded memory, #668)
