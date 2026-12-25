@@ -98,10 +98,7 @@ impl Trace {
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
         for t in there {
-            match self.differs(t, s, memory) {
-                None => return None,
-                Some(what) => wrong = what,
-            }
+            wrong = self.differs(t, s, memory)?;
         }
         let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
         let (first, writes) = (&self.states[0], &self.writes);

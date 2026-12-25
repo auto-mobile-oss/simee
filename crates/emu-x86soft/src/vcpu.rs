@@ -48,17 +48,9 @@ fn is_vector(insn: &Insn) -> bool {
     }
 }
 
-impl Known {
-    fn plain(&self) -> Plain {
-        Plain { insn: self.insn, vector: self.vector }
-    }
-}
-
-/// An instruction with nothing wrong with it, and whether [`is_vector`].
-pub(crate) struct Plain {
-    insn: Insn,
-    vector: bool,
-}
+/// Where [`Decoded`] has an instruction with nothing wrong with it, until it is asked for another. A copy of the instruction
+/// would cost more than most take to run.
+pub(crate) struct Plain(usize);
 
 /// How many instructions are kept decoded.
 const KNOWN: usize = 1 << 14;
@@ -69,7 +61,7 @@ impl Decoded {
     }
 
     /// What is known of the instruction at RIP, if it is all in one page and nothing is wrong with it. [`turn`] finds out about the others.
-    fn next(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<&mut Known> {
+    fn next(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
         let mode = s.code_size();
         // Outside 64-bit mode CS has a base and a limit.
         let at = if mode == CodeSize::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
@@ -83,10 +75,11 @@ impl Decoded {
                 (bytes.iter().rev().fold(0, |all, b| all << 8 | u128::from(*b)), have)
             }
         };
-        let slot = &mut self.at[s.rip as usize % KNOWN];
+        let n = s.rip as usize % KNOWN;
+        let slot = &mut self.at[n];
         let same = |k: &Known| k.pc == s.rip && k.mode == mode && (k.bytes ^ bytes) & k.mask == 0 && k.len <= have;
         let known = match slot {
-            Some(known) if same(known) => slot.as_mut()?,
+            Some(known) if same(known) => known,
             _ => {
                 let size = match mode {
                     CodeSize::Bits16 => Mode::Bits16,
@@ -99,19 +92,21 @@ impl Decoded {
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
-        fits.then_some(known)
+        fits.then_some(Plain(n))
     }
 
     /// Notes that no block begins with the instruction at RIP.
     pub fn refuse(&mut self, s: &CpuState, bus: &mut Bus<'_>) {
-        if let Some(known) = self.next(s, bus) {
+        if let Some(Plain(n)) = self.next(s, bus)
+            && let Some(known) = &mut self.at[n]
+        {
             known.refused = true;
         }
     }
 
     /// The instruction at RIP, if no block begins with it.
     pub fn refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
-        self.next(s, bus).filter(|known| known.refused).map(|known| known.plain())
+        self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().is_some_and(|known| known.refused))
     }
 }
 
@@ -315,19 +310,20 @@ impl<'a> Vcpu<'a> {
         // Nothing but the instruction itself: no trap after it, and no breakpoints.
         if s.rflags & rflags::TF == 0
             && s.dr[7] & DR7_ENABLED == 0
-            && let Some(plain) = self.decoded.next(s, &mut self.bus).map(|known| known.plain())
+            && let Some(plain) = self.decoded.next(s, &mut self.bus)
         {
-            return self.plain(&plain);
+            return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
         turn(self.regs.all(), &mut self.bus, &Model::ANDROID).map(|_| ())
     }
 
     /// The same for one that is decoded, with no trap after it.
-    pub fn plain(&mut self, plain: &Plain) -> Result<(), Shutdown> {
+    pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Shutdown> {
+        let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
-        let s = if plain.vector { self.regs.all() } else { self.regs.get_mut() };
-        match step(s, &mut self.bus, &plain.insn) {
+        let s = if known.vector { self.regs.all() } else { self.regs.get_mut() };
+        match step(s, &mut self.bus, &known.insn) {
             Ok(_) => Ok(()),
             Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
         }

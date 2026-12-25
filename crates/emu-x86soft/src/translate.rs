@@ -186,12 +186,18 @@ impl Vcpu<'_> {
         if !suits(self.regs.get()) {
             return self.interpret();
         }
+        // Its bytes are compared each time.
+        let first = std::mem::take(&mut self.ahead.interpreted);
+        if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
+            self.ahead.interpreted = true;
+            return self.plain(plain);
+        }
         let Some(place) = self.place() else { return self.interpret() };
-        let block = match self.find(code, &place) {
+        let block = match self.find(code, &place, !first) {
             Ok(block) => block,
             Err(Some(plain)) => {
                 (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
-                return self.plain(&plain);
+                return self.plain(plain);
             }
             Err(None) => return self.interpret(),
         };
@@ -272,19 +278,14 @@ impl Vcpu<'_> {
     }
 
     /// The block for `place`, made now if there is none. Without one the interpreter goes first, with the instruction if it is
-    /// known.
-    fn find(&mut self, code: Code<'_>, place: &Place) -> Result<Block, Option<Plain>> {
-        // Its bytes are compared each time.
-        let first = std::mem::take(&mut self.ahead.interpreted);
-        if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
-            return Err(Some(plain));
-        }
+    /// known; `ask` is whether to look that up.
+    fn find(&mut self, code: Code<'_>, place: &Place, ask: bool) -> Result<Block, Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
         if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
             return Ok(block);
         }
-        if !first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
+        if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
         match self.make(code, &place.key) {
