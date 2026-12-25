@@ -94,7 +94,8 @@ fn wait(s: &CpuState) -> Result<(), Exception> {
 // ---- SSE and MMX
 
 fn simd<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, xmm: bool, mmx: bool) -> Result<(), Exception> {
-    // CVTPI2PD from memory leaves the x87 alone, and touches no MM register (SDM 2A, CVTPI2PD).
+    // CVTPI2PD from memory leaves the x87 alone, and touches no MM register (SDM 2A, CVTPI2PD). CVTPI2PS from memory does the
+    // same on Intel's and AMD's CPUs, though its page doesn't say so: `emu-x86diff` has both with an exception that waits.
     allowed(s, xmm, mmx)?;
     match insn.op() {
         Op::Emms => {
