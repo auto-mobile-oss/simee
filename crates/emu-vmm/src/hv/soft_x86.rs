@@ -115,7 +115,7 @@ impl Hypervisor {
 
     pub fn start_vcpus(&self, cpus: &Arc<Cpus>, state: &LongModeState, eoi: Eoi) -> anyhow::Result<Vec<JoinHandle<()>>> {
         let machine = self.machine()?;
-        machine.set_boot_state(entry(state));
+        machine.set_boot_state(entry(state))?;
         let mut doorbells = std::mem::take(&mut *self.doorbells.lock().unwrap_or_else(PoisonError::into_inner));
         doorbells.sort_by_key(|d| d.addr);
         let board = Arc::new(Board { cpus: cpus.clone(), doorbells, eoi });
@@ -210,29 +210,14 @@ impl Board {
     }
 }
 
-/// The accesses of 1, 2, 4 or 8 bytes that one of `len` bytes is to a device: where each begins, and its size.
-fn accesses(len: usize) -> impl Iterator<Item = (usize, usize)> {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        let size = 1 << (len - at).checked_ilog2()?.min(3);
-        at += size;
-        Some((at - size, size))
-    })
-}
-
 impl emu_x86soft::Board for Board {
     fn mmio_read(&self, cpu: usize, at: u64, into: &mut [u8]) {
-        for (n, size) in accesses(into.len()) {
-            self.cpus.mmio_read(cpu, at + n as u64, &mut into[n..n + size]);
-        }
+        self.cpus.mmio_read(cpu, at, into);
     }
 
     fn mmio_write(&self, cpu: usize, at: u64, from: &[u8]) {
-        if self.ring(cpu, at, from) {
-            return;
-        }
-        for (n, size) in accesses(from.len()) {
-            self.cpus.mmio_write(cpu, at + n as u64, &from[n..n + size]);
+        if !self.ring(cpu, at, from) {
+            self.cpus.mmio_write(cpu, at, from);
         }
     }
 
@@ -256,7 +241,8 @@ impl Inject for Messages {
     fn inject(&self, irq: Interrupt) {
         if let Some(machine) = self.0.upgrade() {
             let Interrupt { vector, dest, logical, delivery, level } = irq;
-            machine.interrupt(Message { vector, dest, logical, delivery: delivery.bits(), level });
+            // Whether a CPU took it goes nowhere, as on KVM: the IOAPIC waits for an EOI that then doesn't come.
+            let _taken = machine.interrupt(Message { vector, dest, logical, delivery: delivery.bits(), level });
         }
     }
 }
@@ -267,17 +253,6 @@ mod tests {
 
     use super::*;
     use crate::bus::{Bus, MmioDevice};
-
-    #[test]
-    fn a_device_sees_accesses_of_the_sizes_it_knows() {
-        let of = |len| accesses(len).collect::<Vec<_>>();
-        for size in [1, 2, 4, 8] {
-            assert_eq!(of(size), [(0, size)]);
-        }
-        assert_eq!(of(16), [(0, 8), (8, 8)]);
-        assert_eq!(of(7), [(0, 4), (4, 2), (6, 1)]);
-        assert!(of(0).is_empty());
-    }
 
     struct Nothing;
 
@@ -323,9 +298,9 @@ mod tests {
         assert_eq!(rung.load(Ordering::Relaxed), 110);
         assert!(device.0.lock().expect("log").is_empty(), "those didn't reach it");
         write(0x1050, &2u32.to_le_bytes());
-        write(0x1058, &[0; 16]);
-        assert_eq!(*device.0.lock().expect("log"), [(0x50, 4), (0x58, 8), (0x60, 8)]);
+        write(0x1058, &[0; 8]);
+        assert_eq!(*device.0.lock().expect("log"), [(0x50, 4), (0x58, 8)]);
         assert_eq!(rung.load(Ordering::Relaxed), 110);
-        assert_eq!(board.cpus.stats[0].mmio_write.load(Ordering::Relaxed), 5);
+        assert_eq!(board.cpus.stats[0].mmio_write.load(Ordering::Relaxed), 4);
     }
 }
