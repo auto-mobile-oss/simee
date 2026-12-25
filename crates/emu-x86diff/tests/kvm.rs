@@ -170,6 +170,16 @@ fn a_case_may_leave_any_cr0_and_cr4() {
     }
 }
 
+/// `emu-x86run`, which the interpreter runs vector instructions with, blocks the kick's signal on its thread.
+#[test]
+fn a_case_that_never_ends_is_stopped_after_the_interpreter_ran_here() {
+    let Some(mut kvm) = kvm() else { return };
+    let mut interpreter = Interpreter::new(kvm.physical_bits);
+    // addps xmm0, xmm1; then jmp to itself
+    assert_eq!(interpreter.run_one(&"64 user code=0f58c1".parse().unwrap()).end, vector(3, None, None));
+    assert_eq!(kvm.run_one(&"64 user code=ebfe".parse().unwrap()).end, End::Hang);
+}
+
 /// A vCPU that stays in the guest ends the run, which says which case it was in. This test runs itself again for that, with
 /// less patience than a case that never ends is given.
 #[test]

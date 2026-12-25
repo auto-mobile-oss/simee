@@ -16,6 +16,7 @@ use emu_hvf::GuestRam;
 use emu_kvm::{CounterFile, Counters, CpuidLeaf, Error, Exit, Kicks, Registers, Result, Running, Vm};
 use emu_x86cpu::{CpuModel, Fpu, rflags};
 use emu_x86dec::Mode;
+use vmm_sys_util::signal::{SIGRTMIN, block_signal, unblock_signal};
 
 use crate::case::{Case, NAMES, msrs};
 use crate::engine::Engine;
@@ -328,6 +329,9 @@ impl Kvm {
     fn enter(&mut self, limit: Duration, ports: &mut Vec<(u16, Vec<u8>)>) -> Left {
         self.watch.limit.store(limit.as_millis() as u64, Ordering::Relaxed);
         self.watch.began.store(self.watch.now(), Ordering::Relaxed);
+        // The interpreter runs on this thread too, and `emu-x86run` blocks a kick's signal there, for its own code's sake: the
+        // handler doesn't ask for a signal stack. So it is let in only here. Neither call fails for a signal there is.
+        let _ = unblock_signal(SIGRTMIN());
         let left = loop {
             match self.vcpu.run() {
                 Ok(Exit::IoOut { port: DONE_PORT, data, .. }) if data == DONE.to_le_bytes() => break Left::Done,
@@ -342,6 +346,7 @@ impl Kvm {
             }
         };
         self.watch.began.store(0, Ordering::Relaxed);
+        let _ = block_signal(SIGRTMIN());
         left
     }
 
