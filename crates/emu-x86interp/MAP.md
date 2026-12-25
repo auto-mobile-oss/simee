@@ -20,4 +20,4 @@ The integer core is built; the other groups are modules with an empty `step`, fo
 - `undefined.rs` (`undefined_flags` and its kin: what the manual leaves undefined, for the comparison with a real CPU)
 - `vector.rs` (SSE, MMX and x87: the memory operand around `Env::vector`, `fxsave`)
 
-Outside `src/`: `tests/model.rs` holds the guest's CPUID (`emu-x86cpu`) against the decoder's model, both ways.
+Outside `src/`: `tests/speed.rs` measures an instruction (ignored: a release build), `tests/model.rs` holds the guest's CPUID (`emu-x86cpu`) against the decoder's model, both ways.

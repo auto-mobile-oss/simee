@@ -228,7 +228,7 @@ fn shift(op: Op, a: u64, count: u32, size: usize, old: u64) -> Outcome {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar => of_result(r, size) | old & AF,
         _ => old & (SF | ZF | AF | PF),
     };
-    (r, others | overflow | carry * CF)
+    (r, others | overflow | when(CF, carry != 0))
 }
 
 /// The low `bits` of `value`, rotated left by `count`, which may be `bits`.
@@ -258,7 +258,7 @@ fn double_shift<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<()
         };
         let r = r as u64 & mask(size);
         let overflow = if count == 1 { when(OF, (a ^ r) & sign_bit(size) != 0) } else { old & OF };
-        Some((r, of_result(r, size) | old & AF | overflow | carry * CF))
+        Some((r, of_result(r, size) | old & AF | overflow | when(CF, carry != 0)))
     })
 }
 
@@ -460,7 +460,7 @@ fn decimal_base(s: &mut CpuState, insn: &Insn) -> Result<(), Exception> {
         if base == 0 {
             return Err(Exception::divide());
         }
-        set_low(s, RAX, 2, al / base << 8 | al % base);
+        set_low(s, RAX, 2, (al / base) << 8 | (al % base));
         al % base
     } else {
         let r = al.wrapping_add(ah.wrapping_mul(base)) & 0xff;

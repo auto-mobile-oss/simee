@@ -8,8 +8,13 @@ use emu_x86dec::{Mode, Model, decode};
 use crate::{By, Env, Flush, Insn, Step, step};
 
 mod arithmetic;
+mod forms;
+mod memory;
+mod programs;
+mod results;
+mod strings;
 
-/// Memory that is all there, zero until written, but for the bytes told to fault.
+/// Memory that is all there, [`Ram::fill`] until written, but for the bytes told to fault.
 #[derive(Clone, Default)]
 pub(crate) struct Ram {
     bytes: HashMap<u64, u8>,
@@ -20,6 +25,10 @@ pub(crate) struct Ram {
     pub touched: BTreeSet<(u64, bool)>,
     /// Whether string instructions may take many elements at once.
     pub plain: bool,
+    /// The accesses in order: where, and how many bytes.
+    pub accesses: Vec<(u64, usize)>,
+    /// What memory holds that nobody wrote.
+    pub fill: u8,
     /// The sizes of the locked updates.
     pub locked: Vec<usize>,
     /// What a port read answers, and what was written to ports.
@@ -29,7 +38,7 @@ pub(crate) struct Ram {
 
 impl PartialEq for Ram {
     fn eq(&self, other: &Ram) -> bool {
-        let value = |ram: &Ram, at| ram.bytes.get(at).copied().unwrap_or(0);
+        let value = |ram: &Ram, at| ram.bytes.get(at).copied().unwrap_or(ram.fill);
         self.bytes.keys().chain(other.bytes.keys()).all(|at| value(self, at) == value(other, at))
     }
 }
@@ -43,6 +52,7 @@ impl std::fmt::Debug for Ram {
 
 impl Ram {
     fn check(&mut self, at: u64, len: usize, write: bool) -> Result<(), Exception> {
+        self.accesses.push((at, len));
         for i in 0..len as u64 {
             let byte = at.wrapping_add(i);
             self.touched.insert((byte, write));
@@ -54,7 +64,7 @@ impl Ram {
     }
 
     pub fn peek(&self, at: u64, size: usize) -> u64 {
-        (0..size as u64).rev().fold(0, |all, i| all << 8 | u64::from(self.bytes.get(&at.wrapping_add(i)).copied().unwrap_or(0)))
+        (0..size as u64).rev().fold(0, |all, i| all << 8 | u64::from(self.bytes.get(&at.wrapping_add(i)).copied().unwrap_or(self.fill)))
     }
 
     pub fn poke(&mut self, at: u64, bytes: &[u8]) {
@@ -142,7 +152,7 @@ impl Env for Ram {
 
 pub(crate) const CODE: u64 = 0x1000;
 pub(crate) const STACK: u64 = 0x8000;
-pub(crate) const DATA: u64 = 0x2_0000;
+pub(crate) const DATA: u64 = 0x4000;
 
 /// A state running code of this mode at CPL 0, with flat segments.
 pub(crate) fn state(mode: Mode) -> CpuState {

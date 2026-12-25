@@ -5,7 +5,7 @@
 use std::sync::atomic::{Ordering, fence};
 
 use emu_x86cpu::{CpuState, Exception, rflags, seg};
-use emu_x86dec::{Form, Insn, Op, Operand, Reg};
+use emu_x86dec::{Form, Insn, Op, Operand};
 
 use crate::access::{
     RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, Stack, address, finish, get, load, low, mask, read, segment, set, set_low, sign_extend,
