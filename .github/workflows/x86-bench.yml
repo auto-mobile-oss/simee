@@ -22,8 +22,8 @@ name: x86 bench
 # To read the table: `gh run view <run> -R auto-mobile-oss/simee --log | sed -n '/=== TABLE/,/=== END/p'`, or the artifact
 # `x86-bench`, which also has each boot's log and the whole profile.
 #
-# Compare columns of one run only: runners have different CPUs. Times are the host's, from the start of `emu`; zygote is
-# when init starts that service, by the kernel's console. Every boot starts from the same disk. The profile and the counts are boots of their own, and the counts a build of its own
+# Compare columns of one run only: runners have different CPUs. Times count from the start of `emu`; zygote is when
+# ZygoteInit starts, what Android calls boot_progress_start. Every boot starts from the same disk. The profile and the counts are boots of their own, and the counts a build of its own
 # (`.github/x86-bench.py` puts the counters in), so no timed boot pays for them.
 #
 # This lane's branch only, never for main.

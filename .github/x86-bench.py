@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 DEFAULTS = {
@@ -27,9 +28,12 @@ DEFAULTS = {
     "counts": "yes",
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
-# init's word on the kernel's console. Not logcat's: its stream starts after zygote, the later the slower the CPU.
-ZYGOTE = b"init: starting service 'zygote'..."
+INIT = b"init: starting service 'zygote'..."
+ZYGOTE = b"START com.android.internal.os.ZygoteInit"
+# A line that init writes to the kernel's log, and logcat's stream with the wall clock.
+BOTH = r"Parsing file /system/etc/init/logcatd\.rc"
 COMPLETED = b"emu: boot completed in"
+NAMES = {"init": "init starts zygote", "zygote": "zygote", "completed": "completed"}
 HERTZ = 499
 TIMEOUT = 420
 
@@ -162,6 +166,17 @@ def group(dso, symbol):
     return next((name for name, pattern in GROUPS if re.search(pattern, symbol)), "other")
 
 
+def zygote_after_init(log, logcat):
+    """Guest milliseconds from init starting the zygote service to ZygoteInit. Logcat brings that line seconds late, and more so
+    from a slow CPU, so only its time stamp counts: a line in both logs says what the wall clock was at an uptime."""
+    up = {name: re.search(r"\[ *([\d.]+)\] init: " + what, log) for name, what in (("init", "starting service 'zygote'"), ("both", BOTH))}
+    wall = {name: re.search(r"(?m)^(\d\d-\d\d [\d:.]+) .*" + what, logcat) for name, what in (("zygote", ZYGOTE.decode()), ("both", BOTH))}
+    if None in (*up.values(), *wall.values()):
+        return None
+    at = {name: datetime.strptime("2024-" + m[1], "%Y-%m-%d %H:%M:%S.%f") for name, m in wall.items()}
+    return round(1000 * ((at["zygote"] - at["both"]).total_seconds() - float(up["init"][1]) + float(up["both"][1])))
+
+
 class Bench:
     def __init__(self):
         self.arms = json.loads(os.environ["ARMS"])
@@ -191,34 +206,39 @@ class Bench:
         binary, env, args = self.command(arm, kind)
         log, logcat = self.out / f"{name}.log", self.out / f"{name}.logcat"
         cmd = [binary, "-avd", "bench", "-port", "5554", *args, "-no-audio", "-verbose", "-show-kernel"]
+        cmd += ["-logcat-output", str(logcat)]
+        if profile:
+            # It starts `emu` itself: attached later, it can miss a vCPU's thread that is starting.
+            data = str(self.out / f"{name}.data")
+            cmd = ["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", data, "--", *cmd]
         with log.open("wb") as to:
             began = time.monotonic()
-            emu = subprocess.Popen([*cmd, "-logcat-output", str(logcat)], stdout=to, stderr=to, env={**os.environ, **env})
-        perf, data = None, self.out / f"{name}.data"
-        if profile:
-            record = ["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-p", str(emu.pid), "-o", str(data)]
-            perf = subprocess.Popen(record, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
         took = {}
-        while time.monotonic() - began < TIMEOUT and emu.poll() is None:
-            for what, words in (("zygote", ZYGOTE), ("completed", COMPLETED)):
-                if what not in took and words in log.read_bytes():
+        while time.monotonic() - began < TIMEOUT and run.poll() is None:
+            for what, file, words in (("init", log, INIT), ("zygote", logcat, ZYGOTE), ("completed", log, COMPLETED)):
+                if what not in took and file.exists() and words in file.read_bytes():
                     took[what] = round((time.monotonic() - began) * 1000)
             if until in took:
                 break
             time.sleep(0.05)
-        if perf:
-            perf.send_signal(signal.SIGINT)
-            perf.wait()
         if settle and until in took:
             settle()
-        if emu.poll() is None:
-            emu.send_signal(signal.SIGINT)
-        try:
-            emu.wait(60)
-        except subprocess.TimeoutExpired:
-            emu.kill()
-            emu.wait()
+        emu = run.pid
+        if profile and run.poll() is None:
+            emu = int(Path(f"/proc/{run.pid}/task/{run.pid}/children").read_text().split()[0])
+        for sig in (signal.SIGINT, signal.SIGKILL):
+            if run.poll() is None:
+                os.kill(emu, sig)
+            try:
+                run.wait(60)
+                break
+            except subprocess.TimeoutExpired:
+                print(f"{name}: emu didn't end by {sig.name}", flush=True)
         text = log.read_text(errors="replace")
+        later = zygote_after_init(text, logcat.read_text(errors="replace") if logcat.exists() else "")
+        if "zygote" in took:
+            took["zygote"] = took["init"] + later if later is not None and "init" in took else None
         print(f"{name}: {took} {' '.join(f'{k}={v}' for k, v in env.items())} {' '.join(args)}", flush=True)
         if until not in took:
             self.failed.append(name)
@@ -288,11 +308,11 @@ class Bench:
         def row(title, cell, arms=order):
             rows.append([title, *(cell(a) if a in arms else "" for a in order)])
 
-        for what in ("zygote", "completed"):
-            got = {a: [t[what] / 1000 for t in times[a] if what in t] for a in order}
+        for what in ("init", "zygote", "completed"):
+            got = {a: [t[what] / 1000 for t in times[a] if t.get(what) is not None] for a in order}
             if any(got.values()):
-                row(f"{what}, median s", lambda a, got=got: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
-                row(f"{what}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
+                row(f"{NAMES[what]}, median s", lambda a, got=got: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
+                row(f"{NAMES[what]}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
         own = {a: dict(re.findall(r"(\w+): (\d+)", m[1])) for a in names if (m := re.search(r"Counters \{(.*?)\}", logs[a]))}
         for key in dict.fromkeys(k for c in own.values() for k in c):
             row(f"last timed boot: {key}", lambda a, key=key: own.get(a, {}).get(key, "n/a"), names)
