@@ -1804,14 +1804,14 @@ shows its timeline (equal slices of its first-to-last span), its occurrences, ne
 newest failure's report text (both platforms' groups hold it, so there is no second call). The first
 listing selects the newest group.
 
-- **Open.** On Android the page takes the `failures_watch` cursor first (no cursor: the call starts a
+- **Open.** The page takes the `failures_watch` cursor first (no cursor: the call starts a
   feed), then lists `crash_reports` (`Entry::from_report` reads each report's first line back), on
-  the slow lane in that order, so a crash filed between the two is counted once. An iOS device
-  lists `crash_reports` only: its answer is file paths, which the worker reads
+  the slow lane in that order, so a crash filed between the two is counted once. An iOS device's
+  list is file paths, which the worker reads
   (`failures_pane::read_reports`, newest 20, 2 MiB each) and `IosCrash::parse` reads.
 - **Follow.** While the page shows, `Debug::due_host` polls one read at a time, quiet (never in
-  `busy`): `failures_watch {cursor, wait_ms: 0}` every 5 s on Android, `crash_reports` every 10 s on
-  iOS (until `failures_watch` has an iOS path). A failure backs the wait off (doubling, 4 times) and
+  `busy`): `failures_watch {cursor, wait_ms: 0}` every 5 s. A device without `failures_watch` (an older
+  simee's iOS) shows its list, and the page says that new failures don't appear by themselves. A failure backs the wait off (doubling, 4 times) and
   the page says why in place of "No failures yet"; hiding the page or switching device lets go of
   the feed (`failures_pane::Follow`) and drops answers still out.
 - **Count.** The "Host pages" row (while folded) and the Failures entry show how many groups the

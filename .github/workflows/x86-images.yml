@@ -15,6 +15,9 @@ on:
         type: choice
         options: [both, images, soak]
         default: both
+      images:
+        description: Only these images, in one group and with no soak (36:google_apis_ps16k 37.2:default:2x2048)
+        type: string
   schedule:
     - cron: "23 5 * * 6"
 
@@ -40,6 +43,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: The images input names an image
+        if: inputs.images
+        env:
+          IMAGES: ${{ inputs.images }}
+        run: |
+          read -r -a images <<<"$IMAGES"
+          [ "${#images[@]}" -gt 0 ] || { echo '::error::the images input is only blanks'; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -52,22 +62,25 @@ jobs:
           retention-days: 3
           if-no-files-found: error
   images:
-    if: github.event_name == 'schedule' || inputs.what != 'soak'
+    if: github.event_name == 'schedule' || inputs.what != 'soak' || inputs.images
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {n: 1, images: "30:default 31:default 32:default 33:default"}
-          - {n: 2, images: "34:default 35:default 36:default:2x2048 37.0:default 37.2:default"}
-          - {n: 3, images: "30:google_apis 33:google_apis 34:google_apis 35:google_apis"}
-          - {n: 4, images: "36:google_apis 36:google_apis:2x2048 37.2:google_apis 36:google_atd"}
-          - {n: 5, images: "33:google_apis_playstore 35:google_apis_playstore 36:google_apis_playstore 37.2:google_apis_playstore"}
-          - {n: 6, images: "36:google_apis_ps16k 37.2:google_apis_ps16k 36:android-tv 36:google-tv"}
-          - {n: 7, images: "34:android-wear 36:android-wear-signed 37.2:android-wear-signed 33:android-automotive"}
-          - {n: 8, images: "35-ext15:android-automotive 36.1:android-automotive 34:google-xr 37.0:android-desktop"}
+        # The images asked for, in one group, or all of them.
+        include: >-
+          ${{ fromJSON(inputs.images && format('[{{"n": 0, "images": {0}}}]', toJSON(inputs.images)) || '[
+            {"n": 1, "images": "30:default 31:default 32:default 33:default"},
+            {"n": 2, "images": "34:default 35:default 36:default:2x2048 37.0:default 37.2:default"},
+            {"n": 3, "images": "30:google_apis 33:google_apis 34:google_apis 35:google_apis 35:google_apis_ps16k"},
+            {"n": 4, "images": "36:google_apis 36:google_apis:2x2048 37.2:google_apis 36:google_atd"},
+            {"n": 5, "images": "33:google_apis_playstore 35:google_apis_playstore 36:google_apis_playstore 37.2:google_apis_playstore"},
+            {"n": 6, "images": "36:google_apis_ps16k 37.2:google_apis_ps16k 36:android-tv 36:google-tv"},
+            {"n": 7, "images": "34:android-wear 36:android-wear-signed 37.2:android-wear-signed 33:android-automotive"},
+            {"n": 8, "images": "35-ext15:android-automotive 36.1:android-automotive 34:google-xr 37.0:android-desktop"}
+          ]') }}
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       IMAGES: ${{ matrix.images }}
@@ -106,7 +119,7 @@ jobs:
           name: boots-${{ matrix.n }}
           path: boots/
   soak:
-    if: github.event_name == 'schedule' || inputs.what != 'images'
+    if: github.event_name == 'schedule' || (inputs.what != 'images' && !inputs.images)
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 350 # A hosted runner is taken back after 360.

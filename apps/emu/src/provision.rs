@@ -630,6 +630,21 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+    /// GL composition on the fork's renderer needs its window-ops table, which emu writes only into
+    /// a build in `emu_gfxstream::FORK_BUILDS`. A new pin without its row would send API 30 to 34
+    /// guests on macOS back to Vulkan composition, with only a line on stderr (#1542, #2102).
+    #[test]
+    fn the_pinned_fork_release_is_one_whose_window_ops_are_known() {
+        let pin = emu_sdk::fork::pin().expect("pin");
+        let mac = pin.asset_for(emu_sdk::Host::MACOS_ARM64).expect("a macos-arm64 archive");
+        assert!(
+            emu_gfxstream::FORK_BUILDS.iter().any(|b| b.release == pin.release && b.archive_sha256 == mac.sha256),
+            "renderer-pin.txt names {} ({}), which has no row in emu_gfxstream::FORK_BUILDS: check that build as its doc says and add it",
+            pin.release,
+            mac.sha256
+        );
+    }
+
     #[test]
     fn the_qemu_retry_hint_names_the_image_and_keeps_the_options() {
         let image = "system-images;android-34;google_apis_playstore;x86_64";
