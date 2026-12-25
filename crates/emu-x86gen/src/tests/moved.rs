@@ -347,6 +347,88 @@ fn a_block_with_an_address_relative_to_eip_is_refused() {
     assert!(goes(low, high, [Some(7); 2], &[0x8b, 0x04, 0x25, 0x78, 0x56, 0x34, 0x12]));
 }
 
+const KINDS: [What; 7] = [What::Address, What::Opposite, What::Low, What::Entry, What::PageSlot, What::Number, What::ShortNumber];
+
+fn size(what: What) -> usize {
+    match what {
+        What::Address | What::Opposite => 8,
+        What::Low | What::Entry | What::PageSlot | What::Number => 4,
+        What::ShortNumber => 1,
+    }
+}
+
+/// Each spot of each block in turn isn't in the list. The comparison with the block that is generated there sees every one, but where the
+/// field is the same at both addresses.
+#[test]
+fn a_spot_that_is_left_out_shows() {
+    let (mut seen, mut same) = ([0u32; KINDS.len()], [0u32; KINDS.len()]);
+    let mut out = Vec::new();
+    cases(|c| {
+        let (Some((a, moves)), Some((b, _))) = (c.at(0), c.at(1)) else { return };
+        if moves.pinned {
+            return;
+        }
+        for n in 0..moves.spots.len() {
+            let mut less = moves.clone();
+            let spot = less.spots.remove(n);
+            moved(&a.code, &less, c.from, c.to, c.pages[1], &mut out).expect("it moves");
+            let field = spot.at as usize..spot.at as usize + size(spot.what);
+            let equal = a.code[field.clone()] == b.code[field];
+            assert_eq!(out == b.code, equal, "{spot:?} of {:02x?} from {:#x} to {:#x}", c.source, c.from, c.to);
+            let kind = KINDS.iter().position(|k| *k == spot.what).expect("a kind");
+            (if equal { &mut same } else { &mut seen })[kind] += 1;
+        }
+    });
+    for ((what, seen), same) in KINDS.iter().zip(seen).zip(same) {
+        println!("without a spot of kind {what:?}: seen {seen} times, the same anyway {same}");
+        assert!(seen > 1000 && same * 50 < seen, "{what:?}: {seen}, {same}");
+    }
+}
+
+/// The displacement or constant of the host instruction that has a field at `at`.
+fn value_at(code: &[u8], at: usize) -> u64 {
+    let mut decoder = Decoder::with_ip(64, code, 0, DecoderOptions::NONE);
+    let i = decoder.iter().find(|i| (i.ip()..i.next_ip()).contains(&(at as u64))).expect("an instruction");
+    if i.memory_base() == Register::None { i.immediate(1) } else { i.memory_displacement64() }
+}
+
+/// What [`moved`] refuses because the field has another length: with the value cut to the field, the block would be wrong.
+#[test]
+fn a_value_forced_into_a_field_of_another_length_is_another() {
+    const HERE: u64 = 0x5555_5555_5100;
+    const THERE: u64 = 0x7f12_3456_7100;
+    let mut out = Vec::new();
+    let spot = |moves: &Moves, what: What| moves.spots.iter().find(|s| s.what == what).expect("such a spot").at as usize;
+
+    // A page's number, which the entry from another page adds the opposite of.
+    let (unit, moves) = made(HERE, Some(7), SOURCE).expect("a block");
+    assert!(moved(&unit.code, &moves, HERE, THERE, 200, &mut out).is_none());
+    moved(&unit.code, &moves, HERE, THERE, 100, &mut out).expect("it moves");
+    let at = spot(&moves, What::ShortNumber);
+    assert_eq!(value_at(&out, at) as u32, 100u32.wrapping_neg());
+    out[at] = 200u32.wrapping_neg() as u8;
+    assert_eq!(value_at(&out, at) as u32, 56);
+    let (there, moves) = made(THERE, Some(200), SOURCE).expect("a block");
+    assert_eq!(value_at(&there.code, spot(&moves, What::Number)) as u32, 200u32.wrapping_neg());
+    assert_ne!(out, there.code);
+
+    // The address a jump leaves for. jmp 0x100 further
+    let source = &[0xe9, 0xfb, 0, 0, 0];
+    const LOW: u64 = 0x40_0100;
+    let (unit, moves) = made(LOW, Some(7), source).expect("a block");
+    assert!(moves.pinned && moved(&unit.code, &moves, LOW, THERE, 7, &mut out).is_none());
+    // mov r11d, 0x400200
+    let at = unit.code.windows(6).position(|w| w == [0x41, 0xbb, 0, 2, 0x40, 0]).expect("the target") + 2;
+    let mut forced = unit.code;
+    forced[at..at + 4].copy_from_slice(&(THERE as u32 + 0x100).to_le_bytes());
+    assert_eq!(value_at(&forced, at), u64::from(THERE as u32 + 0x100));
+    let (there, moves) = made(THERE, Some(7), source).expect("a block");
+    // Beside the block's own, which the entry from another page has.
+    let addresses = moves.spots.iter().filter(|s| s.what == What::Address).map(|s| value_at(&there.code, s.at as usize));
+    assert_eq!(addresses.collect::<Vec<_>>(), [THERE, THERE + 0x100]);
+    assert_ne!(forced, there.code);
+}
+
 #[test]
 #[ignore = "a measurement, on Linux"]
 fn speed_move() {
