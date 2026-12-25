@@ -278,8 +278,9 @@ pub fn boot_classpath(runtime: &Path, framework: Option<&Framework>) -> (String,
 
 /// Conscrypt's jar for desktop JVMs (Robolectric brings it) unpacks a library built for them and loads
 /// it, which ends ART with an abort as soon as OkHttp asks whether Conscrypt is there (#4720). With
-/// nowhere to unpack it, Conscrypt says it isn't available, and the runtime's own is used.
-const NO_JVM_CONSCRYPT: &str = "-Dorg.conscrypt.native.workdir=/dev/null/no-jvm-library-on-art";
+/// nowhere to unpack it, Conscrypt says it isn't available, and the runtime's own is used. The path has
+/// to exist and be no directory: for one it can't make, Conscrypt takes the temporary directory.
+const NO_JVM_CONSCRYPT: &str = "-Dorg.conscrypt.native.workdir=/dev/null";
 
 /// The process to start: `dalvikvm64` over the boot image with the boot classpath above, the app
 /// classpath, and the runner. With a framework the runner also gets `--native-lib`, `--props`
