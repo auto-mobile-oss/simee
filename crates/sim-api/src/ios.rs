@@ -7069,16 +7069,22 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let pid = launchd_sim(&udid)?;
             let path = str_param(p, "path").map(std::path::PathBuf::from);
             let mute = p.get("mute").and_then(Value::as_bool).unwrap_or(false);
-            let cap = sim_audio::Capture::start(pid, path.as_deref(), mute)?;
+            let mut cap = sim_audio::Capture::start(pid, path.as_deref(), mute)?;
+            let evidence = sim_audio::permission::Evidence::take(&mut cap.started);
             let id = format!("cap-{}", NEXT_CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             let started = cap.started.clone();
             with_captures(|m| m.insert(id.clone(), cap));
-            Ok(json!({"capture_id": id, "started": started}))
+            let mut out = json!({"capture_id": id, "started": started});
+            crate::audio_permission::report(&mut out, evidence);
+            Ok(out)
         }
         "audio_capture_stop" => {
             let id = need_str(p, "capture_id")?;
             let cap = with_captures(|m| m.remove(id)).ok_or_else(|| format!("no capture `{id}`"))?;
-            cap.stop()
+            let mut out = cap.stop()?;
+            let evidence = sim_audio::permission::Evidence::take(&mut out);
+            crate::audio_permission::report(&mut out, evidence);
+            Ok(out)
         }
         "audio_mute" => {
             let udid = s.device(p)?.info().udid;
