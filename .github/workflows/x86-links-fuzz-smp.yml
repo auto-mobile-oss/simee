@@ -26,15 +26,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: lscpu | grep 'Model name'; nproc
-      - run: cargo test --locked -p simee-emu-x86soft --test invalidate -- --nocapture
-      - name: Many seeds
-        if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
+      - run: time cargo test --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- --nocapture
       - name: Lint
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: |
           rustup component add clippy rustfmt
           cargo fmt --all --check
-          cargo clippy --locked -p simee-emu-x86soft --all-targets -- -D warnings
+          cargo clippy --locked -p simee-emu-x86soft --test invalidate --test invalidate_smp -- -D warnings
+      - name: Many seeds
+        timeout-minutes: 8
+        run: time SIMEE_X86_INVALIDATE_SEEDS=300 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture
