@@ -1524,6 +1524,10 @@ dependencies (#1768). The rules:
   `target/debug`, which rust-cache saved beside `target/ci`: a quarter of a desktop entry
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
+- The desktop's entries hold dependencies only. rust-cache drops a workspace's own crates before it
+  saves, but tells them by their path, and `desktop/` builds the root's crates from `../crates`, so it
+  kept them as dependencies although every run builds them again (#1977). Each job that saves a desktop
+  entry therefore ends with `scripts/ci/cache-mtimes.sh --purge desktop/target`.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel` (nightly and
   manual runs only) restores and saves nothing, neither its `macos-x86_64` rust-cache entry nor
   the rust-toolchain action's Intel `rustup-*` entry (Apple silicon only), since the nightly-only
