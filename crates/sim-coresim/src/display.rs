@@ -12,7 +12,7 @@ use sim_core::framebuffer::{self, Port};
 use sim_core::hid::Orientation;
 use sim_core::pixels::bgra_to_rgba;
 use sim_core::screen_events::ScreenEvents;
-use sim_core::shot::{Stamp, hash_rows};
+use sim_core::shot::{Stamp, hash_rows, rgba_and_hash};
 
 use crate::error::{Error, Result};
 use crate::rt::{self, Obj};
@@ -316,8 +316,8 @@ impl Display {
     /// hash (as [`Display::content_hash`] gives it), from one fetch and one lock.
     pub fn capture_hashed(&self) -> Result<(Frame, Stamp, u64)> {
         let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
-            let hash = hash_rows(bgra, width * 4, height, stride)?;
-            Some((Frame { width: width as u32, height: height as u32, rgba: bgra_to_rgba(bgra, width, height, stride)? }, hash))
+            let (rgba, hash) = rgba_and_hash(bgra, width, height, stride)?;
+            Some((Frame { width: width as u32, height: height as u32, rgba }, hash))
         };
         self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
     }
