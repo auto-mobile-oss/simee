@@ -288,6 +288,29 @@ pub fn errors(output: &str) -> Vec<String> {
     found.iter().map(|l| l.chars().take(MAX_ERROR_CHARS).collect()).collect()
 }
 
+/// What to do about a Gradle build that found no JDK, or one its Android plugin or Gradle itself
+/// can't run on (#4396); None for any other output. The Android Gradle plugin has needed JDK 17
+/// since 8.0, and Gradle refuses a JDK newer than it knows.
+pub fn jdk_advice(output: &str, windows: bool, mac: bool) -> Option<String> {
+    let install = match (windows, mac) {
+        (true, _) => "`winget install EclipseAdoptium.Temurin.17.JDK`",
+        (_, true) => "`brew install --cask temurin@17`",
+        _ => "`sudo apt-get install -y openjdk-17-jdk-headless` (Debian, Ubuntu)",
+    };
+    let has = |text: &str| output.contains(text);
+    if has("JAVA_HOME is not set and no 'java' command") || has("Unable to locate a Java Runtime") {
+        Some(format!("Gradle found no JDK: install JDK 17, {install}, or set JAVA_HOME to one"))
+    } else if has("JAVA_HOME is set to an invalid directory") {
+        Some(format!("JAVA_HOME names no JDK: set it to one, or install JDK 17: {install}"))
+    } else if has("Android Gradle plugin requires Java ") {
+        Some(format!("this project's Android Gradle plugin needs a newer JDK: set JAVA_HOME to it (JDK 17: {install})"))
+    } else if has("Unsupported class file major version") {
+        Some(format!("the JDK is newer than this project's Gradle supports: set JAVA_HOME to JDK 17 ({install})"))
+    } else {
+        None
+    }
+}
+
 /// clang's, swiftc's, javac's and Bazel's `error:`, kotlinc's `e: `, Gradle's summary and the
 /// causes it lists (`> `), which its progress lines begin with too.
 fn is_error(line: &str) -> bool {
@@ -399,6 +422,23 @@ mod tests {
         let (apps, ipas) = bazel_apps(&files.map(PathBuf::from));
         assert_eq!(apps, [PathBuf::from("/o/App.app"), PathBuf::from("/o/a.apk")]);
         assert_eq!(ipas, [PathBuf::from("/o/App.ipa")]);
+    }
+
+    #[test]
+    fn a_gradle_build_without_a_jdk_it_can_use_says_which_to_install() {
+        let none =
+            "\nERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.\n\nPlease set the JAVA_HOME variable\n";
+        let stub = "The operation couldn\u{2019}t be completed. Unable to locate a Java Runtime.\nPlease visit http://www.java.com\n";
+        let advice = |out: &str| jdk_advice(out, false, false).unwrap_or_default();
+        assert!(advice(none).starts_with("Gradle found no JDK: install JDK 17, `sudo apt-get install"), "{}", advice(none));
+        assert!(jdk_advice(stub, false, true).unwrap().contains("brew install --cask temurin@17"));
+        assert!(jdk_advice(none, true, false).unwrap().contains("winget install"));
+        assert!(advice("ERROR: JAVA_HOME is set to an invalid directory: /nope").contains("names no JDK"));
+        assert!(
+            advice("   > Android Gradle plugin requires Java 17 to run. You are currently using Java 11.").contains("needs a newer JDK")
+        );
+        assert!(advice("> Unsupported class file major version 71").contains("newer than this project's Gradle"));
+        assert_eq!(jdk_advice("e: file:///p/Main.kt:3:9 Unresolved reference: nope", false, false), None);
     }
 
     #[test]
