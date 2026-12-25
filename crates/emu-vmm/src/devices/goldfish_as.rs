@@ -26,8 +26,8 @@
 //! A block can be freed while a host thread still copies into it for a process that was killed. The
 //! thread has it pinned ([`Pin`]), so it is held back, neither cleared nor handed out, until the
 //! thread is done. A copy can also be asked for before the free and look its address up after it, so
-//! every freed block is held back for [`FREED_WAIT`], where that lookup still finds it to pin. The
-//! clearing thread ends the delay; an allocation with no other space to take ends it early.
+//! every freed block is held back for [`FREED_WAIT`], where a lookup in that time still finds it to
+//! pin. The clearing thread ends the delay; an allocation with no other space to take ends it early.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -89,8 +89,11 @@ const CLEAR_CHUNK: u64 = 2 << 20;
 const HELD_WAIT: Duration = Duration::from_secs(1);
 
 /// How long a freed block is held back for copies asked for before the free, unless an allocation
-/// needs the space: time for a render thread on a loaded host to wake up. Meanwhile allocations take
-/// other space, so host memory peaks higher by at most what the guest frees in this time.
+/// needs the space. The renderer looks a copy's address up only when it decodes the command, after
+/// everything queued before it. A lookup within this time finds the block; a later one may find
+/// nothing there, or the block's next owner, which the copy then writes into. The time is a choice, not
+/// a measurement. Meanwhile allocations take other space, so host memory peaks higher by at most what
+/// the guest frees in this time.
 const FREED_WAIT: Duration = Duration::from_millis(100);
 
 /// Freed runs at least this long go back to the host instead of being zeroed in place.
@@ -222,8 +225,8 @@ struct State {
     freed_wait: Duration,
     /// How long allocations wait for blocks a host thread has pinned ([`HELD_WAIT`]).
     held_wait: Duration,
-    /// When they give up: set by the first that waits, cleared when a host thread's pin releases a
-    /// block. A pin that stays costs one wait, not one for each allocation.
+    /// When they give up: set by the first that waits, cleared when the last host thread lets go of a
+    /// freed block. A pin that stays costs one wait, not one for each allocation.
     held_until: Option<Instant>,
     /// Free and reading as zero: never handed out, or cleared since it was freed.
     clean: Extents,
@@ -276,6 +279,12 @@ impl State {
         let Some((_, block)) = self.recent.pop_front() else { return false };
         self.unpin(block);
         true
+    }
+
+    /// Whether `size` bytes might fit with every block held back released.
+    fn held_makes_room(&self, size: u64) -> bool {
+        let held: u64 = self.held.values().map(|b| b.size).sum();
+        held > 0 && self.clean.by_off.values().sum::<u64>() + held >= size
     }
 
     /// Ends the delays that are over by `now`, and says how long the next one has left.
@@ -412,7 +421,9 @@ impl Drop for Pin {
     fn drop(&mut self) {
         let mut s = self.shared.lock();
         let freed = s.unpin(self.block);
-        if freed {
+        // Only its delay still holds it: no host thread does.
+        let delayed = || s.held.get(&self.block).is_some_and(|b| b.pins == 1) && s.recent.iter().any(|&(_, block)| block == self.block);
+        if freed || delayed() {
             s.held_until = None;
         }
         drop(s);
@@ -529,8 +540,9 @@ impl GoldfishAddressSpace {
     /// Hands out `size` bytes, rounded up to guest pages, that read as zero: `(offset, size)`.
     /// Takes clean space when any fits. Otherwise it clears a dirty extent itself, or helps clear
     /// until merged space fits, always with the lock released. With nothing to clear it ends the delay
-    /// of freed blocks, oldest first, and then waits a while for the ones still pinned. The block is
-    /// `owner`'s. A reset while it is at that ends it with nothing: nobody is left to free the block.
+    /// of freed blocks, oldest first, and then waits a while for the ones still pinned; it does neither
+    /// when all of them wouldn't make room. The block is `owner`'s. A reset while it is at that ends it
+    /// with nothing: nobody is left to free the block.
     fn allocate<'a>(&'a self, mut s: Guard<'a>, size: u64, owner: Option<u32>) -> (Guard<'a>, Option<(u64, u64)>) {
         let Some(size) = size.max(1).checked_next_multiple_of(s.page_size) else { return (s, None) };
         let resets = s.resets;
@@ -559,7 +571,7 @@ impl GoldfishAddressSpace {
                     s.waiting += 1;
                 }
                 self.shared.cleared.wait(s).unwrap_or_else(PoisonError::into_inner)
-            } else if s.end_oldest_delay() {
+            } else if s.held_makes_room(size) && s.end_oldest_delay() {
                 s
             } else if let Some(left) = Self::held_wait_left(&mut s, size) {
                 #[cfg(test)]
@@ -579,8 +591,7 @@ impl GoldfishAddressSpace {
     /// by host threads once the delays have ended. `None` when it wouldn't fit with all of them
     /// released, or when the time for it has passed.
     fn held_wait_left(s: &mut State, size: u64) -> Option<Duration> {
-        let held: u64 = s.held.values().map(|b| b.size).sum();
-        if held == 0 || s.clean.by_off.values().sum::<u64>() + held < size {
+        if !s.held_makes_room(size) {
             return None;
         }
         let now = Instant::now();
@@ -595,7 +606,7 @@ impl GoldfishAddressSpace {
         if s.refused.is_power_of_two() {
             let bytes: u64 = s.used.values().chain(s.held.values()).map(|b| b.size).sum();
             eprintln!(
-                "emu: address space: no room for {size:#x} bytes: {} blocks and {} freed ones in use by the renderer or camera hold {} MiB, {} handles are open ({} refused so far)",
+                "emu: address space: no room for {size:#x} bytes: {} blocks and {} freed ones held back for the renderer or camera hold {} MiB, {} handles are open ({} refused so far)",
                 s.used.len(),
                 s.held.len(),
                 bytes >> 20,
@@ -1677,6 +1688,31 @@ pub(crate) mod tests {
         assert_eq!(block(&d, 0x3000), None);
         let s = d.shared.lock();
         assert_eq!((s.waiting, s.held_until), (0, None));
+        assert_eq!(s.recent.len(), 1, "and no delay ended for it");
+    }
+
+    #[test]
+    fn a_pin_dropped_during_the_delay_makes_a_wait_worth_it_again() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let area = Arc::new(GuestRam::new(AREA, 0x4000).expect("area"));
+        let d = GoldfishAddressSpace::build(mem, area.clone(), false);
+        {
+            let mut s = d.shared.lock();
+            (s.freed_wait, s.held_wait) = (Duration::from_secs(600), Duration::ZERO);
+        }
+        let blocks = Blocks::of(&area).expect("the area's device");
+        assert_eq!((block(&d, 0x2000), block(&d, 0x2000)), (Some(0), Some(0x2000)));
+        let _stuck = blocks.pin(AREA).expect("pinned");
+        assert!(unblock(&d, 0));
+        assert_eq!(block(&d, 0x2000), None, "waited in vain");
+        let (first, second) = (blocks.pin(AREA + 0x2000), blocks.pin(AREA + 0x2000));
+        assert!(first.is_some() && second.is_some());
+        assert!(unblock(&d, 0x2000));
+        drop(first);
+        assert!(d.shared.lock().held_until.is_some(), "still pinned");
+        drop(second);
+        let s = d.shared.lock();
+        assert_eq!((s.held_until, s.recent.len()), (None, 1), "only its delay holds it");
     }
 
     #[test]
