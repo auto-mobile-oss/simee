@@ -295,10 +295,12 @@ fn a_field_behind_the_keyboard_is_set_once_the_keyboard_is_gone() {
     let r = f.fill(fields);
     assert_eq!((&r["set"], f.news), (&json!(false), false), "{r}");
     assert_eq!(f.methods().iter().filter(|m| **m == "keyboard").count(), 1);
-    // A field further down is scrolled to: the keyboard isn't what hides it.
+    // A field further down is scrolled to first, as the keyboard isn't what hides it, and then it is.
     let mut f = Form { keyboard: Some(true), ..Form::default() };
-    f.fill(json!([{"selector": on("Name"), "value": "Ada"}, {"selector": on("Notes"), "value": "Ring"}]));
-    assert!(!f.methods().contains(&"keyboard"), "{:?}", f.methods());
+    let r = f.fill(json!([{"selector": on("Name"), "value": "Ada"}, {"selector": on("Notes"), "value": "Ring"}]));
+    assert_eq!((&r["set"], f.notes.as_str()), (&json!(true), "Ring"), "{r}");
+    let first = |method: &str| f.methods().iter().position(|m| *m == method);
+    assert!(first("swipe").is_some() && first("swipe") < first("keyboard"), "{:?}", f.methods());
 }
 
 #[test]

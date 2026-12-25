@@ -570,6 +570,11 @@ impl Form<'_> {
                         Ok(()) => {
                             frame = self.read()?;
                             if matches!(spot(&frame, &fields[first]), Ok(None)) {
+                                // Scrolled in, and behind the keyboard.
+                                if let Some(next) = self.without_keyboard(&frame, &unset)? {
+                                    frame = next;
+                                    continue;
+                                }
                                 let e = "it was scrolled to, but nothing of it can be pressed".to_owned();
                                 (first, Done { error: Some(e), ..Done::default() })
                             } else {
