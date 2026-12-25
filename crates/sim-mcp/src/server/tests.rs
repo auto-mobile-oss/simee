@@ -317,6 +317,7 @@ fn resources_are_listed_and_read() {
             "prefs-store",
             "sdk-events",
             "db-query",
+            "prototype-icons",
             "output"
         ]
     );
