@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `audio`
-- **Parameters:** `device, level(0-100); iOS: set?`
+- **Parameters:** `device, level(0-100); Android: stream?(music|ring|alarm); iOS: set?`
 
-Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on API 34, whose shell is refused)
+Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: a stream's volume index (stream, default music, what apps play on), the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on API 34, whose shell is refused)

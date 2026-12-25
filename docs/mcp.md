@@ -378,6 +378,7 @@ reverse):
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `inspect_ca` | Android, iOS (the host's simee inspection CA and the devices given it, read from simee's state directory; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
+| `media_session` | Android (over simee's own adb client or the `adb` binary; the sessions apps have open, a wait for a playback state, and transport keys, #2520) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |
 | `screenshot_compare`, `screen_compare` | Android, iOS (two PNG files, a named baseline and the live screen, two saved observe frames or a fresh capture of a device, compared on the host; need no device unless a source is `device`; not in the core toolset) |
 | `audio_transcribe` | Android, iOS (a WAV file on the host, such as a capture's `path`; needs no device; Whisper on candle, in a simee built with `--features transcribe`, the model fetched on first use; a task for a tasks-capable client) |
