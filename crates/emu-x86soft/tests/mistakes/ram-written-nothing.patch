@@ -1,0 +1,13 @@
+Found by: coherence device
+
+--- a/crates/emu-x86soft/src/smc.rs
++++ b/crates/emu-x86soft/src/smc.rs
+@@ -29,7 +29,7 @@ impl Code<'_> {
+     /// A device stored there, and nobody has told the guest yet. The length may be the guest's.
+     pub fn ram_written(&self, at: u64, len: u64) {
+         let stored = |at, len| {
+-            let removed = self.store(at, len, || ());
++            let removed = self.store(at, len * 0, || ());
+             if !removed.gone().is_empty() {
+                 self.settle(&removed, None);
+             }

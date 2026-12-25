@@ -14,9 +14,9 @@ leak-timeout = { period = "500ms", result = "fail" }
 filter = 'package(simee-emu-gfxstream) & test(=metal::tests::on_metal::a_color_buffer_heap_is_copied_into_a_bgra_surface_byte_for_byte)'
 success-output = "immediate"
 
-# Which instructions KVM runs itself differs from runner to runner, and with it what this test can compare (#4834).
+# Which instructions KVM runs itself differs from runner to runner, and with it what these tests can show (#4834).
 [[profile.default.overrides]]
-filter = 'package(simee-emu-x86diff) & test(=a_case_may_leave_any_cr0_and_cr4)'
+filter = 'package(simee-emu-x86diff) & (test(=a_case_may_leave_any_cr0_and_cr4) | test(=an_emulated_instruction_before_a_halt_is_marked) | test(=a_batch_of_plain_cases_runs_once))'
 success-output = "immediate"
 
 # The Chromium WHEP tests each start a MediaMTX and a headless Chromium and wait on real video: one

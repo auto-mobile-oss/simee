@@ -797,16 +797,34 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     FakeAdb { log: dir.join("adb.log") }
 }
 
-/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it,
-/// in whole seconds (`+%s.%N` prints no fraction: the host's `date` has no `%N`). Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
-const FAKE_DATE: &str = r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
+/// The host's time in milliseconds as `$now`, for [`FAKE_DATE`] and [`FAKE_CMD`]. A macOS whose `date` has
+/// no `%N` prints the letter; perl is there.
+macro_rules! fake_now {
+    () => {
+        r#"now=$(/bin/date +%s%N)
+case $now in
+  *N) now=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000');;
+  *) now=${now%??????};;
+esac
+"#
+    };
+}
+
+/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it, in
+/// milliseconds as a guest does: with whole seconds an unpark's step lands up to a second off, and a few
+/// cycles of park and unpark add up (#4406). Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
+const FAKE_DATE: &str = concat!(
+    fake_now!(),
+    r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
+t=$(( now + off ))
 case "$*" in
-  "+%s") echo $(( $(/bin/date +%s) + off ));;
-  "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
+  "+%s") echo $(( t / 1000 ));;
+  "+%s.%N") printf '%d.%03d000000\n' $(( t / 1000 )) $(( t % 1000 ));;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
 esac
-"#;
+"#
+);
 
 /// The guest's `settings` as an exec line runs it: `font_scale`, kept beside it (`null` until one
 /// is put, as a guest whose size was never changed answers); anything else fails loudly.
@@ -822,13 +840,18 @@ esac
 /// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); `uimode night
 /// [yes|no|auto]` sets and reads the night mode (`no` at first), kept in `night` beside it, as an
 /// API 36 guest answers; anything else fails loudly.
-const FAKE_CMD: &str = r#"case "$*" in
-  "alarm set-time "*) echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$(dirname "$0")/clock.offset"; echo true;;
+const FAKE_CMD: &str = concat!(
+    r#"case "$*" in
+  "alarm set-time "*)
+"#,
+    fake_now!(),
+    r#"echo $(( $3 - now )) > "$(dirname "$0")/clock.offset"; echo true;;
   "uimode night") echo "Night mode: $(cat "$(dirname "$0")/night" 2>/dev/null || echo no)";;
   "uimode night yes"|"uimode night no"|"uimode night auto") echo "$3" > "$(dirname "$0")/night"; echo "Night mode: $3";;
   *) echo "fake cmd: unhandled: $*" >&2; exit 2;;
 esac
-"#;
+"#
+);
 
 /// A fake adb in a fresh SDK under `/tmp` (one per call), for tests of calls that go through adb
 /// alone. Dropping it removes the SDK.
@@ -898,7 +921,7 @@ impl FakeAdb {
 
     /// Puts the fake guest's `date` `secs` ahead of the host's, as a guest whose clock drifted.
     pub fn guest_clock_offset(&self, secs: i64) {
-        std::fs::write(self.log.with_file_name("shims").join("clock.offset"), format!("{secs}\n")).expect("clock.offset");
+        std::fs::write(self.log.with_file_name("shims").join("clock.offset"), format!("{}\n", secs * 1000)).expect("clock.offset");
     }
 
     /// Android Auto on the phone at `version` (`None`: not installed), as `dumpsys package` says.

@@ -191,11 +191,12 @@ How `devices` is applied:
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
 `simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?}` and answers, beside
-the device, `mcp: {url, token_file, expires_at_ms}`. The file (0600, in `mcp-sessions/` under the
+the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
 - reaches **that session's device only**: the policy's guard refuses every other device and
-  hides it from `devices`; a call that names no `device` goes to the session's;
+  hides it from `devices`; a call that names no `device` goes to the session's, with the session's `owner`,
+  so it keeps the session;
 - serves **no fleet or lifecycle tool**: `create`, `delete`, `clone`, `import`, `rename`, `erase`,
   `boot_many`, `reclaim`, `device_lease`, and every `tooling_*`, `farm_*`, `pool*`, `session*`,
   `golden_*`, `camera_*`, `link*` and `storage*` tool, which neither `tools/list` shows nor
@@ -204,7 +205,8 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
 - **narrows and never widens**: it starts from the server's default policy (read-only, confirmations
   and admission stay), and `session_open` is refused when that policy doesn't allow the device;
 - **ends** at `session_close` (revoked before the device is reset, so a failed reset can't leave it
-  alive), when the lease ends, or when the server stops. It then gets `401`, the MCP sessions it
+  alive), when the session ends (the server heartbeats it, so that is 2 minutes after the token's last tool
+  call), or when the server stops. It then gets `401`, the MCP sessions it
   opened end, and the file is removed.
 
 The result names the file and never the token, so the token stays out of tool results and the
@@ -212,8 +214,7 @@ audit log, and it is compared in constant time with every live token. `mcp` is r
 with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API and stdio, and for a lease renewed after `session_open`
-(the token ends at the lease's first end), and no CLI flag for the toolsets' default.
+Not yet: over the unix-socket API and stdio, and no CLI flag for the toolsets' default.
 
 ### Who a client is
 

@@ -1,0 +1,13 @@
+Found by: mmstress mappings_change_while_others_use_them
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -147,7 +147,7 @@ impl Blocks for Found<'_, '_> {
+         }
+         let Some(memory) = bus.memory.page(frame) else { return Filled::No };
+         let cache = &self.code.translator.cache;
+-        let mut writable = page.writable && page.dirty;
++        let mut writable = page.writable;
+         // No block comes from anything else (`Vcpu::make`), so nobody has to know of stores there.
+         let watched = writable && bus.memory.is_ram(frame);
+         let mut inserted = false;

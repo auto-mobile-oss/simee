@@ -37,6 +37,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg(boots)]
+mod renderer_check;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod report_console;
 #[cfg(test)]
@@ -44,7 +46,10 @@ mod sdk_root;
 #[cfg(soft)]
 mod software;
 mod stock_console;
-#[cfg(hv_hvf)]
+// The driver probes are Apple silicon's; every host that boots runs its load check on this module's
+// child runner (`renderer_check`).
+#[cfg(boots)]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 mod vkprobe;
 
 #[cfg(windows)]
@@ -494,6 +499,13 @@ fn real_main() -> Result<ExitCode> {
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.
     raise_nofile();
+    // Internal: `emu -probe-load <lib64>` (see renderer_check.rs).
+    #[cfg(boots)]
+    if let [_, flag, lib64] = raw.as_slice()
+        && flag == renderer_check::FLAG
+    {
+        renderer_check::child(std::path::Path::new(lib64));
+    }
     // Internal: `emu -probe-vulkan <lib64>`, `emu -probe-kosmickrisp <lib64>` and
     // `emu -warm-renderer <lib64>` (see vkprobe.rs).
     #[cfg(hv_hvf)]
@@ -634,8 +646,27 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = opts.load(env, name)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    let plan = instance::BootPlan::new(&avd, opts, renderer);
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut no_board = None::<String>;
+    #[cfg(soft)]
+    if let Some(board) = &mut plan.x86_board {
+        match software::x86_board(opts.accel) {
+            Ok((picked, needs)) => {
+                *board = picked;
+                if let Some(needs) = needs {
+                    eprintln!("emu: note: this AVD can't boot here yet: {needs}");
+                }
+            }
+            Err(why) => no_board = Some(why),
+        }
+    }
     print!("{plan}");
+    if let Some(why) = &no_board {
+        eprintln!("emu: {why}");
+    }
     let missing = plan.missing();
     for path in &missing {
         eprintln!("emu: missing {}", path.display());
@@ -647,19 +678,23 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     if let Some(why) = &unsupported {
         eprintln!("emu: {why}");
     }
-    // The boot itself would refuse the image; `-no-renderer` boots it short of the home screen.
+    // The boot itself would refuse the image, or a renderer that isn't the one asked for by name;
+    // `-no-renderer` boots it short of the home screen.
     let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
         .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
-        .flatten();
+        .flatten()
+        .or_else(|| instance::named_source_refusal(&avd, opts).filter(|_| cfg!(boots)));
     if let Some(why) = &no_gl {
         eprintln!("emu: {why}");
     }
-    Ok(if missing.is_empty() && unsupported.is_none() && no_gl.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let boots = missing.is_empty() && unsupported.is_none() && no_gl.is_none() && no_board.is_none();
+    Ok(if boots { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// What can boot a guest, for the hosts that can't.
 #[cfg(not(boots))]
-const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux";
+const NO_BOOT: &str =
+    "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM, or in QEMU without it)";
 /// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
 #[cfg(all(not(boots), target_os = "macos"))]
 const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";
@@ -857,7 +892,7 @@ fn boot(
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
-    let inst = instance::Instance::prepare(&avd, opts)?;
+    let inst = instance::Instance::prepare(&avd, opts, false)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
