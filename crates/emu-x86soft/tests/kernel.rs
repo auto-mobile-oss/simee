@@ -43,12 +43,10 @@ impl Wire {
 }
 
 impl Inject for Wire {
-    fn inject(&self, irq: Interrupt) {
+    fn inject(&self, irq: Interrupt) -> bool {
         let Interrupt { vector, dest, logical, delivery, level } = irq;
         let message = Message { vector, dest, logical, delivery: delivery.bits(), level };
-        if let Some(machine) = self.machine() {
-            machine.interrupt(message);
-        }
+        self.machine().is_some_and(|machine| machine.interrupt(message))
     }
 }
 

@@ -494,6 +494,8 @@ impl<'a> Bus<'a> {
         let removed = code.store(at, len as u64, write);
         if !removed.gone().is_empty() {
             self.taken_away(&removed);
+        } else if code.translator.cache.watched(at & !(PAGE as u64 - 1)) != 0 {
+            self.counters.beside_code += 1;
         }
     }
 

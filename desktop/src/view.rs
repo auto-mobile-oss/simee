@@ -1348,7 +1348,8 @@ pub(crate) mod sheet_pixels {
             }
         }
         let mut px = vec![0u8; size.0 as usize * size.1 as usize * 4];
-        let scene = Scene::new(&instances, &rt.text.atlas, &rt.images, size, rt.clear_color());
+        // A scrolled list's rows carry their offset and clip in the frame's spatial nodes.
+        let scene = Scene::new(&instances, &rt.text.atlas, &rt.images, size, rt.clear_color()).spatial_nodes(rt.spatial_nodes());
         paint(&scene, &mut Target::new(&mut px, size.0, size.1), 1).unwrap_or_else(|why| panic!("the CPU painter can't: {why:?}"));
         px
     }

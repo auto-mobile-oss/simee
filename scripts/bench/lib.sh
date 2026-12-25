@@ -214,6 +214,31 @@ bench_load_json() {
   printf '%s}\n' "$out"
 }
 
+# bench_burn_start N: N CPU burners (one `yes` each, a core apiece), tracked and in BENCH_BURNERS,
+# and a wait: they reach the 1-minute load slowly. bench_burn_stop stops them; so does the exit.
+BENCH_BURNERS=()
+bench_burn_start() {
+  local i
+  for ((i = 0; i < $1; i++)); do
+    # A non-interactive shell starts a background job with SIGINT ignored, and bench_stop_pid's
+    # SIGINT would then wait out its grace on each burner: put SIGINT back first. Not with bash's
+    # `trap - INT`, which can't undo a SIGINT ignored when this script started (run in the
+    # background, as script-tests.sh runs its tests): python resets it, then becomes `yes`.
+    python3 -I -c 'import os, signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("yes", ["yes"])' >/dev/null &
+    BENCH_BURNERS+=("$!")
+    bench_track $! yes
+  done
+  [ "$1" -gt 0 ] && sleep "${BENCH_LOAD_RAMP:-30}"
+  return 0
+}
+bench_burn_stop() {
+  local p
+  for p in ${BENCH_BURNERS[@]+"${BENCH_BURNERS[@]}"}; do bench_stop_pid "$p" 5; done
+  BENCH_BURNERS=()
+}
+
 # bench_load_start [KEY=N...]: (empty arguments are skipped) with --load, starts its burners (tracked; stopped on exit), records
 # the load (BENCH_LOAD, with the script's own background as KEY=N, e.g. clones=2) and takes the
 # host record's start again, so it reads the host under the load the run measures in. Without
@@ -225,18 +250,7 @@ bench_load_start() {
   for i in "$@"; do [ -z "$i" ] || pairs+=("$i"); done
   BENCH_LOAD=$(bench_load_json "$BENCH_LOAD_BURN" ${pairs[@]+"${pairs[@]}"}) || bench_die "bad load description: $*"
   export BENCH_LOAD
-  for ((i = 0; i < BENCH_LOAD_BURN; i++)); do
-    # A non-interactive shell starts a background job with SIGINT ignored, and bench_stop_pid's
-    # SIGINT would then wait out its grace on each burner: put SIGINT back first. Not with bash's
-    # `trap - INT`, which can't undo a SIGINT ignored when this script started (run in the
-    # background, as script-tests.sh runs its tests): python resets it, then becomes `yes`.
-    python3 -I -c 'import os, signal
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-os.execvp("yes", ["yes"])' >/dev/null &
-    bench_track $! yes
-  done
-  # The burners reach the 1-minute load slowly; give them a while before the host is recorded.
-  [ "$BENCH_LOAD_BURN" -gt 0 ] && sleep "${BENCH_LOAD_RAMP:-30}"
+  bench_burn_start "$BENCH_LOAD_BURN"
   python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-start.json"
   bench_log "busy host on purpose: $BENCH_LOAD, 1-minute load $(load1)"
 }

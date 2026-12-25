@@ -321,11 +321,7 @@ impl Machine {
     pub fn ram_written(&self, at: u64, len: u64) {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
         let Some(code) = self.inner.code() else { return };
-        // The length may be the guest's.
-        for (at, len) in self.inner.memory.overlap(at, len) {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        code.ram_written(at, len);
     }
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
@@ -379,6 +375,10 @@ pub struct Counters {
     pub polls_taken: u64,
     pub invalidated: u64,
     pub watched_writes: u64,
+    /// Stores to a page that holds code, but not to a line that does.
+    pub beside_code: u64,
+    /// How often translated code was let make one itself. Then it did, unless its own block was gone meanwhile.
+    pub let_through: u64,
     pub return_misses: u64,
     pub evictions: u64,
     /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.
