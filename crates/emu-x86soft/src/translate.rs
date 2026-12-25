@@ -282,7 +282,7 @@ impl Vcpu<'_> {
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if (std::mem::take(&mut self.ahead.missed) || first)
-            && let Some(id) = code.translator.cache.page(&place.key)
+            && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block))
         {
             enter_page(area, &place, id, block);
         }
