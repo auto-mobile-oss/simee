@@ -169,6 +169,7 @@ pub(crate) fn intercept(
         let _ = client.shutdown(Shutdown::Both);
         return;
     };
+    let _relay = s.open_relay(&host, &client, &up_tcp);
     let limit = ins.body_limit;
     let watcher: Box<dyn Watcher> = match chosen.as_deref() {
         Some(b"h2") => Box::new(crate::h2::H2::new(limit).with_budget(s.budget.clone())),
