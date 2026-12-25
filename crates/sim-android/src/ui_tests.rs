@@ -1426,7 +1426,7 @@ case "$1" in
         if [ -f "$D/proberr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
       *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
-      "tr "*)
+      "cat /proc/"*)
         n=$(( $(cat "$D/alives" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/alives"
         if [ "$(cat "$D/alive.$n" 2>/dev/null)" = ERR ]; then exit 1; fi
         cat "$D/alive" 2>/dev/null ;;
