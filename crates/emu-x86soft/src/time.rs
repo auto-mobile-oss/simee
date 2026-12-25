@@ -20,6 +20,8 @@ use crate::Clock;
 pub(crate) const NEVER: u64 = u64::MAX;
 /// How long the board's own clock is trusted to go at its rate: it may be stopped, and go on, at any time.
 const RECHECK: Duration = Duration::from_millis(1);
+/// How long the host's counter is: its rate was measured, and it may go on while the host sleeps and an `Instant` doesn't.
+const LONGEST: Duration = Duration::from_secs(1);
 
 /// The machine's counter.
 pub(crate) struct Source {
@@ -51,7 +53,7 @@ impl Source {
         }
     }
 
-    /// The counter, which never goes back.
+    /// The counter. See [`Clock::now`] for when it goes back.
     pub fn now(&self) -> u64 {
         self.clock.now().unwrap_or_else(|| self.counter.now())
     }
@@ -73,7 +75,7 @@ impl Source {
         }
     }
 
-    /// How long until the counter is at `when`; `None` for [`NEVER`].
+    /// How long to wait before looking again whether the counter is at `when`; `None` for [`NEVER`].
     pub fn until(&self, when: u64) -> Option<Duration> {
         if when == NEVER {
             return None;
@@ -82,10 +84,10 @@ impl Source {
         let left = when.saturating_sub(own.unwrap_or_else(|| self.counter.now()));
         let ns = (u128::from(left) * 1_000_000_000).div_ceil(self.hz.into());
         let left = Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX));
-        Some(if own.is_some() { left.min(RECHECK) } else { left })
+        Some(left.min(if own.is_some() { RECHECK } else { LONGEST }))
     }
 
-    /// The same as a moment, for a wait. `None` also for one further away than an `Instant` goes.
+    /// The same as a moment, for a wait.
     pub fn moment(&self, when: u64) -> Option<Instant> {
         self.until(when).and_then(|left| Instant::now().checked_add(left))
     }
@@ -269,6 +271,14 @@ mod tests {
         assert_eq!(s.until(NEVER), None);
         hand.0.store(2000, SeqCst);
         assert_eq!(s.until(1500), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_long_wait_is_looked_at_again() {
+        let s = source(1_000_000_000);
+        assert_eq!(s.until(u64::MAX - 1), Some(LONGEST));
+        assert!(s.until(s.now() + 500_000_000).is_some_and(|left| left < LONGEST));
+        assert_eq!(s.until(NEVER), None);
     }
 
     #[test]

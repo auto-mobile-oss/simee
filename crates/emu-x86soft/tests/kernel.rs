@@ -149,7 +149,7 @@ fn boot(engine: Engine, expect: &[&str], patience: Duration) -> Vec<Duration> {
     let model = host_model(40);
     let machine = Machine::new(Config { cpus: 1, ram, model, engine, code_cache: 128 << 20, clock: Arc::new(Hosts) }).expect("a machine");
     wire.0.set(Arc::downgrade(&machine)).expect("set once");
-    machine.set_boot_state(state(&loaded.entry));
+    machine.set_boot_state(state(&loaded.entry)).expect("before it runs");
 
     let begin = Instant::now();
     let mut found = vec![None; expect.len()];
