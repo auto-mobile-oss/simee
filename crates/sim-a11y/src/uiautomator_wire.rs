@@ -83,6 +83,8 @@ pub fn split_read(text: &str) -> Printed {
         None => (text, text),
     };
     let mut out = Printed { xml: xml.to_owned(), window, ..Printed::default() };
+    // What a dump that failed said: the lines that aren't the other commands' answers.
+    let mut said = Vec::new();
     let (mut size, mut override_size, mut density, mut override_density) = (None, None, None, None);
     for line in head.lines().map(str::trim) {
         if let Some(v) = line.strip_prefix("Physical size:") {
@@ -100,10 +102,15 @@ pub fn split_read(text: &str) -> Printed {
             && s >= 0.0
         {
             out.uptime_ms = Some((s * 1000.0).round() as u64);
+        } else if !line.is_empty() {
+            said.push(line);
         }
     }
     out.size = override_size.or(size);
     out.density = override_density.or(density);
+    if start.is_none() {
+        out.xml = said.join("\n");
+    }
     out
 }
 
