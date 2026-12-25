@@ -9,16 +9,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use emu_x86cache::{Block, PageId};
-use emu_x86cpu::{CodeMode, CpuState, offset};
+use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
 use emu_x86dec::{Feature, Model};
-use emu_x86gen::{Key, area};
+use emu_x86gen::{Key, Tally, area};
 use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
+use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
@@ -66,6 +67,16 @@ pub(crate) mod own {
     pub const X87_TRACKED: usize = RUNTIME + 0x8c;
     /// The host's x87 control word, when the CPU has the guest's. 2 bytes.
     pub const HOST_CW: usize = RUNTIME + 0x90;
+    /// The flags that SYSCALL leaves on.
+    pub const SYSCALL_KEEPS: usize = RUNTIME + 0x98;
+    /// The first half of CS and of SS after it, and after a 64-bit SYSRET.
+    pub const SYSCALL_CS: usize = RUNTIME + 0xa0;
+    pub const SYSRET_CS: usize = RUNTIME + 0xb0;
+    /// The miss stub has put something in `area::BOTH_TLB`. A byte, of 4 that are cleared.
+    pub const BOTH: usize = RUNTIME + 0xc0;
+    /// Seven words that the stub for `rep movs` keeps registers in.
+    pub const KEEP: usize = RUNTIME + 0xc8;
+    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -113,13 +124,11 @@ impl Remote {
     /// What the caller stored before is seen by the vCPU after [`Area::take_requests`] returns the bits.
     pub fn request(&self, bits: u32) {
         assert!(bits & RESERVED_REQUESTS == 0, "request bits {bits:#x} are the runtime's");
-        let word = self.pages.word();
-        word.fetch_or(bits, Ordering::SeqCst);
-        // Dekker's pattern with `Area::wait`, all SeqCst: it stores `asleep` and then has the kernel compare
-        // the word; this stores the word and then loads `asleep`. One of the two sees the other.
-        if self.pages.asleep.load(Ordering::SeqCst) {
+        let bell = self.pages.bell();
+        bell.set(bits);
+        if bell.is_asleep() {
             // SAFETY: wakes waiters on a word that lives as long as `pages`.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
         }
     }
 
@@ -161,7 +170,7 @@ impl Remote {
 }
 
 impl Pages {
-    fn new() -> Result<Pages, Error> {
+    pub(crate) fn new() -> Result<Pages, Error> {
         let os = |e| Error::Os("mapping a vCPU's area", e);
         let own = area::LEN - area::USER;
         let file = memfd(c"simee-vcpu", 0, area::USER + VIEWS * own).map_err(os)?;
@@ -186,6 +195,10 @@ impl Pages {
         self.space.ptr().wrapping_add(i * area::LEN)
     }
 
+    fn bell(&self) -> Doorbell<'_> {
+        Doorbell { word: self.word(), asleep: &self.asleep, silent: RESERVED_REQUESTS }
+    }
+
     /// The request word, always at its address in the first view: a private futex is known by its address.
     fn word(&self) -> &AtomicU32 {
         // SAFETY: 4 aligned bytes of the shared pages, mapped as long as `self`. Everybody uses them atomically;
@@ -203,10 +216,10 @@ impl Pages {
 #[derive(Debug)]
 struct CodePages {
     /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
-    page: Box<[u64; 1024]>,
+    page: Box<[u64; area::PAGES]>,
     any: bool,
-    /// Some are pieces of a larger page.
-    pieces: bool,
+    /// The size of the largest guest page that some are pieces of.
+    largest: emu_x86walk::Size,
     /// Some aren't global.
     local: bool,
     /// The jump cache has entries.
@@ -215,7 +228,7 @@ struct CodePages {
 
 impl CodePages {
     fn new() -> CodePages {
-        CodePages { page: Box::new([0; 1024]), any: false, pieces: false, local: false, jumps: false }
+        CodePages { page: Box::new([0; area::PAGES]), any: false, largest: emu_x86walk::Size::Small, local: false, jumps: false }
     }
 }
 
@@ -265,12 +278,17 @@ pub struct Area {
     next_space: u16,
     pcid: u16,
     kernel: CodePages,
+    /// See [`Area::views_with_both`].
+    both: u32,
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
+    /// What [`Area::learn_calls`] last went by.
+    calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    pub(crate) mark: Mark,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -323,10 +341,13 @@ impl Area {
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
+            both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
+            calls: None,
             here: Box::new(here),
             code: 0,
+            mark: Mark::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -335,6 +356,7 @@ impl Area {
         }
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
+        area.hold_interrupt(true);
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
@@ -431,21 +453,17 @@ impl Area {
 
     /// Takes the bits of the request word that others set, and clears them.
     pub fn take_requests(&mut self) -> u32 {
-        // Acquire, with `request`'s store: what was written before the request is seen after this.
-        self.pages.word().fetch_and(RESERVED_REQUESTS, Ordering::SeqCst) & !RESERVED_REQUESTS
+        // What was written before the request is seen after this.
+        self.pages.bell().take()
     }
 
     /// Waits until a request bit is set or `until`.
     pub fn wait(&mut self, until: Option<Instant>) {
-        let word = self.pages.word();
-        self.pages.asleep.store(true, Ordering::SeqCst);
-        loop {
-            // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
-            // is outside translated code, and looks for orders on its way in.
-            let seen = word.load(Ordering::SeqCst);
-            if seen & !RESERVED_REQUESTS != 0 {
-                break;
-            }
+        let bell = self.pages.bell();
+        bell.lie_down();
+        // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
+        // is outside translated code, and looks for orders on its way in.
+        while let Some(seen) = bell.look() {
             let left = until.map(|u| u.saturating_duration_since(Instant::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 break;
@@ -453,13 +471,11 @@ impl Area {
             let time = left
                 .map(|l| libc::timespec { tv_sec: l.as_secs().try_into().unwrap_or(libc::time_t::MAX), tv_nsec: l.subsec_nanos().into() });
             let time = time.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            // Sleeps only if the word still holds `seen`, which the kernel compares after it has queued this thread
-            // for a wake: a request between the load and the sleep isn't lost. Every way back, a
-            // signal's included, goes round again.
+            // Sleeps only if the word still holds `seen`. Every way back, a signal's included, goes round again.
             // SAFETY: a wait on a live word, with a time that outlives the call or none.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
         }
-        self.pages.asleep.store(false, Ordering::SeqCst);
+        bell.get_up();
     }
 
     /// Before translated code runs: does what others left to do. True when somebody wants the vCPU for
@@ -480,6 +496,8 @@ impl Area {
             if orders.forget {
                 self.clear_jumps();
                 self.reset_returns();
+                // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
+                self.mark.wanted = true;
             }
         }
         self.adopt(memory.stamp());
@@ -512,6 +530,8 @@ impl Area {
             }
         };
         self.views[view].used = self.clock;
+        // For the view it is about.
+        self.views_with_both();
         self.view = view;
         enter::set_gs(self.base());
     }
@@ -657,6 +677,11 @@ impl Area {
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
         let va = slot.va();
+        let mut both = self.views_with_both();
+        while both != 0 {
+            self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
+            both &= both - 1;
+        }
         if slot.has(flag::KERNEL) {
             self.drop_first(self.view, area::KERNEL_TLB, va);
         } else {
@@ -692,6 +717,7 @@ impl Area {
         self.clear_tlb(self.view, area::KERNEL_TLB);
         for view in 0..VIEWS {
             self.clear_tlb(view, area::USER_TLB);
+            self.clear_both(view);
         }
         for which in 0..2 {
             self.empty_kept(which);
@@ -735,7 +761,24 @@ impl Area {
 
     fn clear_view(&mut self, view: usize) {
         self.clear_tlb(view, area::USER_TLB);
+        self.clear_both(view);
         self.clear_code(Some(view));
+    }
+
+    /// The views whose [`area::BOTH_TLB`] has entries, a bit each. The miss stub notes only that it filled the current one's.
+    fn views_with_both(&mut self) -> u32 {
+        if self.get32(own::BOTH) != 0 {
+            self.put32(own::BOTH, 0);
+            self.both |= 1 << self.view;
+        }
+        self.both
+    }
+
+    fn clear_both(&mut self, view: usize) {
+        if self.views_with_both() & 1 << view != 0 {
+            self.clear_tlb(view, area::BOTH_TLB);
+            self.both &= !(1 << view);
+        }
     }
 
     fn clear_tlb(&mut self, view: usize, table: usize) {
@@ -790,26 +833,30 @@ impl Area {
         if old != 0 && (old != page | flags || self.page_number(table, slot) != id.0) {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
-            self.drop_jumps(table, |va| (va ^ old) & PAGE_MASK == 0);
+            self.drop_jumps(table, old & PAGE_MASK);
         }
         let code = self.code_pages(table);
         code.page[slot] = page | flags;
         code.any = true;
-        code.pieces |= flags & (flag::LARGE | flag::HUGE) != 0;
+        code.largest = match (piece_of(flags), code.largest) {
+            (emu_x86walk::Size::Huge, _) | (_, emu_x86walk::Size::Huge) => emu_x86walk::Size::Huge,
+            (emu_x86walk::Size::Large, _) => emu_x86walk::Size::Large,
+            (emu_x86walk::Size::Small, largest) => largest,
+        };
         code.local |= flags & flag::GLOBAL == 0;
         self.put_page_number(table, slot, id.0);
     }
 
     fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {
         let (view, pages, _) = self.code_tables(table);
-        assert!(slot < 1024);
+        assert!(slot < area::PAGES);
         // SAFETY: as in `put_page_number`.
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().read() }
     }
 
     fn put_page_number(&mut self, table: Option<usize>, slot: usize, id: u32) {
         let (view, pages, _) = self.code_tables(table);
-        assert!(slot < 1024);
+        assert!(slot < area::PAGES);
         // SAFETY: 4 aligned bytes in the table of page numbers, which only this thread uses.
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().write(id) }
     }
@@ -829,10 +876,42 @@ impl Area {
             return;
         }
         self.code_pages(table).jumps = true;
+        self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
+    }
+
+    /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
+    pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
+        let (view, _, jumps) = self.code_tables(self.table_for(mode));
+        let at = jumps + area::jump_offset(va);
+        // SAFETY: the 16 bytes of an entry, in a view of the area that only this thread uses.
+        let [tag, block] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
+    }
+
+    /// Why the jump cache has no block for `va` in `mode`, for a count.
+    pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
+        let table = self.table_for(mode);
+        let (view, _, jumps) = self.code_tables(table);
+        let at = jumps + area::jump_offset(va);
+        // SAFETY: as in `jump`.
+        let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        let code = table.map_or(&self.kernel, |view| &self.views[view].code);
+        let page = code.page[area::page_offset(va) / 4];
+        if page != 0 && (page ^ va) & PAGE_MASK != 0 {
+            "no jump: another page has its page's place"
+        } else if tag == va {
+            "no jump: it is there for another mode"
+        } else if tag != empty_jump(area::jump_offset(va) / 16) {
+            "no jump: another address has its place"
+        } else if page == 0 {
+            "no jump: an empty place, and its page has no number"
+        } else {
+            "no jump: an empty place"
+        }
     }
 
     /// Drops the numbers of the pages `va` is in the same guest page as.
@@ -841,46 +920,43 @@ impl Area {
         if !code.any {
             return;
         }
-        let first = area::page_offset(va) / 4;
-        let range = if code.pieces { 0..1024 } else { first..first + 1 };
+        // Neighbors are side by side, so the pieces of a page are too.
+        let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
+        let first = (area::page_offset(va) / 4) & !(pieces - 1);
+        let range = first..first + pieces;
         for slot in range {
             let entry = self.code_pages(table).page[slot];
-            let size = if entry & flag::HUGE != 0 {
-                emu_x86walk::Size::Huge
-            } else if entry & flag::LARGE != 0 {
-                emu_x86walk::Size::Large
-            } else {
-                emu_x86walk::Size::Small
-            };
             let goes = entry != 0
-                && (entry ^ va) & !emu_x86walk::offset_mask(size) & PAGE_MASK == 0
+                && (entry ^ va) & !emu_x86walk::offset_mask(piece_of(entry)) & PAGE_MASK == 0
                 && if entry & flag::GLOBAL != 0 { global } else { mine };
             if goes {
                 self.code_pages(table).page[slot] = 0;
                 self.put_page_number(table, slot, 0);
-                self.drop_jumps(table, |jump| (jump ^ entry) & PAGE_MASK == 0);
+                self.drop_jumps(table, entry & PAGE_MASK);
             }
         }
     }
 
-    fn drop_jumps(&mut self, table: Option<usize>, goes: impl Fn(u64) -> bool) {
+    /// Drops the jumps to addresses in `page`.
+    fn drop_jumps(&mut self, table: Option<usize>, page: u64) {
         if !self.code_pages(table).jumps {
             return;
         }
         let (view, _, jumps) = self.code_tables(table);
-        for i in 0..1024 {
-            let at = jumps + 16 * i;
+        for line in 0..area::JUMPS_IN_PAGE as u64 {
+            let entry = area::jump_offset(page + 16 * line);
+            let at = jumps + entry;
             // SAFETY: an entry's address, in a view of the area that only this thread uses.
             let va = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
-            if goes(va) {
-                self.put_in(view, at, empty_jump(i));
+            if (va ^ page) & PAGE_MASK == 0 {
+                self.put_in(view, at, empty_jump(entry / 16));
             }
         }
     }
 
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
-        self.zero(view, jumps, 1024 * 16);
+        self.zero(view, jumps, area::JUMPS * 16);
         self.put_in(view, jumps, empty_jump(0));
         self.code_pages(table).jumps = false;
     }
@@ -913,10 +989,10 @@ impl Area {
             return;
         }
         let (view, pages, _) = self.code_tables(table);
-        self.zero(view, pages, 1024 * 4);
+        self.zero(view, pages, area::PAGES * 4);
         let code = self.code_pages(table);
         code.page.fill(0);
-        (code.any, code.pieces, code.local) = (false, false, false);
+        (code.any, code.largest, code.local) = (false, emu_x86walk::Size::Small, false);
     }
 
     /// Empties the stack of return addresses: a `ret` then looks its target up.
@@ -924,9 +1000,58 @@ impl Area {
         self.put(own::RETURN_SP, self.here.top as u64);
     }
 
+    /// Whether an interrupt waits for RFLAGS.IF: then the interpreter runs the STI or SYSRET that sets it. Until this is first called
+    /// one may.
+    pub fn hold_interrupt(&mut self, waits: bool) {
+        self.put(area::HELD_FLAGS, rflags::TF | rflags::AC | if waits { rflags::IF } else { 0 });
+    }
+
+    /// Works out what SYSCALL and SYSRET do, when a register that decides it has changed (SDM 2B, SYSCALL and SYSRET).
+    pub(crate) fn learn_calls(&mut self) {
+        let s = self.registers();
+        let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
+        if self.calls == Some(from) {
+            return;
+        }
+        let there = s.in_long_mode() && s.msr.efer & efer::SCE != 0;
+        // The mode is the one without RFLAGS.AC. SYSRET looks for that itself.
+        let enters = there && s.msr.sfmask & rflags::AC != 0 && (s.msr.lstar as i64) << 16 >> 16 == s.msr.lstar as i64;
+        let keeps = rflags::DEFINED & !(rflags::RF | s.msr.sfmask);
+        // SYSCALL takes STAR's RPL out of CS alone.
+        let (kernel, user) = ((s.msr.star >> 32) as u16, (s.msr.star >> 48) as u16 | 3);
+        let mut then = s.clone();
+        then.rflags &= !rflags::AC;
+        for (on, mode, at, code, stack) in [
+            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel & !3, kernel.wrapping_add(8)),
+            (there, area::SYSRET_MODE, own::SYSRET_CS, user.wrapping_add(16), user.wrapping_add(8)),
+        ] {
+            // CS's RPL is the CPL.
+            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (code & 3) << 5, limit: u32::MAX, base: 0 };
+            // 64-bit code, and data that may be written.
+            (then.seg[seg::CS], then.seg[seg::SS]) = (flat(code, 0xa09b), flat(stack, 0xc093));
+            self.put(mode, if on { then.code_mode().0.into() } else { 0 });
+            for (at, n) in [(at, seg::CS), (at + 8, seg::SS)] {
+                let s = &then.seg[n];
+                self.put(at, u64::from(s.selector) | u64::from(s.attrs) << 16 | u64::from(s.limit) << 32);
+            }
+        }
+        self.put(own::SYSCALL_KEEPS, keeps);
+        self.calls = Some(from);
+    }
+
     /// How often a TLB check of translated code failed.
     pub fn misses(&self) -> u64 {
         self.get(own::MISSES)
+    }
+
+    /// How often its CPU serialized before it went into translated code.
+    pub fn serialized(&self) -> Serialized {
+        self.mark.done
+    }
+
+    /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
+    pub fn tally(&self, what: Tally) -> u64 {
+        self.get(area::TALLY + 8 * what as usize)
     }
 
     /// Pushes a return address on the return stack, as a `call` in translated code would.
@@ -956,6 +1081,17 @@ fn empty_jump(i: usize) -> u64 {
     if i == 0 { ELSEWHERE } else { 0 }
 }
 
+/// The size of the guest page that one of [`CodePages::page`] is a piece of.
+fn piece_of(page: u64) -> emu_x86walk::Size {
+    if page & flag::HUGE != 0 {
+        emu_x86walk::Size::Huge
+    } else if page & flag::LARGE != 0 {
+        emu_x86walk::Size::Large
+    } else {
+        emu_x86walk::Size::Small
+    }
+}
+
 fn flags_of(entry: Entry) -> u64 {
     let page = &entry.page;
     let whose = if page.user { flag::USER } else { flag::KERNEL };
@@ -967,8 +1103,8 @@ fn flags_of(entry: Entry) -> u64 {
     whose | size | if page.global { flag::GLOBAL } else { 0 }
 }
 
-const _: () =
-    assert!(own::X87_INITIAL + own::X87_SIZE <= area::KERNEL_TLB && own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
+const _: () = assert!(own::X87_INITIAL + own::X87_SIZE <= area::TALLY && area::TALLY + 8 * Tally::ALL.len() <= area::KERNEL_TLB);
+const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
 
 #[cfg(test)]
 mod tests {

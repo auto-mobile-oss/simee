@@ -53,6 +53,11 @@ impl Source {
         }
     }
 
+    /// Whether [`Source::now`] is what `rdtsc` answers on the host, now and later: [`Clock::now`] promises that it is always so or never.
+    pub fn is_hosts(&self) -> bool {
+        self.counter.is_hosts() && self.clock.now().is_none()
+    }
+
     /// The counter. See [`Clock::now`] for when it goes back.
     pub fn now(&self) -> u64 {
         self.clock.now().unwrap_or_else(|| self.counter.now())

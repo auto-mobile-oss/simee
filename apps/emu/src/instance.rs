@@ -253,12 +253,12 @@ fn qemu_multiplier(accel: emu_vmm::soft::Accel, var: Option<&str>) -> Result<u32
 }
 
 /// `-dry-run`'s line about Android's timeouts, if a boot stretches them; a value the boot refuses is an error.
-pub fn dry_run_timeouts(opts: &Opts) -> Result<Option<String>> {
+pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<Option<String>> {
     timeouts_line(timeouts_var().as_deref(), cfg!(soft), opts.accel)
 }
 
 /// [`dry_run_timeouts`] for the variable's value `var`, on a host whose guests may run on an emulated CPU (`software`).
-fn timeouts_line(var: Option<&str>, software: bool, accel: Option<bool>) -> Result<Option<String>> {
+fn timeouts_line(var: Option<&str>, software: bool, accel: Option<bool>) -> anyhow::Result<Option<String>> {
     // `-accel on` is KVM or an error.
     let maybe_emulated = software && accel != Some(true);
     let times = emu_avd::slow_guest::multiplier(var, maybe_emulated).map_err(anyhow::Error::msg)?;
