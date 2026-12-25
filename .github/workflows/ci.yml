@@ -896,6 +896,80 @@ jobs:
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
 
+  # EXPERIMENT (#4431), not for merge: the same build with every action executed on grotz
+  # (--config=rbe), beside the runner-only job, for the timing table. ci-ok doesn't need it.
+  ondevice-android-rbe:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      # Bazel builds the APKs and runs the unit tests (docs/bazel.md "On-device Android"): Kotlin
+      # 2.5.0 in incremental, multiplexed persistent workers, every action in grotz's remote cache
+      # when GROTZ_APP and GROTZ_KEY are set. The compile and the tests run on this runner, on the
+      # SDK Bazel downloads (bazel/android/sdk.bzl); grotz only caches. Without the secrets (a fork) it builds uncached.
+      - name: grotz cache
+        id: grotz
+        env:
+          GROTZ_APP: ${{ secrets.GROTZ_APP }}
+          GROTZ_KEY: ${{ secrets.GROTZ_KEY }}
+        run: |
+          if [ -n "$GROTZ_APP" ] && [ -n "$GROTZ_KEY" ]; then
+            umask 077
+            {
+              printf 'build:cache --remote_cache=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+              printf 'build:cache --remote_header=x-grotz-key=%s\n' "$GROTZ_KEY"
+              printf 'build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/ci\n'
+              printf 'build:rbe --remote_executor=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+            } > user.bazelrc
+            echo "flags=--config=rbe" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no GROTZ_APP and GROTZ_KEY: Bazel builds on this runner, uncached"
+            echo "flags=" >> "$GITHUB_OUTPUT"
+          fi
+      # Bazel's repository cache (the Maven jars, Kotlin, the JDK): keyed by the lock files.
+      - id: bazel-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: ondevice-bazel-repo-${{ hashFiles('MODULE.bazel', 'ondevice/android/*.MODULE.bazel', 'ondevice/android/maven_install.json') }}
+          restore-keys: ondevice-bazel-repo-
+      # Every module's tests: Bazel's cache skips the ones a change can't affect.
+      # A progress line a minute and a profile, so a slow or stuck run says where it is; the step's
+      # own timeout leaves time to upload the profile and the test logs.
+      # --jobs=64: a warm run is about 5,600 remote cache lookups, and at one per core (4) they took
+      # 3.5 minutes; each waits on the network, not the runner.
+      # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
+      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Build the debug APKs and run the unit tests
+        timeout-minutes: 45
+        env:
+          GROTZ: ${{ steps.grotz.outputs.flags }}
+        run: |
+          # Disk and memory once a minute: the first Linux runs stopped with no log.
+          (while sleep 60; do echo "host: $(df -h / | awk 'NR==2{print $4" free"}'), $(free -m | awk '/Mem:/{print $7" MB available"}')"; done) &
+          start=$SECONDS
+          export BAZEL_FLAGS="$GROTZ --config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --profile=$RUNNER_TEMP/bazel-profile.json.gz --test_output=errors --jobs=${RBE_JOBS:-32}"
+          scripts/ondevice-build.sh --bazel --test --out "$RUNNER_TEMP/ondevice" android
+          echo "### Bazel step: $((SECONDS - start)) s with --config=rbe, --jobs=${RBE_JOBS:-32}" >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the Bazel profile and test logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ondevice-android-rbe-bazel
+          path: |
+            ${{ runner.temp }}/bazel-profile.json.gz
+            bazel-testlogs/ondevice/android/*/tests/test.log
+          if-no-files-found: ignore
+          retention-days: 7
+        if: always()
+
+
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
   # checks that the backend works, not how fast it is.
