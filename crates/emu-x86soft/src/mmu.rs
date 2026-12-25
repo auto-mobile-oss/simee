@@ -429,7 +429,7 @@ impl<'a> Bus<'a> {
         self.tlb.insert(va, pcid, page);
     }
 
-    /// Before a block is checked.
+    /// Before a block is looked for: it and its check have to know the same.
     pub fn limit_known(&mut self) {
         if let Some(known) = self.known.as_mut().filter(|k| k.len() > KNOWN) {
             known.flush(Flush::All);
