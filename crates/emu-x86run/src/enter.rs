@@ -566,7 +566,7 @@ impl Area {
                     at = self.get(own::SITE) as usize;
                 }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
-                reason::MISS if self.filled(blocks, &mut last) => {
+                reason::MISS if self.filled(code, blocks, &mut last) => {
                     self.obey(memory);
                     self.push_return(self.get(own::SITE));
                     at = stubs()[0].1;
@@ -587,9 +587,11 @@ impl Area {
 
     /// Whether to make the access that missed again. Not when it was the last to be filled too: what was inserted doesn't
     /// allow it.
-    fn filled(&mut self, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
+    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
         let (va, access) = self.missed();
-        last.replace((va, access)) != Some((va, access)) && blocks.fill(self, va, access)
+        // The call ends before the address it returns to.
+        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return false };
+        last.replace((va, access)) != Some((va, access)) && blocks.fill(self, host, va, access)
     }
 
     /// Makes the state exact and says why the block was left.

@@ -362,6 +362,12 @@ impl Cache {
     pub fn block_at(&self, _inside: &Inside<'_>, host: u32) -> Option<BlockId> {
         self.books().id_at(host)
     }
+
+    /// Whether [`Cache::find`] still has the block whose code holds a host offset: whether a vCPU that is in it may go on after a
+    /// store of its own or a new write tag ([`Cache::store`]). `inside` as for [`Cache::point`].
+    pub fn still_has(&self, _inside: &Inside<'_>, host: u32) -> bool {
+        self.books().is_alive_at(host)
+    }
 }
 
 impl Watched {

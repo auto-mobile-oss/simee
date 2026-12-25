@@ -126,8 +126,9 @@ impl Blocks for Found<'_, '_> {
 
     /// False when the access is the interpreter's: it faults, or reaches a device or a page that holds code, or no
     /// entry could allow it.
-    fn fill(&self, area: &mut Area, va: u64, access: Access) -> bool {
+    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
         let mut bus = self.bus.borrow_mut();
+        bus.walk_stored = false;
         let s = area.registers();
         let Ok(Some(page)) = bus.page(s, va, access) else { return false };
         // This very block may be one of them.
@@ -136,16 +137,18 @@ impl Blocks for Found<'_, '_> {
         }
         let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
         let frame = physical(page, va) & !(PAGE - 1);
-        let Some(host) = bus.memory.page(frame) else { return false };
+        let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         if writable {
-            // Going on in this block is right only while the cache still has it (`Cache::allow_writes`): its own bytes may be on
-            // the page. It has it, because only this vCPU makes the cache forget, and never in a block. With others,
-            // that has to be asked here.
-            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, host, true));
+            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
         }
         if !writable {
-            area.insert(va, entry, host, false);
+            area.insert(va, entry, memory, false);
+        }
+        // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
+        // watches them any more if another vCPU had it forgotten before.
+        if (writable || bus.walk_stored) && !self.code.translator.cache.still_has(self.inside, host) {
+            return false;
         }
         let filled = writable || access.kind != Operation::Write;
         bus.counters.entries += u64::from(filled);
@@ -379,4 +382,49 @@ impl Vcpu<'_> {
 fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {
     area.set_page(&place.key, place.entry, id);
     area.set_jump(&place.key, block);
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use emu_x86walk::By;
+
+    use super::*;
+    use crate::mmu::tests::{Rig, kernel};
+
+    /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.
+    #[test]
+    fn a_vcpu_goes_on_only_in_a_block_that_the_cache_still_has() {
+        const MINE: u64 = 0x8_0000;
+        const OTHER: u64 = 0x8_1000;
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+        for at in [MINE, OTHER] {
+            // nop; ret
+            assert!(r.inner.memory.write(at, &[0x90, 0xc3]));
+        }
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let [mine, other] = [MINE, OTHER].map(|rip| {
+            cpu.regs.get_mut().rip = rip;
+            let place = cpu.place().expect("mapped");
+            cpu.find(code, &place, false).ok().expect("a block").entry
+        });
+        let inside = cpu.bus.inside.take().expect("it went in");
+        let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus) };
+        let mut fill = |block, va, kind| found.fill(area, block, va, Access { kind, by: By::Supervisor });
+
+        assert!(fill(mine, MINE + 0x800, Operation::Read));
+        assert!(!fill(mine, MINE + 0x800, Operation::Write), "the page holds code");
+        assert!(fill(mine, 0x9_0000, Operation::Write));
+        // Another vCPU's store.
+        let removed = code.store(MINE, 1, || ());
+        assert_eq!(removed.gone().len(), 1);
+        assert!(!fill(mine, MINE + 0x800, Operation::Write), "the page is anybody's now, and the block stale after that");
+        assert!(fill(other, MINE + 0x800, Operation::Write));
+        // The first walk to a page sets a bit in its table, which may be the block's bytes as well.
+        assert!(!fill(mine, 0x9_1000, Operation::Read) && fill(mine, 0x9_1000, Operation::Read));
+        assert!(fill(other, 0x9_2000, Operation::Read));
+    }
 }

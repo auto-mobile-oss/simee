@@ -140,6 +140,7 @@ struct Tables<'a, 'b> {
     memory: &'a Memory,
     code: Option<Code<'a>>,
     unsettled: &'b mut Vec<Removed>,
+    stored: &'b mut bool,
 }
 
 impl emu_x86walk::Memory for Tables<'_, '_> {
@@ -148,6 +149,7 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
     }
 
     fn compare_exchange(&mut self, at: u64, old: u64, new: u64) -> bool {
+        *self.stored = true;
         let mut done = false;
         let mut write = || done = emu_x86walk::Memory::compare_exchange(&mut &*self.memory, at, old, new);
         match self.code {
@@ -198,6 +200,8 @@ pub(crate) struct Bus<'a> {
     here: Option<Here>,
     /// Blocks that a walk took away, and that nobody has waited for yet: [`Bus::settle`].
     unsettled: Vec<Removed>,
+    /// A walk has set a bit in a table since somebody made this false.
+    pub walk_stored: bool,
     /// Runs SSE, MMX and x87 instructions, where the host can.
     vectors: Option<Vector>,
 }
@@ -225,6 +229,7 @@ impl<'a> Bus<'a> {
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
             here: None,
             unsettled: Vec::new(),
+            walk_stored: false,
             vectors: Vector::new().ok(),
         }
     }
@@ -267,7 +272,7 @@ impl<'a> Bus<'a> {
         self.counters.tlb_misses += 1;
         loop {
             self.counters.walks += 1;
-            let mut tables = Tables { memory: self.memory, code: self.code, unsettled: &mut self.unsettled };
+            let mut tables = Tables { memory: self.memory, code: self.code, unsettled: &mut self.unsettled, stored: &mut self.walk_stored };
             let outcome = walk(&mut tables, &paging, va, access);
             // In the middle of a block the vCPU leaves that first.
             if self.inside.is_some() {
@@ -607,4 +612,4 @@ impl Env for Bus<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

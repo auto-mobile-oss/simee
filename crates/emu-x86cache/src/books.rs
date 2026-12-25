@@ -515,6 +515,11 @@ impl Books {
         Some(BlockId(region.first.wrapping_add(i as u32)))
     }
 
+    /// Whether the block whose code holds the host offset is still one that is found.
+    pub fn is_alive_at(&self, host: u32) -> bool {
+        self.index_at(host).is_some_and(|(region, i)| region.blocks[i].alive)
+    }
+
     fn index_at(&self, host: u32) -> Option<(&Region, usize)> {
         let region = self.region.get(self.regions.region_of(host) as usize)?;
         let i = region.blocks.partition_point(|b| b.entry <= host).checked_sub(1)?;
