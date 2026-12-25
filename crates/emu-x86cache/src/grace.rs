@@ -10,6 +10,19 @@ pub struct Grace {
     _private: (),
 }
 
+/// A vCPU in translated code, until it is dropped.
+#[derive(Debug)]
+pub struct Inside<'a> {
+    _grace: PhantomData<&'a Grace>,
+}
+
+/// The vCPUs that were in translated code when it was made, and haven't polled or left since.
+#[derive(Debug)]
+#[must_use = "nothing has waited yet"]
+pub struct Waiting<'a> {
+    _grace: PhantomData<&'a Grace>,
+}
+
 /// Keeps every other vCPU out of translated code until it is dropped.
 #[derive(Debug)]
 pub struct Exclusive<'a> {
@@ -21,17 +34,11 @@ impl Grace {
         Grace { _private: () }
     }
 
-    /// False when an exclusive step is waiting: call `leave` and `park`.
-    pub fn enter(&self, _cpu: usize) -> bool {
-        unimplemented!("grace")
-    }
-
-    pub fn leave(&self, _cpu: usize) {
-        unimplemented!("grace")
-    }
-
-    /// A poll was taken.
-    pub fn point(&self, _cpu: usize) {
+    /// `None` while an exclusive step waits or runs: [`Grace::park`], then try again.
+    ///
+    /// Once inside, the vCPU looks at its request word before it runs anything. Whoever takes bits out of
+    /// that word says [`Inside::point`], or leaves, after it took them.
+    pub fn enter(&self, _cpu: usize) -> Option<Inside<'_>> {
         unimplemented!("grace")
     }
 
@@ -40,13 +47,37 @@ impl Grace {
         unimplemented!("grace")
     }
 
-    /// Returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's request word.
-    /// `cpu` is the caller's, or `None` on a thread that isn't one.
-    pub fn wait(&self, _cpu: Option<usize>, _poke: &dyn Fn(usize)) {
+    /// Notes who is in translated code now. `cpu` is the caller's, which is outside, or `None` on a thread that
+    /// isn't a vCPU's.
+    pub fn start(&self, _cpu: Option<usize>) -> Waiting<'_> {
         unimplemented!("grace")
     }
 
+    /// Returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's request word.
+    pub fn wait(&self, cpu: Option<usize>, poke: &dyn Fn(usize)) {
+        self.start(cpu).wait(poke);
+    }
+
+    /// Returns when every other vCPU is outside, and stays there.
     pub fn exclusive(&self, _cpu: Option<usize>, _poke: &dyn Fn(usize)) -> Exclusive<'_> {
+        unimplemented!("grace")
+    }
+}
+
+impl Inside<'_> {
+    /// A poll was taken. Blocks found before it may be gone.
+    pub fn point(&self) {
+        unimplemented!("grace")
+    }
+}
+
+impl Waiting<'_> {
+    /// Whether every one of them has polled or left. Doesn't wait.
+    pub fn done(&mut self) -> bool {
+        unimplemented!("grace")
+    }
+
+    pub fn wait(self, _poke: &dyn Fn(usize)) {
         unimplemented!("grace")
     }
 }

@@ -16,7 +16,9 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 doctest = false
 
 [dependencies]
+emu-x86cpu.workspace = true
 emu-x86gen.workspace = true
+emu-x86math.workspace = true
 
 [lints]
 workspace = true

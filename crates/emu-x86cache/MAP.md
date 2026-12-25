@@ -7,4 +7,5 @@ Not built yet: lookups find nothing and the rest panics.
 
 - `cache.rs` (`Cache`: the blocks, their links and the guest lines they came from)
 - `grace.rs` (`Grace` and `Exclusive`: which vCPUs may be in translated code, and waiting until none is)
+- `host.rs` (`Host` and `Patch`: what the cache asks of the memory that holds the code)
 - `lib.rs` (what is exported)
