@@ -3473,6 +3473,7 @@ version = "0.5.1"
 dependencies = [
  "block2",
  "font8x8",
+ "jpeg-encoder",
  "libc",
  "objc2",
  "objc2-foundation",
