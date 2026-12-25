@@ -3,7 +3,7 @@
 #
 #   scripts/bench/android-idle.sh [--image DIR] [--lcd WxH@DPI] [--arms "emu stock"] [--warm]
 #                                 [--launcher] [--settle S] [--window S] [--port N]
-#                                 [--rounds N] [--quick] [--out DIR]
+#                                 [--gpu MODE] [--avd-prefix P] [--rounds N] [--quick] [--out DIR]
 #
 # One AVD (emu -create-avd, 4 vCPUs, 2 GB) for the whole run, deleted at the end. Each round boots
 # it under every arm in turn (the order alternating between rounds), each boot a first boot
@@ -17,6 +17,8 @@
 # --arms "emu emu:ANGLE_DEFAULT_PLATFORM=metal" for emu's host GLES backends (API 29 first boots).
 #
 # Defaults: --image system-images/android-29/default/arm64-v8a, --lcd 720x1280@320, --port 5720.
+# --gpu MODE: every boot of every arm gets -gpu MODE (host, lavapipe, ...; default: none, the
+# AVD's mode). --avd-prefix P: the AVD is named P-<pid> (default bench-idle).
 # --quick: one round, --settle 20 --window 20.
 # Reproduces docs/benchmarks.md "API 29 and 30: first boots and idle host CPU" (and, with
 # --arms "emu emu:ANGLE_DEFAULT_PLATFORM=metal" --launcher --window 0, the host GLES table).
@@ -30,6 +32,8 @@ launcher=0
 settle=""
 window=""
 port=5720
+gpu=()
+avd_prefix=bench-idle
 while [ $# -gt 0 ]; do
   case $1 in
     --image)
@@ -64,6 +68,14 @@ while [ $# -gt 0 ]; do
       port=$2
       shift 2
       ;;
+    --gpu)
+      gpu=(-gpu "$2")
+      shift 2
+      ;;
+    --avd-prefix)
+      avd_prefix=$2
+      shift 2
+      ;;
     *)
       bench_opt "$@"
       shift "$BENCH_SHIFT"
@@ -84,7 +96,7 @@ bench_start android-idle
 emu_ready
 read -r -a arm_list <<<"$arms"
 label() { case $1 in stock) echo "SDK emulator" ;; *) echo "$1" ;; esac }
-avd="bench-idle-$$"
+avd="$avd_prefix-$$"
 avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
 kind="first boot"
 flags=(-wipe-data)
@@ -93,7 +105,7 @@ if [ "$warm" = 1 ]; then
   flags=()
   for arm in "${arm_list[@]}"; do
     BENCH_ROUND=0
-    android_boot "$arm" "$avd" "$port" "$BENCH_WORK/warmup-${arm%%:*}.log" && bench_log "$arm warm-up boot ${BOOT_S}s (not counted)"
+    android_boot "$arm" "$avd" "$port" "$BENCH_WORK/warmup-${arm%%:*}.log" ${gpu[@]+"${gpu[@]}"} && bench_log "$arm warm-up boot ${BOOT_S}s (not counted)"
     android_stop "$BOOT_PID" "$port"
   done
 fi
@@ -107,7 +119,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   for arm in "${order[@]}"; do
     a=$(label "$arm")
     t0=$(now)
-    if ! android_boot "$arm" "$avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-${arm%%:*}.log" ${flags[@]+"${flags[@]}"}; then
+    if ! android_boot "$arm" "$avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-${arm%%:*}.log" ${gpu[@]+"${gpu[@]}"} ${flags[@]+"${flags[@]}"}; then
       bench_sample "$a" "$kind: launch until sys.boot_completed, s" never
       android_stop "$BOOT_PID" "$port"
       continue
@@ -127,4 +139,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     android_stop "$BOOT_PID" "$port"
   done
 done
-bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), AVD 4 vCPUs, 2 GB, $lcd; boots with -no-window -no-audio -no-boot-anim -no-snapshot-save ${flags[*]-}."
+bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), AVD 4 vCPUs, 2 GB, $lcd; boots with -no-window -no-audio -no-boot-anim -no-snapshot-save ${gpu[*]-} ${flags[*]-}."
