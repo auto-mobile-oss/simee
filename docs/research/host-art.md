@@ -319,9 +319,15 @@ Four things it takes, each handled by `framework-smoke.sh`:
    take `(JNIEnv*, jclass, …)`. ART calls a `@CriticalNative` method without those two, and the
    first `Matrix.setScale` segfaults. `uncritical.py` repoints those methods (261 in API 35's
    `framework.jar`) at the dex's existing `{@FastNative}` annotation set, which keeps the JNI
-   arguments. Its core natives (`Parcel`) are real `@CriticalNative` and stay so.
-4. `SystemProperties` lives in the lib's memory; the probe sets the image's `build.prop` (99
-   properties) after loading it.
+   arguments. Of its core natives, `ApkAssets`, `XmlBlock`, `SystemProperties` and `MotionEvent`
+   (but for `nativeGetSurfaceRotation`) are plain JNI too **[verified 2026-12-24]**, in the method
+   tables of 15.0.1 (`ApkAssets` excepted, not looked at) and 16.0.1. `Parcel`'s are real
+   `@CriticalNative` in 15.0.1 and plain in 16.0.1; `lib.sh` tries which.
+4. `SystemProperties` lives in the lib's memory, and `JNI_OnLoad` derives
+   `ro.product.cpu.abilist` from it once, for good. It asks Java for `graphics_native_classes`
+   after registering `SystemProperties` and before deriving the list, so the probe answers that
+   question with a `Properties` that first sets the image's `build.prop`. (Until 2026-12-24 it was
+   set after loading, the list stayed empty and `Build.<clinit>` threw.)
 
 **With layoutlib 15.0.1, API 35 image, host ART 15** (all three from the Android 15 era):
 
@@ -381,7 +387,8 @@ QEMU fork is.
   trampoline and `BuildNativeCallFrameStateMachine`
   (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
   AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
-  the stack, so this state machine needs an Apple variant in stage 1, not later.
+  the stack, so this state machine needs an Apple variant in stage 1, not later
+  (`patches/art.darwin-stack-args.patch`; until it, `Bitmap.getPixels` left its array untouched).
 
 **Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
 `libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and
