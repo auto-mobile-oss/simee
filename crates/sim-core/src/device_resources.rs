@@ -47,13 +47,7 @@ pub const IOS: &[Resource] = &[
     jobs("live_activities", &["com.apple.liveactivitiesd"], "Live Activities and the Dynamic Island"),
     jobs(
         "health_services",
-        &[
-            "com.apple.healthd",
-            "com.apple.healthappd",
-            "com.apple.healthcontentd",
-            "com.apple.healtheventsd",
-            "com.apple.healthrecordsd",
-        ],
+        &["com.apple.healthd", "com.apple.healthappd", "com.apple.healthcontentd", "com.apple.healtheventsd", "com.apple.healthrecordsd"],
         "HealthKit data; Health integrations stop working without it",
     ),
     jobs("home_services", &["com.apple.homed", "com.apple.homeeventsd"], "HomeKit accessories and automations"),
@@ -102,13 +96,7 @@ pub const IOS: &[Resource] = &[
     ),
     jobs(
         "siri_and_app_intents",
-        &[
-            "com.apple.assistantd",
-            "com.apple.assistant_service",
-            "com.apple.assistant_cdmd",
-            "com.apple.siriactionsd",
-            "com.apple.linkd",
-        ],
+        &["com.apple.assistantd", "com.apple.assistant_service", "com.apple.assistant_cdmd", "com.apple.siriactionsd", "com.apple.linkd"],
         "Siri requests, Shortcuts and App Intents",
     ),
     jobs(
@@ -172,7 +160,11 @@ pub const IOS: &[Resource] = &[
         &["com.apple.exchangesyncd", "com.apple.dataaccess.dataaccessd"],
         "Exchange, CalDAV and CardDAV sync, not local contacts",
     ),
-    jobs("safari_sync", &["com.apple.SafariBookmarksSyncAgent", "com.apple.Safari.History"], "Safari's bookmark and history sync, not WebKit"),
+    jobs(
+        "safari_sync",
+        &["com.apple.SafariBookmarksSyncAgent", "com.apple.Safari.History"],
+        "Safari's bookmark and history sync, not WebKit",
+    ),
     jobs(
         "icloud_settings_sync",
         &["com.apple.cloudsettingssyncagent", "com.apple.syncdefaultsd", "com.apple.icloudsubscriptionoptimizerd"],

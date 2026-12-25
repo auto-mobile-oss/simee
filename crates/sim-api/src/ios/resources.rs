@@ -260,13 +260,15 @@ mod tests {
 
     impl Bench {
         fn new() -> Bench {
-            let loaded = ["com.apple.chronod", "com.apple.liveactivitiesd", "com.apple.calaccessd", "com.apple.homed", "com.apple.homeeventsd"];
+            let loaded =
+                ["com.apple.chronod", "com.apple.liveactivitiesd", "com.apple.calaccessd", "com.apple.homed", "com.apple.homeeventsd"];
             let launchd = Fake { loaded: loaded.map(str::to_owned).to_vec(), off: BTreeMap::new(), ran: Vec::new(), stuck: "" };
             Bench { launchd, dir: sim_core::scratch::Scratch::new("simee-resources") }
         }
 
         fn call(&mut self, p: &Value) -> Result<Value, String> {
-            let installed = ["com.apple.chronod", "com.apple.liveactivitiesd", "com.apple.calaccessd", "com.apple.homed", "com.apple.homeeventsd"];
+            let installed =
+                ["com.apple.chronod", "com.apple.liveactivitiesd", "com.apple.calaccessd", "com.apple.homed", "com.apple.homeeventsd"];
             let installed = installed.map(|l| (l, PathBuf::from(format!("/r/{l}.plist")))).into_iter().collect();
             let ledger = self.dir.join("d").join("ledger");
             let ctl = |args: &[&str]| self.launchd.run(args);

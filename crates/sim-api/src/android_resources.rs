@@ -56,7 +56,8 @@ struct Packages {
 
 impl<G: Guest> Phone<'_, G> {
     fn packages(&self) -> Result<Packages, String> {
-        let list = |flag: &str| ask(self.guest, &format!("cmd package list packages {flag} --user {}", self.user)).map(|o| res::packages(&o));
+        let list =
+            |flag: &str| ask(self.guest, &format!("cmd package list packages {flag} --user {}", self.user)).map(|o| res::packages(&o));
         Ok(Packages { installed: list("-s")?, disabled: list("-d")? })
     }
 
@@ -110,11 +111,10 @@ impl<G: Guest> Phone<'_, G> {
                 Some(v) => self.setting("put", ns, part, Some(v)).map(drop),
                 None => self.setting("delete", ns, part, None).map(drop),
             },
-            Parts::Backup => {
-                ask(self.adb, &format!("bmgr --user {} enable {}", self.user, value.as_bool().unwrap_or_default())).map(drop)
-            }
+            Parts::Backup => ask(self.adb, &format!("bmgr --user {} enable {}", self.user, value.as_bool().unwrap_or_default())).map(drop),
             _ => {
-                let n = value.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| format!("{part}: {value} isn't an enabled setting"))?;
+                let n =
+                    value.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| format!("{part}: {value} isn't an enabled setting"))?;
                 ask(self.guest, &format!("cmd package {} --user {} {part}", res::enabled_verb(n), self.user)).map(drop)
             }
         }
@@ -134,7 +134,9 @@ impl<G: Guest> Phone<'_, G> {
     /// accessibility service.
     fn in_use(&self, packages: &[&str]) -> Result<(), String> {
         let front = ask(self.adb, "dumpsys activity activities")?;
-        let secure = |key: &str| Ok::<_, String>(self.setting("get", Namespace::Secure, key, None)?["value"].as_str().unwrap_or_default().to_owned());
+        let secure = |key: &str| {
+            Ok::<_, String>(self.setting("get", Namespace::Secure, key, None)?["value"].as_str().unwrap_or_default().to_owned())
+        };
         let (keyboard, services) = (secure("default_input_method")?, secure("enabled_accessibility_services")?);
         let mut holders = Vec::new();
         for role in res::ROLES {
@@ -188,11 +190,8 @@ fn run<G: Guest>(phone: &Phone<'_, G>, path: &Path, req: &Request) -> Result<Val
         resources.iter().map(|r| phone.parts(r, packages)).collect::<Result<Vec<_>, _>>()
     };
     let mut record = read_record(path)?;
-    let shown = if req.restore {
-        res::ANDROID.iter().filter(|r| record.contains_key(r.name)).collect()
-    } else {
-        req.shown(Platform::Android)
-    };
+    let shown =
+        if req.restore { res::ANDROID.iter().filter(|r| record.contains_key(r.name)).collect() } else { req.shown(Platform::Android) };
     let before = states(&shown, &packages)?;
     let changing = req.restore || !req.set.is_empty();
     if req.restore {
@@ -310,8 +309,18 @@ mod tests {
 
     impl Fake {
         fn new() -> Fake {
-            let packages = [("com.google.android.gm", 0), ("com.google.android.youtube", 0), ("com.google.android.apps.messaging", 0), ("com.android.vending", 0)];
-            Fake { packages: RefCell::new(packages.into()), settings: RefCell::default(), backup: RefCell::new(true), ran: RefCell::default() }
+            let packages = [
+                ("com.google.android.gm", 0),
+                ("com.google.android.youtube", 0),
+                ("com.google.android.apps.messaging", 0),
+                ("com.android.vending", 0),
+            ];
+            Fake {
+                packages: RefCell::new(packages.into()),
+                settings: RefCell::default(),
+                backup: RefCell::new(true),
+                ran: RefCell::default(),
+            }
         }
     }
 
@@ -325,7 +334,9 @@ mod tests {
             let out = match argv[..] {
                 ["cmd", "package", "list", "packages", "-s", ..] => list(&|_| true),
                 ["cmd", "package", "list", "packages", "-d", ..] => list(&|n| n > 1),
-                ["cmd", "package", "dump", p] => format!("    User 0: installed=true enabled={} instant=false\n", self.packages.borrow()[p]),
+                ["cmd", "package", "dump", p] => {
+                    format!("    User 0: installed=true enabled={} instant=false\n", self.packages.borrow()[p])
+                }
                 ["cmd", "package", verb, "--user", "0", p] => {
                     let n = (0..=4).find(|n| res::enabled_verb(*n) == verb).unwrap();
                     *self.packages.borrow_mut().get_mut(p).unwrap() = n;
@@ -334,7 +345,9 @@ mod tests {
                 ["cmd", "role", .., "android.app.role.SMS"] => "com.google.android.apps.messaging\n".to_owned(),
                 ["cmd", "role", ..] => String::new(),
                 ["dumpsys", ..] => "  topResumedActivity=ActivityRecord{1 u0 com.google.android.youtube/.Home t2}\n".to_owned(),
-                ["bmgr", .., "enabled"] => format!("Backup Manager currently {}\n", if *self.backup.borrow() { "enabled" } else { "disabled" }),
+                ["bmgr", .., "enabled"] => {
+                    format!("Backup Manager currently {}\n", if *self.backup.borrow() { "enabled" } else { "disabled" })
+                }
                 ["bmgr", .., "enable", v] => {
                     *self.backup.borrow_mut() = v == "true";
                     String::new()
@@ -380,8 +393,11 @@ mod tests {
         let (fake, dir) = (Fake::new(), sim_core::scratch::Scratch::new("simee-resources"));
         fake.settings.borrow_mut().insert("window_animation_scale".into(), "0.5".into());
         let off = call(&fake, &dir, &json!({"resources": {"mail_app": false, "animations": false, "backup": false}})).unwrap();
-        assert_eq!(off["resources"]["mail_app"], json!({"state": "off", "about": "the mail app and its mail links",
-            "parts": {"com.google.android.gm": "off", "com.android.email": "missing"}}));
+        assert_eq!(
+            off["resources"]["mail_app"],
+            json!({"state": "off", "about": "the mail app and its mail links",
+            "parts": {"com.google.android.gm": "off", "com.android.email": "missing"}})
+        );
         assert_eq!(off["changed"], json!(["animations", "backup", "mail_app"]));
         call(&fake, &dir, &json!({"resources": {"mail_app": true}})).unwrap();
         assert_eq!(fake.packages.borrow()["com.google.android.gm"], 1);
@@ -406,6 +422,9 @@ mod tests {
         }
         assert!(fake.packages.borrow().values().all(|n| *n == 0) && !dir.join(RECORD_FILE).exists());
         let all = call(&fake, &dir, &json!({})).unwrap();
-        assert_eq!((all["resources"]["store_app"]["state"].as_str(), all["resources"]["screensavers"]["state"].as_str()), (Some("on"), Some("on")));
+        assert_eq!(
+            (all["resources"]["store_app"]["state"].as_str(), all["resources"]["screensavers"]["state"].as_str()),
+            (Some("on"), Some("on"))
+        );
     }
 }
