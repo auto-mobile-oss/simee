@@ -38,12 +38,15 @@ const SETTLE_POLL: Duration = Duration::from_micros(200);
 /// - Hypervisor.framework: the host counter is `mach_absolute_time`'s, the kick is the wakers'
 ///   `wake_all`, and [`ClockBackend::apply_offset`] has nothing to do: each vCPU programs the
 ///   gate's offset with `hv_vcpu_set_vtimer_offset` on its own thread at its next pass.
-/// - KVM (not yet): the host counter is `CNTVCT_EL0` read on the host (the counter KVM's offset
+/// - KVM on arm64 (not yet): the host counter is `CNTVCT_EL0` read on the host (the counter KVM's offset
 ///   is subtracted from), the kick is `Kicks::kick_running`, and `apply_offset` is the VM-wide
 ///   `KVM_ARM_SET_COUNTER_OFFSET` (`KVM_CAP_COUNTER_OFFSET`, Linux 6.4), which the gate calls
 ///   with every vCPU out of `KVM_RUN`. The vCPU loop passes the gate before each `KVM_RUN`
 ///   and reports its deadline from `KVM_REG_ARM_TIMER_CTL`/`_CVAL`; WFI stays in the kernel,
 ///   which reads the offset itself.
+/// - KVM on x86 (`hv/kvm_x86.rs`): the host counter is the TSC. Each vCPU programs its own offset
+///   (`KVM_VCPU_TSC_OFFSET`) and its armed deadline at its next pass; [`ClockBackend::apply_offset`]
+///   moves the paravirtual clock they share ([`PairedClock`]).
 pub trait ClockBackend: Send + Sync {
     /// The host counter the guest's counter is offset from, now.
     fn host_ticks(&self) -> u64;
@@ -53,6 +56,41 @@ pub trait ClockBackend: Send + Sync {
     fn kick_all(&self);
     /// Programs `offset` for the whole VM, with every vCPU held.
     fn apply_offset(&self, offset: u64) -> Result<(), String>;
+    /// The last vCPU was just held, with the guest's counter at `guest`.
+    fn held(&self, guest: u64) {
+        let _ = guest;
+    }
+    /// Has halted vCPUs say what their timers are armed for ([`Gate::publish`]), where a halt doesn't
+    /// leave the guest by itself. Called over and over while a step waits for them.
+    fn ask_timers(&self) {}
+    /// Whether the host counter is the one the host's own monotonic clock is read from, so that
+    /// [`GuestClock::vtimer`] places a guest time on it.
+    fn times_the_host(&self) -> bool {
+        true
+    }
+}
+
+/// A second guest clock, in nanoseconds, kept beside the counter: x86's kvm-clock beside the TSC. It
+/// is computed from the counter and one fixed pair of readings, so that however many changes there
+/// are, the two don't drift apart.
+#[derive(Debug, Default)]
+pub struct PairedClock {
+    base: Option<(u64, u64)>,
+    floor: u64,
+}
+
+impl PairedClock {
+    /// The vCPUs are held: the counter reads `ticks`, and the clock, read after it, `ns`.
+    pub fn held(&mut self, ticks: u64, ns: u64) {
+        self.base.get_or_insert((ticks, ns));
+        self.floor = ns;
+    }
+
+    /// What the clock should read when the counter reads `ticks`: never less than it already did.
+    pub fn at(&self, ticks: u64, freq_hz: u64) -> u64 {
+        let Some((from, ns)) = self.base else { return self.floor };
+        ns.saturating_add(guest_time::ticks_to_ns(ticks.saturating_sub(from), freq_hz)).max(self.floor)
+    }
 }
 
 /// What vCPU threads pass before entering the guest. See the module docs.
@@ -186,6 +224,11 @@ impl Gate {
         self.cv.notify_all();
     }
 
+    /// Whether a step wants [`Gate::publish`].
+    pub fn is_collecting(&self) -> bool {
+        self.collecting.load(Ordering::Relaxed)
+    }
+
     /// vCPU `idx`'s armed timer deadline, said at a WFI (kept only while a step collects).
     pub fn publish(&self, idx: usize, deadline: Option<u64>) {
         if self.collecting.load(Ordering::Relaxed) {
@@ -289,7 +332,7 @@ impl std::fmt::Display for ClockError {
         match self {
             ClockError::NotApplied(s) => write!(
                 f,
-                "nothing was applied: no hypervisor clock drives this guest (Hypervisor.framework does; KVM and software mode don't yet); the model says {}",
+                "nothing was applied: no hypervisor clock drives this guest (Hypervisor.framework does, and simee's x86 board on KVM; arm64 KVM and QEMU don't); the model says {}",
                 s.to_line()
             ),
             ClockError::Failed(why) => f.write_str(why),
@@ -405,6 +448,17 @@ impl GuestClock {
         *frozen
     }
 
+    /// Leaves the guest the clock was bound to, whose vCPUs are gone or about to be: real time again,
+    /// led by nothing, until the next [`GuestClock::bind`].
+    pub fn unbind(&self) {
+        let _ops = locked(&self.ops);
+        *locked(&self.bound) = None;
+        *locked(&self.model) = GuestTime::new(1_000_000_000, 0, 0);
+        *locked(&self.held_at) = None;
+        self.plain.store(true, Ordering::SeqCst);
+        self.set_frozen(false);
+    }
+
     fn set_frozen(&self, now: bool) {
         let mut frozen = locked(&self.frozen.0);
         if *frozen != now {
@@ -438,9 +492,10 @@ impl GuestClock {
     /// The counter offset the vCPUs run with (`host_ticks = CNTVCT + offset`, or will at their
     /// next pass) and the counter's frequency, for the console's `clock vtimer` (#1043): what a
     /// recorder maps a guest counter reading onto the host's clock with. `None` while unbound
-    /// (KVM and software mode program no offset).
+    /// (arm64 KVM and software mode program no offset), and on x86, whose TSC isn't the host's
+    /// monotonic clock.
     pub fn vtimer(&self) -> Option<(u64, u64)> {
-        let b = self.bound()?;
+        let b = self.bound().filter(|b| b.backend.times_the_host())?;
         Some((b.gate.offset(), b.backend.freq_hz()))
     }
 
@@ -499,6 +554,7 @@ impl GuestClock {
         }
         b.gate.hold(|| b.backend.kick_all(), HOLD_MAX).map_err(ClockError::Failed)?;
         let v = b.backend.host_ticks().wrapping_sub(b.gate.offset());
+        b.backend.held(v);
         *held = Some(v);
         Ok(v)
     }
@@ -597,6 +653,7 @@ impl GuestClock {
             self.try_release(b)?;
             let start = Instant::now();
             while !b.gate.settled(stop) && start.elapsed() < SETTLE_MAX {
+                b.backend.ask_timers();
                 std::thread::sleep(SETTLE_POLL);
             }
             let floor = self.hold(b)?;

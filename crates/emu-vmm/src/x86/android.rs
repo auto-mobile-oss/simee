@@ -60,6 +60,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
             Vec::new()
         },
         console: std::mem::replace(&mut cfg.console, Box::new(std::io::sink())),
+        clock: cfg.clock.clone(),
     };
     let verbose = cfg.launched.is_some();
     let mut drawn = Drawn::default();
