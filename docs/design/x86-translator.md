@@ -288,7 +288,9 @@ never run has no translation, and code that was run is watched.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
-- **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No timer thread and
+- **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
+  for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
+- **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
   no spinning: the wake costs 7 to 15 µs (measured), and spinning to hide it would cost the idle CPU this exists to
   save. Target: 0.05 host cores idle, against 0.14 to 0.21 for patched QEMU (tcg-performance.md).
 - **More vCPUs than CPUs.** A run of `pause` in one loop gives up the CPU after 64 rounds. On KVM, the
@@ -666,7 +668,9 @@ pub trait Clock: Send + Sync {
     /// The guest's counter, when it isn't the host's plus an offset.
     fn now(&self) -> Option<u64>;
 }
-pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel, pub code_cache: u32, pub clock: Arc<dyn Clock> }
+/// `Interpret` runs on every host, for comparison and where there is no generator.
+pub enum Engine { Translate, Interpret }
+pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel, pub engine: Engine, pub code_cache: u32, pub clock: Arc<dyn Clock> }
 /// An interrupt message from an I/O APIC or an MSI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Message { pub vector: u8, pub dest: u8, pub logical: bool, pub delivery: u8, pub level: bool }
