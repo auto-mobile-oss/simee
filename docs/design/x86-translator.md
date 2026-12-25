@@ -2,7 +2,8 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Nothing here is built yet, except the three crates marked "being written".
+[x86-machine-model.md](x86-machine-model.md). Built so far: the decoder, the page walk, the local APIC, the proved arithmetic, and the vCPU's types with every other crate's
+signatures. Nothing runs an instruction yet.
 
 Each claim is one of:
 
@@ -130,8 +131,10 @@ mov  r11, gs:[r11 + TABLE + 16]    ; the host page
 mov  rax, [r10 + r11]
 ```
 
-An entry is `{read tag, write tag, host page, what the walk said}`. A tag is the page's address, or all ones. One compare
-finds a wrong page, an invalid entry and an access that crosses pages. `emu-x86math` proves it.
+An entry is `{read tag, write tag, host page, what the walk said}`. A tag is the page's address. One compare
+finds a wrong page, an empty entry and an access that crosses pages. `emu-x86math` proves it, and that no single value is empty in
+every slot: all ones is the last page of memory's tag. An empty tag is a page that belongs to another slot
+(`emu_x86math::empty_tag`): all ones in slot 0, zero elsewhere, so clearing a table is zeroing it and writing slot 0.
 
 **512 entries** hold: in a traced boot and use of Android 36, 0.7 to 0.9% of accesses missed and 0.08 to 0.18% needed a walk
 (measured). 1,024 would save a third of the misses and take a whole 32 KiB first-level cache for each table; the size is one
@@ -148,7 +151,9 @@ Three kinds of operand, chosen when the block is translated:
 - A group that crosses a page, or misses, goes to an out-of-line copy that makes each access on its own, in order, so
   faults stay exact. Using one translation for a whole block is what a hardware TLB does; an invalidation can only
   arrive between blocks.
-- The stack entry is refilled from the table.
+- The stack entry is refilled from the table. It has no slot, so no tag of its own is safely empty. Its empty tag is
+  `0x8000_0000_0000_0000`, a page that is never canonical, and its host page then points at a guard page: an access that
+  matches faults on the host, and the interpreter runs the instruction, which raises #GP or #SS. Not tested yet.
 - Later, if counts support it: one range entry for reads through the kernel's direct map (2 cycles, measured).
 
 ### A miss
@@ -184,7 +189,8 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 QEMU spent 27% of boot vCPU time here ([software-mode-profile.md](../research/software-mode-profile.md)).
 
 **A block** is up to 64 guest instructions inside one page. Its key is the virtual address, the physical page and the
-mode (code size, CPL 0 or 3, AC, flat segments, TS and EM). Physical, so processes that share a library at one
+mode (code size, CPL, whether the kernel may touch user pages, alignment checks, flat segments, CR0.TS, EM and MP, CR4.OSFXSR, TSD and
+FSGSBASE: `emu_x86cpu::CodeMode`). Physical, so processes that share a library at one
 address share its code, as everything forked from zygote does. Virtual too, so RIP-relative addresses are constants. An
 instruction that crosses a page is interpreted; if the counters show hot ones, a block gets a second page in its key.
 
@@ -206,7 +212,7 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
 - **Returns.** A guest call pushes the guest's return address on the guest's stack and runs a host `call`. A return
   reads the guest's, runs `ret`, and compares at the landing. A mismatch (a context switch, `longjmp`) goes to the jump
   cache. The host stack is 64 KiB for each vCPU with a guard page; running off either end resets it.
-- **Patching.** A link's 32-bit displacement is aligned to 4 bytes and stored in one write through the writable mapping.
+- **Patching.** A link's 32-bit displacement is aligned to 4 bytes (blocks start at multiples of 16, so an offset in the block is enough) and stored in one write through the writable mapping.
   Before a link is *removed* counts as done, `membarrier(SYNC_CORE)` makes every running thread serialize: 1.8 to 3.3 µs
   (measured). Intel's manual doesn't promise that another CPU can execute a jump while it is patched without
   synchronizing; other JITs rely on it. A build option links through pointers in data instead, which is
@@ -294,7 +300,7 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
-| `RDCL_NO` and the other "not affected" bits | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
+| `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
 
 | Not offered | Why |
 |---|---|
@@ -328,8 +334,8 @@ result: whether an API 30 or 36 image uses them when offered. 32-bit code runs w
 ## 8. The crates
 
 ```text
-emu-x86dec    decoder (being written, #4832)          emu-x86walk  page walk, TLB rules (being written, #4835)
-emu-lapic     local APIC (being written, #4831)       emu-x86math  the proved arithmetic
+emu-x86dec    decoder (#4832)                         emu-x86walk  page walk, TLB rules (#4835)
+emu-lapic     local APIC (#4831)                      emu-x86math  the proved arithmetic
 emu-x86cpu    state, modes, CPUID, exceptions         emu-x86interp  the interpreter
 emu-x86gen    decoded block to host bytes             emu-x86cache   blocks, links, code pages, grace
 emu-x86run    everything unsafe                       emu-x86soft    the machine: threads, interrupts, idle
@@ -397,6 +403,8 @@ pub struct Msrs {
     pub sysenter_cs: u64, pub sysenter_esp: u64, pub sysenter_eip: u64, pub pat: u64, pub tsc_aux: u64,
     /// Added to the host's counter.
     pub tsc_offset: u64,
+    /// `IA32_SPEC_CTRL`, for the guest to read back.
+    pub spec_ctrl: u64,
 }
 /// What holds interrupts back for one instruction, or until `iret`.
 #[repr(C)]
@@ -488,13 +496,7 @@ pub struct Unit {
 pub struct Exit { /** Offset of the 32-bit displacement to patch, a multiple of 4. */ pub at: u32, pub kind: ExitKind, pub target: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitKind { SamePage, OtherPage, Return, Indirect }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Point { pub host: u32, /** From `Key::pc`. */ pub guest: u16, pub flags: FlagsAt }
-/// Where the guest's arithmetic flags are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlagsAt { Host, Saved, Compare { a: u8, b: Term, size: u8 }, Test { a: u8, b: Term, size: u8 }, Added { result: u8, term: i32, size: u8 }, Logic { result: u8, size: u8 } }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Term { Reg(u8), Imm(i32) }
+pub use emu_x86math::{FlagsAt, Point, Term};
 /// The first instruction can't be translated: interpret it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interpret;
@@ -679,6 +681,7 @@ pub struct Counters {
 
 - **Lean** (`emu-x86math`): the TLB check passes exactly when the whole access lies in the tagged page; a line mask covers exactly
   the lines a range touches; a displacement reaches its target or is refused; the point table's encoding reads back.
+  Not that the instructions the generator emits compute `emu_x86math::check`: a test on a real CPU does that.
 - **Tear**: link, unlink, write, evict and run on 3 vCPUs (no jump lands in freed code; after a store to code and grace, no vCPU enters
   the old block); grace and exclusion (nobody waits for ever, nobody runs during an exclusive step); the mailbox and `hlt` (no
   lost wake).
