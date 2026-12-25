@@ -244,7 +244,7 @@ fn a_write_needs_a_write_tag() {
             assert_eq!(rig.run(store), Left::Interpret);
         }
         assert_eq!(rig.ram.read_u64(20 << 12), Ok(0x5555));
-        rig.ram.write_u64(20 << 12, first_word(20)).expect("RAM");
+        put(&rig.ram, 20 << 12, first_word(20));
     }
 }
 
@@ -306,7 +306,7 @@ fn the_kept_stack_entry() {
     let kernel_stack = 0xffff_c900_0000_0000u64;
     rig.insert(VA, 30, 0, USER_PAGE);
     rig.insert(kernel_stack, 31, 0, KERNEL_PAGE);
-    let mut push_at = |rig: &mut Rig, block, top: u64, value: u64| {
+    let push_at = |rig: &mut Rig, block, top: u64, value: u64| {
         let s = rig.area.state();
         (s.gpr[4], s.gpr[0]) = (top, value);
         rig.run(block)
@@ -415,7 +415,7 @@ fn unmasked_sse_and_x87_exceptions_are_the_guests() {
     let mut rig = Rig::new();
     let sse = rig.simple(USER, code!("divss xmm1, xmm2", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let x87 = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
-    let mut set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
+    let set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
         fill(&mut rig.area, 0);
         let s = rig.area.state();
         s.fpu.0[..5].copy_from_slice(&[fcw as u8, (fcw >> 8) as u8, 0, 0, 0]);
@@ -497,7 +497,7 @@ fn write_tags_go_from_a_running_vcpu() {
     let clearer = std::thread::spawn(move || {
         for _ in 0..rounds {
             // Once it stores, the tag is there.
-            ram.write_u64(50 << 12, 0).expect("RAM");
+            put(&ram, 50 << 12, 0);
             while ram.read_u64(50 << 12) == Ok(0) {
                 std::hint::spin_loop();
             }
@@ -509,15 +509,15 @@ fn write_tags_go_from_a_running_vcpu() {
             let last = ram.read_u64(50 << 12);
             std::thread::sleep(Duration::from_micros(20));
             assert_eq!(ram.read_u64(50 << 12), last);
-            ram.write_u64(51 << 12, 0).expect("RAM");
+            put(&ram, 51 << 12, 0);
         }
     });
-    rig.ram.write_u64(51 << 12, 0).expect("RAM");
+    put(&rig.ram, 51 << 12, 0);
     rig.area.state().gpr[1] = VA;
     for _ in 0..rounds {
         rig.insert(VA, 50, 0, USER_PAGE);
         assert!(matches!(rig.run(block), Left::Miss { va: VA, access: Access { kind: Operation::Write, .. } }));
-        rig.ram.write_u64(51 << 12, 1).expect("RAM");
+        put(&rig.ram, 51 << 12, 1);
         while rig.ram.read_u64(51 << 12) != Ok(0) {
             std::hint::spin_loop();
         }
@@ -544,7 +544,7 @@ fn processes_keep_their_translations_apart() {
     let (user, kernel) = (load(&mut rig, USER), load(&mut rig, KERNEL));
     let (shared, own) = (0xffff_8880_0000_0000u64, 0xffff_fe00_0000_0000u64);
     rig.insert(shared, 1, 0, KERNEL_PAGE);
-    let mut read = |rig: &mut Rig, block, va| {
+    let read = |rig: &mut Rig, block, va| {
         rig.area.state().gpr[1] = va;
         match rig.run(block) {
             Left::Interpret => Some(rig.area.registers().gpr[0] >> 16),
@@ -605,7 +605,7 @@ fn invalidating_a_large_page_drops_all_its_pieces() {
     let large = Kind { size: Size::Large, ..KERNEL_PAGE };
     let base = 0xffff_8880_0060_0000u64;
     let pieces = [0u64, 1, 2, 77, 300, 511];
-    let mut read = |rig: &mut Rig, va| {
+    let read = |rig: &mut Rig, va| {
         rig.area.state().gpr[1] = va;
         rig.run(load) == Left::Interpret
     };
@@ -702,7 +702,7 @@ fn a_page_that_was_unmapped_is_not_reached() {
     let mut rig = Rig::new();
     let load = load(&mut rig, USER);
     let other = Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM"));
-    other.write_u64(0, 0xabcd).expect("RAM");
+    put(&other, 0, 0xabcd);
     let range = other.host_range(0, 1 << 20).expect("all of it");
     rig.memory.map(range, 0x1_0000_0000).expect("mapped");
     let (entry, _) = USER_PAGE.entry(VA, 0x10_0000, 0);
@@ -805,7 +805,7 @@ fn invalidating_a_large_page_drops_the_jumps_into_it() {
         rig.area.set_page(&key(pc, KERNEL), entry, PageId(i as u32 + 1));
         rig.area.set_jump(&key(pc, KERNEL), end);
     }
-    let mut goes = |rig: &mut Rig, pc| {
+    let goes = |rig: &mut Rig, pc| {
         rig.area.state().gpr[1] = pc;
         rig.run(jump) == Left::Interpret
     };
