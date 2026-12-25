@@ -180,7 +180,7 @@ impl Vcpu {
         self.fd.set_cpuid2(&list).map_err(kvm_err("KVM_SET_CPUID2"))
     }
 
-    pub fn registers(&self) -> Result<Registers> {
+    pub fn all_registers(&self) -> Result<Registers> {
         let r = self.fd.get_regs().map_err(kvm_err("KVM_GET_REGS"))?;
         let s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
         let d = self.fd.get_debug_regs().map_err(kvm_err("KVM_GET_DEBUGREGS"))?;
