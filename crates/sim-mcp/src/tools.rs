@@ -93,6 +93,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",
     "wait_for_app_state",
+    "media_session",
     "background_app",
     "crash_app",
     // Starting CtrlProxy's runner waits for xcodebuild and the runner's /health: about 20 to 60 s, up to timeout_ms (#2458).
