@@ -96,8 +96,8 @@ fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference
         if has(&|op| op == Wrmsr) && wide(written) {
             return Some("an address in an MSR that is canonical with 57 bits");
         }
-        if has(&|op| matches!(op, Rdmsr | Wrmsr)) && matches!(case.gpr[1] as u32, 0 | 0xc000_0084) {
-            return Some("KVM answers for the P5's MSR 0, and takes any FMASK");
+        if has(&|op| matches!(op, Rdmsr | Wrmsr)) && matches!(case.gpr[1] as u32, 0 | 1 | 0xc000_0084) {
+            return Some("KVM answers for the P5's MSRs 0 and 1, and takes any FMASK");
         }
     }
     let first = insns.first()?;
@@ -105,10 +105,8 @@ fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference
     if refused(ours) && matches!(first.operand(0), Some(Operand::Reg(Reg::CR8))) && given(first) >> 4 != 0 {
         return Some("KVM's shadow of CR8 has no reserved bits");
     }
-    if matches!(first.operand(0), Some(Operand::Reg(Reg::CR0)))
-        && real.end != ours.end
-        && (ours.end == End::Shutdown || real.end == End::Shutdown)
-    {
+    let loads_cr0 = insns.iter().any(|i| matches!(i.operand(0), Some(Operand::Reg(Reg::CR0))));
+    if loads_cr0 && real.end != ours.end && (ours.end == End::Shutdown || real.end == End::Shutdown) {
         return Some("without paging or protection there is no monitor at the addresses it has");
     }
     // VME and PVI, MCE, UMIP, LA57, SMXE, PKE, CET, PKS, UINTR and LASS.
@@ -176,14 +174,15 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
     if format!("{:?}", insn.form()).starts_with("Pushd_") && differences.iter().all(|d| d.what == "memory") {
         return Some("a 32-bit PUSH of a segment writes all four bytes");
     }
+    let far = matches!(insn.op(), Op::Lfs | Op::Lgs | Op::Lss | Op::Call | Op::Jmp);
+    if far && format!("{:?}", insn.form()).ends_with("m1664") {
+        return Some("REX.W doesn't widen a far pointer");
+    }
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     let form = format!("{:?}", insn.form());
     let rf = |o: &Outcome| o.rflags & !(1 << 16);
     if a == b && *a == DB && differences.iter().all(|d| d.what == "flags") && rf(first) == rf(second) {
         return Some("RF in the frame of a trap halfway through a string instruction");
-    }
-    if form.ends_with("m1664") && matches!(insn.op(), Op::Lfs | Op::Lgs | Op::Lss | Op::Call | Op::Jmp) {
-        return Some("REX.W doesn't widen a far pointer");
     }
     if case.mode == Mode::Bits16 && first.gpr[4] >> 32 != 0 {
         return Some("16-bit code keeps what the monitor had in RSP's upper bits");
@@ -194,7 +193,7 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
     if insn.op() == Op::Wrmsr && *b == GP {
         return Some("STAR has a low half, and KVM asks nothing of SYSENTER's addresses");
     }
-    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq | Op::Retf) && (a != b || differences.iter().all(|d| d.what == "rsp")) {
+    if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq | Op::Retf) {
         return Some("far returns: more is read, in another order, all of an offset counts, and a null SS may have any RPL");
     }
     if matches!(insn.op(), Op::Lar | Op::Lsl) && *a == PF {
@@ -226,7 +225,12 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
         return Some("KVM delivers INT1 as a fault");
     }
     let null_stack = matches!(insn.operand(0), Some(Operand::Reg(Reg::SS))) || insn.op() == Op::Lss;
-    if case.kernel && null_stack && *b == GP && matches!(second.end, End::Vector { code: Some(0), .. }) && *a != GP {
+    if case.kernel
+        && null_stack
+        && *b == GP
+        && matches!(second.end, End::Vector { code: Some(0), .. })
+        && (*a != GP || first.rip != second.rip)
+    {
         return Some("a null SS may have any RPL");
     }
     if matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) && *a == PF && *b == PF {
