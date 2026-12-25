@@ -404,6 +404,10 @@ stores, about 4.5 µs each with the block's next translation, so 30 ms.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
+  The board's timers (HPET, PIT, PM timer, RTC) count the same counter. On `CLOCK_MONOTONIC`, which the host's time daemon
+  slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
+  With the host's clock set 1% fast 12 s into a boot, Linux gave up the TSC in 4 of 4 boots on `CLOCK_MONOTONIC` and in
+  0 of 4 on the counter, with 1 and 4 vCPUs (EPYC 9V74, 2026-12-25).
 - **Host CPUs whose counters are apart** (`emu-x86run`'s `apart.rs`). In a virtual machine they can be: on GitHub's with an EPYC 7763 or 9V45, by up to
   68 counts, where a word from one CPU to another takes 50 to 100, and by how much changed every 15 to 30 s. A guest that reads its TSC on one
   vCPU and then on another can see it go back there, on KVM too, and Linux then gives the TSC up. So while the counter's rate is measured, for
@@ -412,7 +416,11 @@ stores, about 4.5 µs each with the block's next translation, so 30 ms.
   another vCPU is that much older then. Every other read, and every other host, keeps its code. With the boot vCPU set 100 counts ahead, Linux found
   a warp in 30 of 30 boots without the wait and in 0 of 30 with it (EPYC 9V74 and 9V45, Xeon 8370C). `rdtscp` takes 57 ns in place of 19 on the
   9V74. A boot of API 36 with 4 vCPUs has 1.95 million ordered reads, so 0.09 s more of the 155 s its vCPUs are busy (2026-12-25). What is left:
-  - A busy host is looked at for up to 60 ms, and CPUs of which nothing was found out count as alike. So do ones that drift apart later.
+  - It is only found out at the start. A host whose CPUs agree then and drift apart later isn't noticed, and its guest can see time go back. So
+    the wait comes on where two CPUs are uneven by 20 counts or more, also where no word was near nothing yet: on two of three EPYC 9V45 the
+    difference moved while they ran, once from a pair that looked safe to 13 counts below nothing.
+  - 64 counts and the time a word takes cover about 100. With the boot vCPU 200 ahead, Linux still found a warp in 29 of 30 boots.
+  - A busy host is looked at for up to 60 ms, and CPUs of which nothing was found out count as alike.
   - An `lfence` in one block doesn't order a `rdtsc` in the middle of a later one.
   - A vCPU's own time is safe without a wait: moving its thread takes thousands of counts.
   - With more than 16 CPUs, only the threads of each core are compared, and each CPU with the first.

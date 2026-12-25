@@ -78,6 +78,8 @@ pub struct Failure {
     pub differences: Vec<Difference>,
     pub first: Outcome,
     pub second: Outcome,
+    /// What it shrank to came out alike the last time, and this is what the case did the first time.
+    pub once: bool,
 }
 
 impl Failure {
@@ -102,6 +104,9 @@ impl fmt::Display for Failure {
         }
         writeln!(f, "  first:  {}", self.first)?;
         writeln!(f, "  second: {}", self.second)?;
+        if self.once {
+            writeln!(f, "  it didn't happen again")?;
+        }
         if self.original != self.case {
             writeln!(f, "  shrunk from {}", self.original)?;
         }
@@ -124,6 +129,8 @@ pub struct Report {
     pub unsupported: BTreeMap<String, u64>,
     /// The same for a reason nobody listed: these fail the run.
     pub unanswered: BTreeMap<String, u64>,
+    /// The first case of each of those, with the reason in full.
+    pub silent: BTreeMap<String, (String, Case)>,
     /// Cases with an instruction that KVM ran in software, by form: whether they agree says nothing of the CPU.
     pub emulated: BTreeMap<String, u64>,
     /// Those of them that differ.
@@ -153,6 +160,9 @@ impl Report {
         self.failures.extend(other.failures);
         self.never.extend(other.never);
         self.missed.extend(other.missed);
+        for (what, first) in other.silent {
+            self.silent.entry(what).or_insert(first);
+        }
         for (mine, theirs) in [
             (&mut self.skipped, other.skipped),
             (&mut self.unsupported, other.unsupported),
@@ -205,6 +215,9 @@ impl fmt::Display for Report {
                 writeln!(f, "{what}: {}", list(cases))?;
             }
         }
+        for (why, case) in self.silent.values() {
+            write!(f, "{why}, as in\n  {case}\n{}", listing(case))?;
+        }
         for (what, forms) in [("never compared", &self.never), ("NOTHING COMPARED of", &self.missed)] {
             if !forms.is_empty() {
                 writeln!(f, "{what}: {}", forms.join(", "))?;
@@ -213,6 +226,9 @@ impl fmt::Display for Report {
         write!(f, "{} differences: {}", self.failures.len(), if self.passed() { "passed" } else { "FAILED" })
     }
 }
+
+/// More parts than there are forms: a shard of so many is one form.
+const ALONE: usize = 1_000_000;
 
 /// The forms a plan covers, in an order that shards and seeds don't change.
 pub fn covered(plan: &Plan) -> Vec<(Mode, Form)> {
@@ -251,9 +267,12 @@ pub fn run(plan: &Plan, first: &Make, second: &Make, skip: &Skip) -> Result<Repo
             if stop.load(Ordering::Relaxed) || plan.limit.is_some_and(|limit| start.elapsed() > limit) {
                 return Ok(());
             }
-            let Some(&(mode, form)) = work.get(next.fetch_add(1, Ordering::Relaxed)) else { return Ok(()) };
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&(mode, form)) = work.get(at) else { return Ok(()) };
+            // These options and the plan's groups and modes give this form alone.
+            let place = format!("--seed {} --shard {}/{ALONE}", plan.seed, plan.shard.0 + at * plan.shard.1.max(1));
             let Some((_, generator)) = generators.iter().find(|(m, _)| *m == mode) else { continue };
-            let report = one_form(plan, generator, mode, form, a.as_mut(), b.as_mut(), skip)?;
+            let report = one_form(plan, &place, generator, mode, form, a.as_mut(), b.as_mut(), skip)?;
             total.lock().unwrap_or_else(|e| e.into_inner()).add(report);
         }
     };
@@ -293,8 +312,10 @@ fn no_answer(a: &Outcome, b: &Outcome) -> Option<String> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn one_form(
     plan: &Plan,
+    place: &str,
     generator: &Generator,
     mode: Mode,
     form: Form,
@@ -315,23 +336,26 @@ fn one_form(
     let mut n = 0;
     while n < plan.cases && report.failures.len() < plan.failures {
         let started = Instant::now();
-        let seeds: Vec<u64> = (n..plan.cases.min(n + TOGETHER)).map(|n| case_seed(plan.seed, mode, form, n)).collect();
-        n += seeds.len() as u64;
-        let whole = seeds.into_iter().filter_map(|s| Some((s, generator.case(form, s)?)));
-        let mut seeds = Vec::new();
+        let some = n..plan.cases.min(n + TOGETHER);
+        n = some.end;
+        let seed = |n: u64| case_seed(plan.seed, mode, form, n);
+        let whole = some.filter_map(|n| Some((n, generator.case(form, seed(n))?)));
+        let mut numbers = Vec::new();
         let mut cases = Vec::new();
-        for (seed, case) in whole {
+        for (number, case) in whole {
             let (case, cut) = shortened(case, plan.cut);
             if let Some(why) = cut {
                 count(&mut report.skipped, why.into());
                 because.get_or_insert(why.to_string());
             }
             if !case.code.is_empty() {
-                seeds.push(seed);
+                numbers.push(number);
                 cases.push(case);
             }
         }
         let made = Instant::now();
+        a.begins(place, &numbers);
+        b.begins(place, &numbers);
         let first = a.run(&cases);
         let between = Instant::now();
         let second = b.run(&cases);
@@ -340,18 +364,21 @@ fn one_form(
             return Err(format!("{name}: an engine no longer answers: {why}"));
         }
         report.cases += cases.len() as u64;
-        for (((case, seed), x), y) in cases.iter().zip(seeds).zip(&first).zip(&second) {
+        for (((case, number), x), y) in cases.iter().zip(numbers).zip(&first).zip(&second) {
             *report.ends.entry(end_name(&x.end)).or_default() += 1;
             let differences = compare(case, x, y);
             let panicked = differences.first().is_some_and(|d| d.what == PANIC);
             if !panicked && let Some(why) = no_answer(x, y) {
                 let known = forms::cannot_run(&case.instructions(), &why);
                 // KVM's own words after the first few are the instruction's bytes.
-                let why = why.split(" (").next().unwrap_or_default();
-                count(if known { &mut report.unsupported } else { &mut report.unanswered }, format!("{form:?}: {why}"));
+                let short = why.split(" (").next().unwrap_or_default();
+                let what = format!("{form:?}: {short}");
                 if known {
-                    because.get_or_insert(why.into());
+                    because.get_or_insert(short.into());
+                } else {
+                    report.silent.entry(what.clone()).or_insert_with(|| (why.clone(), case.clone()));
                 }
+                count(if known { &mut report.unsupported } else { &mut report.unanswered }, what);
                 continue;
             }
             // Where the CPU found an invalid opcode KVM only looked at it: a difference there is one.
@@ -368,6 +395,9 @@ fn one_form(
                 seen = seen || case.instructions().iter().any(|i| i.form() == form);
                 continue;
             }
+            // What runs from here on is this one, whole or in part.
+            a.begins(place, &[number]);
+            b.begins(place, &[number]);
             // One of them may only have waited for the host's CPU.
             let hung = [x, y].iter().any(|o| o.end == End::Hang);
             if hung && !panicked && compare(case, &a.run_one(case), &b.run_one(case)).is_empty() {
@@ -380,7 +410,7 @@ fn one_form(
             if report.failures.len() >= plan.failures {
                 break;
             }
-            report.failures.push(failure(form, mode, seed, case, &differences, a, b, skip, plan.cut));
+            report.failures.push(failure(form, mode, seed(number), case, &differences, [x, y], a, b, skip, plan.cut));
         }
         let parts = [made - started, between - made, ran - between, ran.elapsed()];
         report.spent.iter_mut().zip(parts).for_each(|(all, part)| *all += part);
@@ -400,6 +430,7 @@ fn failure(
     seed: u64,
     original: &Case,
     differences: &[Difference],
+    seen: [&Outcome; 2],
     a: &mut dyn Engine,
     b: &mut dyn Engine,
     skip: &Skip,
@@ -431,8 +462,13 @@ fn failure(
     // Without a prefix an instruction may leave more undefined (BSWAP of 16 bits), which the rest of the case would use.
     let small = shrink(&start, |case| !undefined::is_used(&case.instructions()) && ask(case).is_some_and(|now| now == what));
     let (first, second) = both(&small);
-    let differences = compare(&small, &first, &second);
-    Failure { form, mode, seed, original: original.clone(), case: small, differences, first, second }
+    let again = compare(&small, &first, &second);
+    let original = original.clone();
+    if again.is_empty() {
+        let ([first, second], case) = (seen.map(Outcome::clone), original.clone());
+        return Failure { form, mode, seed, original, case, differences: differences.to_vec(), first, second, once: true };
+    }
+    Failure { form, mode, seed, original, case: small, differences: again, first, second, once: false }
 }
 
 /// Nothing is skipped.
@@ -509,6 +545,9 @@ mod tests {
         };
         let report = against(&Plan { cases: 4, ..plan("Bswap_r64") }, none);
         assert!(!report.passed() && !report.unanswered.is_empty() && !report.missed.is_empty(), "{report}");
+        // The report says which case it was.
+        let case = report.silent.values().next().expect("a case").1.to_string();
+        assert!(report.to_string().contains(&case), "{report}");
         // What only names a counter or ends every case is listed, and is nothing by itself.
         let int3 = Plan { groups: vec![Group::System, Group::Integer], ..plan("Int3") };
         let report = run(&int3, &model, &model, &all).expect("both engines");
@@ -536,6 +575,32 @@ mod tests {
         let report = run(&plan("Add_rm32_r32"), &emulates, &model, &all).expect("both engines");
         assert!(report.failures.is_empty() && report.compared == 0 && !report.passed(), "{report}");
         assert!(report.emulated_differs.values().sum::<u64>() > 0 && report.never.len() == 1, "{report}");
+    }
+
+    /// Wrong about RAX in the first case it gets, and never again.
+    struct Once(Interpreter, bool);
+
+    impl Engine for Once {
+        fn name(&self) -> String {
+            "one that errs once".into()
+        }
+
+        fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
+            let mut out = self.0.run(cases);
+            if !std::mem::replace(&mut self.1, true) {
+                out[0].gpr[0] ^= 1;
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn a_difference_that_happens_once_is_shown_as_it_was() {
+        let errs = || Ok(Box::new(Once(Interpreter::new(40), false)) as Box<dyn Engine>);
+        let report = run(&plan("Nopd"), &errs, &model, &all).expect("both engines");
+        let [failure] = &report.failures[..] else { panic!("{report}") };
+        assert!(failure.once && failure.case == failure.original && failure.differences[0].what == "rax", "{failure}");
+        assert!(!report.passed());
     }
 
     /// Answers a few cases and then no more.
