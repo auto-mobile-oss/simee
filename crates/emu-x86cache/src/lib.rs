@@ -36,6 +36,7 @@ mod cache;
 mod grace;
 mod host;
 mod lines;
+mod once;
 mod table;
 
 pub use cache::{Block, BlockId, Cache, Evictions, PageId, Refused, Removed, Settling, Source, Watched};
