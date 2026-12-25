@@ -28,7 +28,15 @@ impl Env for Flat {
         self.at(at, from.len())?.copy_from_slice(from);
         Ok(())
     }
-    fn update(&mut self, _: &CpuState, at: u64, size: usize, _: bool, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
+    fn update(
+        &mut self,
+        _: &CpuState,
+        at: u64,
+        _: By,
+        size: usize,
+        _: bool,
+        f: &mut dyn FnMut(u128) -> Option<u128>,
+    ) -> Result<(), Exception> {
         let place = self.at(at, size)?;
         let mut bytes = [0; 16];
         bytes[..size].copy_from_slice(place);

@@ -181,7 +181,7 @@ pub(crate) fn read_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, in
 pub(crate) fn write_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
     let (first, rest) = from.split_at(before_wrap(s, at, from.len()));
     if !rest.is_empty() {
-        probe_linear(s, env, at, from.len())?;
+        probe_linear(s, env, at, by, from.len())?;
     }
     env.write(s, at, by, first)?;
     if rest.is_empty() { Ok(()) } else { env.write(s, 0, by, rest) }
@@ -204,13 +204,13 @@ pub(crate) fn write<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, si
 /// Raises what a write of `size` bytes (1 to 16) at `offset` in segment `n` would, and writes nothing.
 pub(crate) fn probe<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, size: usize) -> Result<(), Exception> {
     let at = aligned(s, n, offset, size, true)?;
-    probe_linear(s, env, at, size)
+    probe_linear(s, env, at, by(s), size)
 }
 
-fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize) -> Result<(), Exception> {
+fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, size: usize) -> Result<(), Exception> {
     let first = before_wrap(s, at, size);
-    env.update(s, at, first, false, &mut |_| None)?;
-    if first == size { Ok(()) } else { env.update(s, 0, size - first, false, &mut |_| None) }
+    env.update(s, at, by, first, false, &mut |_| None)?;
+    if first == size { Ok(()) } else { env.update(s, 0, by, size - first, false, &mut |_| None) }
 }
 
 /// Reads `size` bytes (1 to 16) at `offset` in segment `n` and stores what `f` makes of them, if
@@ -227,9 +227,9 @@ pub(crate) fn update<E: Env>(
 ) -> Result<(), Exception> {
     let at = aligned(s, n, offset, size, true)?;
     if before_wrap(s, at, size) == size {
-        return env.update(s, at, size, locked, f);
+        return env.update(s, at, by(s), size, locked, f);
     }
-    probe_linear(s, env, at, size)?;
+    probe_linear(s, env, at, by(s), size)?;
     let mut bytes = [0; 16];
     read_linear(s, env, at, by(s), &mut bytes[..size])?;
     match f(u128::from_le_bytes(bytes)) {

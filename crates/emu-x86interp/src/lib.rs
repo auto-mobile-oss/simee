@@ -32,8 +32,8 @@ use emu_x86dec::{Insn, Op};
 
 /// What an instruction reaches outside the registers. Addresses are linear. An error leaves memory as it was.
 ///
-/// `s` is the state the access is made in: its CPL, control registers and RFLAGS.AC decide what is
-/// allowed, with `by`.
+/// `by` says who makes the access, whatever `s`'s CPL is: a delivery to the kernel pushes as it while the
+/// state is still the user's. `s`'s control registers and RFLAGS.AC decide the rest of what is allowed.
 pub trait Env {
     /// How many bytes at `at` could be fetched, up to 15 and at least 1.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception>;
@@ -45,6 +45,7 @@ pub trait Env {
         &mut self,
         s: &CpuState,
         at: u64,
+        by: By,
         size: usize,
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
@@ -63,6 +64,7 @@ pub trait Env {
     fn cr8(&mut self) -> u8;
     fn set_cr8(&mut self, value: u8);
     fn flush(&mut self, s: &CpuState, what: Flush);
+    /// The counter that `Msrs::tsc_offset` is added to.
     fn tsc(&mut self) -> u64;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read

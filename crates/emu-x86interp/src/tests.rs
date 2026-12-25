@@ -96,6 +96,7 @@ impl Env for Ram {
         &mut self,
         _: &CpuState,
         at: u64,
+        _: By,
         size: usize,
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
