@@ -12,6 +12,10 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
 
+concurrency:
+  group: x86-forms-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   forms:
     runs-on: ubuntu-24.04
