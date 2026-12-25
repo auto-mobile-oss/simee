@@ -114,6 +114,8 @@ pub struct GpuConfig {
     pub shm: (u64, u64),
     /// How blobs get into that region.
     pub window: Arc<dyn ShmWindow>,
+    /// The pages the guest maps that region in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub display: Arc<dyn DisplaySink>,
     /// Timing of each activation on stderr (`-verbose`): the last boot's release, the first
     /// command and the first fence.
@@ -995,7 +997,7 @@ impl Worker {
                 }
             }
             cmd::GET_CAPSET => {
-                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page()));
+                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page(), self.cfg.pages));
                 cmd::OK_CAPSET
             }
             // One context per id at a time, as the guest's driver has it: it gives an id out again
@@ -1613,6 +1615,7 @@ mod tests {
             renderer: Arc::new(fake::renderer()),
             shm: (0x2_0000_0000, 1 << 30),
             window,
+            pages: Default::default(),
             display: Arc::new(crate::display::FrameStore::default()),
             verbose: false,
         };

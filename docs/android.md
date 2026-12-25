@@ -932,7 +932,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-8`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-9`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1020,6 +1020,15 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
 no QEMU: the devices and the renderer are in emu's process (`emu_vmm::x86::android`, #4791). A host
 without a usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an
 API 36 image this way.
+
+x86_64 has no 16 KB pages, so Google's x86_64 `google_apis_ps16k` images run a 4 KB kernel that emulates them
+(`page_shift=14` in the image's `kernel_cmdline.txt`). `mmap` there asks for whole 16 KB pages, and virtio-gpu
+refuses (`EINVAL`) a mapping longer than the blob, which it rounds to 4 KB. The guest's Mesa sizes its blobs by the
+`blobAlignment` of the renderer's capsets, the host's 4 KB page, and only since September 2025 also by its own page:
+API 36's image never got a connection to the renderer (#4968). For such an image emu raises `blobAlignment` to 16 KB
+(`emu_gfxstream::capset::GuestPages`), on either board. Through API 35 it also clears `deferredMapping`, because Android
+15's Mesa maps a small allocation at the end of its blob, not where the GPU has it (#1133). arm64's 16 KB images have
+real 16 KB pages and need none of this.
 
 A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a
 fix for stale code in a remapped 2 MiB page: what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one
@@ -1567,9 +1576,10 @@ What this shows:
   post worker's own thread (newer gfxstream's default), and reads the composed frame through
   GL alone (`FrameBuffer::readColorBuffer`, without first flushing the stale Vulkan image into
   it). Host frames match the guest's on API 30 and 33. The hook is installed only for renderer
-  revisions whose window-ops table is known to match (37.2.13 and 37.3.10, read from
-  `Pkg.Revision` beside the renderer's `lib64`); with any other renderer emu says why and
-  composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
+  builds whose window-ops table is known to match: Google's 37.2.13 and 37.3.10 (read from
+  `Pkg.Revision` beside the renderer's `lib64`), and simee's fork at the pinned release (known by the
+  `LC_UUID` of the loaded library, `emu_gfxstream::FORK_BUILDS`; a test ties it to the pin). With any
+  other renderer emu says why and composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
   GL composition ([benchmarks](benchmarks-pending.md)).
 - **google-xr 34's abort is in the guest's import of a YV12 buffer.** Its RenderEngine is
   `skiaglthreaded` on ANGLE over the guest's Vulkan (not Skia on Vulkan), and it aborts the first
