@@ -18,7 +18,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  BUILDS: solid=51693232815
+  BUILDS: solid=51693232815 both=51696632437
   MODE: ""
   ROUNDS: "3"
 
