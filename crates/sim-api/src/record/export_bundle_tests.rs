@@ -515,8 +515,10 @@ fn a_redacted_bundle_holds_no_home_directory_and_no_user_name_in_any_file() {
     assert_eq!(answer["omitted"], json!(["attachments/app.perfetto-trace"]));
     let files = files(&out, &id);
     assert!(files.len() >= 8, "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    // A Windows home as a JSON file holds it, its backslashes escaped.
+    let escaped = home.replace('\\', r"\\");
     for (name, data) in &files {
-        for path in [home.as_str(), "/Users/", "/home/"] {
+        for path in [home.as_str(), &escaped, "/Users/", "/home/"] {
             assert!(!contains(data, path), "{name} holds `{path}`: {}", String::from_utf8_lossy(data));
         }
         assert!(user_in_baseline || !contains(data, &user), "{name} names the user: {}", String::from_utf8_lossy(data));
