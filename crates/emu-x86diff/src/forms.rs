@@ -289,8 +289,8 @@ pub fn no_answer(insn: &Insn) -> Option<&'static str> {
     }
 }
 
-/// Whether KVM is known not to run a case with one of `insns`, by its own words. Anything else that has no answer fails
-/// a run: it would compare nothing.
+/// Whether an engine is known not to run a case with these `insns`, by its own words. Anything else that has no answer
+/// fails a run: it would compare nothing.
 pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     let has = |ops: &[Op]| insns.iter().any(|i| ops.contains(&i.op()));
     // AMD's CPUs refuse SYSENTER in long mode, and KVM then emulates it, but not for a guest told it has Intel's.
@@ -299,7 +299,10 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     // outside it.
     let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
     let outside = ["couldn't emulate", "MmioRead", "MmioWrite"];
-    sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
+    // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
+    let named = why.split("no interpreter for ").nth(1);
+    let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
+    strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
 
 #[cfg(test)]
@@ -360,6 +363,10 @@ mod tests {
         let why = "KVM internal error 1: it couldn't emulate an instruction (data [])";
         assert!(cannot_run(&insns(&[0x0f, 0x34]), why) && !cannot_run(&insns(&[0x0f, 0x34]), "a triple fault"));
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), why) && !cannot_run(&insns(&[0x0f, 0x23, 0xc0]), why));
+        // jmp 1; then hlt, which an engine without it names, or an instruction that isn't in the case.
+        let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("not implemented: no interpreter for {form}"));
+        assert!(stray(&[0xeb, 1, 0xf4], "Retfw") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
+        assert!(!stray(&[0x90, 0xf4], "Retfw"), "no jump");
         assert!(!cannot_run(&insns(&[0x90]), why) && !cannot_run(&insns(&[0x0f, 0x58, 0xc1]), "not implemented: no interpreter"));
     }
 

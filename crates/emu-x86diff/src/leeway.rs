@@ -22,8 +22,8 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         return None;
     }
     let insns = case.instructions();
-    // The manual's ENTER copies ESP after a push that moved only SP. A Xeon 8573C borrows from the upper half when SP
-    // wraps; EPYCs don't.
+    // The manual's ENTER copies ESP after a push that moved only SP (SDM 2A, ENTER). Where SP wraps, Intel's CPUs borrow
+    // from the upper half (seen on a Xeon 8573C, 6973P-C and 6975P-C); EPYCs (7763, 9V74, 9V45) do as the manual says.
     let enters = insns.iter().any(|i| i.form() == Form::Enterd_imm16_imm8);
     let halves = |o: &Outcome| (o.gpr[5] as u16, (o.gpr[5] >> 16) as u16);
     let ((low_a, up_a), (low_b, up_b)) = (halves(first), halves(second));
@@ -363,9 +363,9 @@ mod tests {
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 0xffff_0000).is_some());
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 0xfffe_0000).is_none());
         assert!(why("16 user code=66c8000100", RAN, RAN, |o| o.gpr[5] = 1).is_none());
-        // enter 0, 31 from SP 0: the frame pointer FFFCH is pushed at FF80H, and its upper half has the borrow too.
+        // enter 0xffc2, 31 from SP 0: the frame pointer FFFCH is pushed at FF80H, and its upper half has the borrow too.
         let frame = |at: u64, high: [u8; 2]| {
-            let (case, mut first, mut second) = ends("16 user code=66c800001f", RAN, RAN, same);
+            let (case, mut first, mut second) = ends("16 user code=66c8c2ffff rsp=0", RAN, RAN, same);
             first.gpr[5] = 0xffff_fffc;
             second.gpr[5] = 0xfffc;
             first.writes = vec![(at, vec![0xfc, 0xff, 0xff, 0xff])];
