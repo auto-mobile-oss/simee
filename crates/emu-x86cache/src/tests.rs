@@ -315,6 +315,23 @@ fn eviction_empties_the_oldest_region_only() {
     assert_eq!(r.m.goes(12), before);
 }
 
+/// With the page's last block its marks go, and a vCPU may store there through a tag. That somebody watches the page again doesn't make bytes
+/// good that were read before.
+#[test]
+fn bytes_watched_before_an_eviction_took_the_marks_are_refused_when_the_page_is_watched_again() {
+    let r = Rig::new(1 << 16);
+    for i in 0..16 {
+        r.publish(&key(i, 0), &unit(1024, 0, 5, &[])).expect("room");
+    }
+    let old = r.source(0, 1);
+    assert_eq!(r.evict().gone().len(), 1);
+    assert!(r.cache.allow_writes(0, || ()), "no marks");
+    let new = r.source(0, 1);
+    let u = unit(16, 0, 5, &[]);
+    assert_eq!(r.publish_from(&old, &key(0, 0), &u), Err(Refused::Changed));
+    assert!(r.publish_from(&new, &key(0, 0), &u).is_ok());
+}
+
 /// The store looked for marks before there were any, and what it wrote can be seen before it looks again. Whoever sees that may jump there.
 #[test]
 fn no_block_is_published_from_a_page_while_a_slow_store_to_it_is_under_way() {
@@ -354,8 +371,6 @@ fn an_evicted_block_leaves_no_mark_that_outlives_its_page_or_a_store() {
     let _ = r.evict();
     assert_eq!(r.cache.watched(0x2000), 0);
     assert!(r.cache.allow_writes(0x2000, || ()) && !r.cache.allow_writes(0x1000, || ()));
-    // Somebody else watches the page again. That must not make the old bytes good.
-    let _again = r.source(0x2000, 1);
     assert_eq!(r.publish_from(&in_2, &k(1), &unit(16, 0, 64, &[])), Err(Refused::Changed), "its marks are gone");
 
     let _ = r.evict();
