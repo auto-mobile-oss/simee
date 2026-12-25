@@ -2,8 +2,8 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Built so far: the decoder, the page walk, the local APIC, the proved arithmetic, and the vCPU's types with every other crate's
-signatures. Nothing runs an instruction yet.
+[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 10, a machine with one vCPU on which an Android kernel boots to its first program. `emu` doesn't use
+it yet.
 
 Each claim is one of:
 
@@ -792,7 +792,7 @@ impl Machine {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
     pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
-    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64,
+    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
 }
 ```
 

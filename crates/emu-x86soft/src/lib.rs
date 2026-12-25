@@ -2,8 +2,7 @@
 //! each vCPU, their interrupts, clocks and halts, around the interpreter and the translated code. The
 //! board plugs in with [`Board`], and `emu-vmm` will use a [`Machine`] where it uses KVM.
 //!
-//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several vCPUs, device writes to translated code
-//! and mapping host memory while the guest runs come with later pieces.
+//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several come with a later piece.
 
 mod check;
 mod idle;
