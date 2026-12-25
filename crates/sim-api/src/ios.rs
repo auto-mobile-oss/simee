@@ -6826,6 +6826,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     d.post_notification(debug::biometric_notification(face, action == "match")).map_err(err)?;
                     Ok(json!({"action": action, "face": face}))
                 }
+                // The state enrollment is kept in (#4785); one flag for Touch ID and Face ID.
+                "status" => {
+                    let on = d.notification_state(debug::BIOMETRIC_ENROLLMENT).map_err(err)?;
+                    Ok(json!({"action": "status", "enrolled": on != 0}))
+                }
                 action @ ("enroll" | "unenroll") => {
                     d.set_notification_state(debug::BIOMETRIC_ENROLLMENT, u64::from(action == "enroll")).map_err(err)?;
                     d.post_notification(debug::BIOMETRIC_ENROLLMENT).map_err(err)?;

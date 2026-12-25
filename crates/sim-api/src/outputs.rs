@@ -1056,7 +1056,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "biometric",
         "null | {enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
-         taps: [string], pin_entries: number} | {action: string, face?: boolean, enrolled?: boolean}",
+         taps: [string], pin_entries: number} | {action: string, face?: boolean, enrolled?: boolean, enrolled_count?: number, enrolled_before?: number, already?: boolean}",
     ),
     // Android intents and app links over adb (#2440).
     (
@@ -1076,7 +1076,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("exec", "{pid: number|null, stdout: string, stderr: string, exit_code?: number|null, truncated?: boolean}"),
     (
         "logs",
-        "[string] | {stream_stopped: boolean, lines: [string]} | {lines: [string], buffers?: [string], cleared?: boolean, backend_used: string, fallback_reason?: string}",
+        "[string] | {stream_stopped: boolean, lines: [string]} | {lines: [string], buffers?: [string], cleared?: boolean, backend_used: string, fallback_reason?: string, warning?: string}",
     ),
     (
         "processes",
@@ -1353,7 +1353,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("network_clear", "null|{injected: boolean, boot_injected: boolean, reboot_required: boolean}"),
     (
         "port_reverse",
-        r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
+        r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null, reachable?: boolean|null, unreachable_reason?: string}], note?: string}"#,
     ),
     ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, inactive?: boolean|null, note?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string], results?: [object]}"#),
     ("fault_state", "{...@fault_state_fields}"),
@@ -1648,7 +1648,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "fold",
-        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
          duration?: number|null, orientation?: string|null, seconds?: number}",
     ),

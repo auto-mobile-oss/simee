@@ -586,8 +586,24 @@ pub fn opt_edge(p: &Value) -> Result<Option<ScreenEdge>, String> {
     str_param(p, "edge").map(|v| ScreenEdge::parse(v).ok_or_else(|| format!("unknown edge `{v}` ({})", ScreenEdge::NAMES))).transpose()
 }
 
+/// `stylus`'s `points` ([{x, y}]): the points one stroke goes through, instead of `x`, `y` and
+/// what goes with them.
+fn stroke_points(p: &Value) -> Result<Option<Vec<Point>>, String> {
+    let Some(list) = p.get("points").filter(|v| !v.is_null()) else { return Ok(None) };
+    if let Some(key) = ["x", "y", "to_x", "to_y", "phase"].iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+        return Err(format!("`points` is the whole stroke: leave out `{key}`"));
+    }
+    let list = list.as_array().ok_or("`points` must be an array of {x, y}")?;
+    if !stylus::STROKE_POINTS.contains(&list.len()) {
+        let (least, most) = (stylus::STROKE_POINTS.start(), stylus::STROKE_POINTS.end());
+        return Err(format!("`points` takes {least} to {most} points, got {}", list.len()));
+    }
+    let num = |i: usize, v: &Value, k: &str| v.get(k).and_then(Value::as_f64).ok_or_else(|| format!("points[{i}] needs a number `{k}`"));
+    list.iter().enumerate().map(|(i, v)| Ok(Point::new(num(i, v, "x")?, num(i, v, "y")?))).collect::<Result<Vec<_>, String>>().map(Some)
+}
+
 /// `stylus`'s samples on an iPad (the Apple Pencil), in pixels: a stroke from x, y to to_x, to_y
-/// over duration_ms (300 by default), else one phase at x, y (`tap` by default: down, then up
+/// (or through `points`) over duration_ms (300 by default), else one phase at x, y (`tap` by default: down, then up
 /// 60 ms later). Hover, pressure, the barrel button and the eraser, which Android's stylus takes,
 /// are refused with the reason: the simulator's touch screen has none of them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -600,6 +616,23 @@ pub fn pencil_samples(p: &Value) -> Result<Vec<Sample>, String> {
         if opt_bool(p, key)? == Some(true) {
             return Err(format!("an iPad's stylus has no `{key}`: {NONE}"));
         }
+    }
+    if p.get("tilt").is_some_and(|v| !v.is_null()) {
+        return Err(format!("an iPad's stylus has no `tilt`: {NONE}"));
+    }
+    if let Some(points) = stroke_points(p)? {
+        let segments = points.len() - 1;
+        let each = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300)) / segments as u32;
+        let mut out = Vec::new();
+        for (i, pair) in points.windows(2).enumerate() {
+            // One touch: only the first segment presses, only the last lifts.
+            out.extend(gesture::swipe(pair[0], pair[1], each, Duration::from_millis(17), false).into_iter().filter(|s| match s.phase {
+                Phase::Down => i == 0,
+                Phase::Up => i + 1 == segments,
+                _ => true,
+            }));
+        }
+        return Ok(out);
     }
     let at = Point::new(need_f64(p, "x")?, need_f64(p, "y")?);
     let to = (p.get("to_x").and_then(Value::as_f64), p.get("to_y").and_then(Value::as_f64));
@@ -695,8 +728,8 @@ pub fn vehicle_value(p: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// `stylus`'s samples and how long to spread them over: a stroke with `to_x`/`to_y` (300 ms by
-/// default), else one phase at a point, `tap` (down, up, out of range) by default.
+/// `stylus`'s samples and how long to spread them over: a stroke to `to_x`, `to_y` or through
+/// `points` (300 ms by default), else one phase at a point, `tap` (down, up, out of range) by default.
 pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), String> {
     let coord = |k: &str| -> Result<Option<i32>, String> {
         p.get(k)
@@ -704,19 +737,27 @@ pub fn stylus_samples(p: &Value) -> Result<(Vec<stylus::PenSample>, Duration), S
             .transpose()
     };
     let at = |k: &str| coord(k)?.ok_or(format!("missing number parameter `{k}`"));
-    let (x, y) = (at("x")?, at("y")?);
     let (button, eraser) = (opt_bool(p, "button")?.unwrap_or(false), opt_bool(p, "eraser")?.unwrap_or(false));
     let pressure = match p.get("pressure") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| *n > 0).ok_or("`pressure` must be 1-255")?),
     };
-    match (coord("to_x")?, coord("to_y")?) {
-        (Some(tx), Some(ty)) => {
-            let ms = opt_u64(p, "duration_ms").unwrap_or(300);
-            let mut samples = stylus::stroke((x, y), (tx, ty), 10, button, eraser);
-            samples.iter_mut().filter(|s| s.phase != stylus::PenPhase::Leave).for_each(|s| s.pressure = pressure);
-            Ok((samples, Duration::from_millis(ms)))
+    let stroke = |points: &[(i32, i32)]| {
+        let mut samples = stylus::polyline(points, 10, button, eraser);
+        samples.iter_mut().filter(|s| s.phase != stylus::PenPhase::Leave).for_each(|s| s.pressure = pressure);
+        (samples, Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300)))
+    };
+    if let Some(points) = stroke_points(p)? {
+        if points.iter().any(|q| q.x < 0.0 || q.y < 0.0) {
+            return Err("`points` must be on the screen: no negative `x` or `y`".into());
         }
+        let points: Vec<(i32, i32)> = points.iter().map(|q| (q.x.round() as i32, q.y.round() as i32)).collect();
+        return Ok(stroke(&points));
+    }
+    let x = at("x")?;
+    let y = coord("y")?.ok_or("`x` goes with a `y`")?;
+    match (coord("to_x")?, coord("to_y")?) {
+        (Some(tx), Some(ty)) => Ok(stroke(&[(x, y), (tx, ty)])),
         (None, None) => {
             let mut samples = match str_param(p, "phase").unwrap_or("tap") {
                 "tap" => stylus::tap(x, y, button, eraser),
@@ -1392,6 +1433,31 @@ mod tests {
         assert_eq!(stylus_samples(&json!({"x": 1, "y": 2, "pressure": 0})), Err("`pressure` must be 1-255".into()));
         assert_eq!(stylus_samples(&json!({"x": 1, "y": 2, "to_x": 3})), Err("a stroke needs both `to_x` and `to_y`".into()));
         assert_eq!(stylus_samples(&json!({"x": -1, "y": 2})), Err("`x` must be a whole number of pixels".into()));
+    }
+
+    #[test]
+    fn a_stylus_stroke_goes_through_points_in_one_touch() {
+        use stylus::PenPhase::*;
+        let bent = json!({"points": [{"x": 0, "y": 0}, {"x": 100, "y": 0}, {"x": 100, "y": 100}], "duration_ms": 600, "pressure": 9});
+        let (s, d) = stylus_samples(&bent).expect("points");
+        assert_eq!((s.len(), d), (23, Duration::from_millis(600)));
+        assert_eq!((s[0].phase, s[10].x, s[10].y, s[20].y, s[21].phase, s[22].phase), (Down, 100, 0, 100, Up, Leave));
+        assert!(s[1..21].iter().all(|s| s.phase == Move && s.pressure == Some(9)));
+        for (p, says) in [
+            (json!({"points": [{"x": 0, "y": 0}]}), "takes 2 to 100 points"),
+            (json!({"points": [{"x": 0, "y": 0}, {"x": 1}]}), "points[1] needs a number `y`"),
+            (json!({"points": [{"x": 0, "y": 0}, {"x": -1, "y": 0}]}), "no negative"),
+            (json!({"points": [{"x": 0, "y": 0}, {"x": 1, "y": 0}], "x": 4}), "leave out `x`"),
+            (json!({"points": "a"}), "must be an array"),
+        ] {
+            assert!(stylus_samples(&p).expect_err("refused").contains(says), "{p}");
+        }
+        // The Apple Pencil's: down once, up once, through the corner.
+        let ipad = pencil_samples(&json!({"points": bent["points"]})).expect("points");
+        let count = |phase| ipad.iter().filter(|s| s.phase == phase).count();
+        assert_eq!((count(Phase::Down), count(Phase::Up)), (1, 1));
+        assert!(ipad.iter().any(|s| s.point == Point::new(100.0, 0.0)));
+        assert!(pencil_samples(&json!({"x": 1, "y": 2, "tilt": 0.3})).expect_err("tilt").contains("no `tilt`"));
     }
 
     #[test]

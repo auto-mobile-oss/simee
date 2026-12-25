@@ -50,6 +50,7 @@ mod android_media;
 mod android_media_session;
 mod android_mem;
 mod android_method_trace;
+mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
@@ -135,6 +136,7 @@ mod ios;
 #[path = "ios_unavailable.rs"]
 mod ios;
 mod kill_profile;
+mod last_action;
 mod lease;
 mod plan_run;
 mod plan_runs;

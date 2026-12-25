@@ -805,14 +805,17 @@ enum FoldAsk {
     Folded(bool),
     Angle(f32),
     Posture(StockPosture),
+    /// The open device's outer screen (#4785): a device state, not a hinge angle.
+    RearDisplay,
 }
 
 /// `fold`'s request: `folded`, else `angle` (in the hinge's range), else a `posture` by name.
 fn fold_request(p: &Value) -> Result<FoldAsk, String> {
-    const POSTURES: &str = "closed, half-opened, opened, flipped, tent";
+    const POSTURES: &str = "closed, half-opened, opened, flipped, tent, rear-display";
     match (opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture")) {
         (Some(folded), ..) => Ok(FoldAsk::Folded(folded)),
         (None, Some(a), _) => sim_android::check_hinge_angle(a as f32).map(|()| FoldAsk::Angle(a as f32)),
+        (None, None, Some("rear-display")) => Ok(FoldAsk::RearDisplay),
         (None, None, Some(name)) => {
             StockPosture::parse(name).map(FoldAsk::Posture).ok_or_else(|| format!("unknown posture `{name}` ({POSTURES})"))
         }
@@ -821,12 +824,22 @@ fn fold_request(p: &Value) -> Result<FoldAsk, String> {
 }
 
 /// `fold`: `folded` (the console's `fold` or `unfold`), a hinge `angle`, or a `posture` (stock's
-/// names or ids: closed, half-opened, opened, flipped, tent); a `null` one is absent. Answers
+/// names or ids: closed, half-opened, opened, flipped, tent, or rear-display, a device state); a `null` one is absent. Answers
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
 /// size the guest lays out for), or, from one that doesn't say (the stock emulator), what was
 /// asked.
-fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    let asked = match fold_request(p)? {
+fn fold(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let ask = fold_request(p)?;
+    // Simee's own override of the device state, dropped before the hinge moves: it would hold the
+    // layout where it is.
+    let mark = d.state_dir().map(|dir| dir.join("rear_display"));
+    if !matches!(ask, FoldAsk::RearDisplay)
+        && let Some(mark) = mark.as_ref().filter(|m| m.exists())
+    {
+        device_state(&d.adb(android)?, "state reset")?;
+        std::fs::remove_file(mark).map_err(|e| format!("{}: {e}", mark.display()))?;
+    }
+    let asked = match ask {
         FoldAsk::Folded(folded) => {
             d.fold_display(folded)?;
             json!({"folded": folded})
@@ -840,6 +853,17 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
             let name = str_param(p, "posture").unwrap_or_default();
             json!({"angle": Posture::parse(name).map(Posture::angle), "posture": posture.name()})
         }
+        FoldAsk::RearDisplay => {
+            let adb = d.adb(android)?;
+            let (id, name) = sim_core::fold::rear_display_state(&device_state(&adb, "print-states")?)?;
+            // Marked first: a mark with no override costs the next fold one reset.
+            if let Some(mark) = &mark {
+                let made = mark.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(mark, &name));
+                made.map_err(|e| format!("{}: {e}", mark.display()))?;
+            }
+            device_state(&adb, &format!("state {id}"))?;
+            return Ok(json!({"posture": "rear-display", "device_state": name}));
+        }
     };
     Ok(match d.fold_state()? {
         Some(s) => json!({
@@ -852,6 +876,20 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
         }),
         None => asked,
     })
+}
+
+/// Runs `cmd device_state <args>`, whose output says when it failed.
+fn device_state(adb: &sim_android::apps::Adb, args: &str) -> Result<String, String> {
+    said(adb.shell_output(&format!("cmd device_state {args}"), adb.deadlines.query)?, "cmd device_state")
+}
+
+/// A shell command's output, or as an error when it failed: these exit 0 either way.
+fn said((ok, out): (bool, String), what: &str) -> Result<String, String> {
+    match sim_core::shell_error::cause(&out) {
+        Some(why) => Err(format!("{what}: {why}")),
+        None if !ok => Err(format!("{what} failed: {}", out.trim())),
+        None => Ok(out),
+    }
 }
 
 /// The first console port `boot_many` hands out: `first_port` (default the first of the range:
@@ -1444,10 +1482,50 @@ fn select_request(p: &Value) -> Result<(Extent, u32), String> {
     Ok((extent, count))
 }
 
+/// What `rotary` turns by, or a car controller's press.
+fn rotary_request(p: &Value) -> Result<(Option<i32>, Option<&str>), String> {
+    match (str_param(p, "press"), p.get("ticks").is_some_and(|v| !v.is_null())) {
+        (Some(_), true) => Err("`rotary` takes `ticks` or `press`, not both".into()),
+        (Some(press), false) => sim_core::car_rotary::press(press).map(|_| (None, Some(press))),
+        (None, _) => rotary_ticks(p).map(|t| (Some(t), None)),
+    }
+}
+
+/// `rotary`: a watch's crown through the emulator, a car's controller through its car service (#4785).
+fn rotary(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<(), String> {
+    let (ticks, press) = rotary_request(p)?;
+    if d.info.kind().is_some_and(|k| k.form_factor == sim_core::form_factor::FormFactor::Auto) {
+        let line = match press {
+            Some(name) => sim_core::car_rotary::press(name)?.to_owned(),
+            None => sim_core::car_rotary::turn(ticks.unwrap_or_default())?,
+        };
+        let adb = d.adb(android)?;
+        return said(adb.shell_output(&line, adb.deadlines.query)?, "the car's rotary input").map(drop);
+    }
+    match ticks {
+        Some(ticks) => d.rotary(ticks),
+        None => Err(format!("`press` is an Android Automotive device's rotary controller; {} isn't one", d.info.name)),
+    }
+}
+
 /// `rotary`'s ticks.
 fn rotary_ticks(p: &Value) -> Result<i32, String> {
     let ticks = p.get("ticks").and_then(Value::as_i64).ok_or("missing number parameter `ticks`")?;
     i32::try_from(ticks).map_err(|e| e.to_string())
+}
+
+/// `stylus`'s samples and their duration, and with `tilt` the guest agent's request that plays them
+/// instead: the emulated pen has no tilt to report (#4785).
+fn stylus_request(p: &Value) -> Result<(Vec<sim_core::stylus::PenSample>, Duration, Option<Value>), String> {
+    let (samples, duration) = crate::params::stylus_samples(p)?;
+    let tilted = match p.get("tilt") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let tilt = v.as_f64().ok_or("`tilt` must be a number of radians")?;
+            Some(sim_core::motion_inject::tilted_pen(&samples, tilt, duration)?)
+        }
+    };
+    Ok((samples, duration, tilted))
 }
 
 /// What `touchpad` does: a swipe between two points over a duration, or a phase at one.
@@ -1578,9 +1656,10 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
         Some(_) => Ok(()),
     }),
     ("select", |p| select_request(p).map(drop)),
-    ("rotary", |p| rotary_ticks(p).map(drop)),
+    ("rotary", |p| rotary_request(p).map(drop)),
     ("touchpad", |p| touchpad_request(p).map(drop)),
-    ("stylus", |p| crate::params::stylus_samples(p).map(drop)),
+    ("stylus", |p| stylus_request(p).map(drop)),
+    ("pointer", |p| crate::android_motion::hover_request(p).map(drop)),
     ("uninstall", |p| {
         package_user(p)?;
         opt_bool(p, "keep_data")?;
@@ -2575,8 +2654,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }),
             Some(_) => Err("Android's rotate turns 90° clockwise per call; `orientation` is iOS-only".into()),
         },
-        "fold" => fold(&d, p),
-        "rotary" => null(d.rotary(rotary_ticks(p)?)),
+        "fold" => fold(&android, &d, p),
+        "rotary" => null(rotary(&android, &d, p)),
         "select" => {
             let (extent, count) = select_request(p)?;
             null(d.select_text(&android, extent, count))
@@ -2586,9 +2665,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             Touchpad::Phase { at, phase } => null(d.touchpad(at.0, at.1, phase)),
         },
         "stylus" => {
-            let (samples, duration) = crate::params::stylus_samples(p)?;
-            null(d.stylus(&samples, duration))
+            let (samples, duration, tilted) = stylus_request(p)?;
+            null(match tilted {
+                Some(request) => crate::android_motion::send(&android, &d, "stylus", &request),
+                None => d.stylus(&samples, duration),
+            })
         }
+        "pointer" => null(crate::android_motion::hover_request(p).and_then(|r| crate::android_motion::send(&android, &d, "pointer", &r))),
         "xr" => {
             let command: XrCommand = serde_json::from_value(p.clone()).map_err(|e| format!("xr: {e} ({})", sim_core::xr::USAGE))?;
             d.xr(&command).map(|lines| json!(lines))

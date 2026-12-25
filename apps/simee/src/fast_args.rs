@@ -61,6 +61,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "on long=on num_args=1 action=Set",
             "search_ms long=search-ms num_args=1 action=Set",
             "ensure_checked long=ensure-checked num_args=1 action=Set",
+            "coordinate_space long=coordinate-space num_args=1 action=Set",
             "hold long=hold num_args=1 action=Set",
             "display long=display default=main num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
@@ -74,6 +75,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "y1 num_args=1 action=Set index=3",
             "x2 num_args=1 action=Set index=4",
             "y2 num_args=1 action=Set index=5",
+            "coordinate_space long=coordinate-space num_args=1 action=Set",
             "direction long=direction num_args=1 action=Set",
             "container long=container num_args=1 action=Set",
             "look_for long=look-for num_args=1 action=Set",
@@ -204,6 +206,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             on: None,
             search_ms: None,
             ensure_checked: None,
+            coordinate_space: None,
             hold: None,
             display: main(),
         },
@@ -213,6 +216,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             y1: Some(f(y1)?),
             x2: Some(f(x2)?),
             y2: Some(f(y2)?),
+            coordinate_space: None,
             toward: crate::Toward::default(),
             duration: None,
             settle: false,
@@ -270,8 +274,8 @@ mod tests {
                     "screenshot {device} {path} {display} {crop:?} {padding:?} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
                 )
             }
-            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
-                format!("tap {device} {x:?} {y:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
+            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, coordinate_space, hold, display } => {
+                format!("tap {device} {x:?} {y:?} {coordinate_space:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
             }
             Cmd::Swipe {
                 device,
@@ -279,6 +283,7 @@ mod tests {
                 y1,
                 x2,
                 y2,
+                coordinate_space,
                 toward,
                 duration,
                 settle,
@@ -291,7 +296,7 @@ mod tests {
                 return_speed,
             } => {
                 format!(
-                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
+                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {coordinate_space:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
                     r#return
                 )
             }

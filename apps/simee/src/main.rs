@@ -814,6 +814,9 @@ enum Cmd {
         /// Tap a switch or checkbox only if it isn't in this state yet, and check that it got there.
         #[arg(long, requires = "on")]
         ensure_checked: Option<bool>,
+        /// What X and Y are: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long, conflicts_with = "on")]
+        coordinate_space: Option<String>,
         /// Hold time in milliseconds (default: the platform's, Android 8, iOS 10).
         #[arg(long)]
         hold: Option<u64>,
@@ -832,6 +835,9 @@ enum Cmd {
         x2: Option<f64>,
         #[arg(required_unless_present_any = ["direction", "edge"])]
         y2: Option<f64>,
+        /// What the points are: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long, conflicts_with = "direction")]
+        coordinate_space: Option<String>,
         #[command(flatten)]
         toward: Toward,
         /// Duration in milliseconds (default 300).
@@ -1789,17 +1795,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// The fingerprint (Android) or Touch ID / Face ID (iOS) sensor: `match`, `nomatch`, `enroll` or
-    /// `unenroll`. Android's `enroll` drives Settings' enroll flow and needs the screen lock's --pin
-    /// (never logged or echoed, but a command line is visible to other users' `ps`).
+    /// The fingerprint (Android) or Touch ID / Face ID (iOS) sensor: `match`, `nomatch`, `enroll`,
+    /// `unenroll` or `status` (what is enrolled). Android's `enroll` drives Settings' enroll flow,
+    /// its `unenroll` removes every fingerprint, and both need the screen lock's --pin (never logged or echoed, but a command line is visible to other users' `ps`).
     Biometric {
         device: String,
-        /// match, nomatch, enroll or unenroll.
+        /// match, nomatch, enroll, unenroll or status.
         action: String,
         /// Android: the finger touching the sensor (default 1; `nomatch` 99).
         #[arg(long)]
         finger_id: Option<u32>,
-        /// Android `enroll`: the screen lock's PIN, which Settings confirms first; `--pin -` reads it
+        /// Android `enroll` and `unenroll`: the screen lock's PIN; `--pin -` reads it
         /// from the first line of stdin.
         #[arg(long)]
         pin: Option<String>,
@@ -2241,7 +2247,7 @@ enum Cmd {
         #[arg(long)]
         via: Option<String>,
     },
-    /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
+    /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent, rear-display) or an angle (0-180;
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
     Fold {
         device: String,
@@ -2309,9 +2315,12 @@ enum Cmd {
         y: u32,
         /// tap (the default), hover, down, move, up or leave (Android).
         phase: Option<String>,
-        /// Draw a stroke to this point instead.
-        #[arg(long, num_args = 2, value_names = ["X2", "Y2"])]
+        /// Draw a stroke to this point instead, or through several (X2 Y2 X3 Y3 ...).
+        #[arg(long, num_args = 2.., value_names = ["X2", "Y2"])]
         to: Option<Vec<u32>>,
+        /// Tilt a tap or stroke this many radians from upright, 0 to 1.57 (Android 11+).
+        #[arg(long)]
+        tilt: Option<f64>,
         /// Pressure while touching, 1-255 (Android).
         #[arg(long)]
         pressure: Option<u8>,
@@ -2326,11 +2335,15 @@ enum Cmd {
         duration_ms: u64,
     },
     /// Turn a watch's crown (Wear OS rotary input, Apple Watch Digital Crown) by some ticks
-    /// (negative turns back).
+    /// (negative turns back), or an Android Automotive device's rotary controller, or --press it.
     #[command(allow_negative_numbers = true)]
     Rotary {
         device: String,
-        ticks: i64,
+        #[arg(required_unless_present = "press")]
+        ticks: Option<i64>,
+        /// Android Automotive: nudge the controller up, down, left or right, or select.
+        #[arg(long, conflicts_with = "ticks")]
+        press: Option<String>,
         /// Apple Watch: the turn in Digital Crown units instead of ticks.
         #[arg(long)]
         delta: Option<f64>,
@@ -2350,7 +2363,7 @@ enum Cmd {
     LinkStatus(Box<LinkStatusArgs>),
     /// Swipe on the Siri Remote's touch surface (Apple TV): up, down, left or right.
     RemoteSwipe { device: String, direction: String },
-    /// The iPad's pointer: move it to a point in pixels and hover, or click, press (down) or
+    /// The iPad's pointer, or an Android mouse hover (`move` only): move it to a point in pixels and hover, or click, press (down) or
     /// release (up) a button there, or drag with --to X2 Y2.
     Pointer {
         device: String,
@@ -4498,9 +4511,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
-        Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
+        Cmd::Tap { device, x, y, coordinate_space, on, search_ms, ensure_checked, hold, display } => {
             let mut params = json!({"device": device, "display": display});
             let element = [("selector", json!(on)), ("search_ms", json!(search_ms)), ("ensure_checked", json!(ensure_checked))];
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
             put(&mut params, [("x", json!(x)), ("y", json!(y)), ("hold_ms", json!(hold))].into_iter().chain(element));
             let r = call("tap", params)?;
             if r.get("skipped").is_some() {
@@ -4508,7 +4522,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge, inset, at, r#return, return_pause, return_speed } => {
+        Cmd::Swipe {
+            device,
+            x1,
+            y1,
+            x2,
+            y2,
+            coordinate_space,
+            toward,
+            duration,
+            settle,
+            display,
+            edge,
+            inset,
+            at,
+            r#return,
+            return_pause,
+            return_speed,
+        } => {
             // A search times its own swipes.
             let duration = duration.or(toward.look_for.is_none().then_some(300));
             let mut params = json!({"device": device, "settle": settle, "display": display});
@@ -4516,7 +4547,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 &mut params,
                 [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
             );
-            put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
+            put(&mut params, [("edge", json!(edge)), ("coordinate_space", json!(coordinate_space))].into_iter().chain(toward.fields()));
             let back = [("return_pause_ms", json!(return_pause)), ("return_speed", json!(return_speed))];
             put(
                 &mut params,
@@ -5429,21 +5460,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             call("touchpad", params)?;
         }
-        Cmd::Stylus { device, x, y, phase, to, pressure, button, eraser, duration_ms } => {
+        Cmd::Stylus { device, x, y, phase, to, tilt, pressure, button, eraser, duration_ms } => {
             let mut params = json!({"device": device, "x": x, "y": y, "pressure": pressure, "button": button, "eraser": eraser});
+            put(&mut params, [("tilt", json!(tilt))]);
             match to.as_deref() {
                 Some([tx, ty]) => {
                     params["to_x"] = json!(tx);
                     params["to_y"] = json!(ty);
                     params["duration_ms"] = json!(duration_ms);
                 }
-                _ => params["phase"] = json!(phase.as_deref().unwrap_or("tap")),
+                Some(more) => {
+                    anyhow::ensure!(more.len() % 2 == 0, "--to takes pairs: X2 Y2 X3 Y3 ...");
+                    let points: Vec<Value> =
+                        [x, y].iter().chain(more).copied().collect::<Vec<u32>>().chunks(2).map(|p| json!({"x": p[0], "y": p[1]})).collect();
+                    params = json!({"device": device, "points": points, "pressure": pressure, "button": button, "eraser": eraser, "duration_ms": duration_ms});
+                    put(&mut params, [("tilt", json!(tilt))]);
+                }
+                None => params["phase"] = json!(phase.as_deref().unwrap_or("tap")),
             }
             call("stylus", params)?;
             input = true;
         }
-        Cmd::Rotary { device, ticks, delta } => {
-            call("rotary", json!({"device": device, "ticks": ticks, "delta": delta}))?;
+        Cmd::Rotary { device, ticks, press, delta } => {
+            let mut params = json!({"device": device});
+            put(&mut params, [("ticks", json!(ticks)), ("press", json!(press)), ("delta", json!(delta))]);
+            call("rotary", params)?;
             input = true;
         }
         c @ (Cmd::Link(_) | Cmd::Unlink(_) | Cmd::Links(_) | Cmd::LinkStatus(_)) => links_cmd(c, &mut call, out, err)?,
@@ -6510,6 +6551,7 @@ fn fold_line(r: &Value) -> String {
             Some(display) => format!("{posture} ({}°), {}, {display} {w}x{h}", r["angle"], screen(folded)),
             None => format!("{posture} ({}°), {}, {w}x{h}", r["angle"], screen(folded)),
         },
+        (Some(posture), ..) if r["angle"].is_null() => posture.to_owned(),
         (Some(posture), ..) => format!("{posture} ({}°)", r["angle"]),
         (None, Some(folded), ..) => screen(folded).to_owned(),
         (None, None, ..) => r.to_string(),

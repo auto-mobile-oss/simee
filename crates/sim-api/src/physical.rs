@@ -231,6 +231,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "a11y_element",
     "a11y_audit",
     "tap",
+    "pointer",
     "swipe",
     "scroll",
     "pinch",

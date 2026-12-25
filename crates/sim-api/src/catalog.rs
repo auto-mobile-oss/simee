@@ -451,6 +451,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // `biometric {action: status}` only reads what is enrolled.
+    if method == "biometric" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
+        return Some(Effect::Read);
+    }
     // Asked for no change, `integrity` only reads.
     if method == "integrity" && ["preset", "signals", "reset"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null)) {
         return Some(Effect::Read);

@@ -52,6 +52,7 @@
 - `car_handshake.rs` (a DHU's handshake with the phone, #3353: `classify` reads `dhu.log` and `ss` output as connected, stalled, dropped or pending)
 - `car_projection.rs` (the apps Android Auto has bound while a phone projects, #3579: `dumpsys activity services` split into ServiceRecord blocks that end at a section header or an unindented line, keeping the services a `com.google.android.projection.gearhead[:suffix]` client holds bound, as (package, user) pairs)
 - `car_redir.rs` (`car`'s console redirect, #2336: the console port an `emulator-<n>` serial names, `redir add|del|list` command lines, a refusal read as a taken port (retry) or an unavailable console (adb forward), and whether `redir list` shows the redirect)
+- `car_rotary.rs` (`rotary` on Android Automotive, #4785: `cmd car_service inject-rotary` for ticks, the system navigation keys for nudges and the center press)
 - `car_state.rs` (an Automotive device's car service state, #3713, ported from AutoMobile's `carServiceDumpParsers.ts` against its AAOS 34 captures in `testdata/car-state/`: `driving_state` (parked, idling, moving), `ux_restrictions(text, display)` (distraction optimization required and the restriction mask of one display) and `do_activities(text, package)` (`Some(empty)` for "No DO Activities", `None` without the header))
 - `car_templates.rs` (the car-app template document an app's SDK route returns from `content call`, #3578: the command line, and the bundle parsed into sessions, screens, templates, items, actions, action strips and tabs, read as absent, disabled, enabled or malformed; fixture in `testdata/car-templates/`)
 - `carplay.rs` (StarkConfig, runtime gate)
@@ -67,6 +68,7 @@
 - `connectivity.rs` (Android's connectivity toggles: the `svc` / `cmd` commands that set Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location, the commands that read them back, and parsing what they print)
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - `contrast/` (a pixel-based WCAG 2.x contrast check: text-like regions found in a screenshot, each one's foreground and background estimated, those below the required ratio reported; no view hierarchy read)
+- `coordinate_space.rs` (`tap` and `swipe`'s `coordinate_space`, #4785: normalized or percent points as pixels of the screen, never past its edge)
 - `coresim_leftovers.rs` (CoreSimulator's per-device temp and log directories of devices that are gone, #2748: UDID parsing from the directory name, running UDIDs from `ps`, and the orphan verdict from known sets, running devices and the newest file's age)
 - device/runtime models (labeled with platform and form factor) and selection
 - `crop.rs` (a rectangle of the screen in its screenshot, #4778: padding, clipping, units to pixels)
@@ -208,6 +210,7 @@
 - `manufacturer.rs` (phone makers as `manufacturer_profile` composes them, #2484: keyboard, kill profile and display by oem, the evidence for each and what no stock device shows)
 - `media.rs` (`add_media`, #163: photos and videos from host files put into a device's library; which files are images or videos (extension and first bytes agree), which formats each platform takes, safe file names and the Android album directory)
 - `media_session.rs` (`dumpsys media_session`, #3638: sessions with package, tag, user, active flag, playback state and code, position, speed and action bits (u64), metadata description, and the media button session, from API 30's bare codes and API 33+'s names; the dispatch outcome rule: whether a transport key changed the handling session's state and the key that undoes it, none for `next`/`previous`)
+- `motion_inject.rs` (the guest agent's `motion` requests, #4785: a mouse hover, and a pen tap or stroke with a tilt)
 - `namespace.rs` (#4243: `SIMEE_NAMESPACE` derives a private socket, state directory, iOS device set and console-port block from one name, the port-block probe, and the guard against an isolated client reaching the default server)
 - `mem_artifacts.rs` (memory artifacts, #686: heap dumps and reports as the memory-kind records of the performance store, a listing's filter and order, the view each is answered as and which to evict, oldest first, to fit a byte budget)
 - `metrics.rs` (OpenMetrics text, #4281: a registry of counters, gauges and histograms with a deterministic exposition ending `# EOF`, the call-time buckets, and `is_loopback` for the metrics endpoint's bind check; pure)
@@ -237,6 +240,7 @@
 - `pointer.rs` (the iPad pointer (a mouse): homing it against the screen's edges to a known point and moving it to a target when the guest takes only relative motion)
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
+- `port_probe.rs` (`port_reverse`'s `probe`, #4785: the guest's `nc` line and what its exit code says answers on the host)
 - `private_file.rs` (`write`: a file only its owner can read, replaced whole or not at all)
 - `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
