@@ -936,6 +936,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "manufacturer_profile",
+        r#"{action: "list"|"describe"|"apply"|"reset", profiles?: [object], profile?: object, applied?: string|null, oem?: string,
+            status?: "applied"|"partial", steps?: [{facet: "keyboard"|"kill"|"display", status: "applied"|"failed", value?: string|object|null, detail?: string}],
+            replaced?: string|null}"#,
+    ),
+    (
         "keyboard_profiles",
         r#"{active: string|null, previous?: string|null, profiles: [{id: string, name: string, version: number, evidence: string, note: string|null,
             behavior: object}], backend_used: "native"}"#,

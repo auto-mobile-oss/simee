@@ -1562,6 +1562,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("trace_start", |p| crate::trace::options("trace_start", sim_core::platform::Platform::Android, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", sim_core::platform::Platform::Android, p).map(drop)),
     ("tap", |p| tap_request(p).map(drop)),
+    ("manufacturer_profile", crate::manufacturer_profile::early),
     ("swipe", |p| swipe_samples(p).map(drop)),
     ("scroll", |p| scroll_params(p).map(drop)),
     ("pinch", |p| crate::params::pinch_request(p).map(drop)),
@@ -2372,6 +2373,14 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "connections"
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
+        "manufacturer_profile" => {
+            let dir = d.state_dir().ok_or("this device has no AVD directory to keep what the profile replaced in")?;
+            // The methods it is made of choose their own backends.
+            crate::manufacturer_profile::run(&dir, p, &mut |method, mut params| {
+                params["device"] = json!(udid);
+                dispatch(s, method, &params, udid)
+            })
+        }
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
         // What an app's root and emulator checks find (#2514).
         "integrity" => {
