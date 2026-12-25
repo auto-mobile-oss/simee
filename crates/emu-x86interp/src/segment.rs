@@ -488,6 +488,7 @@ fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Re
 }
 
 /// A far JMP or CALL to a system descriptor: a call gate (SDM 6.8.4), or a task switch.
+#[inline(never)]
 fn through<E: Env>(s: &mut CpuState, env: &mut E, d: Descriptor, selector: u16, call: bool, back: [u64; 2]) -> Result<(), Refusal> {
     let bad = Exception::protection(code(selector));
     let (gate, long, cpl) = (d.segment(selector), s.in_long_mode(), s.cpl());

@@ -158,31 +158,51 @@ fn moved(ran: Result<(), impl Into<Refusal>>) -> Ran {
 /// Each group of instructions is a module with a `step` of its own, asked in turn, so that the pieces
 /// that write them share no file.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
-    let before = s.blocked;
-    let ran = mov::step(s, env, insn)
-        .or_else(|| alu::step(s, env, insn))
-        .or_else(|| flow::step(s, env, insn))
-        .or_else(|| string::step(s, env, insn))
-        .or_else(|| atomic::step(s, env, insn))
-        .or_else(|| vector::step(s, env, insn))
-        .or_else(|| system::step(s, env, insn))
-        .or_else(|| msr::step(s, env, insn))
-        .or_else(|| segment::step(s, env, insn))
-        .unwrap_or(Ok(Step::Unsupported))?;
-    if ran == Step::Unsupported {
-        return Ok(ran);
-    }
-    // One iteration ends the hold too.
-    s.blocked.after_sti &= !before.after_sti;
-    s.blocked.after_mov_ss &= !before.after_mov_ss;
-    if ran != Step::Repeat {
-        // IRET loads RF for the instruction it returns to.
-        if s.rflags & rflags::RF != 0 && !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
-            s.rflags &= !rflags::RF;
-        }
+    let (sti, mov_ss) = (s.blocked.after_sti, s.blocked.after_mov_ss);
+    // Not a chain of `or_else`: each link of one copies the 32 bytes of an answer that is there already.
+    let ran = if let Some(ran) = mov::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = alu::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = flow::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = string::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = atomic::step(s, env, insn) {
+        ran
+    } else if let Some(ran) = vector::step(s, env, insn) {
+        ran
     } else {
-        // What interrupts it here returns to the middle: its breakpoint has had its turn.
-        s.rflags |= rflags::RF;
+        rare(s, env, insn)
+    }?;
+    if sti || mov_ss || ran != Step::Next || s.rflags & rflags::RF != 0 {
+        settle(s, insn, ran, sti, mov_ss);
     }
     Ok(ran)
+}
+
+/// The groups that a program hardly uses.
+#[cold]
+#[inline(never)]
+fn rare<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception> {
+    system::step(s, env, insn).or_else(|| msr::step(s, env, insn)).or_else(|| segment::step(s, env, insn)).unwrap_or(Ok(Step::Unsupported))
+}
+
+/// What an instruction leaves of the hold that was on it, and of RF.
+#[cold]
+#[inline(never)]
+fn settle(s: &mut CpuState, insn: &Insn, ran: Step, sti: bool, mov_ss: bool) {
+    if ran == Step::Unsupported {
+        return;
+    }
+    // One iteration ends the hold too.
+    s.blocked.after_sti &= !sti;
+    s.blocked.after_mov_ss &= !mov_ss;
+    if ran == Step::Repeat {
+        // What interrupts it here returns to the middle: its breakpoint has had its turn.
+        s.rflags |= rflags::RF;
+    } else if !matches!(insn.op(), Op::Iret | Op::Iretd | Op::Iretq) {
+        // IRET loads RF for the instruction it returns to.
+        s.rflags &= !rflags::RF;
+    }
 }

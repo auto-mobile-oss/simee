@@ -126,7 +126,12 @@ fn fetch<E: Env>(s: &CpuState, env: &mut E, model: &Model) -> Result<Insn, Excep
     let at = linear_rip(s);
     // How many bytes there are before CS's limit, or before addresses stop being canonical.
     let room = if s.is_64bit() {
-        (0..MAX_LEN as u64).take_while(|n| canonical(s, at.wrapping_add(*n))).count()
+        // Both ends are, almost always, and then so is all between them.
+        if canonical(s, at) && canonical(s, at.wrapping_add(MAX_LEN as u64 - 1)) {
+            MAX_LEN
+        } else {
+            (0..MAX_LEN as u64).take_while(|n| canonical(s, at.wrapping_add(*n))).count()
+        }
     } else {
         (u64::from(s.seg[seg::CS].limit) + 1).saturating_sub(s.rip).min(MAX_LEN as u64) as usize
     };

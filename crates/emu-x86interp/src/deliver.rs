@@ -234,6 +234,7 @@ fn through_long_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result
 }
 
 /// Protected mode's 8-byte gates, from virtual-8086 mode too (SDM 7.12.1, 22.3.1).
+#[inline(never)]
 fn through_gate<E: Env>(s: &mut CpuState, env: &mut E, e: &Entry) -> Result<(), Refusal> {
     let at = u64::from(e.vector) * 8;
     if at + 7 > s.idt.limit.into() {
