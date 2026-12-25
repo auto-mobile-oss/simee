@@ -59,7 +59,8 @@ enum Fence {
     /// Serializing instructions (SDM 9.3): a kernel counts on the load of CR3.
     Cr3,
     Cpuid,
-    /// To the next instruction. Generated code runs it itself.
+    /// To the next instruction. Generated code runs it itself, and that its fence is there is a test of `emu-x86run`'s `enter.rs`: this one hasn't
+    /// failed without it yet.
     Iretq,
 }
 

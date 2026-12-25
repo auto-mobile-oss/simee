@@ -151,7 +151,8 @@ fn moved(ran: Result<(), impl Into<Refusal>>) -> Ran {
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is one
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
 /// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
-/// #XM is another: MXCSR has the flags of what went wrong. And an MMX store that faults has set the x87's TOP to 0.
+/// #XM is another: MXCSR has the flags of what went wrong. And an MMX store that faults has set the x87's TOP to 0,
+/// a `maskmovq` its tags too.
 /// Two more things stay from an instruction that failed: IRET has let NMIs in again (SDM 7.7.2), and a
 /// guarded debug register has set DR6.BD. In memory, a descriptor may have its accessed bit, and SGDT and
 /// SIDT may have stored the limit.

@@ -8,14 +8,16 @@
 //! - **Doorbells** are looked up before the bus and rung on that thread ([`Hypervisor::serve_notifies`]).
 //! - **What devices write to RAM** reaches the machine through [`GuestRam::on_write`], for it to forget code made from
 //!   those bytes. RAM that another process writes (a vhost-user or vfio-user peer) can't be watched, and is refused.
-//! - **Time** is the host's TSC. The guest clock and the profiler stay unbound.
-use std::sync::atomic::Ordering;
+//! - **Time** is the host's TSC, for the guest's and for the board's timers ([`Hypervisor::board_time`]). The guest clock and
+//!   the profiler stay unbound.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use anyhow::Context;
 use emu_hvf::{GuestRam, RamRange};
 use emu_x86cpu::{CpuState, Segment, Table, seg};
+use emu_x86run::Counter;
 pub use emu_x86soft::Engine;
 use emu_x86soft::{Clock, Config, End, Error, Machine, Message, host_model};
 
@@ -24,6 +26,7 @@ use crate::vcpu::{Cpus, ForceExit, StopReason};
 use crate::x86::boot::{self, LongModeState};
 use crate::x86::inject::{Inject, Interrupt};
 use crate::x86::layout::LAPIC_BASE;
+use crate::x86::pio::GuestNanos;
 
 /// The guest's MAXPHYADDR, with room for the graphics window above any RAM a guest gets.
 const PHYSICAL_BITS: u8 = 40;
@@ -66,6 +69,7 @@ pub(super) fn forget() {
 pub struct Hypervisor {
     cpus: u32,
     engine: Engine,
+    clock: Arc<dyn Clock>,
     /// Built around the first RAM that is mapped.
     machine: OnceLock<Arc<Machine>>,
     doorbells: Mutex<Vec<QueueNotify>>,
@@ -80,9 +84,53 @@ impl Clock for HostTime {
     }
 }
 
+/// The counter behind the guest's TSC, as nanoseconds since the board was built.
+///
+/// Not the host's monotonic clock: its time daemon speeds that up and slows it down to correct it, and the TSC doesn't
+/// follow. A guest that compares its HPET with its TSC then takes the TSC for broken and reads the HPET instead, with an exit
+/// for each look at the time (#4830).
+struct BoardTime {
+    clock: Arc<dyn Clock>,
+    counter: Counter,
+    start: u64,
+    /// Two threads may see the counter a little apart.
+    last: AtomicU64,
+}
+
+impl BoardTime {
+    fn new(clock: Arc<dyn Clock>) -> BoardTime {
+        let mut time = BoardTime { clock, counter: Counter::new(), start: 0, last: AtomicU64::new(0) };
+        time.start = time.count();
+        time
+    }
+
+    /// What the machine's vCPUs count from.
+    fn count(&self) -> u64 {
+        self.clock.now().unwrap_or_else(|| self.counter.now())
+    }
+}
+
+impl GuestNanos for BoardTime {
+    fn now_ns(&self) -> u64 {
+        let counted = u128::from(self.count().saturating_sub(self.start));
+        let now = (counted * 1_000_000_000 / u128::from(self.counter.hz())) as u64;
+        now.max(self.last.fetch_max(now, Ordering::Relaxed))
+    }
+}
+
 impl Hypervisor {
     pub fn new(cpus: u32, engine: Engine) -> Hypervisor {
-        Hypervisor { cpus, engine, machine: OnceLock::new(), doorbells: Mutex::default() }
+        Hypervisor::with_clock(cpus, engine, Arc::new(HostTime))
+    }
+
+    /// On another counter than the host's TSC.
+    pub(crate) fn with_clock(cpus: u32, engine: Engine, clock: Arc<dyn Clock>) -> Hypervisor {
+        Hypervisor { cpus, engine, clock, machine: OnceLock::new(), doorbells: Mutex::default() }
+    }
+
+    /// What the board's timers count: the guest's TSC and its HPET, PIT and PM timer have to agree.
+    pub fn board_time(&self) -> Arc<dyn GuestNanos> {
+        Arc::new(BoardTime::new(self.clock.clone()))
     }
 
     fn machine(&self) -> anyhow::Result<&Arc<Machine>> {
@@ -111,7 +159,7 @@ impl Hypervisor {
             model: host_model(PHYSICAL_BITS),
             engine: self.engine,
             code_cache: CODE_CACHE,
-            clock: Arc::new(HostTime),
+            clock: self.clock.clone(),
         })?;
         // Weak: the machine has the RAM.
         let told = Arc::downgrade(&machine);

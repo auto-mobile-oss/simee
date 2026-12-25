@@ -14,7 +14,7 @@ use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
 use crate::code::Mark;
-use crate::{Blocks, CodeMemory, Left, Memory, fault, flags, second, sys};
+use crate::{Blocks, CodeMemory, Filled, Left, Memory, fault, flags, second, sys};
 
 /// Which way translated code was left.
 pub(crate) mod reason {
@@ -743,7 +743,8 @@ std::arch::global_asm!(
     "47:",
     "mov r10, rsi",
     "57:",
-    "and r11d, ~{MOVES}",
+    // The miss stub's caller learns by this that the pages are looked up again after it.
+    "or r11d, {MOVES}",
     "jmp 49f",
     "48:",
     "xor r11d, r11d",
@@ -975,17 +976,31 @@ impl Area {
                 reason::FULL => at = self.get(own::SITE) as usize,
                 // An `iretq` may have left RF on, which only the way through its own stub turns off.
                 reason::INDIRECT_POLL if !self.obey(memory) && self.registers().rflags & rflags::RF == 0 => at = stubs()[4].1,
-                reason::MISS if self.filled(code, blocks, &mut last) => {
-                    self.obey(memory);
-                    if self.hand_over() {
-                        // As after a poll: the stub's call is done.
-                        at = self.get(own::SITE) as usize;
-                    } else {
-                        self.push_return(self.get(own::SITE));
-                        at = stubs()[0].1;
-                        enter = simee_x86run_reenter;
+                reason::MISS => match self.filled(code, blocks, &mut last) {
+                    Filled::No => return self.left(code, blocks, reason::MISS),
+                    Filled::Entry => {
+                        self.obey(memory);
+                        if self.hand_over() {
+                            // As after a poll: the stub's call is done.
+                            at = self.get(own::SITE) as usize;
+                        } else {
+                            self.push_return(self.get(own::SITE));
+                            at = stubs()[0].1;
+                            enter = simee_x86run_reenter;
+                        }
                     }
-                }
+                    // What the stub returns with. It has taken its return address off the stack already.
+                    Filled::Once(page) => {
+                        self.obey(memory);
+                        // Unmapped meanwhile. No entry of a table has it, so nothing else would tell.
+                        if page.stamp != memory.stamp() {
+                            return self.left(code, blocks, reason::MISS);
+                        }
+                        self.put(own::R10, self.get(own::R10) & 0xfff);
+                        self.put(own::R11, page.address as u64);
+                        at = self.get(own::SITE) as usize;
+                    }
+                },
                 why => return self.left(code, blocks, why),
             }
         }
@@ -1001,11 +1016,21 @@ impl Area {
 
     /// Whether to make the access that missed again. Not when it was the last to be filled too: what was inserted doesn't
     /// allow it.
-    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
+    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> Filled {
         let (va, access) = self.missed();
+        let word = self.get(own::R11) as u32;
+        let len = (word & area::ACCESS_MOVES == 0).then_some(word as u16);
         // The call ends before the address it returns to.
-        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return false };
-        last.replace((va, access)) != Some((va, access)) && blocks.fill(self, host, va, access)
+        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return Filled::No };
+        if last.replace((va, access)) == Some((va, access)) {
+            return Filled::No;
+        }
+        let filled = blocks.fill(self, host, va, access, len);
+        if let Filled::Once(_) = filled {
+            // It is made, and the next one may be to the same address.
+            *last = None;
+        }
+        filled
     }
 
     /// Makes the state exact and says why the block was left.
@@ -1115,6 +1140,21 @@ mod tests {
     use emu_x86dec::Model;
 
     use super::*;
+
+    /// IRET serializes (SDM 3A, 9.3), so a load behind it may not pass a store before it, and a jump alone would let it. That can't be left to
+    /// `emu-x86soft`'s litmus tests: on an EPYC 9V45 they passed without the fence too, as a store is long done by the end of the stub.
+    #[test]
+    fn an_iretq_has_a_fence_between_what_may_refuse_it_and_what_it_changes() {
+        // Up to the next stub.
+        let from = &raw const simee_x86run_iret;
+        let len = (&raw const simee_x86run_string).addr() - from.addr();
+        assert!((200..2000).contains(&len), "{len}");
+        // SAFETY: both are symbols in one section of this program's code, the second behind the first, as just checked.
+        let code = unsafe { std::slice::from_raw_parts(from, len) };
+        // lock or dword ptr [rsp], 0; mov r13, [rax + 24], which is the first that it changes
+        let fence = [0xf0, 0x83, 0x0c, 0x24, 0, 0x4c, 0x8b, 0x68, 24];
+        assert_eq!(code.windows(fence.len()).filter(|w| **w == fence).count(), 1);
+    }
 
     /// The entry loads no x87 registers and asks nothing about them, whatever the guest's are and whichever way the way out puts
     /// them in their initial state. A block that calls the stub has them, and only then does the way out store them.

@@ -1261,8 +1261,8 @@ mod tests {
             let before = area.calls;
             change(area.registers_mut());
             area.learn_calls();
-            let differ = before.expect("worked out").iter().zip(area.calls.expect("again")).map(|(a, b)| *a != b);
-            assert_eq!(differ.collect::<Vec<_>>(), (0..6).map(|i| i == n).collect::<Vec<_>>());
+            let (old, new) = (before.expect("worked out"), area.calls.expect("again"));
+            assert_eq!([0, 1, 2, 3, 4, 5].map(|i| old[i] != new[i]), [0, 1, 2, 3, 4, 5].map(|i| i == n));
         }
     }
 

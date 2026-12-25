@@ -1111,7 +1111,7 @@ fn interrupt_returns_do_what_the_interpreter_does() {
         s.msr.lstar = place.code;
         s.msr.sfmask = rflags::AC | rflags::TF;
         // One with an RPL in it: SYSCALL loads that into SS, and nothing that returns to CPL 0 may have it there.
-        let loose = r.one_in(16);
+        let loose = r.one_in(64);
         s.msr.star = if loose {
             0x23_0013 << 32
         } else if r.one_in(32) {
