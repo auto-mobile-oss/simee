@@ -356,6 +356,27 @@ class Use:
 
         self.trying(arm, "asking the guest", ask)
 
+    def compares(self):
+        """Where ART's library, bionic and the boot image's compiled code have a repeated compare or scan."""
+        files = shell("ls /apex/com.android.art/lib64/libart.so /apex/com.android.runtime/lib64/bionic/libc.so; find /system/framework /apex/com.android.art/javalib /data/misc/apexdata/com.android.art -name '*.oat' -path '*x86_64*' 2>/dev/null", check=False).split()
+        objdump = max(Path("/usr/local/lib/android/sdk/ndk").glob("*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"))
+        for file in files:
+            here = OUT / "code.so"
+            adb("pull", file, str(here))
+            text = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(here)], capture_output=True, text=True, errors="replace").stdout
+            here.unlink()
+            found, symbol, before = {}, "", ""
+            for line in text.splitlines():
+                if line.endswith(">:"):
+                    symbol = line.split("<", 1)[-1][:-2]
+                # The prefix may have a line of its own.
+                if re.search(r"\b(cmps|scas)[bwlq]\b", line) and re.search(r"\brepn?[ez]?\b", before + line):
+                    what = " ".join(re.sub(r"^\s*[0-9a-f]+:", "", x).strip() for x in (before, line) if "rep" in x or x is line)
+                    at = found.setdefault(re.sub(r"\s+", " ", what), {})
+                    at[symbol] = at.get(symbol, 0) + 1
+                before = line
+            say(f"repeated compares in {file}: " + ("; ".join(f"{w}: {sum(v.values())} ({', '.join(list(v)[:6])})" for w, v in found.items()) or "none"))
+
     def drift(self, arm):
         def ask():
             host, guest = time.monotonic(), float(shell("cut -d' ' -f1 /proc/uptime"))
@@ -388,6 +409,8 @@ class Use:
         for file in ("load", "libfresh.so", "load.dex"):
             adb("push", str(BIN / file), f"/data/local/tmp/{file}")
         shell("chmod 755 /data/local/tmp/load")
+        if self.part == "count":
+            self.trying("kvm", "the code's compares", self.compares)
         # Each app once, so that what an app does only the first time is on the disk.
         for activity in (PLAYGROUND, SETTINGS):
             shell(f"am start -W -n {activity}")
@@ -701,6 +724,25 @@ class Use:
                 self.api.close()
 
         self.used(arm, name, use)
+
+    def part_count(self, arm, name):
+        """What emu counts in a boot that also does one thing of `windows` five times. `nothing` is that boot alone."""
+        for what in self.set["windows"].split():
+            self.api = Api(str(BIN / "simee"))
+            step = getattr(self, f"window_{what}", lambda arm: None)
+
+            def use(arm, what=what, step=step):
+                began, used = time.monotonic(), cpu_seconds(self.emu.pid)
+                for _ in range(5):
+                    self.trying(arm, what, lambda: step(arm))
+                say(f"{arm} {what}: {time.monotonic() - began:.1f} s, {cpu_seconds(self.emu.pid) - used:.1f} s of host CPU")
+
+            try:
+                self.used(arm, f"{name}-{what}", use)
+            finally:
+                self.api.close()
+            lines = self.log.read_text(errors="replace").splitlines()
+            print(f"\n=== COUNT {arm} {what}", *[x for x in lines if x.startswith("count: vcpu")], "=== END", sep="\n", flush=True)
 
     def window_idle(self, arm):
         time.sleep(max(60, self.completed + 300 - time.monotonic()))
