@@ -605,7 +605,7 @@ impl Removed {
         self.told
     }
 
-    /// Where the blocks' code is.
+    /// Where the blocks' code is. Empty doesn't mean that nobody has to be waited for: [`Removed::has_told`].
     pub fn gone(&self) -> &[Range<u32>] {
         &self.gone
     }
