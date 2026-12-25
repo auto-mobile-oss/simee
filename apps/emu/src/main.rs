@@ -101,9 +101,9 @@ const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(hv)]
 const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// How long an overrun stop's own exit may take, its messages and logcat's drain included.
+/// How long an overrun stop's messages may take to write: stderr can be a pipe nobody reads.
 #[cfg(boots)]
-const FORCED_EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+const LAST_WORDS_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`), and the start of each
 /// of [`exit_after_stop`]'s steps' names (`Shutdown`), so `-verbose` names a slow one (#838).
@@ -127,14 +127,21 @@ fn overrun_line(limit: std::time::Duration, step: Option<(String, std::time::Dur
     }
 }
 
-/// Ends a process whose stop overran `limit`: says `why` it stopped and what it waited for, and with `-verbose` the exit
-/// counts, unless the orderly path, which prints them once the machine is down, got that far.
+/// Ends a process whose stop overran `limit`: says `why` it stopped and what it waited for, and with
+/// `-verbose` the exit counts, unless the orderly path, which prints them once the machine is down,
+/// got that far.
 #[cfg(boots)]
 fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held: &std::sync::Arc<Held>, verbose: bool) -> ! {
-    // What follows writes to stderr, which can be a pipe nobody reads: that doesn't keep emu alive.
     let last = held.clone();
+    let (saying, said) = std::sync::mpsc::channel::<()>();
     let _ = std::thread::Builder::new().name("exit-overrun".into()).spawn(move || {
-        std::thread::sleep(FORCED_EXIT_LIMIT);
+        if said.recv_timeout(LAST_WORDS_LIMIT) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            return;
+        }
+        // `exit_forced` without a word on stderr, whose lock the stuck message holds.
+        if let Some(spool) = last.logcat.get() {
+            spool.drain(instance::LOGCAT_DRAIN_LIMIT);
+        }
         let mut steps = Forced(&last);
         steps.remove_advertisement();
         steps.exit(code)
@@ -150,6 +157,7 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
             eprintln!("emu: {line}");
         }
     }
+    drop(saying);
     exit_forced(code, &mut Forced(held))
 }
 

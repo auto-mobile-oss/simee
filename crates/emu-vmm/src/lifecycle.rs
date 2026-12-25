@@ -67,14 +67,15 @@ pub const SLOW_TEARDOWN_STEP: Duration = Duration::from_millis(250);
 /// Marks the start of teardown step `what` (and so the end of the one before; `None` ends the
 /// last). With `verbose`, a step that took over [`SLOW_TEARDOWN_STEP`] is printed.
 pub fn teardown_step(what: Option<&str>, verbose: bool) {
-    let mut t = TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((prev, since)) = t.take()
+    let next = what.map(|w| (w.to_owned(), Instant::now()));
+    // Printed without the lock: a stderr nobody reads must not stop the watcher from seeing the step.
+    let ended = std::mem::replace(&mut *TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner), next);
+    if let Some((prev, since)) = ended
         && verbose
         && since.elapsed() > SLOW_TEARDOWN_STEP
     {
         eprintln!("emu: teardown: {prev} took {} ms", since.elapsed().as_millis());
     }
-    *t = what.map(|w| (w.to_owned(), Instant::now()));
 }
 
 /// The teardown step under way and how long it has run, if one is.
@@ -106,7 +107,7 @@ pub fn on_teardown_overrun(hook: impl Fn(&StopReason) + Send + Sync + 'static) {
 
 /// Whether teardown step `what` has a limit: any but a disk's release.
 fn has_limit(what: &str) -> bool {
-    !what.starts_with("releasing virtio-blk")
+    !what.strip_prefix("releasing ").is_some_and(crate::bus::is_disk)
 }
 
 /// Holds the teardown of a machine that stopped for `reason` to [`TEARDOWN_STEP_LIMIT`] a step, until
