@@ -1150,8 +1150,9 @@ impl Gen<'_> {
             let early = self.asm.jcc(NE);
             self.asm.jmp_back(on);
             self.asm.land(refused);
-            self.point();
-            self.call(area::stub::INTERPRET);
+            let flags = self.flags;
+            self.interpret();
+            self.flags = flags;
             self.asm.land(early);
         }
         self.interpret();

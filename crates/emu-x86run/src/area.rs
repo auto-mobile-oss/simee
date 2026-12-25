@@ -873,6 +873,15 @@ impl Area {
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
     }
 
+    /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
+    pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
+        let (view, _, jumps) = self.code_tables(self.table_for(mode));
+        let at = jumps + area::jump_offset(va);
+        // SAFETY: the 16 bytes of an entry, in a view of the area that only this thread uses.
+        let [tag, block] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
+        (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
+    }
+
     /// Drops the numbers of the pages `va` is in the same guest page as.
     fn drop_code(&mut self, table: Option<usize>, va: u64, mine: bool, global: bool) {
         let code = self.code_pages(table);

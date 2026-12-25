@@ -4,7 +4,7 @@
 //! it builds and is tested on every host.
 //!
 //! [`generate`] translates 64-bit code: integer, SSE, MMX and x87 instructions. A block ends before an instruction it
-//! doesn't know, with a call of [`area::stub::INTERPRET`]. Not built yet: one check for several accesses (`group.rs`).
+//! doesn't know, through [`area::stub::LEAVE`]. Not built yet: one check for several accesses (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -47,6 +47,7 @@
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
+//! | [`LEAVE`](area::stub::LEAVE) | `jmp` | | guest address of an instruction for the interpreter | never |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
 //! | [`SYSRET`](area::stub::SYSRET) | `jmp` | | guest rcx | never |
@@ -146,7 +147,7 @@
 //!   that guest instruction; it runs again from its start, by the interpreter or as a new block.
 //! - Points are needed where `MISS`, `POLL` or `INTERPRET` is called, at each access through the kept
 //!   entry, and at each host instruction that can raise #DE, #XM, #MF or a misaligned operand's #GP.
-//!   `EXIT` and `INDIRECT` need none: RIP is r11, and the flags are the host's. `X87` always comes back.
+//!   `EXIT`, `LEAVE` and `INDIRECT` need none: RIP is r11, and the flags are the host's. `X87` always comes back.
 //! - [`FlagsAt::Host`] means the host's flags as they are at the faulting instruction or at the `call`. After a
 //!   check has compared they are no longer the guest's.
 //! - [`FlagsAt::Saved`] means [`area::SAVED_FLAGS`], in the form `lahf` and `seto al` give:
@@ -453,7 +454,7 @@ pub mod area {
         pub const MISS: usize = 0x880;
         /// [`super::REQUEST`] isn't 0.
         pub const POLL: usize = 0x888;
-        /// The instruction at the point is for the interpreter.
+        /// The instruction at the point is for the interpreter. [`LEAVE`] says the same without a point, which takes time to look up.
         pub const INTERPRET: usize = 0x890;
         /// An exit that isn't linked.
         pub const EXIT: usize = 0x898;
@@ -466,6 +467,8 @@ pub mod area {
         pub const SYSRET: usize = 0x8c0;
         /// `rep movs` and `rep stos`.
         pub const STRING: usize = 0x8e0;
+        /// The instruction at the address in r11 is for the interpreter.
+        pub const LEAVE: usize = 0x8e8;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -478,7 +481,7 @@ pub mod area {
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8e8;
+    pub const RUNTIME: usize = 0x8f0;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;

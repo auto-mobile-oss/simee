@@ -137,7 +137,7 @@ pub fn check(unit: &Unit, key: &Key) {
                 continue;
             }
             FlowControl::IndirectBranch => {
-                let to = [area::stub::INDIRECT, area::stub::SYSCALL, area::stub::SYSRET];
+                let to = [area::stub::INDIRECT, area::stub::LEAVE, area::stub::SYSCALL, area::stub::SYSRET];
                 rule!(area_word(i).is_some_and(|w| to.contains(&w)), "a jump to something else at {:#x}", i.ip());
                 continue;
             }

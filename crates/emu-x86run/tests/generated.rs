@@ -313,6 +313,8 @@ struct Seen {
     another_mode: u64,
     /// `syscall` and `sysretq` that the interpreter ran without a fault.
     calls_interpreted: u64,
+    /// Blocks run by way of the jump cache alone.
+    known: u64,
 }
 
 /// The CPU with generated code.
@@ -444,7 +446,9 @@ impl Cpu {
             }
             self.area.hold_interrupt(random.one_in(8));
             let calls = self.area.returns_left();
-            let mut left = self.area.run(&self.code, &self.memory, &self.table, block);
+            let known = if random.one_in(2) { self.area.run_known(&self.code, &self.memory, &self.table) } else { None };
+            self.seen.known += u64::from(known.is_some());
+            let mut left = known.unwrap_or_else(|| self.area.run(&self.code, &self.memory, &self.table, block));
             while let Left::Miss { va, access } = left {
                 self.seen.misses += 1;
                 let by_user = access.by == By::User;
@@ -802,7 +806,7 @@ fn programs_do_what_the_interpreter_does() {
 #[test]
 fn programs_with_jumps_do_what_the_interpreter_does() {
     let seen = programs(3, 8_000, 16, true);
-    assert!(seen.linked > 1_000 && seen.requests > 200, "{seen:?}");
+    assert!(seen.linked > 1_000 && seen.requests > 200 && seen.known > 1_000, "{seen:?}");
 }
 
 /// Instructions that may write no flags at all, between a compare and what reads its flags.

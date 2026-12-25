@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use emu_x86cache::{BlockId, PageId, Patch};
-use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
+use emu_x86cpu::{CodeMode, CpuState, Exception, cr0, cr4, efer, rflags, seg};
 use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
@@ -925,6 +925,47 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));
     rig.area.remote().forget();
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), None);
+}
+
+#[test]
+fn a_known_block_is_run_in_its_mode_until_it_is_forgotten() {
+    let mut rig = Rig::new();
+    let pc = 0xffff_ffff_8100_0010u64;
+    let block = rig.block(key(pc, KERNEL), code!("mov r11d, 0x1234", "jmp qword ptr gs:[{S}]"; S = area::stub::LEAVE), Vec::new());
+    let s = rig.area.state();
+    s.msr.efer = efer::LMA | efer::LME;
+    s.cr0 = cr0::PE | cr0::PG;
+    s.cr4 = cr4::SMAP;
+    s.seg[seg::CS].attrs = 0xa09b;
+    assert_eq!(s.code_mode(), KERNEL);
+    s.rflags = rflags::ONE | rflags::ZF | rflags::OF;
+    let go = |rig: &mut Rig| {
+        rig.area.state().rip = pc;
+        rig.area.run_known(&rig.code, &rig.memory, &*rig.blocks)
+    };
+    assert_eq!(go(&mut rig), None, "nothing is known");
+    let learn = |rig: &mut Rig| {
+        rig.area.set_page(&key(pc, KERNEL), KERNEL_PAGE.entry(pc, 7, 0).0, PageId(1));
+        rig.area.set_jump(&key(pc, KERNEL), block);
+    };
+    learn(&mut rig);
+    assert_eq!(go(&mut rig), Some(Left::Interpret));
+    let s = rig.area.registers();
+    assert_eq!((s.rip, s.rflags), (0x1234, rflags::ONE | rflags::ZF | rflags::OF));
+    rig.area.state().rflags |= rflags::AC;
+    assert_eq!(rig.area.registers().code_mode(), KERNEL_BOTH);
+    assert_eq!(go(&mut rig), None, "it is another mode's");
+    rig.area.state().rflags &= !rflags::AC;
+    assert_eq!(go(&mut rig), Some(Left::Interpret));
+    rig.area.remote().request(1);
+    assert_eq!(go(&mut rig), None, "somebody wants the vCPU");
+    assert_eq!(rig.area.take_requests(), 1);
+    // An order that comes before it goes in counts.
+    rig.area.remote().forget();
+    assert_eq!(go(&mut rig), None);
+    learn(&mut rig);
+    rig.area.flush(Flush::Page { va: pc, pcid: 0 });
+    assert_eq!(go(&mut rig), None);
 }
 
 #[test]

@@ -175,10 +175,12 @@ impl Gen<'_> {
         self.asm.template([0x65, 0xff, 0x14, 0x25, 0, 0, 0, 0], [(4, stub as u32)]);
     }
 
-    /// The instruction at the point is the interpreter's.
+    /// The instruction being translated is the interpreter's.
     pub fn interpret(&mut self) {
-        self.recorded_point();
-        self.call(area::stub::INTERPRET);
+        let mut uncounted = crate::Counts::default();
+        self.flags.bring_back(&mut self.asm, &mut uncounted);
+        self.asm.constant(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
+        self.jump(area::stub::LEAVE);
     }
 
     pub fn bring_back(&mut self) {

@@ -29,6 +29,8 @@ pub(crate) mod reason {
     pub const FAULT: u32 = 7;
     /// An access through a kept entry that holds nothing.
     pub const KEPT: u32 = 8;
+    /// The interpreter's turn, at the address in r11.
+    pub const LEAVE: u32 = 9;
 }
 
 unsafe extern "C" {
@@ -46,10 +48,11 @@ unsafe extern "C" {
     static simee_x86run_syscall: u8;
     static simee_x86run_sysret: u8;
     static simee_x86run_string: u8;
+    static simee_x86run_leave: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 8] {
+pub(crate) fn stubs() -> [(usize, usize); 9] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
@@ -59,6 +62,7 @@ pub(crate) fn stubs() -> [(usize, usize); 8] {
         (area::stub::SYSCALL, (&raw const simee_x86run_syscall).addr()),
         (area::stub::SYSRET, (&raw const simee_x86run_sysret).addr()),
         (area::stub::STRING, (&raw const simee_x86run_string).addr()),
+        (area::stub::LEAVE, (&raw const simee_x86run_leave).addr()),
     ]
 }
 
@@ -81,7 +85,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     // So that a profile names them.
@@ -314,6 +318,9 @@ std::arch::global_asm!(
     "mov [rsp], r10",
     "mov r10, gs:[{R10}]",
     "ret",
+    // Jumped to. r11: the guest address.
+    "simee_x86run_leave:",
+    "mov dword ptr gs:[{REASON}], {LEAVE}",
     // The fault handler's landing: it has stored REASON and SITE.
     "simee_x86run_landing:",
     "mov gs:[{GPR}], rax",
@@ -660,6 +667,7 @@ std::arch::global_asm!(
     INTERPRET = const reason::INTERPRET,
     EXIT = const reason::EXIT,
     INDIRECT = const reason::INDIRECT,
+    LEAVE = const reason::LEAVE,
     INDIRECT_POLL = const reason::INDIRECT_POLL,
 );
 
@@ -718,6 +726,22 @@ impl Area {
         self.learn_calls();
         self.obey(memory);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
+    }
+
+    /// [`Area::run`] from the block that the jump cache has for RIP. `None` when it has none, or somebody wants the vCPU.
+    pub fn run_known(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks) -> Option<Left> {
+        self.adopt_code(code);
+        self.learn_calls();
+        // Before the look: it may be to forget the jump cache.
+        if self.obey(memory) {
+            return None;
+        }
+        let s = self.registers();
+        let entry = self.jump(s.rip, s.code_mode())?;
+        self.resume = None;
+        let ax = flags::to_ax(self.registers().rflags);
+        self.put(own::FLAGS, ax.into());
+        Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
     }
 
     /// Goes on after [`Left::Miss`] where the block was: the access is made if [`Area::insert`] has allowed it by now,
@@ -828,6 +852,10 @@ impl Area {
             reason::INDIRECT_POLL => {
                 jump(self);
                 return Left::Request;
+            }
+            reason::LEAVE => {
+                jump(self);
+                return Left::Interpret;
             }
             _ => {}
         }
