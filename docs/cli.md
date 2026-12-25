@@ -309,6 +309,19 @@ changes says so on stderr. `--json` prints each answer as the method gives it, a
 `--follow` one change per line.
 
 
+## Traces
+
+```bash
+simee trace record booted --seconds 5 --template cpu --app com.example.app --open
+simee trace start booted [--template system] [--max-seconds 30]   # in the running `simee serve`
+simee trace list [device]
+simee trace stop <trace_id> [--open]
+```
+
+A system trace, kept in the performance store: Android's Perfetto, an iOS simulator's Instruments
+([api.md](api.md#system-traces-trace-trace_start-trace_stop-traces) has the templates and limits).
+`record` runs in this process, and a Ctrl-C discards the trace; the others need a running server.
+
 ## Streams
 
 ```bash

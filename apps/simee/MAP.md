@@ -26,3 +26,4 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `stream_cli.rs` (`simee stream ...` (#266): start, inspect, keep alive and stop device streams over the `stream_*` methods, always via a running server)
 - `text_out.rs` (#4204: text for `connectivity`, `display-profile`, `screen-lock` and `hit-test` (`--json` keeps the result), and one-line summaries for the methods that answer nothing (`kill`, `write`, `rm`, `clear_container`, `ca_debug`, `reset_keychain`, `select`, `type`); pure)
 - `tooling_cli.rs` (`simee tooling ...` (#834) over the `tooling_*` methods: list, check, setup, install, stage, apply, cleanup)
+- `trace_cli.rs` (`simee trace ...`, #668: `record` runs `trace` in this process, `start`, `stop` and `list` go to a running server; `--open` opens the record)
