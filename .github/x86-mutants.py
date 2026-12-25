@@ -63,6 +63,8 @@ r(A,'        self.clear_view(self.view);','''        if %s(13) {
         } else {
             self.clear_view(self.view);
         }'''%M)
+# 53: the code behind stac and clac is as before them
+r('emu-x86gen/src/alu.rs','                self.mode.0 = if on { self.mode.0 | CodeMode::USER_PAGES }','                self.mode.0 = if crate::mutant(53) { self.mode.0 } else if on { self.mode.0 | CodeMode::USER_PAGES }')
 # 14: drop_page forgets the second table; 15: the other views' and this one's numbers; 16: the kernel's
 r(A,'''        for i in self.second.candidates(va, space) {
             if self.second.get(i)''','''        for i in self.second.candidates(va, space) {
