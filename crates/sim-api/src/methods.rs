@@ -2059,7 +2059,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
          and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is \
          required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before \
-         anything is sent. Returns {id, revision, device_revision}. A device's own conflict answer comes back as its error text. \
+         anything is sent. Returns {id, revision, device_revision}. A /state patch is refused when the user changed any value since, \
+         with what changed and the revision to rebuild on. \
          dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host \
          knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and \
          its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \

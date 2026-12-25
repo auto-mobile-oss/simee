@@ -434,47 +434,93 @@ fn patch(
         Request::new("patch_prototype", fields).map_err(|e| e.to_string())
     };
     // The device numbers its own revisions and a show's reply doesn't say which one it made. Older
-    // than any (0) gets the number and the state in force back as a conflict.
-    let base = plan.base_revision.map(|_| latest.device_revision.unwrap_or(0));
-    let mut reply = answer(state, device, connect, request(base)?)?;
-    let mut fields = parse_patch_reply(&Value::Object(reply.body.clone()));
-    if latest.device_revision.is_none()
-        && let Some(conflict) = fields.conflict.as_ref().filter(|c| c.data.is_none() && holds(&latest.spec, &c.state))
-    {
-        // Nothing was changed on the device since the show, so the patch is built on what is there.
-        let again = request(Some(conflict.revision))?;
-        reply = answer(state, device, || Err("prototype: the connection to CtrlProxy is gone".into()), again)?;
-        fields = parse_patch_reply(&Value::Object(reply.body.clone()));
-    }
-    if let Some(why) = reply.refusal() {
+    // than any (0) gets the number back in a conflict. A conflict names only the keys the patch
+    // touches and no secure one, so what else changed is read before its number is built on.
+    let mut known = latest.device_revision;
+    let mut connect = Some(connect);
+    let mut open_once = || connect.take().map_or_else(|| Err("prototype: the connection to CtrlProxy is gone".into()), |c| c());
+    let mut asked_again = false;
+    let landed = loop {
+        let base = plan.base_revision.map(|_| known.unwrap_or(0));
+        let reply = answer(state, device, &mut open_once, request(base)?)?;
+        let fields = parse_patch_reply(&Value::Object(reply.body.clone()));
+        let Some(why) = reply.refusal() else { break fields.revision };
         let Some(conflict) = fields.conflict.filter(|c| c.data.is_none()) else {
             return Err(format!("prototype: CtrlProxy: {why}"));
         };
+        let held = held_state(state, device, &id, &mut open_once)?;
+        let mut changed = conflict.state;
+        changed.extend(held.unwrap_or_default());
+        changed.retain(|name, value| !same(&latest.spec["state"][name.as_str()], value));
+        let secure = secure_keys(&latest.spec, &ops);
+        if changed.is_empty() && secure.is_empty() && !asked_again {
+            // Nothing was changed on the device, so the patch is built on what is there.
+            known = Some(conflict.revision);
+            asked_again = true;
+            continue;
+        }
         // What the device holds becomes the latest revision, for the next patch to be built on.
         let mut spec = latest.spec.clone();
-        for (name, value) in &conflict.state {
+        for (name, value) in &changed {
             spec["state"][name] = value.clone();
         }
         let held = Patched { platform: Some(ShownOn::Android), device_revision: Some(conflict.revision), session: None };
         state.revisions.record_patch(&key, &spec, held, now_ms);
         let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
-        return Err(format!(
-            "prototype: \"{id}\"'s state changed on the device since that revision, to {}. That is revision {revision}: rebuild the patch on it and send it as `base_revision`",
-            Value::Object(conflict.state)
-        ));
-    }
-    let device_revision = fields.revision;
+        let what = if secure.is_empty() {
+            format!("\"{id}\"'s state changed on the device since that revision, to {}", Value::Object(changed))
+        } else {
+            let also = if changed.is_empty() { String::new() } else { format!("; its state is also {} now", Value::Object(changed)) };
+            format!("{} may hold what the user typed: it is stored securely, so the device doesn't say{also}", secure.join(", "))
+        };
+        return Err(format!("prototype: {what}. That is revision {revision}: rebuild the patch on it and send it as `base_revision`"));
+    };
+    // A number further on than this patch's own means something else changed in between: the next
+    // patch is built on the last revision whose state is known, and so finds out.
+    let device_revision = match (known, landed) {
+        (Some(known), Some(landed)) if landed == known + 1 => Some(landed),
+        (known, _) => known,
+    };
     state.revisions.record_patch(&key, &patched, Patched { platform: Some(ShownOn::Android), device_revision, session: None }, now_ms);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
-    Ok(json!({"id": id, "revision": revision, "device_revision": device_revision}))
+    Ok(json!({"id": id, "revision": revision, "device_revision": landed}))
 }
 
-/// Whether `spec`'s state has every value of `state`, whichever way a number is written.
-fn holds(spec: &Value, state: &Map<String, Value>) -> bool {
-    state.iter().all(|(name, value)| match (&spec["state"][name], value) {
+/// The state `device` holds for prototype `id`, without the secure keys (it never says those);
+/// `None` when its answer has none.
+fn held_state(
+    state: &mut State,
+    device: &str,
+    id: &str,
+    connect: impl FnOnce() -> Result<Client, String>,
+) -> Result<Option<Map<String, Value>>, String> {
+    let reply = exchange(state, device, connect, Request::new("inspect_prototypes", json!({})).map_err(|e| e.to_string())?)?;
+    let there = reply.body.get("prototypes").and_then(Value::as_array);
+    Ok(there.and_then(|all| all.iter().find(|p| p["id"] == id)).and_then(|p| p["state"].as_object()).cloned())
+}
+
+/// The `/state` keys `ops` touch that `spec` keeps in secure storage.
+fn secure_keys(spec: &Value, ops: &Value) -> Vec<String> {
+    let secure = spec["storage"]["secure"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let paths: Vec<&str> = ops.as_array().into_iter().flatten().filter_map(|op| op["path"].as_str()).collect();
+    secure
+        .filter_map(|entry| entry.strip_prefix("state:"))
+        .filter(|name| {
+            let own = format!("/state/{}", name.replace('~', "~0").replace('/', "~1"));
+            paths
+                .iter()
+                .any(|p| *p == "/state" || p.strip_prefix(own.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether two state values are the same one, whichever way a number is written.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
         (a, b) => a == b,
-    })
+    }
 }
 
 /// A store error without the device prefix of its key.
@@ -526,7 +572,9 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
                     state.clients.insert(device.to_owned(), opened);
                     return Err(gone);
                 }
-                client.insert(opened)
+                // Opening may have read a waiting event into the buffer: look there first.
+                client = Some(opened);
+                continue;
             }
         };
         match reading.next_event(left) {

@@ -1160,7 +1160,12 @@ fn property(method: &str, param: &Param) -> Value {
         if !(uniform(Value::is_string) || uniform(Value::is_boolean) || uniform(Value::is_number)) {
             prop.remove("type");
         }
-        prop.insert("enum".into(), Value::Array(param.choices.clone()));
+        let mut choices = param.choices.clone();
+        if param.name == "dnd" {
+            // On and off by a switch too (`none` and `off`).
+            choices.extend([json!(true), json!(false)]);
+        }
+        prop.insert("enum".into(), Value::Array(choices));
     }
     if let Some((min, max)) = param.range {
         prop.insert("minimum".into(), min.into());
@@ -1257,6 +1262,8 @@ mod tests {
         ] {
             assert_eq!(check_params(method, &p), Ok(()), "{method} {p}");
         }
+        let dnd = &schema("system")["properties"]["dnd"];
+        assert!(dnd["enum"].as_array().is_some_and(|e| e.contains(&json!(true)) && e.contains(&json!("priority"))), "{dnd}");
     }
 
     fn schema(method: &str) -> Value {

@@ -100,7 +100,7 @@ fn show_then_patch_then_dismiss_send_the_right_requests_and_count_revisions() {
     let home = &status["prototypes"][0];
     assert_eq!(home["revision"], 2, "{status}");
     assert_eq!(home["revisions"][1]["operation"], "patch");
-    assert_eq!(home["revisions"][1]["device_revision"], 7);
+    assert!(home["revisions"][1]["device_revision"].is_null(), "what changed on the device before 7 isn't known: {home}");
     assert_eq!(status["connected"], true);
 
     let inspected = call(&mut state, json!({"action": "inspect"})).unwrap();
@@ -172,48 +172,150 @@ fn a_stale_or_invalid_patch_is_refused_before_it_is_sent() {
     assert_eq!(seen[1]["baseRevision"], 0, "the device's revision is unknown until it answers with one");
 }
 
-/// CtrlProxy's rule: a patch of a state key changed after `baseRevision` conflicts. The show was
-/// the device's revision 5; `typed` is a value the user gave `count` at revision 6.
-fn numbering(typed: Option<Value>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
+/// A device that keeps state as CtrlProxy does: the show is revision 5; every patch and every value
+/// in `typed` (the request it comes before, the key, the value) is one more; a patch of a key changed
+/// after its `baseRevision` conflicts, naming only the keys it touches; a secure key is never said.
+fn keeping(typed: Vec<(usize, &'static str, Value)>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
+    let (mut at, mut asked, mut secure) = (5, 0, Vec::<String>::new());
+    let mut kept: std::collections::BTreeMap<String, (Value, u64)> = std::collections::BTreeMap::new();
     move |request| {
-        let (at, count) = typed.clone().map_or((5, json!(0.0)), |value| (6, value));
-        let conflict = json!({"success": false, "error": "Prototype state changed", "revision": at,
-                              "conflict": {"revision": at, "state": {"count": count}}});
-        Some(vec![match (request["type"].as_str().unwrap(), request["baseRevision"].as_u64()) {
-            ("patch_prototype", Some(base)) if base < at => result(request, conflict),
-            ("patch_prototype", Some(_)) => result(request, json!({"revision": at + 1})),
-            ("patch_prototype", None) => result(request, json!({"success": false, "error": "baseRevision is required"})),
-            _ => result(request, json!({})),
-        }])
+        asked += 1;
+        for (_, key, value) in typed.iter().filter(|(before, ..)| *before == asked) {
+            at += 1;
+            kept.insert((*key).to_owned(), (value.clone(), at));
+        }
+        let extra = match request["type"].as_str().unwrap() {
+            "show_prototype" => {
+                secure = request["spec"]["storage"]["secure"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                kept = request["spec"]["state"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), (v.clone(), at))).collect();
+                json!({})
+            }
+            "inspect_prototypes" => json!({"prototypes": [{"id": "home", "state": said(&kept, &secure, |_, _| true)}]}),
+            "patch_prototype" => {
+                let ops: Vec<(String, Value)> = request["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|op| Some((op["path"].as_str()?.strip_prefix("/state/")?.to_owned(), op["value"].clone())))
+                    .collect();
+                let base = request["baseRevision"].as_u64();
+                let stale = |name: &str, rev: u64| ops.iter().any(|(n, _)| n == name) && base.is_some_and(|b| rev > b);
+                if !ops.is_empty() && base.is_none() {
+                    json!({"success": false, "error": "baseRevision is required"})
+                } else if kept.iter().any(|(name, (_, rev))| stale(name, *rev)) {
+                    json!({"success": false, "error": "Prototype state changed", "revision": at,
+                           "conflict": {"revision": at, "state": said(&kept, &secure, stale)}})
+                } else {
+                    at += 1;
+                    kept.extend(ops.into_iter().map(|(name, value)| (name, (value, at))));
+                    json!({"revision": at})
+                }
+            }
+            _ => json!({}),
+        };
+        Some(vec![result(request, extra)])
     }
+}
+
+/// The public part of what a [`keeping`] device holds, of the keys `only` picks.
+fn said(kept: &std::collections::BTreeMap<String, (Value, u64)>, secure: &[String], only: impl Fn(&str, u64) -> bool) -> Value {
+    kept.iter()
+        .filter(|(name, (_, rev))| only(name, *rev) && !secure.contains(&format!("state:{name}")))
+        .map(|(name, (value, _))| (name.clone(), value.clone()))
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+fn form() -> Value {
+    let mut form = spec("one");
+    form["state"] = json!({"count": 0, "name": "", "pin": ""});
+    form["requires"] = json!({"platform": ["secureStorage"]});
+    form["storage"] = json!({"version": 1, "keys": ["state:count"], "secure": ["state:pin"]});
+    form
+}
+
+fn set(base: u64, key: &str, value: Value) -> Value {
+    json!({"action": "patch", "id": "home", "base_revision": base, "patch": [{"op": "replace", "path": format!("/state/{key}"), "value": value}]})
+}
+
+/// The bases of the patches a fake received, in order.
+fn bases(seen: Seen) -> Vec<Value> {
+    seen.join().unwrap().iter().filter(|r| r["type"] == "patch_prototype").map(|r| r["baseRevision"].clone()).collect()
 }
 
 #[test]
 fn the_first_state_patch_after_a_show_learns_the_devices_revision() {
-    let (client, seen) = fake(vec![], numbering(None));
+    let (client, seen) = fake(vec![], keeping(vec![]));
     let mut state = state_with(client);
-    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
-    let set = json!([{"op": "replace", "path": "/state/count", "value": 3}]);
-    let landed = call(&mut state, json!({"action": "patch", "id": "home", "base_revision": 1, "patch": set})).unwrap();
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let landed = call(&mut state, set(1, "count", json!(3))).unwrap();
     assert_eq!((&landed["revision"], &landed["device_revision"]), (&json!(2), &json!(6)), "{landed}");
+    let next = call(&mut state, set(2, "count", json!(4))).unwrap();
+    assert_eq!((&next["revision"], &next["device_revision"]), (&json!(3), &json!(7)), "{next}");
     drop(state);
-    let bases: Vec<Value> = seen.join().unwrap()[1..].iter().map(|r| r["baseRevision"].clone()).collect();
-    assert_eq!(bases, [0, 5], "asked, then built on what the device holds");
+    assert_eq!(bases(seen), [0, 5, 6], "asked, then built on what the device holds");
 }
 
 #[test]
 fn a_state_the_user_changed_is_reported_and_the_next_patch_can_build_on_it() {
-    let (client, seen) = fake(vec![], numbering(Some(json!(9))));
+    let (client, seen) = fake(vec![], keeping(vec![(2, "count", json!(9))]));
     let mut state = state_with(client);
-    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
-    let patch = |base: u64| json!({"action": "patch", "id": "home", "base_revision": base, "patch": [{"op": "replace", "path": "/state/count", "value": 3}]});
-    let e = call(&mut state, patch(1)).unwrap_err();
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let e = call(&mut state, set(1, "count", json!(3))).unwrap_err();
     assert!(e.contains(r#"{"count":9}"#) && e.contains("revision 2"), "{e}");
-    let landed = call(&mut state, patch(2)).unwrap();
+    let landed = call(&mut state, set(2, "count", json!(3))).unwrap();
     assert_eq!((&landed["revision"], &landed["device_revision"]), (&json!(3), &json!(7)), "{landed}");
     drop(state);
-    let bases: Vec<Value> = seen.join().unwrap()[1..].iter().map(|r| r["baseRevision"].clone()).collect();
-    assert_eq!(bases, [0, 6], "the user's change is never overwritten unseen");
+    assert_eq!(bases(seen), [0, 6], "the user's change is never overwritten unseen");
+}
+
+/// The device's conflict names only the patched key: a value the user gave another one is said too,
+/// or the next patch would overwrite it.
+#[test]
+fn a_change_to_a_key_the_patch_leaves_alone_is_reported_too() {
+    let (client, seen) = fake(vec![], keeping(vec![(2, "name", json!("Ada"))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let e = call(&mut state, set(1, "count", json!(3))).unwrap_err();
+    assert!(e.contains(r#"{"name":"Ada"}"#) && e.contains("revision 2"), "{e}");
+    call(&mut state, set(2, "count", json!(3))).unwrap();
+    drop(state);
+    assert_eq!(bases(seen), [0, 6]);
+}
+
+/// A value typed between two patches that both land doesn't hide behind the second one's revision.
+#[test]
+fn a_change_before_a_patch_that_lands_is_found_by_the_next_one() {
+    // Requests: show, patch, inspect, patch again; the user types before the fifth, a patch of `count`.
+    let (client, seen) = fake(vec![], keeping(vec![(5, "name", json!("Ada"))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    call(&mut state, set(1, "count", json!(3))).unwrap();
+    call(&mut state, set(2, "count", json!(4))).unwrap();
+    let e = call(&mut state, set(3, "name", json!(""))).unwrap_err();
+    assert!(e.contains(r#"{"name":"Ada"}"#) && e.contains("revision 4"), "{e}");
+    call(&mut state, set(4, "name", json!("Grace"))).unwrap();
+    drop(state);
+    assert_eq!(bases(seen), [0, 5, 6, 6, 8]);
+}
+
+/// The device never says what a secure key holds, so a patch of one isn't retried by itself.
+#[test]
+fn a_secure_value_is_never_overwritten_without_saying_so() {
+    let (client, seen) = fake(vec![], keeping(vec![(2, "pin", json!("1234")), (2, "name", json!("Ada"))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let e = call(&mut state, set(1, "pin", json!("0000"))).unwrap_err();
+    assert!(e.contains("pin may hold what the user typed") && e.contains(r#"{"name":"Ada"}"#) && !e.contains("1234"), "{e}");
+    call(&mut state, set(2, "pin", json!("0000"))).unwrap();
+    drop(state);
+    assert_eq!(bases(seen), [0, 7]);
 }
 
 #[test]
