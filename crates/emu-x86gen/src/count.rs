@@ -1,9 +1,9 @@
 //! What a block counts of its own runs when [`crate::HostCpu::count`] asks for it: how it was left, and what it looked up. For
 //! measuring: each count costs a load and a store. The words are at [`area::TALLY`].
 
-use crate::emit::{Address, Rm};
+use crate::emit::{Address, Alu, Bytes, Opcode, Rm};
 use crate::mem::Place;
-use crate::regs::SCRATCH2;
+use crate::regs::{RBP, SCRATCH, SCRATCH2};
 use crate::{Decoded, Gen, area};
 
 macro_rules! tallies {
@@ -53,6 +53,12 @@ tallies! {
     Fixed = "checks of a constant address",
     Stack = "checks of the kept entry",
     Shared = "checks in the table that an earlier one of the block covers",
+    SamePage = "checks in the table in the page of the block's last one",
+    SamePageBefore = "a block's first check in the table, in the page of the last one before it",
+    FirstTable = "a block's first check in the table",
+    InStack = "checks in the table that the kept entry covers",
+    InStackFrame = "of those, off rbp",
+    Frame = "checks in the table off rbp",
 }
 
 impl Gen<'_> {
@@ -69,6 +75,43 @@ impl Gen<'_> {
         self.asm.load(temp, word, 8);
         self.asm.lea(temp, Address { base: Some(temp), index: None, disp: by }, 8);
         self.asm.store(word, temp);
+    }
+
+    /// For a check in the table, with its address in r10 and the host's flags free.
+    pub fn tally_page(&mut self, place: Place) {
+        if !self.host.count {
+            return;
+        }
+        let first = self.table_checks == 0;
+        self.table_checks += 1;
+        let last = Rm::area(area::SPILL + 8 * (area::SPILL_WORDS - 1));
+        self.asm.load(SCRATCH2, last, 8);
+        self.asm.store(last, SCRATCH);
+        self.asm.modrm(Opcode::sized(0x33, 8), SCRATCH2, Rm::Reg(SCRATCH), Bytes::None, &[]);
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH2), 4096, 8);
+        // jae
+        self.asm.bytes(&[0x73, 0]);
+        let at = self.asm.here() - 1;
+        self.tally(if first { Tally::SamePageBefore } else { Tally::SamePage }, 1);
+        self.asm.land_short(at);
+        if first {
+            self.tally(Tally::FirstTable, 1);
+        }
+        let frame = matches!(place, Place::Other(s) if s.base == Some(RBP) && s.index.is_none() && s.segment.is_none());
+        if frame {
+            self.tally(Tally::Frame, 1);
+        }
+        self.asm.mov(SCRATCH2, SCRATCH);
+        let entry = area::STACK_ENTRY[usize::from(self.mode.cpl() == 3)];
+        self.asm.modrm(Opcode::sized(0x33, 8), SCRATCH2, Rm::area(entry), Bytes::None, &[]);
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH2), 4096, 8);
+        self.asm.bytes(&[0x73, 0]);
+        let at = self.asm.here() - 1;
+        self.tally(Tally::InStack, 1);
+        if frame {
+            self.tally(Tally::InStackFrame, 1);
+        }
+        self.asm.land_short(at);
     }
 
     /// At the start of a block.

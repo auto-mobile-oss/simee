@@ -214,6 +214,7 @@ impl Gen<'_> {
                 self.bring_back();
                 self.exit(Go::If(condition), target);
                 self.tally(Tally::NotTaken, 1);
+                self.lab_not_taken();
                 self.exit(Go::Jump, next);
             }
             Flow::CountZero(target) => {

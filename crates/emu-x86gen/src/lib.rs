@@ -210,6 +210,7 @@ mod emit;
 mod flags;
 mod flow;
 mod group;
+mod lab;
 mod link;
 mod mem;
 mod regs;
@@ -218,6 +219,7 @@ mod vector;
 pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
+pub use lab::report as lab_report;
 
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
@@ -328,7 +330,11 @@ pub fn generate_counting(
         held: false,
         x87: false,
         cold: Vec::with_capacity(16),
+        lab: None,
+        table_checks: 0,
     };
+    let before = *g.counts;
+    g.lab_block(&block);
     g.tally_block(&block);
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
@@ -352,6 +358,7 @@ pub fn generate_counting(
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
     g.counts.hot += u64::from(g.asm.here());
+    g.lab_done(&before);
     g.mode = key.mode;
     let outer = page.map(|number| g.outer(number));
     g.finish();
@@ -416,6 +423,10 @@ struct Gen<'a> {
     /// The block has called [`area::stub::X87`].
     x87: bool,
     cold: Vec<OutOfLine>,
+    /// What the lab counts of this block.
+    lab: Option<lab::Record>,
+    /// Checks in the table so far.
+    table_checks: u32,
 }
 
 impl Gen<'_> {

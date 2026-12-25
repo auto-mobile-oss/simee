@@ -65,14 +65,14 @@ pub(crate) enum Place {
 /// A sum of guest registers, by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sum {
-    base: Option<u8>,
+    pub base: Option<u8>,
     /// With the scale's logarithm.
-    index: Option<(u8, u8)>,
-    disp: i32,
+    pub index: Option<(u8, u8)>,
+    pub disp: i32,
     /// Where the base of FS or GS is in the area.
-    segment: Option<usize>,
+    pub segment: Option<usize>,
     /// The sum before the segment's base wraps at 4 GiB.
-    narrow: bool,
+    pub narrow: bool,
 }
 
 impl Place {
@@ -267,6 +267,7 @@ impl Gen<'_> {
             Place::Other(_) | Place::Bit(..) => {
                 self.counts.table += 1;
                 place.address(&mut self.asm);
+                self.tally_page(place);
                 self.in_a_line(access);
                 let table = self.table();
                 // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;

@@ -70,6 +70,7 @@ impl Count {
         for (n, what) in ops.iter().take(60) {
             let _ = writeln!(text, "{n:>14} interpreted: {what}");
         }
+        text += &emu_x86gen::lab_report();
         text
     }
 }
