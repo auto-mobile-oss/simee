@@ -21,6 +21,247 @@ set_option maxRecDepth 2048
 
 namespace simee.x86math
 
+/-- [simee_emu_x86math::chunks::CHUNK]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 7:0-7:29
+    Visibility: public -/
+@[global_simps, irreducible] def chunks.CHUNK : Std.U32 := 65536#u32
+
+/-- [simee_emu_x86math::chunks::{impl core::clone::Clone for simee_emu_x86math::chunks::Chunk}::clone]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 10:9-10:14
+    Visibility: public -/
+def chunks.Chunk.Insts.CoreCloneClone.clone
+  (self : chunks.Chunk) : Result chunks.Chunk := do
+  ok self
+
+/-- Trait implementation: [simee_emu_x86math::chunks::{impl core::clone::Clone for simee_emu_x86math::chunks::Chunk}]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 10:9-10:14 -/
+@[reducible]
+def chunks.Chunk.Insts.CoreCloneClone : core.clone.Clone chunks.Chunk := {
+  clone := chunks.Chunk.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_x86math::chunks::{impl core::marker::Copy for simee_emu_x86math::chunks::Chunk}]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 10:16-10:20 -/
+@[reducible]
+def chunks.Chunk.Insts.CoreMarkerCopy : core.marker.Copy chunks.Chunk := {
+  cloneInst := chunks.Chunk.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_x86math::chunks::{impl core::fmt::Debug for simee_emu_x86math::chunks::Chunk}::fmt]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 10:22-10:27
+    Visibility: public -/
+def chunks.Chunk.Insts.CoreFmtDebug.fmt
+  (self : chunks.Chunk) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU32 self.next
+  let dyn1 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) self.end
+  core.fmt.Formatter.debug_struct_field2_finish f (toStr "Chunk next end") dyn
+    dyn1
+
+/-- Trait implementation: [simee_emu_x86math::chunks::{impl core::fmt::Debug for simee_emu_x86math::chunks::Chunk}]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 10:22-10:27 -/
+@[reducible]
+def chunks.Chunk.Insts.CoreFmtDebug : core.fmt.Debug chunks.Chunk := {
+  fmt := chunks.Chunk.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_x86math::chunks::{impl core::clone::Clone for simee_emu_x86math::chunks::Taken}::clone]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 18:9-18:14
+    Visibility: public -/
+def chunks.Taken.Insts.CoreCloneClone.clone
+  (self : chunks.Taken) : Result chunks.Taken := do
+  ok self
+
+/-- Trait implementation: [simee_emu_x86math::chunks::{impl core::clone::Clone for simee_emu_x86math::chunks::Taken}]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 18:9-18:14 -/
+@[reducible]
+def chunks.Taken.Insts.CoreCloneClone : core.clone.Clone chunks.Taken := {
+  clone := chunks.Taken.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_x86math::chunks::{impl core::marker::Copy for simee_emu_x86math::chunks::Taken}]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 18:16-18:20 -/
+@[reducible]
+def chunks.Taken.Insts.CoreMarkerCopy : core.marker.Copy chunks.Taken := {
+  cloneInst := chunks.Taken.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_x86math::chunks::{impl core::fmt::Debug for simee_emu_x86math::chunks::Taken}::fmt]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 18:22-18:27
+    Visibility: public -/
+def chunks.Taken.Insts.CoreFmtDebug.fmt
+  (self : chunks.Taken) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | chunks.Taken.Chunk __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared chunks.Chunk.Insts.CoreFmtDebug) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Chunk") __self_01
+  | chunks.Taken.Full => core.fmt.Formatter.write_str f (toStr "Full")
+  | chunks.Taken.Never => core.fmt.Formatter.write_str f (toStr "Never")
+
+/-- Trait implementation: [simee_emu_x86math::chunks::{impl core::fmt::Debug for simee_emu_x86math::chunks::Taken}]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 18:22-18:27 -/
+@[reducible]
+def chunks.Taken.Insts.CoreFmtDebug : core.fmt.Debug chunks.Taken := {
+  fmt := chunks.Taken.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::chunks::Chunk}::EMPTY]
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 30:4-30:55
+    Visibility: public -/
+@[global_simps, irreducible]
+def chunks.Chunk.EMPTY : chunks.Chunk := { next := 0#u32, «end» := 0#u32 }
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::chunks::Chunk}::place]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 34:4-36:5
+    Visibility: public -/
+def chunks.Chunk.place
+  (self : chunks.Chunk) (len : Std.U32) : Result (Option Std.U32) := do
+  if len = 0#u32
+  then ok none
+  else
+    let i ← self.end - self.next
+    if len > i
+    then ok none
+    else ok (some self.next)
+
+/-- [simee_emu_x86math::regions::BLOCK_ALIGN]
+    Source: 'crates/emu-x86math/src/regions.rs', lines 8:0-8:32
+    Visibility: public -/
+@[global_simps, irreducible] def regions.BLOCK_ALIGN : Std.U32 := 16#u32
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::chunks::Chunk}::keep]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 39:4-43:5
+    Visibility: public -/
+def chunks.Chunk.keep
+  (self : chunks.Chunk) (len : Std.U32) : Result chunks.Chunk := do
+  let i ← self.end - self.next
+  if len <= i
+  then
+    let i1 ← regions.BLOCK_ALIGN - 1#u32
+    let i2 ← len + i1
+    let i3 ← i2 / regions.BLOCK_ALIGN
+    let i4 ← i3 * regions.BLOCK_ALIGN
+    let i5 ← self.next + i4
+    ok { self with next := i5 }
+  else ok self
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::chunks::Chunk}::left]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 46:4-48:5
+    Visibility: public -/
+def chunks.Chunk.left (self : chunks.Chunk) : Result Std.U32 := do
+  self.end - self.next
+
+/-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::region_size]:
+    Source: 'crates/emu-x86math/src/regions.rs', lines 94:4-96:5
+    Visibility: public -/
+def regions.Regions.region_size (self : regions.Regions) : Result Std.U32 := do
+  ok self.size
+
+/-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::used]:
+    Source: 'crates/emu-x86math/src/regions.rs', lines 84:4-86:5
+    Visibility: public -/
+def regions.Regions.impl.used (self : regions.Regions) : Result Std.U32 := do
+  ok self.used
+
+/-- [simee_emu_x86math::regions::REGIONS]
+    Source: 'crates/emu-x86math/src/regions.rs', lines 5:0-5:28
+    Visibility: public -/
+@[global_simps, irreducible] def regions.REGIONS : Std.U32 := 16#u32
+
+/-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::place]:
+    Source: 'crates/emu-x86math/src/regions.rs', lines 42:4-59:5
+    Visibility: public -/
+def regions.Regions.place
+  (self : regions.Regions) (len : Std.U32) :
+  Result (regions.Placement × regions.Regions)
+  := do
+  if len = 0#u32
+  then ok (regions.Placement.Never, self)
+  else
+    if len > self.size
+    then ok (regions.Placement.Never, self)
+    else
+      let i ← regions.BLOCK_ALIGN - 1#u32
+      let i1 ← len + i
+      let i2 ← i1 / regions.BLOCK_ALIGN
+      let whole ← i2 * regions.BLOCK_ALIGN
+      let i3 ← self.size - self.used
+      if whole <= i3
+      then
+        let i4 ← self.current * self.size
+        let «at» ← i4 + self.used
+        let i5 ← self.used + whole
+        ok (regions.Placement.At «at», { self with used := i5 })
+      else
+        if self.live = regions.REGIONS
+        then ok (regions.Placement.Full, self)
+        else
+          let i4 ← self.current + 1#u32
+          let i5 ← i4 % regions.REGIONS
+          let i6 ← self.live + 1#u32
+          let i7 ← i5 * self.size
+          ok (regions.Placement.At i7,
+            { self with current := i5, used := whole, live := i6 })
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::regions::Regions}::chunk]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 54:4-66:5
+    Visibility: public -/
+def chunks.Regions.chunk
+  (self : regions.Regions) (len : Std.U32) :
+  Result (chunks.Taken × regions.Regions)
+  := do
+  if len = 0#u32
+  then ok (chunks.Taken.Never, self)
+  else
+    if len > chunks.CHUNK
+    then ok (chunks.Taken.Never, self)
+    else
+      let i ← regions.Regions.region_size self
+      if len > i
+      then ok (chunks.Taken.Never, self)
+      else
+        let i1 ← regions.Regions.impl.used self
+        let left ← i - i1
+        let room ← if len <= left
+                     then ok left
+                     else ok i
+        let take ← if room < chunks.CHUNK
+                     then ok room
+                     else ok chunks.CHUNK
+        let (p, self1) ← regions.Regions.place self take
+        match p with
+        | regions.Placement.At «at» =>
+          let i2 ← «at» + take
+          ok (chunks.Taken.Chunk { next := «at», «end» := i2 }, self1)
+        | regions.Placement.Full => ok (chunks.Taken.Full, self1)
+        | regions.Placement.Never => ok (chunks.Taken.Never, self1)
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::regions::Regions}::chunks_each]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 75:4-77:5
+    Visibility: public -/
+def chunks.Regions.chunks_each (self : regions.Regions) : Result Std.U32 := do
+  let i ← regions.Regions.region_size self
+  let i1 ← chunks.CHUNK - 1#u32
+  let i2 ← i + i1
+  i2 / chunks.CHUNK
+
+/-- [simee_emu_x86math::chunks::{simee_emu_x86math::regions::Regions}::chunk_of]:
+    Source: 'crates/emu-x86math/src/chunks.rs', lines 69:4-72:5
+    Visibility: public -/
+def chunks.Regions.chunk_of
+  (self : regions.Regions) («at» : Std.U32) : Result Std.U32 := do
+  let size ← regions.Regions.region_size self
+  let i ← «at» / size
+  let i1 ← chunks.Regions.chunks_each self
+  let i2 ← i * i1
+  let i3 ← «at» % size
+  let i4 ← i3 / chunks.CHUNK
+  i2 + i4
+
 /-- [simee_emu_x86math::displacement::displacement]:
     Source: 'crates/emu-x86math/src/displacement.rs', lines 6:0-14:1
     Visibility: public -/
@@ -1281,16 +1522,6 @@ def points.find_point
   := do
   points.find_point_loop bytes host 0#usize points.START none
 
-/-- [simee_emu_x86math::regions::REGIONS]
-    Source: 'crates/emu-x86math/src/regions.rs', lines 5:0-5:28
-    Visibility: public -/
-@[global_simps, irreducible] def regions.REGIONS : Std.U32 := 16#u32
-
-/-- [simee_emu_x86math::regions::BLOCK_ALIGN]
-    Source: 'crates/emu-x86math/src/regions.rs', lines 8:0-8:32
-    Visibility: public -/
-@[global_simps, irreducible] def regions.BLOCK_ALIGN : Std.U32 := 16#u32
-
 /-- [simee_emu_x86math::regions::{impl core::clone::Clone for simee_emu_x86math::regions::Regions}::clone]:
     Source: 'crates/emu-x86math/src/regions.rs', lines 12:9-12:14
     Visibility: public -/
@@ -1442,41 +1673,6 @@ def regions.Regions.new
   then ok none
   else ok (some { size, current := 0#u32, used := 0#u32, live := 1#u32 })
 
-/-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::place]:
-    Source: 'crates/emu-x86math/src/regions.rs', lines 42:4-59:5
-    Visibility: public -/
-def regions.Regions.place
-  (self : regions.Regions) (len : Std.U32) :
-  Result (regions.Placement × regions.Regions)
-  := do
-  if len = 0#u32
-  then ok (regions.Placement.Never, self)
-  else
-    if len > self.size
-    then ok (regions.Placement.Never, self)
-    else
-      let i ← regions.BLOCK_ALIGN - 1#u32
-      let i1 ← len + i
-      let i2 ← i1 / regions.BLOCK_ALIGN
-      let whole ← i2 * regions.BLOCK_ALIGN
-      let i3 ← self.size - self.used
-      if whole <= i3
-      then
-        let i4 ← self.current * self.size
-        let «at» ← i4 + self.used
-        let i5 ← self.used + whole
-        ok (regions.Placement.At «at», { self with used := i5 })
-      else
-        if self.live = regions.REGIONS
-        then ok (regions.Placement.Full, self)
-        else
-          let i4 ← self.current + 1#u32
-          let i5 ← i4 % regions.REGIONS
-          let i6 ← self.live + 1#u32
-          let i7 ← i5 * self.size
-          ok (regions.Placement.At i7,
-            { self with current := i5, used := whole, live := i6 })
-
 /-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::oldest]:
     Source: 'crates/emu-x86math/src/regions.rs', lines 62:4-64:5
     Visibility: public -/
@@ -1504,11 +1700,11 @@ def regions.Regions.region_of
   (self : regions.Regions) («at» : Std.U32) : Result Std.U32 := do
   «at» / self.size
 
-/-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::region_size]:
-    Source: 'crates/emu-x86math/src/regions.rs', lines 84:4-86:5
+/-- [simee_emu_x86math::regions::{simee_emu_x86math::regions::Regions}::is_full]:
+    Source: 'crates/emu-x86math/src/regions.rs', lines 89:4-91:5
     Visibility: public -/
-def regions.Regions.region_size (self : regions.Regions) : Result Std.U32 := do
-  ok self.size
+def regions.Regions.is_full (self : regions.Regions) : Result Bool := do
+  ok (self.live = regions.REGIONS)
 
 /-- [simee_emu_x86math::tlb::PAGE]
     Source: 'crates/emu-x86math/src/tlb.rs', lines 11:0-11:27

@@ -83,6 +83,21 @@ pub fn backed() -> Vec<u32> {
     books(|b| b.resources.iter().filter(|(_, r)| r.backed).map(|(&id, _)| id).collect())
 }
 
+/// [`Renderer::set_dma_translator`] with no library to tell. The translator is the process's.
+pub fn set_dma_translator(translate: Option<DmaTranslator>) {
+    replace_dma_translator(translate);
+}
+
+/// The calling thread asks for the memory at `gpa`, as a render thread does before a copy.
+pub fn dma_host_addr(gpa: u64) -> *mut u8 {
+    dma_get_host_addr(gpa).cast()
+}
+
+/// The calling thread is done with the memory it asked for.
+pub fn dma_done(gpa: u64) {
+    dma_unlock(gpa);
+}
+
 /// The fake renderer. It has no capability sets, and signals no fence.
 pub fn renderer() -> Renderer {
     Renderer {
