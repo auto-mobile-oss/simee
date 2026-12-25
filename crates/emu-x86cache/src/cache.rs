@@ -109,10 +109,11 @@ pub struct Source {
 }
 
 /// Blocks that are gone from the cache. Another vCPU may be in one until it polls.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[must_use = "another vCPU may still be in these blocks: `start`"]
 pub struct Removed {
     gone: Vec<Range<u32>>,
+    told: bool,
 }
 
 /// How many blocks [`Cache::retire`] takes out before the vCPUs are told, who then forget all of their jump caches.
@@ -213,8 +214,18 @@ impl Cache {
     /// When `lines` is empty or `frame` isn't a page's address. Without a mark nothing keeps vCPUs from setting new write tags,
     /// so the page would be taken for settled when it isn't.
     pub fn watch(&self, frame: u64, lines: u64) -> Watched {
-        assert!(lines != 0 && frame.is_multiple_of(4096), "watching lines {lines:#x} of {frame:#x}");
+        self.watch_in(&mut self.books(), frame, lines)
+    }
+
+    /// [`Cache::watch`] for the page of a block that is to be translated, and [`Cache::page`], in one hold of the lock.
+    pub fn watch_for(&self, key: &Key, lines: u64) -> (Watched, Option<PageId>) {
         let mut books = self.books();
+        let page = pack(key).and_then(|k| books.page(k));
+        (self.watch_in(&mut books, key.frame, lines), page)
+    }
+
+    fn watch_in(&self, books: &mut Books, frame: u64, lines: u64) -> Watched {
+        assert!(lines != 0 && frame.is_multiple_of(4096), "watching lines {lines:#x} of {frame:#x}");
         books.frame(frame);
         self.lines.mark(frame, lines);
         Watched { source: Source { frame, lines, changes: books.changes }, tagged: self.lines.tagged(frame) }
@@ -321,18 +332,19 @@ impl Cache {
         assert!(frame.is_multiple_of(4096), "{frame:#x} isn't a page");
         let mut books = self.books();
         if !books.frames.contains_key(&frame) {
-            return Removed { gone: Vec::new() };
+            return Removed::default();
         }
         // Refuses every translator that marked the page before now, whose bytes may be the old ones.
         books.change(frame);
         let gone = books.remove_lines(&self.table, frame, lines, host);
         // Also when `retire` took this page's blocks out before, and there is nothing left for this store to find.
-        if books.owes(frame) {
+        let told = books.owes(frame);
+        if told {
             self.tell(&mut books, host);
         }
         // Only now: a vCPU that stores to these lines and finds no mark goes on at once, and may run them.
         self.unmark(&mut books, frame, !lines);
-        Removed { gone }
+        Removed { gone, told }
     }
 
     /// Removed blocks stay in no vCPU's reach, through its own tables or a link that its CPU fetched before that was taken away: it
@@ -347,6 +359,12 @@ impl Cache {
     fn tell(&self, books: &mut Books, host: &dyn Host) {
         self.make_forget(host);
         books.told();
+    }
+
+    /// The next question about a host offset is by a vCPU that doesn't see the newest blocks yet.
+    #[cfg(test)]
+    pub(crate) fn fall_behind(&self) {
+        self.index.behind.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -385,10 +403,12 @@ impl Cache {
     /// if it is still there: x86 runs the new bytes from the next instruction on. [`Removed::gone`] doesn't answer that. The block may have
     /// been forgotten before, by [`Cache::retire`] or another vCPU's store, and then this store finds nothing to forget.
     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed) {
-        let mut removed = Removed { gone: Vec::new() };
+        let mut removed = Removed::default();
         let mut check = |frame, lines, marks| {
             if marks & lines != 0 {
-                removed.gone.extend(self.written(frame, lines, host).gone);
+                let more = self.written(frame, lines, host);
+                removed.gone.extend(more.gone);
+                removed.told |= more.told;
             }
         };
         pieces(at, len).for_each(|(f, _)| self.lines.begin_store(f));
@@ -451,14 +471,14 @@ impl Cache {
     pub fn evict(&self, _stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed {
         let mut books = self.books();
         if books.evictions != seen.0 {
-            return Removed { gone: Vec::new() };
+            return Removed::default();
         }
         books.clear_out(&self.table, usize::MAX, true, host);
         // Whoever enters next forgets its tables, though none of these blocks may have been found any more.
         self.tell(&mut books, host);
         self.unwatch(&mut books, usize::MAX);
         let start = books.empty_oldest() * books.regions.region_size();
-        Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
+        Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect(), told: true }
     }
 
     /// The block whose code holds a host offset that a vCPU is at, or left from.
@@ -500,9 +520,21 @@ impl Cache {
         self.retire_and_tell(most, tell, host)
     }
 
-    /// The bug `slice-without-order`, after a retirement: nobody knows any more that vCPUs haven't been told of its blocks.
-    pub fn lose_untold(&self) {
-        self.books().told();
+    /// The bug `store-without-order`, after a retirement: a store to a page of its blocks gives no order.
+    pub fn forgo_orders(&self) {
+        self.books().forgo_orders();
+    }
+
+    /// The bug `marks-before-order`, after a retirement: the pages that have no block left lose their marks before the vCPUs are told.
+    pub fn unmark_early(&self) {
+        let mut books = self.books();
+        for frame in books.take_waiting() {
+            if books.frames.contains_key(&frame) && !books.has_blocks(frame) {
+                books.changes += 1;
+                books.frames.remove(&frame);
+                self.lines.keep(frame, 0);
+            }
+        }
     }
 
     /// The bug `alive-after-unmark`: blocks that are removed from here on stay alive for [`Cache::still_has`], until this is called again
@@ -567,6 +599,12 @@ impl<'a> Settling<'a> {
 }
 
 impl Removed {
+    /// Whether the vCPUs were told to forget blocks, so that one may still be in there until its next poll: [`Removed::start`] is to be
+    /// waited for. Also without anything in [`Removed::gone`], when [`Cache::retire`] took the blocks and left it to this store to tell.
+    pub fn has_told(&self) -> bool {
+        self.told
+    }
+
     /// Where the blocks' code is.
     pub fn gone(&self) -> &[Range<u32>] {
         &self.gone
@@ -576,6 +614,6 @@ impl Removed {
     /// put that address on its return stack just before it polled. The code there only compares the guest's address, and goes on through
     /// an exit or the jump cache. Neither leads to a block that is gone. [`Cache::evict`] has the stack emptied before other code is there.
     pub fn start<'a>(&self, grace: &'a Grace, cpu: Option<usize>) -> Waiting<'a> {
-        if self.gone.is_empty() { grace.nobody() } else { grace.start(cpu) }
+        if self.has_told() { grace.start(cpu) } else { grace.nobody() }
     }
 }

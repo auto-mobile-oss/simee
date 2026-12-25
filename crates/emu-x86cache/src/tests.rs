@@ -245,6 +245,8 @@ fn links_arrive_at_the_right_entry_or_are_refused() {
     // Without a check of the page's number, only its own page gets in.
     let bare = Unit { outer: None, ..unit(16, 0, 5, &[]) };
     let bare_id = r.publish(&key(3, 0), &bare).expect("room");
+    let found = r.find(&key(3, 0)).expect("published");
+    assert_eq!(r.cache.page_of(&r.grace.enter(0).expect("nobody stops it"), found), r.cache.page(&key(3, 0)), "the block doesn't have it");
     let there = r.publish(&key(1, 0x80), &unit(32, 0, 5, &[(OtherPage, key(3, 0).pc)])).expect("room");
     assert!(!r.link(there, 0, bare_id));
 }
@@ -524,6 +526,52 @@ fn a_store_to_a_retired_block_tells_the_vcpus_before_the_marks_go() {
     assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
     assert!(r.cache.watched(page) == 0 && r.cache.allow_writes(page, || ()));
     assert_eq!((r.cache.retire(1, &r.m), told()), (1, vec![FORGET; 2]), "the region's last");
+}
+
+/// Whoever retired the block told nobody, so another vCPU may run it again and again until the store comes.
+#[test]
+fn a_store_to_a_retired_block_waits_for_who_is_in_it() {
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1 + i % 7, i / 7 * 64);
+    (0..32).for_each(|i| _ = r.publish(&k(i), &unit(512, 0, 64, &[])).expect("room"));
+    assert_eq!(r.cache.retire(1, &r.m), 1);
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let ((), removed) = r.cache.store(k(0).frame, 1, &r.m, || ());
+    assert!(removed.gone().is_empty() && removed.has_told());
+    assert_eq!(removed.start(&r.grace, Some(0)).left().collect::<Vec<_>>(), [1]);
+    drop(inside);
+    let ((), removed) = r.cache.store(k(0).frame, 1, &r.m, || ());
+    assert!(!removed.has_told(), "once is enough");
+}
+
+/// With so many blocks as an Android guest's regions have.
+#[test]
+fn the_vcpus_are_told_once_for_many_retired_blocks() {
+    let r = Rig::new(1 << 22);
+    (0..16 * 1024).for_each(|i| _ = r.publish(&key(1 + i / 64, i % 64 * 64), &unit(256, 0, 64, &[])).expect("room"));
+    let orders: Vec<bool> = (0..20)
+        .map(|_| {
+            assert_eq!(r.cache.retire(32, &r.m), 32);
+            r.m.request[1].swap(0, Relaxed) == FORGET
+        })
+        .collect();
+    assert_eq!(orders.iter().enumerate().filter(|o| *o.1).map(|o| o.0).collect::<Vec<_>>(), [15], "512 blocks");
+}
+
+/// A vCPU may come to a block by a link, and not see yet what was stored before that. This one doesn't at its first look.
+#[test]
+fn a_block_that_a_vcpu_does_not_see_yet_is_looked_up_under_the_lock() {
+    let r = Rig::new(1 << 16);
+    let id = r.publish(&key(1, 0), &unit(64, 0, 64, &[])).expect("room");
+    let host = r.entry(&key(1, 0)) + 1;
+    let inside = r.grace.enter(0).expect("nobody stops it");
+    let late = || r.cache.fall_behind();
+    late();
+    assert_eq!(r.cache.block_at(&inside, host), Some(id));
+    late();
+    assert!(r.cache.still_has(&inside, host));
+    late();
+    assert_eq!(r.cache.block_at(&inside, 0x8000), None);
 }
 
 /// Two blocks of a page go in two retirements, and the vCPUs hear of the first in between.

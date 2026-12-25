@@ -95,6 +95,9 @@ pub struct Index {
     /// The blocks whose [`Index::bury`] is put off, for a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     late: std::sync::Mutex<Option<Vec<(usize, usize)>>>,
+    /// The next [`Index::at_host`] is by somebody who doesn't see the newest blocks yet.
+    #[cfg(test)]
+    pub behind: AtomicBool,
 }
 
 /// What a record is made of.
@@ -196,6 +199,8 @@ impl Index {
             regions: (0..REGIONS).map(|_| Region::new(size)).collect(),
             #[cfg(feature = "tear")]
             late: Default::default(),
+            #[cfg(test)]
+            behind: AtomicBool::new(false),
         }
     }
 
@@ -296,6 +301,10 @@ impl Index {
 
     /// The block whose code holds the host offset. `None` also for one that the caller doesn't see yet.
     pub fn at_host(&self, host: u32) -> Option<Found<'_>> {
+        #[cfg(test)]
+        if self.behind.swap(false, Relaxed) {
+            return None;
+        }
         let r = host / self.size;
         let region = self.regions.get(r as usize)?;
         let count = region.count.load(Acquire) as usize;

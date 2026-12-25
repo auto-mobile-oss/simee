@@ -360,10 +360,10 @@ fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU6
         }
         drop(inside);
 
-        let page = cache.page(&k);
         did.others.note(&mut before);
         loop {
-            let source = cache.watch(k.frame, !0).clear(cache, grace, Some(cpu), host).wait(cache, host);
+            let (watched, page) = cache.watch_for(&k, !0);
+            let source = watched.clear(cache, grace, Some(cpu), host).wait(cache, host);
             did.others.note(&mut before);
             let made = cache.publish(&source, &k, page, &u, host);
             did.others.note(&mut before);
