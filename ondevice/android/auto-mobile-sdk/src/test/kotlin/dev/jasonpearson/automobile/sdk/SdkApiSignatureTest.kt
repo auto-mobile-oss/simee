@@ -1,6 +1,6 @@
 package dev.jasonpearson.automobile.sdk
 
-import dev.jasonpearson.automobile.buildlogic.api.SdkApiSignature
+import dev.jasonpearson.automobile.sdk.api.SdkApiSignature
 import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.tools.ToolProvider
