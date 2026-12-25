@@ -294,8 +294,10 @@ never run has no translation, and code that was run is watched.
 
 ## 5. vCPUs, time and idle
 
-- **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so plain loads and stores need no
-  fences. `lock` instructions run as they are, on the host address. One that crosses a page runs with the others stopped.
+- **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so generated loads and stores need no
+  fences. `lock` instructions run as they are, on the host address, inside a cache line. The interpreter has to add what its own
+  code doesn't have: a fence after each serializing instruction (`mov cr3`, `invlpg`, `cpuid`), an exchange also for a `cmpxchg` that
+  fails, and one host `mov` for each access of 2, 4 or 8 bytes without alignment, which nobody may see in halves inside a line.
 - **The only shared state** is the code cache, the pages' code bits and the interrupt mailboxes. TLBs, jump caches, registers and the
   local APIC belong to one thread.
 - **Grace and exclusion** (`emu_x86cache::Grace`): each vCPU says when it is in translated code. `wait` returns once
@@ -310,8 +312,10 @@ never run has no translation, and code that was run is watched.
   `Inside::point`, and repeat until the word is 0. Who waits pokes once, so bits taken without a `point` could leave it waiting
   for ever. `point` says whether an exclusive step waits, and then the vCPU leaves: a poll isn't enough for that one. And a
   request that came between the swap and `point` is from somebody whose wait that `point` ended, so the vCPU has to see it first.
-- **Interrupts.** Each vCPU owns an `emu_lapic::Lapic`. Others leave vectors in a 256-bit atomic mailbox and set the
-  request word; the owner moves them into the local APIC. Senders read a small published copy of each APIC's address. No locks.
+- **Interrupts.** Each vCPU owns an `emu_lapic::Lapic`. Others leave vectors in an atomic mailbox and set the
+  request word; the owner moves them into the local APIC. Each vector has two bits there, one for an edge and one for a level: with one for the
+  vector and another for the mode, a level could be taken as an edge, and its I/O APIC would wait for the end for ever. NMI, INIT and startup
+  IPIs share one word that keeps their order, as an INIT undoes what came before it. Senders read a small published copy of each APIC's address. No locks.
 - **Time.** `rdtsc` is the host's, in line, plus the vCPU's offset: 9.5 to 12 ns (measured), against 1 to 1.8 µs for a
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls

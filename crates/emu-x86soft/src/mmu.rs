@@ -288,6 +288,8 @@ impl<'a> Bus<'a> {
                 Outcome::Fault(code) => Err(Exception::page_fault(code, va)),
                 // Reads where nothing is give ones, and an entry of all ones sets reserved bits.
                 Outcome::NoMemory(_) => Err(Exception::page_fault(fault_code(&paging, access, FAULT_PRESENT | FAULT_RESERVED), va)),
+                // Somebody else changed the entry in between, so somebody gets on. Who wants this vCPU out meanwhile waits a round or
+                // two: an exclusive step has stopped the others by then.
                 Outcome::Again => continue,
             };
         }
