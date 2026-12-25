@@ -212,7 +212,7 @@ fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
     Ok(())
 }
 
-const fn wrap(s: &CpuState) -> u64 {
+fn wrap(s: &CpuState) -> u64 {
     if s.is_64bit() { u64::MAX } else { 0xffff_ffff }
 }
 
@@ -434,7 +434,7 @@ const fn is_small(size: usize) -> bool {
 }
 
 /// Real and virtual-8086 mode's format of the pointers: linear addresses, not selectors and offsets (SDM 1, 8.1.10).
-const fn linear_pointers(s: &CpuState) -> bool {
+fn linear_pointers(s: &CpuState) -> bool {
     s.cr0 & cr0::PE == 0 || s.is_virtual_8086()
 }
 
