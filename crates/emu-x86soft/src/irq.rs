@@ -76,10 +76,6 @@ impl Bell {
             };
         }
     }
-
-    pub fn remote(&self) -> Option<&Remote> {
-        self.area.get()
-    }
 }
 
 /// How a sender reaches a vCPU's local APIC: the registers that say which destinations are its own.

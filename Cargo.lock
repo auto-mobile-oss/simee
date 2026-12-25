@@ -3868,6 +3868,7 @@ dependencies = [
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
  "simee-emu-x86dec",
+ "simee-emu-x86gen",
  "simee-emu-x86interp",
  "simee-emu-x86run",
  "simee-emu-x86walk",
