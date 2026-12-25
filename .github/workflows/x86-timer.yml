@@ -1,0 +1,33 @@
+name: x86 timer test
+on:
+  push:
+    branches: [work/4830-timer-test-try]
+permissions:
+  contents: read
+concurrency:
+  group: x86-timer-test-work/4830-timer-test-try
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - run: cargo test --locked --no-fail-fast -p simee-emu-x86soft --all-targets
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_COUNT=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-emu-x86soft --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: bash .github/x86-timer.sh
