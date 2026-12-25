@@ -192,7 +192,8 @@ impl<'a> Vcpu<'a> {
 
             let number = self.cache.page(&k);
             self.note();
-            loop {
+            // It stays inside for the lookup, as the runtime does.
+            let mut inside = loop {
                 let source =
                     self.cache.watch(k.frame, !0).clear(self.cache, self.grace, Some(self.cpu), self.host).wait(self.cache, self.host);
                 self.note();
@@ -204,9 +205,10 @@ impl<'a> Vcpu<'a> {
                     }
                     Work::Nothing => u.exits[0].target = key(n).pc,
                 }
-                let made = self.publish(&source, &k, number, &u);
+                let (made, inside) = self.publish(&source, &k, number, &u);
                 self.note();
-                let Err(e) = made else { break };
+                let Err(e) = made else { break inside };
+                drop(inside);
                 assert!(e != Refused::Broken);
                 if let Refused::Full(seen) = e {
                     let from = Instant::now();
@@ -214,16 +216,17 @@ impl<'a> Vcpu<'a> {
                     self.did.evicting.since(from);
                     self.note();
                 }
-            }
+            };
             self.did.blocks += 1;
             if self.did.blocks.is_multiple_of(250) {
+                inside = None;
                 let from = Instant::now();
                 self.retire();
                 self.did.retiring.since(from);
                 self.note();
             }
 
-            let inside = self.enter();
+            let inside = inside.unwrap_or_else(|| self.enter());
             let Some(block) = self.cache.find(&inside, &k) else {
                 from = None;
                 continue;
@@ -318,10 +321,13 @@ struct Version {
     room: Room,
 }
 
-impl Vcpu<'_> {
-    fn publish(&mut self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit) -> Result<BlockId, Refused> {
+type Published<'a> = (Result<BlockId, Refused>, Option<Inside<'a>>);
+
+impl<'a> Vcpu<'a> {
+    fn publish(&mut self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit) -> Published<'a> {
         let inside = self.enter();
-        self.cache.publish(&inside, &mut self.version.room, source, &Made { key, page, unit }, self.host)
+        let made = self.cache.publish(&inside, &mut self.version.room, source, &Made { key, page, unit }, self.host);
+        (made, Some(inside))
     }
 
     fn make_room(&self, seen: Evictions) {
