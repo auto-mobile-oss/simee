@@ -1,7 +1,7 @@
 //! Which block's code is where, and what it was made from: read without a lock, whenever a vCPU leaves a block for the
 //! interpreter or through an exit.
 //!
-//! A region's records are only added to, until the region is emptied, and then nobody is in translated code ([`crate::Exclusive`]). So who
+//! A region's records are only added to, until the region is emptied, and then nobody can be in its code ([`crate::Cache::evict`]). So who
 //! has been inside ([`crate::Inside`]) since before it got into a block reads that block's record, and no other's. A record stays as it
 //! was made but for `alive`, which goes from true to false once.
 //!
@@ -15,7 +15,8 @@
 //!   the cache's lock held;
 //! - `alive` is stored, with the lock held, before [`crate::Cache::removals`] goes up and before a page loses its marks, both of them releases.
 //!   Who loaded either of those with acquire, and learned something new from it, finds `alive` false afterwards;
-//! - `count` goes back to 0 in an exclusive step. Who enters after it loads `stop` with acquire, and sees that.
+//! - `count` goes back to 0 when every vCPU has polled or been outside since the region's blocks were taken from all that leads to them. Nobody asks
+//!   about an offset there then until it finds a new block, whose record was stored before the table's entry, a release.
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -260,7 +261,7 @@ impl Index {
         kept.into_iter().flatten().for_each(|(region, i)| self.bury(region, i));
     }
 
-    /// Empties a region, while everyone is stopped.
+    /// Empties a region that nobody can be in.
     pub fn clear(&self, region: usize) {
         let region = &self.regions[region];
         region.count.store(0, Relaxed);

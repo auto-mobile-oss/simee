@@ -2,12 +2,12 @@ Found by: coherence protect
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs
-@@ -394,7 +394,7 @@
+@@ -427,7 +427,7 @@ impl Books {
              exit.to = NONE;
              e = exit.next;
              let patch = Patch { at: exit.at, to: exit.stub };
--            if going != Some(at.region()) {
-+            if going.is_some_and(|g| g != at.region()) {
-                 host.patch(patch);
-             }
+-            host.patch(patch);
++            let _ = patch;
          }
+         match r.prev.get() {
+             Some(p) => self.block(p).next = r.next,

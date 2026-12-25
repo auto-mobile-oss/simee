@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use emu_x86cache::{Block, BlockId, Cache, Grace, Host as _, Inside, PageId};
+use emu_x86cache::{Block, BlockId, Cache, Evictions, Grace, Host as _, Inside, PageId};
 use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
@@ -95,6 +95,11 @@ impl Truth {
     pub fn written(&self, id: BlockId, entry: u32, len: u32) {
         let (key, page, points) = self.next.take().expect("the model said what it publishes");
         self.blocks.borrow().insert(entry, Known { id, key, len, page, points });
+    }
+
+    /// How many regions the cache has emptied since the last call.
+    pub fn take_evictions(&self) -> u32 {
+        self.cache.borrow().as_ref().map_or(0, |c| c.take_evictions())
     }
 
     pub fn evicted(&self, gone: &Range<u32>) {
@@ -193,9 +198,20 @@ impl Truth {
 impl Machine {
     /// One hold of the lock.
     pub(super) fn retire_one(&mut self, v: usize, tell: usize) {
+        self.clear_one(v, |m| m.cache.retire_some(1, tell, m.grace, &*m.memory));
+    }
+
+    /// The same for an eviction. Whether the region is cleared out.
+    pub(super) fn evict_step(&mut self, v: usize, seen: Evictions) -> bool {
+        self.clear_one(v, |m| m.cache.evict_step(seen, m.grace, &*m.memory))
+    }
+
+    fn clear_one<T>(&mut self, v: usize, clear: impl FnOnce(&Machine) -> T) -> T {
         // Before: who is told of it is told in the call.
         self.memory.truth.untold.set(true);
-        self.cache.retire_some(1, tell, &*self.memory);
+        self.before_clearing();
+        let did = clear(self);
+        self.after_clearing();
         if self.planted(NO_ORDER) {
             self.cache.forgo_orders();
         }
@@ -203,6 +219,7 @@ impl Machine {
             self.cache.unmark_early();
         }
         self.removed_by(Some(v));
+        did
     }
 
     /// With `alive-after-unmark`, the blocks that `v` removed are dead in the index only with its next step. Nobody's are at once.
@@ -233,7 +250,7 @@ impl Machine {
         self.cpus[v].kept = self.memory.truth.at(entry).map(|b| Kept { host: entry + EXIT, id: b.id });
     }
 
-    /// It has gone inside. What it knew from before is about code that may have been replaced.
+    /// It has gone inside, or polled there. What it knew from before is about code that may have been replaced.
     pub(super) fn drop_place(&mut self, v: usize) {
         if !self.planted(ACROSS) {
             self.cpus[v].kept = None;
@@ -296,6 +313,7 @@ impl Machine {
                 if removed.has_told() {
                     // It has to wait for the others, and does so outside.
                     self.memory.at[v].set(None);
+                    self.goes_out(v);
                     drop(inside);
                     let waiting = removed.start(self.grace, Some(v));
                     waiting.left().for_each(|c| memory.poke(c));
@@ -345,7 +363,7 @@ impl Machine {
     }
 
     /// No line loses its mark while a vCPU gets to a removed block of it, and hasn't been told to forget it. As it does it serializes, and
-    /// that is what keeps its CPU from bytes it fetched ahead.
+    /// that is what keeps its CPU from bytes it fetched ahead. One that did, and went on in the block it was in, may stay there until it polls.
     fn untold(&self) -> Outcome {
         let lives = |entry: u32| {
             self.memory.truth.at(entry).filter(|b| {
@@ -362,7 +380,8 @@ impl Machine {
             for (entry, line) in jumps.chain(at) {
                 let marked = self.cache.watched(key(line).frame) >> (line % 2) & 1 == 1;
                 let lives = lives(entry).is_some_and(|b| b.key == key(line));
-                if !lives && !marked && !self.memory.forget[v].get() {
+                let told = self.memory.forget[v].get() || self.cpus[v].old == Some(entry);
+                if !lives && !marked && !told {
                     let msg =
                         format!("vCPU {v} gets to the removed block of line {line} at {entry:#x}, isn't told, and nobody watches the line");
                     return Err(fail("untold", msg));

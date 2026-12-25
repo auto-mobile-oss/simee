@@ -113,6 +113,19 @@ mod tests {
         }
     }
 
+    struct Quick;
+
+    impl Host for Quick {
+        fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+        fn patch(&self, _: Patch) {}
+        fn serialize(&self) {}
+        fn forget(&self, _: usize) {}
+        fn clear_write_tags(&self, _: usize, _: u64) {}
+        fn poke(&self, cpu: usize) {
+            NOBODY(cpu);
+        }
+    }
+
     #[test]
     fn a_wait_that_is_over_at_once_is_none() {
         let (g, cache) = (Grace::new(2), Cache::new(1 << 20, 16, 2).expect("room"));
@@ -120,7 +133,7 @@ mod tests {
         g.wait(Some(0), NOBODY);
         drop(g.exclusive(Some(0), NOBODY));
         g.park(0);
-        cache.evictions();
+        assert!(cache.evict(&g, Some(0), cache.evictions(), &Quick).is_some());
         assert_eq!(waited(), before);
     }
 
@@ -188,7 +201,7 @@ mod tests {
         let key = Key { pc: 0x1000, frame: 0x1000, mode: CodeMode(0x4e) };
         std::thread::scope(|s| {
             let (has, wait) = mpsc::channel();
-            s.spawn(move || cache.evict(&g.exclusive(None, NOBODY), cache.evictions(), &Slow(has)).gone().len());
+            s.spawn(move || cache.evict(g, None, cache.evictions(), &Slow(has)));
             wait.recv().expect("it has the lock");
             held_up(Wait::Lock, || assert!(cache.page(&key).is_some()));
         });
