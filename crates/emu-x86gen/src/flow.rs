@@ -30,6 +30,8 @@ pub(crate) enum Flow {
     Syscall,
     /// With 64-bit operands.
     Sysret,
+    /// The same.
+    Iret,
 }
 
 impl Flow {
@@ -57,6 +59,7 @@ impl Flow {
             (0, 0xff, 4) => (Flow::Indirect { call: false }, 0),
             (1, 0x05, _) => (Flow::Syscall, bit(RCX) | bit(11)),
             (1, 0x07, _) if raw.opcode.w => (Flow::Sysret, 0),
+            (0, 0xcf, _) if raw.opcode.w => (Flow::Iret, bit(RSP)),
             _ => return None,
         })
     }
@@ -190,7 +193,7 @@ impl Gen<'_> {
     /// Emits the branch that ends the block.
     pub fn branch(&mut self, d: &Decoded, flow: Flow) {
         self.kept = false;
-        if self.held && matches!(flow, Flow::Syscall | Flow::Sysret) {
+        if self.held && matches!(flow, Flow::Syscall | Flow::Sysret | Flow::Iret) {
             self.interpret();
             return;
         }
@@ -314,6 +317,28 @@ impl Gen<'_> {
                 self.asm.mov(SCRATCH2, RCX);
                 self.canonical();
                 self.jump(area::stub::SYSRET);
+            }
+            // The stub has the kernel's own TLB built in.
+            Flow::Iret if self.mode.has(CodeMode::USER_PAGES) => self.interpret(),
+            Flow::Iret => {
+                self.flags.put_away(0, &mut self.asm, self.counts);
+                let mut refused = Vec::new();
+                // The frame's page and the table's.
+                for _ in 0..2 {
+                    self.point();
+                    self.call(area::stub::IRET);
+                    // test r11d, r11d
+                    self.asm.modrm(Opcode::sized(0x85, 4), SCRATCH2, Rm::Reg(SCRATCH2), Bytes::None, &[]);
+                    refused.push(self.asm.jcc(E));
+                    self.point();
+                    self.call(area::stub::MISS);
+                }
+                self.point();
+                self.call(area::stub::IRET);
+                for at in refused {
+                    self.asm.land(at);
+                }
+                self.interpret();
             }
         }
     }

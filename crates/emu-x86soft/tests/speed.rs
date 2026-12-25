@@ -223,7 +223,7 @@ fn speed_of_interrupts_off_and_on() {
 #[ignore = "a measurement: run it in release"]
 fn speed_of_what_a_kernel_does() {
     type Body = fn(&mut CodeAssembler) -> Result<(), IcedError>;
-    let all: [(&str, Body); 5] = [
+    let all: [(&str, Body); 9] = [
         ("a page copied by rep movsq", |a| {
             a.mov(rsi, 0x20_0000u64)?;
             a.mov(rdi, 0x20_8000u64)?;
@@ -247,6 +247,34 @@ fn speed_of_what_a_kernel_does() {
             a.mov(eax, 77)?;
             a.bts(qword_ptr(rsi), rax)?;
             a.btr(qword_ptr(rsi), rax)
+        }),
+        ("std and cld", |a| {
+            a.std()?;
+            a.cld()
+        }),
+        // Nothing has the page. The load keeps a piece of a 2 MiB page in the TLBs, as a kernel's own data does.
+        ("invlpg and a load from a large page", |a| {
+            a.mov(rbx, qword_ptr(0x20_0000))?;
+            a.invlpg(byte_ptr(0x5000))
+        }),
+        // 128 MiB further: a filter by the low bits of a large page's number takes the two for one.
+        ("invlpg 64 large pages from one that is loaded from", |a| {
+            a.mov(rbx, qword_ptr(0x20_0000))?;
+            a.invlpg(byte_ptr(0x820_0000))
+        }),
+        // The interpreter's here, as in every kernel without SMAP. `speed_of_generated_code` in emu-x86run has the other way.
+        ("an interpreted iretq to where it is, with its frame", |a| {
+            let mut next = a.create_label();
+            a.lea(rbx, qword_ptr(next))?;
+            a.mov(rax, rsp)?;
+            a.push(i32::from(KDATA))?;
+            a.push(rax)?;
+            a.pushfq()?;
+            a.push(i32::from(KCODE))?;
+            a.push(rbx)?;
+            a.iretq()?;
+            a.set_label(&mut next)?;
+            a.nop()
         }),
     ];
     for engine in engines() {
