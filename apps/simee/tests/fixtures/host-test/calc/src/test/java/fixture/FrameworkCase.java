@@ -1,9 +1,11 @@
 package fixture;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcel;
 import org.junit.Test;
@@ -32,5 +34,12 @@ public class FrameworkCase {
     Bitmap bm = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
     bm.setPixel(1, 1, 0xff00ff00);
     assertEquals(0xff00ff00, bm.getPixel(1, 1));
+  }
+
+  /** The image's properties, there before layoutlib works out the ABI lists (#4720). */
+  @Test
+  public void knowsWhichAndroidItIs() {
+    assertEquals(35, Build.VERSION.SDK_INT);
+    assertArrayEquals(new String[] {"x86_64"}, Build.SUPPORTED_64_BIT_ABIS);
   }
 }

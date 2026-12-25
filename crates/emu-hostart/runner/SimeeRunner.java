@@ -36,6 +36,7 @@
 //   {"event":"done","tests":N,"engines":[...]}
 // S is ok, failure (an assertion), error (any other throwable), ignored or assumption_failure,
 // the names of `am instrument`'s status codes 0, -2, -1, -3 and -4.
+import android.system.StructAddrinfo;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -44,8 +45,10 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -54,9 +57,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import libcore.io.ForwardingOs;
+import libcore.io.Os;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.engine.support.descriptor.ClassSource;
@@ -123,10 +129,10 @@ public final class SimeeRunner {
       out.close();
       Runtime.getRuntime().halt(0);
     }
+    DeviceHosts.install();
     if (nativeLib != null) {
       try {
-        System.load(nativeLib);
-        if (props != null) setProperties(props);
+        loadNative(nativeLib, props);
         if (fonts != null) loadFonts(fonts);
         prepareMainLooper();
       } catch (Throwable t) {
@@ -230,6 +236,84 @@ public final class SimeeRunner {
       for (String s; (s = r.readLine()) != null; ) if (!s.trim().isEmpty()) l.add(s.trim());
     }
     return l;
+  }
+
+  /**
+   * The system properties while the native library loads: its JNI_OnLoad registers SystemProperties,
+   * asks System.getProperty for "graphics_native_classes", and only then works out
+   * ro.product.cpu.abilist from ro.system.product.cpu.abilist64, once. Set any later, the list stays
+   * empty and android.os.Build's initializer indexes it (#4720). So the answer to that question is a
+   * Properties that first sets the build.prop.
+   */
+  private static final class Seed extends Properties {
+    private final String path;
+    private boolean done;
+    Exception error;
+
+    Seed(Properties real, String path) {
+      super(real);
+      this.path = path;
+    }
+
+    boolean done() { return done; }
+
+    @Override public String getProperty(String key, String def) {
+      if (!done && key.equals("graphics_native_classes")) {
+        done = true;
+        try {
+          setProperties(path);
+        } catch (Exception e) {
+          error = e; // rethrown by loadNative: the caller here is native code
+        }
+      }
+      return super.getProperty(key, def);
+    }
+  }
+
+  /**
+   * "localhost" as a device's /system/etc/hosts has it, 127.0.0.1 alone. The host's own file often
+   * lists ::1 too, and its getaddrinfo answers that first: a test server on "localhost" then
+   * listens where nothing that dials 127.0.0.1 finds it.
+   */
+  private static final class DeviceHosts extends ForwardingOs {
+    private DeviceHosts(Os os) {
+      super(os);
+    }
+
+    static void install() {
+      Os os = Os.getDefault();
+      if (!Os.compareAndSetDefault(os, new DeviceHosts(os))) throw new IllegalStateException("libcore's Os changed");
+    }
+
+    @Override
+    public InetAddress[] android_getaddrinfo(String node, StructAddrinfo hints, int netId) throws android.system.GaiException {
+      if (!"localhost".equalsIgnoreCase(node)) return super.android_getaddrinfo(node, hints, netId);
+      try {
+        return new InetAddress[] {InetAddress.getByAddress(node, new byte[] {127, 0, 0, 1})};
+      } catch (java.net.UnknownHostException e) {
+        throw new AssertionError(e); // four bytes are an address
+      }
+    }
+  }
+
+  /** System.load, with the build.prop at props (if any) set on the way. */
+  private static void loadNative(String lib, String props) throws Exception {
+    if (props == null) {
+      System.load(lib);
+      return;
+    }
+    Field f = System.class.getDeclaredField("props"); // System.setProperties would copy the Seed
+    f.setAccessible(true);
+    Properties real = (Properties) f.get(null);
+    Seed seed = new Seed(real, props);
+    f.set(null, seed);
+    try {
+      System.load(lib);
+    } finally {
+      f.set(null, real);
+    }
+    if (seed.error != null) throw seed.error;
+    if (!seed.done()) setProperties(props);
   }
 
   /** Sets each key=value of a build.prop through SystemProperties (the native runtime keeps them). */

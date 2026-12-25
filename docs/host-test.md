@@ -164,10 +164,14 @@ the class out.
 (Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
 JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitPlatform()` passes over them
 and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
-The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 24 KB dex built by `runner/build.sh`
+The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 28 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
 any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
+
+In a test, `localhost` is 127.0.0.1 alone, as a device's own hosts file has it. Linux hosts often list
+`::1` too and answer it first, so a test server on `localhost` was out of reach of a client that dials
+127.0.0.1.
 
 **The process.** Each run starts `dalvikvm64` as a child in a process group of its own, reports its
 PID, waits up to `timeout_s` (900 by default, at most 4 hours) and kills that child and what it
@@ -217,14 +221,8 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   resources, so `framework-res.apk` and the asset natives), `Intent` (34), `Looper` (28: a paused,
   steppable main looper), `View` and `ViewGroup` (19 and 13: inflation and a window), `Uri` (20) and
   `Bundle` (18) (these two work), `AccessibilityNodeInfo` and `AccessibilityWindowInfo` (11 and 15),
-  `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: see below). The follow-up is the in-process
+  `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: it works). The follow-up is the in-process
   fake services of research section 6.
-- **`android.os.Build` doesn't initialize** ([#4720](https://github.com/auto-mobile-oss/simee/issues/4720)) with `framework: true`, so a test that reaches it (or
-  `Build.VERSION`) is an `error`, and so is what it uses that asks which Android it is on: OkHttp does,
-  and every one of `prototype-saved`'s tests that runs on host ART errors for it, where Gradle passes them.
-  Layoutlib's library works out `ro.product.cpu.abilist64` while it loads, before a property can be set,
-  finds nothing and keeps the empty value, which `Build` indexes. `auto` runs such a module again in stock
-  and says so in `fallback_reason`; `backend: native` reports the errors.
 - The other 636 files, 4,804 tests: 574 files with 4,279 tests import nothing from `android.*` and
   run on the `jvm` profile; 57 files with 503 tests use `android.*` (mostly `InputType` constants,
   `Log`, accessibility classes) and need `framework: true`, where they see the real framework instead
