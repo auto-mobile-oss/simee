@@ -162,7 +162,8 @@ impl Blocks for Filling<'_> {
     fn block(&self, host: u32) -> Option<BlockId> {
         self.rig.block(host)
     }
-    fn fill(&self, area: &mut Area, va: u64, access: Access) -> bool {
+    fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access) -> bool {
+        assert!(self.rig.block(host).is_some() && self.rig.point(host).is_some(), "{host:#x} is where the block missed");
         self.asked.lock().expect("no panic").push((va, access));
         if let Some((frame, host)) = self.with {
             area.insert(va, USER_PAGE.entry(va, frame, 0).0, host, true);

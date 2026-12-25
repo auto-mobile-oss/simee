@@ -449,6 +449,9 @@ fn a_host_offset_leads_back_to_the_guest_instruction() {
     assert_eq!([at, at + 7, at + 8, at + 59].map(guest), [(0), (0), (3), (3)].map(|g| Some((key(1, 64), g))));
     assert_eq!([at + 60, at + 1000, 0xffff, !0].map(guest), [None; 4], "between blocks, and past them");
     assert_eq!([at, at + 59, at + 60, at - 1].map(|host| r.cache.block_at(&inside, host)), [id, id, None, None]);
+    // It was found and is gone; its neighbor isn't.
+    let other = r.entry(&key(1, 0));
+    assert_eq!([at, at + 59, other, other + 60].map(|host| r.cache.still_has(&inside, host)), [false, false, true, false]);
 }
 
 #[test]

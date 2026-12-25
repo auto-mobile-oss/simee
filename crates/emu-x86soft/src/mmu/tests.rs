@@ -12,7 +12,7 @@ use crate::{Clock, Message};
 
 /// Remembers what reached it, and answers reads with the address.
 #[derive(Default)]
-struct Devices(Mutex<Vec<(char, u64, Vec<u8>)>>);
+pub(crate) struct Devices(Mutex<Vec<(char, u64, Vec<u8>)>>);
 
 impl Devices {
     fn seen(&self) -> Vec<(char, u64, Vec<u8>)> {
@@ -50,9 +50,9 @@ impl Clock for Hand {
     }
 }
 
-struct Rig {
-    inner: Inner,
-    devices: Devices,
+pub(crate) struct Rig {
+    pub inner: Inner,
+    pub devices: Devices,
     clock: Arc<Hand>,
 }
 
@@ -64,7 +64,7 @@ const ALL: u64 = PRESENT | WRITABLE | USER;
 impl Rig {
     /// 1 MiB of RAM. The tables map the first 2 MiB of addresses to themselves, 3 GiB to 4 GiB as well with 2 MiB pages of
     /// one table, and leave the rest out.
-    fn new(cpus: usize) -> Rig {
+    pub fn new(cpus: usize) -> Rig {
         let ram = Arc::new(GuestRam::new(0, 1 << 20).expect("RAM"));
         let clock = Arc::new(Hand(AtomicU64::new(1000)));
         let inner = Inner::new(cpus, ram, CpuModel::android(40, Some(1_000_000_000)), clock.clone());
@@ -95,7 +95,7 @@ impl Rig {
     }
 }
 
-fn kernel() -> CpuState {
+pub(crate) fn kernel() -> CpuState {
     let mut s = CpuState::reset(true);
     s.cr0 = cr0::PE | cr0::PG | cr0::WP;
     s.cr3 = ROOT;

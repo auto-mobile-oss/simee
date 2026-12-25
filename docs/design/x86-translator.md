@@ -624,6 +624,8 @@ impl Cache {
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed;
     /// Forgets up to `most` blocks of the region that goes next, so that `evict` stops everyone for less time.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize;
+    /// Whether `find` still has the block whose code holds a host offset.
+    pub fn still_has(&self, inside: &Inside<'_>, host: u32) -> bool;
     pub fn evictions(&self) -> Evictions;
     /// Empties the oldest region. Nothing, if there was another eviction since `seen`.
     pub fn evict(&self, stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed;

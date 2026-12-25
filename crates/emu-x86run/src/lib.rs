@@ -88,9 +88,11 @@ pub trait Blocks {
     /// it: the access is made again, at a fraction of what leaving and [`Area::resume`] cost. Otherwise, or when it misses
     /// again right away, [`Area::run`] answers [`Left::Miss`].
     ///
+    /// `host` is where the block is. When the answer is true it goes on, so one that must not run any more has to leave.
+    ///
     /// `area`'s RIP and arithmetic flags aren't exact here; what a page walk asks for is. The vCPU stays in translated code as
     /// far as `emu_x86cache::Grace` is concerned.
-    fn fill(&self, _area: &mut Area, _va: u64, _access: Access) -> bool {
+    fn fill(&self, _area: &mut Area, _host: u32, _va: u64, _access: Access) -> bool {
         false
     }
 }
