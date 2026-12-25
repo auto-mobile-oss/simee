@@ -6,15 +6,16 @@
 //! `AudioTimeStamp.mHostTime`), frames (u32 LE), flags (u32 LE, [`FLAG_REBUILT`], [`FLAG_END`],
 //! [`FLAG_REBUILDING`], [`FLAG_STATUS`]), the rate of the tap that made it (u32 LE: a tap rebuilt when the device's
 //! clients change may run at another), then frames x 2 interleaved s16le samples. A
-//! [`FLAG_REBUILDING`] record has no samples: it marks the host time the helper stopped the tap to
-//! rebuild it (#3144), so a reader knows the time until the next buffer flagged [`FLAG_REBUILT`] is
+//! [`FLAG_REBUILDING`] record has no samples: it marks the host time a rebuild began (#3144) or the
+//! reader fell behind, so a reader knows the time until the next buffer flagged [`FLAG_REBUILT`] is
 //! unknown rather than quiet: the old tap runs until the new one starts (#4103), so buffers may
 //! still come, without the new clients' audio. A [`FLAG_STATUS`] record has no samples either: it
 //! says what went wrong ([`Status`]). After the end record it prints its stats line.
 //! [`StreamReader`] reads that from any `BufRead` (the helper's stdout, a test's bytes) and turns
 //! ticks into `CLOCK_UPTIME_RAW` nanoseconds with the timebase, the clock a recording is on
-//! (`sim_hostclock::mono_ns`). [`StreamReader::next_item`] gives buffers and rebuild marks;
-//! [`StreamReader::next_buffer`] gives buffers only. A recording reads `next_item` and passes over marks (`record::audio`), as `audio_wait` reads them.
+//! (`sim_hostclock::mono_ns`). [`StreamReader::next_item`] gives buffers, marks and statuses;
+//! [`StreamReader::next_buffer`] gives buffers only. A recording (`record::audio`) and `audio_wait` read
+//! `next_item`.
 
 use std::io::{BufRead, Read};
 
