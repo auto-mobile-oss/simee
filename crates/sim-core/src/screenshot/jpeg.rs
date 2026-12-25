@@ -78,7 +78,7 @@ impl jpeg_encoder::ImageBuffer for Rgba<'_> {
         }
         let planes = luma[at..].iter_mut().zip(&mut cb[at..]).zip(&mut cr[at..]);
         for (p, ((luma, cb), cr)) in row.iter().zip(planes) {
-            // `jpeg_encoder::rgb_to_ycbcr`'s sums, in 65,536ths.
+            // `jpeg_encoder::rgb_to_ycbcr`'s sums, 65,536 to a level.
             let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
             *luma = ((19595 * r + 38470 * g + 7471 * b + 0x7fff) >> 16) as u8;
             *cb = ((32768 * b - 11059 * r - 21709 * g + (128 << 16) + 0x7fff) >> 16) as u8;
