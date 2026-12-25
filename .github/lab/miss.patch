@@ -1,0 +1,663 @@
+diff --git a/crates/emu-x86run/src/area.rs b/crates/emu-x86run/src/area.rs
+index 08a7a9d2e..1bdb85da4 100644
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -13,10 +13,10 @@ use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
+ use emu_x86dec::{Feature, Model};
+ use emu_x86gen::{Key, Tally, area};
+ use emu_x86math::{empty_tag, tlb_offset};
+-use emu_x86walk::physical;
+ use emu_x86walk::tlb::{Entry, Flush};
++use emu_x86walk::{Size, physical};
+ 
+-use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
++use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, bucket, flag, set_of, turn_of};
+ use crate::sys::{self, Mapping, PAGE, memfd};
+ use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+ 
+@@ -215,24 +215,45 @@ struct CodePages {
+     /// The page, with its [`flag`]s in the low bits, or 0. The first page of memory has some flag set too.
+     page: Box<[u64; area::PAGES]>,
+     any: bool,
+-    /// The size of the largest guest page that some are pieces of.
+-    largest: emu_x86walk::Size,
+-    /// Some aren't global.
++    /// The 2 MiB pages that some are or were pieces of, a bit each by [`bucket`] of [`LARGE_BITS`].
++    large: [u64; 1 << (LARGE_BITS - 6)],
++    /// Some are pieces of 1 GiB pages.
++    huge: bool,
++    /// Some aren't global, and some are.
+     local: bool,
++    global: bool,
+     /// The jump cache has entries.
+     jumps: bool,
+ }
+ 
++const LARGE_BITS: u32 = 9;
++
+ impl CodePages {
+     fn new() -> CodePages {
+-        CodePages { page: Box::new([0; area::PAGES]), any: false, largest: emu_x86walk::Size::Small, local: false, jumps: false }
++        CodePages { page: Box::new([0; area::PAGES]), any: false, large: [0; _], huge: false, local: false, global: false, jumps: false }
+     }
++
++    /// How many slots side by side can have pieces of a guest page that `va` is in.
++    fn pieces(&self, va: u64) -> usize {
++        let bit = bucket(va, Size::Large, LARGE_BITS);
++        if self.huge {
++            area::PAGES
++        } else if self.large[bit / 64] >> (bit % 64) & 1 != 0 {
++            pages_in(Size::Large)
++        } else {
++            1
++        }
++    }
++}
++
++/// How many 4 KiB pages one of `size` has.
++fn pages_in(size: Size) -> usize {
++    (emu_x86walk::offset_mask(size) >> 12) as usize + 1
+ }
++const _: () = assert!(area::PAGES.is_multiple_of(512));
+ 
+ #[derive(Debug)]
+ struct View {
+-    /// The space whose entries it has; 0 for none.
+-    space: u16,
+     /// When it was last made current.
+     used: u64,
+     code: CodePages,
+@@ -268,6 +289,8 @@ pub struct Area {
+     /// The return stack with its guard pages: `here` has the addresses.
+     _returns: Mapping,
+     views: [View; VIEWS],
++    /// The space whose entries each view has; 0 for none.
++    shows: [u16; VIEWS],
+     view: usize,
+     clock: u64,
+     /// The space each PCID's entries are cached under; 0 when it has none.
+@@ -279,6 +302,8 @@ pub struct Area {
+     both: u32,
+     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
+     memory: u64,
++    /// The slot of the second table that [`Area::insert`] filled last.
++    newest: usize,
+     pub(crate) resume: Option<Resume>,
+     /// What [`Area::learn_calls`] last went by.
+     calls: Option<[u64; 6]>,
+@@ -317,7 +342,7 @@ impl Area {
+         returns.guard(0, PAGE)?;
+         returns.guard(PAGE + RETURNS, 2 * PAGE)?;
+         returns.not_for_children();
+-        let view = |_| View { space: 0, used: 0, code: CodePages::new() };
++        let view = |_| View { used: 0, code: CodePages::new() };
+         let stack = returns.ptr() as usize + PAGE;
+         let here = fault::Here {
+             state: pages.view(0),
+@@ -331,6 +356,7 @@ impl Area {
+             second,
+             _returns: returns,
+             views: std::array::from_fn(view),
++            shows: [0; VIEWS],
+             view: 0,
+             clock: 0,
+             spaces: Box::new([0; 4096]),
+@@ -339,6 +365,7 @@ impl Area {
+             kernel: CodePages::new(),
+             both: (1 << VIEWS) - 1,
+             memory: 0,
++            newest: 0,
+             resume: None,
+             calls: None,
+             here: Box::new(here),
+@@ -519,12 +546,12 @@ impl Area {
+         if changed {
+             self.hide_local_kernel();
+         }
+-        let view = match self.views.iter().position(|v| v.space == space) {
++        let view = match self.shows.iter().position(|s| *s == space) {
+             Some(view) => view,
+             None => {
+                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
+                 self.clear_view(oldest);
+-                self.views[oldest].space = space;
++                self.shows[oldest] = space;
+                 oldest
+             }
+         };
+@@ -574,23 +601,72 @@ impl Area {
+         self.adopt(host.stamp);
+         let space = self.space(entry.pcid);
+         let set = set_of(va, space);
+-        // Any that would answer for the same address goes: two would leave the choice to chance.
++        let mut free = None;
+         for i in set * WAYS..(set + 1) * WAYS {
+-            if self
+-                .second
+-                .get(i)
+-                .is_some_and(|s| s.va() == va & PAGE_MASK && (entry.page.global || s.has(flag::GLOBAL) || s.space() == space))
+-            {
+-                self.drop_second(i);
++            match self.second.get(i) {
++                None => free = free.or(Some(i)),
++                // Any that would answer for the same address goes: two would leave the choice to chance.
++                Some(s) if s.va() == va & PAGE_MASK && (entry.page.global || s.has(flag::GLOBAL) || s.space() == space) => {
++                    self.drop_second(i);
++                    free = free.or(Some(i));
++                }
++                Some(_) => {}
+             }
+         }
+-        let slot = self.second.victim(set);
+-        self.drop_second(slot);
++        let slot = free.unwrap_or_else(|| {
++            let slot = self.second.victim(set);
++            self.drop_second(slot);
++            slot
++        });
+         let mut flags = flags_of(entry);
+         if writable {
+             flags |= flag::WRITABLE;
+         }
+         self.second.put(slot, va, space, host.address as u64, flags, physical(entry.page, va));
++        self.newest = slot;
++    }
++
++    /// Does for the access that missed what the miss stub does when it finds an entry: copies it to the first table, or keeps it for
++    /// the stack, and leaves the offset in the page and the host's page where the way in takes r10 and r11 from. So the block goes on
++    /// right behind its call.
++    ///
++    /// It looks at the entry that [`Area::insert`] added last, and after [`Area::obey`], which may have taken its write tag. False when that
++    /// one doesn't allow the access: then the stub has to look for another.
++    pub(crate) fn hand_over(&mut self) -> bool {
++        // The stub has found that the access ends in the page it begins in.
++        let (va, access) = (self.get(own::R10), self.get(own::R11) as u32);
++        let Some(slot) = self.second.get(self.newest) else { return false };
++        let answers = slot.va() == va & PAGE_MASK && (slot.has(flag::GLOBAL) || u64::from(slot.space()) == self.get(own::SPACE));
++        // The flags for whose page it is are where these are, 16 bits down.
++        let by = access & (area::ACCESS_KERNEL | area::ACCESS_USER);
++        let writable = slot.has(flag::WRITABLE);
++        if !answers || !slot.has(u64::from(by >> 16)) || access & area::ACCESS_WRITE != 0 && !writable {
++            return false;
++        }
++        let table = match by {
++            area::ACCESS_KERNEL => area::KERNEL_TLB,
++            area::ACCESS_USER => area::USER_TLB,
++            _ => {
++                self.both |= 1 << self.view;
++                area::BOTH_TLB
++            }
++        };
++        let offset = tlb_offset(va, TLB_MASK);
++        let (at, page, host) = (table + offset as usize, slot.va(), slot.host & PAGE_MASK);
++        self.put(at, page);
++        self.put(at + 8, if writable { page } else { empty_tag(offset / emu_x86math::ENTRY) });
++        self.put(at + 16, host);
++        // As in the stub, the entry is that of the page's kind, so what the kernel reached with AC set is never kept for the kernel. Nor does
++        // it take the place of the user's stack.
++        if access & area::ACCESS_KEPT != 0 && writable && !(slot.has(flag::USER) && access & area::ACCESS_KERNEL != 0) {
++            let at = area::STACK_ENTRY[usize::from(slot.has(flag::USER))];
++            self.put(at, page);
++            self.put(at + 8, page);
++            self.put(at + 16, host);
++        }
++        self.put(own::R10, va & !PAGE_MASK);
++        self.put(own::R11, host);
++        true
+     }
+ 
+     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
+@@ -635,7 +711,7 @@ impl Area {
+         self.put_space(space);
+         self.clear_view(self.view);
+         self.clock += 1;
+-        self.views[self.view].space = space;
++        self.shows[self.view] = space;
+         self.views[self.view].used = self.clock;
+         self.empty_kept(1);
+     }
+@@ -652,7 +728,7 @@ impl Area {
+         // The page numbers have no space of their own: a view's is its own, and the kernel's are the current one's.
+         self.drop_code(None, va, pcid == self.pcid, global);
+         for view in 0..VIEWS {
+-            self.drop_code(Some(view), va, space != 0 && self.views[view].space == space, global);
++            self.drop_code(Some(view), va, space != 0 && self.shows[view] == space, global);
+         }
+     }
+ 
+@@ -669,9 +745,9 @@ impl Area {
+ 
+     /// Empties slot `i` of the second table and what the first tables and kept entries copied from it.
+     fn drop_second(&mut self, i: usize) {
+-        let Some(slot) = self.second.get(i) else { return };
+-        self.second.remove(i);
+-        self.drop_copies(slot);
++        if let Some(slot) = self.second.take(i) {
++            self.drop_copies(slot);
++        }
+     }
+ 
+     fn drop_copies(&mut self, slot: crate::second::Slot) {
+@@ -685,7 +761,7 @@ impl Area {
+             self.drop_first(self.view, area::KERNEL_TLB, va);
+         } else {
+             for view in 0..VIEWS {
+-                if slot.has(flag::GLOBAL) || self.views[view].space == slot.space() {
++                if slot.has(flag::GLOBAL) || self.shows[view] == slot.space() {
+                     self.drop_first(view, area::USER_TLB, va);
+                 }
+             }
+@@ -752,9 +828,7 @@ impl Area {
+         self.empty_kept(0);
+         self.spaces.fill(0);
+         self.next_space = 1;
+-        for view in &mut self.views {
+-            view.space = 0;
+-        }
++        self.shows.fill(0);
+         self.renew_view();
+     }
+ 
+@@ -837,12 +911,19 @@ impl Area {
+         let code = self.code_pages(table);
+         code.page[slot] = page | flags;
+         code.any = true;
+-        code.largest = match (piece_of(flags), code.largest) {
+-            (emu_x86walk::Size::Huge, _) | (_, emu_x86walk::Size::Huge) => emu_x86walk::Size::Huge,
+-            (emu_x86walk::Size::Large, _) => emu_x86walk::Size::Large,
+-            (emu_x86walk::Size::Small, largest) => largest,
+-        };
+-        code.local |= flags & flag::GLOBAL == 0;
++        match piece_of(flags) {
++            Size::Small => {}
++            Size::Large => {
++                let bit = bucket(page, Size::Large, LARGE_BITS);
++                code.large[bit / 64] |= 1 << (bit % 64);
++            }
++            Size::Huge => code.huge = true,
++        }
++        if flags & flag::GLOBAL == 0 {
++            code.local = true;
++        } else {
++            code.global = true;
++        }
+         self.put_page_number(table, slot, id.0);
+     }
+ 
+@@ -915,11 +996,11 @@ impl Area {
+     /// Drops the numbers of the pages `va` is in the same guest page as.
+     fn drop_code(&mut self, table: Option<usize>, va: u64, mine: bool, global: bool) {
+         let code = self.code_pages(table);
+-        if !code.any {
++        if !(code.local && mine || code.global && global) {
+             return;
+         }
+         // Neighbors are side by side, so the pieces of a page are too.
+-        let pieces = ((emu_x86walk::offset_mask(code.largest) >> 12) as usize + 1).min(area::PAGES);
++        let pieces = code.pieces(va);
+         let first = (area::page_offset(va) / 4) & !(pieces - 1);
+         let range = first..first + pieces;
+         for slot in range {
+@@ -990,7 +1071,8 @@ impl Area {
+         self.zero(view, pages, area::PAGES * 4);
+         let code = self.code_pages(table);
+         code.page.fill(0);
+-        (code.any, code.largest, code.local) = (false, emu_x86walk::Size::Small, false);
++        code.large.fill(0);
++        (code.any, code.huge, code.local, code.global) = (false, false, false, false);
+     }
+ 
+     /// Empties the stack of return addresses: a `ret` then looks its target up.
+@@ -1073,13 +1155,13 @@ fn empty_jump(i: usize) -> u64 {
+ }
+ 
+ /// The size of the guest page that one of [`CodePages::page`] is a piece of.
+-fn piece_of(page: u64) -> emu_x86walk::Size {
++fn piece_of(page: u64) -> Size {
+     if page & flag::HUGE != 0 {
+-        emu_x86walk::Size::Huge
++        Size::Huge
+     } else if page & flag::LARGE != 0 {
+-        emu_x86walk::Size::Large
++        Size::Large
+     } else {
+-        emu_x86walk::Size::Small
++        Size::Small
+     }
+ }
+ 
+@@ -1087,9 +1169,9 @@ fn flags_of(entry: Entry) -> u64 {
+     let page = &entry.page;
+     let whose = if page.user { flag::USER } else { flag::KERNEL };
+     let size = match page.size {
+-        emu_x86walk::Size::Small => 0,
+-        emu_x86walk::Size::Large => flag::LARGE,
+-        emu_x86walk::Size::Huge => flag::HUGE,
++        Size::Small => 0,
++        Size::Large => flag::LARGE,
++        Size::Huge => flag::HUGE,
+     };
+     whose | size | if page.global { flag::GLOBAL } else { 0 }
+ }
+@@ -1177,7 +1259,7 @@ mod tests {
+             let space = area.spaces[usize::from(pcid)];
+             assert!((1..SPACES).contains(&space));
+             assert_eq!(area.get(own::SPACE), space.into());
+-            assert_eq!(area.views[area.view].space, space);
++            assert_eq!(area.shows[area.view], space);
+             let same = area.spaces.iter().filter(|s| **s == space).count();
+             assert_eq!(same, 1, "two PCIDs with one space");
+         }
+diff --git a/crates/emu-x86run/src/enter.rs b/crates/emu-x86run/src/enter.rs
+index 1dbb43813..cf58fe1cd 100644
+--- a/crates/emu-x86run/src/enter.rs
++++ b/crates/emu-x86run/src/enter.rs
+@@ -803,9 +803,14 @@ impl Area {
+                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+                 reason::MISS if self.filled(code, blocks, &mut last) => {
+                     self.obey(memory);
+-                    self.push_return(self.get(own::SITE));
+-                    at = stubs()[0].1;
+-                    enter = simee_x86run_reenter;
++                    if self.hand_over() {
++                        // As after a poll: the stub's call is done.
++                        at = self.get(own::SITE) as usize;
++                    } else {
++                        self.push_return(self.get(own::SITE));
++                        at = stubs()[0].1;
++                        enter = simee_x86run_reenter;
++                    }
+                 }
+                 why => return self.left(code, blocks, why),
+             }
+diff --git a/crates/emu-x86run/src/second.rs b/crates/emu-x86run/src/second.rs
+index 73bbfb4e4..0cb803c65 100644
+--- a/crates/emu-x86run/src/second.rs
++++ b/crates/emu-x86run/src/second.rs
+@@ -38,10 +38,10 @@ pub(crate) struct Second {
+     slots: Mapping,
+     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
+     frames: Box<[u32; SLOTS]>,
+-    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by a few bits of the page's number.
+-    /// `invlpg` looks for pieces only where there can be some.
+-    large: [u16; 64],
+-    huge: [u16; 64],
++    /// How many 4 KiB pieces of 2 MiB and 1 GiB pages are cached, by [`bucket`] of the page's number. `invlpg` and a page fault look for
++    /// pieces only where there can be some: that is the whole table, and a kernel always has pieces of some large pages in here.
++    large: Box<[u16; 1 << LARGE_BITS]>,
++    huge: [u16; 1 << HUGE_BITS],
+     /// Entries for supervisor pages that aren't global.
+     pub kernel_local: u32,
+     /// Global entries in the lower half, which may be in any space's set.
+@@ -111,6 +111,17 @@ pub(crate) fn set_of(va: u64, space: u16) -> usize {
+     if lower(va) { set ^ turn_of(space) } else { set }
+ }
+ 
++const LARGE_BITS: u32 = 10;
++const HUGE_BITS: u32 = 6;
++
++/// One of `1 << bits` places for a page of `size` at `va`. Pages side by side, as a kernel's are, get places far apart, and so do a
++/// process's and the kernel's that have the same low bits.
++pub(crate) fn bucket(va: u64, size: Size, bits: u32) -> usize {
++    let number = va >> offset_mask(size).count_ones();
++    // Fibonacci hashing: 2^64 by the golden ratio.
++    (number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - bits)) as usize
++}
++
+ /// In the lower half of the address space.
+ fn lower(va: u64) -> bool {
+     va >> 63 == 0
+@@ -119,8 +130,15 @@ fn lower(va: u64) -> bool {
+ impl Second {
+     pub fn new() -> Result<Second, Error> {
+         let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
+-        let mut second =
+-            Second { slots, frames: Box::new([0; SLOTS]), large: [0; 64], huge: [0; 64], kernel_local: 0, scattered: 0, turn: 0 };
++        let mut second = Second {
++            slots,
++            frames: Box::new([0; SLOTS]),
++            large: Box::new([0; 1 << LARGE_BITS]),
++            huge: [0; 1 << HUGE_BITS],
++            kernel_local: 0,
++            scattered: 0,
++            turn: 0,
++        };
+         second.clear();
+         Ok(second)
+     }
+@@ -151,13 +169,10 @@ impl Second {
+         (s.host != 0).then_some(s)
+     }
+ 
+-    /// The slot in `set` for a new entry: a free one, or each in turn.
++    /// The slot in a full `set` for a new entry: each in turn.
+     pub fn victim(&mut self, set: usize) -> usize {
+-        let first = set * WAYS;
+-        (first..first + WAYS).find(|i| self.get(*i).is_none()).unwrap_or_else(|| {
+-            self.turn = (self.turn + 1) % WAYS;
+-            first + self.turn
+-        })
++        self.turn = (self.turn + 1) % WAYS;
++        set * WAYS + self.turn
+     }
+ 
+     /// Fills slot `i`, which is empty.
+@@ -172,20 +187,21 @@ impl Second {
+         self.count(slot, 1);
+     }
+ 
+-    pub fn remove(&mut self, i: usize) {
+-        if let Some(slot) = self.get(i) {
+-            self.count(slot, -1);
+-            self.store(i, EMPTY);
+-        }
++    /// Empties slot `i` and answers what was in it.
++    pub fn take(&mut self, i: usize) -> Option<Slot> {
++        let slot = self.get(i)?;
++        self.count(slot, -1);
++        self.store(i, EMPTY);
++        Some(slot)
+     }
+ 
+     fn count(&mut self, s: Slot, by: i16) {
+         if s.has(flag::LARGE) {
+-            let n = &mut self.large[(s.va() >> 21) as usize % 64];
++            let n = &mut self.large[bucket(s.va(), Size::Large, LARGE_BITS)];
+             *n = n.wrapping_add_signed(by);
+         }
+         if s.has(flag::HUGE) {
+-            let n = &mut self.huge[(s.va() >> 30) as usize % 64];
++            let n = &mut self.huge[bucket(s.va(), Size::Huge, HUGE_BITS)];
+             *n = n.wrapping_add_signed(by);
+         }
+         if s.has(flag::KERNEL) && !s.has(flag::GLOBAL) {
+@@ -199,7 +215,7 @@ impl Second {
+     /// The slots that can hold an entry for the page `va` is in under `space`: its set, or all when there may be pieces of a
+     /// larger page or entries of other spaces.
+     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
+-        let pieces = self.large[(va >> 21) as usize % 64] != 0 || self.huge[(va >> 30) as usize % 64] != 0;
++        let pieces = self.large[bucket(va, Size::Large, LARGE_BITS)] != 0 || self.huge[bucket(va, Size::Huge, HUGE_BITS)] != 0;
+         if pieces || lower(va) && self.scattered != 0 {
+             return 0..SLOTS;
+         }
+@@ -246,8 +262,8 @@ impl Second {
+         for i in 0..SLOTS {
+             self.store(i, EMPTY);
+         }
+-        self.large = [0; 64];
+-        self.huge = [0; 64];
++        self.large.fill(0);
++        self.huge.fill(0);
+         self.kernel_local = 0;
+         self.scattered = 0;
+     }
+diff --git a/crates/emu-x86soft/src/mmu.rs b/crates/emu-x86soft/src/mmu.rs
+index d94840eb8..f0e547645 100644
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -62,18 +62,25 @@ pub(crate) struct Tlb {
+     floor: u64,
+     newest: u64,
+     global: u64,
+-    /// The 2 MiB and 1 GiB pages that have pieces here, by a hash of their number: one bit each, and maybe some that have none.
+-    large: [u64; 2],
++    /// The 2 MiB and 1 GiB pages that have pieces here, a bit each by [`large_bit`], and maybe some that have none any more.
++    large: Box<[u64; 1 << (LARGE_BITS - 6)]>,
+ }
+ 
+-fn large_bit(size: Size, va: u64) -> u64 {
+-    let number = va >> (offset_mask(size).count_ones());
+-    1 << ((number ^ number >> 6 ^ number >> 12) & 63)
++/// A kernel touches hundreds of large pages, and each page fault asks for one of these.
++const LARGE_BITS: u32 = 12;
++
++/// Which word of [`Tlb::large`] and which bit of it a page has. Pages side by side get places far apart.
++fn large_bit(size: Size, va: u64) -> (usize, u64) {
++    // The top bit, which no page number has, keeps the two sizes apart.
++    let number = va >> offset_mask(size).count_ones() | u64::from(size == Size::Huge) << 63;
++    // Fibonacci hashing: 2^64 by the golden ratio.
++    let bit = number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - LARGE_BITS);
++    (bit as usize / 64, 1 << (bit % 64))
+ }
+ 
+ impl Tlb {
+     fn new() -> Tlb {
+-        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: [0; 2] }
++        Tlb { slots: vec![EMPTY; SLOTS].into(), spaces: vec![0; 4096].into(), floor: 2, newest: 1, global: 1, large: Box::new([0; _]) }
+     }
+ 
+     fn space(&mut self, pcid: u16) -> u64 {
+@@ -93,10 +100,9 @@ impl Tlb {
+ 
+     fn insert(&mut self, va: u64, pcid: u16, page: Page) {
+         let space = if page.global { self.global } else { self.space(pcid) };
+-        match page.size {
+-            Size::Small => {}
+-            Size::Large => self.large[0] |= large_bit(page.size, va),
+-            Size::Huge => self.large[1] |= large_bit(page.size, va),
++        if page.size != Size::Small {
++            let (word, bit) = large_bit(page.size, va);
++            self.large[word] |= bit;
+         }
+         self.slots[(va >> 12) as usize % SLOTS] = Slot { number: va >> 12, space, page };
+     }
+@@ -108,7 +114,7 @@ impl Tlb {
+                 self.newest += 1;
+                 self.global = self.newest;
+                 self.floor = self.newest + 1;
+-                self.large = [0; 2];
++                self.large.fill(0);
+             }
+             Flush::NotGlobal => self.floor = self.newest + 1,
+             Flush::Pcid(pcid) => self.spaces[usize::from(pcid & 0xfff)] = 0,
+@@ -124,17 +130,22 @@ impl Tlb {
+         if slot.number == va >> 12 && whose(slot) {
+             *slot = EMPTY;
+         }
+-        if self.large[0] & large_bit(Size::Large, va) == 0 && self.large[1] & large_bit(Size::Huge, va) == 0 {
++        let has = |size| {
++            let (word, bit) = large_bit(size, va);
++            self.large[word] & bit != 0
++        };
++        if !has(Size::Large) && !has(Size::Huge) {
+             return;
+         }
+         // Any piece of a larger page over `va` goes, wherever it is.
+-        self.large = [0; 2];
++        self.large.fill(0);
+         for slot in self.slots.iter_mut().filter(|s| s.space != 0 && s.page.size != Size::Small) {
+             let at = slot.number << 12;
+             if (at ^ va) & !offset_mask(slot.page.size) == 0 && whose(slot) {
+                 *slot = EMPTY;
+             } else {
+-                self.large[usize::from(slot.page.size == Size::Huge)] |= large_bit(slot.page.size, at);
++                let (word, bit) = large_bit(slot.page.size, at);
++                self.large[word] |= bit;
+             }
+         }
+     }
+@@ -174,6 +185,10 @@ impl<'a> Shortcuts<'a> {
+ 
+     /// What `walk` would find, without a write to any table. `None` when it is for that to say: a fault, a bit to set, a large page, or
+     /// tables that aren't in RAM.
++    ///
++    /// Inlined, and the page put together again: `step` has just written its answer to memory byte by byte, and a CPU that reads it back
++    /// eight bytes at a time waits until all of them are in its cache.
++    #[inline(always)]
+     fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
+         let registers = (paging.cr3, paging.la57, paging.no_execute);
+         if self.registers != registers {
+@@ -192,13 +207,17 @@ impl<'a> Shortcuts<'a> {
+         let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
+         let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
+         match step(paging, table.at, entry) {
+-            Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
+-            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
+-            _ => {
+-                *slot = None;
+-                None
++            Step::Page(Page { frame, size, writable, user, no_execute, global, dirty: _ }) if entry & needed == needed => {
++                let page = Page { frame, size, writable, user, no_execute, global, dirty: entry & DIRTY != 0 };
++                if allows(paging, page, access) {
++                    return Some(page);
++                }
+             }
++            _ => {}
+         }
++        // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
++        *slot = None;
++        None
+     }
+ }
+ 
+diff --git a/crates/emu-x86soft/src/mmu/tests.rs b/crates/emu-x86soft/src/mmu/tests.rs
+index 9d117c25f..d4501498a 100644
+--- a/crates/emu-x86soft/src/mmu/tests.rs
++++ b/crates/emu-x86soft/src/mmu/tests.rs
+@@ -162,6 +162,46 @@ fn the_tlb_never_answers_what_a_flush_dropped() {
+     assert!(hits > 10_000, "{hits}");
+ }
+ 
++/// Hundreds of large pages, with what comes and goes between: an invalidation finds each piece of its page, and leaves the others.
++#[test]
++fn an_invalidation_finds_every_piece_among_hundreds_of_large_pages() {
++    let mut state = 0x1234_5678_9abc_def1u64;
++    let mut random = move |n: u64| {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        (state >> 20) % n
++    };
++    let mut tlb = Tlb::new();
++    let (mut gone, mut stayed) = (0, 0);
++    for _ in 0..3_000 {
++        let mut pieces = Vec::new();
++        for _ in 0..40 {
++            // The pages of 1 GiB begin 16 GiB further up.
++            let (size, at) = if random(4) == 0 { (Size::Huge, (16 + random(200)) << 30) } else { (Size::Large, random(2000) << 21) };
++            let base = [0xffff_8880_0000_0000, 0x5500_0000_0000][random(2) as usize] + at;
++            for _ in 0..1 + random(3) {
++                let va = base + (random((offset_mask(size) >> 12) + 1) << 12);
++                tlb.insert(va, 0, Page { size, global: random(2) == 0, ..EMPTY.page });
++                pieces.push((va, size));
++            }
++        }
++        for _ in 0..4 {
++            let (at, size) = pieces[random(pieces.len() as u64) as usize];
++            let mine = |p: u64| (p ^ at) & !offset_mask(size) == 0;
++            let before: Vec<_> = pieces.iter().map(|(p, _)| tlb.find(*p, 0)).collect();
++            tlb.flush(Flush::Page { va: at & !offset_mask(size) | random(offset_mask(size) + 1), pcid: 0 });
++            for ((p, _), was) in pieces.iter().zip(before) {
++                let now = tlb.find(*p, 0);
++                assert_eq!(now, was.filter(|_| !mine(*p)), "{p:#x} after an invalidation of the page of {at:#x}");
++                gone += usize::from(now != was);
++                stayed += usize::from(now.is_some());
++            }
++        }
++    }
++    assert!(gone > 10_000 && stayed > 100_000, "{gone} {stayed}");
++}
++
+ #[test]
+ fn a_walk_sets_the_bits_and_an_entry_stays_until_its_flush() {
+     let r = Rig::new(1);

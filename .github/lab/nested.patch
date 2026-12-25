@@ -1,0 +1,944 @@
+diff --git a/crates/emu-x86gen/src/alu.rs b/crates/emu-x86gen/src/alu.rs
+index 98a69f343..657017b8d 100644
+--- a/crates/emu-x86gen/src/alu.rs
++++ b/crates/emu-x86gen/src/alu.rs
+@@ -687,6 +687,13 @@ impl Gen<'_> {
+             self.call(area::stub::X87);
+             self.x87 = true;
+         }
++        if !self.computed && crate::vector::changes_mxcsr(d) && !cfg!(lab_before) {
++            // mov byte ptr gs:[COMPUTED], 1, which leaves the flags.
++            let mut mark = [0x65, 0xc6, 0x04, 0x25, 0, 0, 0, 0, 1];
++            mark[4..8].copy_from_slice(&(area::COMPUTED as u32).to_le_bytes());
++            self.asm.bytes(&mark);
++            self.computed = true;
++        }
+         match d.shape.kind {
+             Kind::Nop | Kind::Flow(_) => {}
+             Kind::Constant(value) => {
+diff --git a/crates/emu-x86gen/src/count.rs b/crates/emu-x86gen/src/count.rs
+index f9b793113..ccc5ce722 100644
+--- a/crates/emu-x86gen/src/count.rs
++++ b/crates/emu-x86gen/src/count.rs
+@@ -53,6 +53,11 @@ tallies! {
+     Fixed = "checks of a constant address",
+     Stack = "checks of the kept entry",
+     Shared = "checks in the table that an earlier one of the block covers",
++    Vector = "blocks with SSE instructions",
++    VectorFlags = "of those, the guest's flags are in use at the first",
++    VectorWrites = "of those blocks, some XMM register is written",
++    VectorComputes = "of those blocks, some instruction may change MXCSR",
++    VectorInstructions = "SSE instructions in them",
+ }
+ 
+ impl Gen<'_> {
+@@ -77,8 +82,66 @@ impl Gen<'_> {
+             self.tally(Tally::Blocks, 1);
+             self.tally(Tally::Instructions, block.len() as i32);
+             self.tally(Tally::Shared, shared(block));
++            self.tally_vector(block);
+         }
+     }
++
++    /// Marks what the block does with XMM registers, one store a register, which leaves the flags alone.
++    fn tally_vector(&mut self, block: &[Decoded]) {
++        let mut first = None;
++        let (mut written, mut count, mut computes) = (0u16, 0, false);
++        for (i, d) in block.iter().enumerate() {
++            if let Some(w) = vector(d) {
++                first.get_or_insert(i);
++                written |= w;
++                count += 1;
++                computes |= d.insn.op() == emu_x86dec::Op::Ldmxcsr || crate::vector::calculates(&d.raw);
++            }
++        }
++        let Some(first) = first else { return };
++        self.tally(Tally::Vector, 1);
++        self.tally(Tally::VectorInstructions, count);
++        // As they are before it: wanted after the one before, or by the block's start.
++        self.tally(Tally::VectorFlags, i32::from(first == 0 || block[first - 1].flags_wanted));
++        self.tally(Tally::VectorWrites, i32::from(written != 0));
++        self.tally(Tally::VectorComputes, i32::from(computes));
++        // mov byte ptr gs:[at], 1
++        let mut mark = |at: usize| {
++            let mut bytes = [0x65, 0xc6, 0x04, 0x25, 0, 0, 0, 0, 1];
++            bytes[4..8].copy_from_slice(&(at as u32).to_le_bytes());
++            self.asm.bytes(&bytes);
++        };
++        mark(area::VECTOR_USED);
++        if computes {
++            mark(area::VECTOR_USED + 4);
++        }
++        for n in (0..16).filter(|n| written & 1 << n != 0) {
++            mark(area::VECTOR_WRITTEN + n);
++        }
++    }
++}
++
++/// The XMM registers it writes, if it is an instruction that needs the guest's XMM registers or MXCSR in the CPU.
++fn vector(d: &Decoded) -> Option<u16> {
++    use emu_x86dec::{Op, Operand};
++    let number = |r: emu_x86dec::Reg| r as usize - emu_x86dec::Reg::XMM0 as usize;
++    let mut any = matches!(d.insn.op(), Op::Ldmxcsr | Op::Stmxcsr);
++    let mut written = 0;
++    for (n, operand) in d.insn.operands().enumerate() {
++        if let Operand::Reg(r) = operand
++            && r.is_xmm()
++        {
++            any = true;
++            let reads = matches!(d.insn.op(), Op::Comiss | Op::Comisd | Op::Ucomiss | Op::Ucomisd | Op::Ptest | Op::Pcmpistri | Op::Pcmpestri);
++            if n == 0 && !reads {
++                written |= 1 << number(r);
++            }
++        }
++    }
++    if matches!(d.insn.op(), Op::Pcmpistrm | Op::Pcmpestrm) {
++        written |= 1;
++    }
++    any.then_some(written)
+ }
+ 
+ /// How many of the block's accesses have the base register and the direction of an earlier one within 512 bytes, with the register as it was.
+diff --git a/crates/emu-x86gen/src/lib.rs b/crates/emu-x86gen/src/lib.rs
+index 3cd661739..947ac9022 100644
+--- a/crates/emu-x86gen/src/lib.rs
++++ b/crates/emu-x86gen/src/lib.rs
+@@ -327,6 +327,7 @@ pub fn generate_counting(
+         mode: key.mode,
+         held: false,
+         x87: false,
++        computed: false,
+         cold: Vec::with_capacity(16),
+     };
+     g.tally_block(&block);
+@@ -415,6 +416,8 @@ struct Gen<'a> {
+     held: bool,
+     /// The block has called [`area::stub::X87`].
+     x87: bool,
++    /// It has set [`area::COMPUTED`].
++    computed: bool,
+     cold: Vec<OutOfLine>,
+ }
+ 
+@@ -452,6 +455,11 @@ pub mod area {
+     /// The tag of a kept entry that holds nothing.
+     pub const KEPT_EMPTY: u64 = 1 << 63;
+ 
++    /// A byte that a block sets to 1 before its first instruction that may change MXCSR: the way out stores MXCSR only then.
++    /// It is the last word of the kernel's [`STACK_ENTRY`], which nothing else uses: whoever fills that entry must store its three
++    /// words one by one, never all 32 bytes.
++    pub const COMPUTED: usize = STACK_ENTRY[0] + 24;
++
+     /// Where the stubs' addresses are.
+     pub mod stub {
+         /// A TLB check failed.
+@@ -490,6 +498,10 @@ pub mod area {
+     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
+     pub const TALLY: usize = 0xe80;
+ 
++    /// Bytes that blocks which count set to 1: SSE was used, and which XMM registers were written.
++    pub const VECTOR_USED: usize = 0xfc0;
++    pub const VECTOR_WRITTEN: usize = 0xfd0;
++
+     /// 512 TLB entries of 32 bytes.
+     pub const KERNEL_TLB: usize = 0x1000;
+     /// The 32-bit numbers of the pages that hold code, [`PAGES`] of them: [`page_offset`].
+diff --git a/crates/emu-x86gen/src/tests/rules.rs b/crates/emu-x86gen/src/tests/rules.rs
+index b975a8110..01e97e144 100644
+--- a/crates/emu-x86gen/src/tests/rules.rs
++++ b/crates/emu-x86gen/src/tests/rules.rs
+@@ -81,6 +81,8 @@ pub fn check(unit: &Unit, key: &Key) {
+     let mut own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
+     // `popfq`
+     own.insert(area::STATE + emu_x86cpu::offset::RFLAGS);
++    // The mark before what may change MXCSR.
++    own.insert(area::COMPUTED);
+     // The table by what the code may use: `stac` and `clac` go from one to the other.
+     let mut tables = vec![match key.mode {
+         mode if mode.cpl() == 3 => area::USER_TLB,
+diff --git a/crates/emu-x86gen/src/tests/vector.rs b/crates/emu-x86gen/src/tests/vector.rs
+index 4129ad083..b5b7458e2 100644
+--- a/crates/emu-x86gen/src/tests/vector.rs
++++ b/crates/emu-x86gen/src/tests/vector.rs
+@@ -78,6 +78,7 @@ fn register_forms_are_the_guests_own_bytes() {
+         let flags = [0x49, 0x89, 0xc3, 0x9f, 0x0f, 0x90, 0xc0];
+         let x87 = matches!(insn.opcode().1[0], 0xd8..=0xdf) || insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_mm()));
+         let code = if x87 { unit.code.strip_prefix(&LOADED).expect("the x87 registers") } else { &unit.code[..] };
++        let code = code.strip_prefix(&MARK).unwrap_or(code);
+         assert!(!code.starts_with(&flags), "{bytes:02x?} saves flags that are the host's: {code:02x?}");
+         assert!(code.starts_with(bytes), "{bytes:02x?} became {code:02x?}");
+         count += 1;
+@@ -85,6 +86,9 @@ fn register_forms_are_the_guests_own_bytes() {
+     assert!(count > 1000, "{count}");
+ }
+ 
++/// mov byte ptr gs:[area::COMPUTED], 1
++const MARK: [u8; 9] = [0x65, 0xc6, 0x04, 0x25, 0x58, 0x08, 0, 0, 1];
++
+ /// call gs:[area::stub::X87]
+ const LOADED: [u8; 8] = [0x65, 0xff, 0x14, 0x25, 0xb0, 0x08, 0, 0];
+ 
+@@ -96,7 +100,7 @@ fn a_block_that_uses_the_x87_registers_asks_for_them_once() {
+         unit.code.windows(8).enumerate().filter(|(_, w)| **w == LOADED).map(|(n, _)| n).collect::<Vec<_>>()
+     };
+     // addps xmm0, xmm1; paddb mm0, mm1; paddb mm1, mm2; fadd st, st(1)
+-    assert_eq!(asks(&[0x0f, 0x58, 0xc1, 0x0f, 0xfc, 0xc1, 0x0f, 0xfc, 0xca, 0xd8, 0xc1]), [3]);
++    assert_eq!(asks(&[0x0f, 0x58, 0xc1, 0x0f, 0xfc, 0xc1, 0x0f, 0xfc, 0xca, 0xd8, 0xc1]), [MARK.len() + 3]);
+     // movq2dq xmm0, mm1; cvtpi2pd and cvtpi2ps xmm0, [rbx] use none.
+     assert_eq!(asks(&[0xf3, 0x0f, 0xd6, 0xc1]), [0]);
+     assert!(asks(&[0x66, 0x0f, 0x2a, 0x03]).is_empty() && asks(&[0x0f, 0x2a, 0x03]).is_empty() && asks(&[0x0f, 0x58, 0xc1]).is_empty());
+diff --git a/crates/emu-x86gen/src/vector.rs b/crates/emu-x86gen/src/vector.rs
+index 8a4a7178b..a1852eb4b 100644
+--- a/crates/emu-x86gen/src/vector.rs
++++ b/crates/emu-x86gen/src/vector.rs
+@@ -136,7 +136,7 @@ impl Shape {
+ }
+ 
+ /// The SSE instructions that may raise #XM, by opcode. Some that share one with them can't.
+-fn calculates(raw: &Raw) -> bool {
++pub(crate) fn calculates(raw: &Raw) -> bool {
+     match (raw.opcode.map, raw.opcode.byte) {
+         (1, byte) => matches!(byte, 0x2a | 0x2c..=0x2f | 0x51 | 0x58..=0x5f | 0x7c | 0x7d | 0xc2 | 0xd0 | 0xe6),
+         (3, byte) => matches!(byte, 0x08..=0x0b | 0x40 | 0x41),
+@@ -144,6 +144,11 @@ fn calculates(raw: &Raw) -> bool {
+     }
+ }
+ 
++/// Whether it may change MXCSR: the flags of a calculation, or all of it.
++pub(crate) fn changes_mxcsr(d: &Decoded) -> bool {
++    is_one(&d.insn, &d.raw) && (d.insn.op() == Op::Ldmxcsr || calculates(&d.raw))
++}
++
+ /// Whether a 16-byte operand has to be aligned (SDM 1, 4.1.1 and 12.10.4).
+ fn must_align(op: Op) -> bool {
+     use Op::*;
+diff --git a/crates/emu-x86run/src/area.rs b/crates/emu-x86run/src/area.rs
+index 08a7a9d2e..fbdf6fda0 100644
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -75,7 +75,9 @@ pub(crate) mod own {
+     pub const BOTH: usize = RUNTIME + 0xc0;
+     /// Seven words that the stub for `rep movs` keeps registers in.
+     pub const KEEP: usize = RUNTIME + 0xc8;
+-    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
++    /// The `Going` of the `go` that entered, for the miss stub.
++    pub const GOING: usize = RUNTIME + 0x100;
++    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= GOING && GOING + 8 <= X87_IMAGE);
+     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
+     pub const X87_IMAGE: usize = 0xa00;
+     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
+@@ -285,6 +287,7 @@ pub struct Area {
+     pub(crate) here: Box<fault::Here>,
+     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
+     pub(crate) code: u64,
++    pub(crate) ways: Option<Box<crate::ways::Ways>>,
+ }
+ 
+ // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
+@@ -343,6 +346,7 @@ impl Area {
+             calls: None,
+             here: Box::new(here),
+             code: 0,
++            ways: crate::ways::Ways::new(),
+         };
+         // SAFETY: the state's place in the area, which nothing refers to yet.
+         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
+@@ -351,6 +355,8 @@ impl Area {
+         }
+         area.put(own::SECOND, area.second.ptr() as u64);
+         area.put32(own::X87_TRACKED, tracks_x87.into());
++        // What Rust's code asks for, and MXCSR's flags are anybody's.
++        area.put32(own::HOST_MXCSR, 0x1f80);
+         area.hold_interrupt(true);
+         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
+         // SAFETY: a word near the end of the return stack.
+@@ -1008,6 +1014,12 @@ impl Area {
+     pub(crate) fn learn_calls(&mut self) {
+         let s = self.registers();
+         let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
++        // Word by word: a `memcmp` would load the six, which were just stored, in one piece and wait until they are in the cache.
++        #[cfg(not(lab_before))]
++        if self.calls.as_ref().is_some_and(|c| c.iter().zip(&from).fold(0, |all, (a, b)| all | std::hint::black_box(a ^ b)) == 0) {
++            return;
++        }
++        #[cfg(lab_before)]
+         if self.calls == Some(from) {
+             return;
+         }
+@@ -1035,6 +1047,11 @@ impl Area {
+         self.calls = Some(from);
+     }
+ 
++    /// What the lab counted at the way in and out.
++    pub fn ways(&self) -> String {
++        self.ways.as_ref().map(|w| w.report()).unwrap_or_default()
++    }
++
+     /// How often a TLB check of translated code failed.
+     pub fn misses(&self) -> u64 {
+         self.get(own::MISSES)
+diff --git a/crates/emu-x86run/src/enter.rs b/crates/emu-x86run/src/enter.rs
+index 1dbb43813..861d23239 100644
+--- a/crates/emu-x86run/src/enter.rs
++++ b/crates/emu-x86run/src/enter.rs
+@@ -31,6 +31,8 @@ pub(crate) mod reason {
+     pub const KEPT: u32 = 8;
+     /// The interpreter's turn, at the address in r11.
+     pub const LEAVE: u32 = 9;
++    /// As `MISS`, and `fill` has said no already.
++    pub const REFUSED: u32 = 10;
+ }
+ 
+ unsafe extern "C" {
+@@ -100,7 +102,9 @@ std::arch::global_asm!(
+     "push r13",
+     "push r14",
+     "push r15",
++    ".if {BEFORE}",
+     "stmxcsr gs:[{HOST_MXCSR}]",
++    ".endif",
+     "mov gs:[{HOST_RSP}], rsp",
+     // Back into a block that had the x87 registers: with SSE's in one.
+     "cmp dword ptr gs:[{X87}], 0",
+@@ -109,12 +113,17 @@ std::arch::global_asm!(
+     "fxrstor64 gs:[{FPU}]",
+     "jmp 17f",
+     "15:",
++    ".if {BEFORE}",
+     // Loading MXCSR is slow, so only one that isn't there already.
+     "mov eax, gs:[{HOST_MXCSR}]",
+     "cmp eax, gs:[{FPU} + 24]",
+     "je 13f",
+     "ldmxcsr gs:[{FPU} + 24]",
+     "13:",
++    ".else",
++    // Loading takes 2 cycles, storing the host's to compare 15.
++    "ldmxcsr gs:[{FPU} + 24]",
++    ".endif",
+     ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+     "movaps xmm\\n, gs:[{FPU} + 160 + 16 * \\n]",
+     ".endr",
+@@ -158,6 +167,7 @@ std::arch::global_asm!(
+     "mov gs:[{SAVE} + 8], rcx",
+     "mov gs:[{SAVE} + 16], rdx",
+     "inc qword ptr gs:[{MISSES}]",
++    "86:",
+     // Does it cross the page's end?
+     "mov eax, r10d",
+     "and eax, 0xfff",
+@@ -265,6 +275,56 @@ std::arch::global_asm!(
+     "mov dword ptr gs:[{REASON}], {INTERPRET}",
+     "jmp 82f",
+     "81:",
++    ".if {BEFORE} == 0",
++    "cmp dword ptr gs:[{X87}], 0",
++    "jne 84f",
++    // Calls Rust from here: rbx, rbp and r12 to r15 stay where they are, as in any function, and the block's call stays in the CPU's
++    // list of returns. rax, rcx and rdx are in SAVE.
++    "mov gs:[{R10}], r10",
++    "mov gs:[{R11}], r11",
++    "mov gs:[{GPR} + 8 * 6], rsi",
++    "mov gs:[{GPR} + 8 * 7], rdi",
++    "mov gs:[{GPR} + 8 * 8], r8",
++    "mov gs:[{GPR} + 8 * 9], r9",
++    // `fill` puts the return address back, wherever the stack begins by then.
++    "pop rax",
++    "mov gs:[{SITE}], rax",
++    ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
++    "movaps gs:[{FPU} + 160 + 16 * \\n], xmm\\n",
++    ".endr",
++    "cmp byte ptr gs:[{COMPUTED}], 0",
++    "je 87f",
++    "stmxcsr gs:[{FPU} + 24]",
++    "87:",
++    "mov eax, gs:[{FPU} + 24]",
++    "xor eax, gs:[{HOST_MXCSR}]",
++    "test eax, 0xffc0",
++    "jz 88f",
++    "ldmxcsr gs:[{HOST_MXCSR}]",
++    "88:",
++    "mov gs:[{RETURN_SP}], rsp",
++    "mov rsp, gs:[{HOST_RSP}]",
++    // The entry left it 8 off.
++    "sub rsp, 8",
++    "mov rdi, gs:[{GOING}]",
++    "call {FILL}",
++    "mov rsp, gs:[{RETURN_SP}]",
++    "ldmxcsr gs:[{FPU} + 24]",
++    ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
++    "movaps xmm\\n, gs:[{FPU} + 160 + 16 * \\n]",
++    ".endr",
++    "mov r9, gs:[{GPR} + 8 * 9]",
++    "mov r8, gs:[{GPR} + 8 * 8]",
++    "mov rdi, gs:[{GPR} + 8 * 7]",
++    "mov rsi, gs:[{GPR} + 8 * 6]",
++    "mov r10, gs:[{R10}]",
++    "mov r11, gs:[{R11}]",
++    "test al, al",
++    "jnz 86b",
++    "mov dword ptr gs:[{REASON}], {REFUSED}",
++    "jmp 82f",
++    "84:",
++    ".endif",
+     "mov dword ptr gs:[{REASON}], {MISS}",
+     "82:",
+     "mov rdx, gs:[{SAVE} + 16]",
+@@ -346,7 +406,12 @@ std::arch::global_asm!(
+     ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+     "movaps gs:[{FPU} + 160 + 16 * \\n], xmm\\n",
+     ".endr",
++    ".if {BEFORE} == 0",
++    "cmp byte ptr gs:[{COMPUTED}], 0",
++    "je 97f",
++    ".endif",
+     "stmxcsr gs:[{FPU} + 24]",
++    "97:",
+     // Bits 5:0 are flags, which a function may leave as it likes (SysV x86-64 3.2.1).
+     "mov eax, gs:[{FPU} + 24]",
+     "xor eax, gs:[{HOST_MXCSR}]",
+@@ -605,6 +670,11 @@ std::arch::global_asm!(
+     "mov rax, gs:[{KEEP}]",
+     "ret",
+     ".popsection",
++    BEFORE = const cfg!(lab_before) as i32,
++    COMPUTED = const area::COMPUTED,
++    GOING = const own::GOING,
++    REFUSED = const reason::REFUSED,
++    FILL = sym fill,
+     HOST_MXCSR = const own::HOST_MXCSR,
+     HOST_RSP = const own::HOST_RSP,
+     RETURN_SP = const own::RETURN_SP,
+@@ -707,6 +777,35 @@ pub(crate) fn set_gs(view: *mut u8) {
+     }
+ }
+ 
++/// What the miss stub needs of the [`Area::go`] that entered.
++struct Going<'a> {
++    area: *mut Area,
++    code: &'a CodeMemory,
++    memory: &'a Memory,
++    blocks: &'a dyn Blocks,
++    /// The last miss that was filled.
++    last: Option<(u64, Access)>,
++}
++
++/// Called by the miss stub on the stack of the `go` that entered, with the guest's vector registers stored. True: look again.
++///
++/// # Safety
++///
++/// `going` is that `go`'s, which waits in its entry and uses none of it.
++unsafe extern "C" fn fill(going: *mut Going<'_>) -> bool {
++    // SAFETY: the caller's.
++    let (going, area) = unsafe { (&mut *going, &mut *(*going).area) };
++    // Outside, for a thread that waits until this one has been: it may be this one.
++    going.code.left(&area.pages);
++    let filled = area.filled(going.code, going.blocks, &mut going.last);
++    if filled {
++        area.obey(going.memory);
++    }
++    area.push_return(area.get(own::SITE));
++    going.code.entering(&area.pages);
++    filled
++}
++
+ /// The FXSAVE image's x87 part: the bytes before MXCSR, and the registers (SDM volume 1, table 10-2).
+ const X87_HEAD: std::ops::Range<usize> = 0..24;
+ const X87_REGISTERS: std::ops::Range<usize> = 32..160;
+@@ -726,6 +825,7 @@ impl Area {
+         self.put(own::FLAGS, ax.into());
+         self.learn_calls();
+         self.obey(memory);
++        self.put(area::COMPUTED, cfg!(lab_always).into());
+         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
+     }
+ 
+@@ -742,6 +842,7 @@ impl Area {
+         self.resume = None;
+         let ax = flags::to_ax(self.registers().rflags);
+         self.put(own::FLAGS, ax.into());
++        self.put(area::COMPUTED, cfg!(lab_always).into());
+         Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
+     }
+ 
+@@ -762,6 +863,8 @@ impl Area {
+         self.obey(memory);
+         // Through the stub, as if the block had called it again: r10 and r11 are still in the area.
+         self.push_return(resume.site);
++        // The block may have marked it, and won't again.
++        self.put(area::COMPUTED, 1);
+         Some(self.go(code, memory, blocks, stubs()[0].1, resume.x87, simee_x86run_reenter))
+     }
+ 
+@@ -776,11 +879,14 @@ impl Area {
+         mut enter: unsafe extern "C" fn(),
+     ) -> Left {
+         self.ready();
+-        let mut last = None;
++        let mut going = Going { area: std::ptr::null_mut(), code, memory, blocks, last: None };
+         loop {
++            going.area = self;
++            self.put(own::GOING, (&raw mut going).addr() as u64);
+             self.put32(own::X87, x87.into());
+             self.put(area::stub::X87, x87_stub(x87) as u64);
+             self.put(own::ENTER_AT, at as u64);
++            self.count_in();
+             code.entering(&self.pages);
+             fault::guarded(&self.here, || {
+                 // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
+@@ -795,13 +901,19 @@ impl Area {
+             if x87 {
+                 self.x87_out();
+             }
++            self.count_out();
+             match self.get32(own::REASON) {
+                 reason::POLL if !self.obey(memory) => {
++                    self.count_again();
+                     // Only the runtime's own business: on, as if nothing had been.
+                     at = self.get(own::SITE) as usize;
+                 }
+-                reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+-                reason::MISS if self.filled(code, blocks, &mut last) => {
++                reason::INDIRECT_POLL if !self.obey(memory) => {
++                    self.count_again();
++                    at = stubs()[4].1;
++                }
++                reason::MISS if self.filled(code, blocks, &mut going.last) => {
++                    self.count_again();
+                     self.obey(memory);
+                     self.push_return(self.get(own::SITE));
+                     at = stubs()[0].1;
+@@ -870,7 +982,7 @@ impl Area {
+         s.rip = key.pc.wrapping_add(point.guest.into());
+         s.rflags = (s.rflags & !rflags::ARITHMETIC) | flags::at(point.flags, host, saved, &s.gpr);
+         match why {
+-            reason::MISS => {
++            reason::MISS | reason::REFUSED => {
+                 self.resume = Some(Resume { site: site as u64, begun: code.begun(offset), x87 });
+                 let (va, access) = self.missed();
+                 Left::Miss { va, access }
+@@ -1012,4 +1124,211 @@ mod tests {
+         assert_eq!(area.get32(own::REASON), reason::INDIRECT);
+         println!("the entry, a jump to a stub and out, without Rust\t{:.1} cycles", rounds[7]);
+     }
++
++    /// What `run` and `go` add to the stubs, one piece after the other, each with all before it. The block jumps to an address that the
++    /// jump cache doesn't have, so nothing has to be looked up behind the exit.
++    #[test]
++    #[ignore = "a measurement"]
++    fn speed_of_the_pieces_around_the_entry() {
++        use std::hint::black_box;
++        #[derive(Debug)]
++        struct None_;
++        impl Blocks for None_ {
++            fn point(&self, _: u32) -> Option<(emu_x86gen::Key, emu_x86gen::Point)> {
++                None
++            }
++            fn block(&self, _: u32) -> Option<emu_x86cache::BlockId> {
++                None
++            }
++        }
++        let mut area = Area::new(&Model::ANDROID).expect("an area");
++        let code = CodeMemory::new(1 << 16).expect("code memory");
++        let asked = CodeMemory::new_without_membarrier(1 << 16).expect("code memory");
++        let memory = Memory::new(std::sync::Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM")));
++        // mov r11d, 0x1000; jmp qword ptr gs:[INDIRECT]
++        let mut block = [0x41, 0xbb, 0, 0x10, 0, 0, 0x65, 0xff, 0x24, 0x25, 0, 0, 0, 0];
++        block[10..].copy_from_slice(&(area::stub::INDIRECT as u32).to_le_bytes());
++        for c in [&code, &asked] {
++            c.write(0, &block);
++        }
++        area.registers_mut().rflags = 0x202;
++        area.adopt_code(&asked);
++        area.adopt_code(&code);
++        area.obey(&memory);
++        area.ready();
++        area.put32(own::X87, 0);
++        area.put(area::stub::X87, x87_stub(false) as u64);
++        area.put(own::ENTER_AT, code.address(0) as u64);
++        let at = Block { id: emu_x86cache::BlockId(0), entry: 0 };
++        const N: u32 = 100_000;
++        let mut arms: Vec<(&str, Box<dyn FnMut(&mut Area)>)> = vec![
++            ("the entry, a jump to a stub and out", Box::new(|_| unsafe { simee_x86run_enter() })),
++            ("+ the fault handler's word", Box::new(|a| fault::guarded(&a.here, || unsafe { simee_x86run_enter() }))),
++            ("+ the three words `go` stores and the two it reads", Box::new(|a| {
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  the same without membarrier: two words stored SeqCst", Box::new(|a| {
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                asked.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                asked.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("+ `ready`: GS, the thread, MXCSR's bits", Box::new(|a| {
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("+ which code, and the flags", Box::new(|a| {
++                a.adopt_code(&code);
++                a.resume = None;
++                let ax = flags::to_ax(a.registers().rflags);
++                a.put(own::FLAGS, ax.into());
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  of that: which code", Box::new(|a| {
++                a.adopt_code(&code);
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  of that: `resume = None`", Box::new(|a| {
++                a.resume = None;
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  of that: RFLAGS read and turned", Box::new(|a| {
++                black_box(flags::to_ax(a.registers().rflags));
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  of that: a constant stored in 8 bytes", Box::new(|a| {
++                a.put(own::FLAGS, 0x200);
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  of that: a constant stored in 4 bytes", Box::new(|a| {
++                a.put32(own::FLAGS, 0x200);
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("  of that: RFLAGS turned, and stored in 4 bytes", Box::new(|a| {
++                let ax = flags::to_ax(a.registers().rflags);
++                a.put32(own::FLAGS, ax.into());
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("+ `obey`: the request word", Box::new(|a| {
++                a.adopt_code(&code);
++                a.resume = None;
++                let ax = flags::to_ax(a.registers().rflags);
++                a.put(own::FLAGS, ax.into());
++                a.obey(&memory);
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("+ `learn_calls`: syscall's registers", Box::new(|a| {
++                a.adopt_code(&code);
++                a.resume = None;
++                let ax = flags::to_ax(a.registers().rflags);
++                a.put(own::FLAGS, ax.into());
++                a.learn_calls();
++                a.obey(&memory);
++                a.ready();
++                a.put32(own::X87, 0);
++                a.put(area::stub::X87, x87_stub(false) as u64);
++                a.put(own::ENTER_AT, code.address(0) as u64);
++                code.entering(&a.pages);
++                fault::guarded(&a.here, || unsafe { simee_x86run_enter() });
++                code.left(&a.pages);
++                black_box((a.used_x87(), a.get32(own::REASON)));
++            })),
++            ("`Area::run`, all of it", Box::new(|a| {
++                black_box(a.run(&code, &memory, &None_, at));
++            })),
++            ("`learn_calls` alone", Box::new(|a| a.learn_calls())),
++            ("`set_gs` alone", Box::new(|a| set_gs(black_box(a.base())))),
++            ("a SeqCst store alone", Box::new(|a| a.pages.running.store(black_box(0), std::sync::atomic::Ordering::SeqCst))),
++        ];
++        let mut rounds = vec![Vec::new(); arms.len()];
++        for round in 0..33 {
++            for i in 0..arms.len() {
++                let i = if round % 2 == 0 { i } else { arms.len() - 1 - i };
++                let start = Instant::now();
++                // SAFETY: registers only.
++                unsafe { std::arch::asm!("2:", ".rept 100", "add rax, rdx", ".endr", "dec rcx", "jnz 2b", inout("rcx") 10_000u64 => _, out("rax") _, in("rdx") 1u64) };
++                let cycle = start.elapsed().as_nanos() as f64 / 1e6;
++                let start = Instant::now();
++                for _ in 0..N {
++                    (arms[i].1)(&mut area);
++                }
++                rounds[i].push(start.elapsed().as_nanos() as f64 / f64::from(N) / cycle);
++            }
++        }
++        for ((name, _), r) in arms.iter().zip(&mut rounds) {
++            r.sort_by(f64::total_cmp);
++            println!("{name:<60} {:7.1} cycles ({:.1} to {:.1})", r[16], r[0], r[32]);
++        }
++    }
+ }
+diff --git a/crates/emu-x86run/src/lib.rs b/crates/emu-x86run/src/lib.rs
+index 490f471aa..914f39709 100644
+--- a/crates/emu-x86run/src/lib.rs
++++ b/crates/emu-x86run/src/lib.rs
+@@ -36,6 +36,8 @@ mod second;
+ mod sys;
+ #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+ mod vector;
++#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++mod ways;
+ 
+ #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+ pub use area::{Area, Remote};
+diff --git a/crates/emu-x86run/src/sys.rs b/crates/emu-x86run/src/sys.rs
+index ba3c4e1f8..49273d53d 100644
+--- a/crates/emu-x86run/src/sys.rs
++++ b/crates/emu-x86run/src/sys.rs
+@@ -115,6 +115,11 @@ pub(crate) fn tracks_x87() -> bool {
+     __cpuid(1).ecx & 1 << 27 != 0 && __cpuid(0).eax >= 0xd && __cpuid_count(0xd, 1).eax & 1 << 2 != 0
+ }
+ 
++pub(crate) fn tracks_x87_cached() -> bool {
++    static IT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *IT.get_or_init(tracks_x87)
++}
++
+ /// Whether this CPU has an extension that not every x86-64 CPU has. Generated code and the vector stubs use the guest's own
+ /// SSE, SHA, AES and other instructions, so the host needs whatever the guest is offered of these.
+ pub(crate) fn has(feature: Feature) -> bool {
+diff --git a/crates/emu-x86run/src/ways.rs b/crates/emu-x86run/src/ways.rs
+new file mode 100644
+index 000000000..6a1c8683f
+--- /dev/null
++++ b/crates/emu-x86run/src/ways.rs
+@@ -0,0 +1,167 @@
++//! For the stubs lab: what an entry of translated code finds in the vector registers and what it leaves, by the reason it was left.
++//! Only with `EMU_X86_COUNT`.
++
++use std::arch::asm;
++use std::fmt::Write;
++
++use emu_x86cpu::offset;
++use emu_x86gen::area;
++
++use crate::area::{Area, own};
++
++const REASONS: usize = 11;
++const NAMES: [&str; REASONS] = ["?", "miss", "poll", "interpret", "exit", "indirect", "indirect poll", "fault", "kept", "leave", "refused"];
++const XMM: usize = area::STATE + offset::FPU + 160;
++const MXCSR: usize = area::STATE + offset::FPU + 24;
++
++/// By the reason of the exit.
++#[derive(Clone, Copy, Debug, Default)]
++struct Way {
++    left: u64,
++    /// `go` went on by itself.
++    again: u64,
++    /// Since the entry, a block with SSE instructions ran; one that writes XMM did; MXCSR changed.
++    used: u64,
++    written: u64,
++    /// One that may change MXCSR did.
++    computed: u64,
++    mxcsr: u64,
++    /// By how many registers were written: 1 to 2, 3 to 4, 5 to 8, more.
++    registers: [u64; 4],
++    /// Of the next entries: Rust had left all sixteen XMM registers as they were at the exit; only the last eight.
++    kept: u64,
++    kept_high: u64,
++}
++
++#[derive(Debug, Default)]
++pub(crate) struct Ways {
++    by: [Way; REASONS],
++    last: usize,
++    entries: u64,
++    /// The way in loads MXCSR, and the way out loads the host's back.
++    loads: u64,
++    restores: u64,
++    /// The upper halves of the YMM registers are in use at an entry (XGETBV with ECX = 1).
++    uppers: u64,
++    mxcsr_in: u32,
++    /// How often Rust had changed each XMM register between two entries.
++    changed: [u64; 16],
++}
++
++impl Ways {
++    pub fn new() -> Option<Box<Ways>> {
++        std::env::var("EMU_X86_COUNT").is_ok_and(|v| v != "0").then(Box::default)
++    }
++
++    pub fn report(&self) -> String {
++        let mut t = String::new();
++        let _ = writeln!(t, "{:>14} entries: {} load MXCSR, {} exits load it back, {} with upper halves in use", self.entries, self.loads, self.restores, self.uppers);
++        let _ = writeln!(t, "{:>14} at an entry Rust had changed xmm0 to 15: {:?}", "", self.changed);
++        for (way, name) in self.by.iter().zip(NAMES).filter(|(w, _)| w.left != 0) {
++            let _ = writeln!(
++                t,
++                "{:>14} way out: {name}; {} went on in place; SSE used {}, XMM written {} (1-2 {}, 3-4 {}, 5-8 {}, 9-16 {}), may change MXCSR {}, MXCSR changed {}; at the next entry Rust had kept all XMM {}, the high eight {}",
++                way.left, way.again, way.used, way.written, way.registers[0], way.registers[1], way.registers[2], way.registers[3], way.computed, way.mxcsr, way.kept, way.kept_high
++            );
++        }
++        t
++    }
++}
++
++impl Area {
++    /// Right before the entry, which loads all of it again.
++    #[inline(always)]
++    pub(crate) fn count_in(&mut self) {
++        if self.ways.is_some() {
++            self.count_in_now();
++        }
++    }
++
++    #[inline(never)]
++    fn count_in_now(&mut self) {
++        #[repr(C, align(16))]
++        struct Now([u64; 32]);
++        let mut now = std::mem::MaybeUninit::<Now>::uninit();
++        // SAFETY: stores to a local.
++        unsafe {
++            asm!(".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "movaps [{0} + 16 * \\n], xmm\\n", ".endr", in(reg) now.as_mut_ptr(), options(nostack, preserves_flags));
++        }
++        // SAFETY: all of it was stored.
++        let now = unsafe { now.assume_init() };
++        let mut host = 0u32;
++        // SAFETY: stores to a local.
++        unsafe { asm!("stmxcsr [{0}]", in(reg) &mut host, options(nostack, preserves_flags)) };
++        let uppers = crate::sys::tracks_x87_cached() && {
++            let low: u32;
++            // SAFETY: the CPU has XGETBV with ECX = 1, as was just asked.
++            unsafe { asm!("xgetbv", in("ecx") 1, out("eax") low, out("edx") _, options(nomem, nostack, preserves_flags)) };
++            low & 4 != 0
++        };
++        let changed = (0..16).filter(|i| now.0[2 * i] != self.get(XMM + 16 * i) || now.0[2 * i + 1] != self.get(XMM + 16 * i + 8)).fold(0u16, |m, i| m | 1 << i);
++        let guest = self.get32(MXCSR);
++        self.put(area::VECTOR_USED, 0);
++        self.put(area::VECTOR_WRITTEN, 0);
++        self.put(area::VECTOR_WRITTEN + 8, 0);
++        let Some(w) = &mut self.ways else { return };
++        w.entries += 1;
++        w.uppers += u64::from(uppers);
++        w.loads += u64::from(host != guest);
++        w.mxcsr_in = guest;
++        let last = &mut w.by[w.last];
++        last.kept_high += u64::from(changed >> 8 == 0);
++        last.kept += u64::from(changed == 0);
++        for (i, n) in w.changed.iter_mut().enumerate() {
++            *n += u64::from(changed >> i & 1);
++        }
++    }
++
++    /// Right behind the exit.
++    #[inline(always)]
++    pub(crate) fn count_out(&mut self) {
++        if self.ways.is_some() {
++            self.count_out_now();
++        }
++    }
++
++    #[inline(never)]
++    fn count_out_now(&mut self) {
++        let why = self.get32(own::REASON) as usize;
++        let used = self.get32(area::VECTOR_USED) != 0;
++        let computed = self.get32(area::VECTOR_USED + 4) != 0;
++        let written = [0, 8].iter().map(|i| self.get(area::VECTOR_WRITTEN + i).count_ones()).sum::<u32>();
++        let (guest, host) = (self.get32(MXCSR), self.get32(own::HOST_MXCSR));
++        let from = self.base().wrapping_add(XMM);
++        let Some(w) = &mut self.ways else { return };
++        w.last = why;
++        w.restores += u64::from((guest ^ host) & 0xffc0 != 0);
++        let changed = guest != w.mxcsr_in;
++        let way = &mut w.by[why];
++        way.left += 1;
++        way.used += u64::from(used);
++        way.computed += u64::from(computed);
++        way.written += u64::from(written != 0);
++        way.mxcsr += u64::from(changed);
++        match written {
++            0 => {}
++            1..=2 => way.registers[0] += 1,
++            3..=4 => way.registers[1] += 1,
++            5..=8 => way.registers[2] += 1,
++            _ => way.registers[3] += 1,
++        }
++        // As the exit left them, whatever this used.
++        // SAFETY: loads the state's XMM registers, which every function may change.
++        unsafe {
++            asm!(".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "movaps xmm\\n, [{0} + 16 * \\n]", ".endr", in(reg) from,
++                 out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
++                 out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
++                 options(nostack, preserves_flags, readonly));
++        }
++    }
++
++    pub(crate) fn count_again(&mut self) {
++        let why = self.get32(own::REASON) as usize;
++        if let Some(w) = &mut self.ways {
++            w.by[why].again += 1;
++        }
++    }
++}
+diff --git a/crates/emu-x86soft/src/count.rs b/crates/emu-x86soft/src/count.rs
+index 62b2aeb08..370a0ee90 100644
+--- a/crates/emu-x86soft/src/count.rs
++++ b/crates/emu-x86soft/src/count.rs
+@@ -59,6 +59,7 @@ impl Count {
+                 let _ = writeln!(text, "{:>14} {}", area.tally(what), what.name());
+             }
+             let _ = writeln!(text, "{:>14} first TLB's misses", area.misses());
++            text += &area.ways();
+         }
+         let mut left: Vec<_> = self.left.iter().collect();
+         left.sort_by_key(|(how, n)| (std::cmp::Reverse(**n), **how));
