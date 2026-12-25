@@ -1131,10 +1131,11 @@ impl Bench {
             let block = Block { id: self.poke.id, entry };
             self.rig.area.set_jump(&Key { pc: base + pc, frame: (CODE_FRAME + (pc >> 12)) << 12, mode: USER }, block);
         }
-        self.poke(RUNNING, base + (p.order[0] & !0xfff));
     }
 
-    fn registers(&mut self, base: u64, turns: u64, flags: u64) {
+    /// What the runtime does before it enters a program's first block: the running page, and the registers.
+    fn registers(&mut self, p: &Program, base: u64, turns: u64, flags: u64) {
+        self.poke(RUNNING, base + (p.order[0] & !0xfff));
         let data = base + DATA;
         let s = self.rig.area.registers_mut();
         s.gpr = [
@@ -1170,7 +1171,7 @@ impl Bench {
             }
         }
         self.activate(p, placed, base);
-        self.registers(base, turns, flags);
+        self.registers(p, base, turns, flags);
         let left = self.go(placed);
         let mut data = vec![0; DATA_PAGES as usize * 4096];
         self.rig.ram.read(DATA_FRAME * 4096, &mut data).expect("in RAM");
@@ -1305,7 +1306,7 @@ fn the_entry_refuses_a_wrong_page_and_a_wrong_number() {
         let run = |b: &mut Bench, base: u64, word: u64, flags: u64| {
             b.activate(&p, &placed, base);
             b.poke(slot_at(how.slot, base + 0x2000, number), word);
-            b.registers(base, 1, flags);
+            b.registers(&p, base, 1, flags);
             let left = b.go(&placed);
             b.ended(left)
         };
@@ -1359,7 +1360,7 @@ fn a_return_to_another_address_is_refused() {
                 b.activate(&p, &placed, BASE);
                 let slot = slot_at(how.slot, BASE, NUMBER);
                 b.poke(slot, (BASE.wrapping_add_signed(distance.into()) + spread(NUMBER)).wrapping_neg());
-                b.registers(BASE, 1, 0);
+                b.registers(&p, BASE, 1, 0);
                 let left = b.go(&placed);
                 let got = b.ended(left);
                 assert_eq!(
@@ -1397,7 +1398,7 @@ fn what_is_not_there_is_asked_for_by_its_address() {
             b.rig.area.flush(emu_x86walk::tlb::Flush::Page { va, pcid: 0 });
             // Another page in the same entry.
             b.rig.insert(va + (512 << 12), 50, 0, USER_PAGE);
-            b.registers(base, 1, rflags::CF);
+            b.registers(&p, base, 1, rflags::CF);
             let left = b.go(&placed);
             assert!(matches!(left, Left::Miss { va: at, .. } if at == va), "{name}: {left:x?}");
             // The points here say where the block was translated for. A runtime would add the running page.
@@ -1452,9 +1453,9 @@ fn speed_of_forms() {
                 for n in 0..forms.len() {
                     let n = (n + round) % forms.len();
                     b.activate(p, &placed[n], BASE);
-                    b.registers(BASE, turns / 10 + 1, 0);
+                    b.registers(p, BASE, turns / 10 + 1, 0);
                     assert_eq!(b.go(&placed[n]), Left::Interpret);
-                    b.registers(BASE, turns, 0);
+                    b.registers(p, BASE, turns, 0);
                     let before = cycle();
                     let start = Instant::now();
                     let left = b.go(&placed[n]);
