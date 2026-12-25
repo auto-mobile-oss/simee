@@ -101,7 +101,8 @@ impl Drop for AltStack {
     }
 }
 
-/// Gives this thread a signal stack that is large enough, unless it has one.
+/// Gives this thread a signal stack that is large enough, unless it has one, and [keeps away](keep_away) the signals
+/// that wouldn't use it.
 ///
 /// Rust's own is 8 KiB or little more, and the CPU's state on it alone can take most of that (AT_MINSIGSTKSZ).
 pub(crate) fn ready_thread() {
@@ -118,7 +119,32 @@ pub(crate) fn ready_thread() {
         let r = unsafe { libc::sigaltstack(&new, std::ptr::null_mut()) };
         assert!(r == 0, "sigaltstack: {}", io::Error::last_os_error());
         *stack = Some(AltStack(memory));
+        keep_away();
     });
+}
+
+/// Blocks, on this thread, the signals whose handler runs on the stack rsp points at. In translated code that is the return
+/// stack, which has 64 KiB at most and may be nearly full. Such a signal for the process goes to another thread.
+///
+/// The signals a thread raises itself, by what it executes, can't be blocked usefully (sigprocmask(2)): their handlers have to
+/// ask for the signal stack, as Rust's and this module's do. So does a handler that is installed after this ran.
+fn keep_away() {
+    const OWN: [c_int; 7] = [libc::SIGSEGV, libc::SIGFPE, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGSYS, libc::SIGABRT];
+    // SAFETY: a zeroed sigset_t and sigaction are valid ones, and every call gets pointers to locals. The C library refuses to
+    // answer for the two signals it uses itself, which leaves those as they are.
+    unsafe {
+        let mut away: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut away);
+        for signal in (1..=libc::SIGRTMAX()).filter(|s| !OWN.contains(s)) {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            let known = libc::sigaction(signal, std::ptr::null(), &mut now) == 0;
+            // Without a handler the kernel does what there is to do, on no stack of the thread's.
+            if known && !matches!(now.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN) && now.sa_flags & libc::SA_ONSTACK == 0 {
+                libc::sigaddset(&mut away, signal);
+            }
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &away, std::ptr::null_mut());
+    }
 }
 
 /// Marks this thread as in translated code while `run` runs.
