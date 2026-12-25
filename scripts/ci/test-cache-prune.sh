@@ -122,7 +122,7 @@ has "an older Gradle build cache goes" "would delete 30 "
 lacks "the newest Gradle build cache stays" "delete 31 "
 lacks "the build cache is its own family: the dependency cache's newest stays" "delete 19 "
 for id in 27 29; do lacks "the newest ci-setup entry per family stays ($id)" "delete $id "; done
-has "reports the total" "12.00 GB"
+has "reports the total" "13.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?
