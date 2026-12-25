@@ -418,7 +418,12 @@ fn a_misaligned_operand_is_a_protection_fault() {
 
 #[test]
 fn unmasked_sse_and_x87_exceptions_are_the_guests() {
-    let mut rig = Rig::new();
+    for rig in [Rig::new(), Rig::without_xgetbv()] {
+        unmasked_exceptions(rig);
+    }
+}
+
+fn unmasked_exceptions(mut rig: Rig) {
     let sse = rig.simple(USER, code!("divss xmm1, xmm2", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let x87 = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
@@ -721,15 +726,15 @@ fn a_page_that_was_unmapped_is_not_reached() {
     let load = load(&mut rig, USER);
     let other = Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM"));
     put(&other, 0, 0xabcd);
-    let range = other.host_range(0, 1 << 20).expect("all of it");
-    rig.memory.map(range, 0x1_0000_0000).expect("mapped");
+    let all = emu_hvf::RamRange::new(other, 0, 1 << 20).expect("all of it");
+    rig.memory.map(Arc::new(all), 0x1_0000_0000).expect("mapped");
     let (entry, _) = USER_PAGE.entry(VA, 0x10_0000, 0);
     let host = rig.memory.page(0x1_0000_0000).expect("mapped");
     rig.area.insert(VA, entry, host, true);
     rig.area.state().gpr[1] = VA;
     assert_eq!(rig.run(load), Left::Interpret);
     assert_eq!(rig.area.registers().gpr[0], 0xabcd);
-    rig.memory.unmap(0x1_0000_0000, 1 << 20).expect("unmapped");
+    let _all = rig.memory.unmap(0x1_0000_0000, 1 << 20).expect("unmapped");
     assert!(matches!(rig.run(load), Left::Miss { .. }));
     // Nor when the page was looked up before and is entered after.
     rig.area.insert(VA, entry, host, true);
@@ -1050,8 +1055,12 @@ fn no_wake_is_lost() {
 
 #[test]
 fn two_vcpus_on_one_thread_and_one_on_two() {
-    let mut a = Rig::new();
-    let mut b = Rig::new();
+    two_vcpus(Rig::new(), Rig::new());
+    two_vcpus(Rig::without_xgetbv(), Rig::without_xgetbv());
+    two_vcpus(Rig::new(), Rig::without_xgetbv());
+}
+
+fn two_vcpus(mut a: Rig, mut b: Rig) {
     // ST0 += 1.
     let step = |rig: &mut Rig| rig.simple(USER, code!("fld1", "faddp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let blocks = [step(&mut a), step(&mut b)];
@@ -1097,7 +1106,12 @@ fn x87() -> (u16, u16, u16) {
 
 #[test]
 fn the_x87_registers_are_the_hosts_between_runs() {
-    let mut rig = Rig::new();
+    for rig in [Rig::new(), Rig::without_xgetbv()] {
+        x87_between_runs(rig);
+    }
+}
+
+fn x87_between_runs(mut rig: Rig) {
     let interpret = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     // 1 / 0, noticed by the next x87 instruction that waits.
     let divide = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
@@ -1323,4 +1337,84 @@ fn a_child_does_not_get_the_area() {
     });
     // proc(5): "dc", do not copy area on fork.
     assert!(flags.expect("the area's mapping").split(' ').any(|f| f == "dc"), "{flags:?}");
+}
+
+#[test]
+fn a_page_that_changed_number_or_kind_keeps_no_jumps() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, USER);
+    let end = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let at = key(0x5000, USER);
+    rig.area.state().gpr[1] = at.pc;
+    assert_eq!(rig.run(jump), Left::NoBlock { from: None });
+    let entry = |global| Kind { global, ..USER_PAGE }.entry(at.pc, 5, 0).0;
+    let (local, global) = (entry(false), entry(true));
+    let large = Kind { size: Size::Large, ..USER_PAGE }.entry(at.pc, 5, 0).0;
+    let was = (local, PageId(1));
+    for (now, stays) in [(was, true), ((local, PageId(2)), false), ((global, PageId(1)), false), ((large, PageId(1)), false)] {
+        rig.area.set_page(&at, was.0, was.1);
+        rig.area.set_jump(&at, end);
+        assert_eq!(rig.run(jump), Left::Interpret);
+        rig.area.set_page(&at, now.0, now.1);
+        assert_eq!(rig.run(jump) == Left::Interpret, stays, "{now:?}");
+    }
+    // As a guest would meet it: the jump into the local page outlived the flush of its process's.
+    rig.area.set_page(&at, local, PageId(1));
+    rig.area.set_jump(&at, end);
+    rig.area.set_page(&at, global, PageId(1));
+    rig.area.flush(Flush::PageNotGlobal { va: at.pc, pcid: 0 });
+    assert_eq!(rig.run(jump), Left::NoBlock { from: None });
+}
+
+/// The kernel ends a program whose thread faults with the fault's signal blocked.
+#[test]
+fn a_thread_that_blocked_the_faults_signals_runs_all_the_same() {
+    std::thread::spawn(|| {
+        // SAFETY: changes this thread's own signal mask, through a pointer to a local.
+        unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut()), 0);
+        }
+        let mut rig = Rig::new();
+        let divide = rig.simple(USER, code!("xor ecx, ecx", "div rcx"));
+        assert_eq!(rig.run(divide), Left::Exception(Exception::divide()));
+        // SAFETY: only asks for the mask.
+        let blocked = unsafe {
+            let mut now: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now);
+            [libc::SIGSEGV, libc::SIGFPE, libc::SIGUSR1].map(|s| libc::sigismember(&now, s))
+        };
+        assert_eq!(blocked, [0, 0, 1], "and the others stay blocked");
+    })
+    .join()
+    .expect("the thread");
+}
+
+#[test]
+fn a_vcpu_far_behind_loses_every_write_tag() {
+    let mut rig = Rig::new();
+    let (load, store) = (load(&mut rig, USER), store(&mut rig, USER));
+    let pages = 100u64;
+    // Two processes, so that views other than the current one have entries to lose.
+    for pcid in [1, 2] {
+        rig.area.select(pcid);
+        for i in 0..pages {
+            rig.insert(VA + (i << 12), 100 + i, pcid, USER_PAGE);
+            rig.area.state().gpr[1] = VA + (i << 12);
+            assert_eq!(rig.run(store), Left::Interpret);
+        }
+    }
+    let remote = rig.area.remote();
+    for i in 0..pages {
+        remote.clear_write_tags((100 + i) << 12);
+    }
+    for pcid in [2, 1] {
+        rig.area.select(pcid);
+        for i in 0..pages {
+            rig.area.state().gpr[1] = VA + (i << 12);
+            assert!(matches!(rig.run(store), Left::Miss { access: Access { kind: Operation::Write, .. }, .. }), "page {i} of {pcid}");
+            assert_eq!(rig.run(load), Left::Interpret, "it can still be read");
+        }
+    }
 }
