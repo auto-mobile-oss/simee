@@ -318,6 +318,30 @@ mod tests {
         }
     }
 
+    /// An INIT turns the APIC off by its spurious vector register, and forgets the logical ID (SDM 13.4.7.3). Senders have to learn that.
+    #[test]
+    fn after_an_init_senders_know_that_the_apic_takes_no_interrupts() {
+        let (mut irqs, mail): (Vec<_>, Vec<_>) = (0..2).map(cpu).unzip();
+        for (i, irq) in irqs.iter_mut().enumerate() {
+            irq.change().mmio_write(0xd0, 1 << (24 + i), NOW);
+            irq.publish(&mail[i]);
+        }
+        let logical = Message { logical: true, ..message(0x40, 0b10) };
+        assert!(send_message(&mail, message(0x40, 1)) && send_message(&mail, logical));
+        irqs[1].collect(&mail[1]);
+        send(&mail, Some(0), Target::Apic { dest: 1, logical: false }, Delivery::Init, 0, false);
+        assert!(irqs[1].collect(&mail[1]).has_init());
+        mail[1].bell.take();
+        assert!(!send_message(&mail, message(0x40, 1)), "an I/O APIC would wait for the end of this one");
+        assert!(!send_message(&mail, logical));
+        assert_eq!(mail[1].bell.take(), request::MAIL, "it had the first, by the number that stays, and not the second");
+        // Whichever vector it is, the other one gets it.
+        for vector in 0x40..0x44 {
+            assert!(send_message(&mail, Message { delivery: 1, ..message(vector, 0xff) }));
+            assert_eq!([0, 1].map(|i| mail[i].bell.take()), [request::MAIL, 0]);
+        }
+    }
+
     #[test]
     fn an_init_resets_the_apic_and_what_came_before_it_is_gone() {
         let (mut irq, mail) = cpu(1);
