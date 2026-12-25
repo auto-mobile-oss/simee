@@ -724,6 +724,13 @@ fn speed(source: &[u8], gpr: &[(usize, u64)]) -> f64 {
     for &(n, v) in gpr {
         s.gpr[n] = v;
     }
+    // Everything masked, 1.0 in every XMM register's lanes and in the x87's.
+    s.fpu.0.fill(0);
+    s.fpu.0[..2].copy_from_slice(&0x37fu16.to_le_bytes());
+    s.fpu.0[4] = 0xff;
+    s.fpu.0[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+    s.fpu.0[32..160].as_chunks_mut::<16>().0.iter_mut().for_each(|r| r[7..10].copy_from_slice(&[0x80, 0xff, 0x3f]));
+    s.fpu.0[160..416].as_chunks_mut::<4>().0.iter_mut().for_each(|r| *r = 1f32.to_le_bytes());
     for n in 0..16u64 {
         // A chain through the pages, at another place in each.
         let (at, next) = (n * 4096 + n * 64, (n + 1) % 16);
@@ -831,6 +838,36 @@ fn speed_of_generated_code() {
     // mov rdx, [rsp + 8n]
     let one: Vec<u8> = (0..8).flat_map(|n| [0x48, 0x8b, 0x54, 0x24, n * 8]).collect();
     looped("loads from the stack", &one, 8, "a load");
+    // The same instructions, sixteen a turn, in a loop of the test's own: what they cost without a translator.
+    macro_rules! native {
+        ($insns:literal) => {{
+            let one = || {
+                let start = std::time::Instant::now();
+                // SAFETY: registers only, all of them named.
+                unsafe {
+                    std::arch::asm!("fninit", "fld1", "fld1", "2:", ".rept 16", $insns, ".endr", "dec rcx", "jnz 2b", "fninit",
+                        inout("rcx") TURNS => _, inout("xmm0") 0f64 => _, inout("xmm1") 0f64 => _,
+                        out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                        out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _);
+                }
+                start.elapsed().as_nanos() as f64 / (TURNS * 16) as f64
+            };
+            let ns = (0..9).map(|_| one()).fold(f64::MAX, f64::min);
+            println!("natively\t{ns:.2} ns\t{:.1} cycles each: {}", ns / cycle(), $insns);
+        }};
+    }
+    looped("addps xmm0, xmm1", &[0x0f, 0x58, 0xc1].repeat(16), 16, "each");
+    native!("addps xmm0, xmm1");
+    looped("pshufb xmm0, xmm1", &[0x66, 0x0f, 0x38, 0x00, 0xc1].repeat(16), 16, "each");
+    native!("pshufb xmm0, xmm1");
+    looped("fadd st, st(1)", &[0xd8, 0xc1].repeat(16), 16, "each");
+    native!("fadd st, st(1)");
+    // movups and addps xmm2, [rsi+rbx+8n]
+    for (what, opcode) in [("eight movups loads", 0x10), ("eight movups stores", 0x11), ("eight dependent addps from memory", 0x58)] {
+        let at = if opcode == 0x58 { 16 } else { 8 };
+        let one: Vec<u8> = (0..8).flat_map(|n| [0x0f, opcode, 0x54, 0x1e, n * at]).chain(on).collect();
+        looped(what, &one, 8, "each");
+    }
     // call the ret behind the jump over it
     looped("call and ret", &[0xeb, 1, 0xc3, 0xe8, 0xfa, 0xff, 0xff, 0xff], 1, "a turn");
 }

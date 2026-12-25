@@ -5,10 +5,12 @@
 //! `CpuState::fpu` is an FXSAVE64 image, so its ST slots are relative to TOP and MM*n* is the x87's physical register
 //! *n* (SDM 1, 9.2.2). FCS and FDS are 0 always, as on CPUs that no longer save them (CPUID.7.EBX bit 13).
 
-use emu_x86cpu::{CpuState, Exception, Fpu, cr0, cr4};
+use emu_x86cpu::{CpuState, Exception, Fpu, cr0, cr4, seg};
 use emu_x86dec::{Insn, Mem, Op, Operand, Reg};
 
-use crate::access::{RAX, address, by, finish, get, linear, misaligned, pair, read, read_linear, set, set_low, write, write_linear};
+use crate::access::{
+    RAX, address, by, finish, get, linear, misaligned, pair, probe_linear, read, read_linear, set, set_low, write, write_linear,
+};
 use crate::{Env, Ran};
 
 /// Bits of the x87 status word: the exceptions, their summary, and B, which mirrors the summary (SDM 1, 8.1.3).
@@ -45,8 +47,10 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         0x9b => wait(s),
         0x0f => {
             let is = |f: fn(Reg) -> bool| insn.operands().any(|o| matches!(o, Operand::Reg(r) if f(r)));
-            // Those are SSE instructions whether or not one of their operands is an XMM register (SDM 2A, CVTPS2PI).
-            let converts = matches!(insn.op(), Op::Cvtps2pi | Op::Cvttps2pi | Op::Cvtpd2pi | Op::Cvttpd2pi);
+            // SSE instructions that may have no XMM register among their operands: cvtps2pi mm0, [rax].
+            use Op::{Cvtpd2pi, Cvtps2pi, Cvtsd2si, Cvtss2si, Cvttpd2pi, Cvttps2pi, Cvttsd2si, Cvttss2si};
+            let to_mmx = matches!(insn.op(), Cvtps2pi | Cvttps2pi | Cvtpd2pi | Cvttpd2pi);
+            let converts = to_mmx || matches!(insn.op(), Cvtss2si | Cvttss2si | Cvtsd2si | Cvttsd2si);
             let (xmm, mmx) = (converts || is(|r| r.is_xmm()), is(|r| r.is_mm()) || insn.op() == Op::Emms);
             match insn.op() {
                 Op::Fxsave | Op::Fxsave64 | Op::Fxrstor | Op::Fxrstor64 => fx(s, env, insn),
@@ -158,6 +162,10 @@ fn moves<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excep
     let to = match to {
         Operand::Mem(m) => {
             let value = if matches!(insn.op(), Op::Movhps | Op::Movhpd) { value >> 64 } else { value };
+            // The x87 is MMX's by the time the store faults, on the CPUs compared with.
+            if matches!(from, Operand::Reg(r) if r.is_mm()) {
+                enter_mmx(&mut s.fpu);
+            }
             let at = operand(s, insn, &m, true)?;
             return write_linear(s, env, at, by(s), &value.to_le_bytes()[..usize::from(m.size)]);
         }
@@ -190,8 +198,8 @@ fn moves<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excep
 
 /// `maskmovq` and `maskmovdqu`: the bytes whose mask byte has its top bit set go to DS:RDI. No alignment is asked for.
 ///
-/// Whether a byte that isn't written can fault is the CPU's choice (SDM 2B, MASKMOVDQU). Here a page that can't be
-/// written is one, as on the CPUs measured, but for a mask that is 0 throughout.
+/// Whether a byte that isn't written can fault is the CPU's choice (SDM 2B, MASKMOVDQU). Here every one does, as on the
+/// CPUs compared with, and the x87 is MMX's by then.
 fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     let (Some(Operand::Mem(m)), Some(Operand::Reg(data)), Some(Operand::Reg(mask))) = (insn.operand(0), insn.operand(1), insn.operand(2))
     else {
@@ -199,17 +207,14 @@ fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
     };
     let (data, mask) = (register(s, data).to_le_bytes(), register(s, mask).to_le_bytes());
     let size = usize::from(m.size);
-    let (n, offset) = address(s, &m);
-    let at = linear(s, n, offset, size, true)?;
-    let chosen = |i: usize| mask[i] & 0x80 != 0;
-    if (0..size).any(chosen) {
-        crate::access::probe_linear(s, env, at, by(s), size)?;
-        for i in (0..size).filter(|&i| chosen(i)) {
-            write_linear(s, env, at.wrapping_add(i as u64) & wrap(s), by(s), &data[i..=i])?;
-        }
-    }
     if insn.op() == Op::Maskmovq {
         enter_mmx(&mut s.fpu);
+    }
+    let (n, offset) = address(s, &m);
+    let at = linear(s, n, offset, size, true)?;
+    probe_linear(s, env, at, by(s), size)?;
+    for i in (0..size).filter(|&i| mask[i] & 0x80 != 0) {
+        write_linear(s, env, at.wrapping_add(i as u64) & wrap(s), by(s), &data[i..=i])?;
     }
     Ok(())
 }
@@ -222,11 +227,16 @@ fn wrap(s: &CpuState) -> u64 {
 fn operand(s: &CpuState, insn: &Insn, m: &Mem, write: bool) -> Result<u64, Exception> {
     let (n, offset) = address(s, m);
     let size = usize::from(m.size);
-    let at = linear(s, n, offset, size, write)?;
-    if size == 16 && must_align(insn.op()) {
-        // #GP(0), whatever the segment (SDM 2A, 2.4: Exceptions Type 1, 2 and 4).
-        return if at & 15 == 0 { Ok(at) } else { Err(Exception::protection(0)) };
+    if size == 16 {
+        // #GP(0), whatever the segment and before what it has against the address (SDM 2A, 2.4: Exceptions Type 1, 2
+        // and 4). One that needn't be aligned isn't checked at all.
+        let base = if s.is_64bit() && n < seg::FS { 0 } else { s.seg[n].base };
+        if must_align(insn.op()) && base.wrapping_add(offset) & 15 != 0 {
+            return Err(Exception::protection(0));
+        }
+        return linear(s, n, offset, size, write);
     }
+    let at = linear(s, n, offset, size, write)?;
     // An 80-bit operand is aligned at 8 bytes (SDM 3A, table 7-7).
     let natural = if size == 10 { 8 } else { size };
     if misaligned(s, at, natural) { Err(Exception::alignment()) } else { Ok(at) }
@@ -234,17 +244,18 @@ fn operand(s: &CpuState, insn: &Insn, m: &Mem, write: bool) -> Result<u64, Excep
 
 /// Whether a 16-byte operand of `op` has to be aligned: all but those that say otherwise (SDM 1, 4.1.1 and 12.10.4).
 const fn must_align(op: Op) -> bool {
-    !matches!(op, Op::Movups | Op::Movupd | Op::Movdqu | Op::Lddqu | Op::Pcmpestri | Op::Pcmpestrm | Op::Pcmpistri | Op::Pcmpistrm)
+    use Op::*;
+    !matches!(op, Movups | Movupd | Movdqu | Lddqu | Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm)
 }
 
 /// The operation on the CPU, with its memory operand read before it, or written after.
 fn compute<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     let Some(m) = insn.mem() else { return env.vector(s, insn, None) };
     let stores = matches!(insn.operand(0), Some(Operand::Mem(_))) && is_store(insn.op());
-    let at = operand(s, insn, &m, stores)?;
     let mut bytes = [0; 16];
     let bytes = &mut bytes[..usize::from(m.size)];
     if !stores {
+        let at = operand(s, insn, &m, false)?;
         read_linear(s, env, at, by(s), bytes)?;
         return env.vector(s, insn, Some(bytes));
     }
@@ -252,10 +263,11 @@ fn compute<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exc
     let before = s.fpu.clone();
     env.vector(s, insn, Some(bytes))?;
     if insn.opcode().1[0] != 0x0f && unmasked(&s.fpu) & (fsw::IE | fsw::OE | fsw::UE) != 0 {
-        // Nothing is stored; the next instruction raises it (SDM 1, 8.5.1, 8.5.4 and 8.5.5).
+        // Nothing is stored, whatever the address is; the next instruction raises it (SDM 1, 8.5.1, 8.5.4 and 8.5.5).
         return Ok(());
     }
-    write_linear(s, env, at, by(s), bytes).inspect_err(|_| s.fpu = before)
+    let stored = operand(s, insn, &m, true).and_then(|at| write_linear(s, env, at, by(s), bytes));
+    stored.inspect_err(|_| s.fpu = before)
 }
 
 /// The instructions whose first operand, in memory, is written. An x87 instruction's only operand is its source otherwise.
@@ -301,6 +313,8 @@ fn fx<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exceptio
     if at & 15 != 0 {
         return Err(Exception::protection(0));
     }
+    // All 512 bytes have to be there, and a CPU looks at the last one first.
+    last_byte(s, env, at, 512, saves)?;
     // With REX.W the pointers are 64 bits; without, 32 and a selector.
     let wide = matches!(insn.op(), Op::Fxsave64 | Op::Fxrstor64);
     let len = if s.is_64bit() { END } else { XMM8 };
@@ -312,6 +326,7 @@ fn fx<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exceptio
     };
     if saves {
         image.copy_from_slice(&s.fpu.0[..len]);
+        image[MXCSR + 4..ST].copy_from_slice(&MXCSR_BITS.to_le_bytes());
         if !wide {
             narrow(image);
         }
@@ -345,7 +360,8 @@ fn x87<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excepti
         return Err(Exception::no_fpu());
     }
     // The ones that a handler needs to get at the exception don't raise it (SDM 1, 8.6).
-    if !matches!(insn.op(), Op::Fninit | Op::Fnclex | Op::Fnstcw | Op::Fnstsw | Op::Fnstenv | Op::Fnsave) {
+    use Op::{Fnclex, Fndisi, Fneni, Fninit, Fnsave, Fnsetpm, Fnstcw, Fnstenv, Fnstsw};
+    if !matches!(insn.op(), Fninit | Fnclex | Fnstcw | Fnstsw | Fnstenv | Fnsave | Fneni | Fndisi | Fnsetpm) {
         pending(s)?;
     }
     match insn.op() {
@@ -375,7 +391,7 @@ fn x87<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excepti
             let m = memory(insn);
             let mut bytes = [0; 108];
             let bytes = &mut bytes[..usize::from(m.size)];
-            let at = block(s, &m, true)?;
+            let at = block(s, env, &m, true)?;
             let registers = save_environment(s, bytes);
             for (i, to) in bytes[registers..].as_chunks_mut::<10>().0.iter_mut().enumerate() {
                 to.copy_from_slice(&s.fpu.0[ST + 16 * i..ST + 16 * i + 10]);
@@ -393,7 +409,7 @@ fn x87<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excepti
             let m = memory(insn);
             let mut bytes = [0; 108];
             let bytes = &mut bytes[..usize::from(m.size)];
-            let at = block(s, &m, false)?;
+            let at = block(s, env, &m, false)?;
             read_linear(s, env, at, by(s), bytes)?;
             let registers = load_environment(s, bytes);
             for (i, from) in bytes[registers..].as_chunks::<10>().0.iter().enumerate() {
@@ -403,10 +419,14 @@ fn x87<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excepti
         }
         _ => {
             compute(s, env, insn)?;
-            // Where the last instruction that isn't one of the above was, and its operand (SDM 1, 8.1.8).
+            // Where the last instruction that isn't one of the above was. Its opcode and its operand only when it raised
+            // an exception that isn't masked, as every CPU of the last ten years has it (SDM 1, 8.1.8 and 8.1.9.1).
+            s.fpu.0[FIP..FIP + 8].copy_from_slice(&insn.pc().to_le_bytes());
+            if unmasked(&s.fpu) == 0 {
+                return Ok(());
+            }
             let code = insn.opcode().1;
             set_word(&mut s.fpu, FOP, u16::from(code[0] & 7) << 8 | u16::from(code[1]));
-            s.fpu.0[FIP..FIP + 8].copy_from_slice(&insn.pc().to_le_bytes());
             if let Some(m) = insn.mem() {
                 let offset = address(s, &m).1;
                 s.fpu.0[FDP..FDP + 8].copy_from_slice(&offset.to_le_bytes());
@@ -424,10 +444,21 @@ fn init(fpu: &mut Fpu) {
 }
 
 /// The linear address of an environment, or of one with the registers after it.
-fn block(s: &CpuState, m: &Mem, write: bool) -> Result<u64, Exception> {
+fn block<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<u64, Exception> {
     let (n, offset) = address(s, m);
-    let at = linear(s, n, offset, m.size.into(), write)?;
-    if misaligned(s, at, if is_small(m.size.into()) { 2 } else { 4 }) { Err(Exception::alignment()) } else { Ok(at) }
+    let size = usize::from(m.size);
+    let at = linear(s, n, offset, size, write)?;
+    if misaligned(s, at, if is_small(size) { 2 } else { 4 }) {
+        return Err(Exception::alignment());
+    }
+    last_byte(s, env, at, size, write)?;
+    Ok(at)
+}
+
+/// The fault of the last byte, which the CPUs compared with raise before one of the first.
+fn last_byte<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize, write: bool) -> Result<(), Exception> {
+    let last = at.wrapping_add(size as u64 - 1) & wrap(s);
+    if write { probe_linear(s, env, last, by(s), 1) } else { read_linear(s, env, last, by(s), &mut [0]) }
 }
 
 /// Whether an environment of this size, or with 80 bytes of registers, is the one with 16-bit fields.

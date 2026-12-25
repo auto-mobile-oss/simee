@@ -97,9 +97,10 @@ impl Shape {
         if has(0xf2) && has(0xf3) {
             return None;
         }
-        // SSE's without an XMM register, too: cvtps2pi mm0, [rax].
-        use Op::{Cvtpd2pi, Cvtps2pi, Cvttpd2pi, Cvttps2pi, Ldmxcsr, Stmxcsr};
-        let (mut xmm, mut mmx) = (matches!(insn.op(), Ldmxcsr | Stmxcsr | Cvtps2pi | Cvttps2pi | Cvtpd2pi | Cvttpd2pi), false);
+        // SSE's that may have no XMM register, too: cvtps2pi mm0, [rax].
+        use Op::{Cvtpd2pi, Cvtps2pi, Cvtsd2si, Cvtss2si, Cvttpd2pi, Cvttps2pi, Cvttsd2si, Cvttss2si, Ldmxcsr, Stmxcsr};
+        let to_mmx = matches!(insn.op(), Cvtps2pi | Cvttps2pi | Cvtpd2pi | Cvttpd2pi);
+        let (mut xmm, mut mmx) = (to_mmx || matches!(insn.op(), Cvtss2si | Cvttss2si | Cvtsd2si | Cvttsd2si | Ldmxcsr | Stmxcsr), false);
         for (n, operand) in insn.operands().enumerate() {
             let Of::Reg(r) = operand else { continue };
             xmm |= r.is_xmm();
@@ -120,7 +121,7 @@ impl Shape {
         match insn.op() {
             Op::Maskmovq | Op::Maskmovdqu | Op::Emms => return None,
             Op::Ldmxcsr => self.kind = Kind::LoadMxcsr,
-            Op::Pcmpestri | Op::Pcmpistri => self.implicit = bit(RCX),
+            Op::Pcmpestri | Op::Pcmpestri64 | Op::Pcmpistri => self.implicit = bit(RCX),
             _ => {}
         }
         self.imm = u8::from(opcode.map == 3 || opcode.map == 1 && matches!(opcode.byte, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6));
@@ -141,7 +142,8 @@ fn calculates(raw: &Raw) -> bool {
 
 /// Whether a 16-byte operand has to be aligned (SDM 1, 4.1.1 and 12.10.4).
 fn must_align(op: Op) -> bool {
-    !matches!(op, Op::Movups | Op::Movupd | Op::Movdqu | Op::Lddqu | Op::Pcmpestri | Op::Pcmpestrm | Op::Pcmpistri | Op::Pcmpistrm)
+    use Op::*;
+    !matches!(op, Movups | Movupd | Movdqu | Lddqu | Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm)
 }
 
 impl Gen<'_> {

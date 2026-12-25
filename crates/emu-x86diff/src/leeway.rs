@@ -40,15 +40,26 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             {
                 Some("the registers a popa loaded before it faulted".into())
             }
+            // The mantissa and the rest are two stores.
+            Op::Fstp | Op::Fbstp if a == b && *a == PF && only(&["memory"]) => Some("what an 80-bit store left before a fault".into()),
             _ => None,
         };
     }
     // "When the effective limit is FFFFFFFFH (4 GBytes), these accesses may or may not cause the indicated
     // exceptions. Behavior is implementation-specific" (SDM 3A 6.3).
-    let wraps = |at: &Option<u64>| at.is_some_and(|at| !(0x10..0xffff_fff0).contains(&at));
+    use Op::{Fldenv, Fnsave, Fnstenv, Frstor, Fxrstor, Fxsave};
+    let most = if matches!(op, Fldenv | Fnsave | Fnstenv | Frstor | Fxrstor | Fxsave) { 512 } else { 16 };
+    let wraps = |at: &Option<u64>| at.is_some_and(|at| !(most..(1 << 32) - most).contains(&at));
     let limit = |v: &u8| [SS, GP].contains(v);
     if case.mode != Mode::Bits64 && (*a == PF && wraps(at_a) && limit(b) || *b == PF && wraps(at_b) && limit(a)) {
         return Some("an access that wraps around a 4 GiB segment".into());
+    }
+    // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
+    if let (PF, PF, Some(at_a), Some(at_b)) = (*a, *b, at_a, at_b)
+        && (most == 512 || matches!(op, Op::Fld | Op::Fbld | Op::Fstp | Op::Fbstp))
+        && (0x1_0000 - most..=0x1_0000).contains(&at_a.abs_diff(*at_b))
+    {
+        return Some("an x87 operand that wraps around 64 KiB".into());
     }
     // "Exceptions within each class are implementation-dependent and may vary from processor to processor"
     // (SDM 3A table 7-2, the faults on executing an instruction).
@@ -70,6 +81,7 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
         let insns = case.instructions();
         let why = insns.iter().find_map(|insn| amd_differs(case, insn));
         let why = why.or_else(|| amd_keeps_upper_halves(case, &insns, first, second, differences));
+        let why = why.or_else(|| zen5_copies_old_bytes(case, &insns, first, differences));
         let why = why.or_else(|| {
             let last = insns.iter().find(|i| i.pc() == first.rip)?;
             if amd_checks_the_offset(case, last, first) {
@@ -126,6 +138,22 @@ fn amd_keeps_upper_halves(
     let low = [1, 6, 7].iter().all(|&n| first.gpr[n] as u32 == second.gpr[n] as u32);
     let found = case.mode == Mode::Bits64 && registers && low && insns.iter().any(short);
     found.then_some("the upper halves of a repeated string instruction's 32-bit registers")
+}
+
+/// An EPYC 9V45 (family 1AH) copies bytes the copy itself should have replaced, in a forward REP MOVS with 16-bit
+/// addresses onto its own source, when the upper half of EDI isn't 0, which the address doesn't use. The manuals'
+/// one element at a time gives the model's answer, as an EPYC 9V74 does: here it is the CPU that is wrong.
+fn zen5_copies_old_bytes(case: &Case, insns: &[Insn], first: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    let copies = |i: &Insn| matches!(i.op(), Op::Movsb | Op::Movsw | Op::Movsd) && (i.rep() || i.repne());
+    let short = |i: &Insn| i.mem().is_some_and(|m| m.addr_size == 2);
+    let ahead = (first.gpr[7] as u16).wrapping_sub(first.gpr[6] as u16);
+    let overlaps = (1..0x1000).contains(&ahead) && first.gpr[7] as u32 >> 16 != 0;
+    let found = case.mode != Mode::Bits64
+        && overlaps
+        && first.rflags & emu_x86cpu::rflags::DF == 0
+        && differences.iter().all(|d| d.what == "memory")
+        && insns.iter().any(|i| copies(i) && short(i));
+    found.then_some("a 16-bit rep movs onto its own source with EDI's upper half set")
 }
 
 /// Faults of the instruction that both engines stopped at.
@@ -253,6 +281,13 @@ mod tests {
         let upper: fn(&mut Outcome) = |o| o.gpr[7] ^= 1 << 32;
         assert!(why("64 user code=67f24fab", (3, 3), upper) && !why("64 user code=f24fab", (3, 3), upper));
         assert!(!why("64 user code=67f24fab", (3, 3), |o| o.gpr[7] ^= 1));
+        // rep movsd es:[di], ds:[si]: with the upper half of EDI and without, onto what it has read, a register, and 32-bit addresses
+        let wrote: fn(&mut Outcome) = |o| o.writes = vec![(0x4e98, vec![1])];
+        assert!(why("16 user code=f366a5 rsi=4e08 rdi=14e40", (3, 3), wrote));
+        assert!(!why("16 user code=f366a5 rsi=4e08 rdi=4e40", (3, 3), wrote));
+        assert!(!why("16 user code=f366a5 rsi=14e40 rdi=14e08", (3, 3), wrote));
+        assert!(!why("16 user code=f366a5 rsi=4e08 rdi=14e40", (3, 3), rsp));
+        assert!(!why("32 user code=f3a5 rsi=4e08 rdi=14e40", (3, 3), wrote));
         // btc fs:[rdi+0x1c], rdi, whose bit offset reaches below the upper half
         assert!(why("64 kernel code=64480fbb7f1c rdi=ffff800000000000", (13, 14), same));
         assert!(!why("64 kernel code=64480fbb7f1c rdi=4000", (13, 14), same));

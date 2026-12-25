@@ -289,8 +289,11 @@ fn an_x87_store_is_undone_or_held_back() {
     let mut s = ready(Mode::Bits64);
     ok(&mut s, &mut ram, &[0xd9, 0x1b]);
     assert_eq!((ram.peek(DATA, 4), word(&s, 2)), (0x0403_0201, 1 << 11));
-    // Where it was, and its opcode: the low 3 bits of D9, and 1B.
-    assert_eq!((word(&s, 6), &s.fpu.0[8..24]), (0x11b, &[super::CODE.to_le_bytes(), DATA.to_le_bytes()].concat()[..]));
+    // Where it was, but not what, nor its operand: nothing went wrong.
+    let pointers = |s: &CpuState, op: u16, operand: u64| {
+        assert_eq!((word(s, 6), &s.fpu.0[8..24]), (op, &[super::CODE.to_le_bytes(), operand.to_le_bytes()].concat()[..]));
+    };
+    pointers(&s, 0, 0);
     ram.no_write.insert(DATA);
     let s = ready(Mode::Bits64);
     assert_eq!(fault(&s, &ram, &[0xd9, 0x1b]).vector, vector::PF);
@@ -313,6 +316,8 @@ fn an_x87_store_is_undone_or_held_back() {
         };
         ok(&mut s, &mut ram, &[0xd9, 0x1b]);
         assert_eq!(ram.peek(DATA, 4), stored);
+        // The low 3 bits of D9, and 1B.
+        pointers(&s, 0x11b, DATA);
         assert_eq!(fault(&s, &ram, &[0x9b]), Exception::x87());
     }
 }
