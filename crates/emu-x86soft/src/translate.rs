@@ -16,7 +16,7 @@ use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
-use crate::check::Trace;
+use crate::check::{Checks, Trace, Verdict};
 use crate::count::{Why, wanted};
 use crate::irq::request;
 use crate::mmu::Bus;
@@ -190,6 +190,7 @@ pub(crate) struct Ahead {
     made: u64,
     /// How often each block ran, while they are checked.
     checked: HashMap<u32, u32>,
+    pub checks: Checks,
     /// Whose view the area has.
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
@@ -341,8 +342,12 @@ impl Vcpu<'_> {
             return Ok(());
         }
         let left = self.start(code, block);
-        if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left)) {
-            panic!("{wrong}");
+        if let Some(trace) = trace {
+            let verdict = trace.compare(self.regs.get(), self.bus.memory, &left);
+            if let Verdict::Wrong(what) = &verdict {
+                panic!("{what}");
+            }
+            self.ahead.checks.add(&verdict);
         }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),

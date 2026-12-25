@@ -25,6 +25,57 @@ const REPEATS: usize = 4;
 /// the last x87 instruction hold a linear address in one and nothing in the other.
 const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
 
+/// Why a trace says nothing about where generated code stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Short {
+    /// It went on in a repeated instruction for longer than [`REPEATS`], or the two stopped at different counts.
+    Rep,
+    /// Past an instruction that reaches more than registers and RAM, or reads a clock.
+    Reach,
+    /// Past [`MOST`] instructions.
+    Long,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Same,
+    /// As far as the trace goes, or not at all: the end wasn't compared.
+    Partly(Short),
+    /// What generated code has done otherwise.
+    Wrong(String),
+}
+
+/// How often blocks were checked, and how often only in part.
+#[derive(Default)]
+pub(crate) struct Checks {
+    all: u64,
+    partly: BTreeMap<Short, u64>,
+}
+
+impl Checks {
+    pub fn add(&mut self, verdict: &Verdict) {
+        self.all += 1;
+        if let Verdict::Partly(why) = verdict {
+            *self.partly.entry(*why).or_default() += 1;
+        }
+    }
+
+    pub fn report(&self) -> String {
+        let mut text = format!("{:>14} runs of blocks checked\n", self.all);
+        for (why, n) in &self.partly {
+            text += &format!(
+                "{n:>14} checked in part: {}\n",
+                match why {
+                    Short::Rep => "a repeated instruction stopped elsewhere",
+                    Short::Reach => "past what only the machine can do",
+                    Short::Long => "past the last instruction followed",
+                }
+            );
+        }
+        text
+    }
+}
+
 /// What the interpreter made of the instructions from RIP on.
 pub(crate) struct Trace {
     /// Before each instruction, and after the last: the registers, how many of `writes` were made, and the flags that the
@@ -34,8 +85,8 @@ pub(crate) struct Trace {
     /// The FXSAVE images, one for each state that has another than the one before.
     images: Vec<Fpu>,
     writes: Vec<(u64, u8)>,
-    /// It ends before an instruction that reaches more than registers and RAM.
-    cut: bool,
+    /// Why it ends before the block may.
+    cut: Option<Short>,
 }
 
 struct At {
@@ -77,7 +128,7 @@ impl Trace {
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let (mut open, mut repeats) = (0, 0);
+        let (mut open, mut repeats, mut short) = (0, 0, None);
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
@@ -101,34 +152,40 @@ impl Trace {
             states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
             path.push(insn);
             repeats += usize::from(ran == Ok(Step::Repeat));
-            aside.cut |= repeats > REPEATS;
-            if aside.cut || insn.ends_block() && ran != Ok(Step::Repeat) {
+            if repeats > REPEATS {
+                short = Some(Short::Rep);
+                break;
+            }
+            if insn.ends_block() && ran != Ok(Step::Repeat) {
                 break;
             }
         }
         // Generated code may be further in a long `rep` than this.
-        aside.cut |= states.len() > MOST;
-        Trace { states, path, images, writes: aside.writes, cut: aside.cut }
+        let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
+        Trace { states, path, images, writes: aside.writes, cut }
     }
 
-    /// What generated code that stopped with `s` has done otherwise.
-    pub fn wrong(&self, s: &CpuState, memory: &Memory, left: &Left) -> Option<String> {
+    /// Whether generated code that stopped with `s` has done the same.
+    pub fn compare(&self, s: &CpuState, memory: &Memory, left: &Left) -> Verdict {
         let there: Vec<_> = self.states.iter().filter(|t| t.rip == s.rip).collect();
-        if there.is_empty() && self.cut {
-            return None;
+        if let (true, Some(why)) = (there.is_empty(), self.cut) {
+            return Verdict::Partly(why);
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
         for t in &there {
-            wrong = self.differs(t, s, memory)?;
+            match self.differs(t, s, memory) {
+                Some(difference) => wrong = difference,
+                None => return Verdict::Same,
+            }
         }
         // In the middle of a `rep` each has stopped where it liked.
         let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
         if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
-            return None;
+            return Verdict::Partly(Short::Rep);
         }
         let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
         let (first, writes) = (&self.states[0], &self.writes);
-        Some(format!(
+        Verdict::Wrong(format!(
             "{wrong}\nat {:x}, left by {left:x?}, after {}\nfrom rflags {:x} gpr {:x?}\nto gpr {:x?}\nwrites {writes:x?}",
             s.rip,
             path.join("; "),
