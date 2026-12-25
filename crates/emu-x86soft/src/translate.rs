@@ -426,7 +426,8 @@ impl Vcpu<'_> {
                     stats::wasted(Waste::Never, start.elapsed().as_nanos() as u64);
                     return Made::Never;
                 }
-                stats::source(&bytes[..usize::from(ahead.unit.source_len)], counts.instructions);
+                let taken = &bytes[..usize::from(ahead.unit.source_len)];
+                stats::source(taken, counts.instructions, parts(code.inner.decodes, key.pc, taken, ahead.unit.exits.len()));
                 let t = time(T::Publish, 1);
                 let published = cache.publish(&source, key, page, &ahead.unit, &code);
                 drop(t);
@@ -463,6 +464,41 @@ impl Vcpu<'_> {
         (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
         self.instruction()
     }
+}
+
+/// TEMPORARY: what of a block depends on its address (`stats::PARTS`).
+fn parts(model: &emu_x86dec::Model, pc: u64, source: &[u8], exits: usize) -> [u8; stats::PARTS.len()] {
+    use emu_x86dec::{Flow, Mode, Op, Operand};
+    let mut n = [0u8; stats::PARTS.len()];
+    n[9] = exits as u8;
+    let away = |to: u64| (to ^ pc) & !(PAGE - 1) != 0;
+    let mut at = 0;
+    while let Ok(insn) = emu_x86dec::decode(model, Mode::Bits64, &source[at..], pc + at as u64) {
+        at += insn.bytes().len();
+        let end = pc + at as u64;
+        if insn.mem().is_some_and(|m| m.rip_relative) {
+            n[usize::from(insn.op() == Op::Lea)] += 1;
+        }
+        let near = if let Some(Operand::Near(to)) = insn.operand(0) { Some(to) } else { None };
+        match insn.flow() {
+            Flow::Call | Flow::IndirectCall => {
+                n[2] += 1;
+                n[3] += u8::from(near.is_none());
+            }
+            Flow::Return => n[4] += 1,
+            Flow::IndirectBranch => n[5] += 1,
+            Flow::ConditionalBranch => n[7] += u8::from(near.is_some_and(away) || away(end)),
+            Flow::Next if at >= source.len() => n[8] += u8::from(away(end)),
+            _ => {}
+        }
+        if matches!(insn.flow(), Flow::Call | Flow::UnconditionalBranch) {
+            n[6] += u8::from(near.is_some_and(away));
+        }
+        if at >= source.len() {
+            break;
+        }
+    }
+    n
 }
 
 /// Lets linked blocks and indirect jumps go to `block`.

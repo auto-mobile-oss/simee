@@ -197,7 +197,21 @@ pub struct Block {
     host: u32,
     class: u8,
     gone: u8,
+    parts: [u8; PARTS.len()],
 }
+/// What of a block depends on its address, and how it ends.
+pub const PARTS: [&str; 10] = [
+    "accesses relative to RIP",
+    "lea relative to RIP",
+    "calls",
+    "of those, indirect",
+    "returns",
+    "indirect jumps",
+    "jumps and calls to another page",
+    "conditional branches with a way to another page",
+    "goes on in another page",
+    "exits",
+];
 #[derive(Default)]
 struct All {
     blocks: Vec<Block>,
@@ -210,7 +224,7 @@ struct All {
     copies: HashSet<(u64, u32, u64)>,
     hashes: HashSet<(u64, u64)>,
     modes: HashMap<u32, u64>,
-    next: Option<(u64, u16)>,
+    next: Option<(u64, u16, [u8; PARTS.len()])>,
     going: u8,
 }
 static ALL: LazyLock<Mutex<All>> = LazyLock::new(Mutex::default);
@@ -218,9 +232,9 @@ fn all() -> MutexGuard<'static, All> {
     ALL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 /// What the next block is made of.
-pub fn source(bytes: &[u8], instructions: u64) {
+pub fn source(bytes: &[u8], instructions: u64, parts: [u8; PARTS.len()]) {
     let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    all().next = Some((hash, instructions as u16));
+    all().next = Some((hash, instructions as u16, parts));
 }
 pub fn going(class: Class) {
     all().going = class as u8;
@@ -228,7 +242,7 @@ pub fn going(class: Class) {
 pub fn added(pc: u64, place: u64, id: u32, source: u16, host: u32) {
     let mut g = all();
     let a = &mut *g;
-    let (hash, instructions) = a.next.take().unwrap_or((0, 0));
+    let (hash, instructions, parts) = a.next.take().unwrap_or_default();
     let n = a.blocks.len() as u32;
     let at = place >> 24 << 12 | pc & 0xfff;
     let mode = place as u32 & 0xff_ffff;
@@ -250,7 +264,7 @@ pub fn added(pc: u64, place: u64, id: u32, source: u16, host: u32) {
     } else {
         Class::New as u8
     };
-    a.blocks.push(Block { pc, place, hash, ns: 0, instructions, source, host, class, gone: 0 });
+    a.blocks.push(Block { pc, place, hash, ns: 0, instructions, source, host, class, gone: 0, parts });
     a.numbers.insert(id, n);
     a.by_key.insert((pc, place), n);
     a.by_code.entry((at, mode, hash)).or_default().push(n);
@@ -380,6 +394,31 @@ pub fn print(when: &str, start: Instant, by_place: bool) {
         }
     };
     table("each block anew", &first);
+    // User blocks, all and those that were there at another address; and the kernel's.
+    for (what, wanted) in [("user", 0), ("user, at another address", 1), ("kernel", 2)] {
+        let mut sums = [[0u64; 2]; PARTS.len()];
+        let mut whole = [0u64; 5];
+        for (n, b) in a.blocks.iter().enumerate() {
+            let user = b.place >> 2 & 3 == 3;
+            let other = b.class == Class::OtherVaAlive as u8 || b.class == Class::OtherVaGone as u8;
+            if user != (wanted < 2) || wanted == 1 && !other {
+                continue;
+            }
+            let r = runs(n);
+            for (to, v) in whole.iter_mut().zip([1, r, b.instructions.into(), r * u64::from(b.instructions), b.host.into()]) {
+                *to += v;
+            }
+            for (to, &part) in sums.iter_mut().zip(&b.parts) {
+                to[0] += u64::from(part);
+                to[1] += r * u64::from(part);
+            }
+        }
+        let [blocks, runs, i, ran, host] = whole;
+        p(format!("parts: {what}: {blocks} blocks, {runs} runs, {i} instructions, {ran} run, {host} host bytes"));
+        for (name, [n, ran]) in PARTS.iter().zip(sums) {
+            p(format!("parts: | {what} | {name} | {n} | {ran} |"));
+        }
+    }
     if by_place {
         // The count stays with the place, its mode and bytes, whatever the address, and after the block went.
         let mut first = [[0u64; 4]; AHEAD.len()];

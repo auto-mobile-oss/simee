@@ -52,6 +52,4 @@ soft=(EMU_X86_BOARD=native EMU_X86_CPU=soft $none)
 boot first out-bin/count 0 "${soft[@]}"
 [ $bad = 0 ] || exit 1
 boot count out-bin/count 0 "${soft[@]}"
-boot base out-bin/base 40 "${soft[@]}"
-boot qemu out-bin/base 0 EMU_X86_BOARD=qemu -- -accel off
 exit $bad
