@@ -173,6 +173,14 @@ def plain(drop="", sub=()):
     return read
 
 
+def sensors(rows):
+    """Each sensor in use, its clients' periods in order: Android lists them as the clients came."""
+    for r in rows:
+        if re.match(r"^\s*0x[0-9a-f]+\)", r):
+            r = squeeze(re.sub(r"^\s*0x\S+\)", "", r))
+            yield re.sub(r"\{([^{}]*)\}", lambda m: "{" + ", ".join(sorted(m[1].split(", "), key=lambda v: (len(v), v))) + "}", r)
+
+
 READERS = {
     "acpi-devices": plain(sub=[(r":\S+ \S+ ", " "), (r"^device .*", "")]),
     "block": plain(sub=[(r"(zram0) sectors \d+", r"\1")]),
@@ -198,7 +206,7 @@ READERS = {
     "modules": lambda rows: (r.split()[0] for r in rows if r.strip()),
     "mounts": mounts,
     "platform": plain(),
-    "sensors": lambda rows: (squeeze(re.sub(r"^0x\S+\)", "", r.strip())) for r in rows if re.match(r"^0x[0-9a-f]+\)", r.strip())),
+    "sensors": sensors,
     "virtio": plain(sub=[(r"^virtio\d+ \S+ ", "")]),
     "virtio-ports": plain(sub=[(r"^vport\S+ ?", ""), (r"^cat: .*", "a port without a name")]),
     "vulnerabilities": plain(sub=[("^/sys/devices/system/cpu/vulnerabilities/", "")]),

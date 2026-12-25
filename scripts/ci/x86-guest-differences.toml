@@ -31,7 +31,7 @@ why = "the local APIC timer runs in TSC deadline mode, which stock's CPU model l
 # The PC around it: no firmware, no PIIX, no legacy devices. The kernel boots straight from emu.
 
 [[accept]]
-fact = '^acpi-devices: |^acpi: table (WAET|SSDT)$'
+fact = '^acpi-devices: |^acpi: table (WAET|SSDT\d*)$'
 why = "emu writes its own small ACPI tables: the PCI host, its interrupt routes, COM1 and the goldfish devices; processors are in the MADT, and there is no firmware, PIIX4 or fw_cfg to describe"
 
 [[accept]]
@@ -151,3 +151,8 @@ fact = '^ip-addr: eth0 inet6 fec0::'
 with = ["stock"]
 sometimes = true
 why = "emu's network has no IPv6 router"
+
+[[accept]]
+fact = '^(classes: power_supply/|platform: GFSH0001:)'
+with = ["qemu"]
+why = "the goldfish battery is on simee's own board; the QEMU board has none"
