@@ -219,10 +219,12 @@ pub use count::Tally;
 pub use emu_x86math::{FlagsAt, Point, Term};
 pub use flags::Counts;
 
+use std::cell::Cell;
+
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Mode, Model};
+use emu_x86dec::{Fault, MAX_LEN, Mode, Model, Reader};
 use flags::Flags;
 use flow::OutOfLine;
 
@@ -346,11 +348,19 @@ fn generate_any(
     if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
         return Err(Interpret);
     }
-    let (block, unknown) = match beyond {
-        None => decode(host, model, key, source, MAX_INSTRUCTIONS),
-        Some(b) => decode(host, model, key, &[source, b.bytes].concat(), 1),
+    let mut kept = KEPT.take();
+    let both;
+    let (code, most) = match beyond {
+        None => (source, MAX_INSTRUCTIONS),
+        Some(b) => {
+            both = [source, b.bytes].concat();
+            (&both[..], 1)
+        }
     };
+    let unknown = decode(host, model, key, code, most, &mut kept.block);
+    let Kept { block, cold } = kept;
     if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
+        KEPT.set(Kept { block, cold });
         return Err(Interpret);
     }
     out.code.clear();
@@ -371,7 +381,7 @@ fn generate_any(
         mode: key.mode,
         held: false,
         x87: false,
-        cold: Vec::with_capacity(16),
+        cold,
     };
     g.tally_block(&block);
     if let Some(b) = beyond {
@@ -403,39 +413,58 @@ fn generate_any(
     g.mode = key.mode;
     let outer = page.map(|number| g.outer(number));
     g.finish();
+    g.cold.clear();
+    KEPT.set(Kept { block, cold: g.cold });
     out.outer = outer;
     Ok(())
 }
 
-/// The block's instructions, `most` at the most, and whether it ends before one that is the interpreter's. One that goes on in the next page
-/// has a block of its own.
-fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize) -> (Vec<Decoded>, bool) {
-    let mut block: Vec<Decoded> = Vec::with_capacity(16);
-    let mut at = 0;
+/// Room for a block's parts, which the next one uses again.
+#[derive(Default)]
+struct Kept {
+    block: Vec<Decoded>,
+    cold: Vec<OutOfLine>,
+}
+
+thread_local! {
+    static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new() }) };
+}
+
+/// Whether the last `left` bytes of `source`, which no instruction is in, begin one that goes on in the next page.
+#[cold]
+fn goes_on(model: &Model, key: &Key, source: &[u8], left: usize) -> bool {
+    let end = key.pc.wrapping_add(source.len() as u64);
+    let last = &source[source.len() - left..];
+    end.is_multiple_of(emu_x86math::PAGE)
+        && left < MAX_LEN
+        && matches!(emu_x86dec::decode(model, Mode::Bits64, last, end.wrapping_sub(left as u64)), Err(Fault::NeedMore))
+}
+
+/// Leaves the block's instructions in `block`, `most` at the most, and says whether it ends before one that is the interpreter's. One that
+/// goes on in the next page has a block of its own.
+fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize, block: &mut Vec<Decoded>) -> bool {
+    block.clear();
+    let mut left = source.len();
+    let mut reader = Reader::new(model, source, key.pc);
     let mut unknown = false;
-    while at < source.len() && block.len() < most {
-        let bytes = &source[at..];
-        let insn = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64));
-        if matches!(insn, Err(emu_x86dec::Fault::NeedMore)) && (key.pc.wrapping_add(source.len() as u64)).is_multiple_of(emu_x86math::PAGE)
-        {
-            break;
-        }
-        let decoded = insn.ok().and_then(|insn| {
-            let raw = Raw::new(&bytes[..insn.len()]);
-            let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
-            let counts = matches!(shape.kind, Kind::Counter { .. });
-            if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
-                return None;
-            }
-            Some(Decoded { insn, raw, shape, flags_wanted: true })
-        });
-        let Some(d) = decoded else {
-            unknown = true;
+    while left > 0 && block.len() < most {
+        unknown = true;
+        let Some(insn) = reader.next() else {
+            unknown = !goes_on(model, key, source, left);
             break;
         };
-        at += d.insn.len();
-        block.push(d);
-        if let Kind::Flow(_) = d.shape.kind {
+        let raw = Raw::new(&insn);
+        let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw) } else { Shape::new(&insn, &raw) };
+        let Some(shape) = shape else { break };
+        let counts = matches!(shape.kind, Kind::Counter { .. });
+        if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
+            break;
+        }
+        unknown = false;
+        left -= insn.len();
+        let ends = matches!(shape.kind, Kind::Flow(_));
+        block.push(Decoded { insn, raw, shape, flags_wanted: true });
+        if ends {
             break;
         }
     }
@@ -446,7 +475,7 @@ fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize) -
         d.flags_wanted = wanted;
         wanted = d.shape.shows_flags() || d.shape.reads_flags || wanted && d.shape.flags != Effect::Full;
     }
-    (block, unknown)
+    unknown
 }
 
 /// A block being translated.
