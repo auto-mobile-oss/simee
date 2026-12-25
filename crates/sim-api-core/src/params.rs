@@ -291,6 +291,34 @@ pub fn shape_profile(p: &Value, base: sim_netshape::Profile) -> Result<sim_netsh
     Ok(profile)
 }
 
+/// iOS `network_shape`'s profile (#4969): [`shape_profile`] for the app `bundle_id` names, or for
+/// the whole device without one. What the device has now is kept only when it is for the same; and
+/// a profile that shapes nothing is nobody's. Asking for no shaping of an app that has none leaves
+/// what another app, or the device, has.
+pub fn app_shape_profile(p: &Value, now: sim_netshape::Profile) -> Result<sim_netshape::Profile, String> {
+    let app = str_param(p, "bundle_id").map(str::to_owned);
+    if let Some(app) = &app
+        && (app.is_empty() || !app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    {
+        return Err(format!("`bundle_id` {app:?} isn't a bundle id"));
+    }
+    let ours = now.bundle_id == app;
+    let base = if ours { now.clone() } else { sim_netshape::Profile::default() };
+    let mut profile = shape_profile(p, base)?;
+    profile.bundle_id = None;
+    let fail = network_fail(p)?;
+    if fail.is_some() {
+        profile.fail = None; // the caller sets the new one
+    }
+    if profile != sim_netshape::Profile::default() || matches!(fail, Some(Some(_))) {
+        profile.bundle_id = app;
+    } else if app.is_some() && !ours {
+        // Nothing for an app that isn't the one shaped: what is in force stays.
+        return Ok(now);
+    }
+    Ok(profile)
+}
+
 /// `network_shape`'s `fail` (#4769): `None` when it isn't given, `Some(None)` for `{kind: "none"}`,
 /// which ends the one in force.
 pub fn network_fail(p: &Value) -> Result<Option<Option<sim_core::net_fail::Fail>>, String> {
@@ -1023,6 +1051,36 @@ mod tests {
     /// `network_shape`'s profile, as iOS has always read it (#416 moved it here for Android to
     /// share): a preset replaces the base, each field then overrides it, loss is capped at 100.
     #[test]
+    fn one_apps_profile_is_kept_apart_from_the_devices() {
+        use sim_netshape::Profile;
+        let app = |id: &str| Some(id.to_owned());
+        let slow = Profile { latency_ms: 200, ..Profile::default() };
+        let off = app_shape_profile(&json!({"bundle_id": "com.a", "offline": true}), slow.clone()).expect("offline");
+        assert_eq!(off, Profile { bundle_id: app("com.a"), offline: true, ..Profile::default() }, "not the device's latency");
+        let both = app_shape_profile(&json!({"bundle_id": "com.a", "latency_ms": 5}), off.clone()).expect("both");
+        assert_eq!((both.offline, both.latency_ms, &both.bundle_id), (true, 5, &app("com.a")), "the same app's is added to");
+        let other = app_shape_profile(&json!({"bundle_id": "com.b", "latency_ms": 5}), off.clone()).expect("other");
+        assert_eq!((other.offline, &other.bundle_id), (false, &app("com.b")));
+        let device = app_shape_profile(&json!({"latency_ms": 5}), off.clone()).expect("device");
+        assert_eq!(device, Profile { latency_ms: 5, ..Profile::default() }, "an app's offline never becomes the device's");
+        for none in
+            [json!({"bundle_id": "com.a", "preset": "none"}), json!({"preset": "none"}), json!({"bundle_id": "com.a", "offline": false})]
+        {
+            assert_eq!(app_shape_profile(&none, off.clone()), Ok(Profile::default()), "{none}");
+        }
+        let fail = app_shape_profile(&json!({"bundle_id": "com.a", "fail": {"kind": "dns"}}), Profile::default()).expect("fail");
+        assert_eq!(fail.bundle_id, app("com.a"), "failing calls alone are the app's too");
+        assert_eq!(app_shape_profile(&json!({}), slow.clone()), Ok(slow.clone()));
+        for now in [&off, &slow] {
+            let other = app_shape_profile(&json!({"bundle_id": "com.b", "preset": "none"}), now.clone());
+            assert_eq!(other.as_ref(), Ok(now), "com.b had no shaping to end");
+        }
+        for bad in ["", "com.a b", "com.a\nrule * offline=1"] {
+            assert!(app_shape_profile(&json!({"bundle_id": bad, "offline": true}), Profile::default()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn the_shape_profile_reads_as_ios_always_did() {
         use sim_netshape::Profile;
         let base = Profile { latency_ms: 7, down_kbps: 9, ..Profile::default() };
@@ -1036,6 +1094,7 @@ mod tests {
         assert_eq!(
             p,
             Profile {
+                bundle_id: None,
                 offline: true,
                 latency_ms: 80,
                 down_kbps: 12_000,

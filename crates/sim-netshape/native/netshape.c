@@ -146,9 +146,29 @@ static void compile_rule(rule_t *r) {
     r->bits = bits < 0 || bits > len * 8 ? len * 8 : bits;
 }
 
+/// Whether this process is the app `id`, or an extension of it (whose own id starts with the
+/// app's). launchd names it: `UIKitApplication:<id>[...]`, or an extension's id.
+static int is_app(const char *id) {
+    static const char ui[] = "UIKitApplication:";
+    const char *own = getenv("XPC_SERVICE_NAME");
+    if (!own) return 0;
+    int app = !strncmp(own, ui, sizeof ui - 1);
+    if (app) own += sizeof ui - 1;
+    size_t n = strlen(id);
+    return !strncmp(own, id, n) && (app ? own[n] == '[' || !own[n] : own[n] == '.');
+}
+
 static void parse_line(parser_t *ps, char *line) {
     char key[64];
     long value;
+    // `app <bundle id> <line>`: a line for that app's processes alone.
+    if (!strncmp(line, "app ", 4)) {
+        char *id = line + 4, *rest = strchr(id, ' ');
+        if (!rest) return;
+        *rest = 0;
+        if (!is_app(id)) return;
+        line = rest + 1;
+    }
     if (!strncmp(line, "rule ", 5)) {
         if (ps->nrules >= MAX_RULES) return;
         rule_t *r = &ps->rules[ps->nrules];

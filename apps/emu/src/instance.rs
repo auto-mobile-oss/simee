@@ -37,8 +37,13 @@ const BASE_CMDLINE: &str = "8250.nr_uarts=1 no_timer_check console=ttyAMA0,38400
 /// `int3` in `__kmem_cache_alloc_node`, three CPUs at once, and each flip also invalidates
 /// QEMU's translations of that code. With hardware virtualization the CPU keeps that coherent,
 /// so other boards keep KFENCE.
+///
+/// And `tsc=noirqtime` (#5009). A real-time guest thread that polls with sleeps shorter than it takes
+/// to arm the timer never leaves its CPU, and what it waits for may need that CPU. Linux holds
+/// real-time threads to 95% of a CPU for that case, but not while it counts interrupt time apart: a
+/// thread interrupted by its own timer all the time looks half idle.
 const X86_CMDLINE: &str = "8250.nr_uarts=1 no_timer_check console=ttyS0,38400 keep_bootcon ndns=2 loop.max_part=7 printk.devkmsg=on \
-                           bootconfig mac80211_hwsim.radios=0 kfence.sample_interval=0";
+                           bootconfig mac80211_hwsim.radios=0 kfence.sample_interval=0 tsc=noirqtime";
 
 /// Without `-show-kernel`, only messages below KERN_ERR reach the console (emergencies, alerts,
 /// criticals, so init's FATAL lines). The PL011 traps twice per byte, and booting printed 230 KB
@@ -3932,6 +3937,8 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         // other vCPUs may be running.
         assert!(x86.cmdline.contains(" kfence.sample_interval=0"), "{}", x86.cmdline);
         assert!(!arm.cmdline.contains("kfence"), "only software mode needs it: {}", arm.cmdline);
+        // Interrupt time counts against the thread it interrupts, so real-time throttling works (#5009).
+        assert!(x86.cmdline.split(' ').any(|w| w == "tsc=noirqtime"), "{}", x86.cmdline);
         assert_eq!(boot_devices(&x86).as_deref(), Some(emu_vmm::layout::x86::BOOT_DEVICES));
         assert!(x86.devices().iter().any(|d| d.contains("QEMU")), "{:?}", x86.devices());
         assert!(x86.to_string().contains("userdata  pci 00:05.0 "), "{x86}");

@@ -276,6 +276,8 @@
     {"method": "backlight", "phase": "state", "params": {"device": "{device}", "on": true}},
     {"method": "ca_debug", "phase": "state", "params": {"device": "{device}", "option": "{ca_option}", "on": false}},
     {"method": "biometric", "phase": "state", "params": {"device": "{device}", "action": "enroll"}, "android": {"params": {"action": "match", "finger_id": 1}}},
+    {"method": "keystore", "phase": "read", "params": {"device": "{device}", "action": "list", "bundle_id": "{fixture_id}"}},
+    {"method": "keystore", "variant": "reset", "phase": "state", "params": {"device": "{device}", "action": "reset", "bundle_id": "{fixture_id}", "all": true}},
     {"method": "reset_keychain", "phase": "state", "params": {"device": "{device}"}},
     {"method": "system", "variant": "set", "phase": "state", "params": {"device": "{device}", "animation_scale": 1}},
     {"method": "settings", "variant": "put", "phase": "state", "params": {"device": "{device}", "action": "put", "namespace": "system", "key": "simee_e2e", "value": "1"}, "after": [{"method": "settings", "params": {"device": "{device}", "action": "delete", "namespace": "system", "key": "simee_e2e"}}]},

@@ -30,6 +30,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `host.rs` (what the host says about one process (alive, qemu for an AVD, its ports) read from `/proc` or the kernel without spawning anything (#256))
 - `inspect.rs` (what a guest's CA stores and proxy take from simee over adb as root: HTTPS inspection's CA (#182) and any CA `cert_install` adds (#685))
 - `install.rs` (`install` with options, #2441: the stock path (`adb install`/`install-multiple`/`pm install-existing` through the binary) and the native one (files pushed over simee's own adb client, one `pm install-create`/`write`/`commit` session), and bundletool for an `.aab` or `.apks` (#4780); the commands are `sim_core::android_install`'s; tests against a fake adb and a fake device)
+- `keystore.rs` (an app's keystore from the host, #2517: `keystore_cli_v2` run as the app's uid through `run-as` or `su <uid>`, a delete listed again to check it; read by `sim_core::keystore::cli`)
 - `listing.rs` (remembered stock-emulator lookups, so resolving a device costs a few file reads and one process probe per running emulator (#256, #927))
 - `logcat.rs` (a device's logcat as a live stream: `adb logcat` for one serial, handed to the caller to read and stop (`logs {stream}`))
 - `malloc_debug.rs` (`launch {malloc_stack_logging: true}` on Android: malloc_debug's `backtrace` option set per app so `mem_leaks` names allocation sites)

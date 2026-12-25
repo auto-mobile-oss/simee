@@ -138,6 +138,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `ble_peripheral` (#2524). Native: emu's console `ble`, a peripheral on the netsimd the guest's Bluetooth joined. Stock:
     // none; neither adb nor the stock emulator's console can start one, so `backend: stock` answers `unsupported`.
     ("ble_peripheral", Platform::Android, Support::All, Support::Missing),
+    // `keystore` (#2517). list and reset run the guest's `keystore_cli_v2` as the app's uid: native over
+    // simee's own adb client, stock over the `adb` binary. attestation is native only (CtrlProxy's
+    // WebSocket over an `adb forward`): no stock tool exports a chain, so `backend: stock` is `unsupported`.
+    ("keystore", Platform::Android, Support::All, Support::All),
     // `prototype` (#3330). Native: CtrlProxy's WebSocket (`show_prototype`, `patch_prototype`,
     // `dismiss_prototype`, `inspect_prototypes`) over an `adb forward`. Stock: none; adb has no
     // command that shows or patches a prototype, so `backend: stock` answers `unsupported`.
@@ -567,6 +571,7 @@ mod tests {
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
+                        include_str!("android_keystore.rs"),
                         include_str!("android_prototype.rs"),
                         include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
