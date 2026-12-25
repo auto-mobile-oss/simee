@@ -42,6 +42,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Android's timeouts, stretched alike whatever runs the guest's CPU.
+  EMU_TIMEOUT_MULTIPLIER: "10"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
 
@@ -68,6 +70,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
+      max-parallel: 3
       matrix:
         arm: ${{ fromJSON(needs.plan.outputs.arms) }}
     env:

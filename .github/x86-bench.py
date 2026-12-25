@@ -222,6 +222,7 @@ def vcpus(n):
 
 class Bench:
     def __init__(self):
+        self.anrs, self.odd = {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -287,6 +288,9 @@ class Bench:
         later = zygote_after_init(text, logcat.read_text(errors="replace") if logcat.exists() else "")
         if "zygote" in took:
             took["zygote"] = took["init"] + later if later is not None and "init" in took else None
+        said = logcat.read_text(errors="replace") if logcat.exists() else ""
+        self.anrs[name] = re.findall(r"ActivityManager: ANR in (\S+)", said)
+        self.odd[name] = [line.strip()[:160] for line in text.splitlines() if re.search(r"unstable|soft lockup|rcu.*stall|Oops", line)]
         print(f"{name}: {took} {' '.join(f'{k}={v}' for k, v in env.items())} {' '.join(args)}", flush=True)
         if until not in took:
             self.failed.append(name)
@@ -408,6 +412,10 @@ class Bench:
             if any(got.values()):
                 row(f"{NAMES[what]}, median s", lambda a, got=got: f"{statistics.median(got[a]):.1f}" if got[a] else "never")
                 row(f"{NAMES[what]}, each s", lambda a, got=got: " ".join(f"{s:.1f}" for s in got[a]))
+        rounds = range(1, 1 + int(self.set["rounds"]))
+        row("ANRs, each", lambda a: " ".join(str(len(self.anrs.get(f"{a}-{n}", []))) for n in rounds))
+        row("ANRs, whose", lambda a: " ".join(sorted({w for n in rounds for w in self.anrs.get(f"{a}-{n}", [])})) or "nobody's")
+        row("unstable clock, lockups, stalls", lambda a: "; ".join(dict.fromkeys(o for n in rounds for o in self.odd.get(f"{a}-{n}", []))) or "none")
         # Of each vCPU, in their order.
         own = {a: [dict(re.findall(r"(\w+): (\d+)", c)) for c in re.findall(r"vcpu\d+ Counters \{(.*?)\}", logs[a])] for a in names}
 
