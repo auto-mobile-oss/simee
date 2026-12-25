@@ -133,7 +133,10 @@ mod real {
         println!("{}", host_cpu());
         let plain: Case = "64 user code=90".parse()?;
         let mut least = |case: &Case| {
-            let mut runs = (0..4).filter_map(|_| kvm.alone(case).1.map(|c| (c, kvm.alone(case).0.end)));
+            let mut runs = (0..4).filter_map(|_| {
+                let (outcome, counters) = kvm.alone(case);
+                counters.map(|c| (c, outcome.end))
+            });
             let first = runs.next()?;
             // An interrupt of the host's is an exit too: the least of a few runs is the instruction's own.
             Some(runs.fold(first, |a, b| if b.0.exits < a.0.exits { b } else { a }))
