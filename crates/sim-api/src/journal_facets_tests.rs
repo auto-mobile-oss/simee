@@ -59,6 +59,63 @@ fn the_network_goes_back_without_ending_an_inspection() {
     assert_eq!(calls, [("network_shape", json!({"offline": false, "latency_ms": 0, "down_kbps": 0, "up_kbps": 0, "loss_pct": 0}))]);
 }
 
+/// The same `fail` for another app, or from before a clear, is asked for again: `network_shape`
+/// starts from an empty profile then (#4969).
+#[test]
+fn an_apps_failing_calls_go_back_to_that_app() {
+    let failing = |app: Option<&str>, injected: bool| {
+        let profile = sim_netshape::Profile { bundle_id: app.map(str::to_owned), ..Default::default() };
+        json!({"profile": profile, "proxy": false, "injected": injected, "fail": {"kind": "dns"}})
+    };
+    // A proxy set since is cleared first, and the profile with it.
+    let mut proxied = failing(None, true);
+    proxied["proxy"] = json!(true);
+    for (now, back) in [
+        (failing(Some("com.b"), true), failing(Some("com.a"), true)),
+        (failing(None, true), failing(Some("com.a"), true)),
+        (failing(Some("com.b"), true), failing(None, true)),
+        (proxied, failing(None, true)),
+    ] {
+        let calls = network_calls(&now, &back, false, true);
+        let (method, shape) = calls.last().expect("a call");
+        assert_eq!((*method, &shape["fail"]["kind"], &shape["bundle_id"]), ("network_shape", &json!("dns"), &back["profile"]["bundle_id"]));
+    }
+    let same = network_calls(&failing(Some("com.a"), true), &failing(Some("com.a"), true), false, true);
+    assert_eq!(same[0].1.get("fail"), None, "still in force, with what it has counted");
+}
+
+/// A profile for an app that can't have it back still ends the one in force (#5013).
+#[test]
+fn a_network_that_cannot_go_back_to_an_app_is_left_unshaped() {
+    let shape = || vec![("network_shape", json!({"bundle_id": "com.a", "offline": true}))];
+    let run_for = |why: &str, app: Option<&str>, inspecting: bool, fails: &[usize]| {
+        let mut made = Vec::new();
+        let got = put_network(shape(), app, inspecting, |method, p| {
+            made.push((method.to_owned(), p));
+            if fails.contains(&made.len()) { Err(format!("refused {}: `com.a` {why}", made.len())) } else { Ok(()) }
+        });
+        (got, made)
+    };
+    let run = |app, inspecting, fails: &[usize]| run_for(NOT_INSTALLED, app, inspecting, fails);
+    let (got, made) = run(Some("com.a"), false, &[]);
+    assert_eq!((got, made.len()), (Ok(()), 1));
+    let (got, made) = run(Some("com.a"), false, &[1]);
+    assert_eq!(made[1], ("network_clear".into(), json!({})));
+    let e = got.expect_err("refused");
+    assert!(e.contains("no longer shaped") && e.contains("`com.a`") && e.contains("refused 1"), "{e}");
+    // An inspection goes on: its proxy stays, with nothing shaped.
+    let (_, made) = run(Some("com.a"), true, &[1]);
+    assert_eq!((made[1].0.as_str(), &made[1].1["preset"], &made[1].1["proxy"]), ("network_shape", &json!("none"), &json!(true)));
+    let e = run(Some("com.a"), false, &[1, 2]).0.expect_err("both refused");
+    assert!(e.contains("refused 1") && e.contains("refused 2"), "{e}");
+    // One that may work the next time is left for it.
+    let (got, made) = run_for("timed out", Some("com.a"), false, &[1]);
+    assert_eq!((got, made.len()), (Err("refused 1: `com.a` timed out".into()), 1));
+    // The whole device's: as before.
+    let (got, made) = run(None, false, &[1]);
+    assert!(got.expect_err("refused").starts_with("refused 1") && made.len() == 1);
+}
+
 #[test]
 fn privacy_states_become_facets_and_the_calls_that_put_them_back() {
     let read = json!({"states": {"camera": {"state": "denied"}, "photos": {"state": "granted", "via": "kTCCServiceAll"}}});

@@ -6,7 +6,8 @@
 //!   (`aerr_wait`, `aerr_close`, `aerr_app_info`), `<permission controller>:id/permission_*_button`
 //!   the runtime grant dialog, `android:id/button1..3` any other `AlertDialog`. The dialog's window
 //!   is titled `Application Not Responding: <process>` or `Application Error: <process>` by the
-//!   system itself, which no locale changes.
+//!   system itself, which no locale changes. The app chooser is told by its list's and buttons' ids
+//!   (`android:id/resolver_list`, `button_once`, `button_always`, the share sheet's `chooser_*`).
 //! - iOS: observe's alert windows (SpringBoard's prompts, an app's `UIAlertController`), told apart
 //!   by their button labels, which `uikitcore-paste-strings.tsv` (AutoMobile's table of UIKitCore's
 //!   Allow Paste labels, one row per locale) and the small tables below make localized. A label
@@ -42,6 +43,9 @@ pub enum Kind {
     Paste,
     /// A location permission (precise, approximate, while using).
     Location,
+    /// Android's app chooser: which app opens a link or takes a share. Its buttons are the apps, then
+    /// "Just once" and "Always" once one is chosen.
+    Chooser,
     /// Any other dialog.
     Other,
 }
@@ -191,6 +195,8 @@ fn detect_android(w: &Window) -> Option<Alert> {
                 .iter()
                 .any(|(n, _, name)| *name == "permission_message" && text_of(n).is_some_and(|t| t.to_lowercase().contains("location")));
         if location { Kind::Location } else { Kind::Permission }
+    } else if ids.iter().any(|(_, p, n)| chooser_id(p, n)) {
+        Kind::Chooser
     } else if dialog || w.kind == "alert" {
         Kind::Other
     } else {
@@ -199,11 +205,15 @@ fn detect_android(w: &Window) -> Option<Alert> {
 
     let process = title.and_then(|t| t.strip_prefix(ANR_TITLE).or_else(|| t.strip_prefix(CRASH_TITLE))).map(|p| p.trim().to_owned());
     let by_id = |name: &str| ids.iter().find(|(_, _, n)| *n == name).and_then(|(n, _, _)| text_of(n));
-    let title_text = by_id("alertTitle").or_else(|| by_id("permission_message")).or_else(|| first_text(&nodes, 0));
+    let title_text = by_id("alertTitle")
+        .or_else(|| by_id("title").filter(|_| kind == Kind::Chooser))
+        .or_else(|| by_id("permission_message"))
+        .or_else(|| first_text(&nodes, 0));
     let message = by_id("message")
         .or_else(|| by_id("permission_message").filter(|m| Some(m) != title_text.as_ref()))
         .or_else(|| first_text(&nodes, 1));
-    let buttons = buttons_of(w, &nodes);
+    let message = message.filter(|_| kind != Kind::Chooser);
+    let buttons = if kind == Kind::Chooser { chooser_buttons(w, root) } else { buttons_of(w, &nodes) };
     if buttons.is_empty() && kind == Kind::Other {
         return None;
     }
@@ -211,6 +221,60 @@ fn detect_android(w: &Window) -> Option<Alert> {
     // WindowManager's, so the process is often unknown: then the ANR is Wait-only, the safe side.
     let system_process = kind == Kind::Anr && process.as_deref().is_none_or(is_system_process);
     Some(Alert { kind, title: title_text, message, buttons, window: Some(w.id), process, system_process })
+}
+
+/// The ids only Android's app chooser has: the resolver's list and buttons (`ResolverActivity`), and the
+/// share sheet's list and header. No locale changes them.
+fn chooser_id(package: &str, name: &str) -> bool {
+    matches!(package, "android" | "com.android.intentresolver")
+        && matches!(name, "resolver_list" | "chooser_list" | "chooser_header" | "button_once" | "button_always")
+}
+
+/// The chooser's apps on screen (a row is told by its second line when it has one, as `share_sheet`
+/// does), then its enabled buttons. A row whose middle is under the button bar can't be tapped, so it
+/// isn't listed until the list is scrolled.
+fn chooser_buttons(w: &Window, root: &Node) -> Vec<Button> {
+    let named = |n: &Node, name: &str| n.identifier.as_deref().and_then(id_name).is_some_and(|(_, id)| id == name);
+    let shown = |n: &&Node| n.enabled != Some(false) && n.bounds.is_none_or(|b| b.width > 0 && b.height > 0);
+    let nodes = root.walk();
+    let bar_top = nodes.iter().find(|n| named(n, "button_bar_container") || named(n, "button_bar")).and_then(|n| n.bounds).map(|b| b.y);
+    let clear = |n: &&Node| n.bounds.zip(bar_top).is_none_or(|(b, top)| b.y + b.height / 2 < top);
+    let lists = nodes.iter().filter(|n| named(n, "resolver_list") || named(n, "chooser_list"));
+    let rows = lists.flat_map(|l| l.children.iter()).filter(shown).filter(clear).filter_map(|n| {
+        let lines: Vec<String> = n.walk().into_iter().filter(|t| t.role == Role::Text && shown(t)).filter_map(text_of).collect();
+        let label = lines.get(1).or(lines.first())?.clone();
+        Some(Button {
+            window: w.id,
+            key: n.key.clone(),
+            label: Some(label),
+            kind: ButtonKind::Other,
+            id: n.identifier.clone(),
+            bounds: n.bounds,
+        })
+    });
+    let bar = nodes.iter().filter(|n| named(n, "button_once") || named(n, "button_always")).copied().filter(shown).map(|n| Button {
+        window: w.id,
+        key: n.key.clone(),
+        label: text_of(n),
+        kind: if named(n, "button_once") { ButtonKind::AllowOnce } else { ButtonKind::Other },
+        id: n.identifier.clone(),
+        bounds: n.bounds,
+    });
+    rows.chain(bar).collect()
+}
+
+/// Where to tap `button`, one of the chooser's apps: its row offers no click (the list takes the touch).
+pub fn chooser_row(alert: &Alert, button: &Button) -> Option<(i64, i64)> {
+    let bar = button.id.as_deref().and_then(id_name).is_some_and(|(_, n)| n.starts_with("button_"));
+    let b = button.bounds.filter(|_| alert.kind == Kind::Chooser && !bar)?;
+    Some((i64::from(b.x) + i64::from(b.width) / 2, i64::from(b.y) + i64::from(b.height) / 2))
+}
+
+/// The button that opens the app in SpringBoard's "Open in ...?": the last of its two, in every
+/// language. `None` for any other alert.
+pub fn open_in_button(alert: &Alert) -> Option<&Button> {
+    let asks = alert.kind == Kind::Other && alert.process.as_deref() == Some("com.apple.springboard");
+    alert.buttons.last().filter(|_| asks && alert.buttons.len() == 2)
 }
 
 /// The `skip`th label of the window's text and heading nodes.

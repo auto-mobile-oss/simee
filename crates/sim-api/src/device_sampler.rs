@@ -46,10 +46,23 @@ impl SeriesSink for Live<'_> {
             self.1.append(device, unix_ms, samples);
         }
     }
+
+    fn append_named(&self, device: &str, unix_ms: u64, samples: &[(String, f64)]) {
+        if !self.0.load(Ordering::Relaxed) {
+            self.1.append_named(device, unix_ms, samples);
+        }
+    }
 }
 
-/// Starts sampling `device` (its frames, once a second) into the host's store, on a thread of its
-/// own: nothing here waits, so the UI thread may call it. No store (no `HOME`) means the thread
+/// Whether another sampler wrote the device a moment before `now`: its newest stored sample is
+/// under [`FRESH_MS`] old and later than this sampler's own last pass (`wrote`), which must not
+/// hold back the next one.
+fn another_writes(newest: Option<i64>, wrote: Option<i64>, now: i64) -> bool {
+    newest.is_some_and(|to| wrote.is_none_or(|w| to > w) && now - to < FRESH_MS)
+}
+
+/// Starts sampling `device` (its frames, CPU and memory, and its apps', once a second) into the
+/// host's store, on a thread of its own: nothing here waits, so the UI thread may call it. No store (no `HOME`) means the thread
 /// ends at once and nothing is recorded.
 pub fn sample_device(device: &str) -> DeviceSampler {
     let stop = Arc::new(AtomicBool::new(false));
@@ -59,11 +72,16 @@ pub fn sample_device(device: &str) -> DeviceSampler {
         let sink = StoreSink::new(store.clone());
         let only = [id.clone()];
         let mut session = crate::Session::default();
+        let mut apps = crate::app_series::Sampler::default();
+        let mut wrote = None;
         while !flag.load(Ordering::Relaxed) {
             let now = store.now();
-            let fresh = store.metrics(&id).is_ok_and(|m| m.values().flatten().any(|s| now - s.to < FRESH_MS));
-            if !fresh {
-                crate::frames::record_devices(&mut session, now.max(0) as u64, EVERY.as_secs_f64(), &only, &Live(&flag, &sink));
+            let newest = store.metrics(&id).ok().and_then(|m| m.values().flatten().map(|s| s.to).max());
+            if !another_writes(newest, wrote, now) {
+                let (at, live) = (now.max(0) as u64, Live(&flag, &sink));
+                crate::frames::record_devices(&mut session, at, EVERY.as_secs_f64(), &only, &live);
+                apps.record(&mut session, at, Some(&only), &live);
+                wrote = Some(now);
             }
             std::thread::sleep(EVERY);
         }
@@ -89,12 +107,28 @@ mod tests {
             fn append(&self, _: &str, _: u64, _: &[(&'static str, f64)]) {
                 self.0.fetch_add(1, Ordering::Relaxed);
             }
+            fn append_named(&self, _: &str, _: u64, _: &[(String, f64)]) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let c = Count(Default::default());
         Live(&flag, &c).append("d", 1, &[("frames.fps", 60.0)]);
+        Live(&flag, &c).append_named("d", 1, &[("app.a.cpu.pct".into(), 1.0)]);
         assert_eq!(c.0.load(Ordering::Relaxed), 0, "a stopped sampler writes nothing");
         let on = AtomicBool::new(false);
         Live(&on, &c).append("d", 1, &[("frames.fps", 60.0)]);
-        assert_eq!(c.0.load(Ordering::Relaxed), 1);
+        Live(&on, &c).append_named("d", 1, &[("app.a.cpu.pct".into(), 1.0)]);
+        assert_eq!(c.0.load(Ordering::Relaxed), 2, "a device's samples and its apps'");
+    }
+
+    /// The store writes a sampler's samples out every 10 s; reading its own back a second later it
+    /// took them for another sampler's and skipped the pass.
+    #[test]
+    fn only_another_samplers_fresh_samples_hold_a_pass_back() {
+        assert!(!another_writes(None, None, 10_000), "an empty store");
+        assert!(another_writes(Some(9_500), None, 10_000), "another sampler wrote half a second ago");
+        assert!(!another_writes(Some(8_000), None, 10_000), "the other one stopped");
+        assert!(!another_writes(Some(9_000), Some(9_000), 10_000), "our own last pass");
+        assert!(another_writes(Some(9_600), Some(9_000), 10_000), "another one since our last pass");
     }
 }

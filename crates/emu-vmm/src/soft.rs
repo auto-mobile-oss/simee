@@ -36,10 +36,10 @@ pub fn steady_tsc(cpuinfo: &str) -> bool {
 /// which these kernels lack, so they settle on the HPET: under TCG every clock read is then a device
 /// read, slower than a system call. `tsc=reliable` keeps the kernel's watchdog, which would compare
 /// it with a device the host may schedule away from, from giving it up. A clock source somebody else
-/// chose stays.
+/// chose stays; `tsc=noirqtime` isn't one (it is about counting interrupt time).
 fn tsc_cmdline(cmdline: &str) -> String {
     let mut words: Vec<&str> = cmdline.split(' ').filter(|w| *w != "clocksource=pit").collect();
-    if !words.iter().any(|w| w.starts_with("clocksource=") || w.starts_with("tsc=")) {
+    if !words.iter().any(|w| w.starts_with("clocksource=") || (w.starts_with("tsc=") && *w != "tsc=noirqtime")) {
         words.extend(["tsc=reliable", "clocksource=tsc"]);
         return words.join(" ");
     }
@@ -930,6 +930,8 @@ mod tests {
         let tsc = line(Accel::Tcg, true, images);
         assert!(tsc.contains(&format!("-cpu {CPU},+invtsc ")), "{tsc}");
         assert!(tsc.contains("-append a=1 b tsc=reliable clocksource=tsc "), "{tsc}");
+        let counted = line(Accel::Tcg, true, "tsc=noirqtime clocksource=pit");
+        assert!(counted.contains("-append tsc=noirqtime tsc=reliable clocksource=tsc "), "no choice of clock: {counted}");
         for (accel, steady) in [(Accel::Tcg, false), (Accel::Kvm, true)] {
             let same = line(accel, steady, images);
             assert!(same.contains("-append a=1 clocksource=pit b ") && !same.contains("invtsc"), "{same}");

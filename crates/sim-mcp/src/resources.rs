@@ -35,7 +35,7 @@ pub const LOG_TAIL_LINES: usize = 200;
 const LOG_WINDOW: &str = "5s";
 
 /// What a resource URI names.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Devices,
     Runtimes,
@@ -57,6 +57,10 @@ pub enum Target {
     Logs(String),
     /// `simee://devices/{device}/network`: the device's logged requests, without bodies.
     Network(String),
+    /// `simee://devices/{device}/network/{errors|slow}`: the requests that failed, or were slow.
+    NetworkPart(String, Part),
+    /// `simee://devices/{device}/network/stats`: the log summed (`network_stats`).
+    NetworkStats(String),
     /// `simee://devices/{device}/apps`
     Apps(String),
     /// `simee://devices/{device}/apps/{bundle_id}`: one app's versions, entry points and links (`app_info`).
@@ -86,8 +90,38 @@ pub enum Target {
     PrototypeGuide,
     /// `simee://prototype/starters/{name}`: a starter spec (`name` is one of `prototype_guide::STARTERS`).
     PrototypeStarter(String),
+    /// `simee://prototype/icons?query=…`: the icon names that contain `query`.
+    PrototypeIcons(String),
     /// The device view's page.
     View,
+}
+
+/// Which requests a part of the network feed keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Errors,
+    Slow,
+}
+
+/// A slow request: AutoMobile's default threshold.
+const SLOW_MS: u64 = 2000;
+
+impl Part {
+    fn as_str(self) -> &'static str {
+        match self {
+            Part::Errors => "network/errors",
+            Part::Slow => "network/slow",
+        }
+    }
+
+    /// `network_flows`' parameters for this part of `device`'s log.
+    fn params(part: Option<Part>, device: &str) -> Value {
+        match part {
+            None => json!({"device": device}),
+            Some(Part::Errors) => json!({"device": device, "status": "failed"}),
+            Some(Part::Slow) => json!({"device": device, "min_ms": SLOW_MS}),
+        }
+    }
 }
 
 /// What a database resource reads: `db_query`'s parameters.
@@ -134,7 +168,8 @@ impl Target {
             Target::Device(_) => "info",
             Target::Screen(_) | Target::Screenshot(_) => "screenshot",
             Target::Logs(_) => "logs",
-            Target::Network(_) => "network_flows",
+            Target::Network(_) | Target::NetworkPart(..) => "network_flows",
+            Target::NetworkStats(_) => "network_stats",
             Target::Apps(_) => "apps",
             Target::App { .. } => "app_info",
             Target::Tree(_) => "observe",
@@ -142,7 +177,7 @@ impl Target {
             Target::Prefs { .. } => "prefs_read",
             Target::SdkEvents { .. } => "sdk_events",
             Target::Db(_) => "db_query",
-            Target::PrototypeGuide | Target::PrototypeStarter(_) => "prototype",
+            Target::PrototypeGuide | Target::PrototypeStarter(_) | Target::PrototypeIcons(_) => "prototype",
             Target::View => tools::VIEW_TOOL,
         }
     }
@@ -160,12 +195,16 @@ impl Target {
             Target::DeviceLinks(d) => leaf(d, "links"),
             Target::PrototypeGuide => prototype_guide::GUIDE.into(),
             Target::PrototypeStarter(name) => format!("{}{name}", prototype_guide::STARTER_PREFIX),
+            Target::PrototypeIcons(query) if query.is_empty() => prototype_guide::ICONS.into(),
+            Target::PrototypeIcons(query) => format!("{}?query={}", prototype_guide::ICONS, encode(query)),
             Target::View => app::URI.into(),
             Target::Device(d) => leaf(d, ""),
             Target::Screen(d) => leaf(d, "screen"),
             Target::Screenshot(d) => leaf(d, "screenshot"),
             Target::Logs(d) => leaf(d, "logs"),
             Target::Network(d) => leaf(d, "network"),
+            Target::NetworkPart(d, part) => leaf(d, part.as_str()),
+            Target::NetworkStats(d) => leaf(d, "network/stats"),
             Target::Apps(d) => leaf(d, "apps"),
             Target::App { device, bundle_id } => leaf(device, &format!("apps/{}", encode(bundle_id))),
             Target::Tree(d) => leaf(d, "tree"),
@@ -259,6 +298,13 @@ pub fn parse(uri: &str) -> Option<Target> {
     if uri == app::URI {
         return Some(Target::View);
     }
+    if let Some(rest) = uri.strip_prefix(prototype_guide::ICONS).or_else(|| uri.strip_prefix(prototype_guide::ICONS_ALIAS)) {
+        let query = match rest {
+            "" => String::new(),
+            _ => decode(rest.strip_prefix("?query=").filter(|q| !q.contains('&'))?)?,
+        };
+        return Some(Target::PrototypeIcons(query));
+    }
     let (path, query) = match uri.strip_prefix(SCHEME)?.split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (uri.strip_prefix(SCHEME)?, None),
@@ -286,7 +332,13 @@ pub fn parse(uri: &str) -> Option<Target> {
         "screen" => Target::Screen(device),
         "screenshot" => Target::Screenshot(device),
         "logs" => Target::Logs(device),
-        "network" => Target::Network(device),
+        "network" => match parts.next() {
+            None => Target::Network(device),
+            Some("errors") => Target::NetworkPart(device, Part::Errors),
+            Some("slow") => Target::NetworkPart(device, Part::Slow),
+            Some("stats") => Target::NetworkStats(device),
+            Some(_) => return None,
+        },
         "apps" => match parts.next() {
             None => Target::Apps(device),
             Some(bundle_id) => Target::App { device, bundle_id: segment(Some(bundle_id))? },
@@ -353,6 +405,15 @@ pub fn templates(toolsets: &Toolsets) -> Value {
                          saw) for what is new, and with `seq` for one request's bodies. When the proxy restarts its numbers start again: \
                          after an update, if the proxy's `proxy_id` is not the one you last saw (a restart, even one that has \
                          logged more requests than you hold), read `network_flows` from 0."},
+        {"uriTemplate": "simee://devices/{device}/network/errors", "name": "network-errors", "title": "Failed requests", "mimeType": "application/json",
+         "description": "The device's logged requests that weren't answered, or were with a 4xx or 5xx (`network_flows` with `status: \
+                         failed`). A subscription says when another one was logged."},
+        {"uriTemplate": "simee://devices/{device}/network/slow", "name": "network-slow", "title": "Slow requests", "mimeType": "application/json",
+         "description": "The device's logged requests that took 2 s or more (`network_flows` with `min_ms: 2000`). A subscription says \
+                         when another one was logged."},
+        {"uriTemplate": "simee://devices/{device}/network/stats", "name": "network-stats", "title": "Request statistics", "mimeType": "application/json",
+         "description": "The device's logged requests summed by host and endpoint: counts, error rate, median and 95th percentile times \
+                         (the `network_stats` method). A subscription says when a request was logged."},
         {"uriTemplate": "simee://devices/{device}/apps", "name": "apps", "title": "Installed apps", "mimeType": "application/json",
          "description": "The device's installed third-party apps, by bundle id or package name (the `apps` method)."},
         {"uriTemplate": "simee://devices/{device}/apps/{bundle_id}", "name": "app", "title": "App details", "mimeType": "application/json",
@@ -389,6 +450,10 @@ pub fn templates(toolsets: &Toolsets) -> Value {
                          out); `limit` rows (500 unless given). A subscription polls the database's change token once a second \
                          (a few `stat`s on the device, no query) and re-runs the query only when the app committed, announcing \
                          it when the query's rows differ (Android: a debuggable build)."},
+        {"uriTemplate": "simee://prototype/icons{?query}", "name": "prototype-icons", "title": "Prototype icon lookup",
+         "mimeType": "application/json",
+         "description": "The icon names a prototype spec can use that contain `query` in any case: at most 100, with how many there are \
+                         in all. Also read as `automobile:prototype/icons?query=…`, the name validation errors give."},
     ]);
     let served = |t: &Value| {
         let sample = t["uriTemplate"]
@@ -398,7 +463,8 @@ pub fn templates(toolsets: &Toolsets) -> Value {
             .replace("{bundle_id}", "b")
             .replace("{store}", "s")
             .replace("{path}", "p")
-            .replace("{?sql,limit}", "");
+            .replace("{?sql,limit}", "")
+            .replace("{?query}", "?query=home");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
     };
     Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().chain([crate::outputs::template()]).collect())
@@ -550,6 +616,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
             let starter = prototype_guide::STARTERS.iter().find(|s| s.name == name).ok_or_else(|| not_found(uri))?;
             json!({"uri": uri, "mimeType": "application/json", "text": starter.spec})
         }
+        Target::PrototypeIcons(query) => json_text(uri, &prototype_guide::icons(&query)),
         Target::Devices => json_text(uri, &call("devices", json!({}))?),
         Target::Runtimes => json_text(uri, &call("runtimes", json!({}))?),
         Target::DeviceTypes => json_text(uri, &call("device_types", json!({}))?),
@@ -558,7 +625,9 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::Links => json_text(uri, &call("links", json!({}))?),
         Target::DeviceLinks(d) => json_text(uri, &call("links", json!({"device": d}))?),
         Target::Device(d) => json_text(uri, &call("info", json!({"device": d}))?),
-        Target::Network(d) => json_text(uri, &call("network_flows", json!({"device": d}))?),
+        Target::Network(d) => json_text(uri, &call("network_flows", Part::params(None, &d))?),
+        Target::NetworkPart(d, part) => json_text(uri, &call("network_flows", Part::params(Some(part), &d))?),
+        Target::NetworkStats(d) => json_text(uri, &call("network_stats", json!({"device": d}))?),
         Target::Apps(d) => json_text(uri, &call("apps", json!({"device": d}))?),
         Target::App { device, bundle_id } => json_text(uri, &call("app_info", json!({"device": device, "bundle_id": bundle_id}))?),
         Target::Tree(d) => json_text(uri, &call("observe", json!({"device": d}))?),
@@ -622,6 +691,15 @@ impl Change {
     }
 }
 
+/// The device of a network feed and the part of it `target` is.
+pub fn feed(target: &Target) -> Option<(&str, Option<Part>)> {
+    match target {
+        Target::Network(device) => Some((device, None)),
+        Target::NetworkPart(device, part) => Some((device, Some(*part))),
+        _ => None,
+    }
+}
+
 fn newest(flows: &Value) -> Option<Cursor> {
     flows.as_array()?.iter().filter_map(Cursor::of).max_by_key(|c| c.seq)
 }
@@ -635,8 +713,9 @@ fn newest(flows: &Value) -> Option<Cursor> {
 /// flight, and a log that merely aged past the cursor is not one. An empty answer is checked by
 /// asking for `seq: cursor`, and then for the whole log when that request is gone, to learn the
 /// instance. A cursor of 0 has seen nothing, and one from a proxy without ids (`proxy_id` 0) has no instance to check: neither asks more.
-pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<Cursor>) -> Option<(Cursor, Change)> {
-    let mut params = json!({"device": device});
+/// With `part`, only its requests count, and the instance is checked on the whole log.
+pub fn network_poll(backend: &dyn Backend, device: &str, part: Option<Part>, cursor: Option<Cursor>) -> Option<(Cursor, Change)> {
+    let mut params = Part::params(part, device);
     if let Some(seen) = cursor {
         params["since"] = json!(seen.seq);
     }
@@ -654,6 +733,11 @@ pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<Cursor>)
             Some(match end {
                 // The log is empty: the proxy restarted and has logged nothing yet.
                 None => (Cursor::default(), Change::None),
+                // It restarted, and what it logged since isn't of this part.
+                Some(e) if part.is_some() && !seen.same_proxy(&e) && latest.is_none() => {
+                    let kept = newest(&passive_call(backend, "network_flows", Part::params(part, device)).ok()?);
+                    kept.map_or((Cursor::default(), Change::None), |e| (e, Change::Reset))
+                }
                 Some(e) if !seen.same_proxy(&e) => (e, Change::Reset),
                 // The same proxy, its log aged past the cursor, and nothing came after it.
                 Some(_) => (seen, Change::None),
@@ -786,7 +870,11 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
         Target::Screen(d) | Target::Screenshot(d) => screenshot_png(backend, uri, &d).ok().map(|png| hash_of(&png)),
         Target::Logs(d) => log_tail(backend, uri, &d).ok().map(|text| hash_of(text.lines().rev().find(|l| !l.is_empty()).unwrap_or(""))),
         // A feed is watched through `network_poll`'s cursor; with none, the newest request.
-        Target::Network(d) => network_poll(backend, &d, None).map(|(cursor, _)| hash_of(&format!("{cursor:?}"))),
+        Target::NetworkPart(d, part) => network_poll(backend, &d, Some(part), None).map(|(cursor, _)| hash_of(&format!("{cursor:?}"))),
+        Target::NetworkStats(d) => {
+            passive_call(backend, "network_stats", json!({"device": d})).ok().map(|sums| hash_of(&sums["next_seq"].to_string()))
+        }
+        Target::Network(d) => network_poll(backend, &d, None, None).map(|(cursor, _)| hash_of(&format!("{cursor:?}"))),
         // A database by its rows, not its token.
         Target::Db(q) => match db_poll(backend, &q, None)? {
             DbPoll::Read { print, .. } => Some(print),
@@ -933,6 +1021,41 @@ mod tests {
         }
     }
 
+    /// #4964: an agent that follows the validator's unknown icon error finds the names.
+    #[test]
+    fn the_icon_lookup_an_unknown_icon_error_names_is_served() {
+        let (fake, all) = (Fake::with_devices(), Toolsets::all());
+        let spec = json!({"id": "p", "root": {"type": "icon", "name": "arrow_nowhere"}});
+        let error = format!("{:?}", sim_prototype::validate_value(&spec, &sim_prototype::ValidationOptions::default()));
+        let named = format!("{}?query=<substring>", prototype_guide::ICONS_ALIAS);
+        assert!(error.contains(&named), "{error}");
+        let look = |uri: &str| -> Value {
+            let c = read(&fake, &all, uri).expect(uri).remove(0);
+            assert_eq!((c["uri"].as_str(), c["mimeType"].as_str()), (Some(uri), Some("application/json")));
+            serde_json::from_str(c["text"].as_str().expect("text")).expect("JSON")
+        };
+        let found = look(&named.replace("<substring>", "ARROW_back"));
+        assert_eq!((found["query"].as_str(), found["truncated"].as_bool()), (Some("ARROW_back"), Some(false)));
+        assert!(found["names"].as_array().is_some_and(|n| n.contains(&json!("arrow_back"))), "{found}");
+        assert_eq!(look("simee://prototype/icons?query=arrow%5Fback")["names"], found["names"]);
+        let many = look("simee://prototype/icons?query=a");
+        assert_eq!((many["names"].as_array().map(Vec::len), many["truncated"].as_bool()), (Some(100), Some(true)));
+        assert!(many["total"].as_u64().is_some_and(|n| n > 100));
+        for none in ["simee://prototype/icons", "simee://prototype/icons?query=%20"] {
+            assert_eq!(look(none)["total"], 0, "{none}");
+        }
+        assert_eq!(spelling("automobile:prototype/icons?query=home").as_deref(), Some("simee://prototype/icons?query=home"));
+        for junk in [
+            "simee://prototype/icons/home",
+            "automobile:prototype/icons?q=home",
+            "simee://prototype/icons?query=a&query=b",
+            "automobile:prototype",
+        ] {
+            assert!(parse(junk).is_none(), "{junk}");
+        }
+        assert!(read(&fake, &Toolsets::default(), "automobile:prototype/icons?query=home").is_err(), "read through the `prototype` tool");
+    }
+
     #[test]
     fn the_list_has_the_fixed_resources_and_each_devices() {
         let fake = Fake::with_devices();
@@ -984,6 +1107,9 @@ mod tests {
                 "screenshot",
                 "logs",
                 "network",
+                "network-errors",
+                "network-slow",
+                "network-stats",
                 "apps",
                 "app",
                 "tree",
@@ -993,6 +1119,7 @@ mod tests {
                 "prefs-store",
                 "sdk-events",
                 "db-query",
+                "prototype-icons",
                 "output"
             ]
         );
@@ -1005,7 +1132,8 @@ mod tests {
                 .replace("{bundle_id}", "b")
                 .replace("{store}", "s")
                 .replace("{path}", "p")
-                .replace("{?sql,limit}", "?sql=SELECT%201&limit=5");
+                .replace("{?sql,limit}", "?sql=SELECT%201&limit=5")
+                .replace("{?query}", "?query=home");
             assert!(parse(&uri).is_some() || crate::outputs::is(&uri), "{uri}");
         }
     }
@@ -1222,7 +1350,7 @@ mod tests {
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427), nor the tree and app details.
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
-        assert_eq!(names(&Toolsets::all()).len(), 15);
+        assert_eq!(names(&Toolsets::all()).len(), 19);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());
@@ -1354,18 +1482,53 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_the_feed_polls_only_its_own_requests() {
+        for (uri, target, params) in [
+            (
+                "simee://devices/phone/network/errors",
+                Target::NetworkPart("phone".into(), Part::Errors),
+                json!({"device": "phone", "status": "failed"}),
+            ),
+            (
+                "simee://devices/phone/network/slow",
+                Target::NetworkPart("phone".into(), Part::Slow),
+                json!({"device": "phone", "min_ms": 2000}),
+            ),
+        ] {
+            assert_eq!((parse(uri), target.uri()), (Some(target.clone()), uri.to_owned()));
+            let Target::NetworkPart(_, part) = target else { unreachable!() };
+            assert_eq!(Part::params(Some(part), "phone"), params);
+        }
+        assert_eq!(parse("simee://devices/phone/network/stats"), Some(Target::NetworkStats("phone".into())));
+        assert_eq!(parse("simee://devices/phone/network/other"), None);
+        let flow = |seq: u64, proxy: u64| json!({"seq": seq, "proxy_id": proxy});
+        let fake = Fake::default();
+        let poll = |cursor| network_poll(&fake, "phone", Some(Part::Errors), cursor);
+        fake.answer("network_flows", Ok(json!([flow(3, 7)])));
+        let (seen, change) = poll(None).expect("read");
+        assert_eq!((seen.seq, change), (3, Change::None));
+        assert_eq!(fake.called("network_flows")[0]["status"], "failed");
+        // Nothing more failed, and the proxy is the same one.
+        fake.answer("network_flows", Ok(json!([])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([flow(3, 7)])));
+        assert_eq!(poll(Some(seen)), Some((seen, Change::None)));
+        fake.answer("network_flows", Ok(json!([flow(9, 7)])));
+        assert_eq!(poll(Some(seen)).map(|(c, change)| (c.seq, change)), Some((9, Change::Newer)));
+    }
+
+    #[test]
     fn a_network_poll_reports_only_flows_past_its_cursor() {
         let fake = Fake::with_devices();
         fake.answer("network_flows", Ok(json!([flow(3, 7), flow(5, 7)])));
-        assert_eq!(network_poll(&fake, "phone", None), Some((at(5, 7), Change::None)));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
-        assert_eq!(network_poll(&fake, "phone", Some(at(3, 7))), Some((at(5, 7), Change::Newer)));
+        assert_eq!(network_poll(&fake, "phone", None, None), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(3, 7))), Some((at(5, 7), Change::Newer)));
         fake.answer("network_flows", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", None), Some((Cursor::default(), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", None, None), Some((Cursor::default(), Change::None)));
         fake.answer_with_param("network_flows", "seq", Ok(json!([flow(5, 7)])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(5, 7), Change::None)));
         fake.answer("network_flows", Err("no shaping proxy for this device".into()));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), None);
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), None);
         let asked = fake.called("network_flows");
         assert_eq!(asked[1]["since"], 5);
         assert!(asked[0].get("since").is_none());
@@ -1379,21 +1542,21 @@ mod tests {
         fake.answer("network_flows", Ok(json!([flow(1, 8), flow(2, 8)])));
         fake.answer_with_param("network_flows", "since", Ok(json!([])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(2, 8), Change::Reset)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(2, 8), Change::Reset)));
         // As many flows as the cursor: flow 1 exists, but from another instance.
         fake.answer("network_flows", Ok(json!([flow(1, 8)])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([flow(1, 8)])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(1, 7))), Some((at(1, 8), Change::Reset)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(1, 7))), Some((at(1, 8), Change::Reset)));
         // More flows than the cursor: `since` returns them, and they name the new instance.
         fake.answer_with_param("network_flows", "since", Ok(json!([flow(3, 8), flow(4, 8)])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(2, 7))), Some((at(4, 8), Change::Reset)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(2, 7))), Some((at(4, 8), Change::Reset)));
         // A restart with nothing logged yet resets the cursor and reports no change.
         let empty = Fake::with_devices();
         empty.answer("network_flows", Ok(json!([])));
-        assert_eq!(network_poll(&empty, "phone", Some(at(5, 7))), Some((Cursor::default(), Change::None)));
+        assert_eq!(network_poll(&empty, "phone", None, Some(at(5, 7))), Some((Cursor::default(), Change::None)));
         // Flow 5 still exists from the same instance and nothing came after it: the cursor stays.
         empty.answer_with_param("network_flows", "seq", Ok(json!([flow(5, 7)])));
-        assert_eq!(network_poll(&empty, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&empty, "phone", None, Some(at(5, 7))), Some((at(5, 7), Change::None)));
     }
 
     /// A long request began before the cursor's request and ended after it: it is logged with a
@@ -1403,7 +1566,7 @@ mod tests {
         let fake = Fake::with_devices();
         fake.answer("network_flows", Ok(json!([{"seq": 6, "proxy_id": 7, "started_ms": 10}])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "proxy_id": 7, "started_ms": 50}])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(6, 7), Change::Newer)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(6, 7), Change::Newer)));
     }
 
     /// The proxy restarted and logged past the 500-flow log, so its oldest flow is numbered past
@@ -1413,7 +1576,7 @@ mod tests {
         let fake = Fake::with_devices();
         fake.answer("network_flows", Ok(json!([flow(600, 8), flow(1100, 8)])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(1100, 8), Change::Reset)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(1100, 8), Change::Reset)));
     }
 
     #[test]
@@ -1423,15 +1586,15 @@ mod tests {
         // instance is the same. Not a reset.
         fake.answer("network_flows", Ok(json!([flow(40, 7), flow(60, 7)])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(60, 7), Change::Newer)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(60, 7), Change::Newer)));
         // Aged out with nothing after it: the cursor stays.
         fake.answer_with_param("network_flows", "since", Ok(json!([])));
         fake.answer("network_flows", Ok(json!([flow(3, 7)])));
-        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(at(5, 7))), Some((at(5, 7), Change::None)));
         // A proxy with no instance id is judged by the number alone, with no extra read.
         let plain = Fake::with_devices();
         plain.answer("network_flows", Ok(json!([{"seq": 4}])));
-        assert_eq!(network_poll(&plain, "phone", Some(at(2, 0))), Some((at(4, 0), Change::Newer)));
+        assert_eq!(network_poll(&plain, "phone", None, Some(at(2, 0))), Some((at(4, 0), Change::Newer)));
         assert_eq!(plain.called("network_flows").len(), 1);
     }
 
@@ -1439,7 +1602,7 @@ mod tests {
     fn a_network_poll_with_nothing_seen_asks_nothing_more_when_the_log_is_empty() {
         let fake = Fake::with_devices();
         fake.answer("network_flows", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", Some(Cursor::default())), Some((Cursor::default(), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", None, Some(Cursor::default())), Some((Cursor::default(), Change::None)));
         assert_eq!(fake.called("network_flows").len(), 1);
     }
 

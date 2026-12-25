@@ -839,6 +839,42 @@ mod tests {
     }
 
     #[test]
+    fn answers_and_captured_audio_are_reported_before_their_used_entries() {
+        use crate::irq::TestLine;
+        use crate::ram_reports::Reports;
+        use crate::virtio::queue::tests::{Driver, RAM_BASE};
+        const REQUESTS: u64 = RAM_BASE + 0x1_0000;
+        const ANSWERS: u64 = RAM_BASE + 0x2_0000;
+        const IO: u64 = RAM_BASE + 0x3_0000;
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        mem.write(ANSWERS, &[0xee; 0x2_0000]).expect("fill");
+        let mut q = [0u64, 1, 2].map(|i| Driver::at(RAM_BASE + 0x1000 + i * 0x1000, 8));
+        let requests = [set_params(1, 3840, 960, 2, 5, 7), req(&[R_PCM_PREPARE, 1]), req(&[R_PCM_START, 1])];
+        for (i, r) in requests.iter().enumerate() {
+            let (from, to) = (REQUESTS + i as u64 * 0x100, ANSWERS + i as u64 * 0x100);
+            mem.write(from, r).expect("request");
+            q[0].push(&mem, &[(from, r.len() as u32, false), (to, 64, true)]);
+        }
+        let [control, tx, rx] = q.each_ref().map(|d| Queue::new(d.cfg, false));
+        let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+        let mut w = Worker::new(mem.clone(), irq, control, [Some(tx), Some(rx)], Options::default(), None);
+        let reports = Reports::watch(&mem, &q.each_ref().map(Driver::used_idx_at));
+        while let Some(due) = w.run() {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        reports.completed(3, &[ANSWERS, ANSWERS + 0x100, ANSWERS + 0x200]);
+        // 5 ms of capture, and playback on a stream that isn't there, whose status is all that is written.
+        mem.write(REQUESTS + 0x1000, &1u32.to_le_bytes()).expect("header");
+        q[2].push(&mem, &[(REQUESTS + 0x1000, 4, false), (IO, 960, true), (IO + 0x1000, 8, true)]);
+        mem.write(REQUESTS + 0x1100, &9u32.to_le_bytes()).expect("header");
+        q[1].push(&mem, &[(REQUESTS + 0x1100, 8, false), (IO + 0x2000, 8, true)]);
+        while let Some(due) = w.run() {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        reports.completed(5, &[IO, IO + 0x1000, IO + 0x2000]);
+    }
+
+    #[test]
     fn follows_the_stream_state_machine() {
         let mut pcm = Pcm::<u32>::new(Instant::now());
         let now = Instant::now();
