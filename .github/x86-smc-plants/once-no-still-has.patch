@@ -1,7 +1,7 @@
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -165,7 +165,7 @@ impl Blocks for Found<'_, '_> {
-         }
+@@ -166,7 +166,7 @@ impl Blocks for Found<'_, '_> {
+         bus.counters.let_through += u64::from(once);
          // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
          // watches them any more if another vCPU had it forgotten before.
 -        if writable && watched || once || bus.walk_stored {

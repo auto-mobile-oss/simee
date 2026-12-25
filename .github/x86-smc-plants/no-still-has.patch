@@ -1,6 +1,6 @@
 --- a/crates/emu-x86soft/src/translate.rs
 +++ b/crates/emu-x86soft/src/translate.rs
-@@ -169,7 +169,7 @@ impl Blocks for Found<'_, '_> {
+@@ -170,7 +170,7 @@ impl Blocks for Found<'_, '_> {
              // Before the question: it is about that moment or a later one.
              let now = cache.removals();
              if now != self.removals.get() {
