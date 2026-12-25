@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: v6 is the build of what lavapipe-26.2.8-6 releases.
-  BUILDS: v6=51770693359 round=51778552119
+  # The first is what the others are compared with: round is the rounded edge patch, which stretch is on top of.
+  BUILDS: round=51778552119 stretch=51782203413
   MODE: ""
   ROUNDS: "3"
 
