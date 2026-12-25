@@ -21,7 +21,7 @@ use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
 
-use super::{Act, Answer, BlocksTest, CACHE, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Memory, Outcome, Slot, fail, key};
+use super::{Act, Answer, BlocksTest, CACHE, CPUS, Doing, EXIT, LINES, Machine, MachineHost, Outcome, Slot, fail, key};
 
 const NO_ORDER: &str = "slice-without-order";
 const LATE_DEATH: &str = "alive-after-unmark";
@@ -43,8 +43,8 @@ struct Known {
     points: Vec<Point>,
 }
 
-/// A block that has no place yet: its key, page and points.
-type New = (Key, Option<PageId>, Vec<Point>);
+/// What the next block to be written is: its key, its page's number and its points.
+type Next = (Key, Option<PageId>, Vec<Point>);
 
 /// The place a vCPU knows from the block it was last in.
 #[derive(Clone, Copy)]
@@ -58,8 +58,7 @@ pub struct Truth {
     cache: Slot<Option<Arc<Cache>>>,
     /// Of somebody who only looks on. What is asked wants to see that its caller is inside.
     watcher: Slot<Option<Inside<'static>>>,
-    /// What the next block to be written is.
-    next: Slot<Option<New>>,
+    next: Slot<Option<Next>>,
     /// By entry.
     blocks: Slot<BTreeMap<u32, Known>>,
     /// Those whose code is written, and which are nobody's yet.
@@ -109,6 +108,19 @@ impl Truth {
         self.blocks.borrow().get(&entry).cloned()
     }
 
+    /// The region that the next blocks to be retired are in.
+    fn oldest(&self) -> Option<u32> {
+        let blocks = self.blocks.borrow();
+        let (entry, _) = blocks.iter().reduce(|a, b| if a.1.id.is_after(b.1.id) { b } else { a })?;
+        Some(entry / self.region.get())
+    }
+
+    /// The entry of the block of `key` that can be found.
+    fn living(&self, key: &Key) -> Option<u32> {
+        let (cache, watcher) = (self.cache.borrow(), self.watcher.borrow());
+        Some(cache.as_ref()?.find(watcher.as_ref()?, key)?.entry)
+    }
+
     fn is_full(&self) -> bool {
         let blocks = self.blocks.borrow();
         let regions: std::collections::BTreeSet<u32> = blocks.keys().map(|e| e / self.region.get()).collect();
@@ -130,7 +142,9 @@ impl Truth {
         let (Some(cache), Some(inside)) = (&*cache, &*watcher) else { return Ok(()) };
         for (&entry, b) in &*self.blocks.borrow() {
             let block = Block { id: b.id, entry };
-            for host in [entry, entry + EXIT, entry + EXIT + 25, entry + b.len - 1] {
+            // One that only fills a region has no points.
+            let places = [entry + b.len - 1, entry, entry + EXIT, entry + EXIT + 25];
+            for &host in &places[..if b.points.is_empty() { 1 } else { 4 }] {
                 let id = cache.block_at(inside, host);
                 if id != Some(b.id) {
                     return Err(("offset", format!("{host:#x} is in {:?}, and the cache says {id:?}", b.id)));
@@ -172,11 +186,6 @@ impl Truth {
         }
         Ok(())
     }
-}
-
-/// For [`Memory`]'s calls: `told` as for [`Truth::look`].
-pub(super) fn look(memory: &Memory, told: bool) {
-    memory.truth.look(told);
 }
 
 impl Machine {
@@ -375,11 +384,39 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
     let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
     let much = |f: Focus, few: u32, many: u32| if focus == Some(f) { many } else { few };
     let full = m.memory.truth.is_full();
+    let truth = &m.memory.truth;
+    let inside = || m.cpus.iter().filter(|c| matches!(c.doing, Doing::Inside(_)));
+    // Whether somebody inside has a line's block in its jump cache.
+    let known = |line: usize| inside().any(|c| c.jumps[line].is_some());
+    // The next one that slices take out is one of those.
+    let aimed = truth.oldest().is_some_and(|region| {
+        (0..lines).any(|l| known(l) && truth.living(&key(l)).is_some_and(|entry| entry / truth.region.get() == region))
+    });
+    // Between two slices, stores to what is gone and jumps to it are what matters.
+    let retiring = focus == Some(Focus::Retire) && m.cpus.iter().any(|c| matches!(c.doing, Doing::Retiring(_)));
+    let exposed = |line: usize| retiring && known(line) && truth.living(&key(line)).is_none();
+    // Whose block a store just removed.
+    let removing = |page: usize| m.cpus.iter().any(|c| matches!(c.doing, Doing::Removing(_, line, _) if line / 2 == page));
+    // A page gives a tag once it has no block, and the last one to go should be one that a vCPU is in.
+    let last = |line: usize| {
+        let other = truth.living(&key(line ^ 1)).is_some();
+        let entry = truth.living(&key(line));
+        let used = entry.is_some() && (0..CPUS).any(|v| m.memory.at[v].get() == entry);
+        focus == Some(Focus::TagInside) && entry.is_some() && used != other
+    };
     for (v, cpu) in m.cpus.iter().enumerate() {
+        for line in 0..lines {
+            match &cpu.doing {
+                Doing::Outside if exposed(line) => add(20, Act::Store { v, line }),
+                Doing::Outside if last(line) => add(8, Act::Store { v, line }),
+                Doing::Inside(_) if exposed(line) && cpu.jumps[line].is_some() => add(12, Act::Find { v, line }),
+                _ => {}
+            }
+        }
         match &cpu.doing {
             Doing::Outside if full => {
                 for n in [2, 6] {
-                    add(much(Focus::Retire, 1, 6), Act::Slices { v, n });
+                    add(much(Focus::Retire, 1, if aimed { 15 } else { 1 }), Act::Slices { v, n });
                 }
                 if focus == Some(Focus::HostOffset) {
                     add(6, Act::Evict { v });
@@ -387,14 +424,15 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
             }
             Doing::Inside(_) if cpu.landing.is_none() && cpu.answer == Answer::Done => {
                 if cpu.kept.is_some() {
-                    add(much(Focus::HostOffset, 2, 10), Act::Ask { v });
+                    add(much(Focus::HostOffset, 1, 10), Act::Ask { v });
                 }
-                if m.memory.at[v].get().is_some() {
+                if let Some(at) = m.memory.at[v].get() {
                     for page in 0..lines / 2 {
-                        add(much(Focus::TagInside, 2, 8), Act::Write { v, page });
+                        add(much(Focus::TagInside, 1, if removing(page) { 30 } else { 8 }), Act::Write { v, page });
                     }
-                    for line in 0..lines {
-                        add(much(Focus::Retire, 1, 2), Act::Walk { v, line });
+                    let own = m.memory.truth.at(at);
+                    for line in (0..lines).filter(|&l| focus.is_some() || own.as_ref().is_some_and(|b| b.key == key(l))) {
+                        add(1, Act::Walk { v, line });
                     }
                 }
             }
