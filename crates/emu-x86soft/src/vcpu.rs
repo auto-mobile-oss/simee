@@ -361,6 +361,7 @@ impl<'a> Vcpu<'a> {
             }
         }
         let s = self.regs.get_mut();
+        let (before, user) = (s.gpr[1], s.code_mode().cpl() == 3);
         if known.insn.op() == Op::Pause && self.spin.round(s.rip) {
             self.bus.counters.yields += 1;
             self.bus.outside(|b| {
@@ -379,6 +380,11 @@ impl<'a> Vcpu<'a> {
                 Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),
             }
         };
+        if let Some(count) = &mut self.count
+            && (known.insn.rep() || known.insn.repne())
+        {
+            count.repeats(known.insn.op(), user, before.wrapping_sub(self.regs.get().gpr[1]));
+        }
         self.bus.counters.spent.leave(Part::Rest);
         done
     }

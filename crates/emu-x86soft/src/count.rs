@@ -33,6 +33,8 @@ pub(crate) struct Count {
     pub why: Why,
     interpreted: HashMap<(Option<What>, Why), u64>,
     left: HashMap<&'static str, u64>,
+    /// Repeated string instructions: which, whether in user mode, and the bits of how many elements they did.
+    repeats: HashMap<(Op, bool, u32), (u64, u64)>,
     pub paused: Paused,
 }
 
@@ -47,6 +49,11 @@ impl Count {
             (i.op(), [bytes[0], bytes.get(1).copied().unwrap_or(0)])
         });
         *self.interpreted.entry((what, self.why)).or_default() += 1;
+    }
+
+    pub fn repeats(&mut self, op: Op, user: bool, elements: u64) {
+        let of = self.repeats.entry((op, user, 64 - elements.leading_zeros())).or_default();
+        *of = (of.0 + 1, of.1.wrapping_add(elements));
     }
 
     pub fn leaves(&mut self, how: &'static str) {
@@ -70,6 +77,11 @@ impl Count {
         left.sort_by_key(|(how, n)| (std::cmp::Reverse(**n), **how));
         for (how, n) in left {
             let _ = writeln!(text, "{n:>14} left: {how}");
+        }
+        let mut repeats: Vec<_> = self.repeats.iter().map(|(k, v)| (*v, format!("{k:?}"))).collect();
+        repeats.sort_by(|a, b| b.cmp(a));
+        for ((n, elements), what) in repeats.iter().take(40) {
+            let _ = writeln!(text, "{n:>14} repeated, {elements} elements: {what} (operation, user mode, bits of the length)");
         }
         let mut ops: Vec<_> = self.interpreted.iter().map(|((op, why), n)| (*n, format!("{op:x?}, {why:?}"))).collect();
         ops.sort_by(|a, b| b.cmp(a));
