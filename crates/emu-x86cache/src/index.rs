@@ -68,6 +68,8 @@ struct Record {
     /// Its first word in [`Region::points`], and how many bytes there are.
     points_at: AtomicU32,
     points: AtomicU32,
+    /// The number of its page that it compares at its outer entry, 0 without one.
+    page: AtomicU32,
     alive: AtomicBool,
 }
 
@@ -80,9 +82,6 @@ struct Region {
     /// For each [`PIECE`] of the region the first block that begins in it or after it.
     starts: Box<[AtomicU32]>,
     records: Store<Record>,
-    /// By block, the number of its page that it compares at its outer entry, 0 without one. Apart from the records, since it is asked for
-    /// at nearly every lookup, and they aren't: 16 blocks a cache line.
-    pages: Store<AtomicU32>,
     /// Every block's points, as [`emu_x86math::encode_point`] writes them, eight bytes a word. A block's begin with a word.
     points: Store<AtomicU64>,
 }
@@ -141,9 +140,8 @@ impl Found<'_> {
     }
 
     /// The page number it compares, which its page keeps as long as the block lives.
-    #[cfg(test)]
     pub fn page(&self) -> Option<PageId> {
-        self.region.page(self.i)
+        Some(PageId(self.record.page.load(Relaxed))).filter(|p| p.0 != 0)
     }
 
     /// Whether lookups still find it, as of the last thing the caller loaded with acquire.
@@ -177,14 +175,9 @@ impl Region {
             first: AtomicU32::new(0),
             starts: (0..size.div_ceil(PIECE)).map(|_| AtomicU32::new(NONE)).collect(),
             records: Store::new((size / BLOCK_ALIGN) as usize),
-            pages: Store::new((size / BLOCK_ALIGN) as usize),
             // As many bytes as there are of code. Android's blocks need a fifth of that.
             points: Store::new(size as usize / 8),
         }
-    }
-
-    fn page(&self, i: usize) -> Option<PageId> {
-        Some(PageId(self.pages.get(i)?.load(Relaxed))).filter(|p| p.0 != 0)
     }
 
     /// The last record, for who has the lock.
@@ -244,7 +237,7 @@ impl Index {
         record.len.store(new.len, Relaxed);
         record.points_at.store(words as u32, Relaxed);
         record.points.store(new.points.len() as u32, Relaxed);
-        region.pages.make(count as usize).store(new.page.map_or(0, |p| p.0), Relaxed);
+        record.page.store(new.page.map_or(0, |p| p.0), Relaxed);
         record.alive.store(true, Relaxed);
         region.count.store(count + 1, Release);
     }
@@ -296,15 +289,6 @@ impl Index {
         let r = (block.entry / self.size) as usize;
         let first = self.regions.get(r)?.first.load(Relaxed);
         self.get(r, block.id.0.wrapping_sub(first) as usize).filter(|b| b.entry() == block.entry)
-    }
-
-    /// The page number that a block compares, which its page keeps as long as the block lives. For a block whose region wasn't emptied since
-    /// the caller learned of it. Doesn't touch the record.
-    pub fn page_of(&self, block: Block) -> Option<PageId> {
-        let region = self.regions.get((block.entry / self.size) as usize)?;
-        let i = block.id.0.wrapping_sub(region.first.load(Relaxed));
-        debug_assert!(self.of(block).is_some() || i >= region.count.load(Acquire), "{block:?} is another block by now");
-        if i < region.count.load(Acquire) { region.page(i as usize) } else { None }
     }
 
     /// The block with this number, dead or alive, and where it is. For who has the lock.
@@ -382,7 +366,6 @@ mod tests {
             for &(entry, len, n) in &all {
                 let b = index.of(Block { id: BlockId(n), entry }).expect("it is there");
                 assert_eq!((b.id().0, b.len()), (n, len));
-                assert_eq!(index.page_of(Block { id: BlockId(n), entry }), Some(PageId(n + 1)));
                 assert!(index.of(Block { id: BlockId(n + 1), entry }).is_none(), "another block's number");
             }
             index.clear(0);
