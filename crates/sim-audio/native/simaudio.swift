@@ -129,6 +129,9 @@ final class Capture: @unchecked Sendable {
     var timeline: Timeline?
     /// When the audio so far ends.
     var end: UInt64 = 0
+    /// When the last buffer with a sample other than zero ends: the tap of an app that quit goes on
+    /// delivering zeros.
+    var soundEnd: UInt64 = 0
     var watch = SilenceWatch()
     init(keep: Bool, stream: Bool) { self.keep = keep; self.stream = stream }
     func locked<T>(_ f: () -> T) -> T {
@@ -148,8 +151,10 @@ final class Capture: @unchecked Sendable {
             let at = ns(hostTime)
             // The tap this one replaced may have heard its first frames already.
             let skip = overlap(at: at, frames: n, rate: rate, end: end)
+            var sound = false
             for i in skip * channels ..< n * channels {
                 let v = max(-1, min(1, f[i]))
+                if v != 0 { sound = true }
                 sumSq += Double(v * v)
                 peak = max(peak, abs(v))
             }
@@ -161,6 +166,7 @@ final class Capture: @unchecked Sendable {
                 append(f, channels: channels, from: skip, to: n, place: place)
             }
             end = max(end, at + nsOf(frames: n, rate: rate))
+            if sound { soundEnd = end }
         }
     }
     /// The new tap's buffers count from here, and the old one's no longer (lock held).
@@ -390,8 +396,8 @@ func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
     }
 
     // Meanwhile follow the device's audio clients. The running tap stays until the rebuilt one hands
-    // over its first buffer (two taps of one process run side by side), so a rebuild loses nothing
-    // the old tap could hear, and one that fails leaves the old tap running.
+    // over its first buffer (two taps of one process run side by side), so a rebuild loses at most
+    // a buffer of what the old tap could hear, and one that fails leaves the old tap running.
     var follower = Follower(covered: Set(clients))
     var gaps = Gaps()
     var saidSilent = false
@@ -400,10 +406,10 @@ func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
     func handOver() -> Bool {
         var looks = 0
         while true {
-            let before = capture.locked { capture.end }
+            let before = capture.locked { capture.soundEnd }
             if capture.switched.wait(timeout: .now() + Handover.look) == .success { return true }
             looks += 1
-            var next = Handover.after(looks: looks, oldHears: capture.locked { capture.end } > before)
+            var next = Handover.after(looks: looks, oldHears: capture.locked { capture.soundEnd } > before)
             if next == .wait, stop.wait(timeout: .now()) == .success {
                 stop.signal() // for the loop below
                 next = .giveUp

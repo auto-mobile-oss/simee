@@ -375,6 +375,8 @@ mod tests {
         has(
             "if handOver() {\n                session.stop()\n                session = made\n            } else {\n                made.stop()\n",
         );
+        // Sound, not buffers: the tap of an app that quit goes on delivering zeros.
+        has("oldHears: capture.locked { capture.soundEnd } > before");
         // A debug line never lands in the binary stream.
         has("(stream ? FileHandle.standardError : FileHandle.standardOutput).write");
     }

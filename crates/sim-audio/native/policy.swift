@@ -96,8 +96,8 @@ struct Follower<Client: Hashable> {
 }
 
 /// The rebuilt tap started, and the old one runs until its first buffer. What to do when that takes
-/// long: a device with nothing playing sends no buffer to either tap, but while the old one still
-/// hears audio a new one that doesn't is slow, or dead.
+/// long: a device with nothing playing sends no buffer, or only zeros, but while the old tap still
+/// hears sound a new one that gets no buffer is slow, or dead.
 enum Handover: Equatable {
     /// How long one look lasts.
     static let look = 0.5
@@ -105,7 +105,7 @@ enum Handover: Equatable {
     static let looks = 6
     case wait, takeOver, giveUp
 
-    /// After look number `looks`; `oldHears`: the old tap got a buffer during it.
+    /// After look number `looks`; `oldHears`: the old tap heard sound during it.
     static func after(looks: Int, oldHears: Bool) -> Handover {
         if !oldHears { return .takeOver }
         return looks >= Handover.looks ? .giveUp : .wait
