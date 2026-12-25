@@ -7,7 +7,7 @@
 //!
 //! The code has to be **as it was generated**: an exit that was linked since leads to a block of the old address.
 
-use emu_x86dec::Insn;
+use emu_x86dec::{Insn, Mode, Model, decode};
 use emu_x86math::{INDEX_SHIFT, PAGE};
 
 use crate::alu::Decoded;
@@ -58,20 +58,28 @@ fn movable(pc: u64) -> bool {
     ((1 << 32) + REACH..(1 << 47) - REACH).contains(&pc)
 }
 
-/// Whether there is a 67 prefix, which cuts an address relative to RIP to 32 bits. Where that falls decides the code's form.
+/// Whether there is a 67 prefix, which cuts an address to 32 bits.
 fn narrow(bytes: &[u8]) -> bool {
     let prefix = |b: &&u8| matches!(**b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
     bytes.iter().take_while(prefix).any(|b| *b == 0x67)
 }
 
+/// Whether it has an address relative to EIP. That is anywhere in the low 4 GiB, and where decides the code's form, or whether there
+/// is any.
+fn is_eip_relative(i: &Insn) -> bool {
+    narrow(i.bytes()) && i.mem().is_some_and(|m| m.rip_relative)
+}
+
 impl Moves {
     /// `unknown`: the block ends before an instruction of `source` that has no translation, at this address.
-    pub(crate) fn begin(&mut self, key: &Key, page: Option<u32>, block: &[Decoded], unknown: bool, source: &[u8]) {
+    pub(crate) fn begin(&mut self, model: &Model, key: &Key, page: Option<u32>, block: &[Decoded], unknown: bool, source: &[u8]) {
         self.spots.clear();
-        let relative = |i: &Insn| narrow(i.bytes()) && i.mem().is_some_and(|m| m.rip_relative);
         let len: usize = block.iter().map(|d| d.insn.len()).sum();
+        let rest = &source[len..];
+        let last = || decode(model, Mode::Bits64, rest, key.pc.wrapping_add(len as u64)).is_ok_and(|i| is_eip_relative(&i));
         // 0 is no page's number, and has no field.
-        self.pinned = !movable(key.pc) || page == Some(0) || unknown && narrow(&source[len..]) || block.iter().any(|d| relative(&d.insn));
+        self.pinned =
+            !movable(key.pc) || page == Some(0) || block.iter().any(|d| is_eip_relative(&d.insn)) || unknown && narrow(rest) && last();
     }
 }
 

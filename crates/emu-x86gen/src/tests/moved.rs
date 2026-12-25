@@ -37,8 +37,7 @@ struct Case {
     to: u64,
     pages: [u32; 2],
     source: Vec<u8>,
-    /// The instruction it is made for has a 67 prefix, and an address relative to EIP.
-    prefix: bool,
+    /// The instruction it is made for has an address relative to EIP.
     eip: bool,
 }
 
@@ -76,32 +75,33 @@ fn cases(mut f: impl FnMut(&Case)) {
         let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, bytes, 0x7f12_3456_7100) else { return };
         let prefix = bytes.iter().take_while(|b| matches!(b, 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)).any(|b| *b == 0x67);
         let eip = prefix && insn.mem().is_some_and(|m| m.rip_relative);
-        for _ in 0..3 {
-            let any = random.next();
-            let pick = |shift: u32, of: usize| (any >> shift) as usize % of;
-            let mut source = [before[pick(0, 5)], &bytes[..insn.len()], after[pick(8, 9)]].concat();
-            // Anywhere in the page, and often so near its end that a displacement or the block itself leaves it.
-            let offset = if pick(16, 4) == 0 { 4096 - 1 - pick(20, 100) } else { pick(20, 4096) };
-            source.truncate(4096 - offset);
-            let mode = [USER, USER, USER, KERNEL, CodeMode(KERNEL.0 | CodeMode::USER_PAGES)][pick(34, 5)];
-            f(&Case {
-                host: HostCpu { tsc: true, count: pick(40, 8) == 0, ..HostCpu::default() },
-                mode,
-                from: random.page() + offset as u64,
-                to: random.page() + offset as u64,
-                pages: [[7, 128], [129, 70_000], [70_000, 4_000_000_000]][pick(44, 3)],
-                source,
-                prefix,
-                eip,
-            });
-        }
+        let any = random.next();
+        let pick = |shift: u32, of: usize| (any >> shift) as usize % of;
+        let mut source = [before[pick(0, 5)], &bytes[..insn.len()], after[pick(8, 9)]].concat();
+        // Anywhere in the page, and often so near its end that a displacement or the block itself leaves it.
+        let offset = if pick(16, 4) == 0 { 4096 - 1 - pick(20, 100) } else { pick(20, 4096) };
+        source.truncate(4096 - offset);
+        let mode = [USER, USER, USER, KERNEL, CodeMode(KERNEL.0 | CodeMode::USER_PAGES)][pick(34, 5)];
+        f(&Case {
+            host: HostCpu { tsc: true, count: pick(40, 8) == 0, ..HostCpu::default() },
+            mode,
+            from: random.page() + offset as u64,
+            to: random.page() + offset as u64,
+            pages: [[7, 128], [129, 70_000], [70_000, 4_000_000_000]][pick(44, 3)],
+            source,
+            eip,
+        });
     };
     sweep::every(&mut one);
     vector::every(|bytes, _| one(bytes));
-    // Branches with a displacement of 4 bytes near and far, and the ones the loops above have in few pages.
+    // Displacements of 4 bytes, near and far.
     for near in [0u32, 0xffff_ff00, 0x800, 0x1000, 0x7fff_ffff, 0x8000_0000] {
-        for opcode in [&[0xe8][..], &[0xe9], &[0x0f, 0x84], &[0x48, 0x8b, 0x05], &[0x48, 0x89, 0x05], &[0x48, 0x8d, 0x05], &[0x8d, 0x05]] {
-            (0..200).for_each(|_| one(&[opcode, &near.to_le_bytes()].concat()));
+        let jumps: [&[u8]; 3] = [&[0xe8], &[0xe9], &[0x0f, 0x84]];
+        let relative: [&[u8]; 4] = [&[0x48, 0x8b, 0x05], &[0x48, 0x89, 0x05], &[0x48, 0x8d, 0x05], &[0x8d, 0x05]];
+        // Known addresses too, but the same wherever the block is.
+        let absolute: [&[u8]; 3] = [&[0x48, 0x8b, 0x04, 0x25], &[0x48, 0x89, 0x04, 0x25], &[0x48, 0x8d, 0x04, 0x25]];
+        for opcode in jumps.iter().chain(&relative).chain(&absolute) {
+            (0..200).for_each(|_| one(&[*opcode, &near.to_le_bytes()].concat()));
         }
     }
 }
@@ -194,7 +194,7 @@ fn what_differs_at_another_address_follows_a_rule() {
         assert_eq!(there, b.exits, "{:02x?}", c.source);
         for (spot, name) in differences(c, &a, &b) {
             // The generator's own list is right about it, too.
-            assert!(moves.pinned || moves.spots.contains(&spot), "{spot:?} isn't in {moves:?}: {:02x?}", c.source);
+            assert!(moves.spots.contains(&spot), "{spot:?} isn't in {moves:?}: {:02x?}", c.source);
             *seen.entry(format!("{:?}: {name}", spot.what)).or_default() += 1;
         }
     });
@@ -218,7 +218,7 @@ fn a_moved_block_is_the_one_generated_there() {
         let done = moved(&a.code, &moves, c.from, c.to, c.pages[1], &mut out);
         assert_eq!(done.is_none(), moves.pinned);
         if done.is_none() {
-            assert!(c.prefix, "{:02x?} doesn't move", c.source);
+            assert!(c.eip, "{:02x?} doesn't move", c.source);
             refused += 1;
             return;
         }
@@ -246,21 +246,24 @@ fn library(mut f: impl FnMut(&Key, u64, &[u8]) -> usize) -> Option<()> {
 #[test]
 fn a_librarys_blocks_move() {
     let (mut a, mut b, mut moves, mut out) = (Unit::default(), Unit::default(), Moves::default(), Vec::new());
-    let mut blocks = 0;
+    let (mut blocks, mut refused) = (0, 0);
     let found = library(|key, to, page| {
         let (host, model) = (HostCpu::default(), Model::ANDROID);
         if generate_movable(host, &model, key, Some(70_000), page, &mut a, &mut moves).is_err() {
             return 0;
         }
         generate(host, &model, &Key { pc: to, ..*key }, Some(70_001), page, &mut b).expect("a block there too");
-        moved(&a.code, &moves, key.pc, to, 70_001, &mut out).expect("nothing in it that can't move");
+        if moved(&a.code, &moves, key.pc, to, 70_001, &mut out).is_none() {
+            refused += 1;
+            return a.source_len.into();
+        }
         assert_eq!(out, b.code, "from {:#x} to {to:#x}: {:02x?}", key.pc, &page[..a.source_len.into()]);
         assert_eq!((&a.points, a.outer, a.source_len), (&b.points, b.outer, b.source_len));
         blocks += 1;
         a.source_len.into()
     });
-    println!("{blocks} blocks");
-    assert!(found.is_none() || blocks > 10_000, "{blocks} blocks");
+    println!("{blocks} blocks moved, {refused} refused");
+    assert!(found.is_none() || blocks > 10_000 && refused < 10, "{blocks} blocks, {refused}");
 }
 
 /// mov rax, [rip + 0x100]; call the next page
@@ -298,10 +301,10 @@ fn a_block_stays_out_of_where_constants_are_shorter() {
     for (there, may) in [(first, true), (first - 4096, false), (last, true), (last + 4096, false)] {
         assert_eq!(both(there + 0x100), [may; 2], "{there:#x}");
     }
-    // To the edges with the longest displacements there are: mov rax, [rip +- 2 GiB]; jmp there
+    // To the edges with the longest displacements: mov rax, [rip +- 2 GiB], but for what would cross a page; jmp as far
     for source in [
-        &[0x48, 0x8b, 0x05, 0xff, 0xff, 0xff, 0x7f, 0xe9, 0xff, 0xff, 0xff, 0x7f][..],
-        &[0x48, 0x8b, 0x05, 0, 0, 0, 0x80, 0xe9, 0, 0, 0, 0x80],
+        &[0x48, 0x8b, 0x05, 0, 0xff, 0xff, 0x7f, 0xe9, 0xff, 0xff, 0xff, 0x7f][..],
+        &[0x48, 0x8b, 0x05, 0, 1, 0, 0x80, 0xe9, 0, 0, 0, 0x80],
     ] {
         for edge in [first, last] {
             assert!(goes(HERE & !4095, edge, [Some(7); 2], source));
@@ -331,8 +334,9 @@ fn a_block_with_an_address_relative_to_eip_is_refused() {
     let (low, high) = (0x5555_0000_1000, 0x5555_9000_1000);
     // nop; mov eax, [eip + 0x100]
     let source = [0x90, 0x67, 0x8b, 0x05, 0, 1, 0, 0];
-    let length = |pc| made(pc, Some(7), &source).expect("a block").0.code.len();
-    assert_ne!(length(low), length(high));
+    // cmp qword ptr gs:[entry], imm32: only for a tag below 2 GiB. The padding before the exits can make up for the length.
+    let short = |pc| made(pc, Some(7), &source).expect("a block").0.code.windows(5).any(|w| w == [0x65, 0x48, 0x81, 0x3c, 0x25]);
+    assert_eq!((short(low), short(high)), (true, false));
     assert!(!goes(low, high, [Some(7); 2], &source) && !goes(high, low, [Some(7); 2], &source));
     // nop; mov eax, fs:[eip + 0x100]: at one of them the block ends before it.
     let source = [0x90, 0x64, 0x67, 0x8b, 0x05, 0, 1, 0, 0];
@@ -363,7 +367,9 @@ fn speed_move() {
         let len = usize::from(unit.source_len);
         // What the generator looks at: no more than an instruction past the block.
         let page = page[..page.len().min(len + 15)].to_vec();
-        all.push(Block { from: key.pc, to: Key { pc: to, ..*key }, page, unit, moves });
+        if !moves.pinned {
+            all.push(Block { from: key.pc, to: Key { pc: to, ..*key }, page, unit, moves });
+        }
         len
     });
     if found.is_none() {

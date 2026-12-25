@@ -342,7 +342,7 @@ fn translate(
     out.exits.clear();
     out.points.clear();
     if let Some(m) = &mut moves {
-        m.begin(key, page, &block, unknown, source);
+        m.begin(model, key, page, &block, unknown, source);
     }
     counts.blocks += 1;
     counts.instructions += block.len() as u64;
