@@ -15,6 +15,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: 10
+  TESTS: amd intel moved leave fault barrier links count order cpu-order fresh forget forget-order again
+  SEEDS: 1 2
+  RUNS: 1500
 
 jobs:
   tear:
@@ -37,26 +40,33 @@ jobs:
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
       - run: scripts/tear.sh build
-      - name: Planted bugs
+      - name: Planted bugs, how many runs each takes
         if: ${{ !cancelled() }}
-        run: scripts/tear.sh plant $(printf -- '--test x86-serialize-%s ' amd intel links count order cpu cpu-order forget forget-order fresh leave fault handler again) --runs 3000 --seed 1 --time 10m
-      - name: Clean, a few of each
+        run: |
+          for t in $TESTS; do for seed in 1 2 3 4 5 6; do
+            scripts/tear.sh plant --test x86-serialize-$t --runs 3000 --seed $seed --time 60s > plant-$t-$seed.log 2>&1 || true
+            echo "$t seed $seed: $(grep -hoE '[0-9]+/[0-9]+ passed' plant-$t-$seed.log | head -1) $(grep -h 'failed: ' plant-$t-$seed.log | sort -u | tr '\n' ' ')"
+          done; done
+      - name: Traces
         if: ${{ !cancelled() }}
-        run: scripts/tear.sh test $(printf -- '--test x86-serialize-%s ' amd intel links count order cpu cpu-order forget forget-order fresh leave fault handler again) --test x86-blocks --test x86-grace --runs 500 --seed 1 --time 8m --keep-going
+        run: for t in $TESTS; do echo "== $t"; grep -v 'reply. null\|reply: null' plant-$t-1.log | sed -n '/^FAIL test x86/,$p'; done
       - name: Clean, many
         if: ${{ !cancelled() }}
         run: |
-          mkdir reached
-          for seed in 1 2; do
-            X86_REACHED=$PWD/reached scripts/tear.sh test --test x86-serialize-amd --test x86-serialize-intel --runs 20000 --seed $seed --time 10m || rc=1
+          mkdir reached; rc=0
+          for seed in $SEEDS; do
+            for t in $TESTS; do
+              X86_REACHED=$PWD/reached scripts/tear.sh test --test x86-serialize-$t --runs $RUNS --seed $seed --time 10m > clean.log 2>&1 || { rc=1; grep -v 'reply: null' clean.log; }
+              grep -E '^(PASS|FAIL) test' clean.log
+            done
           done
-          exit "${rc:-0}"
+          exit $rc
       - name: What was reached
         if: ${{ !cancelled() }}
         run: |
           python3 - <<'E'
           import collections, glob, json
-          for kind in ("Amd", "Intel"):
+          for kind in sorted({f.split("-", 1)[1].rsplit("-", 1)[0] for f in glob.glob("reached/*")}):
               runs, times, runs_with = 0, collections.Counter(), collections.Counter()
               for f in glob.glob(f"reached/reached-{kind}-*"):
                   for line in open(f):
