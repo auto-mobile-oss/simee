@@ -215,9 +215,9 @@ impl Shape {
         if s.reg_is.how == Use::None {
             s.reg = raw.modrm >> 3 & 7;
         }
-        if raw.is_memory() && s.rm_is != NONE {
+        if let Some(m) = insn.mem().filter(|_| s.rm_is != NONE) {
             let size = u16::from(s.rm_is.size);
-            let place = Place::new(&insn.mem()?).filter(|p| p.fits(size))?;
+            let place = Place::new(&m).filter(|p| p.fits(size))?;
             s.memory = Some((place, Access { write: s.rm_is.how.writes(), size }));
         }
         s.encodes(raw).then_some(s)
@@ -369,7 +369,9 @@ impl Shape {
         // A mandatory prefix, or a feature the model lacks, makes these other instructions: go by the name.
         match insn.op() {
             // endbr64 without CET, the long nops and the prefetches.
-            Op::Nop | Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 | Op::Prefetchw => self.kind = Kind::Nop,
+            Op::Nop | Op::Reservednop | Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 | Op::Prefetchw => {
+                self.kind = Kind::Nop
+            }
             Op::Lfence | Op::Mfence | Op::Sfence => {}
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
             Op::Popcnt => {
