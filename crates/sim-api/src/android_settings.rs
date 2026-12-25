@@ -36,6 +36,8 @@ pub(crate) enum Plan {
     AppearanceRead,
     Privacy(PrivacyCall),
     ContentSize(FontSize),
+    /// No size: the one in force, nothing set.
+    ContentSizeRead,
     Display(Display),
     Accessibility(sim_core::accessibility::Request),
     AccessibilityReset,
@@ -67,10 +69,10 @@ pub(crate) fn parse(method: &str, p: &Value) -> Result<Plan, String> {
             let (service, package) = (service.to_owned(), sim_android::apps::package_name(bundle)?.to_owned());
             Plan::Privacy(PrivacyCall { action, service, package })
         }
-        "content_size" => {
-            let size = p.get("size").filter(|v| !v.is_null()).ok_or("missing parameter `size`")?;
-            Plan::ContentSize(FontSize::parse(&size.as_str().map_or_else(|| size.to_string(), str::to_owned))?)
-        }
+        "content_size" => match p.get("size").filter(|v| !v.is_null()) {
+            Some(size) => Plan::ContentSize(FontSize::parse(&size.as_str().map_or_else(|| size.to_string(), str::to_owned))?),
+            None => Plan::ContentSizeRead,
+        },
         "display_density" => {
             let dpi = match p.get("dpi").filter(|v| !v.is_null()) {
                 Some(v) => Some(v.as_u64().ok_or_else(|| format!("`dpi` must be a whole number, not {v}"))?),
@@ -122,6 +124,20 @@ fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
     out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
 }
 
+/// `content_size`'s answer for the `scale` read (`None`: no setting) and the size `asked` for, if
+/// one was. The sizes that share a scale read back as one: the size asked for is the answer, else
+/// the smallest, and all of them are named so the collision is visible.
+fn text_size(asked: Option<&str>, scale: Option<f64>, ran: &[String]) -> Value {
+    let in_force = scale.unwrap_or(settings::DEFAULT_FONT_SCALE);
+    let size = asked.or_else(|| settings::size_of_scale(in_force));
+    let mut out = json!({"size": size, "font_scale": scale, "commands": ran});
+    let same = settings::sizes_of_scale(in_force);
+    if same.len() > 1 {
+        out["shared_scale_with"] = json!(same);
+    }
+    out
+}
+
 /// Carries out a [`Plan`] and reads back what it set.
 pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Value, String> {
     let mut ran = Vec::new();
@@ -147,16 +163,11 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Va
             if (in_force - size.scale()).abs() > 1e-6 {
                 return Err(format!("font_scale reads {in_force} after setting {}", size.scale()));
             }
-            // The sizes that share a scale read back as one: the size asked for is the answer, and the
-            // others are named so the collision is visible.
-            let same = settings::sizes_of_scale(in_force);
-            let shared: Vec<&str> = if same.len() > 1 { same } else { Vec::new() };
-            let size = size.name().or_else(|| settings::size_of_scale(in_force));
-            let mut out = json!({"size": size, "font_scale": scale, "commands": ran});
-            if !shared.is_empty() {
-                out["shared_scale_with"] = json!(shared);
-            }
-            Ok(out)
+            Ok(text_size(size.name(), scale, &ran))
+        }
+        Plan::ContentSizeRead => {
+            let scale = settings::parse_font_scale(&read(sh, &settings::font_scale_get())?)?;
+            Ok(text_size(None, scale, &ran))
         }
         Plan::Display(want) => {
             for cmd in want.commands() {
@@ -461,7 +472,15 @@ mod tests {
         let reset = go(&g, "content_size", json!({"size": "reset"})).expect("reset");
         assert_eq!(reset, json!({"size": "large", "font_scale": null, "commands": ["settings delete system font_scale"]}));
         assert!(parse("content_size", &json!({"size": 12})).expect_err("12").starts_with("unknown size `12`"));
-        assert_eq!(parse("content_size", &json!({})), Err("missing parameter `size`".into()));
+        // No size is a read of the one in force, nothing set.
+        assert_eq!(parse("content_size", &json!({})), Ok(Plan::ContentSizeRead));
+        assert_eq!(go(&g, "content_size", json!({})), Ok(json!({"size": "large", "font_scale": null, "commands": []})));
+        go(&g, "content_size", json!({"size": 11})).expect("11");
+        g.log.borrow_mut().clear();
+        let read = go(&g, "content_size", json!({})).expect("a read");
+        assert_eq!((&read["font_scale"], &read["size"]), (&json!(2.0), &json!("accessibility-large")), "{read}");
+        assert_eq!(read["shared_scale_with"].as_array().map(Vec::len), Some(4), "{read}");
+        assert_eq!(*g.log.borrow(), ["settings get system font_scale"], "a read runs no set");
         let inert = Guest { inert: true, ..guest() };
         assert_eq!(go(&inert, "content_size", json!({"size": "small"})), Err("font_scale reads 1 after setting 0.85".into()));
     }

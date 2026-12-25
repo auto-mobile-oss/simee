@@ -201,7 +201,9 @@ fn slices(trace: &Trace) -> (Vec<Slice>, u64) {
                 stack.push(out.len() as u32);
                 out.push(Slice {
                     tid: e.tid,
-                    main: e.tid.is_none() || e.tid == e.pid,
+                    // A track the trace says is a process's, not a thread's, isn't what the main thread
+                    // ran: a `signposts` record's lanes hold intervals open for minutes (#4858).
+                    main: e.tid == e.pid,
                     parent: stack.len().checked_sub(2).map(|i| stack[i]),
                     start: e.ts,
                     end: u64::MAX,
