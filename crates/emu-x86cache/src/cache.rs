@@ -421,7 +421,7 @@ impl Cache {
 
     /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
     /// many. Nobody has to stop for it, and what it did [`Cache::evict`] needn't do while everyone is stopped.
-    /// Meant for whoever published a block: say 32 at every 16th. That is one short hold of the lock at a time. Many in a row would keep the
+    /// Meant for whoever published a block: say 8 at every 4th. That is one short hold of the lock at a time. Many in a row would keep the
     /// others out as one long one does: who unlocks and locks again gets there before who has to wake up first.
     ///
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
