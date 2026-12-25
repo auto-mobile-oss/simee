@@ -99,9 +99,10 @@ impl Tlb {
     }
 
     /// The page for `va`, if the access may use it as it is ([`Needs::of_a_page`]).
-    #[inline]
+    ///
+    /// Always inline: a call that returns the page through memory is a fifth of what a question costs.
+    #[inline(always)]
     pub fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
-        // `Option`'s own functions make this a fifth slower.
         if let Some((leaf, size)) = self.leaf(va, pcid)
             && Needs::of_a_page(paging, access).met(leaf)
         {

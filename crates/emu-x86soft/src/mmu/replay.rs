@@ -290,7 +290,7 @@ trait Pages {
 }
 
 impl Pages for Tlb {
-    #[inline]
+    #[inline(always)]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
         self.find(va, pcid).filter(|page| usable(paging, *page, access))
     }
@@ -308,7 +308,7 @@ impl Pages for Tlb {
 struct Plain(tlb::Tlb);
 
 impl Pages for Plain {
-    #[inline]
+    #[inline(always)]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
         if let Some(page) = self.0.find(va, pcid)
             && usable(paging, page, access)
@@ -328,7 +328,7 @@ impl Pages for Plain {
 }
 
 impl Pages for tlb::Tlb {
-    #[inline]
+    #[inline(always)]
     fn usable(&mut self, va: u64, pcid: u16, paging: &Paging, access: Access) -> Option<Page> {
         tlb::Tlb::usable(self, va, pcid, paging, access)
     }
