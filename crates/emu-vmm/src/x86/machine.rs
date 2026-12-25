@@ -403,12 +403,13 @@ impl Timers {
 }
 
 #[cfg(hv_kvm_x86)]
-pub(crate) use run::{Host, start_with};
+pub(crate) use run::{Host, start_on};
 #[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
 /// The machine on a hypervisor backend.
-#[cfg(hv_x86)]
+#[cfg(any(hv_x86, test))]
+#[cfg_attr(not(hv_x86), allow(dead_code))]
 mod run {
     use std::sync::{Arc, OnceLock, Weak};
     use std::thread::JoinHandle;
@@ -419,12 +420,12 @@ mod run {
 
     use super::{Board, Timers, load};
     use crate::clock::GuestClock;
-    use crate::hv::Hypervisor;
+    use crate::hv::x86::Hypervisor;
     use crate::vcpu::{Cpus, StopReason};
     use crate::x86::acpi::AcpiConfig;
     use crate::x86::boot::ram_regions;
     use crate::x86::layout::HighWindow;
-    use crate::x86::pio::{ClockNanos, GuestNanos, PioBus};
+    use crate::x86::pio::PioBus;
 
     /// What to boot.
     pub struct X86Config {
@@ -467,6 +468,12 @@ mod run {
         /// Each vCPU's exit counters, by name.
         pub fn exits(&self) -> Vec<Vec<(&'static str, u64)>> {
             self.cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect()
+        }
+
+        /// What the backend did for this guest, in a line for `-verbose`.
+        #[cfg(hv_kvm_x86)]
+        pub fn summary(&self) -> Option<String> {
+            self.hv.summary()
         }
 
         /// Doorbell stores completed in the kernel.
@@ -525,8 +532,9 @@ mod run {
     }
 
     /// Builds the machine `cfg` describes and starts its vCPUs.
+    #[cfg(hv_x86)]
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
-        start_with(cfg, |_, _| Ok(()))
+        start_on(Hypervisor::new(cfg.cpus)?, cfg, |_, _| Ok(()))
     }
 
     /// What a device needs of the machine it joins. On Windows nothing joins one yet.
@@ -538,9 +546,13 @@ mod run {
         pub(crate) high: Option<HighWindow>,
     }
 
-    /// [`start`], with `attach` adding devices to the board before the vCPUs run.
-    pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Host) -> anyhow::Result<()>) -> anyhow::Result<Running> {
-        let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
+    /// [`start`] on `hv`, with `attach` adding devices to the board before the vCPUs run.
+    pub(crate) fn start_on(
+        hv: Hypervisor,
+        cfg: X86Config,
+        attach: impl FnOnce(&mut Board, &Host) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Running> {
+        let hv = Arc::new(hv);
         let high = cfg.high_window.then(|| HighWindow::above(cfg.ram, hv.guest_phys_bits())).transpose()?;
         let ram = Arc::new(guest_ram(cfg.ram)?);
         hv.map_ram(&ram).context("mapping guest RAM")?;
@@ -554,7 +566,7 @@ mod run {
         cfg.clock.unbind();
         #[cfg(hv_kvm_x86)]
         hv.use_clock(&cfg.clock);
-        let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::new(cfg.clock));
+        let time = hv.board_time(cfg.clock);
         // Power-off and reset reach the vCPUs, which exist only once the buses are built.
         let stop_to: Arc<OnceLock<Weak<Cpus>>> = Arc::default();
         let power = {
@@ -756,6 +768,190 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+        }
+    }
+
+    /// The machine from start to stop with a guest of a few instructions, on a backend that needs nothing of the host.
+    mod on_any_host {
+        use std::sync::mpsc::{Receiver, channel};
+
+        use super::super::run::{Running, X86Config, start_on};
+        use super::*;
+        use crate::hv::x86::Hypervisor;
+        use crate::vcpu::StopReason;
+        use crate::x86::layout::SLP_TYP_S5;
+        use crate::x86::pm::{SLP_EN, SLP_TYP_SHIFT};
+
+        struct Bytes(std::sync::mpsc::Sender<u8>);
+
+        impl Write for Bytes {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                for byte in b {
+                    let _ = self.0.send(*byte);
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn boot(hv: Hypervisor, cpus: u32, code: &[u8]) -> (Running, Receiver<u8>) {
+            let mut kernel = bzimage(0x1000);
+            let entry = 512 * 32 + 0x200;
+            kernel[entry..entry + code.len()].copy_from_slice(code);
+            let (tx, rx) = channel();
+            let cfg = X86Config {
+                kernel,
+                initrd: None,
+                cmdline: String::new(),
+                ram: 64 << 20,
+                cpus,
+                high_window: false,
+                acpi: Vec::new(),
+                console: Box::new(Bytes(tx)),
+                clock: Default::default(),
+            };
+            (start_on(hv, cfg, |_, _| Ok(())).expect("start"), rx)
+        }
+
+        /// mov dx, `port`; mov al, `value`; out dx, al
+        fn out8(port: u16, value: u8) -> Vec<u8> {
+            let [low, high] = port.to_le_bytes();
+            vec![0x66, 0xba, low, high, 0xb0, value, 0xee]
+        }
+
+        /// mov dx, `port`; in al, dx
+        fn in8(port: u16) -> Vec<u8> {
+            let [low, high] = port.to_le_bytes();
+            vec![0x66, 0xba, low, high, 0xec]
+        }
+
+        /// Says "k" on COM1, which it has from the UART's scratch register, and stops by `end`.
+        fn guest(end: &[u8]) -> Vec<u8> {
+            // The scratch register reads as it was written, with AL changed in between.
+            let echo = [out8(COM1 + 7, b'k'), vec![0xb0, 0], in8(COM1 + 7), vec![0x66, 0xba, 0xf8, 0x03, 0xee]].concat();
+            // hlt; jmp to the hlt
+            [&echo[..], &out8(COM1, b'\n'), end, &[0xf4, 0xeb, 0xfd]].concat()
+        }
+
+        #[test]
+        fn a_guest_uses_the_port_bus_and_each_way_it_ends_is_told() {
+            let s5 = (SLP_EN | u16::from(SLP_TYP_S5) << SLP_TYP_SHIFT).to_le_bytes();
+            let [low, high] = PM1A_CNT.to_le_bytes();
+            let ways: [(&str, Vec<u8>, Option<StopReason>); 4] = [
+                // mov dx, PM1A_CNT; mov ax, s5; out dx, ax
+                ("ACPI S5", vec![0x66, 0xba, low, high, 0x66, 0xb8, s5[0], s5[1], 0x66, 0xef], Some(StopReason::PowerOff)),
+                ("the reset port", out8(RESET_PORT, 6), Some(StopReason::Reset)),
+                ("a triple fault", vec![0x0f, 0x0b], None),
+                ("a stop from the host", Vec::new(), Some(StopReason::Requested)),
+            ];
+            let backends: [fn() -> Hypervisor; 2] = [
+                || Hypervisor::Stub(Default::default()),
+                || Hypervisor::Soft(Arc::new(crate::hv::soft_x86::Hypervisor::new(1, crate::hv::soft_x86::Engine::Interpret))),
+            ];
+            for ((way, end, want), backend) in ways.iter().flat_map(|way| backends.map(|b| (way.clone(), b))) {
+                let (running, console) = boot(backend(), 1, &guest(&end));
+                let said: Vec<u8> = (0..2).map(|_| console.recv_timeout(Duration::from_secs(10)).expect(way)).collect();
+                assert_eq!(said, b"k\n", "{way}");
+                if want != Some(StopReason::Requested) {
+                    assert!(running.wait_stop(Duration::from_secs(10)).is_some(), "{way}: still running");
+                }
+                let exits = running.exits();
+                let count = |name: &str| exits[0].iter().find(|(n, _)| *n == name).map(|(_, count)| *count);
+                assert!(count("pio_write") >= Some(3) && count("pio_read") == Some(1), "{way}: {exits:?}");
+                let asked = Instant::now();
+                let reason = running.stop(StopReason::Requested);
+                assert!(asked.elapsed() < Duration::from_secs(5), "{way}: took {:?} to stop", asked.elapsed());
+                match want {
+                    Some(want) => assert_eq!(reason, want, "{way}"),
+                    None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
+                }
+            }
+        }
+
+        /// The second CPU's first instructions are 16-bit ones in the page its startup IPI names (SDM 3A, 11.4.4).
+        #[test]
+        fn a_guest_starts_its_second_cpu() {
+            use crate::hv::soft_x86::{Engine, Hypervisor as Soft};
+            const PAGE: u32 = 0x8000;
+            // mov dx, 0x3f8; mov al, "2"; out dx, al; mov al, "\n"; out dx, al; hlt; jmp to the hlt
+            let second = [0xba, 0xf8, 0x03, 0xb0, b'2', 0xee, 0xb0, b'\n', 0xee, 0xf4, 0xeb, 0xfd];
+            // mov dword [at], value
+            let store = |at: u32, value: [u8; 4]| [&[0xc7, 0x04, 0x25][..], &at.to_le_bytes(), &value].concat();
+            // mov eax, the local APIC; mov dword [rax + register], value
+            let apic = |register: u32, value: u32| {
+                [&[0xb8, 0, 0, 0xe0, 0xfe, 0xc7, 0x80][..], &register.to_le_bytes(), &value.to_le_bytes()].concat()
+            };
+            let mut code: Vec<u8> = Vec::new();
+            for (at, word) in (PAGE..).step_by(4).zip(second.as_chunks().0) {
+                code.extend(store(at, *word));
+            }
+            // To the APIC with number 1: an INIT, then a startup IPI.
+            for (register, value) in [(0xf0, 0x1ff), (0x310, 1 << 24), (0x300, 0x4500), (0x300, 0x4600 | PAGE >> 12)] {
+                code.extend(apic(register, value));
+            }
+            code.extend([0xf4, 0xeb, 0xfd]);
+
+            let mut engines = vec![Engine::Interpret];
+            if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                engines.push(Engine::Translate);
+            }
+            for engine in engines {
+                let (running, console) = boot(Hypervisor::Soft(Arc::new(Soft::new(2, engine))), 2, &code);
+                assert_eq!(console.recv_timeout(Duration::from_secs(10)), Ok(b'2'), "{engine:?}");
+                assert_eq!(running.exits().len(), 2, "{engine:?}");
+                assert_eq!(running.stop(StopReason::Requested), StopReason::Requested, "{engine:?}");
+            }
+        }
+
+        /// The counter behind the guest's TSC, moved by hand.
+        #[derive(Default)]
+        struct Counter(std::sync::atomic::AtomicU64);
+
+        impl emu_x86soft::Clock for Counter {
+            fn now(&self) -> Option<u64> {
+                Some(self.0.load(Ordering::SeqCst))
+            }
+        }
+
+        /// Linux compares the two about twice a second, and does without the TSC once they disagree by a fraction of a
+        /// millisecond (#4830).
+        #[test]
+        fn a_guest_sees_its_hpet_and_its_tsc_go_at_one_rate() {
+            use crate::hv::soft_x86::{Engine, Hypervisor as Soft};
+            // mov eax, 0xfed00000; mov dword [rax + 0x10], 1: the HPET counts.
+            let enable = [0xb8, 0, 0, 0xd0, 0xfe, 0xc7, 0x40, 0x10, 1, 0, 0, 0];
+            // mov ebx, [rax + 0xf0]; rdtsc; mov ecx, eax. Then for EBX and for ECX, its four bytes to COM1's console:
+            // mov dx, 0x3f8; mov eax, reg; (out dx, al; shr eax, 8) x 4
+            let read = [0xb8, 0, 0, 0xd0, 0xfe, 0x8b, 0x98, 0xf0, 0, 0, 0, 0x0f, 0x31, 0x89, 0xc1, 0x66, 0xba, 0xf8, 0x03];
+            let say = |mov: [u8; 2]| [&mov[..], &[0xee, 0xc1, 0xe8, 8].repeat(4)].concat();
+            // Waits for a 1 in COM1's scratch register: in al, dx; cmp al, 1; jne to the in
+            let wait = [&in8(COM1 + 7)[..], &[0x3c, 1, 0x75, 0xfb]].concat();
+            let look = [&read[..], &say([0x89, 0xd8]), &say([0x89, 0xc8]), &out8(COM1, b'\n')].concat();
+            let code = [&enable[..], &look, &wait, &look, &[0xf4, 0xeb, 0xfd]].concat();
+
+            let counter = Arc::new(Counter::default());
+            let soft = Soft::with_clock(1, Engine::Interpret, counter.clone());
+            let (running, console) = boot(Hypervisor::Soft(Arc::new(soft)), 1, &code);
+            let word = || {
+                let bytes = [(); 4].map(|()| console.recv_timeout(Duration::from_secs(10)).expect("a byte"));
+                u64::from(u32::from_le_bytes(bytes))
+            };
+            let look = || {
+                let read = (word(), word());
+                assert_eq!(console.recv_timeout(Duration::from_secs(10)), Ok(b'\n'));
+                read
+            };
+            let before = look();
+            let hz = emu_x86soft::tsc_hz();
+            counter.0.fetch_add(hz / 2, Ordering::SeqCst);
+            running.uart.write(COM1 + 7, &[1]);
+            let after = look();
+            assert_eq!(after.1 - before.1, hz / 2, "the TSC counted half a second");
+            let off = (after.0 - before.0).abs_diff(50_000_000);
+            assert!(off <= 1, "and the HPET {off} ticks of 10 ns more or less");
+            running.stop(StopReason::Requested);
         }
     }
 
