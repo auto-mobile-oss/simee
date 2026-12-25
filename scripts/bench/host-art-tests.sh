@@ -129,6 +129,16 @@ suite_ok() {
   [ -n "$line" ] && [ "$(field failed "$line")" = 0 ] && echo "$line"
 }
 
+# suite_failed ARM LOG: the run counts as failed, and the arm's first failure shows what it said.
+FAILED_ARMS=""
+suite_failed() {
+  RUN_S=failed RUN_MS=failed
+  case $FAILED_ARMS in *"[$1]"*) return ;; *) ;; esac
+  FAILED_ARMS+="[$1]"
+  bench_log "$1: the suite failed; the end of its output:"
+  tail -25 "$2" | cut -c1-300 >&2
+}
+
 # One fresh host ART process per run; sets RUN_S (wall, s) and RUN_MS (tests alone).
 host_run() {
   local t0 outp
@@ -138,7 +148,7 @@ host_run() {
   RUN_MS=$(field ms "$(suite_ok "$outp")")
   [ -n "$RUN_MS" ] || {
     echo "$outp" >>"$BENCH_WORK/host-art.log"
-    RUN_S=failed RUN_MS=failed
+    suite_failed "host ART" "$BENCH_WORK/host-art.log"
   }
 }
 # One fresh app_process on the device per run.
@@ -150,7 +160,7 @@ emu_run() {
   RUN_MS=$(field ms "$(suite_ok "$outp")")
   [ -n "$RUN_MS" ] || {
     echo "$outp" >>"$BENCH_WORK/emu.log"
-    RUN_S=failed RUN_MS=failed
+    suite_failed emu "$BENCH_WORK/emu.log"
   }
 }
 # record ARM FIRST_S: the round's samples from RUNS_S and RUNS_MS.
@@ -218,3 +228,4 @@ for BENCH_ROUND in $(seq 1 "$([ "$BENCH_QUICK" = 1 ] && echo 1 || echo "$BENCH_R
   bench_checkpoint "host ART,emu"
 done
 bench_finish "host ART,emu" "Image: $IMAGE_DIR (${build:-unknown}); the same 18-test dex (scripts/bench/host-art-tests/Suite.java) on R8's host ART 15 with layoutlib 15.0.1 and on emu ($cores vCPUs, $ram MB, warm boots after an unmeasured first boot, app_process). $runs fresh processes per arm and round."
+[ -z "$FAILED_ARMS" ] || bench_die "the suite failed on: $FAILED_ARMS"
