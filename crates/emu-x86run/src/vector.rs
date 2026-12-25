@@ -25,8 +25,8 @@ const RET: u8 = 0xc3;
 
 /// Runs SSE, MMX and x87 instructions for one vCPU: the body of `emu_x86interp::Env::vector`.
 ///
-/// It uses the thread's own x87 registers, so an [`Area`](crate::Area) that may have the guest's in them has to be asked for its
-/// state first ([`Area::state`](crate::Area::state)), which the interpreter's caller does anyway.
+/// It uses the thread's own x87 registers and leaves them as a program expects them, as an [`Area`](crate::Area) does between two
+/// runs, so the two can take turns.
 #[derive(Debug)]
 pub struct Vector {
     code: CodeMemory,
@@ -300,11 +300,4 @@ pub(crate) fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
         regs[libc::REG_RIP as usize] = (&raw const simee_x86run_vector_ret).addr() as i64;
     }
     raised
-}
-
-/// The x87's pointers to its last instruction and operand after translated code. When that ran one, they are host
-/// addresses, which a guest must not see, and there is no telling the guest's: they become 0, which is also what an AMD CPU
-/// saves while no exception is pending (AMD APM volume 5, FXSAVE). `before` is what the state had, `after` what the CPU has.
-pub(crate) fn pointers(before: &[u8; 512], after: &[u8; 512]) -> [u8; 18] {
-    if before[8..16] == after[8..16] { std::array::from_fn(|i| before[6 + i]) } else { [0; 18] }
 }
