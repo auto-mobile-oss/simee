@@ -28,16 +28,9 @@ impl Code<'_> {
 
     /// A device stored there, and nobody has told the guest yet. The length may be the guest's.
     pub fn ram_written(&self, at: u64, len: u64) {
-        let stored = |at, len| {
+        for (at, len) in self.inner.memory.overlap(at, len) {
             let removed = self.store(at, len, || ());
-            if !removed.gone().is_empty() {
-                self.settle(&removed, None);
-            }
-        };
-        // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
-        if self.inner.memory.is_ram(at, len) {
-            return stored(at, len);
+            self.settle(&removed, None);
         }
-        self.inner.memory.overlap(at, len).into_iter().for_each(|(at, len)| stored(at, len));
     }
 }

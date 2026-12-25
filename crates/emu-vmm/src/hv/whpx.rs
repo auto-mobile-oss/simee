@@ -160,8 +160,7 @@ struct WhpxInject {
 }
 
 impl Inject for WhpxInject {
-    /// Always yes: WHPX doesn't say whether a CPU took it.
-    fn inject(&self, irq: inject::Interrupt) -> bool {
+    fn inject(&self, irq: inject::Interrupt) {
         let delivery = match irq.delivery {
             inject::Delivery::Fixed => emu_whpx::Delivery::Fixed,
             inject::Delivery::LowestPriority => emu_whpx::Delivery::LowestPriority,
@@ -171,7 +170,7 @@ impl Inject for WhpxInject {
                 if self.dropped.fetch_add(1, Ordering::Relaxed) == 0 {
                     eprintln!("emu: an interrupt with delivery mode {other:?} has no WHPX delivery; dropped");
                 }
-                return true;
+                return;
             }
         };
         let i =
@@ -181,7 +180,6 @@ impl Inject for WhpxInject {
         {
             eprintln!("emu: vector {:#x}: {e}", irq.vector);
         }
-        true
     }
 }
 

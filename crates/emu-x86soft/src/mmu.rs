@@ -490,7 +490,7 @@ impl<'a> Bus<'a> {
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
         // Blocks come from RAM alone (`Vcpu::make`).
-        let Some(code) = self.code.filter(|_| self.memory.is_ram_page(at)) else { return write() };
+        let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
         if !removed.gone().is_empty() {
             self.taken_away(&removed);

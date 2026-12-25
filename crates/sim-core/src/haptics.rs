@@ -24,6 +24,10 @@
 //!   2000, opPkg: com.example.app, reason: ...`. The time is to the second; amplitudes are 1 to 255
 //!   (-1 the default).
 //!
+//! From API 35 the service also collapses a run of the same vibration (one caller, one effect, close
+//! together) that has left the recent list: it prints the run's first, `-> Skipping 98 aggregated
+//! entries, latest:`, and its last. [`Event::collapsed_before`] carries that count.
+//!
 //! Times are the guest's local clock. A recording starts at a [`Mark`] (the guest's `date`), and
 //! each event's `at_ms` is its time since then.
 
@@ -107,6 +111,9 @@ pub struct Event {
     pub package: Option<String>,
     pub uid: Option<u32>,
     pub reason: Option<String>,
+    /// How many vibrations like this one the service dropped from its history between the event
+    /// printed before it and this one, keeping only their number.
+    pub collapsed_before: u64,
 }
 
 impl Event {
@@ -152,6 +159,9 @@ impl Event {
             if let Some(value) = value {
                 o.insert(key.into(), value);
             }
+        }
+        if self.collapsed_before > 0 {
+            o.insert("collapsed_before".into(), json!(self.collapsed_before));
         }
         v
     }
@@ -281,6 +291,8 @@ pub fn parse_dump(out: &str) -> Parsed {
     let mut parsed = Parsed::default();
     // The indent of the `... vibrations:` header whose lines we are under.
     let mut section: Option<usize> = None;
+    // The count of a `-> Skipping` line, for the event printed after it.
+    let mut collapsed = 0;
     for raw in out.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -290,6 +302,10 @@ pub fn parse_dump(out: &str) -> Parsed {
         if section.is_some_and(|h| indent <= h) {
             section = None;
         }
+        if let Some(n) = skipped(line) {
+            collapsed = n;
+            continue;
+        }
         let event = if let Some(rest) = line.strip_prefix("startTime: ") {
             legacy(rest)
         } else if let Some(rest) = line.strip_prefix("createTime: ") {
@@ -297,7 +313,9 @@ pub fn parse_dump(out: &str) -> Parsed {
         } else {
             recent(line)
         };
-        if let Some(e) = event {
+        let collapsed_before = std::mem::take(&mut collapsed);
+        if let Some(mut e) = event {
+            e.collapsed_before = collapsed_before;
             parsed.events.push(e);
             continue;
         }
@@ -316,6 +334,11 @@ pub fn parse_dump(out: &str) -> Parsed {
         }
     }
     parsed
+}
+
+/// The count in `-> Skipping 98 aggregated entries, latest:`.
+fn skipped(line: &str) -> Option<u64> {
+    line.strip_prefix("-> Skipping ")?.split_once(" aggregated entries")?.0.parse().ok()
 }
 
 /// A line that starts the way a vibration record does in some format.
@@ -346,6 +369,7 @@ fn blank(time: &str, stamp: Stamp) -> Event {
         package: None,
         uid: None,
         reason: None,
+        collapsed_before: 0,
     }
 }
 
@@ -660,6 +684,27 @@ mod tests {
     const API30: &str = include_str!("../testdata/dumpsys-vibrator-api30.txt");
     const API34: &str = include_str!("../testdata/dumpsys-vibrator-manager-api34.txt");
     const API36: &str = include_str!("../testdata/dumpsys-vibrator-manager-api36.txt");
+    /// 25 vibrations of 25 ms, then 22 of 10 ms, on an API 35 emulator (cut to those).
+    const API35: &str = include_str!("../testdata/dumpsys-vibrator-manager-api35.txt");
+
+    #[test]
+    fn api35_a_collapsed_run_keeps_its_count_on_the_event_that_ends_it() {
+        let parsed = parse_dump(API35);
+        assert_eq!(parsed.unparsed, 0, "{:?}", parsed.unparsed_lines);
+        let run: Vec<&Event> = parsed.events.iter().filter(|e| e.reason.as_deref() == Some("e")).collect();
+        assert_eq!(run.iter().map(|e| e.collapsed_before).collect::<Vec<_>>(), [0, 23], "25 were sent");
+        assert_eq!(run[1].json(0)["collapsed_before"], 23);
+        assert!(run[0].json(0).get("collapsed_before").is_none(), "only where there is one");
+        assert!(parsed.events.iter().filter(|e| e.reason.as_deref() != Some("e")).all(|e| e.collapsed_before == 0));
+    }
+
+    #[test]
+    fn a_count_with_no_event_after_it_is_not_given_to_a_later_one() {
+        let row = "12-25 07:27:16.310 | effect | finished | usage: TOUCH | com.example.app (uid=1, deviceId=0) | played: Step=1ms(amplitude=1.00)";
+        let dump = format!("-> Skipping 7 aggregated entries, latest:\nTOUCH:\n{row}\n");
+        assert_eq!(parse(&dump)[0].collapsed_before, 0);
+        assert_eq!(skipped("-> Skipping many aggregated entries, latest:"), None);
+    }
 
     fn mark(s: &str) -> Mark {
         Mark::parse(s).expect("mark")

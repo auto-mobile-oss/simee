@@ -1,7 +1,7 @@
 name: x86 code that changes
 
 # This lane's branch only, dropped before a pull request. At most three jobs: the runners are shared. The pushed commit's message says
-# which: [plants] whether tests/coherence.rs finds the mistakes in x86-smc-plants, [tear] the models, and otherwise the tests, the speed
+# which: [suite] every test of the workspace as ci.yml runs it, [plants] whether tests/coherence.rs finds the mistakes in x86-smc-plants, [tear] the models, and otherwise the tests, the speed
 # and scripts/qemu/tcg-coherence.c in a real Linux guest.
 on:
   push:
@@ -16,11 +16,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
+  # All of tests/coherence.rs.
+  SIMEE_X86_FULL: 1
   CARGO_NET_RETRY: 10
 
 jobs:
   test:
-    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') && !contains(github.event.head_commit.message, '[suite]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -54,7 +56,7 @@ jobs:
           scripts/tear.sh plant --runs 2000 --seed 1 || rc=1
           exit "${rc:-0}"
   coherence:
-    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') && !contains(github.event.head_commit.message, '[suite]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -75,7 +77,7 @@ jobs:
   linux:
     # Three jobs at once with a soak beside them.
     needs: test
-    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') }}
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') && !contains(github.event.head_commit.message, '[eight]') && !contains(github.event.head_commit.message, '[suite]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -94,6 +96,47 @@ jobs:
           cp bin/x86_boot bin/x86_boot-check
           python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
           python3 -I .github/x86-smc-linux.py run bin/x86_boot "$RUNNER_TEMP/kernel-ranchu" bin/initramfs --seconds 10 kvm:2 soft:1 soft:2 soft:4 interpreter:2 check100:1 check100:2
+  # What ci.yml's `linux` job does, with the slowest of the translator's tests.
+  suite:
+    if: ${{ contains(github.event.head_commit.message, '[suite]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      NEXTEST_PROFILE: ci
+      RUST_BACKTRACE: short
+      SIMEE_REQUIRE_FFMPEG: "1"
+      SIMEE_X86_FULL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/rust-toolchain
+      - run: scripts/ci/apt-install.sh nasm mold
+      - run: dirname "$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg")" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/mold
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: |
+          lscpu | grep 'Model name'
+          cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
+      - if: ${{ !cancelled() }}
+        run: |
+          python3 -I - <<'END'
+          import xml.etree.ElementTree as ET
+          of = {}
+          for suite in ET.parse("target/nextest/ci/junit.xml").getroot():
+              if suite.get("name").startswith("simee-emu-x86soft"):
+                  for case in suite.iter("testcase"):
+                      again = len(case.findall("flakyFailure")) + len(case.findall("rerunFailure"))
+                      of.setdefault(suite.get("name").rpartition(":")[2], []).append((float(case.get("time")), case.get("name"), again))
+          for binary, tests in of.items():
+              print(f"{binary}: {len(tests)} tests, {sum(t for t, *_ in tests):.1f} s")
+              for time, name, again in sorted(tests, reverse=True)[:10]:
+                  print(f"  {time:7.2f} s  {name}{f', {again} tries more' if again else ''}")
+          END
   # Twice as many vCPUs as the runner has CPUs, so whoever waits for another waits long.
   eight:
     if: ${{ contains(github.event.head_commit.message, '[eight]') }}

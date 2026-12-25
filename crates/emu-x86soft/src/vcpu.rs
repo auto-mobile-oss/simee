@@ -385,7 +385,7 @@ impl<'a> Vcpu<'a> {
 
     fn stopped(&self, stop: Stop) -> End {
         self.shutdown(match stop {
-            Stop::Shutdown => "triple fault, one while delivering a double fault",
+            Stop::Shutdown => "a fault while delivering a double fault",
             Stop::Unsupported => "a task switch, or an instruction this CPU doesn't have",
         })
     }
