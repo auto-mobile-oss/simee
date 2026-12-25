@@ -26,6 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [soft]
+        cores: [4]
     env:
       # Accepts the Android SDK License for what `emu -provision` downloads, as software-mode.yml does.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
@@ -85,7 +86,7 @@ jobs:
           lscpu | grep 'Model name'
           # The same script with one vCPU and more time.
           sed -e 's/seq 1 900/seq 1 6000/; s/in 180 s/in 20 minutes/; s/timeout 20 /timeout 120 /; s/date +%s) + 60/date +%s) + 300/' \
-            -e 's/-port "$port" -profile/-port "$port" -cores 1 -profile/' \
+            -e 's/-port "$port" -profile/-port "$port" -cores ${{ matrix.cores }} -profile/' \
             -e 's/300; sleep 2/300; sleep 15/; s/^sleep 3$/sleep 30/; s/^sleep 1$/sleep 15/' -e 's/^export EMU_X86_BOARD=native$/export EMU_X86_BOARD=soft/' scripts/ci/x86-native-graphics.sh > soft.sh
           # The phone is long at "Phone is starting..." after sys.boot_completed: wait for the launcher and the data call.
           cat > settled.sh <<'EOF'
