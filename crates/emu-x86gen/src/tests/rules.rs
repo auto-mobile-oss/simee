@@ -191,7 +191,8 @@ pub fn check(unit: &Unit, key: &Key) {
                 Some(a) => (!writes(m.access()) || a.write) && at as u64 + size <= a.size,
             };
             let locked = i.has_lock_prefix() || i.mnemonic() == Mnemonic::Xchg;
-            let whole = if allowed.is_some_and(|a| a.page) { at as u64 % 64 + size <= 64 } else { size == 16 || at == 0 && aligned >= size };
+            let whole =
+                if allowed.is_some_and(|a| a.page) { at as u64 % 64 + size <= 64 } else { size == 16 || at == 0 && aligned >= size };
             rule!(!locked || whole, "a lock that may cross a line at {:#x}", i.ip());
             rule!(ok, "an access of {size} the check didn't allow at {:#x}: {allowed:?}", i.ip());
         }

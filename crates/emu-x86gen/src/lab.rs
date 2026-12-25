@@ -156,7 +156,13 @@ fn count(s: &mut Sums, r: &Record, n: u64) {
     s.add("0 blocks begun", n);
     s.add("0 instructions", n * u64::from(r.insns));
     let k = &r.kept;
-    for (what, by) in [("saved", k.saved), ("recoverable", k.recoverable), ("recomputed", k.recomputed), ("restored", k.restored), ("flagless polls", k.flagless)] {
+    for (what, by) in [
+        ("saved", k.saved),
+        ("recoverable", k.recoverable),
+        ("recomputed", k.recomputed),
+        ("restored", k.restored),
+        ("flagless polls", k.flagless),
+    ] {
         s.add(format!("0 flags {what}"), n * by);
     }
     for u in &r.all {

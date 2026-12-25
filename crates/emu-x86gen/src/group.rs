@@ -24,7 +24,7 @@ use crate::emit::{Address, Rm};
 use crate::flags::{Flags, save};
 use crate::flow::Flow;
 use crate::mem::{Access, Place};
-use crate::regs::{Home, RBP, RSP, SCRATCH, home};
+use crate::regs::{Home, RBP, RSP, SCRATCH, STACK, home};
 use crate::{Decoded, Gen, Tally, area};
 
 /// The root of constants.
@@ -248,7 +248,9 @@ pub(crate) fn used(block: &[Decoded]) -> (Vec<Used>, Values) {
         }
         let s = &d.shape;
         let in_area = |o: crate::alu::Operand, r: u8| o.how != How::None && matches!(r, 10 | 11 | 13);
-        if s.memory.is_none() && in_area(s.rm_is, s.rm) || matches!(s.kind, Kind::PushFlags | Kind::PopFlags | Kind::SwapGs | Kind::String { .. }) {
+        if s.memory.is_none() && in_area(s.rm_is, s.rm)
+            || matches!(s.kind, Kind::PushFlags | Kind::PopFlags | Kind::SwapGs | Kind::String { .. })
+        {
             clean = false;
         }
         values.step(at as u16, d);
@@ -278,7 +280,11 @@ pub(crate) fn groups(all: &[Used], limit: i64, early: bool, mixed: bool) -> Vec<
         let (lo, hi) = (u.off, u.off.wrapping_add(u.size.into()));
         let alone = u.root.is_none() || u.locked;
         let joins = |g: &&mut Group| {
-            !alone && g.root == u.root && (mixed || g.which == u.which) && g.hi.max(hi).wrapping_sub(g.lo.min(lo)) as u64 <= limit as u64 && (early || g.write || !u.write)
+            !alone
+                && g.root == u.root
+                && (mixed || g.which == u.which)
+                && g.hi.max(hi).wrapping_sub(g.lo.min(lo)) as u64 <= limit as u64
+                && (early || g.write || !u.write)
         };
         if let Some(g) = found.iter_mut().find(joins) {
             (g.lo, g.hi) = (g.lo.min(lo), g.hi.max(hi));
@@ -311,6 +317,8 @@ struct Shared {
     /// From the first byte to the last.
     span: u16,
     write: bool,
+    /// r10 has the distance of the host's page from the guest's, and each member is at its own operand's address and that much on.
+    far: bool,
     /// The word that keeps the address, for a member that finds something else in r10.
     slot: Option<u8>,
 }
@@ -320,8 +328,9 @@ struct Shared {
 struct Region {
     first: u16,
     last: u16,
-    /// Where the copy comes back, with the flags as they are there, and how far r10 is from the last access then.
-    back: Option<(u32, Flags, i32)>,
+    /// Where the copy comes back, with the flags as they are there. A number: r10 is that much below the address of a return's
+    /// access, which comes next.
+    back: Option<(u32, Flags, Option<i32>)>,
     mode: CodeMode,
 }
 
@@ -364,7 +373,9 @@ fn disturbs(d: &Decoded) -> bool {
         Kind::Lea => {
             away(s.reg)
                 || match s.memory {
-                    Some((Place::Other(sum), _)) => sum.segment.is_some() || sum.base.is_some_and(away) || sum.index.is_some_and(|(r, _)| away(r)),
+                    Some((Place::Other(sum), _)) => {
+                        sum.segment.is_some() || sum.base.is_some_and(away) || sum.index.is_some_and(|(r, _)| away(r))
+                    }
                     _ => s.reg_is.size == 2,
                 }
         }
@@ -373,7 +384,7 @@ fn disturbs(d: &Decoded) -> bool {
 }
 
 impl Plan {
-    pub fn new(block: &[Decoded]) -> Plan {
+    pub fn new(block: &[Decoded], far: bool) -> Plan {
         let mut plan = Plan::default();
         if block.iter().flat_map(places).nth(1).is_none() {
             return plan;
@@ -394,15 +405,22 @@ impl Plan {
             }
             let member = |m: u16| &all[usize::from(m)];
             // Something between one of them and the next changes r10: another check, or an instruction's own use.
-            let interrupted = g.members.windows(2).any(|m| {
-                m[1] != m[0] + 1 || (member(m[0]).at..member(m[1]).at).any(|i| disturbs(&block[usize::from(i)]))
-            });
+            let interrupted = g
+                .members
+                .windows(2)
+                .any(|m| m[1] != m[0] + 1 || (member(m[0]).at..member(m[1]).at).any(|i| disturbs(&block[usize::from(i)])));
+            let near = |m: &u16| {
+                let u = member(*m);
+                let d = &block[usize::from(u.at)];
+                !d.has_high() && places(d).nth(nth((*m).into()).into()).is_some_and(|(p, _)| p.near().is_some())
+            };
+            let far = far && g.members.iter().all(near);
             let slot = plan.shared.iter().filter(|s| s.slot.is_some()).count();
             if interrupted && slot == SLOTS {
                 continue;
             }
             let number = plan.shared.len() as u8;
-            plan.shared.push(Shared { span: (g.hi - g.lo) as u16, write: g.write, slot: interrupted.then_some(slot as u8 + 1) });
+            plan.shared.push(Shared { span: (g.hi - g.lo) as u16, write: g.write, far, slot: interrupted.then_some(slot as u8 + 1) });
             for (k, &m) in g.members.iter().enumerate() {
                 let role = Role { group: number, lead: k == 0, off: (member(m).off - g.lo) as i32 };
                 plan.roles.push((member(m).at, nth(m.into()), role));
@@ -465,7 +483,7 @@ impl Gen<'_> {
     }
 
     /// A member's operand, when it needs no check. Leaves the flags.
-    pub fn member(&mut self, role: Role) -> Option<Rm> {
+    pub fn member(&mut self, role: Role, own: Option<Rm>) -> Option<Rm> {
         if role.lead {
             return None;
         }
@@ -476,7 +494,11 @@ impl Gen<'_> {
             self.asm.load(SCRATCH, Rm::area(area::SPILL + 8 * usize::from(slot.unwrap_or(0))), 8);
             self.plan.holds = Some(role.group);
         }
-        Some(Rm::at(SCRATCH, role.off))
+        own.filter(|_| self.is_far(role)).or(Some(Rm::at(SCRATCH, role.off)))
+    }
+
+    pub fn is_far(&self, role: Role) -> bool {
+        self.plan.shared[usize::from(role.group)].far
     }
 
     /// The place and the access to check for a whole group.
@@ -502,12 +524,12 @@ impl Gen<'_> {
         if disturbs(d) {
             self.plan.holds = None;
         }
-        self.end_region(0);
+        self.end_region(None);
     }
 
-    /// Where the copy of a region comes back, if the instruction being translated is its last. r10 is `off` below the address of the
-    /// access that comes next, or free.
-    pub fn end_region(&mut self, off: i32) {
+    /// Where the copy of a region comes back, if the instruction being translated is its last. `off` is as in
+    /// [`Region::back`].
+    pub fn end_region(&mut self, off: Option<i32>) {
         if let Some(n) = self.plan.region()
             && self.plan.regions[n].last == self.plan.at
             && self.plan.regions[n].back.is_none()
@@ -536,6 +558,7 @@ impl Gen<'_> {
             for i in first..=last {
                 let d = &block[usize::from(i)];
                 self.plan.begin(i);
+                self.high = d.has_high();
                 if ways.iter().any(|w| w.to == i) {
                     self.bring_back();
                     self.flags = Flags::HOST;
@@ -549,8 +572,10 @@ impl Gen<'_> {
                 self.guest += d.insn.len() as u16;
             }
             let Some((on, flags, off)) = back else { unreachable!("a region that didn't end") };
-            if off != 0 {
-                self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: None, disp: -off }, 8);
+            if let Some(off) = off {
+                // The copy's own check has left the address, or the distance from guest rsp.
+                let index = self.host.far.then_some((STACK, 0));
+                self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index, disp: -off }, 8);
             }
             self.bring_back();
             if flags.saved && !self.flags.saved {

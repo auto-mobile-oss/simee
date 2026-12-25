@@ -239,6 +239,14 @@ pub(crate) struct Decoded {
     pub flags_wanted: bool,
 }
 
+impl Decoded {
+    /// Whether its register operand is one of ah to bh.
+    pub fn has_high(&self) -> bool {
+        let s = &self.shape;
+        s.reg_is.how != Use::None && s.reg_is.size == 1 && self.raw.rex == 0 && (4..8).contains(&s.reg)
+    }
+}
+
 impl Shape {
     /// `None` for an instruction that is left to the interpreter.
     pub fn new(insn: &Insn, raw: &Raw) -> Option<Shape> {

@@ -62,7 +62,12 @@ impl Translator {
             cache,
             code,
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
-            cpu: HostCpu { count: wanted(), single: std::env::var("EMU_X86_GROUPS").is_ok_and(|v| v == "0"), ..HostCpu::default() },
+            cpu: HostCpu {
+                count: wanted(),
+                single: std::env::var("EMU_X86_GROUPS").is_ok_and(|v| v == "0"),
+                far: std::env::var("EMU_X86_FAR").is_ok_and(|v| v != "0"),
+                ..HostCpu::default()
+            },
             check,
         })
     }

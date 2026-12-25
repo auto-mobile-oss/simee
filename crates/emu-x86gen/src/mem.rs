@@ -133,6 +133,16 @@ impl Place {
         })
     }
 
+    /// The host register it is counted from and the distance, if that is all.
+    pub fn near(self) -> Option<(u8, i32)> {
+        let (guest, disp) = match self {
+            Place::Stack(disp) => (RSP, disp),
+            Place::Other(s) => s.simple()?,
+            _ => return None,
+        };
+        if let Home::Host(r) = home(guest) { Some((r, disp)) } else { None }
+    }
+
     /// Puts the address in [`SCRATCH`]. Leaves the flags but for [`Place::Bit`], and changes [`SCRATCH2`].
     pub fn address(self, asm: &mut Asm) {
         match self {
@@ -230,6 +240,13 @@ pub(crate) struct Miss {
     done: u32,
     place: Place,
     access: Access,
+    /// [`SCRATCH`] is to be the distance of the host's page from the guest's, not the address.
+    far: bool,
+}
+
+/// The operand when [`SCRATCH`] has that distance.
+fn distant((base, disp): (u8, i32)) -> Rm {
+    Rm::Mem(Address { base: Some(SCRATCH), index: Some((base, 0)), disp })
 }
 
 impl Gen<'_> {
@@ -240,12 +257,18 @@ impl Gen<'_> {
     /// ([`crate::group`]).
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
         let role = self.plan.role();
-        if let Some(operand) = role.and_then(|r| self.member(r)) {
+        let near = place.near();
+        if let Some(operand) = role.and_then(|r| self.member(r, near.map(distant))) {
             // What the group's first access could reach, this one can.
             self.kept = false;
             return operand;
         }
+        // Whether r10 gets the distance.
+        let far = role.map_or(self.host.far && near.is_some() && !self.high, |r| self.is_far(r));
+        let own = near.filter(|_| far).map(distant);
         let (place, access) = role.map_or((place, access), |r| self.whole(r, place));
+        // add r10, gs:[.. + HOST_PAGE], or mov r10, gs:[.. + DISTANCE]
+        let (last, field) = if far { (0x8b, area::DISTANCE) } else { (0x03, HOST_PAGE) };
         self.plan.used_r10();
         self.kept = matches!(place, Place::Stack(_));
         self.tally(
@@ -273,10 +296,10 @@ impl Gen<'_> {
                 // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
                 self.asm.template(
                     [
-                        0x65, 0x4c, 0x33, 0x14, 0x25, 0, 0, 0, 0, 0x49, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4c, 0x03,
+                        0x65, 0x4c, 0x33, 0x14, 0x25, 0, 0, 0, 0, 0x49, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0, 0x65, 0x4c, last,
                         0x14, 0x25, 0, 0, 0, 0,
                     ],
-                    [(5, entry), (12, limit), (27, entry + HOST_PAGE as u32)],
+                    [(5, entry), (12, limit), (27, entry + field as u32)],
                 );
                 (self.asm.here() - 13, Rm::at(SCRATCH, 0))
             }
@@ -331,19 +354,19 @@ impl Gen<'_> {
                         0,
                         0x65,
                         0x4d,
-                        0x03,
+                        last,
                         0x93,
                         0,
                         0,
                         0,
                         0,
                     ],
-                    [(10, MASK), (18, (table + tag) as u32), (25, limit), (39, (table + HOST_PAGE) as u32)],
+                    [(10, MASK), (18, (table + tag) as u32), (25, limit), (39, (table + field) as u32)],
                 );
                 (self.asm.here() - 12, Rm::at(SCRATCH, 0))
             }
         };
-        let miss = Miss { at, done: self.asm.here(), place, access };
+        let miss = Miss { at, done: self.asm.here(), place, access, far };
         if !self.to_copy(at) {
             self.out_of_line(Cold::Miss(miss));
         }
@@ -352,9 +375,9 @@ impl Gen<'_> {
         }
         if let Some(r) = role {
             self.checked(r);
-            return Rm::at(SCRATCH, r.off);
+            return own.unwrap_or(Rm::at(SCRATCH, r.off));
         }
-        operand
+        own.unwrap_or(operand)
     }
 
     /// Leaves a locked access at the address in [`SCRATCH`] to the interpreter if it crosses into another cache line. One
@@ -429,6 +452,13 @@ impl Gen<'_> {
             self.asm.mov(SCRATCH, SCRATCH2);
         } else {
             self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
+        }
+        if m.far {
+            // Less the guest's address. The flags are lost already.
+            m.place.near().into_iter().for_each(|(base, disp)| {
+                self.asm.lea(SCRATCH2, Address { base: Some(base), index: None, disp }, 8);
+                self.asm.alu(Alu::Sub, SCRATCH, Rm::Reg(SCRATCH2), 8);
+            });
         }
         self.asm.jmp_back(m.done);
     }

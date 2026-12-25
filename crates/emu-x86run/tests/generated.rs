@@ -270,6 +270,12 @@ fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
 }
 
 /// What a guest is offered on this CPU.
+/// The generator's choices, which the lab has two of.
+fn host() -> HostCpu {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    HostCpu { single: is("EMU_X86_GROUPS", "0"), far: is("EMU_X86_FAR", "1"), ..HostCpu::default() }
+}
+
 fn offered() -> Model {
     if sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
 }
@@ -362,7 +368,7 @@ impl Cpu {
     fn translate(&mut self, key: Key, source: &[u8]) -> Option<Block> {
         let mut unit = Unit::default();
         let page = &source[..source.len().min(4096 - (key.pc & 4095) as usize)];
-        generate(HostCpu::default(), &offered(), &key, Some(self.world.place.number(key.pc)), page, &mut unit).ok()?;
+        generate(host(), &offered(), &key, Some(self.world.place.number(key.pc)), page, &mut unit).ok()?;
         let mut left = &page[..usize::from(unit.source_len)];
         let mut count = 0;
         while let Ok(insn) = decode(&offered(), Mode::Bits64, left, 0) {
@@ -604,7 +610,7 @@ fn instruction(r: &mut Random) -> Vec<u8> {
             continue;
         }
         let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
-        if generate(HostCpu::default(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
+        if generate(host(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
             return b;
         }
     }
@@ -1236,6 +1242,92 @@ fn long_blocks_do_what_the_interpreter_does() {
         compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
     }
     assert!(cpu.seen.full > 100, "{:?}", cpu.seen);
+}
+
+/// Accesses near each other, off registers that point just before a page's end, a missing page or a read-only one: one check does
+/// for several of them, or can't.
+#[test]
+fn neighbors_do_what_the_interpreter_does() {
+    let times: u64 = std::env::var("EMU_X86_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    for n in 0..12_000 * times {
+        let mut r = Random(7 ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut s = state(&mut r, place);
+        // Below the pages' ends, or anywhere.
+        let near = |r: &mut Random, by: u64| {
+            place.data + 4096 * r.below(PAGES + 1) + if r.one_in(3) { r.below(4000) } else { 0 } - 8 * r.below(by)
+        };
+        (s.gpr[3], s.gpr[5], s.gpr[6], s.gpr[7]) = (near(&mut r, 20), near(&mut r, 20), near(&mut r, 9), near(&mut r, 60));
+        s.gpr[4] = near(&mut r, 12);
+        (s.gpr[1], s.gpr[11]) = (r.below(9), near(&mut r, 9));
+        let mut parts: Vec<Vec<u8>> = Vec::new();
+        for _ in 0..2 + r.below(20) {
+            // rbx, rbp, rsi, rdi, rsp, r11
+            let base = [3, 5, 6, 6, 6, 7, 7, 4, 4, 11][r.below(10) as usize];
+            let disp = 8 * r.below(12) as u8 + if r.one_in(5) { r.below(8) as u8 } else { 0 };
+            let disp = if r.one_in(4) { disp.wrapping_neg() } else { disp };
+            let reg = [0, 1, 2, 8, 9, 10, 12, 13, r.below(16) as u8][r.below(9) as usize];
+            let memory = |b: &mut Vec<u8>, reg: u8, index: Option<u8>| {
+                b.push(0x40 | (reg & 7) << 3 | if index.is_some() || base == 4 { 4 } else { base & 7 });
+                b.extend(index.map(|scale| scale << 6 | 1 << 3 | base & 7).or((base == 4).then_some(0x24)));
+                b.push(disp);
+            };
+            let rex = |w: bool, reg: u8| 0x40 | u8::from(w) << 3 | reg >> 3 << 2 | base >> 3;
+            let mut b = Vec::new();
+            match r.below(20) {
+                0..=8 => {
+                    // mov, add, cmp and xchg either way, of any size
+                    let op = [0x8b, 0x89, 0x8b, 0x89, 0x8a, 0x88, 0x01, 0x03, 0x39, 0x87][r.below(10) as usize];
+                    if r.one_in(8) {
+                        b.push(0x66);
+                    }
+                    // Without a REX prefix, ah to bh.
+                    let plain = base < 8 && reg < 8 && r.one_in(3);
+                    if !plain {
+                        b.push(rex(r.one_in(2), reg));
+                    }
+                    b.push(op);
+                    memory(&mut b, reg, if r.one_in(6) { Some(r.below(4) as u8) } else { None });
+                }
+                9 | 10 => {
+                    // movups, movaps and movq
+                    let xmm = r.below(8) as u8;
+                    b.extend([rex(false, xmm), 0x0f, [0x10, 0x11, 0x28, 0x29][r.below(4) as usize]]);
+                    memory(&mut b, xmm, None);
+                }
+                // push, pop, push [m], pop [m]
+                11 | 12 => b.extend([0x40 | u8::from(reg > 7), 0x50 | reg & 7]),
+                13 | 14 => b.extend([0x40 | u8::from(reg > 7), 0x58 | reg & 7]),
+                15 => {
+                    b.extend([rex(false, 0), 0xff]);
+                    memory(&mut b, 6, None);
+                }
+                16 => {
+                    b.extend([rex(false, 0), 0x8f]);
+                    memory(&mut b, 0, None);
+                }
+                // add base, 8; lea base, [base + disp]; mov rbp, rsp; mov rsi, rdi; leave; inc rsi
+                17 => b.extend([0x48 | base >> 3, 0x83, 0xc0 | base & 7, 8 * r.below(4) as u8]),
+                18 => {
+                    b.extend([rex(true, base), 0x8d]);
+                    memory(&mut b, base, None);
+                }
+                _ => b.extend(
+                    [&[0x48, 0x89, 0xe5][..], &[0x48, 0x89, 0xfe], &[0xc9], &[0x48, 0xff, 0xc6], &[0xd3, 0xe0]][r.below(5) as usize],
+                ),
+            }
+            assert_eq!(decode(&offered(), Mode::Bits64, &b, CODE).map(|i| i.len()), Ok(b.len()), "{b:02x?}");
+            parts.push(b);
+        }
+        if r.one_in(3) {
+            joined(&mut r, &mut parts, s.rip);
+        }
+        let fill = r.next();
+        compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+    }
+    println!("{:?}", cpu.seen);
+    assert!(cpu.seen.faults > 1000 && cpu.seen.misses > 5000, "{:?}", cpu.seen);
 }
 
 /// A callee that changes the mode its caller was translated for: `stac` or `clac` before its return. What the caller

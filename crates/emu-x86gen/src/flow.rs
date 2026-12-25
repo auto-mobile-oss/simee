@@ -240,7 +240,7 @@ impl Gen<'_> {
                     self.poll(true);
                 }
                 self.push_return(next);
-                self.end_region(0);
+                self.end_region(None);
                 self.let_go();
                 self.exit(Go::Call, target);
                 self.returned(next);
@@ -252,7 +252,10 @@ impl Gen<'_> {
                 // The region's copy comes here too, and what it has checked can fault.
                 self.kept = true;
                 self.flags.recorded(&mut self.asm, self.counts);
-                self.end_region(if let Rm::Mem(m) = from { m.disp } else { 0 });
+                self.end_region(match from {
+                    Rm::Mem(m) if m.index.is_none() => Some(m.disp),
+                    _ => None,
+                });
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
                 self.canonical();

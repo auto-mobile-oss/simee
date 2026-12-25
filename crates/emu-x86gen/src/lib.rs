@@ -248,6 +248,8 @@ pub struct HostCpu {
     pub count: bool,
     /// A check for every access, none for several.
     pub single: bool,
+    /// A check leaves the distance from the guest's page to the host's, and the access adds it to the guest's own operand.
+    pub far: bool,
 }
 
 /// A block's host code, before it has an address.
@@ -334,7 +336,8 @@ pub fn generate_counting(
         cold: Vec::with_capacity(16),
         lab: None,
         table_checks: 0,
-        plan: if host.single { group::Plan::default() } else { group::Plan::new(&block) },
+        high: false,
+        plan: if host.single { group::Plan::default() } else { group::Plan::new(&block, host.far) },
     };
     let before = *g.counts;
     g.lab_block(&block);
@@ -342,6 +345,7 @@ pub fn generate_counting(
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
         g.plan.begin(i as u16);
+        g.high = d.has_high();
         if let Kind::Flow(flow) = d.shape.kind {
             g.branch(d, flow);
             ended = true;
@@ -433,6 +437,8 @@ struct Gen<'a> {
     lab: Option<lab::Record>,
     /// Checks in the table so far.
     table_checks: u32,
+    /// The instruction has one of ah to bh, and al to bl change places with them around an access to memory.
+    high: bool,
     /// Which checks do for several accesses.
     plan: group::Plan,
 }
@@ -468,6 +474,8 @@ pub mod area {
     /// The kept TLB entry for the stack: the kernel's and the user's. The tag is at 0 and the host
     /// page at 16.
     pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
+    /// Bytes 24 to 31 of any entry: the host page's address less the guest page's.
+    pub const DISTANCE: usize = 24;
     /// The tag of a kept entry that holds nothing.
     pub const KEPT_EMPTY: u64 = 1 << 63;
 

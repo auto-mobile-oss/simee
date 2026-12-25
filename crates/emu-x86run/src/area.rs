@@ -797,6 +797,7 @@ impl Area {
         self.put(at, area::KEPT_EMPTY);
         self.put(at + 8, area::KEPT_EMPTY);
         self.put(at + 16, self.here.kept as u64);
+        self.put(at + 24, (self.here.kept as u64).wrapping_sub(area::KEPT_EMPTY));
     }
 
     // ---- page numbers and jump caches. `None` is the kernel's tables, `Some` a view's.
