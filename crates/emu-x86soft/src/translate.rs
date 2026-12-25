@@ -194,7 +194,7 @@ struct Runs {
     alone: u32,
 }
 
-/// So many follow one that another vCPU may have spoilt.
+/// So many follow one that another vCPU may have spoiled.
 const ALONE: u32 = 16;
 
 /// What a vCPU keeps for translated code.

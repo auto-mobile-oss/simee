@@ -93,6 +93,8 @@ impl CodeMemory {
     }
 
     fn with(bytes: u32, sync_core: bool) -> Result<CodeMemory, Error> {
+        // The first call looks up where the number is, which can sleep. `entering` can't have that after its instruction.
+        let _ = sys::cpu_number();
         let too_small = || Error::Os("a code cache under 64 KiB", io::ErrorKind::InvalidInput.into());
         let regions = Regions::new(bytes).ok_or_else(too_small)?;
         let len = (bytes as usize).next_multiple_of(PAGE);
@@ -242,7 +244,7 @@ impl CodeMemory {
         let stored = BlockId(self.stored.0.load(Ordering::Acquire));
         sys::serialize();
         // Only now: a thread that is moved after the instruction comes to the other CPU by IRET, so that one has serialized too. The number
-        // from before could be of a CPU that hasn't, and the thread may wake there later.
+        // from before could be of a CPU that hasn't, and the thread may wake there later. No system call: `with` made the first call.
         *mark = Mark { stored, serialized, cpu: sys::cpu_number(), wanted: false, done: mark.done };
         if asks {
             pages.serialized.store(serialized, Ordering::SeqCst);
@@ -327,7 +329,7 @@ mod tests {
 
     /// See `CodeMemory::left`. The thread is moved between the way in and the way out, as an interrupt can.
     #[test]
-    fn a_vcpu_that_came_out_on_another_cpu_serializes_where_it_was_before_too() {
+    fn a_vcpu_that_was_moved_serializes_inside_or_outside() {
         // SAFETY: a zeroed cpu_set_t is an empty one, and the calls get pointers to locals of its size.
         let (allowed, go_to) = unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
@@ -359,6 +361,11 @@ mod tests {
         go_to(a);
         code.entering(&pages, &mut mark);
         assert_eq!((mark.cpu, mark.done.moved), (Some(a as u32), 1));
+        // And when it is moved while it is outside.
+        code.left(&pages, &mut mark);
+        go_to(b);
+        code.entering(&pages, &mut mark);
+        assert_eq!((mark.cpu, mark.done.moved), (Some(b as u32), 2));
     }
 
     #[test]
