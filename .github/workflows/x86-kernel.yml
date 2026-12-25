@@ -3,7 +3,7 @@ name: x86 kernel
 # This lane's branch only: boots an SDK image's kernel on simee's own CPU. Dropped before a pull request.
 on:
   push:
-    branches: [work/x86-machine]
+    branches: [work/x86-machine, work/x86-smp]
 
 permissions:
   contents: read
@@ -58,6 +58,35 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: env ${{ matrix.env }} SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
+
+  # Each to the first program with all of its CPUs online.
+  smp:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cpus: 2, part: 1, times: 10, env: "" }
+          - { cpus: 2, part: 2, times: 10, env: "" }
+          - { cpus: 4, part: 1, times: 10, env: "" }
+          - { cpus: 4, part: 2, times: 10, env: "" }
+          - { cpus: 2, part: interpreter, times: 2, env: SIMEE_X86_ENGINE=interpret }
+          - { cpus: 4, part: both ways, times: 1, env: EMU_X86_CHECK=100 }
+    name: ${{ matrix.cpus }} vCPUs, ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - run: cargo test --locked --profile dist -p simee-emu-x86soft --test kernel --no-run
+      - name: To the first program
+        timeout-minutes: 12
+        run: >-
+          env ${{ matrix.env }} SIMEE_X86_CPUS=${{ matrix.cpus }} SIMEE_X86_TIMES=${{ matrix.times }} SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu"
+          cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs
 
   speed:
     runs-on: ubuntu-24.04
