@@ -159,7 +159,7 @@ pub(crate) fn recorded(method: &str, device: impl FnOnce() -> Option<String>) ->
 pub(crate) fn send_recorded(io: &mut dyn Io, platform: Platform, store: Store, method: &str, p: &Value) -> Result<Value, String> {
     let _inside = Inside::enter();
     let mut nav = Nav { io, platform, params: p.clone(), store };
-    let before = nav.io.observe().and_then(|f| parsed(&f)).ok();
+    let before = nav.look().ok();
     let answer = nav.io.send(method, p.clone())?;
     if let Err(e) = nav.led_to(before.as_ref(), method, p) {
         eprintln!("simee: nav_graph: {method} wasn't recorded: {e}");
@@ -206,12 +206,26 @@ impl Nav<'_> {
         self.io.send(method, Value::Object(call))
     }
 
+    /// Reads the screen. Android's activity is the one `foreground` names: a frame's own is the last
+    /// window event's, which is gone once the keyboard or the system UI has had one.
+    fn look(&mut self) -> Result<ObserveFrame, String> {
+        let mut frame = parsed(&self.io.observe()?)?;
+        if self.platform == Platform::Android
+            && let Ok(front) = self.send("foreground", &Map::new())
+        {
+            let shown = sight(&frame).map(|s| s.app);
+            let front = front["bundle_id"].as_str().zip(front["activity"].as_str()).filter(|(app, _)| shown.as_deref() == Some(*app));
+            frame.foreground_activity = front.map(|(app, class)| format!("{app}/{}", class.strip_prefix(app).unwrap_or(class)));
+        }
+        Ok(frame)
+    }
+
     /// Reads until two reads in a row show one screen, or time is up.
     fn settled(&mut self) -> Result<Seen, String> {
         let start = self.io.now_ms();
         let mut last: Option<Sighting> = None;
         loop {
-            let frame = parsed(&self.io.observe()?)?;
+            let frame = self.look()?;
             let at = sight(&frame);
             let still = at.is_some() && at == last;
             if still || self.io.now_ms().saturating_sub(start) >= SETTLE_MS {
@@ -418,8 +432,8 @@ fn nav_graph(nav: &mut Nav<'_>, device: &str, action: Action, app: Option<String
     }
     let front = match &app {
         // A graph can be read with its app elsewhere, or no device to read.
-        Some(_) => nav.io.observe().and_then(|f| parsed(&f)).ok().and_then(|f| sight(&f)),
-        None => sight(&parsed(&nav.io.observe()?)?),
+        Some(_) => nav.look().ok().and_then(|f| sight(&f)),
+        None => sight(&nav.look()?),
     };
     let app = match app.or_else(|| front.as_ref().map(|s| s.app.clone())) {
         Some(app) => app,

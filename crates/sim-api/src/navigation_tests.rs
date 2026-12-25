@@ -13,12 +13,14 @@ struct App {
     /// "About" now opens Item instead.
     moved: bool,
     prompt: bool,
+    /// The titles are gone, and a frame says its activity only when the window event was the app's.
+    bare: bool,
     sent: Vec<(String, Value)>,
     now: u64,
 }
 
 fn app(stack: &[&'static str]) -> App {
-    App { stack: stack.to_vec(), scrolled: false, moved: false, prompt: false, sent: Vec::new(), now: 0 }
+    App { stack: stack.to_vec(), scrolled: false, moved: false, prompt: false, bare: false, sent: Vec::new(), now: 0 }
 }
 
 impl App {
@@ -51,7 +53,13 @@ impl App {
             "Item" => all.push(button("Buy", 300)),
             _ => {}
         }
+        if self.bare {
+            all.remove(0);
+        }
         let mut s = screen(all);
+        if self.bare && self.now.is_multiple_of(40) {
+            s["foreground_activity"] = json!("a.b/.Alias");
+        }
         if self.prompt {
             let mut w = screen(vec![button("Allow", 900)])["windows"][0].clone();
             (w["id"], w["layer"], w["app"], w["kind"]) = (json!(9), json!(5), json!("com.android.permissioncontroller"), json!("alert"));
@@ -77,6 +85,10 @@ impl Io for App {
         Ok(self.draw())
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        if method == "foreground" {
+            let class = self.stack.last().map_or("home.app.Launcher".into(), |top| format!("a.b.{top}Activity"));
+            return Ok(json!({"bundle_id": if self.stack.is_empty() { "home.app" } else { "a.b" }, "activity": class}));
+        }
         self.sent.push((method.to_owned(), call.clone()));
         match method {
             "launch" => (self.stack, self.scrolled) = (vec!["Home"], false),
@@ -223,4 +235,21 @@ fn a_call_is_checked_before_the_device_is_read() {
     assert!(bad("explore", json!({"strategy": "random"})).contains("breadth-first"));
     assert!(bad("explore", json!({"mode": "all"})).contains("validate"));
     assert!(bad("explore", json!({"reset_every": 3})).contains("`reset: true`"));
+}
+
+#[test]
+fn a_screen_with_no_title_is_named_by_the_activity_in_front_whatever_the_window_event_said() {
+    let mut r = Rig::new("nav-bare", &["Home"]);
+    r.app.bare = true;
+    let store = r.store();
+    store.set_recording("dev", true).expect("on");
+    send_recorded(&mut r.app, Platform::Android, store, "tap", &json!({"device": "d", "x": 200, "y": 250})).expect("tapped");
+    let g = r.call("nav_graph", json!({"bundle_id": "a.b"})).expect("graph");
+    let screens: Vec<_> = g["screens"].as_array().expect("screens").iter().map(|s| (&s["id"], &s["activity"])).collect();
+    assert_eq!(
+        screens,
+        [(&json!("HomeActivity"), &json!("a.b/.HomeActivity")), (&json!("ListActivity"), &json!("a.b/.ListActivity"))],
+        "{g}"
+    );
+    assert_eq!(g["current"], "ListActivity", "{g}");
 }
