@@ -118,7 +118,8 @@ pub(crate) fn tracks_x87() -> bool {
 }
 
 /// Whether this CPU has an extension that not every x86-64 CPU has. Generated code and the vector stubs use the guest's own
-/// SSE, SHA, AES and other instructions, so the host needs whatever the guest is offered of these.
+/// SSE, SHA, AES and other instructions, and the interpreter the host's random numbers, so the host needs whatever the guest is
+/// offered of these.
 pub(crate) fn has(feature: Feature) -> bool {
     use std::arch::is_x86_feature_detected as detected;
     match feature {
@@ -130,6 +131,8 @@ pub(crate) fn has(feature: Feature) -> bool {
         Feature::CMPXCHG16B => detected!("cmpxchg16b"),
         Feature::AES => detected!("aes"),
         Feature::SHA => detected!("sha"),
+        Feature::RDRAND => detected!("rdrand"),
+        Feature::RDSEED => detected!("rdseed"),
         _ => true,
     }
 }
@@ -137,7 +140,7 @@ pub(crate) fn has(feature: Feature) -> bool {
 /// An error if a host with the extensions that `has` says can't run what a guest is offered.
 pub(crate) fn can_run(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<(), Error> {
     use Feature as F;
-    let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA];
+    let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA, F::RDRAND, F::RDSEED];
     match asked.into_iter().find(|&f| offered.has(f) && !has(f)) {
         Some(f) => Err(Error::Unavailable(format!("simee's own x86-64 CPU offers the guest {f:?}, which this host's CPU lacks"))),
         None => Ok(()),

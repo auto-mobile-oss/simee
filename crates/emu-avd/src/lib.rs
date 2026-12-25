@@ -18,6 +18,7 @@ pub mod display_link;
 pub mod golden;
 pub mod gpu;
 mod ini;
+pub mod init_wait;
 pub mod private;
 pub mod sdk_device;
 pub mod slow_guest;

@@ -30,7 +30,7 @@ impl Code<'_> {
     pub fn ram_written(&self, at: u64, len: u64) {
         let stored = |at, len| {
             let removed = self.store(at, len, || ());
-            if !removed.gone().is_empty() {
+            if removed.has_told() {
                 self.settle(&removed, None);
             }
         };

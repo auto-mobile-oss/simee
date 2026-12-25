@@ -18,6 +18,7 @@ on:
       - MCP conformance
       - KVM arm64
       - Tear nightly
+      - x86 coherence nightly
       - Post-merge desktop Linux
       - Post-merge desktop Windows
       - Post-merge KVM x86
