@@ -80,6 +80,16 @@ pub fn goldfish_pipe_ssdt(slot: u8, len: u32) -> Vec<u8> {
 /// `GFSH0003` for a board whose pipe sits at a fixed address: `len` bytes of registers at `base`,
 /// and global system interrupt `gsi` (level, active high, exclusive).
 pub fn fixed_goldfish_pipe_ssdt(base: u32, len: u32, gsi: u32) -> Vec<u8> {
+    fixed_ssdt(*b"GFSHPIPE", "GFPP", "GFSH0003", base, len, gsi)
+}
+
+/// `GFSH0001`, the goldfish battery (stock's DSDT calls it `GFBY`), at a fixed address, as
+/// [`fixed_goldfish_pipe_ssdt`].
+pub fn fixed_goldfish_battery_ssdt(base: u32, len: u32, gsi: u32) -> Vec<u8> {
+    fixed_ssdt(*b"GFSHBATT", "GFBY", "GFSH0001", base, len, gsi)
+}
+
+fn fixed_ssdt(table_id: [u8; 8], device_name: &str, hid: &str, base: u32, len: u32, gsi: u32) -> Vec<u8> {
     // Memory32Fixed(ReadWrite, base, len), Interrupt(Consumer, Level, ActiveHigh, Exclusive)
     // {gsi}, end tag.
     let mut rbuf = vec![0x86, 0x09, 0x00, 0x01];
@@ -88,8 +98,8 @@ pub fn fixed_goldfish_pipe_ssdt(base: u32, len: u32, gsi: u32) -> Vec<u8> {
     rbuf.extend([0x89, 0x06, 0x00, 0x01, 0x01]);
     rbuf.extend(gsi.to_le_bytes());
     rbuf.extend([0x79, 0x00]);
-    let mut device = name_seg("GFPP");
-    device.extend(name("_HID", string("GFSH0003")));
+    let mut device = name_seg(device_name);
+    device.extend(name("_HID", string(hid)));
     device.extend(name("_UID", vec![ZERO]));
     device.extend(name("_CRS", buffer(&rbuf)));
     let mut scope = vec![ROOT];
@@ -98,7 +108,7 @@ pub fn fixed_goldfish_pipe_ssdt(base: u32, len: u32, gsi: u32) -> Vec<u8> {
     scope.extend(pkg(device));
     let mut body = vec![SCOPE];
     body.extend(pkg(scope));
-    table(*b"SSDT", 2, *b"GFSHPIPE", &body)
+    table(*b"SSDT", 2, table_id, &body)
 }
 
 pub(crate) const ZERO: u8 = 0x00;
@@ -306,6 +316,10 @@ mod tests {
         .concat();
         assert!(t.ends_with(&crs), "{t:02x?}");
         assert!(t.windows(9).any(|x| x == b"GFSH0003\0"));
+        let battery = fixed_goldfish_battery_ssdt(0xfed8_2000, 0x1000, 21);
+        assert_eq!(battery.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0, "checksum");
+        assert!(battery.windows(9).any(|x| x == b"GFSH0001\0"));
+        assert!(battery.ends_with(&[0x89, 0x06, 0x00, 0x01, 0x01, 21, 0, 0, 0, 0x79, 0x00]));
     }
 
     /// Writes the table for a disassembler: `EMU_ACPI_DUMP=<path> cargo test -p simee-emu-vmm dump_for_iasl -- --ignored`.

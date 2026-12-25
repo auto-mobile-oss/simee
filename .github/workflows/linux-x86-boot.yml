@@ -42,6 +42,10 @@ on:
       - "scripts/ci/x86-native-boot.sh"
       - "scripts/ci/x86-native-ends.sh"
       - "scripts/ci/x86-native-graphics.sh"
+      - "scripts/ci/x86-native-profile.sh"
+      - "scripts/ci/x86-profile-check.py"
+      - "crates/emu-vmm/src/profile/**"
+      - "crates/emu-x86walk/**"
       - "scripts/ci/png-drawn.py"
       - ".github/actions/enable-kvm/**"
       - ".github/workflows/linux-x86-boot.yml"
@@ -158,7 +162,7 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # boot: to a shell, with graphics, a swipe. ends: every way a guest stops, 20 reboots among them.
+    # boot: to a shell, with graphics, a swipe, profiled. ends: every way a guest stops, 20 reboots among them.
     strategy:
       fail-fast: false
       matrix:
@@ -209,6 +213,10 @@ jobs:
         if: matrix.part == 'boot'
         timeout-minutes: 15
         run: scripts/ci/x86-native-graphics.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" drawn drawn
+      - name: Profile the guest from outside
+        if: matrix.part == 'boot'
+        timeout-minutes: 6
+        run: scripts/ci/x86-native-profile.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci profile
       - name: Reboots
         if: ${{ !cancelled() && matrix.part == 'ends' }}
         run: |
@@ -237,6 +245,13 @@ jobs:
             [ ! -s native/adb-ms.txt ] || echo "second boot, launch to adb shell: $(cat native/adb-ms.txt) ms"
             [ ! -s native/exits.txt ] || cat native/exits.txt
             echo '```'
+            echo
+            echo "Profiled at 1 kHz with dd running:"
+            echo
+            echo '```'
+            [ ! -s profile/report.txt ] || cat profile/report.txt
+            [ ! -s profile/cost.txt ] || cat profile/cost.txt
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -246,5 +261,6 @@ jobs:
             native/
             drawn/
             ends/
+            profile/
             ${{ runner.temp }}/avd/*.avd/simee/console.log
           if-no-files-found: ignore

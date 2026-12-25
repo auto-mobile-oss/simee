@@ -8,7 +8,6 @@
 #   chrome-<OS>-<arch>-<version>                                   -> chrome-<OS>-<arch>
 #   ondevice-gradle-<hash>                                         -> ondevice-gradle
 #   ondevice-gradle-build-<main commit>                            -> ondevice-gradle-build   (Gradle's build cache)
-#   ondevice-bazel-repo-<hash>                                     -> ondevice-bazel-repo
 #   windows-sysimg-android-<api>-<tag>-<abi>-v<N>                  -> windows-sysimg-<tag>-<abi>
 #   qemu-<version>-<arch>-<OS>-v<N>                                -> qemu-<arch>-<OS>
 def prefix:
@@ -20,7 +19,6 @@ def prefix:
   elif test("^chrome-[^-]+-[^-]+-.+$") then capture("^(?<p>chrome-[^-]+-[^-]+)-").p
   elif test("^ondevice-gradle-build-[0-9a-f]+$") then "ondevice-gradle-build"
   elif test("^ondevice-gradle-[0-9a-f]+$") then "ondevice-gradle"
-  elif test("^ondevice-bazel-repo-[0-9a-f]+$") then "ondevice-bazel-repo"
   elif test("^windows-sysimg-android-[0-9]+-.+-v[0-9]+$") then
     "windows-sysimg-" + capture("^windows-sysimg-android-[0-9]+-(?<ta>.+)-v[0-9]+$").ta
   elif test("^qemu-[0-9.]+-.+-v[0-9]+$") then

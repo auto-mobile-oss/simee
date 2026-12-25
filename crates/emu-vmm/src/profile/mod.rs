@@ -5,6 +5,7 @@
 //!   the IPA [`GuestRam`](emu_hvf::GuestRam) holds.
 //! - [`unwind`]: a frame-pointer walk (the x29/x30 chain) through it, bounded and robust to bad
 //!   pointers.
+//! - [`x86`]: the same for x86-64: long mode's page walk (`emu-x86walk`) and the RBP chain.
 //! - [`sampler`]: the schedule (rate, rounds, missed rounds), the overhead each round costs the
 //!   guest, and the [`sampler::VcpuRegs`] trait a hypervisor backend implements to read a vCPU.
 //! - [`hub`]: where the profiler's thread and the vCPU threads meet (a kick per round, each vCPU
@@ -19,3 +20,4 @@ pub mod hub;
 pub mod mmu;
 pub mod sampler;
 pub mod unwind;
+pub mod x86;

@@ -413,7 +413,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // wake_and_unlock (#2450), screen_lock and biometric's Android enroll (#2473): the PIN, digits as a string (a
         // leading 0 is kept); screen_lock's `password` and `old` are strings too, and `none` clears the lock.
         "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
-        "password" | "old" if method == "screen_lock" => Str,
+        "password" | "old" | "pattern" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
@@ -589,6 +589,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_ms" if method == "highlight" => Int,
         "append" if method == "highlight" => Bool,
         "highlights" if method == "screenshot" => Bool,
+        // Device settings (#4779): light Doze, the clock back on the host's time, no simulated location.
+        "light" if method == "fault" => Bool,
+        "host" if method == "clock" => Bool,
         // swipe's way back and its place along an edge (#4781).
         "return" if method == "swipe" => Bool,
         "return_pause_ms" | "return_speed" | "inset" | "at" if method == "swipe" => Num,

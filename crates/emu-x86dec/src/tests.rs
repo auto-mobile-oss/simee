@@ -114,6 +114,8 @@ fn privileged_instructions_are_marked() {
     assert!(long(&[0x0f, 0x22, 0xd8]).privileged(), "mov cr3, rax");
     assert!(long(&[0x0f, 0x30]).privileged(), "wrmsr");
     assert!(!long(&[0x0f, 0xa2]).privileged(), "cpuid");
+    assert!(!long(&[0xec]).privileged() && !long(&[0xfa]).privileged(), "in and cli ask IOPL");
+    assert!(!long(&[0x0f, 0x01, 0xcb]).privileged(), "stac is #UD outside ring 0");
     assert!(!long(&[0x0f, 0x05]).privileged(), "syscall");
 }
 
@@ -138,6 +140,58 @@ fn bytes_that_are_no_instruction_are_told_apart() {
     b[14] = 0x66;
     b[15] = 0x90;
     assert_eq!(fault(&b), Fault::TooLong);
+}
+
+/// However far past 15 bytes it goes, and however short the page: #GP, or the next page first.
+#[test]
+fn an_instruction_over_15_bytes_is_too_long_at_any_length() {
+    let mov = [0x48, 0xc7, 0xc0, 1, 2, 3, 4];
+    for prefixes in 9..=14 {
+        let mut b = vec![0x2e; prefixes];
+        b.extend(mov);
+        assert_eq!(fault(&b), Fault::TooLong, "{} bytes", b.len());
+        for end in 1..MAX_LEN {
+            assert_eq!(fault(&b[..end]), Fault::NeedMore, "{end} of {} bytes", b.len());
+        }
+    }
+    // In 16-bit code 66 makes the immediate longer, so it can't be left out.
+    let mut b = vec![0x66];
+    b.extend([0x2e; 9]);
+    b.extend([0x81, 0xc0, 1, 2, 3, 4]);
+    assert_eq!(decode(&Model::ANDROID, Mode::Bits16, &b, 0), Err(Fault::TooLong));
+    // 15 bytes of an undefined opcode are still #UD.
+    let mut b = [0x2e; 15];
+    b[14] = 0x06;
+    assert_eq!(fault(&b), Fault::Undefined);
+}
+
+#[test]
+fn a_nop_or_a_prefetch_accesses_nothing() {
+    for b in [&[0x0f, 0x1f, 0x44, 0, 0][..], &[0x0f, 0x18, 0x07], &[0x0f, 0x18, 0x0f], &[0x0f, 0x0d, 0x0f], &[0x0f, 0x1c, 0x07]] {
+        assert_eq!(long(b).mem().map(|m| m.size), Some(0), "{b:02x?}");
+    }
+    assert_eq!(long(&[0x0f, 0xae, 0x3f]).op(), Op::Clflush);
+}
+
+#[test]
+fn xlat_indexes_with_al() {
+    let m = long(&[0xd7]).mem().expect("memory");
+    assert_eq!(m.offset(|r| if r == R::RBX { 0x100 } else { 0x1234 }), 0x134);
+}
+
+#[test]
+fn a_count_of_0_keeps_the_flags() {
+    for (b, keeps) in [
+        (&[0xd3, 0xe0][..], true),
+        (&[0x0f, 0xa5, 0xd8], true),
+        (&[0xf3, 0xa6], true),
+        (&[0xc1, 0xe0, 3], false),
+        (&[0xa6], false),
+        (&[0xf3, 0xa4], false),
+        (&[0x01, 0xc8], false),
+    ] {
+        assert_eq!(long(b).may_keep_flags(), keeps, "{b:02x?}");
+    }
 }
 
 #[test]

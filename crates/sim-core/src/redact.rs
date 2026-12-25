@@ -51,7 +51,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "write" => &["text", "base64"],
         "defaults_write" | "prefs_write" => &["value"],
         // Android's settings provider takes any text: a Wi-Fi password, a custom keyboard's word list (#4625).
-        "settings" => &["value"],
+        "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
         "notification_post" => &["text", "title"],
         // What is spoken into the WAV, and later into the microphone (#4625).
@@ -85,7 +85,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "set_ui_state" => &["fields"],
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
-        "screen_lock" => &["pin", "password", "old"],
+        "screen_lock" => &["pin", "password", "pattern", "old"],
         // The screen lock PIN wake_and_unlock types (#2450).
         "wake_and_unlock" => &["pin"],
         // The screen lock PIN biometric's Android enroll confirms in Settings (#2473).

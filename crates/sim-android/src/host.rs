@@ -271,6 +271,12 @@ mod tests {
         let stock = crate::listing::StockCache::new(std::sync::Arc::new(Native));
         let avds = [("lane", dir.as_path())];
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Until it execs, the child may have this test's command line, whose filter (the test's name)
+        // holds "qemu": the cache would keep that line as the process's own.
+        while !Native.args(qemu.id() as i32).is_some_and(|a| a.contains("qemu-fake")) {
+            assert!(std::time::Instant::now() < deadline, "the child never exec'd sh: {:?}", Native.args(qemu.id() as i32));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let found = loop {
             let found = stock.instances(avds, &[]);
             if !found.is_empty() || std::time::Instant::now() > deadline {

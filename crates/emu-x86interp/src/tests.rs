@@ -30,6 +30,8 @@ pub(crate) struct Ram {
     pub touched: BTreeSet<(u64, bool)>,
     /// Whether string instructions may take many elements at once.
     pub plain: bool,
+    /// How often one asked.
+    pub asked: usize,
     /// The accesses in order: where, and how many bytes.
     pub accesses: Vec<(u64, usize)>,
     /// What memory holds that nobody wrote.
@@ -133,6 +135,7 @@ impl Env for Ram {
         Ok(())
     }
     fn plain(&mut self, _: &CpuState, _: u64, _: bool) -> bool {
+        self.asked += 1;
         self.plain
     }
     fn port_read(&mut self, _: u16, into: &mut [u8]) {

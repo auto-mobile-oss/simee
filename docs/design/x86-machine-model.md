@@ -16,7 +16,7 @@ prompt) boots under WHPX on Windows, with the boot time measured.
 | Host | x86_64 guest | How |
 | --- | --- | --- |
 | Linux x86_64 | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (KVM or TCG) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
-| Linux x86_64, `EMU_X86_BOARD=native` | to `sys.boot_completed` | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`), the goldfish address space on PCI, the goldfish pipe as an ACPI device at a fixed address, and the renderer in emu's process, its blobs mapped as KVM memory slots into a PCI window above RAM |
+| Linux x86_64, `EMU_X86_BOARD=native` | to `sys.boot_completed` | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`), the goldfish address space on PCI, the goldfish pipe and battery as ACPI devices at fixed addresses, and the renderer in emu's process, its blobs mapped as KVM memory slots into a PCI window above RAM |
 | Windows x86_64 | no | nothing runs a guest |
 | Intel Mac | no | |
 

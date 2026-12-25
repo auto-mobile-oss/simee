@@ -5,7 +5,7 @@
 //! - `ui`: `appearance`, `content_size`, `increase_contrast` and `status_bar` (the overrides in
 //!   force, as JSON), through CoreSimulator;
 //! - `accessibility`: `invert` and `reduce_motion`, through the device's `defaults`;
-//! - `locale`: `language`, `locale`, `time_zone` and `rtl` as JSON, through `defaults` and `launchctl`.
+//! - `locale`: `language`, `locale`, `time_zone`, `rtl` and `hour_cycle` as JSON, through `defaults` and `launchctl`.
 //!
 //! A row the device can't say is left out, and one it hasn't set is `None`.
 
@@ -19,7 +19,7 @@ use crate::params::err;
 
 pub(super) const NAMESPACES: [&str; 3] = ["ui", "accessibility", "locale"];
 const ACCESSIBILITY: [&str; 2] = ["invert", "reduce_motion"];
-const LOCALE: [&str; 4] = ["language", "locale", "time_zone", "rtl"];
+const LOCALE: [&str; 5] = ["language", "locale", "time_zone", "rtl", "hour_cycle"];
 
 /// The rows of `namespace` on `d`, in the device set `set`.
 pub(super) fn list(set: Option<&str>, d: &Device, namespace: &str) -> Result<Rows, String> {

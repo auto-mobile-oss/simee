@@ -56,7 +56,7 @@ pub struct Mem {
     pub rip_relative: bool,
     /// 2, 4 or 8 bytes: the width the address wraps at.
     pub addr_size: u8,
-    /// Bytes read or written; 0 where the instruction accesses none (`lea`, `invlpg`, `prefetch`) or
+    /// Bytes read or written; 0 where the instruction accesses none (`lea`, `invlpg`, `prefetch`, a NOP) or
     /// a size only the CPU's state gives (`xsave`).
     pub size: u16,
 }
@@ -71,7 +71,11 @@ impl Mem {
             _ => u64::MAX,
         };
         let base = self.base.map_or(0, &mut value);
-        let index = self.index.map_or(0, &mut value);
+        let index = self.index.map_or(0, |r| {
+            let v = value(r);
+            // `xlat` indexes with AL alone.
+            if r == Reg::AL { v & 0xff } else { v }
+        });
         base.wrapping_add(index.wrapping_mul(u64::from(self.scale))).wrapping_add(self.disp) & mask
     }
 }
@@ -164,6 +168,20 @@ impl Insn {
 
     /// The bytes the memory operand takes.
     fn mem_size(&self) -> u16 {
+        // The table has a size for these too, but none of them touches memory or faults on it (SDM 2B, NOP and PREFETCHh).
+        if matches!(
+            self.op(),
+            Op::Nop
+                | Op::Reservednop
+                | Op::Prefetchnta
+                | Op::Prefetcht0
+                | Op::Prefetcht1
+                | Op::Prefetcht2
+                | Op::Prefetchw
+                | Op::Prefetchwt1
+        ) {
+            return 0;
+        }
         u16::try_from(self.0.memory_size().size()).unwrap_or(0)
     }
 
@@ -216,18 +234,32 @@ impl Insn {
         self.0.flow_control()
     }
 
-    /// Whether a translated block has to end here: a branch, a trap, or no instruction at all.
+    /// Whether control may go somewhere else than the next instruction: a branch, a trap, or no
+    /// instruction at all. What changes the mode of the code after it (`popf`, `mov cr0`, `stac`) isn't counted.
     pub fn ends_block(&self) -> bool {
         self.flow() != Flow::Next
     }
 
-    /// Whether it raises #GP outside ring 0. Those that depend on more than the ring (`in` and `cli`
-    /// on IOPL, `rdtsc` on CR4.TSD) are for the caller to judge.
+    /// Whether it raises #GP outside ring 0, always. Those that depend on more than the ring (`in` and `cli`
+    /// on IOPL, `rdtsc` on CR4.TSD) are for the caller to judge, as are `stac` and `clac`, which raise #UD.
     pub fn privileged(&self) -> bool {
-        self.0.is_privileged()
+        let depends = matches!(self.op(), Op::In | Op::Out | Op::Cli | Op::Sti | Op::Stac | Op::Clac)
+            || matches!(self.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd);
+        self.0.is_privileged() && !depends
     }
 
-    /// What it does to RFLAGS.
+    /// Whether every flag may stay as it was, whatever [`Insn::flags`] says is written: a shift or rotate by
+    /// CL whose masked count is 0, and `rep cmps` or `rep scas` with a count of 0 (SDM 2B). What was in the flags
+    /// before is then still wanted after.
+    pub fn may_keep_flags(&self) -> bool {
+        let by_cl =
+            matches!(self.op(), Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd)
+                && self.operands().last() == Some(Operand::Reg(Reg::CL));
+        by_cl || (self.rep() || self.repne()) && self.flags().written != 0
+    }
+
+    /// What it does to RFLAGS, when it does anything ([`Insn::may_keep_flags`]). TF, IOPL, NT and ID aren't
+    /// listed for `popf` and `iret`.
     pub fn flags(&self) -> Flags {
         Flags {
             read: rflags(self.0.rflags_read()),

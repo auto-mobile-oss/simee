@@ -2,12 +2,13 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only, but for `slots.rs`; `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
+Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its decoded exits, `Kicks` (forcing vCPU threads out of `KVM_RUN`). Linux only, but for `slots.rs` and `kick_table.rs`; `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
 
 - `access.rs` (why `/dev/kvm` can't be used and what the user does about it, from the `errno` and the user's groups)
 - `cpuid.rs` (what `cpuid` tells an x86 guest: the host's list with each vCPU's APIC ID and one package of single-threaded cores; pure)
 - `irqchip.rs` (x86's split interrupt controller: `split_irqchip`, `signal_msi`, the GSI routes for IOAPIC EOIs and MSI irqfds)
-- `kick.rs` (`Kicks`: signals that force vCPU threads out of `KVM_RUN`, repeated until every thread has stopped)
+- `kick.rs` (`Kicks`: `kick_table.rs` over real threads: the vCPU's `immediate_exit` and a signal force it out of `KVM_RUN`)
+- `kick_table.rs` (`KickTable`: which vCPU threads run, and the order of a kick's steps that keeps one from being lost as a vCPU enters; pure, on every host)
 - `kvm.rs` (`/dev/kvm` itself: opening it, what this host's KVM has, creating a VM, the crate's errors)
 - `slots.rs` (`Slots`: which memory slots are in use and for what; a call the kernel fails changes nothing; pure, on every host)
 - `vcpu.rs` (`Vcpu` and its decoded exits (`Exit`): MMIO and power events remain after the kernel handles WFI, the timer, PSCI and the GIC; on x86 also port accesses at their width, IOAPIC EOIs and triple faults, and `describe` for a fault's registers)

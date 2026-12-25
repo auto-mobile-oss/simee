@@ -133,6 +133,12 @@ impl Vcpu {
         self.fd.set_one_reg(id, &version.to_le_bytes()).map(drop).map_err(kvm_err("KVM_SET_ONE_REG(PSCI version)"))
     }
 
+    /// `kvm_run.immediate_exit`: nonzero as the vCPU enters the guest, the run returns at once as
+    /// [`Exit::Interrupted`]. In the vCPU's mapping, which lives as long as `self`.
+    pub(crate) fn exit_flag(&mut self) -> std::ptr::NonNull<std::sync::atomic::AtomicU8> {
+        std::ptr::NonNull::from(&mut self.fd.get_kvm_run().immediate_exit).cast()
+    }
+
     /// Enters the guest until it does something the kernel leaves to the VMM, or a signal
     /// interrupts it.
     pub fn run(&mut self) -> Result<Exit<'_>> {
