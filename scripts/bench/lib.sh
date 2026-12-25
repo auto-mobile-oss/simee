@@ -530,6 +530,13 @@ android_port() {
   port_free "$1" || bench_die "port $1 or $(($1 + 1)) is in use: pass --port with a free even port"
 }
 
+# emu_not_simees_renderer LOG: the line of emu's LOG that says it runs Google's renderer in place of
+# simee's own (its failed, or it is the default and isn't installed), if there is one. A number
+# measured on that isn't the arm's. An arm that asks for Google's by name prints no such line.
+emu_not_simees_renderer() {
+  grep -m1 -e "^emu: running Google's gfxstream renderer from" -e '^emu: gfxstream renderer from .*preferred but not installed' "$1"
+}
+
 # android_boot ARM AVD PORT LOG [emulator args]: starts emu or the SDK emulator and waits for
 # sys.boot_completed (BOOT_TIMEOUT s, default 600). ARM is emu, stock, or emu:K=V,K=V (env for an
 # A/B arm). Always -no-window -no-audio -no-boot-anim, and -no-snapshot-save unless SNAPSHOT_SAVE=1.
@@ -537,7 +544,8 @@ android_port() {
 # sys.boot_completed), ADB_S (launch to adb listing the device), PEAK_RSS_MB; returns 1 when it
 # didn't boot. The identity is the start time and, for emu (which never re-execs), its command;
 # the stock launcher may exec the real emulator, so it is identified by start time alone. The
-# environment is stripped as scripts/android-bench.sh strips it (no Java on PATH).
+# environment is stripped as scripts/android-bench.sh strips it (no Java on PATH), but for
+# SIMEE_RENDERER_SOURCE. Ends the run when emu used Google's renderer in place of simee's own.
 android_boot() {
   local arm=$1 avd=$2 port=$3 log=$4 bin t0 deadline serial="emulator-$3" tick=0 r track_cmd=""
   shift 4
@@ -557,6 +565,7 @@ android_boot() {
   t0=$(now)
   env -i HOME="$HOME" USER="${USER:-$(id -un)}" TMPDIR="${TMPDIR:-/tmp}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
+    ${SIMEE_RENDERER_SOURCE:+SIMEE_RENDERER_SOURCE="$SIMEE_RENDERER_SOURCE"} \
     ${envs[@]+"${envs[@]}"} "$bin" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim \
     ${own[@]+"${own[@]}"} "$@" >"$log" 2>&1 &
   BOOT_PID=$!
@@ -580,6 +589,7 @@ android_boot() {
     [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$t0")
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$t0")
+      r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
       return 0
     fi
     sleep 0.25

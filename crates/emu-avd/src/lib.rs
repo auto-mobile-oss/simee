@@ -18,6 +18,7 @@ pub mod display_link;
 pub mod golden;
 pub mod gpu;
 mod ini;
+pub mod init_wait;
 pub mod private;
 pub mod sdk_device;
 pub mod slow_guest;
@@ -914,10 +915,11 @@ impl Avd {
         tags.to_ascii_lowercase()
     }
 
-    /// API level from the system image's `source.properties`, if present.
+    /// API level from the system image's `source.properties`, if present: the major one, 36 for a
+    /// minor release's `36.1` ([`major_api`]), as the image's own `ro.build.version.sdk` says it.
     pub fn api_level(&self) -> Option<u32> {
         let props = std::fs::read_to_string(self.sysdir.join("source.properties")).ok()?;
-        parse_ini(&props).get("AndroidVersion.ApiLevel")?.parse().ok()
+        major_api(parse_ini(&props).get("AndroidVersion.ApiLevel")?)
     }
 
     /// Extra kernel command line the image ships (`kernel_cmdline.txt`).
@@ -939,6 +941,12 @@ impl Avd {
             })
             .collect()
     }
+}
+
+/// The major API level of what Google names a release by: 36 for `36`, `36.1` and `36-ext17`; None
+/// for a preview's codename (`CANARY`).
+pub fn major_api(name: &str) -> Option<u32> {
+    name.split(['.', '-']).next()?.parse().ok()
 }
 
 /// The `config.ini` key recording that the user chose the screen size ([`Avd::lcd_chosen`]).
@@ -2490,6 +2498,11 @@ mod tests {
         Arc::make_mut(&mut small.config).insert("hw.ramSize".into(), "512".into());
         assert_eq!(small.ram_bytes(), 1 << 30, "stock pads small devices by 512 MB");
         assert_eq!(avd.api_level(), Some(36));
+        for (level, major) in [("36.1", Some(36)), ("37.0", Some(37)), ("37.2", Some(37)), ("CANARY", None), ("", None)] {
+            std::fs::write(sys.join("source.properties"), format!("AndroidVersion.ApiLevel={level}\n")).expect("write");
+            assert_eq!(avd.api_level(), major, "{level}");
+        }
+        std::fs::write(sys.join("source.properties"), "AndroidVersion.ApiLevel=36\n").expect("write");
         assert!(!avd.is_x86_64());
         assert_eq!(avd.vsync_hz(), 60, "stock's default refresh rate");
         let mut slow = avd.clone();
@@ -2968,6 +2981,8 @@ mod tests {
         let props: Vec<String> = watch.qemu_props().iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(props, ["ro.emulator.circular=true", "qemu.sf.lcd_density=320", "qemu.hw.mainkeys=1"]);
         assert_eq!(watch.sensor_mask(), phone_mask | (1 << 14) | (1 << 16));
+        std::fs::write(watch.sysdir.join("source.properties"), "AndroidVersion.ApiLevel=37.0\n").expect("write");
+        assert_eq!(watch.sensor_mask(), phone_mask | (1 << 14) | (1 << 16), "a minor release (#5199)");
         assert_eq!(watch.get("hw.device.name"), Some("wearos_large_round"));
 
         // TV (the SDK's tv_1080p): no touch screen, light and GPS only, mains power.

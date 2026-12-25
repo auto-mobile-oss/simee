@@ -1397,8 +1397,17 @@ enum Cmd {
         #[arg(long)]
         confirm: bool,
     },
-    /// Open a broker session on a device matching a requirement (JSON), as JSON.
-    SessionOpen { requirements: String, ttl_s: Option<u64>, timeout_s: Option<u64> },
+    /// Open a broker session on a device matching a requirement (JSON), as JSON. It is released, its device
+    /// reset, 2 minutes after the last command run with `--owner session:<id>` ends, or `--idle-s` after.
+    SessionOpen {
+        requirements: String,
+        /// Release the session after this many seconds without a command instead: 120-3600.
+        #[arg(long)]
+        idle_s: Option<u64>,
+        /// How long the device may take to be ready: 1-3600.
+        #[arg(long)]
+        timeout_s: Option<u64>,
+    },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
     /// The broker's open sessions (or all of them), as JSON.
@@ -3310,6 +3319,7 @@ fn real_main() -> Result<()> {
             mcp_shutdown_on_signal()?;
             // A long-running process: it keeps parked devices stopped, as `simee serve` does.
             sim_api::sweep_parked();
+            sim_api::watch_sessions();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
             let served = sim_mcp::serve_stdio_with(std::sync::Arc::new(sim_mcp::ApiBackend::new()), toolsets);
@@ -3326,6 +3336,7 @@ fn real_main() -> Result<()> {
             config.toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
+            sim_api::watch_sessions();
             let backend = std::sync::Arc::new(sim_mcp::ApiBackend::new());
             let served = sim_mcp::http::serve_with(backend, config, |running| mcp_daemon_start(daemon, running));
             sim_mcp::daemon::remove_registered();
@@ -3336,6 +3347,7 @@ fn real_main() -> Result<()> {
         Cmd::Call { method, params, socket } => {
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
             let params = with_owner(with_set(params, set.as_deref()), cli.owner.as_deref());
+            let params = one_shot(method, params);
             // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
             let result = if in_process {
                 sim_api::call_method(&mut sim_api::Session::default(), method, &params)
@@ -3475,6 +3487,17 @@ fn with_set(params: Value, set: Option<&str>) -> Value {
 /// `params` with the lease owner the command acts as (`--owner`), unless the call names its own.
 fn with_owner(params: Value, owner: Option<&str>) -> Value {
     with_default(params, "owner", owner)
+}
+
+/// `session_open` from this CLI is a one-shot client's: the process ends after the call, so nothing
+/// heartbeats the session (#5119). Only the CLI says so, whatever the params say.
+fn one_shot(method: &str, mut params: Value) -> Value {
+    if method == "session_open"
+        && let Some(p) = params.as_object_mut()
+    {
+        p.insert("one_shot".into(), json!(true));
+    }
+    params
 }
 
 fn with_default(params: Value, key: &str, value: Option<&str>) -> Value {
@@ -4924,14 +4947,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, ttl_s, timeout_s } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
                 "{}",
                 serde_json::to_string_pretty(&call(
                     "session_open",
-                    json!({"requirements": requirements, "ttl_s": ttl_s, "timeout_s": timeout_s})
+                    one_shot("session_open", json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s}))
                 )?)?
             )?
         }
@@ -7602,6 +7625,13 @@ mod tests {
     /// transport) nothing is added.
     // Unix paths; device sets are iOS (macOS) only.
     #[cfg(unix)]
+    #[test]
+    fn a_session_the_cli_opens_is_a_one_shot_clients() {
+        assert_eq!(one_shot("session_open", json!({"idle_s": 600})), json!({"idle_s": 600, "one_shot": true}));
+        assert_eq!(one_shot("session_open", json!({"one_shot": false})), json!({"one_shot": true}));
+        assert_eq!(one_shot("sessions", json!({})), json!({}));
+    }
+
     #[test]
     fn the_set_flag_goes_with_every_call_as_an_absolute_path() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).expect("arguments");

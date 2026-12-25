@@ -1,0 +1,13 @@
+Found by: coherence switch
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -604,7 +604,7 @@ impl Area {
+                 self.renew_view();
+             }
+             Flush::Pcid(pcid) => {
+-                let space = std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]);
++                let space = self.spaces[usize::from(pcid) % 4096];
+                 if space != 0 {
+                     self.drop_locals(|s| s.space() == space);
+                 }

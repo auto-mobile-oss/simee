@@ -165,6 +165,9 @@ pub(crate) fn ready_thread() {
 ///
 /// The signals a thread raises itself, by what it executes, can't be blocked usefully (sigprocmask(2)): their handlers have to
 /// ask for the signal stack, as Rust's and this module's do. So does a handler that is installed after this ran.
+///
+/// `emu-kvm`'s kick is a signal that this blocks: it can't get a vCPU of KVM's out of the guest any more. Whoever runs both on one
+/// thread has to let it in around `KVM_RUN`, and only there, as `emu-x86diff`'s `Kvm::enter` does.
 fn keep_away() {
     const OWN: [c_int; 7] = [libc::SIGSEGV, libc::SIGFPE, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGSYS, libc::SIGABRT];
     // SAFETY: a zeroed sigset_t and sigaction are valid ones, and every call gets pointers to locals. The C library refuses to

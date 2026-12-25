@@ -557,7 +557,7 @@ impl Cache {
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
     ///
-    /// The vCPUs are told once for [`TELL`] blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
+    /// The vCPUs are told once for `TELL` blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
     /// itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
         self.retire_and_tell(most, TELL, host)

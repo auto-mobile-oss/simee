@@ -22,6 +22,10 @@ impl Model {
     /// the instructions in its first boot when it is offered them.
     pub const ANDROID_SHA_AES: Self = Self::ANDROID.with(&[Feature::SHA, Feature::AES]);
 
+    /// All that an Android guest may be offered: a host that has everything. RDRAND and RDSEED are each offered where the host
+    /// has it.
+    pub const ANDROID_ALL: Self = Self::ANDROID_SHA_AES.with(&[Feature::RDRAND, Feature::RDSEED]);
+
     /// Every feature: decodes whatever some CPU decodes. For measuring and tests; no CPU is this one.
     pub const EVERY: Self = Self { features: [u64::MAX; 4] };
 
