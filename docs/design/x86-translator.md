@@ -279,7 +279,9 @@ both, so one of them sees the other. A line written between 4 and publishing the
 
 **Devices write RAM too**, without a TLB: a page that held code can be
 reused for a disk read. `Machine::ram_written` does the same for them, and has to be called before the guest is told
-that a transfer finished.
+that a transfer finished. `GuestRam::on_write` calls it (section 10). The device's store comes first and the look at the
+page's bits second, so `ram_written` starts with a fence, as a slow store has one, and then tests the bits: nearly every call
+is a ring entry on a page without code.
 
 ART's JIT writes code, publishes a pointer, and other threads jump through it. Both orders are safe: code that was
 never run has no translation, and code that was run is watched.
@@ -834,9 +836,20 @@ Described for the owner of `crates/emu-vmm`; nothing there changes with this des
 | `map_raw`, `unmap_raw` | `map_host`, `unmap_host` |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
-**One addition the seam needs**: devices have to report what they wrote to RAM. `virtio::queue::add_used` is the place for
-virtio, since it knows the chain's writable buffers and runs before the guest can see the result. The goldfish pipe and
-the address space device need the same call when a command completes. KVM and WHPX ignore it.
+**One addition the seam needs**: devices have to report what they wrote to RAM. `GuestRam` does it, not
+`virtio::queue::add_used`: every device's copies go through its methods, so a new device can't forget, and the bytes are
+reported before the used index is stored, which goes through them too. `GuestRam::on_write` sets the one listener before the
+devices start. Without one, as on KVM, HVF and WHPX, a write costs one more branch. What it doesn't see:
+
+- **The renderer** writes a resource's guest memory through host pointers when the guest asks for a transfer from the host. The
+  GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
+- **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
+  and writes there from its own threads when it likes. Proposed: such memory never holds translated code. The address space
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted. An address in
+  the main RAM gets no pointer while a translator runs. Whether a guest ever sends one is to be measured first.
+- **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
+  shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
+- **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.
 
 ## What isn't known
 
@@ -845,8 +858,8 @@ Riskiest first.
 1. **Code size.** 266 bytes a block, 66 for each guest instruction, measured over a libc; 33 of the 66 are in line, the rest is slow paths. The lab's loops fit in the
    instruction cache; Android's million blocks don't. Piece 11 measures front-end stalls in a boot.
 2. **How often flags need saving** at a check, poll or link. Piece 5 counts it over #4832's corpus.
-3. **How many device paths write RAM** without going through a queue. A missed one runs stale code. In a debug build, each block
-   lookup compares a checksum of the guest's bytes.
+3. **Whether a device path that writes RAM is missed.** Section 10 lists those that don't go through `GuestRam`'s methods. A missed
+   one runs stale code. In a debug build, each block lookup compares a checksum of the guest's bytes.
 4. **Executing a jump while it is patched**: relied on by others, not promised by Intel. Hence the pointer option.
 5. **How many blocks run once**, which decides whether interpreting first is worth it.
 6. **Processes that map a library at different addresses** each translate it. If that is over a third of translations,
