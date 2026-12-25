@@ -16,6 +16,7 @@
 - `golden.rs` (a settled "golden" userdata per system image (#226): the first AVD boots and settles once, later AVDs start from a clone of its disks)
 - `gpu.rs` (`-gpu` modes and the AVD's `hw.gpu.mode`: which Vulkan ICD gfxstream runs on, with stock's fallbacks and their notices)
 - `ini.rs` (`parse_ini`, the SDK's `key=value` files with comments skipped and later keys winning)
+- `init_wait.rs` (the x86_64 images' first-stage `/init` without its 2 s wait for a `/dev/block/by-name/system` that never comes (#4826): the ramdisk archive with their own `/init`, two bytes changed; `EMU_INIT_WAIT=stock` or `simee.init.wait=stock` in `config.ini` boots it as shipped)
 - `private.rs` (the modes of simee's own state beside an AVD (#1553): `<avd>/simee/` at 0700 and its screen-bearing files at 0600, an access list on Windows)
 - `sdk_device.rs` (the SDK's device definitions for new AVDs of each form factor and the `config.ini` keys avdmanager writes for them)
 - `slow_guest.rs` (`ro.hw_timeout_multiplier` for a guest whose CPU is emulated (#4490): the ramdisk archive with the `build.prop` init reads it from)
