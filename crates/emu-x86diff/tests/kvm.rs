@@ -278,6 +278,45 @@ fn an_instruction_kvm_emulates_is_marked() {
     }
 }
 
+/// A case that ends the entry itself, so that nothing of the monitor runs after it, is marked as any other.
+#[test]
+fn an_emulated_instruction_before_a_halt_is_marked() {
+    let Some(mut kvm) = kvm() else { return };
+    if !kvm.counts() {
+        eprintln!("skipped: this kernel doesn't count what KVM emulates");
+        return;
+    }
+    println!("{}", host());
+    let mut run = |code: &str| {
+        let case: Case = format!("64 kernel code={code} rax={CR4:x} rdx=60 rdi=4000").parse().unwrap();
+        let (o, counters) = kvm.alone(&case);
+        println!("{code}: {:?}, {} instructions emulated", o.end, counters.unwrap().emulated);
+        (o.end, o.emulated)
+    };
+    // hlt; then insb, which KVM does itself on every host, and mov cr4, rax, which it does on some, without hlt and with it
+    assert_eq!(run("f4"), (End::Halt, false));
+    assert_eq!(run("6cf4"), (End::Halt, true));
+    let (end, marked) = run("0f22e0");
+    assert_eq!(end, vector(3, None, None));
+    assert_eq!(run("0f22e0f4"), (End::Halt, marked));
+}
+
+/// What KVM emulates of the monitor isn't a case's: a batch runs once.
+#[test]
+fn a_batch_of_plain_cases_runs_once() {
+    const BATCHES: u64 = 20;
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host());
+    let cases: Vec<Case> = (0..64).map(|n| format!("64 user code=4801c8 rax={n:x} rcx=2").parse().unwrap()).collect();
+    for _ in 0..BATCHES {
+        let sums: Vec<(u64, bool)> = kvm.run(&cases).iter().map(|o| (o.gpr[0], o.emulated)).collect();
+        assert_eq!(sums, (0..64).map(|n| (n + 2, false)).collect::<Vec<_>>());
+    }
+    println!("{} of {BATCHES} batches ran again", kvm.batches_repeated);
+    // One that waits for the host's CPU does too, and one for which an EPYC counts an instruction that is nobody's.
+    assert!(kvm.batches_repeated < BATCHES / 2, "{} of {BATCHES} batches ran again\n{}", kvm.batches_repeated, host());
+}
+
 /// The real CPU, asked after every batch whether it still runs a plain case as at first.
 struct Checked {
     inner: Kvm,

@@ -124,13 +124,34 @@ const LEAVE: &[(&[u8], &str)] = &[
     (&[0x00, 0x00], "add byte ptr [rax], al"),
 ];
 
-/// The length of one vector's stub: `push vector; jmp leave`, and padding.
 /// What the monitor makes of the CR0 and CR4 that a case left, to save the registers with.
 pub fn usable(cr0: u64, cr4: u64) -> (u64, u64) {
     (cr0 & !(cr0::EM | cr0::TS), cr4 | cr4::OSFXSR | cr4::FSGSBASE)
 }
 
+/// The length of one vector's stub: `push vector; jmp leave`, and padding.
 pub const STUB_LEN: u64 = 16;
+
+/// How many instructions of the monitor's own KVM emulates in an entry that it ends itself. A CPU without SVM's decode assists
+/// leaves it every read of CR4, and there is one after each case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Share {
+    entry: u64,
+    case: u64,
+}
+
+impl Share {
+    /// From what was counted for one plain case in an entry, and for `cases` of them, two or more.
+    pub fn measured(one: u64, all: u64, cases: u64) -> Share {
+        let case = all.saturating_sub(one) / (cases - 1);
+        Share { entry: one.saturating_sub(case), case }
+    }
+
+    /// Of an entry that ran `cases`.
+    pub fn of(self, cases: u64) -> u64 {
+        self.entry + cases * self.case
+    }
+}
 
 /// The monitor's code by linear address.
 pub fn code() -> Vec<(u64, Vec<u8>)> {
@@ -159,6 +180,17 @@ mod tests {
         let has = |start: &str| bits(LEAVE.iter().find(|(_, t)| t.starts_with(start)).expect("a row").1);
         assert_eq!(usable(u64::MAX, 0), (!has("test al, "), has("or eax, ")));
         assert_eq!(!has("and al, ") & 0xff, has("test al, "));
+    }
+
+    #[test]
+    fn the_monitors_share_grows_with_the_cases() {
+        // Nothing; one for the entry; one for each case; both, with one more that a host counts now and then.
+        for (one, all, share) in [(0, 0, (0, 0)), (1, 1, (1, 0)), (1, 64, (0, 1)), (2, 66, (1, 1))] {
+            let got = Share::measured(one, all, 64);
+            assert_eq!((got.entry, got.case), share, "{one} and {all}");
+            assert_eq!(got.of(1), one);
+        }
+        assert_eq!(Share { entry: 1, case: 2 }.of(3), 7);
     }
 
     /// The address of a row of `LEAVE`.
