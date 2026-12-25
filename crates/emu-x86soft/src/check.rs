@@ -7,7 +7,7 @@
 //! Blocks aren't linked meanwhile, so each stops at its end. A device's thread that writes to memory in between looks
 //! like a mistake, so this is for finding one, not for tests that have to pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
@@ -19,6 +19,8 @@ use crate::mmu::Bus;
 
 /// More than a block has.
 const MOST: usize = 80;
+/// How often it goes on with one repeated instruction, by a page each time.
+const REPEATS: usize = 4;
 /// Of the FXSAVE image, what is compared: FCW, FSW and FTW, then MXCSR, then the registers. The pointers to
 /// the last x87 instruction hold a linear address in one and nothing in the other.
 const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
@@ -63,17 +65,19 @@ fn system(s: &CpuState) -> ([Segment; 2], [u64; 2]) {
 struct Aside<'a, 'b> {
     bus: &'a mut Bus<'b>,
     writes: Vec<(u64, u8)>,
+    /// The last of `writes` to each address.
+    last: HashMap<u64, u8>,
     cut: bool,
 }
 
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), cut: false };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let mut open = 0;
+        let (mut open, mut repeats) = (0, 0);
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
@@ -96,7 +100,9 @@ impl Trace {
             }
             states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
             path.push(insn);
-            if insn.ends_block() && ran != Ok(Step::Repeat) {
+            repeats += usize::from(ran == Ok(Step::Repeat));
+            aside.cut |= repeats > REPEATS;
+            if aside.cut || insn.ends_block() && ran != Ok(Step::Repeat) {
                 break;
             }
         }
@@ -184,12 +190,18 @@ impl Aside<'_, '_> {
         }
         if !self.writes.is_empty() {
             for (to, place) in into.iter_mut().zip(&places) {
-                if let Some((_, value)) = self.writes.iter().rev().find(|(w, _)| w == place) {
+                if let Some(value) = self.last.get(place) {
                     *to = *value;
                 }
             }
         }
         Ok(places)
+    }
+
+    fn keep(&mut self, places: &[u64], bytes: &[u8]) {
+        let each = || places.iter().copied().zip(bytes.iter().copied());
+        self.writes.extend(each());
+        self.last.extend(each());
     }
 
     fn cut<T>(&mut self, answer: T) -> T {
@@ -207,7 +219,7 @@ impl Env for Aside<'_, '_> {
     }
     fn write(&mut self, s: &CpuState, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
         let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut vec![0; from.len()])?;
-        self.writes.extend(places.into_iter().zip(from.iter().copied()));
+        self.keep(&places, from);
         Ok(())
     }
     fn update(
@@ -222,7 +234,7 @@ impl Env for Aside<'_, '_> {
         let mut bytes = [0; 16];
         let places = self.get(s, at, Access { kind: Operation::Write, by }, &mut bytes[..size])?;
         if let Some(new) = f(u128::from_le_bytes(bytes)) {
-            self.writes.extend(places.into_iter().zip(new.to_le_bytes()));
+            self.keep(&places, &new.to_le_bytes()[..size]);
         }
         Ok(())
     }
