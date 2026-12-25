@@ -259,6 +259,15 @@ fn neither_page_of_a_block_over_two_takes_the_others_number() {
 }
 
 #[test]
+fn a_block_over_two_pages_is_not_copied() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let numbers = (r.cache.page(&k).expect("a number"), r.cache.page(&next).expect("a number"));
+    r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(numbers.0), (&next, numbers.1), &u, &r.m).expect("room");
+    assert_eq!(r.copy(&Key { pc: k.pc + (1 << 30), ..k }), Copied::Nothing);
+}
+
+#[test]
 fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);
     let (k, u) = (key(1, 0), unit(16, 0, 5, &[]));

@@ -2,7 +2,7 @@ Found by: coherence copies
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -371,7 +371,7 @@
+@@ -409,7 +409,7 @@
      pub(crate) fn find_sibling(&self, _inside: &Inside<'_>, key: Packed, host: &dyn Host) -> Option<Sibling> {
          let same = |k: Packed| k.place == key.place && k.pc % 4096 == key.pc % 4096;
          let (at, from) =
@@ -11,7 +11,7 @@ Found by: coherence copies
          let mut code = vec![0; from.len() as usize];
          // It is stored: that comes before the record.
          host.read(from.entry(), &mut code);
-@@ -386,7 +386,7 @@
+@@ -424,7 +424,7 @@
          if let Some(b) = self.table.find(key) {
              return Copied::Block(b);
          }

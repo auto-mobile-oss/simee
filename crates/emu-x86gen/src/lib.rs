@@ -332,6 +332,7 @@ pub struct Beyond<'a> {
 /// its mapping, and the instruction's bytes there have to be these. If not, the instruction is the interpreter's this time.
 ///
 /// So it is for these two pages alone, and `moves`, which is what an earlier block left there, says that this one can't be moved.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_across(
     host: HostCpu,
     model: &Model,
