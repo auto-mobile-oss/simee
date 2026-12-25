@@ -215,9 +215,11 @@ impl Flags {
         }
     }
 
-    /// The host's flags are about to be overwritten by the translator's own code.
-    pub fn clobber(&mut self, asm: &mut Asm, counts: &mut Counts) {
-        if !self.host || self.source.is_some() || self.saved {
+    /// The host's flags are about to be overwritten by the translator's own code. `record`: a point after
+    /// it needs one ([`Flags::recorded`]).
+    pub fn clobber(&mut self, record: bool, asm: &mut Asm, counts: &mut Counts) {
+        let known = self.source.is_some_and(|s| !record || s.record().is_some());
+        if !self.host || known || self.saved {
             counts.recoverable += 1;
         } else {
             counts.saved += 1;
@@ -243,13 +245,26 @@ impl Flags {
         self.host = true;
     }
 
-    /// The registers in `writes` are about to change. `needed`: somebody may still look at the flags.
-    pub fn registers_change(&mut self, writes: u16, needed: bool, asm: &mut Asm, counts: &mut Counts) {
+    /// The registers in `writes` are about to change, in the instruction's last step. `needed`: somebody
+    /// may still look at the flags.
+    pub fn before_change(&mut self, writes: u16, needed: bool, asm: &mut Asm, counts: &mut Counts) {
+        if needed && !self.saved && self.source.is_some_and(|s| s.uses() & writes != 0) {
+            self.to_host(asm, counts);
+        }
+    }
+
+    /// They have changed.
+    pub fn after_change(&mut self, writes: u16) {
         if self.source.is_some_and(|s| s.uses() & writes != 0) {
-            if needed && !self.saved {
-                self.to_host(asm, counts);
-            }
             self.source = None;
+        }
+    }
+
+    /// Makes a record possible: for a point at a host instruction that may fault, where no code runs
+    /// before the record is read. Changes [`SCRATCH2`].
+    pub fn recorded(&mut self, asm: &mut Asm, counts: &mut Counts) {
+        if self.record().is_none() {
+            self.to_host(asm, counts);
         }
     }
 }

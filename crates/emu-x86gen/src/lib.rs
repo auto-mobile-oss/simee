@@ -3,9 +3,10 @@
 //! block and the runtime to find the guest instruction behind a fault. It emits bytes and runs none, so
 //! it builds and is tested on every host.
 //!
-//! Not built yet: these are the signatures the pieces of the design's section 9 fill in, so that they
-//! can be written at once. [`generate`] translates nothing: it answers [`Interpret`], which is always a right
-//! answer.
+//! [`generate`] translates 64-bit integer code. A block ends before an instruction it doesn't know, with a call
+//! of [`area::stub::INTERPRET`]. Not built yet: vector and x87 instructions (`vector.rs`), one check for several
+//! accesses (`group.rs`), and what `link.rs` is for: links to other pages and returns through the
+//! host's `call` and `ret`. Until then calls are jumps, and whatever leaves the page goes through [`area::stub::INDIRECT`].
 //!
 //! # The contract with the runtime
 //!
@@ -171,9 +172,14 @@ mod regs;
 mod vector;
 
 pub use emu_x86math::{FlagsAt, Point, Term};
+pub use flags::Counts;
 
-use emu_x86cpu::CodeMode;
-use emu_x86dec::Model;
+use alu::{Decoded, Effect, Kind, Raw, Shape};
+use emit::Asm;
+use emu_x86cpu::{CodeMode, CodeSize};
+use emu_x86dec::{Mode, Model};
+use flags::{ARITHMETIC, Flags};
+use flow::OutOfLine;
 
 /// What a block is found by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -225,11 +231,121 @@ pub enum ExitKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interpret;
 
+/// The most guest instructions in a block.
+pub const MAX_INSTRUCTIONS: usize = 64;
+
 /// Translates from `key.pc`, whose bytes up to the end of the page are `source`.
-///
-/// Not built yet: every block is for the interpreter.
-pub fn generate(_: HostCpu, _: &Model, _: &Key, _: &[u8], _: &mut Unit) -> Result<(), Interpret> {
-    Err(Interpret)
+pub fn generate(host: HostCpu, model: &Model, key: &Key, source: &[u8], out: &mut Unit) -> Result<(), Interpret> {
+    generate_counting(host, model, key, source, out, &mut Counts::default())
+}
+
+/// [`generate`], adding to `counts` how it kept the guest's flags.
+pub fn generate_counting(
+    _: HostCpu,
+    model: &Model,
+    key: &Key,
+    source: &[u8],
+    out: &mut Unit,
+    counts: &mut Counts,
+) -> Result<(), Interpret> {
+    if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
+        return Err(Interpret);
+    }
+    let (block, unknown) = decode(model, key, source);
+    if block.is_empty() {
+        return Err(Interpret);
+    }
+    out.code.clear();
+    out.exits.clear();
+    out.points.clear();
+    counts.blocks += 1;
+    counts.instructions += block.len() as u64;
+    let mut g = Gen {
+        asm: Asm { code: &mut out.code },
+        exits: &mut out.exits,
+        points: &mut out.points,
+        counts,
+        key,
+        flags: Flags::HOST,
+        guest: 0,
+        kept: false,
+        cold: Vec::with_capacity(16),
+    };
+    let mut ended = false;
+    for d in &block {
+        if let Kind::Flow(flow) = d.shape.kind {
+            g.branch(d, flow);
+            ended = true;
+        } else {
+            g.instruction(d);
+        }
+        g.guest += d.insn.len() as u16;
+    }
+    out.source_len = g.guest;
+    if unknown {
+        g.interpret();
+    } else if !ended {
+        g.fall_through(key.pc.wrapping_add(g.guest.into()));
+    }
+    g.finish();
+    Ok(())
+}
+
+/// The block's instructions, and whether it ends before one that is the interpreter's.
+fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
+    let mut block: Vec<Decoded> = Vec::with_capacity(16);
+    let mut at = 0;
+    let mut unknown = false;
+    while at < source.len() && block.len() < MAX_INSTRUCTIONS {
+        let bytes = &source[at..];
+        let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
+            let raw = Raw::new(&bytes[..insn.len()]);
+            Some(Decoded { insn, raw, shape: Shape::new(&insn, &raw)?, flags_wanted: true })
+        });
+        let Some(d) = decoded else {
+            unknown = true;
+            break;
+        };
+        at += d.insn.len();
+        block.push(d);
+        if let Kind::Flow(_) = d.shape.kind {
+            break;
+        }
+    }
+    // Backward: are the flags after an instruction seen by anything before all of them are overwritten?
+    // Whatever can fault or leave sees them, and so does the next block.
+    let mut wanted = true;
+    for d in block.iter_mut().rev() {
+        d.flags_wanted = wanted;
+        let reads = d.insn.flags().read & ARITHMETIC != 0;
+        wanted = d.shape.shows_flags() || reads || wanted && d.shape.flags != Effect::Full;
+    }
+    (block, unknown)
+}
+
+/// A block being translated.
+struct Gen<'a> {
+    asm: Asm<'a>,
+    exits: &'a mut Vec<Exit>,
+    points: &'a mut Vec<Point>,
+    counts: &'a mut Counts,
+    key: &'a Key,
+    /// Where the guest's flags are.
+    flags: Flags,
+    /// The offset of the guest instruction being translated.
+    guest: u16,
+    /// Its last check used the entry kept for the stack.
+    kept: bool,
+    cold: Vec<OutOfLine>,
+}
+
+impl Gen<'_> {
+    /// From here on, a fault belongs to this guest instruction, with the flags where they are now.
+    fn point(&mut self) {
+        let flags = self.flags.record();
+        debug_assert!(flags.is_some(), "a point without a record of the flags");
+        self.points.push(Point { host: self.asm.here(), guest: self.guest, flags: flags.unwrap_or(FlagsAt::Host) });
+    }
 }
 
 /// Offsets in a vCPU's area that generated code uses, and the words it passes there. The crate's

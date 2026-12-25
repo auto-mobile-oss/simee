@@ -5,12 +5,19 @@
 use emu_x86dec::{Insn, Op};
 use emu_x86math::Term;
 
-use crate::Gen;
-use crate::emit::{Bytes, Opcode, Rm};
-use crate::flags::{ARITHMETIC, Source};
+use crate::emit::{Address, Bytes, Opcode, Rm};
+use crate::flags::{ARITHMETIC, Flags, Source};
 use crate::flow::Flow;
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
+use crate::{Gen, area};
+
+pub(crate) const READ: Access = Access { write: false, size: 8 };
+pub(crate) const WRITE: Access = Access { write: true, size: 8 };
+/// Where a push goes.
+pub(crate) const TOP: Place = Place::Stack(-8);
+/// The generator's own word in the area, for a value across a second check.
+pub(crate) const SPILL: Rm = Rm::area(area::SPILL);
 
 /// An instruction's bytes, taken apart (SDM 2A chapter 2). The decoder has said that they are one.
 #[derive(Clone, Copy, Debug)]
@@ -438,8 +445,19 @@ impl Shape {
         // A REX prefix, which ah to bh don't allow, for the one register below 8 that lives above it.
         let rsp = |o: Operand, r: u8| o.how != Use::None && o.size != 1 && r == RSP;
         // Memory is addressed through r10, and the way around that changes al or its like for a moment.
-        let accumulator = reg_high && self.memory.is_some() && self.implicit != 0;
-        !(rm_high && rsp(self.reg_is, self.reg) || accumulator)
+        let accumulator = self.implicit != 0;
+        // An access through the kept entry can fault, and finds every register where it belongs.
+        let stack = matches!(self.memory, Some((Place::Stack(_), _)));
+        !(rm_high && rsp(self.reg_is, self.reg) || reg_high && self.memory.is_some() && (accumulator || stack))
+    }
+
+    /// Whether it may fault or leave the block, and show the flags it found.
+    pub fn shows_flags(&self) -> bool {
+        match self.kind {
+            Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::Flow(_) => true,
+            Kind::Modrm => self.memory.is_some() || self.traps,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => false,
+        }
     }
 
     /// The guest registers it writes.
@@ -514,82 +532,64 @@ fn source(insn: &Insn, raw: &Raw, s: &Shape) -> Option<Source> {
 impl Gen<'_> {
     /// Emits an instruction that isn't a branch.
     pub fn instruction(&mut self, d: &Decoded) {
-        let s = &d.shape;
-        match s.kind {
+        self.kept = false;
+        match d.shape.kind {
             Kind::Nop | Kind::Flow(_) => {}
             Kind::Constant(value) => {
-                self.registers_change(d);
+                self.before(d);
                 self.constant(d, value);
+                self.after(d, None);
             }
-            Kind::Lea => self.lea(d),
+            Kind::Lea => {
+                self.before(d);
+                self.lea(d);
+                self.after(d, None);
+            }
             Kind::Push(value) => self.push(d, value),
             Kind::Pop => self.pop(d),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
-                let from = self.check(Place::RBP, Access { write: false, size: 8 });
-                self.registers_change(d);
-                self.asm.lea(STACK, crate::emit::Address { base: Some(RBP), index: None, disp: 8 }, 8);
+                let from = self.check(Place::FRAME, READ);
+                self.before(d);
+                self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
                 self.asm.load(RBP, from, 8);
+                self.after(d, None);
             }
             Kind::Fixed => {
-                self.flags_before(d);
-                let o = s.opcode;
-                if o.osize {
-                    self.asm.bytes(&[0x66]);
+                self.before(d);
+                let o = d.shape.opcode;
+                let prefixes = [(o.osize, 0x66), (o.rep != 0, o.rep), (o.w, 0x48), (true, o.byte)];
+                for (_, b) in prefixes.into_iter().filter(|(on, _)| *on) {
+                    self.asm.bytes(&[b]);
                 }
-                if o.rep != 0 {
-                    self.asm.bytes(&[o.rep]);
-                }
-                if o.w {
-                    self.asm.bytes(&[0x48]);
-                }
-                self.asm.bytes(&[o.byte]);
-                self.flags_after(d, None);
+                self.after(d, None);
             }
             Kind::Modrm => self.modrm(d),
         }
     }
 
-    /// The flags the instruction needs go to the host's, and so do the ones it takes the operands of.
-    /// After its checks, before anything else.
-    fn flags_before(&mut self, d: &Decoded) {
-        let wanted = match d.shape.flags {
-            Effect::Read => true,
-            Effect::Part => d.flags_wanted || d.insn.flags().read & ARITHMETIC != 0,
-            Effect::Full | Effect::None => false,
-        };
-        if wanted {
-            self.flags.to_host(&mut self.asm, &mut self.counts);
+    /// After an instruction's checks, before anything else of it: the flags it needs go to the host's, and
+    /// so do the ones whose operands it overwrites. Changes [`SCRATCH2`].
+    fn before(&mut self, d: &Decoded) {
+        let s = &d.shape;
+        let reads = d.insn.flags().read & ARITHMETIC != 0;
+        if reads || s.flags == Effect::Part && d.flags_wanted {
+            self.flags.to_host(&mut self.asm, self.counts);
         }
-        self.registers_change(d);
-        // A host fault finds the flags by the point's record, and no code runs before it is read.
-        if d.shape.traps {
-            if self.flags.record().is_none() {
-                self.flags.to_host(&mut self.asm, &mut self.counts);
-            }
-            self.point();
+        // One that overwrites all the flags ends any interest in the ones before it.
+        let wanted = s.flags != Effect::Full && d.flags_wanted;
+        self.flags.before_change(s.writes(&d.raw), wanted, &mut self.asm, self.counts);
+        if s.traps {
+            self.flags.recorded(&mut self.asm, self.counts);
         }
     }
 
-    fn registers_change(&mut self, d: &Decoded) {
-        // One that overwrites all the flags ends any interest in the ones before it, unless it can fault
-        // with them.
-        let needed = match d.shape.flags {
-            Effect::Full => false,
-            _ => d.flags_wanted,
-        };
-        if d.shape.traps {
-            return;
-        }
-        self.flags.registers_change(d.shape.writes(&d.raw), needed, &mut self.asm, &mut self.counts);
-    }
-
-    /// The instruction has written the host's flags, if it writes any.
-    fn flags_after(&mut self, d: &Decoded, source: Option<Source>) {
+    /// The instruction is done.
+    fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
-            self.flags = crate::flags::Flags { host: true, saved: false, source };
-        } else if d.shape.traps {
-            self.flags.registers_change(d.shape.writes(&d.raw), false, &mut self.asm, &mut self.counts);
+            self.flags = Flags { host: true, saved: false, source };
+        } else {
+            self.flags.after_change(d.shape.writes(&d.raw));
         }
     }
 
@@ -600,13 +600,13 @@ impl Gen<'_> {
         // A compare of registers does nothing but set the flags: it can wait until they are read.
         if let Some(put_off @ (Source::Compare { .. } | Source::Test { .. })) = source {
             self.counts.deferred += 1;
-            self.flags = crate::flags::Flags { host: false, saved: false, source: Some(put_off) };
+            self.flags = Flags { host: false, saved: false, source: Some(put_off) };
             return;
         }
         let memory = s.memory.map(|(place, access)| self.check(place, access));
-        self.flags_before(d);
+        self.before(d);
 
-        let mut opcode = s.opcode;
+        let opcode = s.opcode;
         let no_rex = d.raw.rex == 0;
         let is_high = |o: Operand, r: u8| o.how != Use::None && o.size == 1 && no_rex && (4..8).contains(&r);
         let mut store = [None; 2];
@@ -675,16 +675,21 @@ impl Gen<'_> {
             if let Some(r) = swapped {
                 self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
             }
-            opcode.lock = s.opcode.lock;
+            if s.traps {
+                self.point();
+            } else {
+                self.touch();
+            }
             self.asm.modrm(opcode, reg, rm, bytes, d.raw.imm(s.imm));
             if let Some(r) = swapped {
                 self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
             }
         }
-        for (to, from) in store.into_iter().flatten() {
+        // `xadd` of a register to itself leaves the sum, which goes to the other operand.
+        for (to, from) in store.into_iter().rev().flatten() {
             self.asm.store(to, from);
         }
-        self.flags_after(d, source);
+        self.after(d, source);
     }
 
     /// Whether the register operand can be used in the area, where the guest register lives.
@@ -726,34 +731,22 @@ impl Gen<'_> {
     }
 
     fn lea(&mut self, d: &Decoded) {
-        self.registers_change(d);
         let s = &d.shape;
         let Some((place, _)) = s.memory else { return };
-        let (to, store) = match home(s.reg) {
-            Home::Host(r) if s.reg_is.size != 2 => (r, None),
-            Home::Host(r) => (r, None),
-            Home::Area(m) => (SCRATCH, Some(m)),
-        };
-        if s.reg_is.size == 2 {
+        match (home(s.reg), s.reg_is.size) {
             // The rest of the register stays.
-            place.offset(&mut self.asm, SCRATCH, 8);
-            let rm = if let Some(m) = store { m } else { Rm::Reg(to) };
-            self.asm.modrm(Opcode::sized(0x89, 2), SCRATCH, rm, Bytes::None, &[]);
-            return;
-        }
-        place.offset(&mut self.asm, to, s.reg_is.size);
-        if let Some(m) = store {
-            self.asm.store(m, SCRATCH);
-        }
-    }
-
-    /// A guest register's value in a host register: its own, or `scratch`.
-    pub fn value(&mut self, guest: u8, scratch: u8) -> u8 {
-        match home(guest) {
-            Home::Host(r) => r,
-            Home::Area(m) => {
-                self.asm.load(scratch, m, 8);
-                scratch
+            (to, 2) => {
+                place.offset(&mut self.asm, SCRATCH, 8);
+                let rm = match to {
+                    Home::Host(r) => Rm::Reg(r),
+                    Home::Area(m) => m,
+                };
+                self.asm.modrm(Opcode::sized(0x89, 2), SCRATCH, rm, Bytes::None, &[]);
+            }
+            (Home::Host(r), size) => place.offset(&mut self.asm, r, size),
+            (Home::Area(m), size) => {
+                place.offset(&mut self.asm, SCRATCH, size);
+                self.asm.store(m, SCRATCH);
             }
         }
     }
@@ -761,45 +754,62 @@ impl Gen<'_> {
     /// The value is stored first and rsp moves after: nothing after the store can fail.
     fn push(&mut self, d: &Decoded, value: Option<i32>) {
         let s = &d.shape;
-        let slot = (Place::Stack(-8), Access { write: true, size: 8 });
         if let Some((place, access)) = s.memory {
+            // The second check may go out to Rust, which keeps nothing in the scratch registers.
             let from = self.check(place, access);
+            self.touch();
             self.asm.load(SCRATCH2, from, 8);
-            // Its address is one off rsp, which takes no other scratch register, and neither does its
-            // way out of line, which starts the instruction again.
-            let to = self.check_again(slot.0, slot.1);
-            self.asm.store(to, SCRATCH2);
-        } else {
-            let to = self.check(slot.0, slot.1);
-            self.registers_change(d);
-            match value {
-                Some(v) => self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &v.to_le_bytes()),
-                None => {
-                    let from = self.value(s.rm, SCRATCH2);
-                    self.asm.store(to, from);
-                }
+            self.asm.store(SPILL, SCRATCH2);
+        }
+        let to = self.check(TOP, WRITE);
+        self.before(d);
+        match value {
+            Some(v) => {
+                self.touch();
+                self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &v.to_le_bytes());
+            }
+            None => {
+                let from = match home(s.rm) {
+                    _ if s.memory.is_some() => {
+                        self.asm.load(SCRATCH2, SPILL, 8);
+                        SCRATCH2
+                    }
+                    Home::Host(r) => r,
+                    Home::Area(m) => {
+                        self.asm.load(SCRATCH2, m, 8);
+                        SCRATCH2
+                    }
+                };
+                self.touch();
+                self.asm.store(to, from);
             }
         }
         self.move_stack(-8);
+        self.after(d, None);
     }
 
     pub fn move_stack(&mut self, by: i32) {
-        self.asm.lea(STACK, crate::emit::Address { base: Some(STACK), index: None, disp: by }, 8);
+        self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, 8);
     }
 
     fn pop(&mut self, d: &Decoded) {
-        let from = self.check(Place::Stack(0), Access { write: false, size: 8 });
-        self.registers_change(d);
+        let from = self.check(Place::Stack(0), READ);
+        self.before(d);
+        self.touch();
         match home(d.shape.rm) {
             // The popped value is what stays in rsp.
-            Home::Host(STACK) => return self.asm.load(STACK, from, 8),
-            Home::Host(r) => self.asm.load(r, from, 8),
+            Home::Host(STACK) => self.asm.load(STACK, from, 8),
+            Home::Host(r) => {
+                self.asm.load(r, from, 8);
+                self.move_stack(8);
+            }
             Home::Area(m) => {
                 self.asm.load(SCRATCH2, from, 8);
                 self.asm.store(m, SCRATCH2);
+                self.move_stack(8);
             }
         }
-        self.move_stack(8);
+        self.after(d, None);
     }
 }
 

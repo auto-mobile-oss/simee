@@ -16,20 +16,20 @@
 //!
 //! After it the operand is `[r10]`, r11 is free, and the host's flags are gone. The two other kinds
 //! have no index to compute: an address known now has its slot built in, and one off rsp uses the entry
-//! kept for the stack.
+//! kept for the stack. An access through that entry can fault on the host ([`crate`], "The kept stack
+//! entry"), so it gets a point of its own ([`Gen::touch`]).
 
-use emu_x86cpu::offset;
+use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
 use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
 use crate::emit::{A, Address, Alu, Asm, Bytes, NE, Opcode, Rm};
-use crate::regs::{Home, RSP, SCRATCH, SCRATCH2, STACK, home};
+use crate::flow::Cold;
+use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
 use crate::{Gen, area};
 
-/// The TLB's entries. Piece 11 may try others: only this and the area's layout change.
-pub(crate) const SLOTS: u32 = 512;
-/// `emu_x86math::tlb_mask(SLOTS)`.
-pub(crate) const MASK: u32 = (SLOTS - 1) * ENTRY;
+/// `emu_x86math::tlb_mask`, which can't make a constant.
+pub(crate) const MASK: u32 = (area::TLB_ENTRIES - 1) * ENTRY;
 /// The fields of an entry.
 const READ_TAG: usize = 0;
 const WRITE_TAG: usize = 8;
@@ -68,6 +68,9 @@ pub(crate) struct Sum {
 }
 
 impl Place {
+    /// Where rbp points.
+    pub const FRAME: Place = Place::Other(Sum { base: Some(RBP), index: None, disp: 0, segment: None, narrow: false });
+
     /// Of a 64-bit instruction's operand. `None` for a form this doesn't know.
     pub fn new(m: &Mem) -> Option<Place> {
         let segment = match m.seg {
@@ -109,6 +112,19 @@ impl Place {
             Place::Other(s) => s.address(asm),
         }
     }
+
+    /// Puts the address without the segment's base in `to`, cut to `size` bytes, as `lea` does. Leaves the
+    /// flags, and changes both scratch registers.
+    pub fn offset(self, asm: &mut Asm, to: u8, size: u8) {
+        match self {
+            Place::Stack(disp) => asm.lea(to, Address { base: Some(STACK), index: None, disp }, size),
+            Place::Fixed(va) => asm.constant(to, if size == 4 { va & 0xffff_ffff } else { va }),
+            Place::Other(s) => {
+                let sum = s.registers(asm);
+                asm.lea(to, sum, if s.narrow { 4 } else { size });
+            }
+        }
+    }
 }
 
 /// `lea r10, [from + disp]`.
@@ -121,8 +137,8 @@ fn add_constant(asm: &mut Asm, from: u8, disp: i32) {
 }
 
 impl Sum {
-    fn address(self, asm: &mut Asm) {
-        // Registers kept in the area come to the scratch ones.
+    /// Brings the registers kept in the area to the scratch ones. The segment's base is left out.
+    fn registers(self, asm: &mut Asm) -> Address {
         let mut to = |guest: u8, scratch: u8| match home(guest) {
             Home::Host(r) => r,
             Home::Area(m) => {
@@ -132,14 +148,18 @@ impl Sum {
         };
         let base = self.base.map(|r| to(r, SCRATCH));
         let index = self.index.map(|(r, scale)| (to(r, SCRATCH2), scale));
-        let sum = Address { base, index, disp: self.disp };
-        match (self.segment, base, index) {
+        Address { base, index, disp: self.disp }
+    }
+
+    fn address(self, asm: &mut Asm) {
+        let sum = self.registers(asm);
+        match self.segment {
             // The segment's base is the one register more that `lea` takes.
-            (Some(s), _, None) if !self.narrow => {
+            Some(s) if sum.index.is_none() && !self.narrow => {
                 asm.load(SCRATCH2, Rm::area(s), 8);
-                asm.lea(SCRATCH, Address { index: base.map(|b| (b, 0)), base: Some(SCRATCH2), ..sum }, 8);
+                asm.lea(SCRATCH, Address { base: Some(SCRATCH2), index: sum.base.map(|b| (b, 0)), disp: sum.disp }, 8);
             }
-            (segment, _, _) => {
+            segment => {
                 asm.lea(SCRATCH, sum, if self.narrow { 4 } else { 8 });
                 if let Some(s) = segment {
                     asm.load(SCRATCH2, Rm::area(s), 8);
@@ -150,21 +170,31 @@ impl Sum {
     }
 }
 
+/// A check that failed, out of line.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Miss {
+    /// The displacement of the jump that comes here.
+    at: u32,
+    /// Where the access is.
+    done: u32,
+    place: Place,
+    access: Access,
+}
+
 impl Gen<'_> {
     /// Checks an access and returns its operand on the host. Before anything of the instruction has
     /// changed the guest's state. Changes both scratch registers and the host's flags.
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
-        self.flags.clobber(&mut self.asm, &mut self.counts);
-        // Where the way out of line comes back to: it finds the registers as they are here.
-        let again = self.asm.here();
+        self.kept = matches!(place, Place::Stack(_));
+        self.flags.clobber(self.kept, &mut self.asm, self.counts);
         let tag = if access.write { WRITE_TAG } else { READ_TAG };
         let limit = PAGE as i32 - i32::from(access.size);
-        let (slow, operand) = match place {
+        let (at, operand) = match place {
             Place::Stack(_) => {
                 self.counts.stack += 1;
                 place.address(&mut self.asm);
                 let entry = area::STACK_ENTRY[usize::from(self.key.mode.cpl() == 3)];
-                (self.compare(Rm::area(entry + tag), limit, Rm::area(entry + HOST_PAGE)), Rm::at(SCRATCH, 0))
+                (self.compare(Rm::area(entry), limit, Rm::area(entry + HOST_PAGE)), Rm::at(SCRATCH, 0))
             }
             Place::Fixed(va) => {
                 self.counts.fixed += 1;
@@ -178,21 +208,30 @@ impl Gen<'_> {
                 // shr r11, INDEX_SHIFT
                 self.asm.modrm(Opcode::sized(0xc1, 8), 5, Rm::Reg(SCRATCH2), Bytes::None, &[INDEX_SHIFT as u8]);
                 self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), MASK as i32, 4);
-                (
-                    self.compare(Rm::area_at(SCRATCH2, table + tag), limit, Rm::area_at(SCRATCH2, table + HOST_PAGE)),
-                    Rm::at(SCRATCH, 0),
-                )
+                let entry = |field| Rm::area_at(SCRATCH2, table + field);
+                (self.compare(entry(tag), limit, entry(HOST_PAGE)), Rm::at(SCRATCH, 0))
             }
         };
-        self.miss(slow, again, place, access);
+        let miss = Miss { at, done: self.asm.here(), place, access };
+        self.out_of_line(Cold::Miss(miss));
+        if self.kept {
+            self.flags.recorded(&mut self.asm, self.counts);
+        }
         operand
     }
 
-    /// The table this block's accesses use: user code has only user pages, and so has the kernel for the
-    /// accesses it makes between `stac` and `clac`, as far as anyone can tell from here.
+    /// Right before the host instruction that makes the access: through the kept entry it can fault.
+    pub fn touch(&mut self) {
+        if self.kept {
+            self.point();
+        }
+    }
+
+    /// The table this block's accesses use: user code has only user pages, and kernel code that may touch
+    /// them does so between `stac` and `clac`. `MISS` tries the other one.
     fn table(&self) -> usize {
         let mode = self.key.mode;
-        if mode.cpl() == 3 || mode.has(emu_x86cpu::CodeMode::USER_PAGES) { area::USER_TLB } else { area::KERNEL_TLB }
+        if mode.cpl() == 3 || mode.has(CodeMode::USER_PAGES) { area::USER_TLB } else { area::KERNEL_TLB }
     }
 
     /// From the address in [`SCRATCH`] to the host's. Returns the jump that is taken when it fails.
@@ -210,7 +249,7 @@ impl Gen<'_> {
         let slot = self.table() + tlb_offset(va, MASK) as usize;
         let page = page_tag(va);
         if let Ok(short) = i32::try_from(page as i64) {
-            self.asm.modrm(Opcode::sized(0x81, 8), Alu::Cmp as u8, Rm::area(slot + tag), Bytes::None, &short.to_le_bytes());
+            self.asm.alu_imm(Alu::Cmp, Rm::area(slot + tag), short, 8);
         } else {
             self.asm.constant(SCRATCH, page);
             self.asm.alu(Alu::Cmp, SCRATCH, Rm::area(slot + tag), 8);
@@ -218,5 +257,26 @@ impl Gen<'_> {
         let slow = self.asm.jcc(NE);
         self.asm.load(SCRATCH, Rm::area(slot + HOST_PAGE), 8);
         slow
+    }
+
+    /// The call of `MISS`, which answers with the offset in the page and the host page. Its point is
+    /// placed already.
+    pub fn missed(&mut self, m: &Miss) {
+        m.place.address(&mut self.asm);
+        let kept = matches!(m.place, Place::Stack(_));
+        let word = area::access(self.key.mode, m.access.size.into(), m.access.write, kept);
+        self.asm.constant(SCRATCH2, word.into());
+        self.call(area::stub::MISS);
+        if let Place::Fixed(_) = m.place {
+            self.asm.mov(SCRATCH, SCRATCH2);
+        } else {
+            self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
+        }
+        self.asm.jmp_back(m.done);
+    }
+
+    /// The jumps that come here.
+    pub fn land_miss(&mut self, m: &Miss) {
+        self.asm.land(m.at);
     }
 }
