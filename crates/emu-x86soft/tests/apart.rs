@@ -164,10 +164,12 @@ fn on_two(cpus: &str) {
     // The interpreter takes far longer from one read to the next.
     let mode = Mode { engine: Engine::Translate, mixed: false };
     for read in [Read::Fenced, Read::Rdtscp] {
-        // Each time with new threads, so each of them was on each of the CPUs.
-        let of = |waits, ahead| {
+        // Ahead and behind by as much: where the host's two CPUs are a little apart, it is less far from one than back, and which vCPU's
+        // thread is on which of them is up to the host.
+        let of = |waits, ahead: u64| {
             stand_in(waits);
-            (0..8).map(|_| least(mode, 2, read, times(100_000), ahead)).min().expect("eight")
+            let both = [ahead, ahead.wrapping_neg()].into_iter().cycle().take(8);
+            both.map(|ahead| least(mode, 2, read, times(100_000), ahead)).min().expect("eight")
         };
         let takes = of(false, 0);
         let ahead = u64::try_from(takes).expect("the host's CPUs aren't that much apart") + 30;
