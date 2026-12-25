@@ -354,7 +354,7 @@ starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_A
 output folder, so it shows no devices. The script then:
 
 1. finds the window by process id (the process's largest visible top-level window with a title,
-   so winit's untitled helper window is never taken);
+   never the window code's own helper window);
 2. screenshots it, both the screen under its bounds and a `PrintWindow` copy;
 3. dumps its UI Automation tree (`System.Windows.Automation`, raw view, the app's AccessKit nodes
    included) and asserts a window title containing `simee`, the caption buttons (`Minimize`,
@@ -1105,7 +1105,13 @@ that does nothing else (about five minutes with four CPUs):
 SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1
 ```
 
+The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
+
+`x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
+that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
+tests that its first lines name. When the code under a patch has moved, make the same mistake there anew; for a new kind of store or
+flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
 
 ## Test order (#4251)
 

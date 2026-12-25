@@ -1304,6 +1304,9 @@ pub struct BootPlan {
     /// the balloon's, or why the image has none (the boot goes on as it was). None on arm64 (not
     /// tried on a Mac) and on a kernel that loads it in time.
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
+    /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
+    pub init: Option<std::result::Result<emu_avd::init_wait::Init, String>>,
     /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
     /// unless software runs the guest's CPU, QEMU's or simee's own, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
     pub timeout_multiplier: u32,
@@ -1425,8 +1428,10 @@ impl BootPlan {
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
             gpu_driver: avd.is_x86_64().then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose()).flatten(),
+            init: None,
             timeout_multiplier: 1,
         };
+        plan.init = first_stage_init(avd, &plan.ramdisk, std::env::var(emu_avd::init_wait::ENV).ok().as_deref());
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
             // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
             // kernel's default (4 MiB blocks) reports nothing on a settled guest. Kernels from 6.0
@@ -1519,8 +1524,8 @@ impl BootPlan {
     }
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
-    /// then `-balloon`'s driver archive, then a slow guest's timeouts, then the bootconfig block
-    /// (which must come last). A driver
+    /// then `-balloon`'s driver archive, then a slow guest's timeouts, then the `/init` without its wait, then the bootconfig
+    /// block (which must come last). A driver
     /// that can't go in is said on stderr and the boot goes on without it.
     #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
@@ -1565,6 +1570,16 @@ impl BootPlan {
         }
         initrd.extend(balloon.unwrap_or_default());
         initrd.extend(timeouts.unwrap_or_default());
+        match &self.init {
+            None => {}
+            Some(Err(why)) => anyhow::bail!("{why}"),
+            Some(Ok(init)) => {
+                eprintln!("emu: Android's /init is {init}");
+                if let emu_avd::init_wait::Init::Short(archive) = init {
+                    initrd.extend_from_slice(archive);
+                }
+            }
+        }
         if !self.bootconfig.entries().is_empty() {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }
@@ -1687,6 +1702,11 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "gpu       {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "gpu       no driver at boot: {why}")?,
+        }
+        match &self.init {
+            None => {}
+            Some(Ok(init)) => writeln!(f, "init      {init}")?,
+            Some(Err(why)) => writeln!(f, "init      refused: {why}")?,
         }
         if self.timeout_multiplier > 1 {
             writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
@@ -2145,6 +2165,15 @@ fn system_patch(
     let mut writes: DiskPatch = ca.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default();
     writes.extend(vendor.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default());
     (!writes.is_empty()).then(|| std::sync::Arc::new(writes))
+}
+
+/// [`BootPlan::init`] for `ramdisk`, `var` being `EMU_INIT_WAIT`'s value. A ramdisk that isn't there is [`BootPlan::missing`]'s to say.
+fn first_stage_init(avd: &Avd, ramdisk: &Path, var: Option<&str>) -> Option<std::result::Result<emu_avd::init_wait::Init, String>> {
+    if !avd.is_x86_64() || !takes_bootconfig(avd) {
+        return None;
+    }
+    let ramdisk = std::fs::read(ramdisk).ok()?;
+    Some(emu_avd::init_wait::for_boot(&ramdisk, var, avd.get(emu_avd::init_wait::CONFIG_KEY)))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
@@ -3529,6 +3558,38 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(matches!(plan.gpu_driver, Some(Err(_))));
         assert!(plan.to_string().contains("gpu       no driver at boot"), "{plan}");
         assert_eq!(plan.initrd().expect("boots").len(), ramdisk.len() + plan.bootconfig.encode().len());
+    }
+
+    /// An x86_64 image's first stage boots without its 2 s wait (#4826) unless `EMU_INIT_WAIT` or the AVD says `stock`; arm64 is left alone.
+    #[test]
+    fn x86_init_loses_its_wait_unless_asked_not_to() {
+        use emu_avd::init_wait::Init;
+        let s = sdk("init-wait");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        let own = emu_avd::testing::waiting_init();
+        let ramdisk = emu_avd::debug_boot::lz4_legacy(&sim_core::initramfs::archive(&[("init", &own)]));
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        let mut avd = s.env.load("x86").expect("load");
+        let mut plan = BootPlan::new(&avd, &Opts::default(), None);
+
+        plan.init = first_stage_init(&avd, &plan.ramdisk, None);
+        assert!(plan.to_string().contains("init      changed in memory"), "{plan}");
+        let initrd = plan.initrd().expect("initrd");
+        let added = &initrd[ramdisk.len()..initrd.len() - plan.bootconfig.encode().len()];
+        let cpio = emu_avd::debug_boot::unlz4_legacy(added).expect("added");
+        let es = sim_core::initramfs::entries(&cpio).expect("entries");
+        let init = sim_core::initramfs::file(&es, "init").expect("init");
+        assert_eq!(own.iter().zip(init).filter(|(a, b)| a != b).count(), 2);
+
+        let shipped = Some(Ok(Init::Shipped("EMU_INIT_WAIT=stock".into())));
+        plan.init = first_stage_init(&avd, &plan.ramdisk, Some("stock"));
+        assert_eq!(plan.init, shipped);
+        assert_eq!(plan.initrd().expect("initrd").len(), ramdisk.len() + plan.bootconfig.encode().len());
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.init.wait".into(), "stock".into());
+        assert_eq!(first_stage_init(&avd, &plan.ramdisk, None), Some(Ok(Init::Shipped("simee.init.wait=stock".into()))));
+        plan.init = first_stage_init(&avd, &plan.ramdisk, Some("no"));
+        assert!(plan.initrd().expect_err("neither").to_string().contains("expected stock or short"));
+        assert_eq!(first_stage_init(&s.env.load("phone").expect("load"), &plan.ramdisk, None), None);
     }
 
     #[test]

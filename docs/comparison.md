@@ -6,8 +6,10 @@ Numbers are from [benchmarks.md](benchmarks.md).
 ## What stays the same
 
 Nothing downstream has to change. An Android device on emu has the stock emulator's board,
-ports, console and `emulator-<port>` serial, and boots Google's unmodified system images, so
-`adb`, `adb emu`, Gradle and test harnesses treat it as the SDK emulator. An iOS device is the
+ports, console and `emulator-<port>` serial, and boots Google's own system images, so
+`adb`, `adb emu`, Gradle and test harnesses treat it as the SDK emulator. The image files stay as
+they are; in memory emu makes [a few small changes](android.md#what-emu-changes-in-the-android-image),
+one of them to `/init`, for a faster boot of x86_64 images. An iOS device is the
 same CoreSimulator device `simctl` and Xcode see; simee is another client of the same service.
 You can mix the two: boot with simee, install with Xcode.
 

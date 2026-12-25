@@ -29,8 +29,8 @@ const PAGE: u64 = 4096;
 /// Bytes of guest code to give the generator: more than its longest block of 64 instructions takes.
 const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
-const RETIRE_EVERY: u64 = 250;
-const RETIRE: usize = 500;
+const RETIRE_EVERY: u64 = 4;
+const RETIRE: usize = 8;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;
@@ -282,7 +282,7 @@ impl Vcpu<'_> {
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if (std::mem::take(&mut self.ahead.missed) || first)
-            && let Some(id) = code.translator.cache.page(&place.key)
+            && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block))
         {
             enter_page(area, &place, id, block);
         }
@@ -521,17 +521,16 @@ impl Vcpu<'_> {
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
         let ahead = &mut self.ahead;
-        let page = cache.page(key);
-        let number = page.map(|id| id.0);
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
             loop {
-                let source = cache.watch(key.frame, lines).clear(cache, grace, cpu, &code).wait(cache, &code);
+                let (watched, page) = cache.watch_for(key, lines);
+                let source = watched.clear(cache, grace, cpu, &code).wait(cache, &code);
                 let mut bytes = [0; SOURCE];
                 if !bus.memory.read(key.frame + from, &mut bytes[..len]) {
                     return Made::NotNow;
                 }
-                let made = generate(code.translator.cpu, code.inner.decodes, key, number, &bytes[..len], &mut ahead.unit);
+                let made = generate(code.translator.cpu, code.inner.decodes, key, page.map(|id| id.0), &bytes[..len], &mut ahead.unit);
                 if made.is_err() {
                     return Made::Never;
                 }
@@ -578,6 +577,7 @@ mod tests {
     use emu_x86walk::By;
 
     use super::*;
+    use crate::Machine;
     use crate::mmu::tests::{Rig, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
@@ -702,6 +702,33 @@ mod tests {
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
+    }
+
+    /// The block was retired, and no vCPU told of that, so one may run it until it hears of the device's write.
+    #[test]
+    fn a_device_that_writes_to_a_retired_block_waits_for_who_is_in_it() {
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let code = r.inner.code().expect("a translator");
+        let cache = &code.translator.cache;
+        // Two fill a region, and a retirement of one tells nobody.
+        let unit = Unit { code: vec![0xcc; 32 << 10], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+        for page in 8..40 {
+            let key = Key { pc: page << 12, frame: page << 12, mode: kernel().code_mode() };
+            let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
+            cache.publish(&source, &key, None, &unit, &code).expect("room");
+        }
+        assert_eq!(cache.retire(1, &code), 1);
+        let machine = Machine { inner: Arc::new(r.inner), alarm: None };
+        let (inside, bell) = (machine.inner.grace.enter(1).expect("no step"), &machine.inner.mail[1].bell);
+        std::thread::scope(|s| {
+            let device = s.spawn(|| machine.ram_written(8 << 12, 4));
+            while !bell.is_rung() && !device.is_finished() {
+                std::thread::yield_now();
+            }
+            assert!(!device.is_finished(), "it went on, and the block still runs");
+            drop(inside);
+        });
     }
 
     #[test]

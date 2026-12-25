@@ -21,7 +21,7 @@ fn every(mode: Mode, mut f: impl FnMut(&[u8], &Insn)) {
                     // Every register field, with [rbx] and with register 1.
                     for modrm in (0..8u8).flat_map(|reg| [reg << 3 | 3, reg << 3 | 0xc1]) {
                         let bytes = [prefix, *rex, map, &[opcode, modrm, 2, 0x40, 0, 0, 0, 0, 0, 0]].concat();
-                        let Ok(insn) = decode(&Model::ANDROID_SHA_AES, mode, &bytes, CODE) else { continue };
+                        let Ok(insn) = decode(&Model::ANDROID_ALL, mode, &bytes, CODE) else { continue };
                         if seen.insert((insn.form(), insn.mem().map(|m| m.addr_size), insn.lock(), insn.rep(), insn.repne())) {
                             f(&bytes[..insn.len()], &insn);
                         }
@@ -51,9 +51,9 @@ fn others(insn: &Insn) -> bool {
         Mov => insn.operand(0).as_ref().is_some_and(segment) || matches!(insn.operand(1), Some(Operand::Reg(r)) if r.is_cr() || r.is_dr()),
         Pop => insn.operand(0).as_ref().is_some_and(segment),
         Arpl | Cli | Clts | Cpuid | Hlt | In | Int | Int1 | Int3 | Into | Invd | Invlpg | Invpcid | Iret | Iretd | Iretq | Lar | Lds
-        | Les | Lfs | Lgdt | Lgs | Lidt | Lldt | Lmsw | Lsl | Lss | Ltr | Out | Rdfsbase | Rdgsbase | Rdmsr | Rdpmc | Rdtsc | Rdtscp
-        | Retf | Rsm | Sgdt | Sidt | Sldt | Smsw | Stac | Clac | Sti | Str | Swapgs | Syscall | Sysenter | Sysexit | Sysexitq | Sysret
-        | Sysretq | Verr | Verw | Wbinvd | Wrfsbase | Wrgsbase | Wrmsr => true,
+        | Les | Lfs | Lgdt | Lgs | Lidt | Lldt | Lmsw | Lsl | Lss | Ltr | Out | Rdfsbase | Rdgsbase | Rdmsr | Rdpmc | Rdrand | Rdseed
+        | Rdtsc | Rdtscp | Retf | Rsm | Sgdt | Sidt | Sldt | Smsw | Stac | Clac | Sti | Str | Swapgs | Syscall | Sysenter | Sysexit
+        | Sysexitq | Sysret | Sysretq | Verr | Verw | Wbinvd | Wrfsbase | Wrgsbase | Wrmsr => true,
         _ => false,
     };
     // `wait` is older than the x87's feature.

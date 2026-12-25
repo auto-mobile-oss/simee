@@ -81,6 +81,9 @@ and memory have no published numbers yet: only shared CI runners have measured t
 benchmark rules don't accept ([what is owed](docs/benchmarks-pending.md)).
 Steps: [docs/install.md](docs/install.md#linux-android-with-kvm).
 
+To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in memory only:
+[what changes and how to turn it off](docs/android.md#what-emu-changes-in-the-android-image).
+
 ### Android on Linux without KVM
 
 Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: QEMU's TCG runs the
