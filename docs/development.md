@@ -1437,8 +1437,8 @@ failed job's log, else the first failing step) and lists the commits and pull re
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
 there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
-([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website and the
-post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website, the
+scheduled `x86 images` and the post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 
