@@ -17,6 +17,7 @@ name: x86 bench
 #   references: qemu qemu4   patched QEMU with one and four vCPUs; also `kvm`, or `none`
 #   counts: yes              `no` leaves out the profile and the counted boot
 #   with: work/4830-seam     merged into a ref that has no `hv/soft_x86.rs`; a conflict fails the build
+#   timeouts: 10             how many times longer Android's timeouts are, in every arm
 #   cpu: soft                `kvm` boots the refs as they are with KVM
 #
 # To read the table: `gh run view <run> -R auto-mobile-oss/simee --log | sed -n '/=== TABLE/,/=== END/p'`, or the artifact

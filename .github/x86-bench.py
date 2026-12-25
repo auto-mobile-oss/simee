@@ -26,6 +26,7 @@ DEFAULTS = {
     "with": "work/4830-seam",
     "references": "qemu qemu4",
     "counts": "yes",
+    "timeouts": "10",
 }
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 INIT = b"init: starting service 'zygote'..."
@@ -54,6 +55,8 @@ def settings(message):
         sys.exit("until: zygote or completed; cpu: soft or kvm")
     if not found["rounds"].isdigit() or not 1 <= int(found["rounds"]) <= 20:
         sys.exit("rounds: 1 to 20")
+    if not found["timeouts"].isdigit() or not 1 <= int(found["timeouts"]) <= 100:
+        sys.exit("timeouts: 1 to 100")
     if set(found["references"].split()) - {"qemu", "qemu4", "kvm", "none"}:
         sys.exit("references: qemu, qemu4, kvm or none")
     return found
@@ -186,6 +189,7 @@ class Bench:
         self.out = Path("out")
         self.out.mkdir(exist_ok=True)
         self.failed = []
+        self.given = {}
 
     def command(self, arm, kind="timed"):
         first = self.arms[0]["name"]
@@ -213,7 +217,7 @@ class Bench:
             cmd = ["perf", "record", "-q", "-F", str(HERTZ), "-e", "cpu-clock", "-o", data, "--", *cmd]
         with log.open("wb") as to:
             began = time.monotonic()
-            run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **env})
+            run = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": self.set["timeouts"], **env})
         took = {}
         while time.monotonic() - began < TIMEOUT and run.poll() is None:
             for what, file, words in (("init", log, INIT), ("zygote", logcat, ZYGOTE), ("completed", log, COMPLETED)):
@@ -260,6 +264,16 @@ class Bench:
         self.avd.rename(self.kept)
         subprocess.run(["du", "-sh", str(self.kept)], check=True)
 
+    def ask(self, arm):
+        """Which timeouts the guest has, after its time was taken: an older emu stretches them on QEMU alone."""
+        adb = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", "emulator-5554"]
+        try:
+            subprocess.run([*adb, "wait-for-device"], timeout=90, check=True)
+            said = subprocess.run([*adb, "shell", "getprop", "ro.hw_timeout_multiplier"], timeout=30, capture_output=True, text=True)
+            self.given[arm] = said.stdout.strip() or "1"
+        except (subprocess.SubprocessError, OSError):
+            pass
+
     def profile(self, name):
         data = self.out / f"{name}.data"
         cmd = ["perf", "report", "-i", str(data), "-F", "sample,comm,dso,sym", "-t", "~", "--stdio"]
@@ -286,7 +300,8 @@ class Bench:
         for n in range(rounds):
             for arm in order if n % 2 == 0 else reversed(order):
                 self.restore()
-                took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until)
+                ask = None if arm in self.given else lambda arm=arm: self.ask(arm)
+                took, logs[arm] = self.boot(f"{arm}-{n + 1}", arm, until, settle=ask)
                 times[arm].append(took)
         profiles, counted = {}, {}
         if self.set["cpu"] == "soft" and self.set["counts"] == "yes":
@@ -332,7 +347,9 @@ class Bench:
         for a in self.arms:
             merged = f", with {a['merge'][:9]} merged in" if a["merge"] else ""
             text.append(f"- {a['name']}: {a['ref']} at {a['sha'][:9]}{merged}, on {self.set['cpu']}, one vCPU")
-        text += ["- qemu, qemu4: patched QEMU without KVM, one and four vCPUs", ""]
+        text += ["- qemu, qemu4: patched QEMU without KVM, one and four vCPUs"]
+        text += [f"- Android's timeouts: {self.set['timeouts']} times the image's asked for in every arm. Its guest says: "
+                 + ", ".join(f"{a} {self.given.get(a, 'nothing')}" for a in order), ""]
         text += ["| " + " | ".join(r) + " |" for r in rows[:1]] + ["|---" * len(rows[0]) + "|"]
         text += ["| " + " | ".join(r) + " |" for r in rows[1:]]
         for a, (_, top) in profiles.items():
