@@ -144,7 +144,9 @@ impl Blocks for Found<'_, '_> {
         if !writable {
             area.insert(va, entry, host, false);
         }
-        writable || access.kind != Operation::Write
+        let filled = writable || access.kind != Operation::Write;
+        bus.counters.entries += u64::from(filled);
+        filled
     }
 }
 
@@ -236,6 +238,7 @@ impl Vcpu<'_> {
 
     fn start(&mut self, code: Code<'_>, block: Block) -> Left {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
+        self.bus.counters.entries += 1;
         let inside = self.bus.inside.take().expect("the loop goes in");
         let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus) };
         let left = area.run(&code.translator.code, &code.inner.memory, &found, block);

@@ -287,6 +287,8 @@ pub struct Counters {
     pub walks: u64,
     pub blocks: u64,
     pub lookups: u64,
+    /// How often it went into translated code, from the loop or after a miss.
+    pub entries: u64,
     pub interpreted: u64,
     pub polls_taken: u64,
     pub invalidated: u64,
