@@ -19,7 +19,7 @@
 //! along each log and takes a function for wrong only if it is neither, or isn't where the one before went.
 //!
 //! `SIMEE_X86_INVALIDATE_SEEDS` is how many seeds to run, `SIMEE_X86_INVALIDATE_SEED` the first. Each is named when it begins, for one
-//! that takes the whole process down.
+//! that takes the whole process down. It ends after two that were wrong.
 
 mod rig;
 
@@ -37,10 +37,16 @@ use simee_emu_x86soft::{End, Engine};
 type Asm = Result<(), IcedError>;
 
 const SEEDS: u64 = 8;
+/// In a [`full`] run.
+const MANY_SEEDS: u64 = 1000;
+/// So many wrong ones are enough.
+const MOST_WRONG: u64 = 2;
 /// Changes in a seed's script.
 const CHANGES: usize = 150;
 /// How often a seed that failed is run again, to see how often it does.
 const AGAIN: usize = 20;
+/// The same for one that hung, which takes [`Guest::patience`] each time.
+const AGAIN_LATE: usize = 2;
 
 const PAGE: u64 = 4096;
 const PAGES: usize = 16;
@@ -1560,11 +1566,15 @@ fn number(name: &str) -> Option<u64> {
 #[test]
 fn whatever_others_invalidate_no_stale_block_runs() {
     let first = number("SIMEE_X86_INVALIDATE_SEED").unwrap_or(1);
-    let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(SEEDS);
+    let seeds = number("SIMEE_X86_INVALIDATE_SEEDS").unwrap_or(if full() { MANY_SEEDS } else { SEEDS });
     let mut sums = Sums::default();
-    let (mut failed, mut full, mut evictions, mut invalidated) = (0, 0, 0, 0);
+    let (mut failed, mut ran_seeds, mut full_logs, mut evictions, mut invalidated) = (0, 0, 0, 0, 0);
     let mut wrong = String::new();
     for seed in first..first + seeds {
+        if failed >= MOST_WRONG {
+            break;
+        }
+        ran_seeds += 1;
         let made = make(seed);
         for mode in modes() {
             // Past the test's own standard error, which is lost with the process.
@@ -1572,30 +1582,27 @@ fn whatever_others_invalidate_no_stale_block_runs() {
             let run = |sums: &mut Sums| {
                 let g = guest(mode, &made);
                 let (ran, late) = g.run_or_stop(|| ());
-                (made.compare(&g, &ran.ends, late, sums), g)
+                (made.compare(&g, &ran.ends, late, sums), late, g)
             };
-            let (what, g) = run(&mut sums);
+            let (what, late, g) = run(&mut sums);
             for cpu in 0..made.setup.cpus {
-                full += g.peek(OWN + PAGE * cpu as u64 + FULL as u64);
+                full_logs += g.peek(OWN + PAGE * cpu as u64 + FULL as u64);
                 evictions += g.machine.counters(cpu).evictions;
                 invalidated += g.machine.counters(cpu).invalidated;
             }
             let Some(what) = what else { continue };
             failed += 1;
-            // The first ones are enough to begin with, and each may take long.
-            if failed > 2 {
-                continue;
-            }
-            let again = (0..AGAIN).filter(|_| run(&mut Sums::default()).0.is_some()).count();
-            let _ = writeln!(wrong, "seed {seed}, {mode:?}, and {again} times of {AGAIN} more: {:x?}\n{what}", made.setup);
+            let more = if late { AGAIN_LATE } else { AGAIN };
+            let again = (0..more).filter(|_| run(&mut Sums::default()).0.is_some()).count();
+            let _ = writeln!(wrong, "seed {seed}, {mode:?}, and {again} times of {more} more: {:x?}\n{what}", made.setup);
         }
     }
     println!(
         "{} walks through {} functions with {} page faults; {} functions while they changed, {} answers in the middle of a walk; \
-         {full} logs full, {evictions} evictions, {invalidated} blocks taken away",
+         {full_logs} logs full, {evictions} evictions, {invalidated} blocks taken away",
         sums.walks, sums.functions, sums.faults, sums.between, sums.midway
     );
-    assert!(failed == 0, "{failed} runs of {seeds} seeds were wrong\n{wrong}");
+    assert!(failed == 0, "{failed} runs of {ran_seeds} seeds were wrong\n{wrong}");
     // Without these the test would be about nothing. How often they happen is up to the host, so little is asked for.
     if (first, seeds) == (1, SEEDS) {
         assert!(sums.midway > 0 && sums.between > 0 && sums.functions > 10 * sums.faults);
