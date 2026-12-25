@@ -121,15 +121,26 @@ fn unpack(v: u64) -> Block {
     Block { id: BlockId((v >> 32) as u32), entry: v as u32 & !1 }
 }
 
+impl Slot {
+    fn fill(&self, key: Packed, block: Block) {
+        self.pc.store(key.pc, Relaxed);
+        self.place.store(key.place, Relaxed);
+        self.block.store(pack(block), Relaxed);
+    }
+
+    /// For writers.
+    fn get(&self) -> Option<Entry> {
+        let v = self.block.load(Relaxed);
+        (v & 1 == 1).then(|| (Packed { pc: self.pc.load(Relaxed), place: self.place.load(Relaxed) }, unpack(v)))
+    }
+}
+
 impl Bucket {
-    /// Looks at every slot: which one it is can't be predicted, and a wrong guess costs more.
+    /// Stops at the block. Which slot it is in can't be predicted, but it is most often one of the first two, and to look at the others
+    /// is to wait for the bucket's second line.
     fn find(&self, key: Packed) -> Option<Block> {
-        let found = self.slots.iter().fold(0, |found, s| {
-            let v = s.block.load(Relaxed);
-            let hit = (s.pc.load(Relaxed) == key.pc) & (s.place.load(Relaxed) == key.place);
-            found | if hit { v } else { 0 }
-        });
-        (found & 1 == 1).then(|| unpack(found))
+        let holds = |s: &&Slot| s.pc.load(Relaxed) == key.pc && s.place.load(Relaxed) == key.place && s.block.load(Relaxed) & 1 == 1;
+        self.slots.iter().find(holds).map(|s| unpack(s.block.load(Relaxed)))
     }
 
     fn fill(&self, entries: &[Entry]) {
@@ -138,17 +149,21 @@ impl Bucket {
                 s.block.store(0, Relaxed);
                 continue;
             };
-            s.pc.store(key.pc, Relaxed);
-            s.place.store(key.place, Relaxed);
-            s.block.store(pack(*block), Relaxed);
+            s.fill(*key, *block);
         }
     }
 
     fn entries(&self) -> impl Iterator<Item = Entry> {
-        self.slots.iter().filter_map(|s| {
-            let v = s.block.load(Relaxed);
-            (v & 1 == 1).then(|| (Packed { pc: s.pc.load(Relaxed), place: s.place.load(Relaxed) }, unpack(v)))
-        })
+        self.slots.iter().filter_map(Slot::get)
+    }
+
+    /// Runs `f`, which changes one slot of this home bucket, under a new version. The spill buckets stay.
+    fn edit(&self, f: impl FnOnce()) {
+        let head = self.head.load(Relaxed);
+        self.head.store(head.wrapping_add(1 << 32), Relaxed);
+        fence(Release);
+        f();
+        self.head.store(head.wrapping_add(2 << 32), Release);
     }
 
     fn next(&self) -> Option<usize> {
@@ -216,7 +231,13 @@ impl Table {
     /// Adds a block, whose key isn't in the table.
     pub fn insert(&self, w: &mut Writer, key: Packed, block: Block) {
         let buckets = self.buckets.load(Relaxed);
-        self.change(w, Self::index(key.hash(), buckets), |all| all.push((key, block)));
+        let i = Self::index(key.hash(), buckets);
+        let home = self.home.make(i);
+        // Only a full bucket has spill buckets.
+        match home.slots.iter().find(|s| s.block.load(Relaxed) & 1 == 0) {
+            Some(empty) => home.edit(|| empty.fill(key, block)),
+            None => self.change(w, i, |all| all.push((key, block))),
+        }
         w.blocks += 1;
         if w.blocks > buckets as usize * LOAD && (buckets as usize) < self.home.capacity() {
             self.grow(w, buckets);
@@ -226,14 +247,30 @@ impl Table {
     /// Takes the block `id` out, if `key` is its.
     pub fn remove(&self, w: &mut Writer, key: Packed, id: BlockId) {
         let i = Self::index(key.hash(), self.buckets.load(Relaxed));
+        let home = self.home.make(i);
         let mut gone = 0;
-        self.change(w, i, |all| {
-            if let Some(at) = all.iter().position(|(k, b)| *k == key && b.id == id) {
-                all.swap_remove(at);
+        if home.next().is_none() {
+            if let Some(s) = home.slots.iter().find(|s| s.get().is_some_and(|(k, b)| k == key && b.id == id)) {
+                home.edit(|| s.block.store(0, Relaxed));
                 gone = 1;
             }
-        });
+        } else {
+            // One from a spill bucket takes its place.
+            self.change(w, i, |all| {
+                if let Some(at) = all.iter().position(|(k, b)| *k == key && b.id == id) {
+                    all.swap_remove(at);
+                    gone = 1;
+                }
+            });
+        }
         w.blocks -= gone;
+    }
+
+    /// Has the CPU fetch these keys' buckets, which are to be changed next: all at once, where each change would wait for its own.
+    pub fn touch(&self, keys: impl Iterator<Item = Packed>) {
+        let buckets = self.buckets.load(Relaxed);
+        let heads = keys.filter_map(|k| self.home.get(Self::index(k.hash(), buckets))).fold(0, |all, b| all ^ b.head.load(Relaxed));
+        std::hint::black_box(heads);
     }
 
     /// Bucket `n` takes the blocks from its parent that belong to it.
@@ -306,6 +343,53 @@ mod tests {
 
     fn block(n: u32) -> Block {
         Block { id: BlockId(n), entry: n * 16 }
+    }
+
+    /// Runs `change` once in a lookup, between its look at the bucket and at the bucket's version.
+    fn find_while(t: &Table, key: Packed, change: impl FnOnce()) -> Option<Block> {
+        let mut change = Some(change);
+        let found = t.find_with(key, |step| {
+            if step == 1
+                && let Some(change) = change.take()
+            {
+                change();
+            }
+        });
+        assert!(change.is_none(), "it never looked");
+        found
+    }
+
+    /// What it read may be a mix of the old and the new then: another key's block with this key.
+    #[test]
+    fn a_lookup_starts_over_when_its_bucket_changes() {
+        let (t, mut w) = (Table::new(1000), Writer::default());
+        let here: Vec<u64> = keys(5, 5).take(SLOTS).collect();
+        for (i, &n) in here[1..].iter().enumerate() {
+            t.insert(&mut w, key(n), block(i as u32));
+        }
+        // The last slot is empty, and then it isn't.
+        assert_eq!(find_while(&t, key(here[0]), || t.insert(&mut w, key(here[0]), block(50))), Some(block(50)));
+        assert_eq!(find_while(&t, key(here[0]), || t.remove(&mut w, key(here[0]), BlockId(50))), None);
+        assert_eq!(w.spilled, 0);
+        // The same where a spill bucket has a part in it.
+        t.insert(&mut w, key(here[0]), block(51));
+        let more = keys(5, 5).nth(SLOTS).expect("endless");
+        assert_eq!(find_while(&t, key(more), || t.insert(&mut w, key(more), block(52))), Some(block(52)));
+        assert_eq!(find_while(&t, key(here[0]), || t.remove(&mut w, key(here[0]), BlockId(51))), None);
+        assert_eq!((w.spilled, w.free.len()), (1, 1));
+        // The block from the spill bucket has the empty slot now, and nothing was lost.
+        assert!(t.home.make(5).next().is_none());
+        assert_eq!(t.find(key(more)), Some(block(52)));
+        assert!((1..SLOTS).all(|i| t.find(key(here[i])) == Some(block(i as u32 - 1))));
+    }
+
+    #[test]
+    fn a_touch_changes_nothing_and_takes_any_key() {
+        let (t, mut w) = (Table::new(1000), Writer::default());
+        t.touch((0..100).map(key));
+        t.insert(&mut w, key(1), block(1));
+        t.touch((0..100).map(key));
+        assert_eq!((t.find(key(1)), t.find(key(2)), w.blocks), (Some(block(1)), None, 1));
     }
 
     #[test]

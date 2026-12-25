@@ -113,6 +113,9 @@ struct Region {
 /// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
 const PIECE: u32 = 256;
 
+/// How many blocks' places in the table [`Books::clear_out`] has fetched together.
+const TOGETHER: usize = 16;
+
 /// A page of RAM that has marked lines.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -475,6 +478,10 @@ impl Books {
         let from = self.cleared;
         self.cleared = self.region[r].blocks.len().min(from.saturating_add(most));
         for i in from..self.cleared {
+            if (i - from).is_multiple_of(TOGETHER) {
+                let next = &self.region[r].blocks[i..self.cleared.min(i + TOGETHER)];
+                table.touch(next.iter().filter(|b| b.alive).map(|b| b.key));
+            }
             let Record { alive, key, exits_at, exits, .. } = self.region[r].blocks[i];
             if alive {
                 self.remove(table, At::new(r, i), going, host);
