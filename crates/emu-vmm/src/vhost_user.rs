@@ -1311,8 +1311,8 @@ mod tests {
         let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
         let window = ShmemWindow::with_exporter(chan.clone(), 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
         chan.set_stopping(true);
-        window.unmap(0x1_0000, 0x4000);
-        window.unmap(0x2_0000, 0x4000);
+        window.unmap(0x1_0000, 0x4000).expect("unmap");
+        window.unmap(0x2_0000, 0x4000).expect("unmap");
         assert!(window.map(7, None, 0x3_0000, 0x4000).is_err(), "nothing is mapped during a stop");
         chan.set_stopping(false);
         let frontend = std::thread::spawn(move || (0..4).map(|_| answer(&mut fe, 0)).map(|a| (a.0, a.1)).collect::<Vec<_>>());
