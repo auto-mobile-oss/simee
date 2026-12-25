@@ -1,6 +1,6 @@
 //! Generated code against a real CPU: `emu-x86gen`'s blocks, run by `emu-x86run`, as an engine beside KVM. A
-//! fault, and an access that generated code leaves to the interpreter, take its answer; a case with an
-//! instruction the generator doesn't know isn't compared.
+//! fault, an access that generated code leaves to the interpreter, and an instruction that crosses a page take
+//! its answer; a case with an instruction the generator doesn't know isn't compared.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -170,6 +170,11 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
     matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
+/// Whether the generator takes an instruction.
+fn knows(key: &Key, bytes: &[u8]) -> bool {
+    generate(HostCpu::default(), &Model::ANDROID, key, Some(1), bytes, &mut Unit::default()).is_ok()
+}
+
 /// Room for one case's blocks, which are translated for it alone.
 const CODE: u32 = 1 << 20;
 
@@ -199,8 +204,8 @@ impl Generated {
         }
     }
 
-    /// The instruction at RIP, decoded, and the bytes of its page from there.
-    fn fetch(&mut self, s: &CpuState) -> Result<(Insn, Vec<u8>), Exception> {
+    /// The instruction at RIP, its bytes and more, and the bytes of its page from there.
+    fn fetch(&mut self, s: &CpuState) -> Result<(Insn, Vec<u8>, Vec<u8>), Exception> {
         let access = Access { kind: Operation::Fetch, by: by(s) };
         let mut page = vec![0; (PAGE - s.rip % PAGE) as usize];
         let from = physical(self.machine.page(s, s.rip, access)?, s.rip);
@@ -208,7 +213,7 @@ impl Generated {
         let mut bytes = page[..page.len().min(15)].to_vec();
         loop {
             match decode(&Model::ANDROID, Mode::Bits64, &bytes, s.rip) {
-                Ok(insn) => return Ok((insn, page)),
+                Ok(insn) => return Ok((insn, bytes, page)),
                 Err(emu_x86dec::Fault::NeedMore) => {
                     let mut b = [0];
                     self.machine.get(s, s.rip.wrapping_add(bytes.len() as u64), access, &mut b)?;
@@ -226,11 +231,7 @@ impl Generated {
         let mut found: HashMap<Key, Block> = HashMap::new();
         for _ in 0..10_000 {
             let s = self.area.registers().clone();
-            // From a `popf` that crosses a page, which the interpreter runs.
-            if s.rflags & rflags::TF != 0 {
-                return End::Unsupported("single-stepping".into());
-            }
-            let (insn, page) = match self.fetch(&s) {
+            let (insn, bytes, page) = match self.fetch(&s) {
                 Ok(it) => it,
                 Err(e) => return vectored(e),
             };
@@ -249,7 +250,9 @@ impl Generated {
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }
             let Some(&block) = found.get(&key) else {
-                if insn.len() <= page.len() {
+                // One that crosses into the next page is the interpreter's, if the generator knows it elsewhere.
+                let elsewhere = Key { pc: key.frame, ..key };
+                if !knows(&elsewhere, &bytes[..insn.len()]) || insn.len() <= page.len() {
                     return End::Unsupported("not generated".into());
                 }
                 match self.step(&insn) {
@@ -266,14 +269,12 @@ impl Generated {
             }
             if matches!(left, Left::Miss { .. } | Left::Interpret | Left::Exception(_)) {
                 let rip = self.area.registers().rip;
-                let (insn, page) = match self.fetch(&self.area.registers().clone()) {
+                let (insn, bytes, _) = match self.fetch(&self.area.registers().clone()) {
                     Ok(it) => it,
                     Err(e) => return vectored(e),
                 };
                 // The first instruction the generator doesn't know, behind ones it does.
-                let own = &page[..insn.len().min(page.len())];
-                let known =
-                    generate(HostCpu::default(), &Model::ANDROID, &Key { pc: rip, ..key }, Some(1), own, &mut Unit::default()).is_ok();
+                let known = knows(&Key { pc: rip, ..key }, &bytes[..insn.len()]);
                 if left == Left::Interpret && !known {
                     continue;
                 }
