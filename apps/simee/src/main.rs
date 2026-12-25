@@ -1351,6 +1351,27 @@ enum Cmd {
     },
     /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id), or with --workers its
     /// WorkManager work; --run `<id>` or --run-worker `<class>` (and --bundle-id) starts a job now.
+    /// Android: the media sessions apps have open as JSON, or a transport key sent to the one that
+    /// takes them (play, pause, play-pause, next, previous, stop, fast-forward, rewind)
+    MediaSession {
+        device: String,
+        #[arg(default_value = "get")]
+        action: String,
+        /// get: this app's sessions. A key: refuse to send it when another app would get it.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// get: wait until a session reports this state (playing, paused, stopped, ...).
+        #[arg(long)]
+        state: Option<String>,
+        /// With --state: how long to wait (default 10000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run `<id>`
+    /// (and --bundle-id), start that job now.
     Jobs {
         device: String,
         #[arg(long)]
@@ -4732,6 +4753,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Jobs { device, bundle_id, workers, run, run_worker, namespace, user, force, backend } => {
             let mut params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
             job_params(&mut params, workers, run_worker, namespace, user);
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("jobs", params)?)?)?;
+        }
+        Cmd::MediaSession { device, action, bundle_id, state, timeout_ms, backend } => {
+            let params = json!({"device": device, "action": action, "bundle_id": bundle_id, "state": state, "timeout_ms": timeout_ms,
+                "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("media_session", params)?)?)?;
+        }
+        Cmd::Jobs { device, bundle_id, run, force, backend } => {
+            let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("jobs", params)?)?)?;
         }
         Cmd::Alarms { device, bundle_id, backend } => {
