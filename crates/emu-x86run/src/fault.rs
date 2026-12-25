@@ -123,9 +123,21 @@ impl Drop for AltStack {
 ///
 /// Rust's own is 8 KiB or little more, and the CPU's state on it alone can take most of that (AT_MINSIGSTKSZ). It is looked at
 /// once: a smaller one that is set later is its owner's mistake.
+///
+/// And has it take the two signals: the kernel ends a program whose thread faults with the fault's signal blocked. A thread that
+/// blocks them after its first run is mistaken too.
 pub(crate) fn ready_thread() {
     if READY.get() {
         return;
+    }
+    // SAFETY: a zeroed sigset_t is a valid one, and the calls get pointers to it. `install` put a handler for both.
+    unsafe {
+        let mut faults: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut faults);
+        for signal in [libc::SIGSEGV, libc::SIGFPE] {
+            libc::sigaddset(&mut faults, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &faults, std::ptr::null_mut());
     }
     STACK.with_borrow_mut(|stack| {
         // SAFETY: reads the auxiliary vector.

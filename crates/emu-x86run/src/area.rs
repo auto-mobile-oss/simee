@@ -79,17 +79,23 @@ pub(crate) struct Pages {
     orders: Mutex<Orders>,
     /// The vCPU waits on the request word, or is about to.
     asleep: AtomicBool,
-    /// `code`'s, for hosts without `membarrier`.
-    /// The stamp of the code memory whose code the vCPU is running, or 0.
+    /// The stamp of the code memory whose code the vCPU is running, or 0. This and the next are `code`'s, for hosts
+    /// without `membarrier`.
     pub running: AtomicU64,
     pub serialized: AtomicU32,
 }
 
+/// A vCPU that waits or is offline carries out no order, while the others may write code without end. To take one page's tags
+/// is to look at all 4,096 entries of the second table, so from some number on it is cheaper to take every page's, too.
+const MOST_FRAMES: usize = 64;
+
 /// What other threads want done to the tables, by the thread that owns them.
 #[derive(Debug, Default)]
 struct Orders {
-    /// Physical pages whose write tags go.
+    /// Physical pages whose write tags go, [`MOST_FRAMES`] at most.
     frames: Vec<u64>,
+    /// There were more: every write tag goes.
+    all: bool,
     /// The jump caches and the return stack go.
     forget: bool,
 }
@@ -116,7 +122,7 @@ impl Remote {
         }
     }
 
-    /// Takes away the vCPU's write tags for the physical page at `frame`.
+    /// Takes away the vCPU's write tags for the physical page at `frame`, or for every page when it is behind with many.
     ///
     /// The vCPU does it itself, before it next runs translated code or at its next poll, so this returns at once. What
     /// the design's section 4 asks holds all the same. The caller marks the page as watched, calls this,
@@ -128,7 +134,16 @@ impl Remote {
     ///   sides are SeqCst, so that load sees the bit set here, and the tag is gone before a store can use
     ///   it, even one that [`Area::insert`] added after this call from an older look at the watched lines.
     pub fn clear_write_tags(&self, frame: u64) {
-        self.order(|o| o.frames.push(frame));
+        self.order(|o| {
+            if o.all || o.frames.contains(&frame) {
+                return;
+            }
+            if o.frames.len() == MOST_FRAMES {
+                (o.frames, o.all) = (Vec::new(), true);
+            } else {
+                o.frames.push(frame);
+            }
+        });
     }
 
     /// Has the vCPU drop its jump caches and its stack of return addresses, which lead into blocks without a
@@ -266,6 +281,16 @@ const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
 impl Area {
     pub fn new() -> Result<Area, Error> {
+        Self::with(sys::tracks_x87())
+    }
+
+    /// [`Area::new`] as it is on a CPU where FNINIT has to put the x87 registers in their initial state, for the tests.
+    #[doc(hidden)]
+    pub fn new_without_xrstor() -> Result<Area, Error> {
+        Self::with(false)
+    }
+
+    fn with(tracks_x87: bool) -> Result<Area, Error> {
         fault::install()?;
         let pages = Arc::new(Pages::new()?);
         let second = Second::new()?;
@@ -305,7 +330,7 @@ impl Area {
             area.put(at, stub as u64);
         }
         area.put(own::SECOND, area.second.ptr() as u64);
-        area.put32(own::X87_TRACKED, sys::tracks_x87().into());
+        area.put32(own::X87_TRACKED, tracks_x87.into());
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
@@ -436,6 +461,9 @@ impl Area {
             // The bit first, then the orders: one that arrives in between sets it again.
             self.pages.word().fetch_and(!RESERVED_REQUESTS, Ordering::SeqCst);
             let orders = std::mem::take(&mut *self.pages.orders.lock().unwrap_or_else(PoisonError::into_inner));
+            if orders.all {
+                self.take_all_write_tags();
+            }
             for frame in orders.frames {
                 self.take_write_tags(frame);
             }
@@ -648,6 +676,18 @@ impl Area {
         }
     }
 
+    fn take_all_write_tags(&mut self) {
+        self.second.make_all_read_only();
+        // What was copied from it comes back from there.
+        self.clear_tlb(self.view, area::KERNEL_TLB);
+        for view in 0..VIEWS {
+            self.clear_tlb(view, area::USER_TLB);
+        }
+        for which in 0..2 {
+            self.empty_kept(which);
+        }
+    }
+
     fn take_write_tags(&mut self, frame: u64) {
         let mut from = 0;
         while let Some(i) = self.second.writable(frame, from) {
@@ -735,18 +775,26 @@ impl Area {
         let table = self.table_for(key.mode);
         let page = key.pc & PAGE_MASK;
         let slot = area::page_offset(page) / 4;
-        let old = self.code_pages(table).page[slot] & PAGE_MASK;
-        if self.code_pages(table).page[slot] != 0 && old != page {
-            // A jump cache entry stays only while its page has a number: that is how it is found again.
-            self.drop_jumps(table, |va| va & PAGE_MASK == old);
-        }
         let flags = flags_of(entry);
+        let old = self.code_pages(table).page[slot];
+        if old != 0 && (old != page | flags || self.page_number(table, slot) != id.0) {
+            // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
+            // again, they say which invalidation drops it, and another number is another page's code.
+            self.drop_jumps(table, |va| (va ^ old) & PAGE_MASK == 0);
+        }
         let code = self.code_pages(table);
         code.page[slot] = page | flags;
         code.any = true;
         code.pieces |= flags & (flag::LARGE | flag::HUGE) != 0;
         code.local |= flags & flag::GLOBAL == 0;
         self.put_page_number(table, slot, id.0);
+    }
+
+    fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {
+        let (view, pages, _) = self.code_tables(table);
+        assert!(slot < 1024);
+        // SAFETY: as in `put_page_number`.
+        unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().read() }
     }
 
     fn put_page_number(&mut self, table: Option<usize>, slot: usize, id: u32) {
@@ -935,6 +983,29 @@ mod tests {
                 assert_eq!(area.pages.view(view).add(area::USER_TLB + 64).cast::<u64>().read(), view as u64 + 1);
             }
         }
+    }
+
+    /// Of a vCPU that never runs.
+    #[test]
+    fn orders_do_not_pile_up() {
+        let mut area = Area::new().expect("an area");
+        let memory = Memory::new(Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM")));
+        let remote = area.remote();
+        let waiting = |area: &Area| {
+            let orders = area.pages.orders.lock().expect("the orders");
+            (orders.frames.len(), orders.all)
+        };
+        for _ in 0..1000 {
+            remote.clear_write_tags(0x5000);
+        }
+        assert_eq!(waiting(&area), (1, false), "the same page again");
+        for frame in 0..100_000 {
+            remote.clear_write_tags(frame << 12);
+            assert!(waiting(&area).0 <= MOST_FRAMES);
+        }
+        assert_eq!(waiting(&area), (0, true));
+        assert!(!area.obey(&memory));
+        assert_eq!(waiting(&area), (0, false));
     }
 
     #[test]

@@ -12,8 +12,8 @@ use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
 use crate::{Gen, area};
 
-pub(crate) const READ: Access = Access { write: false, size: 8 };
-pub(crate) const WRITE: Access = Access { write: true, size: 8 };
+pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
+pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
 /// Where a push goes.
 pub(crate) const TOP: Place = Place::Stack(-8);
 /// The generator's own word in the area, for a value across a second check.
@@ -226,9 +226,10 @@ impl Shape {
             && !registers
             && let Some(m) = insn.mem()
         {
-            let size = u16::from(s.rm_is.size);
-            let place = Place::new(&m).filter(|p| p.fits(size))?;
-            s.memory = Some((place, Access { write: s.rm_is.how.writes(), size }));
+            // `xchg` with memory is locked, prefix or not (SDM 3A 11.1.2.1).
+            let locked = s.opcode.lock || insn.op() == Op::Xchg;
+            let access = Access { write: s.rm_is.how.writes(), size: s.rm_is.size.into(), locked };
+            s.memory = Some((Place::new(&m).filter(|p| p.fits(access))?, access));
         }
         s.encodes(raw).then_some(s)
     }
@@ -313,7 +314,7 @@ impl Shape {
             0x8d => {
                 self.kind = Kind::Lea;
                 self.reg_is = write(size);
-                self.memory = Some((Place::new(&insn.mem()?)?, Access { write: false, size: 0 }));
+                self.memory = Some((Place::new(&insn.mem()?)?, Access { write: false, size: 0, locked: false }));
             }
             // pop to a register, in its long form.
             0x8f if size != 2 && !raw.is_memory() => {

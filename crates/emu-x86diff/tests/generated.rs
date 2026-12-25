@@ -370,6 +370,21 @@ fn compare(cases: u64) {
     assert!(report.cases - skipped > report.cases / 4, "most cases weren't compared");
 }
 
+/// F3 90 with REX.B: `pause` to Intel's CPUs, `xchg r8, rax` to AMD's. The guest's CPU is an Intel, so the decoder and
+/// generated code say `pause` on both.
+#[test]
+fn f3_90_with_rex_b_is_a_pause_as_on_intel() {
+    let Ok(mut kvm) = Kvm::new() else { return assert!(std::env::var_os("EMU_X86DIFF_NEEDS_KVM").is_none(), "no KVM") };
+    for code in ["f34190", "f34990"] {
+        let case: Case = format!("64 user code={code} rax=1 r8=2").parse().unwrap();
+        let real = kvm.run_one(&case);
+        println!("{}: {code} leaves rax {} and r8 {}", host_cpu(), real.gpr[0], real.gpr[8]);
+        assert_eq!((real.gpr[0], real.gpr[8]), if is_amd() { (2, 1) } else { (1, 2) }, "{code}");
+        let ours = Generated::new().run_one(&case);
+        assert_eq!((ours.end, ours.gpr[0], ours.gpr[8]), (real.end, 1, 2), "{code}");
+    }
+}
+
 #[test]
 fn generated_code_agrees_with_the_cpu() {
     compare(std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100));
@@ -378,5 +393,6 @@ fn generated_code_agrees_with_the_cpu() {
 #[test]
 #[ignore = "a longer comparison, whose report says how fast it goes"]
 fn speed_of_a_long_comparison() {
+    f3_90_with_rex_b_is_a_pause_as_on_intel();
     compare(2_000);
 }

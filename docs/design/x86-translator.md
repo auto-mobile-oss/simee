@@ -700,7 +700,8 @@ impl Machine {
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
-    pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error>;
+    /// Keeps `owner`, which keeps the memory mapped (`emu_hvf::HostMemory`), until `unmap_host`.
+    pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error>;
     /// No vCPU reaches the range once this returns.
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error>;
     pub fn counters(&self, cpu: usize) -> Counters;
