@@ -460,7 +460,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/screenshot` | The screen now, a PNG at the device's own size (a booted device) |
 | `simee://devices/{device}/logs` | The newest 200 lines of the last 5 seconds of the log, the unified log or logcat (`text/plain`; a booted device) |
 | `simee://devices/{device}/network` | The requests the device's proxy has logged, as `network_flows` lists them by default: no bodies, credential headers redacted (a booted device; iOS and Android; needs the `network_flows` tool's toolset) |
-| `simee://devices/{device}/network/errors`, `.../network/slow`, `.../network/stats` | The logged requests that failed (not answered, or 4xx or 5xx), those that took 2 s or more, and the log summed by host and endpoint (`network_stats`) (a booted device) |
+| `simee://devices/{device}/network/errors`, `simee://devices/{device}/network/slow`, `simee://devices/{device}/network/stats` | The logged requests that failed (not answered, or 4xx or 5xx), those that took 2 s or more, and the log summed by host and endpoint (`network_stats`) (a booted device) |
 | `simee://devices/{device}/apps` | Installed third-party apps, by bundle id or package name (`apps`) |
 | `simee://devices/{device}/apps/{bundle_id}` | One app's version and build, signing, entry points and deep links (`app_info`) |
 | `simee://devices/{device}/tree` | Every window's accessibility tree now (`observe`; a booted device); a subscription says when what is on the screen changed |
