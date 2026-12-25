@@ -746,9 +746,9 @@ mod tests {
     #[test]
     fn a_copy_at_an_address_that_is_not_mapped_is_a_mistake() {
         const AT: u64 = 0x8_0000;
-        // The first and the second entry of the upper half, which lead where the first of all does: a copy needs a long address.
-        const HERE: u64 = 0xffff_8000_0000_0000 + AT;
-        const THERE: u64 = 0xffff_8080_0000_0000 + AT;
+        // By the second and the third entry of the top table, which lead where the first does: only a block above 4 GiB can be moved.
+        const HERE: u64 = (1 << 39) + AT;
+        const THERE: u64 = (2 << 39) + AT;
         let mut r = Rig::new(1);
         r.inner.translator =
             Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
@@ -781,12 +781,8 @@ mod tests {
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpu.checked(code, block, &key).is_ok()));
             let said = ran.expect_err("nothing is mapped there");
             let said = said.downcast_ref::<String>().expect("a report").clone();
-            for part in [
-                "went where the interpreter didn't",
-                "a copy of Key { pc: ffff800000080000",
-                "ffff808000080000, Exception",
-                "known: nothing",
-            ] {
+            for part in ["went where the interpreter didn't", "a copy of Key { pc: 8000080000", "10000080000, Exception", "known: nothing"]
+            {
                 assert!(said.contains(part), "{part} isn't in: {said}");
             }
             cpu.bus.enter();
