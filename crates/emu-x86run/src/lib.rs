@@ -84,6 +84,15 @@ pub trait Blocks {
     fn point(&self, host: u32) -> Option<(Key, Point)>;
     /// The block that holds `host`, for [`Left::NoBlock`]. `None` leaves the exit unlinked.
     fn block(&self, host: u32) -> Option<BlockId>;
+    /// The guest accesses `va`, and `area` has no entry for it. True when [`Area::insert`] was called with one that allows
+    /// it: the access is made again, at a fraction of what leaving and [`Area::resume`] cost. Otherwise, or when it misses
+    /// again right away, [`Area::run`] answers [`Left::Miss`].
+    ///
+    /// `area`'s RIP and arithmetic flags aren't exact here; what a page walk asks for is. The vCPU stays in translated code as
+    /// far as `emu_x86cache::Grace` is concerned.
+    fn fill(&self, _area: &mut Area, _va: u64, _access: Access) -> bool {
+        false
+    }
 }
 
 /// The bits of the request word that this crate uses itself. [`Remote::request`] takes the others.

@@ -3,17 +3,17 @@
 
 mod rig;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use emu_x86cache::{BlockId, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, cr4, rflags};
-use emu_x86gen::{FlagsAt, Term, area};
+use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
 use rig::*;
-use simee_emu_x86run::{Area, CodeMemory, Left};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, HostPage, Left};
 
 const VA: u64 = 0x7f12_3456_7000;
 
@@ -144,6 +144,68 @@ fn the_hosts_own_state_comes_back() {
     }
     assert_eq!(1.0f64 / std::hint::black_box(3.0), 0.333_333_333_333_333_3, "rounding is the host's");
     assert!(locals.iter().enumerate().all(|(i, v)| *v == i as u64 * 3));
+}
+
+/// The rig's blocks, with somebody who fills misses.
+struct Filling<'a> {
+    rig: &'a Table,
+    /// What to insert for a miss, if anything, and what to answer.
+    with: Option<(u64, HostPage)>,
+    answer: bool,
+    asked: Mutex<Vec<(u64, Access)>>,
+}
+
+impl Blocks for Filling<'_> {
+    fn point(&self, host: u32) -> Option<(Key, Point)> {
+        self.rig.point(host)
+    }
+    fn block(&self, host: u32) -> Option<BlockId> {
+        self.rig.block(host)
+    }
+    fn fill(&self, area: &mut Area, va: u64, access: Access) -> bool {
+        self.asked.lock().expect("no panic").push((va, access));
+        if let Some((frame, host)) = self.with {
+            area.insert(va, USER_PAGE.entry(va, frame, 0).0, host, true);
+        }
+        self.answer
+    }
+}
+
+#[test]
+fn a_miss_is_filled_on_the_spot() {
+    let mut rig = Rig::new();
+    let block = load(&mut rig, USER);
+    let access = Access { kind: Operation::Read, by: By::User };
+    let page = Some((77, rig.memory.page(77 << 12).expect("RAM")));
+    // (the address, what is inserted, the answer, how often it asks, how it ends)
+    let miss = |va| Left::Miss { va, access };
+    for (va, with, answer, asks, end) in [
+        (VA + 0x18, None, false, 1, miss(VA + 0x18)),
+        // It said yes and inserted nothing: once is enough.
+        (VA + 0x18, None, true, 1, miss(VA + 0x18)),
+        // Over the end of the page, the next of which isn't there.
+        (VA + 0xffc, page, true, 1, miss(VA + 0xffc)),
+        (VA + 0x18, page, true, 1, Left::Interpret),
+        // It is there now.
+        (VA + 0x18, None, false, 0, Left::Interpret),
+    ] {
+        if asks == 1 {
+            rig.area.flush(Flush::All);
+        }
+        let mut expect = fill(&mut rig.area, rflags::ZF);
+        rig.area.state().gpr[1] = va;
+        expect.gpr[1] = va;
+        let blocks = Filling { rig: &rig.blocks, with, answer, asked: Mutex::default() };
+        assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, block), end, "{va:#x}");
+        assert_eq!(blocks.asked.into_inner().expect("no panic"), vec![(va, access); asks]);
+        if end == Left::Interpret {
+            (expect.gpr[0], expect.rip) = ((77 << 16) | 3, PC + 3);
+        } else {
+            expect.rip = PC;
+        }
+        expect.rflags &= !rflags::ARITHMETIC;
+        assert_state(rig.area.registers(), &expect, "exact again");
+    }
 }
 
 #[test]

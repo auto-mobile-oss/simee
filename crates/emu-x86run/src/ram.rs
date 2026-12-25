@@ -114,6 +114,16 @@ impl Memory {
         })
     }
 
+    /// The 16 bytes at `at`, for a fetch, the first in the low bits. `None` over the end of a page, where `read` is for it.
+    pub fn read_16(&self, at: u64) -> Option<u128> {
+        let from = (at % PAGE <= PAGE - 16).then(|| self.host(at, 16)).flatten()?;
+        let (words, shift) = (from.wrapping_sub(from.addr() % 8), 8 * (from.addr() % 8));
+        // SAFETY: as in `read`: the words that hold these bytes, which are in the same page.
+        let word = |i: usize| u128::from(unsafe { AtomicU64::from_ptr(words.add(8 * i).cast()).load(Ordering::Acquire) });
+        let low = word(0) | word(1) << 64;
+        Some(if shift == 0 { low } else { low >> shift | word(2) << (128 - shift) })
+    }
+
     /// Copies the bytes at `at` to `into`. False when they aren't all memory, and then `into` is as it was.
     pub fn read(&self, at: u64, into: &mut [u8]) -> bool {
         let Some(from) = self.host(at, into.len()) else { return false };
@@ -294,6 +304,12 @@ mod tests {
                 assert_eq!(back, bytes[..len], "{len} bytes at {at}");
             }
         }
+        assert!(m.write(0xfe0, &bytes));
+        for at in 0..32 {
+            let expect = bytes[at..].first_chunk().filter(|_| at <= 16).map(|b| u128::from_le_bytes(*b));
+            assert_eq!(m.read_16(0xfe0 + at as u64), expect, "16 bytes at {at}");
+        }
+        assert_eq!(m.read_16(0x1_0000), None, "a hole");
         assert!(!m.write(0xfffc, &bytes[..8]), "runs into the hole");
         let mut same = [7; 8];
         assert!(!m.read(0xfffc, &mut same));

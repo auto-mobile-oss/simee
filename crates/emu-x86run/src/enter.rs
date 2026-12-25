@@ -478,6 +478,7 @@ impl Area {
 
     fn go(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, mut at: usize, mut enter: unsafe extern "C" fn()) -> Left {
         self.ready(code);
+        let mut last = None;
         loop {
             self.put(own::ENTER_AT, at as u64);
             code.entering(&self.pages);
@@ -494,10 +495,31 @@ impl Area {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
+                reason::MISS if self.filled(blocks, &mut last) => {
+                    self.obey(memory);
+                    self.push_return(self.get(own::SITE));
+                    at = stubs()[0].1;
+                    enter = simee_x86run_reenter;
+                }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
                 why => return self.left(code, blocks, why),
             }
         }
+    }
+
+    /// The access that missed: the stub has left the address in r10 and `area::access` in r11.
+    fn missed(&self) -> (u64, Access) {
+        let word = self.get(own::R11) as u32;
+        let kind = if word & area::ACCESS_WRITE != 0 { Operation::Write } else { Operation::Read };
+        let by = if word & area::ACCESS_KERNEL != 0 { By::Supervisor } else { By::User };
+        (self.get(own::R10), Access { kind, by })
+    }
+
+    /// Whether to make the access that missed again. Not when it was the last to be filled too: what was inserted doesn't
+    /// allow it, or it goes over the end of a page.
+    fn filled(&mut self, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
+        let (va, access) = self.missed();
+        last.replace((va, access)) != Some((va, access)) && blocks.fill(self, va, access)
     }
 
     /// Makes the state exact and says why the block was left.
@@ -538,10 +560,8 @@ impl Area {
         match why {
             reason::MISS => {
                 self.resume = Some(Resume { site: site as u64, begun: code.begun(offset) });
-                let word = r11 as u32;
-                let kind = if word & area::ACCESS_WRITE != 0 { Operation::Write } else { Operation::Read };
-                let by = if word & area::ACCESS_KERNEL != 0 { By::Supervisor } else { By::User };
-                Left::Miss { va: r10, access: Access { kind, by } }
+                let (va, access) = self.missed();
+                Left::Miss { va, access }
             }
             reason::POLL => Left::Request,
             reason::FAULT => Left::Exception(fault::exception(self.get(own::TRAP), self.registers())),
