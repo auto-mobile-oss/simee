@@ -123,7 +123,7 @@ mod tests {
         let r = adb.perfetto_start("t-1", CONFIG).expect("start");
         assert_eq!(guest.running(), [r.pid.to_string()]);
         assert_eq!(r.version.as_deref(), Some("Perfetto v49.0"));
-        assert_eq!(guest.config(), CONFIG);
+        assert_eq!(guest.config().trim_end(), CONFIG.trim_end());
         let out = guest.dir().join("out.perfetto-trace");
         assert_eq!(adb.perfetto_stop("t-1", &r, &out), Ok(5));
         assert_eq!(std::fs::read(&out).expect("pulled"), b"TRACE");

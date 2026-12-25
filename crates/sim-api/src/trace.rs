@@ -236,6 +236,7 @@ impl Recorder for Perfetto {
 
 /// What `xctrace` records.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "xctrace runs on a Mac"))]
 pub(crate) enum Subject {
     Everything,
     Pid(i32),
