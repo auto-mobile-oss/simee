@@ -2,7 +2,7 @@ name: x86 crash
 
 # How often a boot of API 36 has something crash in it, on simee's own x86-64 CPU and on KVM and patched QEMU as fast or slowed
 # to its speed. The commit message says what to run: `ref: BRANCH`, `arms: soft qemu qemu@70 kvm@12`, `jobs: 3` runners
-# for each arm, `pairs: 3` first and second boots on each. `.github/x86-crash.py` has the arms. Each boot prints a line `RESULT {...}`.
+# for each arm, `pairs: 3` first and second boots on each, `cores: 4` vCPUs. `soft+softplain` is two arms by turns on one runner. `.github/x86-crash.py` has the arms. Each boot prints a line `RESULT {...}`.
 #
 # This lane's branch only, never for main.
 on:
@@ -27,6 +27,7 @@ jobs:
     outputs:
       runs: ${{ steps.plan.outputs.runs }}
       pairs: ${{ steps.plan.outputs.pairs }}
+      cores: ${{ steps.plan.outputs.cores }}
     env:
       CARGO_PROFILE_DIST_STRIP: none
     steps:
@@ -39,13 +40,13 @@ jobs:
         run: |
           python3 -I - <<'EOF'
           import json, os, re, sys
-          said = dict(re.findall(r"(?m)^(ref|arms|jobs|pairs): *(.+?) *$", os.environ["MESSAGE"]))
+          said = dict(re.findall(r"(?m)^(ref|arms|jobs|pairs|cores): *(.+?) *$", os.environ["MESSAGE"]))
           arms, jobs, pairs = said["arms"].split(), int(said.get("jobs", 3)), int(said.get("pairs", 3))
-          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", said["ref"]) or not all(re.fullmatch(r"[a-z]+(@\d+)?", a) for a in arms):
+          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", said["ref"]) or not all(re.fullmatch(r"[a-z]+(@\d+)?(\+[a-z]+(@\d+)?)*", a) for a in arms):
               sys.exit("not a ref or an arm")
           runs = [{"arm": a, "job": j + 1} for a in arms for j in range(jobs)]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"ref={said['ref']}\npairs={pairs}\nruns={json.dumps(runs)}\n")
+              out.write(f"ref={said['ref']}\npairs={pairs}\ncores={int(said.get('cores', 1))}\nruns={json.dumps(runs)}\n")
           EOF
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,12 +71,14 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         run: ${{ fromJSON(needs.build.outputs.runs) }}
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       ARM: ${{ matrix.run.arm }}
       PAIRS: ${{ needs.build.outputs.pairs }}
+      CORES: ${{ needs.build.outputs.cores }}
     steps:
       - name: Paths
         run: |

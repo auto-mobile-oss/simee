@@ -4,6 +4,7 @@
   x86-crash.py <arm> <pairs>
 
 An arm is soft, interpreter, check, qemu or kvm. `kvm@12` gives the vCPU's thread, and no other, 12% of a CPU.
+`soft+softplain` boots both on this machine, by turns. CORES is how many vCPUs a guest gets, 1 unless it says.
 """
 
 import json
@@ -88,7 +89,7 @@ def adb(*args, to=None, seconds=60):
 def boot(name, arm, after, then=None):
     kind, _, percent = arm.partition("@")
     log, logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
-    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "1", "-no-audio", "-verbose", "-show-kernel"]
+    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", os.environ.get("CORES") or "1", "-no-audio", "-verbose", "-show-kernel"]
     cmd += ["-logcat-output", str(logcat)] + (["-accel", "off"] if kind.startswith("qemu") else [])
     began = time.monotonic()
     with log.open("wb") as to:
@@ -248,7 +249,10 @@ def cycles(emu, kind, logcat):
 def main(arm, pairs):
     OUT.mkdir(exist_ok=True)
     avd = Path(os.environ["ANDROID_AVD_HOME"]) / "crash.avd"
-    for n in range(1, max(pairs, 1) + 1):
+    arms = arm.split("+")
+    # Each goes first as often as the others.
+    turns = [(n, a) for n in range(1, max(pairs, 1) + 1) for a in arms[n % len(arms):] + arms[:n % len(arms)]]
+    for n, arm in turns:
         for stale in (avd, avd.with_suffix(".ini")):
             shutil.rmtree(stale) if stale.is_dir() else stale.unlink(missing_ok=True)
         create = ["./emu", "-create-avd", "crash", "-sysdir", "system-images/android-36/default/x86_64", "-no-golden"]
