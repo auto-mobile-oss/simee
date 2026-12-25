@@ -7,6 +7,7 @@ i=0
 missed=0
 for patch in .github/x86-smc-plants/*.patch; do
   name=$(basename "$patch" .patch)
+  if [[ -n ${ONLY:-} && " $ONLY " != *" $name "* ]]; then continue; fi
   if (( i++ % 3 != SHARD )); then continue; fi
   git apply --check "$patch"
   git apply "$patch"

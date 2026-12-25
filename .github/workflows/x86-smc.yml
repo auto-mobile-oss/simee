@@ -99,7 +99,10 @@ jobs:
           RUSTFLAGS: --cap-lints warn
           # A guest that hangs says so sooner.
           SIMEE_X86_PATIENCE: 30
-        run: .github/x86-smc-plants.sh
+          MESSAGE: ${{ github.event.head_commit.message }}
+        # `only: NAME ...` on a line of the message: those.
+        run: |
+          ONLY=$(sed -n 's/^only: //p' <<< "$MESSAGE") .github/x86-smc-plants.sh
   tear:
     if: ${{ contains(github.event.head_commit.message, '[tear]') }}
     runs-on: ubuntu-24.04
