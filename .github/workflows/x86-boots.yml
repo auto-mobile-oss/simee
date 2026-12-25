@@ -119,7 +119,9 @@ jobs:
           chmod +x emu
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
-          ./emu -provision 36 -tag default -abi x86_64 -no-renderer
+          # Where KVM is usable it fetches no QEMU without this.
+          ./emu -provision 36 -tag default -abi x86_64 -no-renderer -accel off
+          [ -n "$(find "$ANDROID_HOME/simee/qemu" -name 'qemu-system-x86_64*' -print -quit)" ] || { echo "::error::there is no QEMU to compare with"; exit 1; }
           ./emu -provision-renderer
           "$ANDROID_HOME/platform-tools/adb" start-server
       - name: Boots

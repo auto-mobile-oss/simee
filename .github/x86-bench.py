@@ -430,7 +430,8 @@ class Bench:
             got = [ms / 1000 for ms in times[a] if ms is not None]
             anrs = " ".join(str(len(self.anrs[f"{a}-first-{n + 1}"])) for n in range(rounds))
             rows.append([a, f"{statistics.median(got):.1f}" if got else "never", " ".join(f"{s:.1f}" for s in got), anrs])
-        text = ["", f"### First boots of a new disk to {until}", "", "| | median s | each s | ANRs, each |", "|---|---|---|---|"]
+        model = re.search(r"Model name:\s*(.*)", subprocess.run(["lscpu"], capture_output=True, text=True).stdout)
+        text = ["", f"### First boots of a new disk to {until} on {model[1] if model else 'an unnamed CPU'}", "", "| | median s | each s | ANRs, each |", "|---|---|---|---|"]
         text += ["| " + " | ".join(r) + " |" for r in rows]
         text += [f"Did not get there: {', '.join(self.failed)}"] if self.failed else []
         (self.out / "first.md").write_text("\n".join(text) + "\n")
