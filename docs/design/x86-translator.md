@@ -693,6 +693,8 @@ pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel
 pub struct Message { pub vector: u8, pub dest: u8, pub logical: bool, pub delivery: u8, pub level: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End { Stopped, /** A triple fault, with the registers. */ Shutdown(String) }
+/// The CPU to offer a guest here: with the SHA and AES instructions where the host has them.
+pub fn host_model(physical_bits: u8) -> CpuModel;
 pub struct Machine { /* private */ }
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error>;
@@ -712,7 +714,7 @@ impl Machine {
 /// Counted always: each is one add on a slow path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
-    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub interpreted: u64, pub polls_taken: u64,
+    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
     pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64,
 }
 ```
