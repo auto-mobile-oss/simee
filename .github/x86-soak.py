@@ -11,7 +11,7 @@ Settings, a line each:
   arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
                            interpreter) and `kvm@12`, KVM with 12% of a CPU for each vCPU, as slow as the translator
   cores: 1                 the guest's CPUs
-  jobs: 6                  how many run at once
+  jobs: 3                  how many run at once: these runners are shared with every pull request
 
 For a soak:
   minutes: 20              or `boots: 200`: how much each arm does in all
@@ -34,7 +34,7 @@ DEFAULTS = {
     "ref": "work/4830-seam",
     "arms": "soft kvm",
     "cores": "1",
-    "jobs": "6",
+    "jobs": "3",
     "minutes": "",
     "boots": "",
     "shard": "240",
