@@ -23,6 +23,9 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
 - `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs
   dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and
   `smoke/Hot.java` and checks what they print, the second one interpreted and compiled.
+- `package.sh <dir> <release> <out dir>`: packs what a run loads as the archive `host_test` installs,
+  the same archive for the same files, with the licenses and none of the build machine's paths.
+  `.github/workflows/host-art-release.yml` builds, checks and publishes it, by hand.
 
 The heap window (`patches/art.heap-window.patch`, `-DART_HEAP_WINDOW=1`, on for darwin): ART
 keeps heap references as 32 bits and maps the heap below 4 GB, which macOS arm64 reserves
