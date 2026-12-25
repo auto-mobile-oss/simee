@@ -1,0 +1,80 @@
+name: x86 scaling tests
+
+# This lane's branches only: the translator's tests on a prototype. Dropped before a pull request.
+on:
+  push:
+    branches: ['x86-scaling-tests/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-scaling-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: lscpu | grep 'Model name'
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo fmt --all --check
+      - run: cargo test --locked --no-fail-fast -p simee-emu-x86dec -p simee-emu-x86gen -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+      - name: Several vCPUs, memory order, mapping changes
+        if: ${{ !cancelled() }}
+        run: timeout 15m cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test smp --test litmus --test mmstress -- --include-ignored
+      - name: Every block against the interpreter
+        if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 timeout 10m cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test guests --test smp
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+        if: ${{ !cancelled() }}
+      - name: Boots
+        if: ${{ !cancelled() }}
+        run: |
+          export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu"
+          boot() {
+            echo "::group::$*"
+            timeout 10m env "$@" cargo test --locked --profile dist -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs || { echo "::error::failed: $*"; failed=1; }
+            echo "::endgroup::"
+          }
+          boot SIMEE_X86_CPUS=1 SIMEE_X86_TIMES=5
+          boot SIMEE_X86_CPUS=4 SIMEE_X86_TIMES=15
+          boot SIMEE_X86_CPUS=1 SIMEE_X86_TIMES=1 EMU_X86_CHECK=100
+          boot SIMEE_X86_CPUS=4 SIMEE_X86_TIMES=1 EMU_X86_CHECK=100
+          exit "${failed:-0}"
+      - name: Code that changes, all of it, then with 8 vCPUs, then the planted mistakes
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          SIMEE_X86_FULL=1 timeout 20m cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 || rc=1
+          SIMEE_X86_FULL=1 SIMEE_X86_CPUS=8 SIMEE_X86_ROUNDS=100 timeout 20m cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 --ignored long_smc_in_both_pages long_smc_over_two_pages long_protect_the_second_page || rc=1
+          scripts/x86-coherence-mistakes.sh --check || rc=1
+          scripts/x86-coherence-mistakes.sh across-any-page across-any-bytes || rc=1
+          exit $rc
+  mistakes:
+    needs: tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: lscpu | grep 'Model name'
+      - uses: ./.github/actions/rust-toolchain
+      - run: SHARD=${{ matrix.shard }}/2 scripts/x86-coherence-mistakes.sh
