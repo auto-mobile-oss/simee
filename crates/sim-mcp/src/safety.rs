@@ -101,6 +101,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
     "fault",
+    "manufacturer_profile",
     "keystore",
     "prefs_batch",
     "console",
@@ -158,6 +159,9 @@ pub fn confirm_sentence(tool: &str) -> String {
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
             "for `kind: kill` (the app's processes are killed; also a `kind: kill_profile` whose recipe stops, hibernates or revokes), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
+        }
+        "manufacturer_profile" => {
+            "for `action: apply` of an oem whose battery manager stops or hibernates the app or takes its permissions"
         }
         _ => "every time",
     };
@@ -1084,6 +1088,13 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "manufacturer_profile" => {
+            format!(
+                "do to `{}` on {on} what `{}`'s battery manager does, which ends its processes: its unsaved state is lost",
+                app(),
+                text("oem")
+            )
+        }
         "fault" if matches!(args.get("kind").and_then(Value::as_str), Some("kill" | "kill_profile")) => {
             format!("kill every process of `{}` on {on}: its unsaved state is lost", app())
         }
@@ -1357,6 +1368,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
                 .then_some(Destructive::Cleans)
         }
         "fault" => fault_destroys(args).then_some(Destructive::Fault),
+        "manufacturer_profile" => (args.get("action").and_then(Value::as_str) == Some("apply")
+            && args.get("oem").and_then(Value::as_str).is_some_and(sim_core::manufacturer::ends_app))
+        .then_some(Destructive::Fault),
         "create" => (args.get("install") == Some(&Value::Bool(true))).then_some(Destructive::Installs),
         "install" => (args.get("allow_destructive_recovery") == Some(&Value::Bool(true))).then_some(Destructive::Replaces),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or

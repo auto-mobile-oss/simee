@@ -38,6 +38,8 @@ mod notify;
 pub mod pipe;
 pub mod profile;
 pub mod qcow2;
+#[cfg(test)]
+mod ram_reports;
 #[cfg(target_os = "linux")]
 pub mod soft;
 pub mod telephony;
