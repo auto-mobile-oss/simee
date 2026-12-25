@@ -31,6 +31,9 @@ pub(crate) mod reason {
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
+    /// LAB: the trace's buffer is full, at the miss stub and at the one for jumps.
+    pub const MISS_TRACED: u32 = 10;
+    pub const JUMP_TRACED: u32 = 11;
 }
 
 unsafe extern "C" {
@@ -157,6 +160,21 @@ std::arch::global_asm!(
     "mov gs:[{FLAGS}], ax",
     "mov gs:[{SAVE} + 8], rcx",
     "mov gs:[{SAVE} + 16], rdx",
+    // LAB: the address, the access word and the space.
+    "mov rax, gs:[{TRACE}]",
+    "test rax, rax",
+    "jz 62f",
+    "cmp rax, gs:[{TRACE_END}]",
+    "jae 63f",
+    "mov [rax], r10",
+    "mov rcx, gs:[{SPACE}]",
+    "shl rcx, 32",
+    "mov edx, r11d",
+    "or rcx, rdx",
+    "mov [rax + 8], rcx",
+    "add rax, 16",
+    "mov gs:[{TRACE}], rax",
+    "62:",
     "inc qword ptr gs:[{MISSES}]",
     // Does it cross the page's end?
     "mov eax, r10d",
@@ -263,6 +281,9 @@ std::arch::global_asm!(
     "jmp 50b",
     "80:",
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
+    "jmp 82f",
+    "63:",
+    "mov dword ptr gs:[{REASON}], {MISS_TRACED}",
     "jmp 82f",
     "81:",
     "mov dword ptr gs:[{REASON}], {MISS}",
@@ -398,6 +419,19 @@ std::arch::global_asm!(
     "cmp dword ptr gs:[{REQUEST}], 0",
     "jne 71f",
     "mov gs:[{SAVE} + 8], rcx",
+    // LAB: the address, and r10 with a mark.
+    "mov rax, gs:[{TRACE}]",
+    "test rax, rax",
+    "jz 64f",
+    "cmp rax, gs:[{TRACE_END}]",
+    "jae 65f",
+    "mov [rax], r11",
+    "mov rcx, r10",
+    "bts rcx, 60",
+    "mov [rax + 8], rcx",
+    "add rax, 16",
+    "mov gs:[{TRACE}], rax",
+    "64:",
     // rax: area::jump_offset, in the table for the CPL, bits 3:2 of the mode.
     "mov rax, r11",
     "shr rax, 12",
@@ -423,6 +457,10 @@ std::arch::global_asm!(
     "sahf",
     "mov rax, gs:[{GPR}]",
     "jmp r10",
+    "65:",
+    "mov rcx, gs:[{SAVE} + 8]",
+    "mov dword ptr gs:[{REASON}], {JUMP_TRACED}",
+    "jmp 95b",
     "70:",
     "mov rcx, gs:[{SAVE} + 8]",
     "mov dword ptr gs:[{REASON}], {INDIRECT}",
@@ -670,6 +708,10 @@ std::arch::global_asm!(
     INDIRECT = const reason::INDIRECT,
     LEAVE = const reason::LEAVE,
     INDIRECT_POLL = const reason::INDIRECT_POLL,
+    MISS_TRACED = const reason::MISS_TRACED,
+    JUMP_TRACED = const reason::JUMP_TRACED,
+    TRACE = const own::TRACE,
+    TRACE_END = const own::TRACE_END,
 );
 
 const _: () = {
@@ -801,7 +843,18 @@ impl Area {
                     at = self.get(own::SITE) as usize;
                 }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+                reason::MISS_TRACED => {
+                    self.trace_full();
+                    self.push_return(self.get(own::SITE));
+                    at = stubs()[0].1;
+                    enter = simee_x86run_reenter;
+                }
+                reason::JUMP_TRACED => {
+                    self.trace_full();
+                    at = stubs()[4].1;
+                }
                 reason::MISS if self.filled(code, blocks, &mut last) => {
+                    self.note(crate::trace::kind::AGAIN, 0, 0);
                     self.obey(memory);
                     self.push_return(self.get(own::SITE));
                     at = stubs()[0].1;
@@ -864,6 +917,8 @@ impl Area {
         let at = if matches!(why, reason::FAULT | reason::KEPT) { site } else { site - 1 };
         let offset = code.offset(at).unwrap_or_else(|| panic!("left translated code from {at:#x}, which isn't any"));
         let (key, point) = blocks.point(offset).unwrap_or_else(|| panic!("no point for the code at {offset:#x} (reason {why})"));
+        // LAB: are the flags that the miss stub stores ever used?
+        assert!(why != reason::MISS || point.flags != emu_x86gen::FlagsAt::Host, "a miss with the guest's flags in the host's");
         let saved = self.get_flags(area::SAVED_FLAGS);
         let x87 = self.used_x87();
         let s = self.registers_mut();

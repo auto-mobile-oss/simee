@@ -124,6 +124,14 @@ impl Area {
         match self.never {}
     }
 
+    pub fn trace(&mut self) {
+        match self.never {}
+    }
+
+    pub fn end_trace(&mut self) -> String {
+        match self.never {}
+    }
+
     pub fn misses(&self) -> u64 {
         match self.never {}
     }

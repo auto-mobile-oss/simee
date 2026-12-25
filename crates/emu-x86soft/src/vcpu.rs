@@ -124,6 +124,9 @@ impl<'a> Vcpu<'a> {
         let regs = match inner.translator.as_ref().and_then(|t| t.take_area(cpu)) {
             Some(mut area) => {
                 *area.state() = s;
+                if crate::count::wanted() {
+                    area.trace();
+                }
                 Registers::Area(area)
             }
             None => Registers::Own(Box::new(s)),
@@ -154,6 +157,9 @@ impl<'a> Vcpu<'a> {
         let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
             profile += &self.ahead.checks.report();
+        }
+        if let Registers::Area(area) = &mut self.regs {
+            profile += &area.end_trace();
         }
         *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = profile;
         end

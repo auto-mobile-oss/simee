@@ -58,14 +58,21 @@ impl Gen<'_> {
 
     /// Leaves for the address in [`SCRATCH2`], with the guest's flags in the host's.
     pub fn indirect(&mut self) {
+        self.indirect_from(2);
+    }
+
+    /// LAB: `origin` says which kind of place it is, for the trace.
+    pub fn indirect_from(&mut self, origin: u64) {
         needed(&self.asm);
-        self.constant_mode();
+        self.constant_mode(origin);
         self.jump(area::stub::INDIRECT);
     }
 
     /// What `INDIRECT` and a returned call take beside the address.
-    pub fn constant_mode(&mut self) {
-        self.asm.constant(SCRATCH, self.mode.0.into());
+    pub fn constant_mode(&mut self, origin: u64) {
+        let from = self.key.pc.wrapping_add(self.guest.into()) & 0x3ff_ffff;
+        let place = if self.host.count { origin << 32 | from << 34 } else { 0 };
+        self.asm.constant(SCRATCH, u64::from(self.mode.0) | place);
     }
 
     /// `jmp gs:[stub]`.
@@ -151,7 +158,7 @@ impl Gen<'_> {
         self.asm.mov(RCX, SCRATCH2);
         self.tally(Tally::OuterWrong, 1);
         self.asm.constant(SCRATCH2, self.key.pc);
-        self.indirect();
+        self.indirect_from(3);
         self.asm.land_short(same);
         self.asm.mov(RCX, SCRATCH2);
         self.asm.jmp_back(0);

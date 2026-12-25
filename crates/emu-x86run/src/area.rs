@@ -18,6 +18,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
+use crate::trace::{Rec, Trace, kind};
 use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
 
 const VIEWS: usize = 8;
@@ -75,7 +76,10 @@ pub(crate) mod own {
     pub const BOTH: usize = RUNTIME + 0xc0;
     /// Seven words that the stub for `rep movs` keeps registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
-    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
+    /// LAB: where the next record of the trace goes, or 0, and the end of its buffer.
+    pub const TRACE: usize = RUNTIME + 0x100;
+    pub const TRACE_END: usize = RUNTIME + 0x108;
+    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= TRACE && TRACE_END + 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -285,6 +289,7 @@ pub struct Area {
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    trace: Option<Box<Trace>>,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -343,6 +348,7 @@ impl Area {
             calls: None,
             here: Box::new(here),
             code: 0,
+            trace: None,
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -503,6 +509,50 @@ impl Area {
         word & !RESERVED_REQUESTS != 0
     }
 
+    // ---- LAB: the trace
+
+    pub fn trace(&mut self) {
+        self.trace = Some(Box::new(Trace::new()));
+        self.trace_from_start();
+    }
+
+    fn trace_from_start(&mut self) {
+        let Some(trace) = &mut self.trace else { return };
+        let range = trace.buffer.as_mut_ptr_range();
+        self.put(own::TRACE, range.start as u64);
+        self.put(own::TRACE_END, range.end as u64);
+    }
+
+    fn traced(&self) -> usize {
+        self.trace.as_ref().map_or(0, |t| (self.get(own::TRACE) as usize - t.buffer.as_ptr().addr()) / size_of::<Rec>())
+    }
+
+    /// The buffer is full.
+    pub(crate) fn trace_full(&mut self) {
+        let n = self.traced();
+        if let Some(trace) = &mut self.trace {
+            trace.hand(n);
+        }
+        self.trace_from_start();
+    }
+
+    pub(crate) fn note(&mut self, what: u64, a: u64, b: u64) {
+        let n = self.traced();
+        let Some(trace) = &mut self.trace else { return };
+        trace.buffer[n] = [a, b | what << 60];
+        let next = trace.buffer.as_ptr().wrapping_add(n + 1);
+        self.put(own::TRACE, next as u64);
+        if self.get(own::TRACE) == self.get(own::TRACE_END) {
+            self.trace_full();
+        }
+    }
+
+    pub fn end_trace(&mut self) -> String {
+        let n = self.traced();
+        self.put(own::TRACE, 0);
+        self.trace.take().map(|t| t.end(n)).unwrap_or_default()
+    }
+
     // ---- the TLBs
 
     /// Makes `pcid`'s view current: what a write to CR3 does, after the flush it asks for.
@@ -532,6 +582,7 @@ impl Area {
         // For the view it is about.
         self.views_with_both();
         self.view = view;
+        self.note(kind::VIEW, view as u64, u64::from(space) << 32);
         enter::set_gs(self.base());
     }
 
@@ -590,7 +641,9 @@ impl Area {
         if writable {
             flags |= flag::WRITABLE;
         }
-        self.second.put(slot, va, space, host.address as u64, flags, physical(entry.page, va));
+        let frame = physical(entry.page, va);
+        self.second.put(slot, va, space, host.address as u64, flags, frame);
+        self.note(kind::INSERT, va & PAGE_MASK | flags, frame >> 12 & 0xffff_ffff | u64::from(space) << 32 | (slot as u64) << 43);
     }
 
     /// Drops what `what` says from both tables, the kept entries, the page numbers and the jump caches
@@ -637,12 +690,14 @@ impl Area {
         self.clock += 1;
         self.views[self.view].space = space;
         self.views[self.view].used = self.clock;
+        self.note(kind::VIEW, self.view as u64, u64::from(space) << 32);
         self.empty_kept(1);
     }
 
     fn drop_page(&mut self, va: u64, pcid: u16, global: bool) {
         // 0 is no entry's space, so a PCID without one leaves the global entries.
         let space = self.spaces[usize::from(pcid) % 4096];
+        self.note(kind::DROP_PAGE, va & PAGE_MASK | u64::from(global), u64::from(space) << 32);
         let goes = |s: &crate::second::Slot| s.answers(va, space) && (global || !s.has(flag::GLOBAL));
         for i in self.second.candidates(va, space) {
             if self.second.get(i).is_some_and(|s| goes(&s)) {
@@ -671,11 +726,13 @@ impl Area {
     fn drop_second(&mut self, i: usize) {
         let Some(slot) = self.second.get(i) else { return };
         self.second.remove(i);
+        self.note(kind::REMOVE, i as u64, 0);
         self.drop_copies(slot);
     }
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
         let va = slot.va();
+        self.note(kind::DROP_COPIES, va | slot.host & 0xfff, u64::from(slot.space()) << 32);
         let mut both = self.views_with_both();
         while both != 0 {
             self.drop_first(both.trailing_zeros() as usize, area::BOTH_TLB, va);
@@ -712,6 +769,7 @@ impl Area {
 
     fn take_all_write_tags(&mut self) {
         self.second.make_all_read_only();
+        self.note(kind::ALL_READ_ONLY, 0, 0);
         // What was copied from it comes back from there.
         self.clear_tlb(self.view, area::KERNEL_TLB);
         for view in 0..VIEWS {
@@ -725,9 +783,11 @@ impl Area {
 
     fn take_write_tags(&mut self, frame: u64) {
         let mut from = 0;
+        self.note(kind::READ_ONLY, frame >> 12 & 0xffff_ffff, 0);
         while let Some(i) = self.second.writable(frame, from) {
             if let Some(slot) = self.second.get(i) {
                 self.second.make_read_only(i);
+                self.note(kind::SLOT_READ_ONLY, i as u64, 0);
                 self.drop_copies(slot);
             }
             from = i + 1;
@@ -747,6 +807,7 @@ impl Area {
     /// Everything: both tables, kept entries, page numbers and jump caches, of every PCID.
     fn clear_tables(&mut self) {
         self.second.clear();
+        self.note(kind::CLEAR_ALL, 0, 0);
         self.clear_tlb(self.view, area::KERNEL_TLB);
         self.clear_code(None);
         self.empty_kept(0);
@@ -781,6 +842,8 @@ impl Area {
     }
 
     fn clear_tlb(&mut self, view: usize, table: usize) {
+        let which = [area::KERNEL_TLB, area::USER_TLB, area::BOTH_TLB].iter().position(|t| *t == table).expect("a table");
+        self.note(kind::CLEAR_FIRST, view as u64, which as u64);
         self.zero(view, table, area::TLB_ENTRIES as usize * emu_x86math::ENTRY as usize);
         self.put_in(view, table, empty_tag(0));
         self.put_in(view, table + 8, empty_tag(0));
@@ -876,6 +939,7 @@ impl Area {
         }
         self.code_pages(table).jumps = true;
         let (view, _, jumps) = self.code_tables(table);
+        self.note(kind::SET_JUMP, key.pc, u64::from(key.mode.0) | table.map_or(0, |v| v as u64 + 1) << 32);
         let at = jumps + area::jump_offset(key.pc);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
@@ -940,6 +1004,7 @@ impl Area {
         if !self.code_pages(table).jumps {
             return;
         }
+        self.note(kind::DROP_JUMPS, page, table.map_or(0, |v| v as u64 + 1) << 32);
         let (view, _, jumps) = self.code_tables(table);
         for line in 0..area::JUMPS_IN_PAGE as u64 {
             let entry = area::jump_offset(page + 16 * line);
@@ -953,6 +1018,7 @@ impl Area {
     }
 
     fn clear_jump_table(&mut self, table: Option<usize>) {
+        self.note(kind::CLEAR_JUMPS, table.map_or(0, |v| v as u64 + 1), 0);
         let (view, _, jumps) = self.code_tables(table);
         self.zero(view, jumps, area::JUMPS * 16);
         self.put_in(view, jumps, empty_jump(0));

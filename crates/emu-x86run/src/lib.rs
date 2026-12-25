@@ -35,6 +35,8 @@ mod second;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sys;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod trace;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod vector;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -148,7 +148,7 @@ impl Gen<'_> {
                 Cold::Away(at, target) => {
                     self.asm.land(at);
                     self.asm.constant(SCRATCH2, target);
-                    self.indirect();
+                    self.indirect_from(3);
                 }
                 Cold::String { at, on, moves, size } => {
                     self.asm.land(at);
@@ -250,7 +250,7 @@ impl Gen<'_> {
                 self.let_go();
                 self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                 self.move_stack(8 + i32::from(drop));
-                self.constant_mode();
+                self.constant_mode(1);
                 needed(&self.asm);
                 self.asm.bytes(&[0xc3]);
             }
