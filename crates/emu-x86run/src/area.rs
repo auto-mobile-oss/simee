@@ -930,10 +930,10 @@ impl Area {
         self.put(own::RETURN_SP, self.here.top as u64);
     }
 
-    /// Whether an interrupt waits for RFLAGS.IF: then the interpreter runs a SYSRET that sets it. Until this is first called
+    /// Whether an interrupt waits for RFLAGS.IF: then the interpreter runs the STI or SYSRET that sets it. Until this is first called
     /// one may.
     pub fn hold_interrupt(&mut self, waits: bool) {
-        self.put(area::SYSRET_STOPS, rflags::TF | rflags::AC | if waits { rflags::IF } else { 0 });
+        self.put(area::HELD_FLAGS, rflags::TF | rflags::AC | if waits { rflags::IF } else { 0 });
     }
 
     /// Works out what SYSCALL and SYSRET do, when a register that decides it has changed (SDM 2B, SYSCALL and SYSRET).

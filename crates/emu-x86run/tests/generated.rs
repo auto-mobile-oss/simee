@@ -507,8 +507,8 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
     matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
-/// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode or is only for ring 0, or its
-/// operand is at a known place where an access can't be checked.
+/// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode, is only for ring 0 or lets interrupts
+/// in, or its operand is at a known place where an access can't be checked.
 fn refused(insn: &Insn) -> bool {
     let crosses = |at: u64, len: u64, piece: u64| at % piece + len > piece;
     let known = |m: emu_x86dec::Mem| {
@@ -518,7 +518,7 @@ fn refused(insn: &Insn) -> bool {
         far || crosses(m.disp, size, 4096) || locked && crosses(m.disp, size, 64)
     };
     crosses(insn.pc(), insn.len() as u64, 4096)
-        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq)
+        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq | Op::Cli | Op::Sti)
         || insn.mem().filter(|m| m.base.is_none() && m.index.is_none()).is_some_and(known)
 }
 
@@ -940,6 +940,43 @@ fn system_calls_do_what_the_interpreter_does() {
     }
     println!("{:?}", cpu.seen);
     assert!(cpu.seen.calls_interpreted < 10_000 && cpu.seen.faults > 100, "{:?}", cpu.seen);
+}
+
+/// What a kernel does around what must not be interrupted. The interpreter has few of them, and none of the pushes and pops.
+#[test]
+fn flags_saved_and_restored_around_cli_and_sti() {
+    // pushfq; pop rbx; pop [rsp + 8]; pop [rsi]; cli; sti; sti; nop; sti and adc eax, ebx, which reads the flags; sti; hlt's place has a
+    // load, which may leave; cmp rax, rbx; sub ax, 101h; shl eax, 3
+    let all: [&[u8]; 12] = [
+        &[0x9c],
+        &[0x5b],
+        &[0x8f, 0x44, 0x24, 8],
+        &[0x8f, 0x06],
+        &[0xfa],
+        &[0xfb, 0xfb],
+        &[0xfb, 0x90],
+        &[0xfb, 0x11, 0xd8],
+        &[0xfb, 0x48, 0x8b, 0x06],
+        &[0x48, 0x39, 0xd8],
+        &[0x66, 0x2d, 1, 1],
+        &[0xc1, 0xe0, 3],
+    ];
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(8);
+    for _ in 0..20_000 {
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut s = state(&mut r, place);
+        s.gpr[4] = place.data + 0x800 + 8 * r.below(200);
+        s.gpr[6] = place.data + 8 * r.below(500);
+        if r.one_in(3) {
+            s.rflags &= !rflags::IF;
+        }
+        s.rflags |= [0, rflags::DF, rflags::NT, 3 << 12, rflags::ID][r.below(5) as usize];
+        let parts: Vec<Vec<u8>> = (0..1 + r.below(8)).map(|_| all[r.below(all.len() as u64) as usize].to_vec()).collect();
+        let fill = r.next();
+        compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+    }
+    println!("{:?}", cpu.seen);
 }
 
 /// As many instructions as a block may have, and more.

@@ -81,6 +81,8 @@ pub fn check(unit: &Unit, key: &Key) {
         use emu_x86cpu::{Msrs, offset, seg};
         own.insert(area::STATE + offset::SEG + seg::GS * offset::SEGMENT_SIZE + offset::SEGMENT_BASE);
         own.insert(area::STATE + offset::MSR + std::mem::offset_of!(Msrs, kernel_gs_base));
+        // `cli` and `sti`.
+        own.insert(area::STATE + offset::RFLAGS);
     }
     let (mut ends, mut x87) = (false, false);
     for i in &all {

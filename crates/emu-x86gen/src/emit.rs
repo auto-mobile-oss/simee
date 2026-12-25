@@ -70,6 +70,8 @@ pub(crate) enum Bytes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alu {
     Add = 0,
+    Or = 1,
+    And = 4,
     Sub = 5,
     Cmp = 7,
 }

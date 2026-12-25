@@ -274,8 +274,8 @@ impl Gen<'_> {
                 let refused = self.asm.jcc(E);
                 self.out_of_line(Cold::Interpret(refused));
                 self.asm.load(SCRATCH, Rm::area(area::STATE + offset::GPR + 8 * 11), 8);
-                // test r10, gs:[SYSRET_STOPS]
-                self.asm.modrm(Opcode::sized(0x85, 8), SCRATCH, Rm::area(area::SYSRET_STOPS), Bytes::None, &[]);
+                // test r10, gs:[HELD_FLAGS]
+                self.asm.modrm(Opcode::sized(0x85, 8), SCRATCH, Rm::area(area::HELD_FLAGS), Bytes::None, &[]);
                 let stopped = self.asm.jcc(NE);
                 self.out_of_line(Cold::Interpret(stopped));
                 self.asm.mov(SCRATCH2, RCX);

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use emu_x86dec::Op;
+use emu_x86dec::{Insn, Op};
 use emu_x86gen::Tally;
 
 use crate::Registers;
@@ -24,10 +24,13 @@ pub(crate) enum Why {
     NoPlace,
 }
 
+/// An instruction, with the first two bytes from the opcode on: `mov` is several.
+type What = (Op, [u8; 2]);
+
 #[derive(Default)]
 pub(crate) struct Count {
     pub why: Why,
-    interpreted: HashMap<(Option<Op>, Why), u64>,
+    interpreted: HashMap<(Option<What>, Why), u64>,
     left: HashMap<&'static str, u64>,
 }
 
@@ -36,8 +39,12 @@ impl Count {
         wanted().then(Box::default)
     }
 
-    pub fn interprets(&mut self, op: Option<Op>) {
-        *self.interpreted.entry((op, self.why)).or_default() += 1;
+    pub fn interprets(&mut self, insn: Option<&Insn>) {
+        let what = insn.map(|i| {
+            let bytes = i.opcode().1;
+            (i.op(), [bytes[0], bytes.get(1).copied().unwrap_or(0)])
+        });
+        *self.interpreted.entry((what, self.why)).or_default() += 1;
     }
 
     pub fn leaves(&mut self, how: &'static str) {
@@ -58,7 +65,7 @@ impl Count {
         for (how, n) in left {
             let _ = writeln!(text, "{n:>14} left: {how}");
         }
-        let mut ops: Vec<_> = self.interpreted.iter().map(|((op, why), n)| (*n, format!("{op:?}, {why:?}"))).collect();
+        let mut ops: Vec<_> = self.interpreted.iter().map(|((op, why), n)| (*n, format!("{op:x?}, {why:?}"))).collect();
         ops.sort_by(|a, b| b.cmp(a));
         for (n, what) in ops.iter().take(60) {
             let _ = writeln!(text, "{n:>14} interpreted: {what}");

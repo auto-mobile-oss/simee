@@ -63,7 +63,7 @@
 //! What they do depends on registers that only the interpreter changes. The runtime works that out when one has changed, and
 //! says in [`area::SYSCALL_MODE`] and [`area::SYSRET_MODE`] which mode they lead to, or 0 when the interpreter has to run them.
 //! `SYSCALL` takes over with guest rcx written already and the flags in the host's. `SYSRET` takes them from guest r11, so the
-//! host's are free. Before that the block looks that guest r11 has none of the bits in [`area::SYSRET_STOPS`], and that
+//! host's are free. Before that the block looks that guest r11 has none of the bits in [`area::HELD_FLAGS`], and that
 //! rcx is canonical. Both stubs then go on as `INDIRECT` does.
 //!
 //! ## Memory
@@ -353,6 +353,12 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
             break;
         }
     }
+    // An interrupt waits for one more instruction after `sti` (SDM 2B, STI). `hlt` is often that one, so it matters.
+    let alone = |i: usize| block[i].shape.kind == Kind::Release && !block.get(i + 1).is_some_and(|next| next.shape.stays());
+    if let Some(i) = (0..block.len()).find(|&i| alone(i)) {
+        block.truncate(i);
+        unknown = true;
+    }
     // Backward: are the flags after an instruction seen by anything before all of them are overwritten?
     // Whatever can fault or leave sees them, and so does the next block.
     let mut wanted = true;
@@ -434,9 +440,9 @@ pub mod area {
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
     pub const SYSCALL_MODE: usize = 0x8c8;
     pub const SYSRET_MODE: usize = 0x8d0;
-    /// The flags in guest r11 with which `sysretq` is the interpreter's: a single step, another mode, or IF while an
-    /// interrupt waits for that.
-    pub const SYSRET_STOPS: usize = 0x8d8;
+    /// The flags that only the interpreter turns on: TF for a single step, AC for another mode, and IF while an interrupt
+    /// waits for that.
+    pub const HELD_FLAGS: usize = 0x8d8;
 
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;

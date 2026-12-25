@@ -2,13 +2,13 @@
 //! them. What an instruction does is then the host CPU's business; what has to be known here is which
 //! operands it reads and writes ([`Shape`]), and what becomes of the flags.
 
-use emu_x86cpu::{Msrs, offset, seg};
+use emu_x86cpu::{Msrs, offset, rflags, seg};
 use emu_x86dec::{Insn, Op};
 use emu_x86math::Term;
 
-use crate::emit::{Address, Bytes, Opcode, Rm};
-use crate::flags::{ARITHMETIC, Flags, Source};
-use crate::flow::Flow;
+use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
+use crate::flags::{ARITHMETIC, Flags, Source, save};
+use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
 use crate::{Gen, area};
@@ -161,6 +161,13 @@ pub(crate) enum Kind {
     Leave,
     /// `ldmxcsr`.
     LoadMxcsr,
+    /// `pop` to memory.
+    PopTo,
+    PushFlags,
+    /// `cli`.
+    Hold,
+    /// `sti`, where the instruction it holds interrupts back for can't leave the block.
+    Release,
     /// `swapgs`.
     SwapGs,
     Flow(Flow),
@@ -323,6 +330,19 @@ impl Shape {
             0x8f if size != 2 && !raw.is_memory() => {
                 (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(8), bit(RSP));
             }
+            // An address with rsp in it is the one after the pop (SDM 2B, POP).
+            0x8f if size != 2 => {
+                let mut m = insn.mem()?;
+                if m.base.is_some_and(|r| r.is_gpr() && r.number() == usize::from(RSP)) {
+                    m.disp = m.disp.wrapping_add(8);
+                }
+                let access = Access { write: true, size: 8, locked: false };
+                (self.kind, self.implicit) = (Kind::PopTo, bit(RSP));
+                self.memory = Some((Place::new(&m).filter(|p| p.fits(access))?, access));
+            }
+            0x9c if size != 2 => (self.kind, self.implicit) = (Kind::PushFlags, bit(RSP)),
+            0xfa => self.kind = Kind::Hold,
+            0xfb => self.kind = Kind::Release,
             0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
                 if insn.op() == Op::Pause {
                     (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
@@ -470,15 +490,26 @@ impl Shape {
     /// Whether it may fault or leave the block, and show the flags it found.
     pub fn shows_flags(&self) -> bool {
         match self.kind {
-            Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::LoadMxcsr | Kind::Flow(_) => true,
+            Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::Leave | Kind::LoadMxcsr | Kind::Release | Kind::Flow(_) => {
+                true
+            }
             Kind::Modrm => self.memory.is_some() || self.traps,
-            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::SwapGs => false,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::SwapGs | Kind::Hold => false,
         }
     }
 
     /// Only for CPL 0.
     pub fn privileged(&self) -> bool {
-        matches!(self.kind, Kind::SwapGs | Kind::Flow(Flow::Sysret))
+        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Flow(Flow::Sysret))
+    }
+
+    /// Nothing can come between it and the instruction before it: it neither faults nor leaves.
+    pub fn stays(&self) -> bool {
+        match self.kind {
+            Kind::Modrm => self.memory.is_none() && !self.traps && !self.x87,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => true,
+            _ => false,
+        }
     }
 
     /// The guest registers it writes.
@@ -508,7 +539,14 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
     let alu = |digit: u8| if matches!(digit, 2 | 3) { (Effect::Part, true) } else { (Effect::Full, false) };
     Some(match (raw.opcode.map, raw.opcode.byte) {
         _ if insn.op() == Op::Mov => (Effect::None, false),
-        _ if matches!(s.kind, Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::Leave) => (Effect::None, false),
+        _ if s.kind == Kind::PushFlags => (Effect::Read, true),
+        _ if matches!(
+            s.kind,
+            Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::Leave | Kind::Hold | Kind::Release
+        ) =>
+        {
+            (Effect::None, false)
+        }
         (0, b @ 0..=0x3f) => alu(b >> 3),
         (0, 0x80 | 0x81 | 0x83) => alu(raw.modrm >> 3 & 7),
         (0, 0x84 | 0x85 | 0xa8 | 0xa9) => (Effect::Full, false),
@@ -594,6 +632,21 @@ impl Gen<'_> {
             }
             Kind::Push(value) => self.push(d, value),
             Kind::Pop => self.pop(d),
+            Kind::PopTo => self.pop_to(d),
+            Kind::PushFlags => self.push_flags(d),
+            Kind::Hold => {
+                self.flags.clobber(true, &mut self.asm, self.counts);
+                self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
+            }
+            Kind::Release => {
+                self.flags.clobber(true, &mut self.asm, self.counts);
+                // test dword ptr gs:[HELD_FLAGS], IF
+                let held = Rm::area(area::HELD_FLAGS);
+                self.asm.modrm(Opcode::sized(0xf7, 4), 0, held, Bytes::None, &(rflags::IF as u32).to_le_bytes());
+                let refused = self.asm.jcc(NE);
+                self.out_of_line(Cold::Interpret(refused));
+                self.asm.alu_imm(Alu::Or, Rm::area(area::STATE + offset::RFLAGS), rflags::IF as i32, 4);
+            }
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
                 let from = self.check(Place::FRAME, READ);
@@ -846,6 +899,48 @@ impl Gen<'_> {
 
     pub fn move_stack(&mut self, by: i32) {
         self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, 8);
+    }
+
+    fn pop_to(&mut self, d: &Decoded) {
+        let from = self.check(Place::Stack(0), READ);
+        self.touch();
+        self.asm.load(SCRATCH2, from, 8);
+        self.asm.store(SPILL, SCRATCH2);
+        let (place, access) = d.shape.memory.expect("a memory operand");
+        let to = self.check(place, access);
+        self.before(d);
+        self.asm.load(SCRATCH2, SPILL, 8);
+        self.touch();
+        self.asm.store(to, SCRATCH2);
+        self.move_stack(8);
+        self.after(d, None);
+    }
+
+    /// The flags as they are, but for RF and VM, which are pushed as 0 (SDM 2B, PUSHF). Generated code runs with TF off.
+    fn push_flags(&mut self, d: &Decoded) {
+        if !self.flags.saved {
+            self.flags.bring_back(&mut self.asm, self.counts);
+            save(&mut self.asm);
+            self.flags.saved = true;
+        }
+        self.flags.host = false;
+        let byte = |asm: &mut Asm, to, at| asm.modrm(Opcode { map: 1, ..Opcode::sized(0xb6, 4) }, to, Rm::area(at), Bytes::None, &[]);
+        // OF is bit 11. LAHF's byte is RFLAGS' low one, bit 1 too.
+        byte(&mut self.asm, SCRATCH, area::SAVED_FLAGS);
+        self.asm.modrm(Opcode::sized(0xc1, 4), 4, Rm::Reg(SCRATCH), Bytes::None, &[11]);
+        byte(&mut self.asm, SCRATCH2, area::SAVED_FLAGS + 1);
+        self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
+        self.asm.load(SCRATCH2, Rm::area(area::STATE + offset::RFLAGS), 8);
+        let others = !(ARITHMETIC | rflags::RF | rflags::VM | rflags::ONE) as i32;
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), others, 8);
+        self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
+        self.asm.store(SPILL, SCRATCH);
+        let to = self.check(TOP, WRITE);
+        self.asm.load(SCRATCH2, SPILL, 8);
+        self.touch();
+        self.asm.store(to, SCRATCH2);
+        self.move_stack(-8);
+        self.after(d, None);
     }
 
     fn pop(&mut self, d: &Decoded) {

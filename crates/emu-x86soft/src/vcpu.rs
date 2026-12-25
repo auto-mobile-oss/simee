@@ -356,7 +356,7 @@ impl<'a> Vcpu<'a> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
         if let Some(count) = &mut self.count {
-            count.interprets(Some(known.insn.op()));
+            count.interprets(Some(&known.insn));
         }
         let s = self.regs.get_mut();
         match step(s, &mut self.bus, &known.insn) {

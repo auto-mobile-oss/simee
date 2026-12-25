@@ -147,7 +147,8 @@ fn speed_of_a_null_system_call() {
             a.mov(eax, ebx)?;
             a.xor(edx, edx)?;
             a.wrmsr()?;
-            wrmsr(a, FMASK, 0x200)?;
+            // IF and AC, as every kernel has them that may use SMAP.
+            wrmsr(a, FMASK, 0x4_0200)?;
             // To user mode, which may use ports: IOPL is 3.
             a.lea(rax, qword_ptr(user))?;
             a.push(i32::from(UDATA))?;
@@ -161,6 +162,23 @@ fn speed_of_a_null_system_call() {
         };
         let (ns, counters) = time(engine, rounds(engine, 200_000, 2_000_000), |_| (), before, |a| a.syscall());
         println!("{engine:?}: {ns:.0} ns for a system call, {counters:?}");
+    }
+}
+
+/// `spin_lock_irqsave` and its other half, without the lock.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_interrupts_off_and_on() {
+    for engine in engines() {
+        let body = |a: &mut CodeAssembler| {
+            a.pushfq()?;
+            a.pop(rbx)?;
+            a.cli()?;
+            a.sti()?;
+            a.nop()
+        };
+        let (ns, _) = time(engine, rounds(engine, 200_000, 4_000_000), |_| (), |_| Ok(()), body);
+        println!("{engine:?}: {ns:.1} ns for pushfq, cli and sti");
     }
 }
 
