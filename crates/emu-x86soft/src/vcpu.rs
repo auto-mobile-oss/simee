@@ -4,11 +4,13 @@ use std::fmt::Write;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
-use crate::irq::{Irq, Start, request};
+use crate::idle::Spin;
+use crate::irq::Irq;
+use crate::mailbox::request;
 use crate::mmu::Bus;
 use crate::time::NEVER;
 use crate::translate::Ahead;
@@ -105,6 +107,7 @@ pub(crate) struct Vcpu<'a> {
     pub bus: Bus<'a>,
     pub decoded: Decoded,
     pub ahead: Ahead,
+    spin: Spin,
     /// The timer as `deadline` was worked out from it: what the APIC said, and the TSC's offset.
     timer: (Option<Wake>, u64),
     /// The counter's value when it is due.
@@ -125,7 +128,18 @@ impl<'a> Vcpu<'a> {
             }
             None => Registers::Own(Box::new(s)),
         };
-        Vcpu { inner, cpu, regs, bus, decoded: Decoded::new(), ahead: Ahead::default(), timer: (None, 0), deadline: NEVER, armed: NEVER }
+        Vcpu {
+            inner,
+            cpu,
+            regs,
+            bus,
+            decoded: Decoded::new(),
+            ahead: Ahead::default(),
+            spin: Spin::default(),
+            timer: (None, 0),
+            deadline: NEVER,
+            armed: NEVER,
+        }
     }
 
     pub fn run(mut self) -> End {
@@ -217,35 +231,13 @@ impl<'a> Vcpu<'a> {
             self.expire();
         }
         if bits & request::MAIL != 0 {
-            match self.bus.irq.collect(mail) {
-                Some(Start::Init) => self.init(),
-                // Only a CPU that waits for it takes one (SDM 10.4.4.1).
-                Some(Start::At(page)) if self.regs.get().activity == Activity::WaitForSipi => {
-                    let s = self.regs.get_mut();
-                    let cs = &mut s.seg[seg::CS];
-                    cs.selector = u16::from(page) << 8;
-                    cs.base = u64::from(page) << 12;
-                    s.rip = 0;
-                    s.activity = Activity::Running;
-                }
-                _ => {}
+            let orders = self.bus.irq.collect(mail);
+            let s = self.regs.get_mut();
+            if orders.apply(s, self.cpu == 0) {
+                self.bus.flush(s, Flush::All);
             }
         }
         None
-    }
-
-    /// INIT: as after a reset, but for what SDM table 11-1 says it keeps.
-    fn init(&mut self) {
-        let old = self.regs.get_mut();
-        let mut s = CpuState::reset(self.cpu == 0);
-        s.fpu = old.fpu.clone();
-        // CD and NW stay as they were.
-        const CACHES: u64 = 3 << 29;
-        s.cr0 = s.cr0 & !CACHES | old.cr0 & CACHES;
-        // The MSRs stay, but for EFER.
-        s.msr = emu_x86cpu::Msrs { efer: s.msr.efer, ..old.msr };
-        *old = s;
-        self.bus.flush(old, Flush::All);
     }
 
     /// Brings the local APIC's timer up to now.
@@ -321,6 +313,10 @@ impl<'a> Vcpu<'a> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
         let s = self.regs.get_mut();
+        if known.insn.op() == Op::Pause && self.spin.round(s.rip) {
+            self.bus.counters.yields += 1;
+            self.bus.outside(|_| std::thread::yield_now());
+        }
         match step(s, &mut self.bus, &known.insn) {
             Ok(Step::Unsupported) => Err(Stop::Unsupported),
             Ok(_) => Ok(()),

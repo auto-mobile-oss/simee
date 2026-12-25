@@ -15,7 +15,8 @@ use emu_x86walk::{
     Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
 };
 
-use crate::irq::{self, Irq, Mail, request};
+use crate::irq::{self, Irq};
+use crate::mailbox::{Mail, request};
 use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};

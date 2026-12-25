@@ -17,7 +17,7 @@ use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
 use crate::check::Trace;
-use crate::irq::request;
+use crate::mailbox::request;
 use crate::mmu::Bus;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};

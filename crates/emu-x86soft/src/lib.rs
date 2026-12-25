@@ -2,8 +2,8 @@
 //! each vCPU, their interrupts, clocks and halts, around the interpreter and the translated code. The
 //! board plugs in with [`Board`], and `emu-vmm` will use a [`Machine`] where it uses KVM.
 //!
-//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several vCPUs, device writes to translated code
-//! and mapping host memory while the guest runs come with later pieces.
+//! Up to 255 vCPUs, in the interpreter or in translated code ([`Engine`]). The caller gives each a thread of its own; the first
+//! starts from [`Machine::set_boot_state`], and the others wait for a startup IPI.
 
 mod check;
 mod idle;
@@ -29,7 +29,7 @@ use emu_x86dec::Model;
 pub use emu_x86run::Error;
 use emu_x86run::{Area, Counter, Memory};
 
-use crate::irq::{Mail, request};
+use crate::mailbox::{Mail, request};
 use crate::time::{Alarm, Source};
 use crate::translate::{Code, Translator};
 use crate::vcpu::Vcpu;
@@ -189,8 +189,8 @@ fn unavailable(what: &str) -> Error {
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error> {
         let Config { cpus, ram, model, engine, code_cache, clock } = config;
-        if cpus != 1 {
-            return Err(unavailable("simee's own x86-64 CPU has one vCPU so far (#4840)"));
+        if !(1..=smp::MOST).contains(&cpus) {
+            return Err(unavailable("simee's own x86-64 CPU has 1 to 255 vCPUs"));
         }
         if model.sha_aes && !emu_x86run::sha_aes() {
             return Err(unavailable("the CPU model has SHA and AES instructions, and this host's CPU doesn't"));
@@ -224,6 +224,8 @@ impl Machine {
     }
 
     /// Runs one vCPU on the calling thread until `stop` or a triple fault. Once for each.
+    ///
+    /// A board answers one CPU's shutdown with a reset of them all. So the others end too, as if stopped.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error> {
         let inner = &*self.inner;
         if inner.ran.get(cpu).is_none_or(|ran| ran.swap(true, Ordering::Relaxed)) {
@@ -234,7 +236,11 @@ impl Machine {
         } else {
             CpuState { activity: Activity::WaitForSipi, ..CpuState::reset(false) }
         };
-        Ok(Vcpu::new(inner, cpu, board, state).run())
+        let end = Vcpu::new(inner, cpu, board, state).run();
+        if matches!(end, End::Shutdown(_)) {
+            self.stop();
+        }
+        Ok(end)
     }
 
     pub fn interrupt(&self, message: Message) {
@@ -299,4 +305,6 @@ pub struct Counters {
     pub evictions: u64,
     /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.
     pub split_locks: u64,
+    /// How often a loop of `pause`s gave up the CPU.
+    pub yields: u64,
 }

@@ -392,7 +392,7 @@ fn the_apics_msrs_and_its_timer() {
     b.msr_write(0x80f, 0x1ff).expect("on");
     // An IPI to the other vCPU, and one to itself.
     b.msr_write(0x830, 1 << 32 | 0x4040).expect("sent");
-    assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, irq::request::MAIL]);
+    assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, request::MAIL]);
     b.msr_write(0x83f, 0x41).expect("sent");
     b.irq.collect(&r.inner.mail[0]);
     assert_eq!(b.irq.take(&s), Some(emu_x86cpu::Event::Interrupt(0x41)));
