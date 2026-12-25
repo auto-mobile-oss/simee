@@ -121,7 +121,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
-    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host, the pinned prebuilt
+    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host or an Apple silicon Mac, the pinned prebuilt
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
     ("host_test", Platform::Android, Support::All, Support::All),
