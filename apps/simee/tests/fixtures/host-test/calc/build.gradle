@@ -24,11 +24,20 @@ tasks.withType(JavaCompile).configureEach {
   options.release = 8
 }
 
-// javac takes no name a dex can't hold, so the class file is changed after it (UndexableCase.java, NestCase.java).
 compileTestJava.doLast {
+  // A class file of a version D8 can't read (UndexableCase.java, NestCase.java).
   ['UndexableCase', 'NestCase$Bad'].each {
     def f = destinationDirectory.file("fixture/${it}.class").get().asFile
-    f.bytes = new String(f.bytes, 'ISO-8859-1').replace('odd_name', 'odd,name').getBytes('ISO-8859-1')
+    def bytes = f.bytes
+    bytes[7] = 99
+    f.bytes = bytes
+  }
+  // javac takes no name a dex can't hold, so those are put in after it (OddNamesTest.java, OddNestTest.java).
+  def odd = { it.replace('qCq', ", '").replace('qPq', '(x)') }
+  destinationDirectory.dir('fixture').get().asFile.listFiles().findAll { it.name.startsWith('OddN') }.each {
+    def bytes = odd(new String(it.bytes, 'ISO-8859-1')).getBytes('ISO-8859-1')
+    it.delete()
+    new File(it.parentFile, odd(it.name)).bytes = bytes
   }
 }
 
