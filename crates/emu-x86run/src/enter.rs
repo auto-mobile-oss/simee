@@ -32,6 +32,8 @@ pub(crate) mod reason {
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
+    /// A `call` that found the return stack full. It is empty now, and the call hasn't happened.
+    pub const FULL: u32 = 10;
 }
 
 unsafe extern "C" {
@@ -803,6 +805,8 @@ impl Area {
                     // Only the runtime's own business: on, as if nothing had been.
                     at = self.get(own::SITE) as usize;
                 }
+                // The signal's handler came back by a system call, maybe on another CPU: so through `entering`, as from any.
+                reason::FULL => at = self.get(own::SITE) as usize,
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
                 reason::MISS => match self.filled(code, blocks, &mut last) {
                     Filled::No => return self.left(code, blocks, reason::MISS),
@@ -815,6 +819,10 @@ impl Area {
                     // What the stub returns with. It has taken its return address off the stack already.
                     Filled::Once(page) => {
                         self.obey(memory);
+                        // Unmapped meanwhile. No entry of a table has it, so nothing else would tell.
+                        if page.stamp != memory.stamp() {
+                            return self.left(code, blocks, reason::MISS);
+                        }
                         self.put(own::R10, self.get(own::R10) & 0xfff);
                         self.put(own::R11, page.address as u64);
                         at = self.get(own::SITE) as usize;

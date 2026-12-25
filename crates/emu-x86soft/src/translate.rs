@@ -159,7 +159,7 @@ impl Blocks for Found<'_, '_> {
         }
         let write = access.kind == Operation::Write;
         // A page of code, but maybe not its lines.
-        let once = watched && !writable && write && len.is_some_and(|len| self.code.allow_once(self.inside, bus.cpu, at, len));
+        let once = watched && !writable && write && len.is_some_and(|len| self.code.allow_once(self.inside, at, len));
         if !watched || !writable && (inserted || !once) {
             area.insert(va, entry, memory, writable);
         }
@@ -177,6 +177,7 @@ impl Blocks for Found<'_, '_> {
         }
         if once {
             bus.counters.beside_code += 1;
+            bus.counters.let_through += 1;
             return Filled::Once(memory);
         }
         let filled = writable || !write;
@@ -296,10 +297,13 @@ impl Vcpu<'_> {
     /// loop goes round through the exit until then.
     fn link(&mut self, code: Code<'_>, link: Link) {
         let cache = &code.translator.cache;
-        if cache.link(link, &code) != Linked::Later {
+        let linked = cache.link(link, &code);
+        let waiting = &mut self.ahead.links;
+        if linked != Linked::Later {
+            // It may have waited here: another vCPU's `link_all` was good for it too.
+            waiting.retain(|(l, _)| *l != link);
             return;
         }
-        let waiting = &mut self.ahead.links;
         let taken = match waiting.iter_mut().find(|(l, _)| *l == link) {
             Some((_, taken)) => {
                 *taken += 1;
@@ -383,7 +387,7 @@ impl Vcpu<'_> {
         area.hold_interrupt(self.bus.irq.may_have());
         let found = Found { code, inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
         let left = run(area, &found);
-        code.translator.cache.store_is_over(self.bus.cpu);
+        code.translator.cache.store_is_over(inside);
         self.bus.counters.spent.leave(before);
         left
     }
@@ -630,6 +634,32 @@ mod tests {
             assert!([AT, AT + 2, AT + 0x100].contains(&cpu.regs.get_mut().rip));
         }
         assert_eq!(cpu.regs.get_mut().rip, AT + 0x100);
+    }
+
+    /// It would count among those that are worth a stop of every CPU.
+    #[test]
+    fn a_link_that_another_vcpu_made_possible_waits_no_longer() {
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let code = r.inner.code().expect("a translator");
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        // jmp to the next one
+        let ids = [0x8_0000, 0x8_0010, 0x8_0020].map(|at| {
+            assert!(r.inner.memory.write(at, &[0xeb, 0x0e]));
+            cpu.regs.get_mut().rip = at;
+            let place = cpu.place().expect("mapped");
+            cpu.find(code, &place, false).ok().expect("a block").id
+        });
+        let links = [0, 1].map(|i| Link { from: ids[i], exit: 0, to: ids[i + 1] });
+        for l in links {
+            cpu.link(code, l);
+        }
+        assert_eq!(cpu.ahead.links, links.map(|l| (l, 1)));
+        // The other vCPU has links of its own.
+        code.translator.cache.link_all(&[], &code);
+        cpu.link(code, links[0]);
+        assert_eq!(cpu.ahead.links, [(links[1], 1)]);
     }
 
     /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.

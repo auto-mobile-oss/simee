@@ -149,3 +149,16 @@ fn a_pop_whose_displacement_wraps_is_the_interpreters() {
     // A 32-bit address wraps by itself: pop [esp + d]. One without rsp in it counts nothing more: pop [rcx + d].
     assert!(known(&[0x67, 0x8f, 0x84, 0x24], 0x7fff_ffff) && known(&[0x8f, 0x81], 0x7fff_ffff));
 }
+
+/// Flags that nobody reads may be nowhere by the time the counter is read, which changes the host's.
+#[test]
+fn the_counter_after_flags_nobody_wants() {
+    // cmp rax, 1; mov eax, 5; rdtsc or rdtscp; add ebx, ecx; hlt
+    for counter in [&[0x0f, 0x31][..], &[0x0f, 0x01, 0xf9]] {
+        let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x01, 0xcb, 0xf4]].concat();
+        assert!(block(&kernel(), &code).is_some());
+        // The same where somebody does: setb bl instead of the add.
+        let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x0f, 0x92, 0xc3, 0xf4]].concat();
+        assert!(block(&kernel(), &code).is_some());
+    }
+}

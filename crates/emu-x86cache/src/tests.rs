@@ -394,6 +394,8 @@ struct Noted<'a> {
     r: &'a Rig,
     /// Published while the CPUs serialize.
     meanwhile: Key,
+    /// What may be published with this.
+    keys: Vec<Key>,
     did: std::cell::RefCell<Vec<String>>,
 }
 
@@ -404,7 +406,9 @@ impl Noted<'_> {
 }
 
 impl Host for Noted<'_> {
+    /// Whoever finds a block takes its code to be stored, and its number to be noted.
     fn write(&self, id: BlockId, at: u32, _: &[u8]) {
+        assert!(self.keys.iter().all(|k| self.r.find(k).is_none_or(|b| b.id != id)), "block {} is found before it is stored", id.0);
         self.note(format!("write {} at {at:#x}", id.0));
     }
     fn patch(&self, p: Patch) {
@@ -428,7 +432,7 @@ impl Host for Noted<'_> {
 fn a_link_waits_until_every_cpu_has_serialized_since_its_target_was_stored() {
     let r = Rig::new(1 << 16);
     let k = |i: u64| key(1, i * 64);
-    let host = Noted { r: &r, meanwhile: k(3), did: Vec::new().into() };
+    let host = Noted { r: &r, meanwhile: k(3), keys: (0..3).map(k).collect(), did: Vec::new().into() };
     let did = || std::mem::take(&mut *host.did.borrow_mut());
     let exits = [(ExitKind::SamePage, k(1).pc), (ExitKind::SamePage, k(2).pc), (ExitKind::SamePage, k(3).pc)];
     let publish = |i: u64| {
@@ -465,7 +469,7 @@ fn links_are_taken_away_before_a_vcpu_is_told_to_forget() {
     let from = r.publish(&a, &unit(16, 0, 64, &[(ExitKind::SamePage, b.pc)])).expect("room");
     let to = r.publish(&b, &unit(16, 0, 64, &[])).expect("room");
     assert!(r.link(from, 0, to));
-    let host = Noted { r: &r, meanwhile: a, did: Vec::new().into() };
+    let host = Noted { r: &r, meanwhile: a, keys: Vec::new(), did: Vec::new().into() };
     assert_eq!(r.cache.written(0x1000, 0b10, &host).gone().len(), 1);
     assert_eq!(host.did.into_inner(), ["patch 0x8 to 0x3c", "forget 0", "forget 1"]);
 }
@@ -596,6 +600,31 @@ fn a_tag_is_taken_away_before_the_bytes_are_read() {
     assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
     // Nobody has had a tag since, so nobody has to wait.
     assert!(r.cache.watch(0x1000, 4).clear(&r.cache, &r.grace, None, &r.m).done(&r.cache).is_ok());
+    drop(inside);
+}
+
+/// The same for a single store beside code, for which there is no tag to take away.
+#[test]
+fn a_store_that_was_let_through_lands_before_its_line_is_read() {
+    let r = Rig::new(1 << 16);
+    let translate = |lines| r.cache.watch(0x1000, lines).clear(&r.cache, &r.grace, Some(0), &r.m).done(&r.cache);
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let allowed = |at, len| r.cache.allow_store(&inside, at, len);
+    // Line 0 is marked, and nobody has a tag.
+    assert!(translate(1).is_ok());
+    assert!(!allowed(0x1000, 8) && !allowed(0x1040, 0) && !allowed(0x1ffc, 8), "to code, to nothing, and to two pages");
+    assert!(allowed(0x107c, 8), "lines 1 and 2");
+    assert!(translate(8).is_ok() && translate(1).is_ok(), "other lines");
+    let Err(first) = translate(2) else { panic!("vCPU 1 may have a store on its way") };
+    let Err(second) = translate(4) else { panic!("to both lines") };
+    assert_eq!(second.left().collect::<Vec<_>>(), [1]);
+    r.cache.store_is_over(&inside);
+    assert_eq!(inside.point(), Polled::GoOn);
+    assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
+    assert!(translate(2).is_ok(), "that store is over");
+    // Lines 4 and 5: only the second is marked.
+    assert!(translate(32).is_ok());
+    assert!(!allowed(0x113c, 8) && allowed(0x1138, 8));
     drop(inside);
 }
 

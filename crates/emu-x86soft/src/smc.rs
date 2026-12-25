@@ -20,10 +20,10 @@ impl Code<'_> {
         removed.start(&self.inner.grace, cpu).wait(&|c| self.poke(c));
     }
 
-    /// Whether vCPU `cpu` may go back to its block and make one store of `len` bytes at `at`, in RAM, itself. See
+    /// Whether the vCPU may go back to its block and make one store of `len` bytes at `at`, in RAM, itself. See
     /// `emu_x86cache::Cache::allow_store`: once the vCPU is out of translated code it says that the store is over.
-    pub fn allow_once(&self, inside: &Inside<'_>, cpu: usize, at: u64, len: u16) -> bool {
-        self.translator.cache.allow_store(inside, cpu, at, len.into())
+    pub fn allow_once(&self, inside: &Inside<'_>, at: u64, len: u16) -> bool {
+        self.translator.cache.allow_store(inside, at, len.into())
     }
 
     /// A device stored there, and nobody has told the guest yet. The length may be the guest's.

@@ -1115,7 +1115,14 @@ fn calls_and_returns_use_the_hosts_and_survive_a_full_stack() {
         rig.area.reset_returns();
         let s = rig.area.state();
         (s.gpr[1], s.gpr[3]) = (depth, 0);
+        // Starting over leaves through a stub: everything else is as it was.
+        for n in [0, 2, 5, 6, 7, 8, 9, 12, 14, 15] {
+            s.gpr[n] = depth << 32 | n as u64;
+        }
         assert_eq!(rig.run(block), Left::Interpret);
+        for n in [0, 2, 5, 6, 7, 8, 9, 12, 14, 15] {
+            assert_eq!(rig.area.registers().gpr[n], depth << 32 | n as u64, "register {n}");
+        }
         let left = rig.area.returns_left() as u64;
         // The stub's own call may be the one that starts the stack over.
         assert!(left <= 8_191 && (depth > 8_180 || left == depth), "{left} of {depth}");
@@ -1207,6 +1214,87 @@ fn relink(code: CodeMemory) {
     }
     let moved = linker.join().expect("the linker");
     assert!(moved > 2_900 && unlinked > 0, "{moved} rounds reached the new link, {unlinked} exits unlinked");
+}
+
+/// How often the CPU serialized on the way in, for a block or an order and for links. The third count is the host's doing: it moves the
+/// thread, or can't say where it is.
+fn serialized(rig: &Rig) -> (u64, u64) {
+    let s = rig.area.serialized();
+    (s.wanted, s.all)
+}
+
+/// The design's section 4.1: a vCPU's CPU may have old bytes of a block that was stored after it last serialized, and of links that were
+/// taken away or made since. It does so again for each of those, and for nothing else.
+#[test]
+fn a_vcpu_serializes_for_a_new_block_an_order_to_forget_and_links() {
+    for code in [CodeMemory::new(1 << 20), CodeMemory::new_without_membarrier(1 << 20)] {
+        let mut rig = Rig::with(code.expect("code memory"));
+        let s = rig.area.state();
+        s.msr.efer = efer::LMA | efer::LME;
+        (s.cr0, s.cr4) = (cr0::PE | cr0::PG, cr4::SMAP);
+        s.seg[seg::CS].attrs = 0xa09b;
+        assert_eq!(s.code_mode(), KERNEL);
+        let pc = |n: u64| PC + n * 16;
+        let block = |rig: &mut Rig, n: u64| {
+            let code = code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET);
+            rig.block(key(pc(n), KERNEL), code, vec![point(0, 0, FlagsAt::Host)])
+        };
+        // What a run adds to the counts.
+        let run = |rig: &mut Rig, at| {
+            let before = serialized(rig);
+            assert_eq!(rig.run(at), Left::Interpret);
+            let now = serialized(rig);
+            (now.0 - before.0, now.1 - before.1)
+        };
+        const NOT: (u64, u64) = (0, 0);
+        const WANTED: (u64, u64) = (1, 0);
+        const ALL: (u64, u64) = (0, 1);
+
+        let a = block(&mut rig, 0);
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "the first block, and again");
+        // The very next one: it isn't from before the last time.
+        let b = block(&mut rig, 1);
+        assert_eq!(run(&mut rig, a), NOT, "it hasn't found the new one");
+        assert_eq!([run(&mut rig, b), run(&mut rig, b), run(&mut rig, a)], [WANTED, NOT, NOT]);
+        // Once is enough for all that were stored by then.
+        let [c, d] = [2, 3].map(|n| block(&mut rig, n));
+        assert_eq!([run(&mut rig, c), run(&mut rig, d)], [WANTED, NOT]);
+
+        let remote = rig.area.remote();
+        remote.forget();
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "links were taken away");
+        remote.clear_write_tags(0);
+        assert_eq!(run(&mut rig, a), NOT, "an order that isn't about code");
+
+        rig.code.serialize();
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [ALL, NOT], "links were made while it was outside");
+        remote.forget();
+        rig.code.serialize();
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "once for both");
+
+        // A block in the jump cache can be reached from any other, without a look at its number.
+        let known = |rig: &mut Rig, n: u64, block| {
+            rig.area.set_page(&key(pc(n), KERNEL), KERNEL_PAGE.entry(pc(n), 7, 0).0, PageId(1));
+            rig.area.set_jump(&key(pc(n), KERNEL), block);
+        };
+        let e = block(&mut rig, 4);
+        known(&mut rig, 4, e);
+        assert_eq!([run(&mut rig, a), run(&mut rig, e)], [WANTED, NOT]);
+        let f = block(&mut rig, 5);
+        known(&mut rig, 5, f);
+        let before = serialized(&rig);
+        for _ in 0..2 {
+            rig.area.state().rip = pc(5);
+            assert_eq!(rig.area.run_known(&rig.code, &rig.memory, &*rig.blocks), Some(Left::Interpret));
+        }
+        assert_eq!(serialized(&rig), (before.0 + 1, before.1));
+
+        // Another code memory, whose blocks have the same numbers.
+        let other = CodeMemory::new(1 << 20).expect("code memory");
+        other.write_block(a.id, a.entry, &rig.code_at(a.entry));
+        rig.code = Arc::new(other);
+        assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "nothing is known of this one");
+    }
 }
 
 #[test]
