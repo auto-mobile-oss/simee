@@ -40,15 +40,26 @@ pub fn leeway(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
             {
                 Some("the registers a popa loaded before it faulted".into())
             }
+            // The mantissa and the rest are two stores.
+            Op::Fstp | Op::Fbstp if a == b && *a == PF && only(&["memory"]) => Some("what an 80-bit store left before a fault".into()),
             _ => None,
         };
     }
     // "When the effective limit is FFFFFFFFH (4 GBytes), these accesses may or may not cause the indicated
     // exceptions. Behavior is implementation-specific" (SDM 3A 6.3).
-    let wraps = |at: &Option<u64>| at.is_some_and(|at| !(0x10..0xffff_fff0).contains(&at));
+    use Op::{Fldenv, Fnsave, Fnstenv, Frstor, Fxrstor, Fxsave};
+    let most = if matches!(op, Fldenv | Fnsave | Fnstenv | Frstor | Fxrstor | Fxsave) { 512 } else { 16 };
+    let wraps = |at: &Option<u64>| at.is_some_and(|at| !(most..(1 << 32) - most).contains(&at));
     let limit = |v: &u8| [SS, GP].contains(v);
     if case.mode != Mode::Bits64 && (*a == PF && wraps(at_a) && limit(b) || *b == PF && wraps(at_b) && limit(a)) {
         return Some("an access that wraps around a 4 GiB segment".into());
+    }
+    // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
+    if let (PF, PF, Some(at_a), Some(at_b)) = (*a, *b, at_a, at_b)
+        && (most == 512 || matches!(op, Op::Fld | Op::Fbld | Op::Fstp | Op::Fbstp))
+        && (0x1_0000 - most..=0x1_0000).contains(&at_a.abs_diff(*at_b))
+    {
+        return Some("an x87 operand that wraps around 64 KiB".into());
     }
     // "Exceptions within each class are implementation-dependent and may vary from processor to processor"
     // (SDM 3A table 7-2, the faults on executing an instruction).
