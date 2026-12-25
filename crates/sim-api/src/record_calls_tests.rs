@@ -78,6 +78,8 @@ fn a_call_that_failed_or_ran_inside_another_is_no_step() {
     assert_eq!(DEPTH.get(), 1);
 }
 
+// A simulator is looked up first, which needs a Mac.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_process_that_ends_with_the_call_is_refused() {
     crate::pin_holds_on_thread(false);
