@@ -409,7 +409,9 @@ stores, about 4.5 µs each with the block's next translation, so 30 ms.
   vCPU and then on another can see it go back there, on KVM too, and Linux then gives the TSC up. So while the counter's rate is measured, for
   20 ms, two threads pass the counter from each CPU to each. Where a word takes longer one way than the other, a read that the guest has ordered
   (`rdtscp`, or `rdtsc` after a fence in its block or first in it) lets 64 counts pass before it takes its value: what the guest knows of
-  another vCPU is that much older then. Every other read, and every other host, keeps its code. What is left:
+  another vCPU is that much older then. Every other read, and every other host, keeps its code. With the boot vCPU set 100 counts ahead, Linux found
+  a warp in 30 of 30 boots without the wait and in 0 of 30 with it (EPYC 9V74 and 9V45, Xeon 8370C). `rdtscp` takes 57 ns in place of 19 on the
+  9V74. A boot of API 36 with 4 vCPUs has 1.95 million ordered reads, so 0.09 s more of the 155 s its vCPUs are busy (2026-12-25). What is left:
   - A busy host is looked at for up to 60 ms, and CPUs of which nothing was found out count as alike. So do ones that drift apart later.
   - An `lfence` in one block doesn't order a `rdtsc` in the middle of a later one.
   - A vCPU's own time is safe without a wait: moving its thread takes thousands of counts.
