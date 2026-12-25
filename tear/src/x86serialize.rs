@@ -1001,13 +1001,13 @@ impl Machine {
                 // On an AMD host it may have been to blocks that are newer than its mark, on a CPU that an interrupt brought it to. They are on
                 // its stack of return addresses, or it goes on in one, and the CPU of its mark knows nothing of them. Before any system call.
                 let c = self.cpu_of(v);
-                let mark = &mut self.vcpus[v].borrow_mut().mark;
-                if self.kind == Kind::Amd && mark.cpu != Some(c) && !self.planted(UNNOTED) {
-                    mark.wanted = true;
+                let mut cpu = self.vcpus[v].borrow_mut();
+                if self.kind == Kind::Amd && cpu.mark.cpu != Some(c) && !self.planted(UNNOTED) {
+                    cpu.mark.wanted = true;
                 }
-                if std::mem::take(&mut self.vcpus[v].borrow_mut().forgot) {
+                if std::mem::take(&mut cpu.forgot) {
                     if !self.planted(ONCE) {
-                        self.vcpus[v].borrow_mut().returns.clear();
+                        cpu.returns.clear();
                     }
                     // Nor does it go on where it was.
                     Doing::Runtime(None)
