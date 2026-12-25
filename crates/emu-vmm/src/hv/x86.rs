@@ -5,20 +5,20 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use emu_hvf::GuestRam;
-#[cfg(hv_kvm_x86)]
-use emu_hvf::HostMemory;
+#[cfg(any(hv_kvm_x86, test))]
+use emu_hvf::{HostMemory, HostRange};
 
 #[cfg(any(hv_kvm_x86, test))]
 pub use super::soft_x86::Engine;
-#[cfg(hv_kvm_x86)]
+#[cfg(any(hv_kvm_x86, test))]
 use super::soft_x86::Running;
 use super::{ApicInfo, Eoi};
 use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
 use crate::x86::inject::Inject;
 
-/// Picks the guest's CPU on x86-64 Linux until `-accel` does (docs/design/x86-translator.md section 10): `kvm`, as without it,
-/// `soft` for simee's own CPU, or `interpreter` for that one without translated code. Read here alone.
+/// Names a guest's CPU on x86-64 Linux: `kvm`, as without it, `soft` for simee's own CPU, or `interpreter` for that one without
+/// translated code. For the `x86_boot` example: `emu` runs on KVM and doesn't read it.
 #[cfg(hv_kvm_x86)]
 const CPU_VAR: &str = "EMU_X86_CPU";
 
@@ -32,7 +32,7 @@ pub enum Cpu {
     Soft(Engine),
 }
 
-/// The CPU that [`CPU_VAR`] asks for.
+/// The CPU that [`CPU_VAR`] asks for, for a caller that then builds the machine on it.
 #[cfg(hv_kvm_x86)]
 pub fn cpu() -> anyhow::Result<Cpu> {
     chosen(std::env::var_os(CPU_VAR).as_deref()).map_err(anyhow::Error::msg)
@@ -95,14 +95,10 @@ impl Hypervisor {
         Ok(Hypervisor::Whpx(Arc::new(super::whpx::Hypervisor::new(cpus)?)))
     }
 
-    /// KVM, or what [`CPU_VAR`] asks for.
+    /// The host's hypervisor. One that isn't there, or can't be opened, fails here.
     #[cfg(hv_kvm_x86)]
     pub fn new(cpus: u32) -> anyhow::Result<Hypervisor> {
-        let cpu = cpu()?;
-        if let Cpu::Soft(engine) = cpu {
-            eprintln!("emu: guest CPU in simee's own x86-64 CPU, not on KVM ({CPU_VAR}, {engine:?})");
-        }
-        Hypervisor::on(cpu, cpus)
+        Hypervisor::on(Cpu::Kvm, cpus)
     }
 
     /// The backend for `cpu`. It fails when that can't run here: neither stands in for the other.
@@ -204,22 +200,44 @@ impl Hypervisor {
 /// simee's own CPU keeps `host` until [`unmap_memory`]; for KVM the caller unmaps it before that memory goes.
 #[cfg(hv_kvm_x86)]
 pub fn map_memory(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
-    match super::soft_x86::current() {
-        Running::Yes(machine) => Ok(machine.map_host(host, ipa)?),
-        Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
-        // The words `scripts/ci/x86-native-graphics.sh` looks for.
-        Running::Never => super::kvm_raw::map_raw(host.range(), ipa).map_err(|e| anyhow::anyhow!("KVM memory slot: {e}")),
-    }
+    map_on(super::soft_x86::current(), host, ipa, super::kvm_raw::map_raw)
 }
 
 /// Takes away what [`map_memory`] mapped. No vCPU reaches it once this returns.
 #[cfg(hv_kvm_x86)]
 pub fn unmap_memory(ipa: u64, len: usize) -> anyhow::Result<()> {
-    match super::soft_x86::current() {
+    unmap_on(super::soft_x86::current(), ipa, len, super::kvm_raw::unmap_raw)
+}
+
+/// [`map_memory`] on `soft`, or by `kvm` where simee's own CPU never ran.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn map_on<E: std::fmt::Display>(
+    soft: Running,
+    host: Arc<dyn HostMemory>,
+    ipa: u64,
+    kvm: impl FnOnce(HostRange, u64) -> Result<(), E>,
+) -> anyhow::Result<()> {
+    match soft {
+        Running::Yes(machine) => Ok(machine.map_host(host, ipa)?),
+        Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
+        // The words `scripts/ci/x86-native-graphics.sh` looks for.
+        Running::Never => kvm(host.range(), ipa).map_err(|e| anyhow::anyhow!("KVM memory slot: {e}")),
+    }
+}
+
+/// [`unmap_memory`] on `soft`, or by `kvm` where simee's own CPU never ran.
+#[cfg(any(hv_kvm_x86, test))]
+pub(crate) fn unmap_on<E: std::fmt::Display>(
+    soft: Running,
+    ipa: u64,
+    len: usize,
+    kvm: impl FnOnce(u64, usize) -> Result<(), E>,
+) -> anyhow::Result<()> {
+    match soft {
         Running::Yes(machine) => Ok(machine.unmap_host(ipa, len as u64)?),
         // It let go of all of it.
         Running::Ended => Ok(()),
-        Running::Never => Ok(super::kvm_raw::unmap_raw(ipa, len)?),
+        Running::Never => kvm(ipa, len).map_err(|e| anyhow::anyhow!("{e}")),
     }
 }
 
@@ -250,6 +268,49 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let said = chosen(Some(std::ffi::OsStr::from_bytes(b"soft\xff"))).expect_err("no CPU's name");
         assert!(said.ends_with("use kvm, soft or interpreter"), "{said}");
+    }
+
+    #[test]
+    fn host_memory_goes_to_the_cpu_that_runs_the_guest_and_never_to_kvm_after_ours() {
+        const AT: u64 = 0xd000_0000;
+        const LEN: usize = 0x4000;
+        type Raw<T> = fn(T, u64) -> Result<(), String>;
+        let no_map: Raw<HostRange> = |_, _| panic!("KVM was asked");
+        let no_unmap = |_: u64, _: usize| -> Result<(), String> { panic!("KVM was asked") };
+        let blob = Arc::new(GuestRam::new(0, LEN as u64).expect("ram"));
+        let owner = || Arc::new(emu_hvf::RamRange::new(blob.clone(), 0, LEN).expect("in RAM"));
+        let ram = Arc::new(GuestRam::new(0, 1 << 20).expect("ram"));
+        let hv = super::super::soft_x86::Hypervisor::new(1, Engine::Interpret);
+        hv.map_ram(&ram).expect("a machine");
+
+        map_on(hv.running(), owner(), AT, no_map).expect("mapped");
+        assert_eq!(Arc::strong_count(&blob), 2, "the machine keeps the owner");
+        assert!(map_on(hv.running(), owner(), AT, no_map).is_err(), "something is there");
+        assert!(unmap_on(hv.running(), AT, LEN / 2, no_unmap).is_err(), "not the whole mapping");
+        unmap_on(hv.running(), AT, LEN, no_unmap).expect("unmapped");
+        assert_eq!(Arc::strong_count(&blob), 1);
+
+        map_on(Running::Ended, owner(), AT, no_map).expect_err("no CPU");
+        unmap_on(Running::Ended, AT, LEN, no_unmap).expect("it went with the machine");
+
+        let host = blob.host_range(0, LEN).expect("in RAM");
+        let mut asked = None;
+        map_on(Running::Never, owner(), AT, |range, at| {
+            asked = Some((range.as_ptr(), range.len(), at));
+            Ok::<_, String>(())
+        })
+        .expect("KVM's");
+        assert_eq!(asked, Some((host.as_ptr(), LEN, AT)));
+        assert_eq!(Arc::strong_count(&blob), 1, "KVM keeps no owner");
+        let said = map_on(Running::Never, owner(), AT, |_, _| Err("full")).expect_err("refused").to_string();
+        assert_eq!(said, "KVM memory slot: full");
+        let mut asked = None;
+        unmap_on(Running::Never, AT, LEN, |at, len| {
+            asked = Some((at, len));
+            Ok::<_, String>(())
+        })
+        .expect("KVM's");
+        assert_eq!(asked, Some((AT, LEN)));
     }
 
     #[test]
