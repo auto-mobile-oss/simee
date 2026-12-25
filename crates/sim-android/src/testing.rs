@@ -1976,6 +1976,8 @@ case "$2" in
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
     "dumpsys activity service com.android.systemui/.SystemUIService DemoModeController")
       printf 'DemoModeController state -\n  isInDemoMode=%s\n' "$(cat "$d/demo.mode" 2>/dev/null || echo false)";;
+    # `wear.faces` is what `dumpsys wear_service` prints.
+    "dumpsys wear_service") [ -e "$d/wear.faces" ] && cat "$d/wear.faces"; true;;
     "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
     # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
     # from the nth question on, and nothing else changes with time.
@@ -2374,8 +2376,6 @@ case "$2" in
     # `wear` (#2523): the power keys set the wakefulness `dumpsys power` reads (unless `wear.stuck`
     # is there), and the DEBUG_SURFACE broadcast answers result=1 (an add-tile with Index=[2]),
     # result=0 with `wear.old`, result=3 with `wear.refuse`. `wear.log` lists the commands run.
-    # `wear.faces` is what `dumpsys wear_service` prints.
-    "dumpsys wear_service") [ -e "$d/wear.faces" ] && cat "$d/wear.faces"; true;;
     "input keyevent KEYCODE_SLEEP"|"input keyevent KEYCODE_WAKEUP")
       echo "$2" >> "$d/wear.log"
       if [ ! -e "$d/wear.stuck" ]; then case "$2" in *SLEEP) echo Dozing > "$d/wear.wake";; *) echo Awake > "$d/wear.wake";; esac; fi;;
