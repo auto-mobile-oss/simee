@@ -1,0 +1,655 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+
+use emu_x86cpu::CodeMode;
+use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
+
+use super::*;
+
+const MODE: u32 = 0x4e;
+const VA: u64 = 0x7f00_0000_0000;
+
+/// Numbers with no pattern, the same on every run.
+pub struct Mixer(pub u64);
+impl Mixer {
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// The code's memory, in words, and what every vCPU was asked.
+struct Machine {
+    code: Vec<AtomicU32>,
+    serialized: AtomicU32,
+    request: Vec<AtomicU32>,
+    /// Whether vCPU `c` has a write tag for page `f`: `tags[c][f]`.
+    tags: Vec<Vec<AtomicBool>>,
+}
+
+const FORGET: u32 = 1;
+const POKE: u32 = 2;
+
+impl Machine {
+    fn new(bytes: usize, cpus: usize) -> Machine {
+        Machine {
+            code: (0..bytes / 4).map(|_| AtomicU32::new(0)).collect(),
+            serialized: AtomicU32::new(0),
+            request: (0..cpus).map(|_| AtomicU32::new(0)).collect(),
+            tags: (0..cpus).map(|_| (0..8).map(|_| AtomicBool::new(false)).collect()).collect(),
+        }
+    }
+
+    fn word(&self, at: u32) -> u32 {
+        self.code[at as usize / 4].load(Relaxed)
+    }
+
+    /// Where the displacement at `at` leads.
+    fn goes(&self, at: u32) -> u32 {
+        at.wrapping_add(4).wrapping_add(self.word(at))
+    }
+}
+
+impl Host for Machine {
+    fn write(&self, at: u32, code: &[u8]) {
+        for (i, w) in code.chunks_exact(4).enumerate() {
+            self.code[at as usize / 4 + i].store(u32::from_le_bytes(w.try_into().expect("4 bytes")), Relaxed);
+        }
+    }
+    fn patch(&self, p: Patch) {
+        let d = emu_x86math::patch(p.at.into(), p.to.into()).expect("aligned and in reach");
+        self.code[p.at as usize / 4].store(d as u32, Relaxed);
+    }
+    fn serialize(&self) {
+        self.serialized.fetch_add(1, SeqCst);
+    }
+    fn forget(&self, cpu: usize) {
+        self.request[cpu].fetch_or(FORGET, Relaxed);
+    }
+    fn clear_write_tags(&self, cpu: usize, frame: u64) {
+        self.tags[cpu][frame as usize / 4096].store(false, Relaxed);
+    }
+    fn poke(&self, cpu: usize) {
+        self.request[cpu].fetch_or(POKE, Relaxed);
+    }
+}
+
+fn key(page: u64, offset: u64) -> Key {
+    Key { pc: VA + page * 4096 + offset, frame: page * 4096, mode: CodeMode(MODE) }
+}
+
+/// A block of `words` words. Word 0 is `tag`, word 1 `outer`'s entry, words 2 and on the displacements, whose stubs are the
+/// block's last words.
+fn unit(words: u32, tag: u32, source_len: u16, exits: &[(ExitKind, u64)]) -> Unit {
+    let mut code = vec![0u32; words as usize];
+    code[0] = tag;
+    let exits = exits.iter().enumerate().map(|(i, &(kind, target))| {
+        let (at, stub) = (8 + i as u32 * 4, (words - 1 - i as u32) * 4);
+        code[at as usize / 4] = stub - at - 4;
+        Exit { at, kind, target }
+    });
+    let exits = exits.collect();
+    let point = |host, guest| Point { host, guest, flags: FlagsAt::Host };
+    let points = vec![point(0, 0), point(8, 3)];
+    Unit { code: code.into_iter().flat_map(u32::to_le_bytes).collect(), source_len, exits, points, outer: Some(4) }
+}
+
+struct Rig {
+    m: Machine,
+    grace: Grace,
+    cache: Cache,
+}
+
+impl Rig {
+    fn new(bytes: u32) -> Rig {
+        Rig { m: Machine::new(bytes as usize, 2), grace: Grace::new(2), cache: Cache::new(bytes, 8, 2).expect("room") }
+    }
+
+    fn source(&self, frame: u64, lines: u64) -> Source {
+        self.cache.watch(frame, lines).clear(&self.cache, &self.grace, None, &self.m).wait(&self.cache, &self.m)
+    }
+
+    fn publish(&self, key: &Key, unit: &Unit) -> Result<BlockId, Refused> {
+        self.cache.publish(&self.source(key.frame, !0), key, unit, &self.m)
+    }
+
+    fn find(&self, key: &Key) -> Option<Block> {
+        self.cache.find(&self.grace.enter(0).expect("nobody stops it"), key)
+    }
+
+    fn entry(&self, key: &Key) -> u32 {
+        self.find(key).expect("published").entry
+    }
+
+    fn store(&self, at: u64, len: u64) -> usize {
+        self.cache.store(at, len, &self.m, || ()).1.gone().len()
+    }
+
+    fn evict(&self) -> Removed {
+        self.cache.evict(&self.grace.exclusive(None, &|_| ()), &self.m)
+    }
+}
+
+#[test]
+fn a_block_is_found_by_its_whole_key_and_the_first_one_stays() {
+    let r = Rig::new(1 << 16);
+    let (k, u) = (key(1, 0x40), unit(16, 7, 5, &[]));
+    assert_eq!(r.find(&k), None);
+    let id = r.publish(&k, &u).expect("room");
+    assert_eq!(r.find(&k).map(|b| b.id), Some(id));
+    assert_eq!(r.m.word(r.entry(&k)), 7);
+    assert_eq!(r.publish(&k, &unit(16, 8, 5, &[])), Ok(id), "the second translation loses");
+    assert_eq!(r.m.word(r.entry(&k)), 7);
+    for other in [Key { pc: k.pc + 1, ..k }, Key { frame: 0, ..k }, Key { mode: CodeMode(MODE | 1 << 7), ..k }, Key { frame: 7, ..k }] {
+        assert_eq!(r.find(&other), None, "{other:x?}");
+    }
+}
+
+#[test]
+fn a_page_keeps_its_number_and_no_other_gets_it() {
+    let r = Rig::new(1 << 16);
+    let first = r.cache.page(&key(1, 0)).expect("numbers left");
+    assert_ne!(first.0, 0, "0 is an empty entry in a vCPU's table");
+    assert_eq!(r.cache.page(&key(1, 0xfff)), Some(first));
+    let elsewhere = Key { pc: VA, ..key(1, 0) };
+    let user = Key { mode: CodeMode(MODE ^ 0xc), ..key(1, 0) };
+    let mut seen = vec![first, r.cache.page(&elsewhere).expect("a number"), r.cache.page(&user).expect("a number")];
+    r.publish(&key(1, 0), &unit(16, 0, 5, &[])).expect("room");
+    let _ = (r.evict(), r.evict());
+    // Nothing is left of the page, so it has a new number.
+    seen.push(r.cache.page(&key(1, 0)).expect("a number"));
+    let count = seen.len();
+    seen.sort_by_key(|p| p.0);
+    seen.dedup();
+    assert_eq!(seen.len(), count);
+}
+
+#[test]
+fn a_number_outlives_the_eviction_before_its_block_is_published() {
+    let r = Rig::new(1 << 16);
+    let n = r.cache.page(&key(1, 0));
+    let _ = r.evict();
+    r.publish(&key(1, 0), &unit(16, 0, 5, &[])).expect("room");
+    assert_eq!(r.cache.page(&key(1, 0)), n);
+}
+
+#[test]
+fn links_arrive_at_the_right_entry_or_are_refused() {
+    use ExitKind::*;
+    let r = Rig::new(1 << 16);
+    let (here, near, far) = (key(1, 0), key(1, 0x100), key(2, 0));
+    let exits = [(SamePage, near.pc), (OtherPage, far.pc), (Return, 0), (Indirect, 0), (SamePage, far.pc), (OtherPage, near.pc + 1)];
+    let from = r.publish(&here, &unit(32, 0, 5, &exits)).expect("room");
+    let near_id = r.publish(&near, &unit(16, 0, 5, &[])).expect("room");
+    let far_id = r.publish(&far, &unit(16, 0, 5, &[])).expect("room");
+    let at = |i: u32| r.entry(&here) + 8 + 4 * i;
+    let stubs: Vec<u32> = (0..6).map(|i| r.m.goes(at(i))).collect();
+
+    assert!(r.cache.link(from, 0, near_id, &r.m));
+    assert!(r.cache.link(from, 0, near_id, &r.m), "it goes there already");
+    assert!(r.cache.link(from, 1, far_id, &r.m));
+    assert_eq!(r.m.goes(at(0)), r.entry(&near), "no check inside a page");
+    assert_eq!(r.m.goes(at(1)), r.entry(&far) + 4, "through the check of the page's number");
+    // A return, an indirect jump, another page's block for an exit inside the page, another address, no such exit.
+    for (exit, to) in [(2, near_id), (3, near_id), (4, far_id), (5, near_id), (6, near_id)] {
+        assert!(!r.cache.link(from, exit, to, &r.m), "{exit}");
+    }
+    for i in 2..6 {
+        assert_eq!(r.m.goes(at(i)), stubs[i as usize]);
+    }
+
+    // The same address, but another mode or another physical page.
+    let user = Key { mode: CodeMode(MODE ^ 0xc), ..far };
+    let user_id = r.publish(&user, &unit(16, 0, 5, &[])).expect("room");
+    let moved = Key { frame: 0x5000, ..near };
+    let moved_id = r.publish(&moved, &unit(16, 0, 5, &[])).expect("room");
+    let again = r.publish(&key(1, 0x40), &unit(32, 0, 5, &exits)).expect("room");
+    assert!(!r.cache.link(again, 1, user_id, &r.m) && !r.cache.link(again, 0, moved_id, &r.m));
+
+    // Without a check of the page's number, only its own page gets in.
+    let bare = Unit { outer: None, ..unit(16, 0, 5, &[]) };
+    let bare_id = r.publish(&key(3, 0), &bare).expect("room");
+    let there = r.publish(&key(1, 0x80), &unit(32, 0, 5, &[(OtherPage, key(3, 0).pc)])).expect("room");
+    assert!(!r.cache.link(there, 0, bare_id, &r.m));
+}
+
+#[test]
+fn a_store_removes_the_blocks_from_its_lines_and_every_link_to_them() {
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0x30), key(1, 0x80));
+    // `a` covers lines 0 and 1, `b` line 2.
+    let a_id = r.publish(&a, &unit(16, 0, 0x20, &[(ExitKind::SamePage, b.pc), (ExitKind::SamePage, a.pc)])).expect("room");
+    let b_id = r.publish(&b, &unit(16, 0, 0x40, &[(ExitKind::SamePage, a.pc)])).expect("room");
+    let (a_at, b_at) = (r.entry(&a), r.entry(&b));
+    assert!(r.cache.link(a_id, 0, b_id, &r.m) && r.cache.link(a_id, 1, a_id, &r.m) && r.cache.link(b_id, 0, a_id, &r.m));
+    r.m.request.iter().for_each(|q| q.store(0, Relaxed));
+
+    assert_eq!(r.store(0x1000 + 0xc0, 64), 0, "line 3 was watched, and has no block");
+    assert_eq!(r.cache.watched(0x1000) & 0xf, 0b111);
+    assert_eq!((r.m.serialized.load(Relaxed), r.m.request[1].load(Relaxed)), (0, 0));
+
+    assert_eq!(r.store(0x1000 + 0x7f, 1), 1, "the last byte of line 1");
+    assert_eq!((r.find(&a), r.entry(&b)), (None, b_at));
+    assert_eq!(r.m.goes(b_at + 8), b_at + 60, "back to its stub");
+    assert_eq!(r.m.goes(a_at + 12), a_at + 56, "a removed block's link to itself too");
+    assert_eq!(r.m.goes(a_at + 8), b_at, "whoever is still in `a` may go on to `b`");
+    assert_eq!((r.m.serialized.load(Relaxed), r.m.request[1].load(Relaxed)), (1, FORGET));
+    assert!(!r.cache.link(b_id, 0, a_id, &r.m) && !r.cache.link(a_id, 0, b_id, &r.m), "no link from or to a removed block");
+
+    assert_eq!(r.store(0x1000 + 0x80, 4), 1);
+    assert_eq!(r.m.goes(a_at + 8), a_at + 60, "`b` is gone, for who is still in `a` too");
+    assert_eq!(r.cache.watched(0x1000), 0, "nothing is left to watch");
+}
+
+#[test]
+fn a_store_over_pages_and_past_the_end_of_ram() {
+    let r = Rig::new(1 << 16);
+    let past = Key { frame: 0x4000_0000, ..key(1, 0) };
+    for k in [key(1, 0xff0), key(2, 0), key(3, 0), past] {
+        r.publish(&k, &unit(16, 0, 16, &[])).expect("room");
+    }
+    assert_eq!(r.store(0x1fff, 0x1001), 2);
+    assert!(r.find(&key(3, 0)).is_some());
+    assert_eq!(r.store(0x4000_0040, 8), 0);
+    assert_eq!(r.store(0x4000_0008, 8), 1);
+    assert_eq!(r.cache.watched(0x4000_0000), !0, "never a write tag there");
+    assert!(!r.cache.allow_writes(0x4000_0000, || ()));
+}
+
+#[test]
+fn eviction_empties_the_oldest_region_only() {
+    // Regions of a page. Each block fills one.
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| Key { pc: VA + 0x1000 + i * 64, ..key(1, 0) };
+    let u = |i: u64| unit(1024, i as u32, 64, &[(ExitKind::SamePage, k(0).pc), (ExitKind::SamePage, k((i + 1) % 16).pc)]);
+    let ids: Vec<BlockId> = (0..16).map(|i| r.publish(&k(i), &u(i)).expect("room")).collect();
+    for i in 0..16 {
+        assert!(r.cache.link(ids[i], 0, ids[0], &r.m) && r.cache.link(ids[i], 1, ids[(i + 1) % 16], &r.m));
+    }
+    let source = r.source(0x1000, !0);
+    let more = Key { pc: VA + 0x1000 + 17, ..k(0) };
+    assert_eq!(r.cache.publish(&source, &more, &u(0), &r.m), Err(Refused::Full));
+
+    assert_eq!(r.evict().gone(), &[0..4096]);
+    assert_eq!(r.find(&k(0)), None);
+    for i in 1..16 {
+        let at = r.entry(&k(i));
+        assert_eq!(r.m.goes(at + 8), at + 4092, "no link into the region");
+        assert_eq!(r.m.goes(at + 12), if i == 15 { at + 4088 } else { r.entry(&k(i + 1)) });
+    }
+    assert_eq!(r.cache.watched(0x1000), !1 & 0xffff);
+    assert!(!r.cache.link(ids[0], 1, ids[1], &r.m), "an old number is nobody's");
+    assert_eq!(r.cache.publish(&source, &k(0), &u(0), &r.m), Err(Refused::Changed), "its marks are gone");
+    let id = r.publish(&k(0), &u(0)).expect("room");
+    assert_eq!(r.entry(&k(0)), 0);
+    // The evicted block's exit to block 1 isn't in that block's list any more: this must not touch new code.
+    let _ = r.cache.link(id, 0, id, &r.m);
+    let before = r.m.goes(12);
+    assert_eq!(r.store(0x1040, 1), 1);
+    assert_eq!(r.m.goes(12), before);
+}
+
+#[test]
+fn bytes_written_after_they_were_watched_refuse_the_block() {
+    let r = Rig::new(1 << 16);
+    let u = unit(16, 0, 5, &[]);
+    let source = r.source(0x1000, 1);
+    assert_eq!(r.store(0x1000 + 0x40, 1), 0);
+    assert!(r.cache.publish(&source, &key(1, 0), &u, &r.m).is_ok(), "nobody watched that line");
+    let source = r.source(0x2000, 1);
+    let _ = r.store(0x2000, 1);
+    assert_eq!(r.cache.publish(&source, &key(2, 0), &u, &r.m), Err(Refused::Changed));
+    // The marks are back, but they are another translator's.
+    let source_2 = r.source(0x2000, 1);
+    assert_eq!(r.cache.publish(&source, &key(2, 0), &u, &r.m), Err(Refused::Changed));
+    assert!(r.cache.publish(&source_2, &key(2, 0), &u, &r.m).is_ok());
+}
+
+#[test]
+fn a_unit_the_cache_cannot_hold_is_refused() {
+    let r = Rig::new(1 << 16);
+    let good = unit(16, 0, 5, &[(ExitKind::SamePage, 0)]);
+    let exit = |at| Unit { exits: vec![Exit { at, ..good.exits[0] }], ..good.clone() };
+    let mut wild = good.clone();
+    wild.code[8..12].copy_from_slice(&1000u32.to_le_bytes());
+    let bad = [
+        exit(10),
+        exit(64),
+        wild,
+        Unit { source_len: 0, ..good.clone() },
+        Unit { outer: Some(64), ..good.clone() },
+        Unit { code: Vec::new(), exits: Vec::new(), outer: None, ..good.clone() },
+        Unit { code: vec![0; 4097], ..good.clone() },
+        Unit { points: vec![good.points[1], good.points[0]], ..good.clone() },
+    ];
+    for (i, u) in bad.iter().enumerate() {
+        assert_eq!(r.publish(&key(1, 0), u), Err(Refused::Broken), "{i}");
+    }
+    assert_eq!(r.publish(&key(1, 0xffe), &good), Err(Refused::Broken), "it goes on in another page");
+    let source = r.source(0x1000, 1);
+    assert_eq!(r.cache.publish(&source, &key(1, 0x40), &good, &r.m), Err(Refused::Broken), "not watched");
+    assert_eq!(r.cache.publish(&source, &key(2, 0), &good, &r.m), Err(Refused::Broken), "another page's source");
+    assert!(r.publish(&key(1, 0), &good).is_ok());
+    assert!(Cache::new(0xffff, 8, 1).is_none());
+}
+
+#[test]
+fn a_host_offset_leads_back_to_the_guest_instruction() {
+    let r = Rig::new(1 << 16);
+    for i in 0..3 {
+        r.publish(&key(1, i * 64), &unit(15, 0, 5, &[])).expect("room");
+    }
+    let at = r.entry(&key(1, 64));
+    let _ = r.store(0x1040, 1);
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let guest = |host| r.cache.point(&inside, host).map(|(k, p)| (k, p.guest));
+    // Whoever was in the block when it was removed may still ask.
+    assert_eq!([at, at + 7, at + 8, at + 59].map(guest), [(0), (0), (3), (3)].map(|g| Some((key(1, 64), g))));
+    assert_eq!([at + 60, at + 1000, 0xffff, !0].map(guest), [None; 4], "between blocks, and past them");
+}
+
+#[test]
+fn a_tag_is_taken_away_before_the_bytes_are_read() {
+    let r = Rig::new(1 << 16);
+    let tag = &r.m.tags[1][1];
+    assert!(r.cache.allow_writes(0x1000, || tag.store(true, Relaxed)));
+    let inside = r.grace.enter(1).expect("nobody stops it");
+    let first = r.cache.watch(0x1000, 1).clear(&r.cache, &r.grace, Some(0), &r.m);
+    assert!(!tag.load(Relaxed));
+    assert!(!r.cache.allow_writes(0x1000, || panic!("the page holds code")));
+    let Err(first) = first.done(&r.cache) else { panic!("vCPU 1 may have a store on its way") };
+    // The page is marked already, but the store is still on its way.
+    let second = r.cache.watch(0x1000, 2).clear(&r.cache, &r.grace, None, &r.m);
+    let Err(second) = second.done(&r.cache) else { panic!("the first translator hasn't waited yet") };
+    assert_eq!(second.left().collect::<Vec<_>>(), [1]);
+    inside.point();
+    assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
+    // Nobody has had a tag since, so nobody has to wait.
+    assert!(r.cache.watch(0x1000, 4).clear(&r.cache, &r.grace, None, &r.m).done(&r.cache).is_ok());
+    drop(inside);
+}
+
+/// A vCPU stalls between its look at the marks and its tag, while a translation of the page comes and goes.
+#[test]
+fn a_tag_set_late_is_not_forgotten() {
+    let r = Rig::new(1 << 16);
+    let tag = &r.m.tags[1][1];
+    let allowed = r.cache.allow_writes(0x1000, || {
+        r.publish(&key(1, 0), &unit(16, 0, 5, &[])).expect("room");
+        assert_eq!(r.store(0x1000, 1), 1);
+        tag.store(true, Relaxed);
+    });
+    tag.fetch_and(allowed, Relaxed);
+    let _source = r.source(0x1000, 1);
+    assert!(!tag.load(Relaxed), "a store through it would go unseen");
+}
+
+/// What the cache should be, kept the slow way.
+#[derive(Clone)]
+struct Known {
+    key: Key,
+    id: BlockId,
+    entry: u32,
+    len: u32,
+    lines: u64,
+    exits: Vec<(ExitKind, u64)>,
+    to: Vec<Option<BlockId>>,
+    alive: bool,
+}
+
+#[test]
+fn it_agrees_with_a_slow_model_over_random_steps() {
+    for seed in 0..6 {
+        let (r, mut x) = (Rig::new(1 << 16), Mixer(seed));
+        let mut known: Vec<Known> = Vec::new();
+        // The regions, oldest first; how many blocks of the oldest were retired; evictions.
+        let mut order: Vec<u32> = Vec::new();
+        let (mut retired, mut evictions, mut all_retired) = (0, 0, 0);
+        for step in 0..4000 {
+            let pick = |x: &mut Mixer| key(1 + x.below(3), x.below(24) * 40);
+            match x.below(100) {
+                0..45 => {
+                    let k = pick(&mut x);
+                    let exits: Vec<_> = (0..x.below(4))
+                        .map(|_| {
+                            let t = pick(&mut x);
+                            (if t.frame == k.frame { ExitKind::SamePage } else { ExitKind::OtherPage }, t.pc)
+                        })
+                        .collect();
+                    let words = 64 + x.below(500) as u32;
+                    let len = 1 + x.below(100) as u16;
+                    match r.publish(&k, &unit(words, step, len, &exits)) {
+                        Ok(id) => match known.iter().find(|b| b.alive && b.key == k) {
+                            Some(b) => assert_eq!(b.id, id),
+                            None => {
+                                let entry = r.entry(&k);
+                                let to = vec![None; exits.len()];
+                                let lines = emu_x86math::line_mask(k.pc, len.into());
+                                known.push(Known { key: k, id, entry, len: words * 4, lines, exits, to, alive: true });
+                                if order.last() != Some(&(entry / 4096)) {
+                                    order.push(entry / 4096);
+                                }
+                            }
+                        },
+                        Err(e) => {
+                            assert_eq!((e, order.len()), (Refused::Full, 16));
+                            let region = order.remove(0);
+                            evictions += 1;
+                            all_retired += std::mem::take(&mut retired);
+                            assert_eq!(r.evict().gone(), &[region * 4096..(region + 1) * 4096]);
+                            let gone: Vec<BlockId> = known.iter().filter(|b| b.entry / 4096 == region).map(|b| b.id).collect();
+                            known.retain(|b| b.entry / 4096 != region);
+                            unlink(&mut known, &gone);
+                        }
+                    }
+                }
+                45..50 => {
+                    let (most, before) = (x.below(6) as usize, retired);
+                    let mut gone = Vec::new();
+                    // In the order they were published, and dead ones count.
+                    let newest = known.last().map_or(0, |b| b.entry + b.len);
+                    if order.len() == 16 && newest - order[15] * 4096 >= 2048 {
+                        let of_oldest = |b: &&mut Known| b.entry / 4096 == order[0];
+                        for b in known.iter_mut().filter(of_oldest).skip(retired).take(most) {
+                            if b.alive {
+                                gone.push(b.id);
+                            }
+                            (b.alive, retired) = (false, retired + 1);
+                            b.to.fill(None);
+                        }
+                    }
+                    assert_eq!(r.cache.retire(most, &r.m), retired - before);
+                    unlink(&mut known, &gone);
+                }
+                50..90 if !known.is_empty() => {
+                    let f = x.below(known.len() as u64) as usize;
+                    let i = x.below(4) as usize;
+                    let Some(&(_, target)) = known[f].exits.get(i) else { continue };
+                    let Some(t) = known.iter().rev().find(|b| b.key.pc == target).cloned() else { continue };
+                    let due = known[f].alive && t.alive;
+                    assert_eq!(r.cache.link(known[f].id, i as u16, t.id, &r.m), due);
+                    if due {
+                        known[f].to[i] = Some(t.id);
+                    }
+                }
+                _ => {
+                    let (frame, at, len) = (0x1000 * (1 + x.below(3)), x.below(1000), 1 + x.below(80));
+                    let lines = emu_x86math::line_mask(at, len);
+                    let mut gone = Vec::new();
+                    for b in known.iter_mut().filter(|b| b.alive && b.key.frame == frame && b.lines & lines != 0) {
+                        b.alive = false;
+                        gone.push(b.id);
+                    }
+                    assert_eq!(r.store(frame + at, len), gone.len());
+                    unlink(&mut known, &gone);
+                }
+            }
+            if step % 5 == 0 {
+                check(&r, &known);
+            }
+        }
+        let links = known.iter().flat_map(|b| &b.to).flatten().count();
+        assert!(
+            evictions > 20 && all_retired > 20 && links > 0,
+            "seed {seed}: {evictions} evictions, {all_retired} retired, {links} links"
+        );
+    }
+}
+
+fn unlink(known: &mut [Known], gone: &[BlockId]) {
+    for to in known.iter_mut().flat_map(|b| &mut b.to) {
+        *to = to.filter(|t| !gone.contains(t));
+    }
+}
+
+fn check(r: &Rig, known: &[Known]) {
+    let entries: BTreeMap<u32, &Known> = known.iter().map(|b| (b.id.0, b)).collect();
+    for b in known {
+        let found = r.find(&b.key);
+        assert_eq!(found == Some(Block { id: b.id, entry: b.entry }), b.alive, "{b:x?}", b = b.key);
+        for (i, to) in b.to.iter().enumerate() {
+            let goes = r.m.goes(b.entry + 8 + 4 * i as u32);
+            let due = match to {
+                None => b.entry + b.len - 4 - 4 * i as u32,
+                Some(t) if b.exits[i].0 == ExitKind::SamePage => entries[&t.0].entry,
+                Some(t) => entries[&t.0].entry + 4,
+            };
+            assert_eq!(goes, due);
+        }
+        if b.alive {
+            assert_eq!(b.lines & !r.cache.watched(b.key.frame), 0, "every line of a block is watched");
+        }
+    }
+}
+
+/// Real threads as vCPUs over the whole of it: fast and slow stores, translations, links, jump caches and evictions. A
+/// guest line's value counts its stores, and a block carries the value it was translated from.
+#[test]
+fn no_vcpu_enters_an_old_block() {
+    const CPUS: usize = 4;
+    const LINES: usize = 12;
+    let turns = if cfg!(debug_assertions) { 60_000 } else { 600_000 };
+    let m = Machine::new(1 << 16, CPUS);
+    let grace = Grace::new(CPUS);
+    let cache = Cache::new(1 << 16, 8, CPUS).expect("room");
+    let ram: Vec<AtomicU64> = (0..LINES).map(|_| AtomicU64::new(1)).collect();
+    // The value of the last store to each line whose removal has been waited for.
+    let settled: Vec<AtomicU64> = (0..LINES).map(|_| AtomicU64::new(0)).collect();
+    // Two pages, 6 lines each. A block jumps to the next line, in its page or the other.
+    let key = |l: usize| key(1 + l as u64 / 6, l as u64 % 6 * 64);
+    let next = |l: usize| (l + 1) % LINES;
+    let (evictions, fast, linked_up) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+
+    let fill = |cpu: usize, page: usize| {
+        let tag = &m.tags[cpu][page];
+        let allowed = cache.allow_writes(page as u64 * 4096, || tag.store(true, Relaxed));
+        if !allowed {
+            tag.store(false, Relaxed);
+        }
+        allowed
+    };
+    let vcpu = |cpu: usize| {
+        let mut x = Mixer(cpu as u64 + 1);
+        let mut jumps = [None::<u32>; LINES];
+        // The value of this vCPU's own last store to each line.
+        let mut own = [0u64; LINES];
+        for _ in 0..turns {
+            let mut l = x.below(LINES as u64) as usize;
+            let page = 1 + l / 6;
+            let frame = page as u64 * 4096;
+            match x.below(20) {
+                // A TLB fill for a write.
+                0..2 => {
+                    fill(cpu, page);
+                    continue;
+                }
+                // An instruction that stores to code, or something that fills the page.
+                n @ 2..4 => {
+                    let (at, len, all) =
+                        if n == 2 { (frame + l as u64 % 6 * 64, 8, l..l + 1) } else { (frame, 4096, l / 6 * 6..l / 6 * 6 + 6) };
+                    let ((), removed) = cache.store(at, len, &m, || all.clone().for_each(|l| own[l] = ram[l].fetch_add(1, Relaxed) + 1));
+                    removed.start(&grace, Some(cpu)).wait(&|c| m.poke(c));
+                    all.for_each(|l| _ = settled[l].fetch_max(own[l], Release));
+                    if n == 2 || !fill(cpu, page) {
+                        continue;
+                    }
+                    // Nothing on the page is code, so now it stores there as translated code does.
+                }
+                _ => {}
+            }
+            let Some(inside) = grace.enter(cpu) else {
+                grace.park(cpu);
+                continue;
+            };
+            let poll = |jumps: &mut [Option<u32>; LINES]| {
+                let bits = m.request[cpu].swap(0, Relaxed);
+                if bits & FORGET != 0 {
+                    *jumps = [None; LINES];
+                }
+                if bits != 0 {
+                    inside.point();
+                }
+            };
+            poll(&mut jumps);
+            // The block it is in.
+            let mut now: Option<Block> = None;
+            for _ in 0..8 {
+                // Translated code stores through a tag it has checked, and nobody hears of it.
+                if x.below(3) == 0 && m.tags[cpu][1 + l / 6].load(Relaxed) {
+                    own[l] = ram[l].fetch_add(1, Relaxed) + 1;
+                    fast.fetch_add(1, Relaxed);
+                }
+                let floor = settled[l].load(Acquire).max(own[l]);
+                if m.request[cpu].load(Relaxed) != 0 {
+                    poll(&mut jumps);
+                    now = None;
+                }
+                // Through the link, if the exit has one. Another page's outer entry is one word in.
+                let linked = now.map(|b| m.goes(b.entry + 8)).filter(|&to| Some(to) != now.map(|b| b.entry + 60));
+                let entry = linked.map(|to| to / 16 * 16).or(jumps[l]);
+                let found = cache.find(&inside, &key(l));
+                let Some(entry) = entry.or(found.map(|b| b.entry)) else { break };
+                jumps[l] = Some(entry);
+                assert_eq!(m.word(entry) as usize, l, "the block's code was overwritten");
+                let value = u64::from(m.word(entry + 12));
+                assert!(value >= floor, "line {l}: a block from value {value} after a store of {floor}");
+                if let (Some(from), Some(to), None) = (now, found, linked) {
+                    linked_up.fetch_add(cache.link(from.id, 0, to.id, &m).into(), Relaxed);
+                }
+                now = found.filter(|b| b.entry == entry);
+                l = next(l);
+            }
+            if cache.find(&inside, &key(l)).is_some() {
+                continue;
+            }
+            drop(inside);
+            let source = cache.watch(key(l).frame, 1 << (l % 6)).clear(&cache, &grace, Some(cpu), &m).wait(&cache, &m);
+            let value = ram[l].load(Relaxed);
+            let kind = if next(l).is_multiple_of(6) { ExitKind::OtherPage } else { ExitKind::SamePage };
+            let mut u = unit(if x.below(4) == 0 { 1024 } else { 16 }, l as u32, 64, &[(kind, key(next(l)).pc)]);
+            u.code[8..12].copy_from_slice(&48u32.to_le_bytes());
+            u.code[12..16].copy_from_slice(&(value as u32).to_le_bytes());
+            cache.retire(2, &m);
+            if cache.publish(&source, &key(l), &u, &m) == Err(Refused::Full) {
+                let stopped = grace.exclusive(Some(cpu), &|c| m.poke(c));
+                let _ = cache.evict(&stopped, &m);
+                evictions.fetch_add(1, Relaxed);
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for cpu in 0..CPUS {
+            let vcpu = &vcpu;
+            s.spawn(move || vcpu(cpu));
+        }
+    });
+    let inside = grace.enter(0).expect("nobody is left to stop it");
+    for l in 0..LINES {
+        if let Some(b) = cache.find(&inside, &key(l)) {
+            assert_eq!(u64::from(m.word(b.entry + 12)), ram[l].load(Relaxed), "line {l}: a store went unseen");
+        }
+    }
+    let counts = [&evictions, &fast, &linked_up].map(|c| c.load(Relaxed));
+    assert!(counts.iter().all(|&c| c > 100), "evictions, fast stores and links: {counts:?}");
+}
