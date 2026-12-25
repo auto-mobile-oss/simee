@@ -509,13 +509,16 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
 }
 
 /// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
-/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
+/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR). The manual
+/// says the same of an x87 compare whose exception isn't masked (SDM 2A, FCOMI). A Xeon 8573C and an EPYC 9V74 set them all
+/// the same, and this is right for either.
 pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
     let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
             !shift(if raw.opcode.w { 63 } else { 31 })
         }
+        Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip => true,
         _ => false,
     };
     let f = insn.flags();
