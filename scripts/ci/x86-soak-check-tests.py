@@ -351,6 +351,17 @@ class Soak(Case):
         self.assertIn("ANR in com.android.phone: Process ProcessRecord", out)
         self.assertNotIn("can't be read", out)
 
+    def test_a_receivers_anr_without_stacks_is_logcats_own(self):
+        name = "anr/1-anr_2026-12-25-10-17-34-770"
+        line = real("kvm12-anr-receiver.logcat")
+        self.shard("kvm")
+        self.shard("soft", logcat=START + line, files={name: real("kvm12-anr-receiver.txt")})
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("| 1 **FAIL** | 0 ok |", self.row(out, "**anr**"))
+        self.assertIn("ANR in system: Broadcast of Intent", out)
+        self.assertNotIn("can't be read", out)
+
     def test_the_time_kept_for_logs_isnt_missing(self):
         self.shard("kvm")
         self.shard("soft", ended=1000 + 18 * 60)

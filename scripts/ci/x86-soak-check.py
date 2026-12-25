@@ -68,7 +68,9 @@ def once(events):
     """One crash is in logcat, a tombstone and the dropbox, which every later boot has again: the one that says most."""
     out = []
     for e in sorted(events, key=lambda e: e.vague):
-        twin = next((o for o in out if e.pid and (o.rule, o.pid) == (e.rule, e.pid) and abs(o.at - e.at) < 300), None)
+        twin = next(
+            (o for o in out if ((o.rule, o.pid) == (e.rule, e.pid) if e.pid and o.pid else same(e, o)) and abs(o.at - e.at) < 300), None
+        )
         if twin is None:
             out.append(e)
         elif isinstance(e.boot, int) and isinstance(twin.boot, int):
@@ -256,13 +258,15 @@ def anr_file(text, boot, name=""):
     m = re.search(r"-{5} pid (\d+) at (\S+ [\d:.]+)", text)
     subject = re.search(r"(?m)^Subject: (.*)", text)
     if not m:
-        # A process that never got to give its stacks: the subject names it, the file's name says when.
-        who = re.search(r"ProcessRecord\{\S+ (\d+):([\w.:]+)/", subject[1]) if subject else None
+        # A process that never got to give its stacks: the subject names it or its receiver, the file's name says when.
+        who = re.search(r"ProcessRecord\{\S+ (?P<pid>\d+):(?P<who>[\w.:]+)/|\bcmp=(?P<app>[\w.]+)/", subject[1]) if subject else None
         at = re.search(r"anr_(\d{4}-\d\d-\d\d)-(\d\d)-(\d\d)-(\d\d)", name)
         if not who or not at:
             return None
         when = f"{at[1]} {at[2]}:{at[3]}:{at[4]}"
-        return Event("anr", who[2], plain(subject[1]), f"ANR in {who[2]}: {subject[1]}", when[5:], boot, int(who[1]), seconds(when))
+        # The system's own receivers are in the package `android`, which logcat calls `system`.
+        pid, who = int(who["pid"] or 0), who["who"] or ("system" if who["app"] == "android" else who["app"])
+        return Event("anr", who, plain(subject[1]), f"ANR in {who}: {subject[1]}", when[5:], boot, pid, seconds(when))
     who = re.search(r"(?m)^Cmd ?line: (\S+)", text)
     who, said = who[1] if who else "?", subject[1] if subject else "stack traces only"
     return Event("anr", who, plain(said), f"ANR in {who}: {said}", m[2][5:19], boot, int(m[1]), seconds(m[2]), vague=not subject)
