@@ -119,6 +119,8 @@ struct GateState {
     expected: u64,
     /// What each vCPU said of its timer since the last release (`None`: nothing yet).
     published: Vec<Option<Option<u64>>>,
+    /// vCPUs that said at a halt they have no timer armed, and haven't run since.
+    off: u64,
     /// Each vCPU's armed deadline, as last said.
     deadlines: Vec<Option<u64>>,
 }
@@ -158,6 +160,7 @@ impl Gate {
                 waiting: 0,
                 expected: 0,
                 published: vec![None; cpus],
+                off: 0,
                 deadlines: vec![None; cpus],
             }),
             cv: Condvar::new(),
@@ -177,7 +180,9 @@ impl Gate {
     /// timer, read by `deadline` on this thread, as it arrives) and returns the offset to
     /// program when it changed since its last pass. Returns at once on a stop.
     pub fn pass(&self, idx: usize, seen: &mut Seen, deadline: impl FnOnce() -> Option<u64>) -> Option<u64> {
-        if !self.held.load(Ordering::SeqCst) && self.epoch.load(Ordering::SeqCst) == seen.0 {
+        let passes = !self.held.load(Ordering::SeqCst) && self.epoch.load(Ordering::SeqCst) == seen.0;
+        // While a step collects, a vCPU that goes on no longer stands by what it said at its last halt.
+        if passes && !self.is_collecting() {
             return None;
         }
         let bit = 1u64 << idx;
@@ -190,13 +195,15 @@ impl Gate {
                 if let Some(read) = deadline.take() {
                     let d = read();
                     s.deadlines[idx] = d;
-                    s.published[idx] = Some(d);
+                    // Nothing armed says nothing of a vCPU that may be about to arm its timer.
+                    s.published[idx] = (d.is_some() || s.off & bit != 0).then_some(d);
                 }
                 self.cv.notify_all();
             }
             s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
         s.waiting &= !bit;
+        s.off &= !bit;
         if s.stopping {
             s.running &= !bit;
             self.cv.notify_all();
@@ -235,6 +242,9 @@ impl Gate {
             let mut s = self.lock();
             s.deadlines[idx] = deadline;
             s.published[idx] = Some(deadline);
+            if deadline.is_none() {
+                s.off |= 1 << idx;
+            }
         }
     }
 
