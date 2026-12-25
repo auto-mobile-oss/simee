@@ -54,6 +54,8 @@ pub struct Ports {
     pub eois: Mutex<Vec<u8>>,
     pub answer: Mutex<Option<Message>>,
     pub mmio: Mutex<Vec<(u64, Vec<u8>)>>,
+    /// What the machine said of each message: whether somebody took it.
+    pub taken: Mutex<Vec<bool>>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
@@ -76,7 +78,8 @@ impl Board for Ports {
         if u32::from(port) == ASK {
             into[0] = self.asked.fetch_add(1, Ordering::Relaxed) as u8;
             if let Some(message) = *self.answer.lock().expect("no panic") {
-                self.machine().interrupt(message);
+                let taken = self.machine().interrupt(message);
+                self.taken.lock().expect("no panic").push(taken);
             }
         }
     }
@@ -125,9 +128,14 @@ impl Guest {
     /// A guest with these bytes at [`CODE`], in long mode at CPL 0 with interrupts off. The first GiB is mapped to itself for
     /// everyone, the first 2 MiB of it by 4 KiB pages, and so is the last one below 4 GiB, for the kernel.
     pub fn new(engine: Engine, code: &[u8]) -> Guest {
+        Guest::with_clock(engine, code, Arc::new(Hosts))
+    }
+
+    /// The same with a counter of the test's.
+    pub fn with_clock(engine: Engine, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
         let ram = Arc::new(GuestRam::new(0, RAM).expect("RAM"));
         let model = host_model(40);
-        let config = Config { cpus: 1, ram: ram.clone(), model, engine, code_cache: 8 << 20, clock: Arc::new(Hosts) };
+        let config = Config { cpus: 1, ram: ram.clone(), model, engine, code_cache: 8 << 20, clock };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
@@ -165,7 +173,7 @@ impl Guest {
         s.cr3 = ROOT;
         s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
         s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
-        g.machine.set_boot_state(s);
+        g.machine.set_boot_state(s).expect("before it runs");
         g
     }
 

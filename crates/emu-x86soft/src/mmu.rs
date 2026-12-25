@@ -9,7 +9,7 @@ use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
 use emu_x86dec::{Insn, Model};
 use emu_x86interp::{By, Env, Flush};
-use emu_x86run::{Memory, Vector};
+use emu_x86run::{Memory, Vector, aligned_pieces};
 use emu_x86walk::tlb::{current_pcid, usable};
 use emu_x86walk::{
     Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
@@ -292,7 +292,8 @@ impl<'a> Bus<'a> {
         }
     }
 
-    /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed.
+    /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed. `None` for the
+    /// local APIC's.
     pub fn code_page(&mut self, s: &CpuState, at: u64) -> Option<Page> {
         let registers = [s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags & rflags::AC | u64::from(s.cpl())];
         if let Some(here) = &self.here
@@ -303,6 +304,9 @@ impl<'a> Bus<'a> {
         }
         let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
         let page = self.page(s, at, Access { kind: Operation::Fetch, by }).ok()??;
+        if self.is_apic(physical(page, at)) {
+            return None;
+        }
         self.here = Some(Here { linear: at >> 12, registers, page });
         Some(page)
     }
@@ -322,14 +326,25 @@ impl<'a> Bus<'a> {
         Ok((first, room, self.translate(s, va.wrapping_add(room as u64), access)?))
     }
 
+    /// Whether the page at `at` is the local APIC's. It hides what else is there, RAM too (SDM 13.4.1), so everything asks this first.
+    pub fn is_apic(&self, at: u64) -> bool {
+        self.irq.page() == Some(at & !0xfff)
+    }
+
     /// Reads physical memory or a device, inside a page.
     fn load(&mut self, at: u64, into: &mut [u8]) {
-        if self.memory.read(at, into) || into.is_empty() {
+        if into.is_empty() {
             return;
         }
-        match self.irq.page() {
-            Some(page) if page == at & !0xfff => self.apic_read(at as u16 & 0xfff, into),
-            _ => self.outside(|b| b.board.mmio_read(b.cpu, at, into)),
+        if self.is_apic(at) {
+            return self.apic_read(at as u16 & 0xfff, into);
+        }
+        if !self.memory.read(at, into) {
+            self.outside(|b| {
+                for (from, len) in device_parts(at, into.len()) {
+                    b.board.mmio_read(b.cpu, at + from as u64, &mut into[from..from + len]);
+                }
+            });
         }
     }
 
@@ -365,14 +380,17 @@ impl<'a> Bus<'a> {
         if from.is_empty() {
             return;
         }
+        if self.is_apic(at) {
+            return self.apic_write(at as u16 & 0xfff, from);
+        }
         let mut done = false;
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
-        if done {
-            return;
-        }
-        match self.irq.page() {
-            Some(page) if page == at & !0xfff => self.apic_write(at as u16 & 0xfff, from),
-            _ => self.outside(|b| b.board.mmio_write(b.cpu, at, from)),
+        if !done {
+            self.outside(|b| {
+                for (to, len) in device_parts(at, from.len()) {
+                    b.board.mmio_write(b.cpu, at + to as u64, &from[to..to + len]);
+                }
+            });
         }
     }
 
@@ -427,9 +445,19 @@ impl<'a> Bus<'a> {
                     self.outside(|b| b.board.eoi(vector));
                 }
             }
-            Effect::Send(ipi) => irq::send(self.mail, Some(self.cpu), ipi.target, ipi.delivery, ipi.vector, false),
+            Effect::Send(ipi) => {
+                irq::send(self.mail, Some(self.cpu), ipi.target, ipi.delivery, ipi.vector, false);
+            }
         }
     }
+}
+
+/// The accesses that a board gets for one of `len` bytes at `at`: where each begins, from there, and its size. That is 1, 2, 4 or 8
+/// bytes, which is all that a [`Board`] has to know. The guest makes others with a 16-byte operand and over the end of a page.
+fn device_parts(at: u64, len: usize) -> impl Iterator<Item = (usize, usize)> {
+    let whole = matches!(len, 1 | 2 | 4 | 8).then_some((0, len));
+    let rest = if whole.is_some() { 0 } else { len };
+    whole.into_iter().chain(aligned_pieces(at as usize, rest))
 }
 
 /// #GP(0).
@@ -440,7 +468,7 @@ impl Env for Bus<'_> {
         let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
         let from = self.translate(s, at, Access { kind: Operation::Fetch, by })?;
         let len = into.len().min(PAGE - (at as usize & (PAGE - 1)));
-        if !self.memory.read(from, &mut into[..len]) {
+        if self.is_apic(from) || !self.memory.read(from, &mut into[..len]) {
             // No code in devices: what isn't memory reads as ones, which are no instruction.
             into[..len].fill(0xff);
         }
@@ -473,13 +501,13 @@ impl Env for Bus<'_> {
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception> {
         let (at, first, rest) = self.pieces(s, va, size, Access { kind: Operation::Write, by })?;
-        let mut bytes = [0; 16];
-        self.load(at, &mut bytes[..first]);
         if locked && at % CACHE_LINE + size as u64 > CACHE_LINE {
             // The end of a page is the end of a line too.
             self.split(at, first, rest, size, f);
             return Ok(());
         }
+        let mut bytes = [0; 16];
+        self.load(at, &mut bytes[..first]);
         if first < size {
             self.load(rest, &mut bytes[first..size]);
             if let Some(new) = f(u128::from_le_bytes(bytes)) {
@@ -489,6 +517,7 @@ impl Env for Bus<'_> {
             return Ok(());
         }
         let mut old = u128::from_le_bytes(bytes);
+        let in_apic = self.is_apic(at);
         loop {
             let new = f(old);
             if !locked {
@@ -503,16 +532,16 @@ impl Env for Bus<'_> {
             // 16 bytes weren't loaded in one step, so an answer that stores nothing is checked too.
             let mut done = None;
             let mut exchange = || done = self.memory.compare_exchange(at, size, old, new.unwrap_or(old));
-            if new.is_some() {
-                self.watched(at, size, &mut exchange)
-            } else {
-                exchange()
+            match new {
+                _ if in_apic => {}
+                Some(_) => self.watched(at, size, &mut exchange),
+                None => exchange(),
             }
             match (done, new) {
                 (Some(Ok(())), _) => return Ok(()),
                 (Some(Err(now)), _) => old = now,
                 // The host has no instruction for it.
-                (None, _) if self.memory.page(at).is_some() => {
+                (None, _) if !in_apic && self.memory.page(at).is_some() => {
                     self.split(at, size, 0, size, f);
                     return Ok(());
                 }
@@ -531,7 +560,7 @@ impl Env for Bus<'_> {
             kind: if write { Operation::Write } else { Operation::Read },
             by: if s.cpl() == 3 { By::User } else { By::Supervisor },
         };
-        self.translate(s, at, access).is_ok_and(|at| self.memory.page(at).is_some())
+        self.translate(s, at, access).is_ok_and(|at| !self.is_apic(at) && self.memory.page(at).is_some())
     }
 
     fn port_read(&mut self, port: u16, into: &mut [u8]) {
@@ -555,7 +584,15 @@ impl Env for Bus<'_> {
         let now = self.source.at(self.source.now(), self.offset);
         let effect = match number {
             IA32_APIC_BASE => {
+                let was = self.irq.page();
                 self.irq.change().set_base(value, self.model.physical_bits).map_err(|_| REFUSED)?;
+                if self.irq.page() != was {
+                    // There may be RAM behind the old page or the new one, which translated code gets to by itself.
+                    self.here = None;
+                    if self.code.is_some() {
+                        self.flushes.push(Flush::All);
+                    }
+                }
                 Effect::None
             }
             IA32_TSC_DEADLINE => {

@@ -36,6 +36,7 @@ use crate::vcpu::Vcpu;
 
 /// The machine around the CPUs. Called on a vCPU's thread, which counts as out of the guest meanwhile.
 pub trait Board: Send + Sync {
+    /// 1, 2, 4 or 8 bytes, as are those of the next.
     fn mmio_read(&self, cpu: usize, at: u64, into: &mut [u8]);
     fn mmio_write(&self, cpu: usize, at: u64, from: &[u8]);
     fn port_read(&self, cpu: usize, port: u16, into: &mut [u8]);
@@ -45,7 +46,14 @@ pub trait Board: Send + Sync {
 }
 
 pub trait Clock: Send + Sync {
-    /// The guest's counter, when it isn't the host's plus an offset.
+    /// The guest's counter, when it isn't the host's plus an offset. Always one or always the other.
+    ///
+    /// It counts at the rate that the model's CPUID gives, or stands still, and doesn't go back: the guest would see that. Two threads may
+    /// see it a little apart. A timer then comes late by as much, and none gets lost.
+    ///
+    /// Every vCPU asks from inside the guest, for each `rdtsc` of the interpreter's among others, and so does the timers' thread. So it is
+    /// quick, waits for nobody, and doesn't call the [`Machine`]: [`Machine::ram_written`] and [`Machine::unmap_host`] wait until each
+    /// vCPU has been outside.
     fn now(&self) -> Option<u64>;
 }
 
@@ -120,7 +128,8 @@ struct Inner {
     alarm: Alarm,
     /// Who is in the guest.
     grace: Grace,
-    boot: Mutex<CpuState>,
+    /// Until the boot CPU runs.
+    boot: Mutex<Option<CpuState>>,
     /// With [`Engine::Translate`].
     translator: Option<Translator>,
 }
@@ -162,7 +171,7 @@ impl Inner {
             counters: (0..cpus).map(|_| Mutex::default()).collect(),
             alarm: Alarm::new(cpus),
             grace: Grace::new(cpus),
-            boot: Mutex::new(CpuState::reset(true)),
+            boot: Mutex::new(Some(CpuState::reset(true))),
             translator: None,
         }
     }
@@ -218,9 +227,11 @@ impl Machine {
         Ok(Arc::new(Machine { inner, alarm: Some(alarm) }))
     }
 
-    /// Before `run`: where the boot CPU starts. The others wait for a startup IPI.
-    pub fn set_boot_state(&self, state: CpuState) {
-        *self.inner.boot.lock().unwrap_or_else(PoisonError::into_inner) = state;
+    /// Where the boot CPU starts. The others wait for a startup IPI. An error once it runs.
+    pub fn set_boot_state(&self, state: CpuState) -> Result<(), Error> {
+        let mut boot = self.inner.boot.lock().unwrap_or_else(PoisonError::into_inner);
+        *boot.as_mut().ok_or_else(|| unavailable("the boot CPU has started, so it takes no other state"))? = state;
+        Ok(())
     }
 
     /// Runs one vCPU on the calling thread until `stop` or a triple fault. Once for each.
@@ -230,15 +241,17 @@ impl Machine {
             return Err(unavailable("there is no such vCPU, or it has run"));
         }
         let state = if cpu == 0 {
-            inner.boot.lock().unwrap_or_else(PoisonError::into_inner).clone()
+            inner.boot.lock().unwrap_or_else(PoisonError::into_inner).take().expect("taken once: `ran` says so")
         } else {
             CpuState { activity: Activity::WaitForSipi, ..CpuState::reset(false) }
         };
         Ok(Vcpu::new(inner, cpu, board, state).run())
     }
 
-    pub fn interrupt(&self, message: Message) {
-        irq::send_message(&self.inner.mail, message);
+    /// Whether a vCPU takes it. An I/O APIC sets an entry's Remote IRR only then (SDM 13.5.1 and the 82093AA's data sheet, 3.2.4): for a
+    /// level-triggered interrupt that nobody took, no [`Board::eoi`] comes.
+    pub fn interrupt(&self, message: Message) -> bool {
+        irq::send_message(&self.inner.mail, message)
     }
 
     pub fn stop(&self) {
@@ -248,13 +261,18 @@ impl Machine {
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64) {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
-        if let Some(code) = self.inner.code() {
+        let Some(code) = self.inner.code() else { return };
+        // The length may be the guest's.
+        for (at, len) in self.inner.memory.overlap(at, len) {
             let removed = code.store(at, len, || ());
             code.settle(&removed, None);
         }
     }
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
+    ///
+    /// Translated code reads it as it does RAM, but has no write tags there yet, so each store to it is the interpreter's: the cache knows
+    /// only for pages of RAM whether they hold code.
     pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error> {
         self.inner.memory.map(owner, at)
     }
@@ -263,6 +281,11 @@ impl Machine {
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error> {
         // A vCPU in translated code may use it until then.
         let _owner = self.inner.memory.unmap(at, len)?;
+        // Other memory may be there next. Who is translating from this one finds out when it publishes the block.
+        if let Some(code) = self.inner.code() {
+            let removed = code.store(at, len, || ());
+            code.settle(&removed, None);
+        }
         self.inner.grace.wait(None, &|cpu| self.inner.mail[cpu].bell.request(request::POKE));
         Ok(())
     }
