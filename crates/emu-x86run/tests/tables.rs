@@ -86,6 +86,67 @@ fn an_invalidation_finds_every_piece_among_hundreds_of_large_pages() {
     assert!(gone > 1_500 && stayed > 5_000, "{gone} {stayed}");
 }
 
+/// Every slot of the second table is used, and an invalidation finds each way of a set.
+#[test]
+fn as_many_pages_as_the_second_table_holds_are_found_until_they_are_invalidated() {
+    const PAGES: u64 = 8192;
+    let mut rig = Rig::new();
+    let (user, kernel) = (load(&mut rig, USER), load(&mut rig, KERNEL));
+    let supervisor = Kind { user: false, ..USER_PAGE };
+    for (load, base, kind) in
+        [(user, 0x7f00_0000_0000, USER_PAGE), (kernel, 0xffff_8880_0000_0000, supervisor), (kernel, 0xffff_8880_0000_0000, KERNEL_PAGE)]
+    {
+        for pcid in [0, 5] {
+            rig.area.flush(Flush::All);
+            rig.area.select(pcid);
+            let va = |page: u64| base + (page << 12);
+            for page in 0..PAGES {
+                rig.insert(va(page), page % 4096, pcid, kind);
+            }
+            for page in 0..PAGES {
+                assert_eq!(reached(&mut rig, load, va(page)), Some(page % 4096), "{page:#x} of {kind:?}");
+            }
+            // The four pages of one set, in one order and in the other.
+            for (n, set) in [0u64, 1, 1023, 1024, 2047].into_iter().enumerate() {
+                for i in 0..4u64 {
+                    let page = |i: u64| set + 2048 * if n % 2 == 0 { i } else { 3 - i };
+                    rig.area.flush(Flush::Page { va: va(page(i)), pcid });
+                    for other in 0..4 {
+                        let there = (other > i).then_some(page(other) % 4096);
+                        assert_eq!(reached(&mut rig, load, va(page(other))), there, "{other} of set {set}, after {i}");
+                    }
+                }
+            }
+            // A CR3 load that flushes, wherever they are.
+            rig.area.flush(if pcid == 0 { Flush::NotGlobal } else { Flush::Pcid(pcid) });
+            for page in (0..PAGES).filter(|p| ![0, 1, 1023, 1024, 2047].contains(&(p % 2048))) {
+                assert_eq!(reached(&mut rig, load, va(page)), kind.global.then_some(page % 4096), "{page:#x} of {kind:?}");
+            }
+        }
+    }
+}
+
+/// All pieces of one, whatever its process's entries are turned by, and none of its neighbors'.
+#[test]
+fn an_invalidation_finds_every_piece_of_a_large_page_under_every_space() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, USER);
+    let large = Kind { size: Size::Large, ..USER_PAGE };
+    for round in 0..40u64 {
+        let base = 0x7f00_0000_0000 + ((round % 5) << 21);
+        for page in 0..3 * 512 {
+            rig.insert(base + (page << 12), page, 0, large);
+        }
+        rig.area.flush(Flush::Page { va: base + ((512 + 13 * round) << 12) + 0x123, pcid: 0 });
+        for page in 0..3 * 512 {
+            let there = (page / 512 != 1).then_some(page);
+            assert_eq!(reached(&mut rig, load, base + (page << 12)), there, "{page:#x} in round {round}");
+        }
+        // Another space.
+        rig.area.flush(Flush::Pcid(0));
+    }
+}
+
 fn jump_to_rcx(rig: &mut Rig, mode: CodeMode) -> Block {
     let mut code = code!("mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT).to_vec();
     put_word(&mut code, mode.0);

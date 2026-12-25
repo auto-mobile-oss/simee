@@ -10,6 +10,7 @@ use std::time::Instant;
 use emu_x86cache::BlockId;
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{FlagsAt, Key, Point, area};
+use emu_x86walk::Size;
 use emu_x86walk::tlb::Flush;
 use rig::*;
 use simee_emu_x86run::{Blocks, Left};
@@ -309,4 +310,108 @@ fn speed_of_serializing() {
     }
     // SAFETY: takes nothing.
     measure("sched_getcpu", 100_000, || _ = black_box(unsafe { libc::sched_getcpu() }));
+}
+
+/// The second table: a hit in each way, hits all over it, and what looks at more than one set.
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_the_second_table() {
+    println!("CPU\t{}\t{:.3} ns a cycle", cpu_name(), cycle());
+    let mut rig = Rig::new();
+    // Follows the addresses in the pages, each by the miss stub.
+    let mut chase = code!("980:", "mov r10, rcx", "mov r11d, 0x77777777", "call qword ptr gs:[{MISS}]", "mov rcx, [r10 + r11]",
+        "dec rbx", "jnz 980b", "call qword ptr gs:[{INTERPRET}]";
+        MISS = area::stub::MISS, INTERPRET = area::stub::INTERPRET)
+    .to_vec();
+    put_word(&mut chase, area::access(USER, 8, false, false));
+    let chase = rig.simple(USER, &chase);
+    let base = 0x7f00_1000_0000u64;
+    let go = |rig: &mut Rig, what: &str, from: u64| {
+        let all = measure(what, 100, || {
+            let s = rig.area.registers_mut();
+            (s.gpr[1], s.gpr[3]) = (from, 1000);
+            assert_eq!(rig.run(chase), Left::Interpret);
+        });
+        println!("{what}, each\t{:.1} cycles", all / 1000.0);
+    };
+    // 32 MiB apart: one set of any table of up to 8,192.
+    for way in 0..4u64 {
+        let va = base + (way << 25);
+        rig.insert(va, way, 0, USER_PAGE);
+        put(&rig.ram, way << 12, va);
+        go(&mut rig, &format!("1,000 loads that find their page in way {way}"), va);
+    }
+    // In an order that nothing guesses.
+    for pages in [512u64, 1024, 2048, 4096] {
+        rig.area.flush(Flush::All);
+        let mut order: Vec<u64> = (0..pages).collect();
+        let mut state = 0x1234_5678_9abc_def1u64;
+        for i in (1..order.len()).rev() {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            order.swap(i, (state >> 33) as usize % (i + 1));
+        }
+        for (i, page) in order.iter().enumerate() {
+            let next = order[(i + 1) % order.len()];
+            put(&rig.ram, page << 12, base + (next << 12));
+            rig.insert(base + (page << 12), *page, 0, USER_PAGE);
+        }
+        let mut at = base;
+        let what = format!("1,000 loads all over {pages} pages");
+        let all = measure(&what, 100, || {
+            let s = rig.area.registers_mut();
+            (s.gpr[1], s.gpr[3]) = (at, 1000);
+            assert_eq!(rig.run(chase), Left::Interpret);
+            at = rig.area.registers().gpr[1];
+        });
+        println!("{what}, each\t{:.1} cycles", all / 1000.0);
+    }
+    let va = base;
+    measure("a page's entry, another in its place", 50_000, || rig.insert(va, 0, 0, USER_PAGE));
+    measure("an entry and invlpg of its page", 50_000, || {
+        rig.insert(va, 0, 0, USER_PAGE);
+        rig.area.flush(Flush::Page { va, pcid: 0 });
+    });
+    let mut large = |what: &str, at: u64, kind: Kind| {
+        measure(what, 5_000, || {
+            rig.insert(at, 0, 0, kind);
+            rig.area.flush(Flush::Page { va: black_box(at), pcid: 0 });
+        });
+    };
+    large("an entry of a 2 MiB page and invlpg", 0x7f00_0000_0000, Kind { size: Size::Large, ..USER_PAGE });
+    large("an entry of a kernel's 2 MiB page and invlpg", 0xffff_8880_0000_0000, Kind { size: Size::Large, ..KERNEL_PAGE });
+    large("an entry of a 1 GiB page and invlpg", 0x7f00_0000_0000, Kind { size: Size::Huge, ..USER_PAGE });
+    let remote = rig.area.remote();
+    measure("an order to take a page's write tags", 5_000, || {
+        remote.clear_write_tags(black_box(0x5000));
+        rig.area.registers_mut().gpr[3] = 1;
+        rig.area.registers_mut().gpr[1] = 1 << 46 | 0xfff;
+        black_box(rig.run(chase));
+    });
+    // A kernel with a page that isn't global.
+    let local = Kind { global: false, ..KERNEL_PAGE };
+    for (what, with) in [("", false), (", with a kernel's page that isn't global", true)] {
+        let kernel = |rig: &mut Rig| {
+            if with {
+                rig.insert(0xffff_8880_0000_0000, 0, 0, local);
+            }
+        };
+        measure(&format!("a CR3 load that flushes{what}"), 2_000, || {
+            kernel(&mut rig);
+            rig.area.flush(Flush::Pcid(0));
+            rig.area.select(0);
+        });
+        measure(&format!("a CR3 load without PCIDs{what}"), 2_000, || {
+            kernel(&mut rig);
+            rig.area.flush(Flush::NotGlobal);
+            rig.area.select(0);
+        });
+        let mut pcid = 0;
+        measure(&format!("a CR3 load that doesn't flush{what}"), 20_000, || {
+            kernel(&mut rig);
+            pcid ^= 1;
+            rig.area.select(pcid);
+        });
+        rig.area.select(0);
+    }
+    measure("everything flushed", 1_000, || rig.area.flush(Flush::All));
 }

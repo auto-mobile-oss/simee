@@ -164,8 +164,9 @@ Three kinds of operand, chosen when the block is translated:
 
 ### A miss
 
-1. A hand-written stub probes a second table of 4,096 entries, 4 ways, tagged with the PCID. No Rust, no XMM saves.
-   Estimated at 20 to 30 cycles.
+1. A hand-written stub probes a second table of 8,192 entries, 4 ways, tagged with the PCID. No Rust, no XMM saves.
+   Estimated at 20 to 30 cycles. Over two traced boots to zygote it lacks a fifth fewer pages than 4,096 entries do
+   (19% on an EPYC 7763, 21% on a Xeon 6975P-C). It takes 288 KiB for each vCPU, all views together.
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
    The vCPU keeps 64 tables of the last level at hand, so most walks read one entry. Any flush drops them, as `invlpg` has to

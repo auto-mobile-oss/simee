@@ -17,7 +17,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 use emu_x86walk::{Size, physical};
 
 use crate::code::Mark;
-use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, bucket, flag, set_of, turn_of};
+use crate::second::{PAGE_MASK, SPACES, Second, WAYS, bucket, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
@@ -98,7 +98,7 @@ pub(crate) struct Pages {
 }
 
 /// A vCPU that waits or is offline carries out no order, while the others may write code without end. To take one page's tags
-/// is to look at all 4,096 entries of the second table, so from some number on it is cheaper to take every page's, too.
+/// is to look at all 8,192 entries of the second table, so from some number on it is cheaper to take every page's, too.
 const MOST_FRAMES: usize = 64;
 
 /// What other threads want done to the tables, by the thread that owns them.
@@ -677,7 +677,7 @@ impl Area {
             Flush::Nothing => {}
             Flush::All => self.clear_tables(),
             Flush::NotGlobal => {
-                self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL));
+                self.drop_kernel_local(None);
                 self.spaces.fill(0);
                 if self.kernel.local {
                     self.clear_code(None);
@@ -687,7 +687,7 @@ impl Area {
             Flush::Pcid(pcid) => {
                 let space = std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]);
                 if space != 0 {
-                    self.drop_where(|s| s.has(flag::KERNEL) && !s.has(flag::GLOBAL) && s.space() == space);
+                    self.drop_kernel_local(Some(space));
                 }
                 if pcid == self.pcid {
                     if self.kernel.local {
@@ -733,14 +733,17 @@ impl Area {
         }
     }
 
-    fn drop_where(&mut self, goes: impl Fn(&crate::second::Slot) -> bool) {
+    /// Drops the entries for supervisor pages that aren't global, of one space or of all.
+    fn drop_kernel_local(&mut self, space: Option<u16>) {
         if self.second.kernel_local == 0 {
             return;
         }
-        for i in 0..SLOTS {
-            if self.second.get(i).is_some_and(|s| goes(&s)) {
+        let mut from = 0;
+        while let Some(i) = self.second.next_kernel_local(from) {
+            if self.second.get(i).is_some_and(|s| space.is_none_or(|space| s.space() == space)) {
                 self.drop_second(i);
             }
+            from = i + 1;
         }
     }
 
