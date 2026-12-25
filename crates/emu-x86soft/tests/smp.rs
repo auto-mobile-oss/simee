@@ -28,14 +28,14 @@ fn a_startup_ipi_starts_real_mode_code_at_its_page() {
         a.pop(bx)?;
         a.xor(eax, eax)?;
         a.mov(ds, eax)?;
-        // Its number. They share a stack, at the end of the first 64 KiB, and each pushes the same.
+        // Its number. They share a stack, at the end of the first 64 KiB, and each pushes the same, to the same two bytes.
         a.mov(eax, 1)?;
-        a.push(ebx)?;
+        a.push(bx)?;
         a.cpuid()?;
         a.shr(ebx, 24)?;
         a.mov(di, bx)?;
         a.shl(di, 4)?;
-        a.pop(ebx)?;
+        a.pop(bx)?;
         a.mov(word_ptr(di + SEEN as i32), cs)?;
         a.mov(word_ptr(di + SEEN as i32 + 2), bx)?;
         a.lock().inc(dword_ptr(SEEN as i32))?;
@@ -976,7 +976,7 @@ fn the_tsc_is_one_clock() {
 fn every_vcpu_has_its_own_timer() {
     const CPUS: usize = 4;
     const TICKS: i32 = 20;
-    // The crystal's rate is 38.4 MHz or so: about a millisecond, and more for each vCPU.
+    // By the deadline, about a millisecond, and more for each vCPU; by the crystal of 1 MHz, 20 ms and more.
     let step = tsc_hz() / 1000;
     for mode in modes() {
         let g = smp(mode, Size::cpus(CPUS), |a| {

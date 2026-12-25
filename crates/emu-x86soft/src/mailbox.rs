@@ -129,23 +129,25 @@ impl Address {
 pub(crate) struct Mail {
     pub bell: Bell,
     pub address: Address,
-    /// A bit for each vector: requested by an edge, and by a level-triggered interrupt. Each says all there is to know in one step. With a
-    /// bit for the vector and another for the mode, a vCPU could take the second message's mode with the first one's vector.
-    edge: [AtomicU64; 4],
-    level: [AtomicU64; 4],
+    vectors: Vectors,
     /// NMI, INIT and startup IPIs. One word, because their order counts.
     orders: AtomicU32,
 }
 
+/// A bit for each vector: requested by an edge, and by a level-triggered interrupt. Each says all there is to know in one step. With a
+/// bit for the vector and another for the mode, a vCPU could take the second message's mode with the first one's vector.
+///
+/// A cache line of their own: an interrupt then moves this one between the CPUs, and nothing beside it.
+#[derive(Debug, Default)]
+#[repr(align(64))]
+struct Vectors {
+    edge: [AtomicU64; 4],
+    level: [AtomicU64; 4],
+}
+
 impl Mail {
     pub fn new(lapic: &Lapic) -> Mail {
-        Mail {
-            bell: Bell::default(),
-            address: Address::new(lapic),
-            edge: Default::default(),
-            level: Default::default(),
-            orders: AtomicU32::new(0),
-        }
+        Mail { bell: Bell::default(), address: Address::new(lapic), vectors: Vectors::default(), orders: AtomicU32::new(0) }
     }
 
     /// Leaves an interrupt that is for this vCPU, and rings.
@@ -159,7 +161,7 @@ impl Mail {
     pub fn leave(&self, delivery: Delivery, vector: u8, level: bool) -> bool {
         match delivery {
             Delivery::Fixed | Delivery::LowestPriority => {
-                let words = if level { &self.level } else { &self.edge };
+                let words = if level { &self.vectors.level } else { &self.vectors.edge };
                 words[usize::from(vector / 64)].fetch_or(1 << (vector % 64), Release);
             }
             Delivery::Nmi => self.order(Orders::nmi),
@@ -180,7 +182,7 @@ impl Mail {
     /// The level-triggered ones come last: of an edge and a level that wait together the APIC keeps the last one's mode, and an
     /// I/O APIC waits for the end of the level.
     pub fn take_vectors(&self, mut f: impl FnMut(u8, bool)) {
-        for (words, level) in [(&self.edge, false), (&self.level, true)] {
+        for (words, level) in [(&self.vectors.edge, false), (&self.vectors.level, true)] {
             for (i, word) in words.iter().enumerate() {
                 let mut left = if word.load(Relaxed) == 0 { 0 } else { word.swap(0, Acquire) };
                 while left != 0 {

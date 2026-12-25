@@ -179,20 +179,28 @@ fn ns(guest: &Guest, at: u64) -> f64 {
     guest.peek(at) as f64 / tsc_hz() as f64 * 1e9
 }
 
-/// An IPI from the write of the ICR to the first instruction of the handler of a vCPU that runs a loop, and of one in `hlt`; the TSC is
-/// one for both. The answer comes back through memory.
+/// An IPI from the write of the ICR, through the APIC's page or an MSR, to the first instruction of the handler of a vCPU that runs a loop,
+/// and of one in `hlt`; the TSC is one for both. Then what is each vCPU's own part: the instruction that sends, and the time between the
+/// last instruction of the program and the first of the handler. The answer comes back through memory.
 #[test]
 #[ignore = "a measurement: run it in release"]
 fn speed_of_an_ipi() {
     const VECTOR: u8 = 0x51;
-    let (sent, sum, count, least) = (word(1), word(2), word(3), word(4));
-    for (engine, halted) in engines().into_iter().flat_map(|e| [(e, false), (e, true)]) {
+    let (sent, sum, count, least, sends, takes) = (word(1), word(2), word(3), word(4), word(5), word(6));
+    for (engine, halted, x2) in engines().into_iter().flat_map(|e| [(e, false, false), (e, false, true), (e, true, true)]) {
         let rounds = 100_000;
         let g = smp(Mode { engine, mixed: false }, Size::cpus(2), |a| {
             let (mut handler, mut over, mut other, mut again) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
             a.jmp(over)?;
             a.set_label(&mut handler)?;
+            // rbx has the program's last look at the time.
+            a.push(rax)?;
+            a.push(rcx)?;
+            a.push(rdx)?;
             now(a)?;
+            a.mov(rcx, rax)?;
+            a.sub(rcx, rbx)?;
+            a.add(qword_ptr(takes), rcx)?;
             a.sub(rax, qword_ptr(sent))?;
             a.add(qword_ptr(sum), rax)?;
             a.cmp(rax, qword_ptr(least))?;
@@ -200,10 +208,25 @@ fn speed_of_an_ipi() {
             a.jae(more)?;
             a.mov(qword_ptr(least), rax)?;
             a.set_label(&mut more)?;
-            eoi(a)?;
+            if x2 {
+                wrmsr(a, 0x80b, 0)?
+            } else {
+                eoi(a)?
+            }
             a.inc(dword_ptr(count))?;
+            a.pop(rdx)?;
+            a.pop(rcx)?;
+            a.pop(rax)?;
             a.iretq()?;
             a.set_label(&mut over)?;
+            if x2 {
+                a.mov(ecx, 0x1b)?;
+                a.rdmsr()?;
+                a.or(eax, 0x400)?;
+                a.wrmsr()?;
+            } else {
+                a.mov(dword_ptr(rsi + 0x310), 1 << 24)?;
+            }
             a.test(r15, r15)?;
             a.jnz(other)?;
             gate(a, VECTOR, handler, 0)?;
@@ -213,9 +236,18 @@ fn speed_of_an_ipi() {
             a.set_label(&mut again)?;
             // It is back in its loop, or asleep, by then.
             delay(a, if halted { 200_000 } else { 5_000 })?;
+            if x2 {
+                now(a)?;
+                a.mov(qword_ptr(sent), rax)?;
+                wrmsr(a, 0x830, 1 << 32 | 0x4000 | u64::from(VECTOR))?;
+            } else {
+                now(a)?;
+                a.mov(qword_ptr(sent), rax)?;
+                a.mov(dword_ptr(rsi + 0x300), 0x4000 | i32::from(VECTOR))?;
+            }
             now(a)?;
-            a.mov(qword_ptr(sent), rax)?;
-            icr(a, 1 << 24, 0x4000 | u32::from(VECTOR))?;
+            a.sub(rax, qword_ptr(sent))?;
+            a.add(qword_ptr(sends), rax)?;
             a.inc(r14d)?;
             wait_for_register(a, count)?;
             a.cmp(r14d, if halted { rounds / 10 } else { rounds })?;
@@ -223,20 +255,27 @@ fn speed_of_an_ipi() {
             exit(a)?;
             a.set_label(&mut other)?;
             meet(a, word(0), 2)?;
+            now(a)?;
+            a.mov(rbx, rax)?;
             a.sti()?;
             let mut here = a.create_label();
             a.set_label(&mut here)?;
             if halted {
-                a.hlt()?
+                a.hlt()?;
             } else {
-                a.inc(rbx)?
+                now(a)?;
+                a.mov(rbx, rax)?;
             }
             a.jmp(here)
         });
         g.run();
         let all = f64::from(g.peek(count) as u32);
         let what = if halted { "in hlt" } else { "that runs" };
-        println!("{engine:?}: an IPI to a vCPU {what} takes {:.0} ns, {:.0} at least", ns(&g, sum) / all, ns(&g, least));
+        let how = if x2 { "x2APIC" } else { "xAPIC" };
+        println!("{engine:?}, {how}: an IPI to a vCPU {what} takes {:.0} ns, {:.0} at least", ns(&g, sum) / all, ns(&g, least));
+        if !halted {
+            println!("  the sender's instruction {:.0} ns, and the program stops for {:.0}", ns(&g, sends) / all, ns(&g, takes) / all);
+        }
     }
 }
 
@@ -272,10 +311,10 @@ fn speed_idle() {
             a.set_label(&mut ready)?;
             meet(a, word(0), 4)?;
             if ticks {
-                // By 1, periodic, at the crystal's rate.
+                // By 1, periodic, at the crystal's rate of 1 MHz.
                 a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
                 a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
-                a.mov(dword_ptr(rsi + 0x380), 384_000)?;
+                a.mov(dword_ptr(rsi + 0x380), 10_000)?;
             }
             a.sti()?;
             a.set_label(&mut here)?;

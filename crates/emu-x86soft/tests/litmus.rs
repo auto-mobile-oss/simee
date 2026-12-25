@@ -151,10 +151,18 @@ impl Litmus<'_> {
                 a.inc(r14d)?;
                 a.mov(dword_ptr(r13), r14d)?;
                 for cpu in 0..self.cpus as u64 {
-                    let mut wait = a.create_label();
+                    // Without a `pause` at first, which would keep them further apart. With more vCPUs than CPUs somebody has to give one up.
+                    let (mut wait, mut there) = (a.create_label(), a.create_label());
+                    a.mov(ecx, 1000)?;
                     a.set_label(&mut wait)?;
                     a.cmp(dword_ptr(PROGRESS + 64 * cpu), r14d)?;
-                    a.jb(wait)?;
+                    a.jae(there)?;
+                    a.dec(ecx)?;
+                    a.jns(wait)?;
+                    a.pause()?;
+                    a.jmp(wait)?;
+                    a.set_label(&mut there)?;
+                    a.nop()?;
                 }
                 // They don't leave that together. A few turns more for one or the other, by the round.
                 a.lea(ecx, dword_ptr(r15 * 2 + 1))?;

@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: litmus, times: 5, args: --test litmus -- --test-threads=1 }
+          - { name: litmus, times: 5, args: --test litmus -- --test-threads=1 --nocapture }
           - { name: guests, times: 15, args: --test smp -- --test-threads=1 }
           # Every block against the interpreter.
           - { name: checked, times: 1, args: --test smp -- --test-threads=1, check: 1 }
