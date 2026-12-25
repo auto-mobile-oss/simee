@@ -12,6 +12,7 @@ name: x86 use
 #
 #   parts: boot ui work     a job for each: boot (first and second boot, idle, memory), ui (steps of the API, tap to frame, app
 #                           starts, frames), work (adb, transfers, CPU loads in the guest, new code, ART, installing, dex2oat)
+#                           nothing after the colon: only the tests of `emus`, and how each went
 #   arms: qemu soft kvm     in this order in odd rounds and the other way round in even ones
 #   rounds: 3
 #   bins: RUN               programs that an earlier run built, instead of building them
@@ -115,6 +116,8 @@ jobs:
           EMUS: ${{ steps.plan.outputs.emus }}
           TESTS: ${{ steps.plan.outputs.tests }}
           EMU_X86DIFF_NEEDS_KVM: 1
+          # No parts: say how each branch's tests went, and measure nothing.
+          ONLY_TESTS: ${{ steps.plan.outputs.parts == '[]' && 'yes' || '' }}
         run: |
           mkdir -p more
           cp bins/load bins/libfresh.so bins/load.dex more/
@@ -125,12 +128,17 @@ jobs:
             git fetch -q --depth 1 origin "$branch"
             git checkout -qf FETCH_HEAD
             echo "$name: $branch $(git rev-parse HEAD)" | tee -a more/emus
-            for package in $TESTS; do cargo test --locked --release -p "$package" -- --nocapture; done
+            for package in $TESTS; do
+              if cargo test --locked --release -p "$package" -- --nocapture; then echo "TESTS $name $package: passed"
+              elif [ -n "$ONLY_TESTS" ]; then echo "TESTS $name $package: FAILED"
+              else exit 1; fi
+            done
+            if [ -n "$ONLY_TESTS" ]; then continue; fi
             cargo build --locked --profile dist -p simee-emu
             cp target/dist/emu "more/emu-$name"
             if grep -q '"EMU_X86_BOARD=qemu runs"' apps/emu/src/software.rs; then echo soft; else echo native; fi > "more/emu-$name.board"
           done
-      - if: steps.plan.outputs.emus
+      - if: steps.plan.outputs.emus && steps.plan.outputs.parts != '[]'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: use-more
@@ -139,6 +147,7 @@ jobs:
 
   use:
     needs: build
+    if: needs.build.outputs.parts != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
