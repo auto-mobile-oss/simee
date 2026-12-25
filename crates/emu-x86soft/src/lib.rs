@@ -342,6 +342,8 @@ pub struct Counters {
     pub polls_taken: u64,
     pub invalidated: u64,
     pub watched_writes: u64,
+    /// Stores to a page that holds code, but not to a line that does.
+    pub beside_code: u64,
     pub return_misses: u64,
     pub evictions: u64,
     /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.
