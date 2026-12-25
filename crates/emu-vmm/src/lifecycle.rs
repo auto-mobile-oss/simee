@@ -85,7 +85,7 @@ pub fn teardown_status() -> Option<(String, Duration)> {
 
 /// How long one teardown step of a machine that stopped, for whatever reason, may take before
 /// [`on_teardown_overrun`]'s hook runs. Healthy ones take milliseconds. A disk's release has no limit:
-/// it writes out what the guest wrote ([`has_limit`]).
+/// it writes out what the guest wrote (`has_limit`).
 pub const TEARDOWN_STEP_LIMIT: Duration = Duration::from_secs(10);
 
 /// How often the watcher looks at the step. It counts looks, not time, so a process that was
