@@ -796,7 +796,7 @@ mod tests {
             }
         }
 
-        fn boot(hv: Hypervisor, code: &[u8]) -> (Running, Receiver<u8>) {
+        fn boot(hv: Hypervisor, cpus: u32, code: &[u8]) -> (Running, Receiver<u8>) {
             let mut kernel = bzimage(0x1000);
             let entry = 512 * 32 + 0x200;
             kernel[entry..entry + code.len()].copy_from_slice(code);
@@ -806,7 +806,7 @@ mod tests {
                 initrd: None,
                 cmdline: String::new(),
                 ram: 64 << 20,
-                cpus: 1,
+                cpus,
                 high_window: false,
                 acpi: Vec::new(),
                 console: Box::new(Bytes(tx)),
@@ -851,7 +851,7 @@ mod tests {
                 || Hypervisor::Soft(Arc::new(crate::hv::soft_x86::Hypervisor::new(1, crate::hv::soft_x86::Engine::Interpret))),
             ];
             for ((way, end, want), backend) in ways.iter().flat_map(|way| backends.map(|b| (way.clone(), b))) {
-                let (running, console) = boot(backend(), &guest(&end));
+                let (running, console) = boot(backend(), 1, &guest(&end));
                 let said: Vec<u8> = (0..2).map(|_| console.recv_timeout(Duration::from_secs(10)).expect(way)).collect();
                 assert_eq!(said, b"k\n", "{way}");
                 if want != Some(StopReason::Requested) {
@@ -867,6 +867,41 @@ mod tests {
                     Some(want) => assert_eq!(reason, want, "{way}"),
                     None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
                 }
+            }
+        }
+
+        /// The second CPU's first instructions are 16-bit ones in the page its startup IPI names (SDM 3A, 11.4.4).
+        #[test]
+        fn a_guest_starts_its_second_cpu() {
+            use crate::hv::soft_x86::{Engine, Hypervisor as Soft};
+            const PAGE: u32 = 0x8000;
+            // mov dx, 0x3f8; mov al, "2"; out dx, al; mov al, "\n"; out dx, al; hlt; jmp to the hlt
+            let second = [0xba, 0xf8, 0x03, 0xb0, b'2', 0xee, 0xb0, b'\n', 0xee, 0xf4, 0xeb, 0xfd];
+            // mov dword [at], value
+            let store = |at: u32, value: [u8; 4]| [&[0xc7, 0x04, 0x25][..], &at.to_le_bytes(), &value].concat();
+            // mov eax, the local APIC; mov dword [rax + register], value
+            let apic = |register: u32, value: u32| {
+                [&[0xb8, 0, 0, 0xe0, 0xfe, 0xc7, 0x80][..], &register.to_le_bytes(), &value.to_le_bytes()].concat()
+            };
+            let mut code: Vec<u8> = Vec::new();
+            for (at, word) in (PAGE..).step_by(4).zip(second.as_chunks().0) {
+                code.extend(store(at, *word));
+            }
+            // To the APIC with number 1: an INIT, then a startup IPI.
+            for (register, value) in [(0xf0, 0x1ff), (0x310, 1 << 24), (0x300, 0x4500), (0x300, 0x4600 | PAGE >> 12)] {
+                code.extend(apic(register, value));
+            }
+            code.extend([0xf4, 0xeb, 0xfd]);
+
+            let mut engines = vec![Engine::Interpret];
+            if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                engines.push(Engine::Translate);
+            }
+            for engine in engines {
+                let (running, console) = boot(Hypervisor::Soft(Arc::new(Soft::new(2, engine))), 2, &code);
+                assert_eq!(console.recv_timeout(Duration::from_secs(10)), Ok(b'2'), "{engine:?}");
+                assert_eq!(running.exits().len(), 2, "{engine:?}");
+                assert_eq!(running.stop(StopReason::Requested), StopReason::Requested, "{engine:?}");
             }
         }
 
@@ -898,7 +933,7 @@ mod tests {
 
             let counter = Arc::new(Counter::default());
             let soft = Soft::with_clock(1, Engine::Interpret, counter.clone());
-            let (running, console) = boot(Hypervisor::Soft(Arc::new(soft)), &code);
+            let (running, console) = boot(Hypervisor::Soft(Arc::new(soft)), 1, &code);
             let word = || {
                 let bytes = [(); 4].map(|()| console.recv_timeout(Duration::from_secs(10)).expect("a byte"));
                 u64::from(u32::from_le_bytes(bytes))
