@@ -1110,8 +1110,9 @@ The same variable has `litmus.rs`, `mmstress.rs`, `smp.rs` and `unmap.rs` beside
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
-tests that its first lines name. When the code under a patch has moved, make the same mistake there anew; for a new kind of store or
-flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
+tests that its first lines name. After a change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
+in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
+anew in the same change; for a new kind of store or flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
 
 ## Test order (#4251)
 
