@@ -886,6 +886,7 @@ fn boot(
         inst.console_port,
         console::ConsoleInfo {
             avd_name: avd.name.clone(),
+            instance_id: inst.instance_id.clone(),
             stop: stop.clone(),
             display: inst.display.clone(),
             inputs: inst.inputs.clone(),
