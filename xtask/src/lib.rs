@@ -405,6 +405,11 @@ const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) 
 const NO_APPLE_SDK: &str = "target.aarch64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
 /// [`NO_APPLE_SDK`] for the Intel Mac target (#240).
 const NO_APPLE_SDK_X86: &str = "target.x86_64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
+/// The Linux cross-lint from macOS has no C compiler for aws-lc: `--cfg simee_no_cross_c` leaves out
+/// `sim-aap`'s fake phone, whose certificates need it. Nothing shipped sets it.
+const NO_CROSS_C_LINUX: &str = "target.x86_64-unknown-linux-gnu.rustflags=[\"--cfg\", \"simee_no_cross_c\"]";
+/// [`NO_CROSS_C_LINUX`] for the Windows cross-lint from Linux and macOS.
+const NO_CROSS_C_WINDOWS: &str = "target.x86_64-pc-windows-msvc.rustflags=[\"--cfg\", \"simee_no_cross_c\"]";
 /// What a macOS cross-lint from Linux prints about [`NO_APPLE_SDK`].
 const NO_APPLE_SDK_NOTE: &str = "with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit";
 /// The C compiler for the desktop's macOS cross-lint: clang assembles psm's `.s` with no SDK.
@@ -561,6 +566,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                     steps.push(note(&label, NO_APPLE_SDK_NOTE));
                     args.extend(["--config", if target == "x86_64-apple-darwin" { NO_APPLE_SDK_X86 } else { NO_APPLE_SDK }]);
                     args.extend(["--config", NO_BUNDLED_SQLITE]);
+                } else {
+                    args.extend(["--config", NO_CROSS_C_LINUX]);
                 }
                 args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
                 steps.push(step(&label, "cargo", &args));
@@ -586,6 +593,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                     "clippy",
                     "--workspace",
                     "--no-default-features",
+                    "--config",
+                    NO_CROSS_C_WINDOWS,
                     "--all-targets",
                     "--target",
                     WINDOWS_TARGET,
@@ -1501,6 +1510,11 @@ mod tests {
         assert!(cross_args(&on_linux, "clippy (aarch64-apple-darwin)").is_some_and(|a| has_cfg(&a)));
         assert!(cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)").is_some_and(|a| !has_cfg(&a)));
         assert!(NO_APPLE_SDK.contains("simee_no_apple_sdk"), "the cfg the manifests name");
+        // It has no C compiler for Linux, though: sim-aap's tests, which need aws-lc's, are left out.
+        assert!(
+            cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)")
+                .is_some_and(|a| a.windows(2).any(|w| w == ["--config", NO_CROSS_C_LINUX]))
+        );
         // The Intel Mac target is linted beside Apple silicon's, with its own cfg (#240).
         let intel = cross_args(&on_linux_all, "clippy (x86_64-apple-darwin)").expect("the Intel Mac clippy");
         assert!(intel.iter().any(|a| a == "--no-default-features"));
@@ -1556,7 +1570,7 @@ mod tests {
         assert!(runs(&all_tools(), Mode::Changed, &mac_host()));
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
-            && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
+            && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--config", NO_CROSS_C_WINDOWS, "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
         let no_xwin = Tools { xwin: false, ..all_tools() };
         assert_eq!(skipped(&no_xwin, Mode::Changed).as_deref(), Some("cargo install cargo-xwin"));
         let no_std = Tools { targets: vec![], ..all_tools() };

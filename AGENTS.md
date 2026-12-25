@@ -74,7 +74,7 @@ for both is to match the stock tools exactly and then exceed them.
   std's own types on unix, documented stand-ins on Windows. What can't work there yet answers
   `ErrorKind::Unsupported` and says what is missing, and a test that needs a Unix socket,
   `/bin/sh` or a hypervisor is gated `#[cfg(unix)]`, never dropped. Check a change from any host
-  with `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  with `cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 - Code whose inputs a guest or a peer controls and that can be pure (ring and index arithmetic,
   bounds, parsers' length math) goes in a dependency-free crate Aeneas translates, and `verify/`
   proves it does not panic and does what its doc says (docs/verification.md, which ranks the next
@@ -198,10 +198,10 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
 - `crates/emu-x86cpu`: one x86-64 vCPU as data for simee's own CPU translator (#4827): registers in the C layout generated code addresses, modes, the control register rules, exceptions, and the CPUID answers an Android guest reads; no I/O and no `std`; modules in [crates/emu-x86cpu/MAP.md](crates/emu-x86cpu/MAP.md).
 - `crates/emu-x86interp`: the translator's interpreter: one decoded instruction on a vCPU, over a trait for what it reaches outside the registers; signatures only so far (#4833); modules in [crates/emu-x86interp/MAP.md](crates/emu-x86interp/MAP.md).
-- `crates/emu-x86gen`: the translator's code generator: a block of guest code to x86-64 host bytes, run nowhere here; signatures only so far (#4836); modules in [crates/emu-x86gen/MAP.md](crates/emu-x86gen/MAP.md).
+- `crates/emu-x86gen`: the translator's code generator: a block of 64-bit guest code to x86-64 host bytes, run nowhere here; integer code, SSE and x87 (#4836, #4839); modules in [crates/emu-x86gen/MAP.md](crates/emu-x86gen/MAP.md).
 - `crates/emu-x86cache`: which translated blocks exist and what links to what, and when no vCPU still runs one (#4837, #4838), modeled in `tear/src/x86cache.rs`; modules in [crates/emu-x86cache/MAP.md](crates/emu-x86cache/MAP.md).
-- `crates/emu-x86run`: the host side of the translator (the code cache's memory, vCPU areas, entry, exit and faults), x86-64 Linux only and the one crate of it that will have `unsafe`; signatures only so far (#4836); modules in [crates/emu-x86run/MAP.md](crates/emu-x86run/MAP.md).
-- `crates/emu-x86soft`: the machine around the translated CPUs: vCPU threads, interrupts, time and idle; signatures only so far (#4830); modules in [crates/emu-x86soft/MAP.md](crates/emu-x86soft/MAP.md).
+- `crates/emu-x86run`: the host side of the translator (the code cache's memory, vCPU areas, entry, exit and faults), x86-64 Linux only and the one crate of it with `unsafe` (#4836); modules in [crates/emu-x86run/MAP.md](crates/emu-x86run/MAP.md).
+- `crates/emu-x86soft`: the machine around the translated CPUs: a vCPU's loop over the interpreter and translated blocks, its memory, local APIC and time; one vCPU so far (#4830); modules in [crates/emu-x86soft/MAP.md](crates/emu-x86soft/MAP.md).
 - `crates/emu-x86diff`: not published; compares the translator's interpreter and generated code with a real CPU; empty so far (#4834); modules in [crates/emu-x86diff/MAP.md](crates/emu-x86diff/MAP.md).
 - `crates/emu-adbframe`: adb's wire framing (message headers and magic, payload lengths and checksums, `shell,v2` and `sync:` packet lengths), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-proto`'s `adb_wire` calls it; modules in [crates/emu-adbframe/MAP.md](crates/emu-adbframe/MAP.md).
 - `crates/emu-blockmath`: the block arithmetic of sparse images and ext4 (the zero-run scanner, bitmap bits, block groups, the free-block search, extent tree leaf entries), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-sparse`'s `zero_runs` and `emu-ext4` call it; modules in [crates/emu-blockmath/MAP.md](crates/emu-blockmath/MAP.md).

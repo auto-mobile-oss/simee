@@ -105,10 +105,12 @@ mod tests {
 
     #[test]
     fn the_flags_become_parameters_and_the_path_is_all_that_is_printed() {
-        let a = Cli::parse_from(["t", "/p", "--scheme", "App", "--derived-data", "/dd", "--timeout-s", "9"]).a;
+        // Absolute on this host, so sent as given: on Windows `/p` has no drive and gets the current one (#5016).
+        let (project, dd) = if cfg!(windows) { ("C:/p", "C:/dd") } else { ("/p", "/dd") };
+        let a = Cli::parse_from(["t", project, "--scheme", "App", "--derived-data", dd, "--timeout-s", "9"]).a;
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut built = |m: &str, p: Value| {
-            assert_eq!((m, p), ("build_app", json!({"project": "/p", "scheme": "App", "derived_data": "/dd", "timeout_s": 9})));
+            assert_eq!((m, p), ("build_app", json!({"project": project, "scheme": "App", "derived_data": dd, "timeout_s": 9})));
             Ok(json!({"built": true, "artifact": "/dd/App.app"}))
         };
         run(&a, &mut built, &mut out, &mut err).unwrap();

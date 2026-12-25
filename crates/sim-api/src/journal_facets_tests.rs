@@ -59,6 +59,31 @@ fn the_network_goes_back_without_ending_an_inspection() {
     assert_eq!(calls, [("network_shape", json!({"offline": false, "latency_ms": 0, "down_kbps": 0, "up_kbps": 0, "loss_pct": 0}))]);
 }
 
+/// The same `fail` for another app, or from before a clear, is asked for again: `network_shape`
+/// starts from an empty profile then (#4969).
+#[test]
+fn an_apps_failing_calls_go_back_to_that_app() {
+    let failing = |app: Option<&str>, injected: bool| {
+        let profile = sim_netshape::Profile { bundle_id: app.map(str::to_owned), ..Default::default() };
+        json!({"profile": profile, "proxy": false, "injected": injected, "fail": {"kind": "dns"}})
+    };
+    // A proxy set since is cleared first, and the profile with it.
+    let mut proxied = failing(None, true);
+    proxied["proxy"] = json!(true);
+    for (now, back) in [
+        (failing(Some("com.b"), true), failing(Some("com.a"), true)),
+        (failing(None, true), failing(Some("com.a"), true)),
+        (failing(Some("com.b"), true), failing(None, true)),
+        (proxied, failing(None, true)),
+    ] {
+        let calls = network_calls(&now, &back, false, true);
+        let (method, shape) = calls.last().expect("a call");
+        assert_eq!((*method, &shape["fail"]["kind"], &shape["bundle_id"]), ("network_shape", &json!("dns"), &back["profile"]["bundle_id"]));
+    }
+    let same = network_calls(&failing(Some("com.a"), true), &failing(Some("com.a"), true), false, true);
+    assert_eq!(same[0].1.get("fail"), None, "still in force, with what it has counted");
+}
+
 #[test]
 fn privacy_states_become_facets_and_the_calls_that_put_them_back() {
     let read = json!({"states": {"camera": {"state": "denied"}, "photos": {"state": "granted", "via": "kTCCServiceAll"}}});

@@ -757,21 +757,25 @@ fn no_vcpu_enters_an_old_block() {
                 continue;
             };
             let asked = || m.request[cpu].load(Relaxed) != 0;
-            // Takes its request bits, does what they ask and says so. Whether it may stay. Now and then it is slow, so that others
-            // get between its steps.
-            let answer = |jumps: &mut [Option<u32>; LINES], x: &mut Mixer| {
-                let mut dawdle = || (0..if x.below(16) == 0 { 2000 } else { 0 }).for_each(|n| _ = std::hint::black_box(n));
+            // Takes its request bits, does what they ask and says so. Whether it may stay. When it still has its jumps, it sometimes
+            // waits a little for another request before it says so, and then for that one's store to be over: a vCPU that didn't look
+            // at the word again would jump to the old block of `l`.
+            let answer = |jumps: &mut [Option<u32>; LINES], x: &mut Mixer, l: usize| {
+                let wait = |done: &dyn Fn() -> bool| (0..5000).any(|_| done() || std::hint::black_box(false));
                 let bits = m.request[cpu].swap(0, Relaxed);
                 if bits & FORGET != 0 {
                     *jumps = [None; LINES];
                 }
-                dawdle();
+                let before = settled[l].load(Relaxed);
+                let again = bits & FORGET == 0 && x.below(4) == 0 && wait(&asked);
                 let polled = inside.point();
-                dawdle();
+                if again {
+                    wait(&|| settled[l].load(Relaxed) != before);
+                }
                 polled == Polled::GoOn
             };
             while asked() {
-                if !answer(&mut jumps, &mut x) {
+                if !answer(&mut jumps, &mut x, l) {
                     continue 'turn;
                 }
             }
@@ -787,7 +791,7 @@ fn no_vcpu_enters_an_old_block() {
                 // Later ones don't: a store that finds its block removed already by another, which still waits, doesn't wait itself.
                 let mut floor = settled[l].load(Acquire).max(own[l]);
                 while asked() {
-                    if !answer(&mut jumps, &mut x) {
+                    if !answer(&mut jumps, &mut x, l) {
                         continue 'turn;
                     }
                     now = None;

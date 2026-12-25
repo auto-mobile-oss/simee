@@ -1269,7 +1269,7 @@ jobs:
   # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc
   # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
   # compile or lint break fails a Linux job on the pull request and the Windows runner only tests
-  # after the merge (`windows`). Same flags as AGENTS.md and scripts/check.sh. The cross target lives
+  # after the merge (`windows`). AGENTS.md's and scripts/check.sh's flags without `simee_no_cross_c`: nasm is here. The cross target lives
   # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
     needs: mac-route

@@ -42,8 +42,13 @@ simee call network_shape '{"device":"…","preset":"3g"}'
 simee call network_shape '{"device":"…","latency_ms":300,"down_kbps":1500,"loss_pct":5,
   "rules":[{"pattern":"api.example.com","offline":true},{"pattern":"10.0.0.0/8","latency_ms":20}]}'
 simee call network_shape '{"device":"…","inject":true,"fail":{"kind":"refused","host":"api.example.com","limit":2}}'
+simee call network_shape '{"device":"…","inject":true,"bundle_id":"com.example.app","offline":true}'
 simee call network_clear '{"device":"…"}'
 ```
+
+`bundle_id` (iOS) shapes one app and its extensions and leaves the rest of the device alone: any value above, `rules`
+and `fail` included. The shaper in the app's own process does it, so the app must have started after the injection, and
+the shaping proxy stays off. A web view's pages and background URL sessions load in system processes, which stay online.
 
 `fail` makes calls fail as a dead server (`refused`) or a missing name (`dns`) would, on iOS and on
 Android under simee's `emu` (which needs no `inject`), for a number of calls or seconds (#4769).
@@ -76,6 +81,10 @@ simee call audio_capture_stop  '{"capture_id":"cap-1"}'                         
 simee call audio_mute  '{"device":"…","on":true}'                                       # per-device null sink
 simee call audio_route '{"device":"…","scope":"output","uid":"BlackHole2ch_UID"}'       # any host device
 ```
+
+The app that started simee needs the System Audio Recording permission: setting it up on a headless
+Mac, and what a capture says without it, is in
+[ios.md](ios.md#audio-capture-on-a-headless-mac).
 
 Microphone injection still needs a loopback device. Details: [docs/research/audio-camera.md](research/audio-camera.md).
 

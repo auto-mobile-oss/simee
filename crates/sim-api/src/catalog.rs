@@ -59,7 +59,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // nothing more.
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
-        "act" | "global_action" | "set_ui_state" | "share_sheet" => Act,
+        // A notification tapped, answered or dismissed; a find is a read (`call_effect`, #2471).
+        "act" | "global_action" | "set_ui_state" | "navigate_to" | "explore" | "notification" | "share_sheet" => Act,
+        "nav_graph" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
@@ -107,6 +109,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         "signposts" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
+        // On-demand traces (#668): a recorder on the device or the host, and a record of simee's own.
+        // `app_launch` restarts the app (`call_effect`). Stopping one twice changes nothing more.
+        "trace_start" | "trace" => Act,
+        "trace_stop" => Set,
+        "traces" => Read,
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
         // lowered for one kallsyms read and put back; the profile's files go in the AVD's state dir.
         "profile_vm" => Read,
@@ -211,8 +218,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
         | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
         | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
-        | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources"
-        | "camera_links" | "links" | "link_status" => Read,
+        | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle" | "admission_check"
+        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
         // Listens to the device's audio tap until it hears what it waits for (#2951).
@@ -320,6 +327,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "setprop" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
+        // Starts, changes or stops a simulated BLE peripheral (#2524); `call_effect` lowers its status.
+        "ble_peripheral" => Act,
+        // Deletes an app's keys (#2517), and what they encrypted with them; `call_effect` lowers its reads.
+        "keystore" => Destroy,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
@@ -330,6 +341,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "system" | "clock" => Set,
         // Keep the screen on (#2463): each setting is read back, and repeating it changes nothing more.
         "screen_awake" => Set,
+        // Reads what each group left (#2519); setting it again changes nothing more.
+        "device_resources" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
@@ -435,8 +448,20 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // A graph is read unless the call learns or forgets one.
+    if method == "nav_graph" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "read") {
+        return Some(Effect::Read);
+    }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
+    // `ble_peripheral {action: status}` only reads.
+    if method == "ble_peripheral" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
+        return Some(Effect::Read);
+    }
+    // `keystore`'s list and attestation leave the app's keys alone.
+    if method == "keystore" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("list" | "attestation")) {
         return Some(Effect::Read);
     }
     // `prototype`'s status, inspect and await_event only read.
@@ -496,6 +521,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
+    // `jobs` runs a job only with `run` or `run_worker`; `workers` has the app run a diagnostics worker (#2513).
+    if method == "jobs"
+        && ["run", "run_worker"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null))
+        && params.get("workers").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return Some(Effect::Read);
+    }
     // `media_session` reads unless it sends a key (#2520).
     if method == "media_session" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("get")) {
         return Some(Effect::Read);
@@ -504,12 +536,23 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "jobs" && params.get("run").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
+    // `wear` lists with `action: list` (#2523), unless it sets ambient too.
+    if method == "wear"
+        && params.get("action").and_then(serde_json::Value::as_str) == Some("list")
+        && params.get("ambient").is_none_or(serde_json::Value::is_null)
+    {
+        return Some(Effect::Read);
+    }
     // `keyboard` hides the keyboard only with `hide: true` (#2436).
     if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
         return Some(Effect::Read);
     }
     // `system_alert` presses a button only with `press` (#3433).
     if method == "system_alert" && params.get("press").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    // `notification` only looks with find (#2471).
+    if method == "notification" && params.get("action").and_then(serde_json::Value::as_str) == Some("find") {
         return Some(Effect::Read);
     }
     // `settings` changes the device only with put and delete (#2444).
@@ -544,6 +587,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         return Some(Effect::Read);
     }
     // `screen_awake` without `on` reads (#2463).
+    if method == "device_resources" && !given("resources") && params.get("restore").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Some(Effect::Read);
+    }
     if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
@@ -598,6 +644,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // app's state). Not `terminate`'s Destroy: the app is running again afterwards, nothing is
     // left deleted or stopped, and a second call differs from the first (it finds the app traced).
     if method == "ui_updates" && params.get("relaunch").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Some(Effect::Danger);
+    }
+    // The `app_launch` template launches the app, ending a running instance: `launch`'s class (#668).
+    if matches!(method, "trace_start" | "trace") && params.get("template").is_some_and(|t| t == "app_launch") {
         return Some(Effect::Danger);
     }
     effect(method)
@@ -745,7 +795,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" | "set_ui_state" | "share_sheet" => Input,
+        "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
@@ -789,8 +839,10 @@ pub fn group(method: &str) -> Option<Group> {
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "screen_awake" => Settings,
+        "device_resources" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
+        "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
@@ -805,13 +857,14 @@ pub fn group(method: &str) -> Option<Group> {
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
         | "failures_watch" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
-        | "defaults_write" | "reset_keychain" | "app_export" | "app_import" => Files,
+        | "defaults_write" | "reset_keychain" | "keystore" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
         "db_list" | "db_tables" | "db_query" | "db_exec" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
         "network_shape"
         | "network_state"
         | "network_flows"
+        | "network_stats"
         | "network_har"
         | "network_replay"
         | "network_mock"
@@ -838,7 +891,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
-        m if crate::perf::is_method(m) => Perf,
+        m if crate::perf::is_method(m) || crate::trace::is_method(m) => Perf,
         "touch_latency" => Perf,
         m if crate::record::is_method(m) => Record,
         _ => return None,
@@ -979,6 +1032,7 @@ mod tests {
             "kill",
             "clear_container",
             "reset_keychain",
+            "keystore",
             "shutdown",
             "uninstall",
             "terminate",
