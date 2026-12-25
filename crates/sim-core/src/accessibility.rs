@@ -700,7 +700,10 @@ mod tests {
                     let on = if self.lag > 0 { !on } else { on };
                     self.lag = self.lag.saturating_sub(1);
                     let on = on && !self.store.contains_key("crashes");
-                    format!("  attributes:{{id=0, touchExplorationEnabled={on}}}\n  Bound services:{{{}}}\n", if on { "Service[label=TalkBack]" } else { "" })
+                    format!(
+                        "  attributes:{{id=0, touchExplorationEnabled={on}}}\n  Bound services:{{{}}}\n",
+                        if on { "Service[label=TalkBack]" } else { "" }
+                    )
                 }
                 ["dumpsys", "package", TALKBACK] => {
                     format!("  {TALKBACK_ASKS}: granted={}, flags=[ ]\n", self.store.contains_key("may_notify"))
@@ -928,7 +931,10 @@ mod tests {
         let mut g = Fake { lag: 3, ..Fake::default() };
         g.store.insert(key.clone(), OTHER.into());
         g.store.insert("disabled".into(), String::new());
-        g.store.insert("top".into(), "com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity".into());
+        g.store.insert(
+            "top".into(),
+            "com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity".into(),
+        );
         let on = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect("on");
         assert_eq!(value(&on, "talkback"), true);
         assert_eq!(on["blocking_prompt"]["package"], "com.google.android.permissioncontroller");
