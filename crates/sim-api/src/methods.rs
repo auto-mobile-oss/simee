@@ -1607,23 +1607,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "pinch",
-        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
         "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; \
          direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
     ),
     (
         "multi_touch",
-        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
         "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
     ),
     (
         "drag_path",
-        "device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
         "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
     ),
     (
         "drag_and_drop",
-        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over \
          duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or \
          a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true \
@@ -1637,13 +1637,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "button",
-        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
+        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
          held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). siri: iPhone/iPad refuse it on legacy input (crashes backboardd)",
     ),
     (
         "type",
-        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
          stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
@@ -1651,7 +1651,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "key",
-        "device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
+        "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
         "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
          (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
          maps (not META or WAKEUP); stock is `adb shell input`",
@@ -2724,7 +2724,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2752,7 +2752,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's \
          selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 \
          (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; \
-         the answer's scope says applied, nodes_before, nodes_after, app and region. Android: simee's UiAutomation server (app_process, no APK), started by the \
+         the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest \
+         things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method \
+         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -3052,8 +3054,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "system_alert_policy",
         "device, mode?(off|report|allow|deny|allow_once), match?; iOS: set?",
-        "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap` and `swipe` \
-         (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it \
+        "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, \
+         `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it \
          whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a \
          one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own \
          dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any \

@@ -3509,7 +3509,8 @@ simee share-sheet emulator-5554 select --bundle-id com.google.android.apps.messa
 ## Around an action (`wait_settled`, `retry_if_no_change`, `system_alerts`, `system_alert_policy`, `frame`)
 
 `act`, `tap` and `swipe` take optional parameters (#4465, #4471), ported from AutoMobile's
-server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`), and `tap` and `swipe` one more, `frame` (#4470, below). A call that names none of
+server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`), and `tap` and `swipe` one more, `frame` (#4470, below).
+`type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` take `system_alerts` alone (#4785). A call that names none of
 them, on a host where no device has a policy, sends the gesture and reads nothing, as before. Each
 answers in its own field and never fails a gesture that was sent: a read that fails is `error` in the
 field.
@@ -3571,6 +3572,8 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   memory of the process serving the API and ends with it: the CLI forwards to a matching `simee serve` when one
   listens (so the policy outlasts the call), and run in-process (`--local`, or no server) a policy ends with its call,
   so a front end that keeps no server passes `system_alerts` on the action.
+  A `type` with a `selector` taps the field first when it lacks the focus; that tap follows the same mode and is reported
+  in `focus_system_alerts`. A selector is looked up before the alerts are answered, so an element under an alert isn't found.
 
 - `frame` (`tap` and `swipe`, #4470): `{epoch, seq}` as an observe frame gives them, or AutoMobile's `"epoch:seq"`
   (the MCP schema types it as that string, to keep the core `tools/list` within its budget). A
