@@ -212,7 +212,7 @@ fn software_interrupts_ask_the_gates_dpl() {
 /// Table 7-5: what a fault does while another is delivered.
 #[test]
 fn two_faults_at_once() {
-    use vector::*;
+    use vector::{DE, DF, GP, NP};
     // The first event, the vectors whose gates are missing, and the handler that runs, if any.
     let interrupt = Event::Interrupt(0x20);
     let exception = Event::Exception;
@@ -223,8 +223,8 @@ fn two_faults_at_once() {
         (exception(UD), &[vector::UD], Some(NP)),
         (exception(GP0), &[GP], Some(DF)),
         (exception(Exception::divide()), &[DE], Some(DF)),
-        (exception(super::delivery::PF), &[vector::PF], Some(DF)),
-        (exception(super::delivery::PF), &[vector::PF, DF], None),
+        (exception(PF), &[vector::PF], Some(DF)),
+        (exception(PF), &[vector::PF, DF], None),
         (exception(Exception::double_fault()), &[DF], None),
     ] {
         let (mut s, mut ram) = user_mode();
