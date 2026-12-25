@@ -3790,7 +3790,8 @@ mod tests {
         assert_eq!(named["jobs"][0]["worker_class"], "com.example.SyncWorker", "{named}");
         let workers = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "workers": true})).expect("workers");
         assert_eq!((&workers["count"], &workers["workers"][0]["job_id"]), (&json!(1), &json!(7)), "{workers}");
-        let ran = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run_worker": "SyncWorker", "force": true})).expect("run worker");
+        let ran =
+            run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run_worker": "SyncWorker", "force": true})).expect("run worker");
         assert_eq!((&ran["job_id"], &ran["worker"]["state"], &ran["forced"]), (&json!(7), &json!("ENQUEUED"), &json!(true)), "{ran}");
         let calls = adb.calls();
         let want = "shell cmd jobscheduler run -f -n 'androidx.work.systemjobscheduler' com.example.app 7";
