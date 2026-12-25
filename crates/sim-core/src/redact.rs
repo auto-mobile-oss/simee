@@ -54,6 +54,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
         "notification_post" => &["text", "title"],
+        "notification" => &["text", "title", "contains", "reply"],
         // What is spoken into the WAV, and later into the microphone (#4625).
         "audio_synthesize" => &["text"],
         // A key press is a character of typed text: a PIN typed key by key is a run of them, as in a
@@ -126,6 +127,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("content", "uri", "a content:// URI; credentials in it are masked by scrub_string"),
     ("content", "where", "a selection clause naming columns"),
     ("connectivity", "data", "a boolean"),
+    ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),

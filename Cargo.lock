@@ -3807,7 +3807,9 @@ dependencies = [
 name = "simee-emu-x86cache"
 version = "0.5.1"
 dependencies = [
+ "simee-emu-x86cpu",
  "simee-emu-x86gen",
+ "simee-emu-x86math",
 ]
 
 [[package]]
@@ -3834,6 +3836,7 @@ version = "0.5.1"
 name = "simee-emu-x86gen"
 version = "0.5.1"
 dependencies = [
+ "iced-x86",
  "simee-emu-x86cpu",
  "simee-emu-x86dec",
  "simee-emu-x86math",
@@ -3856,8 +3859,14 @@ version = "0.5.1"
 name = "simee-emu-x86run"
 version = "0.5.1"
 dependencies = [
+ "libc",
+ "simee-emu-hvf",
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
+ "simee-emu-x86math",
  "simee-emu-x86walk",
  "thiserror 2.0.21",
 ]

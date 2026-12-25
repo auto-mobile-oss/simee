@@ -40,6 +40,16 @@ pub fn flush_input(_timeout: std::time::Duration) -> bool {
     true
 }
 
+/// No simulator to trace here.
+pub(crate) fn trace_device(_: &mut Session, _: &Value) -> Result<(String, bool), String> {
+    Err(REASON.to_owned())
+}
+
+/// No simulator to trace here.
+pub(crate) fn trace_subject(_: &mut Session, _: &Value, _: bool) -> Result<crate::trace::Subject, String> {
+    Err(REASON.to_owned())
+}
+
 /// No simulators to watch frames on.
 pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]>, _: &dyn sim_trace::frames::SeriesSink) -> usize {
     0

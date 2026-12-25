@@ -51,6 +51,34 @@ impl HostRange {
     }
 }
 
+/// The owner of host memory that is mapped as long as it lives: what a [`HostRange`] alone can't say.
+///
+/// # Safety
+/// `range` answers the same range each time, and all of it stays mapped, readable and writable, until the value is dropped.
+pub unsafe trait HostMemory: Send + Sync {
+    fn range(&self) -> HostRange;
+}
+
+/// A part of some guest RAM, which it keeps.
+pub struct RamRange {
+    range: HostRange,
+    _ram: std::sync::Arc<GuestRam>,
+}
+
+impl RamRange {
+    /// The `len` bytes at guest address `addr`, or `None` when they aren't all RAM.
+    pub fn new(ram: std::sync::Arc<GuestRam>, addr: u64, len: usize) -> Option<RamRange> {
+        Some(RamRange { range: ram.host_range(addr, len)?, _ram: ram })
+    }
+}
+
+// SAFETY: `GuestRam` maps its bytes until it is dropped, which `_ram` prevents, and `discard` leaves them mapped.
+unsafe impl HostMemory for RamRange {
+    fn range(&self) -> HostRange {
+        self.range
+    }
+}
+
 /// A contiguous block of guest RAM.
 ///
 /// The guest reads and writes this memory while device threads do the same through the

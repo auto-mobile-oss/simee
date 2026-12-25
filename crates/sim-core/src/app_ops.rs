@@ -229,8 +229,13 @@ pub enum Command {
     DumpNotification,
     /// `getprop ro.build.version.sdk`.
     Sdk,
-    /// `cmd notification post [-t <title>] <tag> <text>` (#2471).
-    Post { tag: String, title: Option<String>, text: String },
+    /// `cmd notification post [-S bigpicture --picture file://<device path>] [-t <title>] <tag> <text>` (#2471).
+    Post { tag: String, title: Option<String>, text: String, picture: Option<String> },
+}
+
+/// A picture on the device as `cmd notification`'s icon spec.
+fn file(path: &str) -> String {
+    format!("file://{path}")
 }
 
 impl Command {
@@ -247,9 +252,11 @@ impl Command {
             Command::DumpPackage { package } => np::package_command(package),
             Command::DumpNotification => "dumpsys notification --noredact".to_owned(),
             Command::Sdk => "getprop ro.build.version.sdk".to_owned(),
-            Command::Post { tag, title, text } => {
+            Command::Post { tag, title, text, picture } => {
+                let picture =
+                    picture.as_deref().map_or_else(String::new, |p| format!("-S bigpicture --picture {} ", crate::intent::quote(&file(p))));
                 let title = title.as_deref().map_or_else(String::new, |t| format!("-t {} ", crate::intent::quote(t)));
-                format!("cmd notification post {title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
+                format!("cmd notification post {picture}{title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
             }
         }
     }
@@ -287,8 +294,12 @@ impl Command {
             Command::DumpPackage { package } => dump("package", vec![package]),
             Command::DumpNotification => dump("notification", vec!["--noredact"]),
             Command::Sdk => json!({"op": "ping"}),
-            Command::Post { tag, title, text } => {
+            Command::Post { tag, title, text, picture } => {
+                let picture = picture.as_deref().map(file);
                 let mut args = vec!["post"];
+                if let Some(p) = &picture {
+                    args.extend(["-S", "bigpicture", "--picture", p]);
+                }
                 if let Some(t) = title {
                     args.extend(["-t", t.as_str()]);
                 }
@@ -370,14 +381,19 @@ mod tests {
             ),
             (Command::DumpNotification, "dumpsys notification --noredact", json!(["dump", "notification", ["--noredact"]])),
             (
-                Command::Post { tag: "t".into(), title: Some("It's".into()), text: "hi".into() },
+                Command::Post { tag: "t".into(), title: Some("It's".into()), text: "hi".into(), picture: None },
                 "cmd notification post -t 'It'\\''s' 't' 'hi'",
                 json!(["shell", "notification", ["post", "-t", "It's", "t", "hi"]]),
             ),
             (
-                Command::Post { tag: "t".into(), title: None, text: "hi".into() },
+                Command::Post { tag: "t".into(), title: None, text: "hi".into(), picture: None },
                 "cmd notification post 't' 'hi'",
                 json!(["shell", "notification", ["post", "t", "hi"]]),
+            ),
+            (
+                Command::Post { tag: "t".into(), title: None, text: "hi".into(), picture: Some("/data/local/tmp/a.png".into()) },
+                "cmd notification post -S bigpicture --picture 'file:///data/local/tmp/a.png' 't' 'hi'",
+                json!(["shell", "notification", ["post", "-S", "bigpicture", "--picture", "file:///data/local/tmp/a.png", "t", "hi"]]),
             ),
         ];
         for (cmd, line, svc) in cases {

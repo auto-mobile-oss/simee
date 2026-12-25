@@ -415,6 +415,10 @@ three desktop entries are 3.7 GB of it), and main's jobs save about 2.4 GB of ne
 `cache-usage` prunes, so GitHub still evicts. `cache-prune-early` shortens that overlap: it prunes once before `linux`
 saves the largest, when the shorter jobs have saved theirs (1.4 GB).
 
+The smaller entry, saved at 02:21Z, was gone again by 03:40Z, with the Linux and macOS desktops' (2026-12-25).
+`bench-host-art.yml` had saved 1.46 GB of downloads on a pull request, which no other branch can restore, so it no
+longer caches them. Save a large entry only from main.
+
 `mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
 desktop's crates never replaces one that has them.
 
