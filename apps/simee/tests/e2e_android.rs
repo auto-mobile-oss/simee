@@ -1925,7 +1925,8 @@ fn launch_works_right_after_a_language_change() {
     let Some(avd) = avd() else { return };
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
-    let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"].clone();
+    // Read as the list of languages, set as one.
+    let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"][0].clone();
     for value in [json!("de-DE"), before] {
         let set = call("locale", json!({"device": avd, "setting": "language", "value": value})).expect("set the language");
         let opened = call("launch", json!({"device": avd, "bundle_id": "com.android.settings"}));
