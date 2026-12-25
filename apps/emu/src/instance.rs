@@ -522,6 +522,7 @@ impl Instance {
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
+            pages: guest_pages(&self.avd),
         })
     }
 
@@ -794,6 +795,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
+            pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -1142,6 +1144,16 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
 /// software board starts it on Vulkan alone (`emu_vmm::soft`).
 pub fn host_gl_missing(avd: &Avd) -> bool {
     cfg!(any(hv_kvm, soft)) && !guest_on_angle(avd)
+}
+
+/// The pages the guest maps the renderer's memory in: x86_64's 16 KiB images emulate theirs, which
+/// the image's own kernel command line asks for (#4968). An arm64 kernel has the pages it says.
+#[cfg(any(boots, test))]
+fn guest_pages(avd: &Avd) -> emu_gfxstream::capset::GuestPages {
+    if !avd.is_x86_64() {
+        return Default::default();
+    }
+    emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), avd.api_level())
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
@@ -2532,6 +2544,25 @@ mod tests {
         std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
         std::fs::write(d.join("advancedFeatures.ini"), features).expect("features");
         s.env.create_avd(&NewAvd::for_image(name, &rel)).expect("create");
+    }
+
+    #[test]
+    fn an_x86_64_image_that_emulates_16k_pages_is_known_by_its_command_line() {
+        let s = sdk("pages");
+        let cmdline = |dir: &str| s.root.join("sdk/system-images").join(dir).join("kernel_cmdline.txt");
+        let pages = |name: &str| {
+            let p = guest_pages(&s.env.find(name).expect("avd"));
+            (p.size, p.maps_at_start)
+        };
+        for (name, api, abi) in [("x86-15", 35, "x86_64"), ("x86-16", 36, "x86_64"), ("arm", 37, "arm64-v8a")] {
+            add_image_for(&s, name, api, abi, "");
+            assert_eq!(pages(name), (4096, true), "{name} says nothing");
+            std::fs::write(cmdline(&format!("android-{api}/default/{abi}")), "8250.nr_uarts=1 clocksource=pit page_shift=14\n")
+                .expect("cmdline");
+        }
+        assert_eq!(pages("x86-15"), (16384, false));
+        assert_eq!(pages("x86-16"), (16384, true));
+        assert_eq!(pages("arm"), (4096, true), "arm64 kernels have real 16 KiB pages");
     }
 
     #[test]

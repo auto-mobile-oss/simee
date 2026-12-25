@@ -64,8 +64,60 @@ pub mod capset {
     /// Vulkan driver rounds host-visible allocations and sub-allocates mappings in them.
     pub const GUEST_PAGE: u32 = 4096;
 
+    /// The byte offset of `blobAlignment` in capset `id`; the GLES and composer ones have only
+    /// `protocolVersion`, `ringSize` and `bufferSize` before it.
+    fn blob_alignment(id: u32) -> Option<usize> {
+        match id {
+            GFXSTREAM_VULKAN => Some(VULKAN_BLOB_ALIGNMENT),
+            GFXSTREAM_GLES | GFXSTREAM_COMPOSER => Some(12),
+            _ => None,
+        }
+    }
+
+    /// The pages a guest maps blobs in, which the renderer can't know.
+    ///
+    /// x86_64 has no 16 KiB pages: Android's 16 KiB images run a 4 KiB kernel that emulates them
+    /// (`page_shift=14` on its command line). `mmap` rounds its length to 16 KiB there, while
+    /// virtio-gpu rounds a blob to 4 KiB and refuses (`EINVAL`) a mapping longer than the blob. So
+    /// every blob the guest maps must be whole 16 KiB pages, and the guest's driver sizes them by
+    /// `blobAlignment`: the first, a ring of 12 KiB and its 1 MiB buffer, isn't by itself (#4968).
+    /// Mesa takes the larger of that and the guest's page since September 2025 (943ac0828044),
+    /// which API 36's image predates.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct GuestPages {
+        /// The page size, in bytes, that programs in the guest see.
+        pub size: u32,
+        /// The driver places a mapping at the start of its blob, whatever the blob's alignment, so
+        /// deferred mapping works with one over 4 KiB. Android 15's cuts 4 KiB pages from the
+        /// blob's end (`SubAllocator` in `HostVisibleMemoryVirtualization.cpp`), away from where
+        /// the GPU has the memory (see [`for_guest`]); Android 16's starts at 0 (`u_mm`).
+        pub maps_at_start: bool,
+    }
+
+    impl Default for GuestPages {
+        fn default() -> GuestPages {
+            GuestPages { size: GUEST_PAGE, maps_at_start: true }
+        }
+    }
+
+    impl GuestPages {
+        /// The pages of an x86_64 Android image of API level `api` (none: unknown) whose kernel
+        /// starts with `cmdline`. As the kernel does, takes the last `page_shift` and only 13 to 16.
+        pub fn of_x86_64(cmdline: &str, api: Option<u32>) -> GuestPages {
+            let shift = cmdline.split_ascii_whitespace().filter_map(|w| w.strip_prefix("page_shift=")).next_back();
+            match shift.and_then(|v| v.parse::<u32>().ok()) {
+                Some(shift @ 13..=16) => GuestPages { size: 1 << shift, maps_at_start: api.is_some_and(|api| api >= 36) },
+                _ => GuestPages::default(),
+            }
+        }
+    }
+
     /// The capset `id` the renderer filled (`caps`), changed to what the guest should see, for a
     /// VMM that can map blobs into the guest at offsets aligned to `map_page` bytes.
+    ///
+    /// A guest that emulates pages over 4 KiB (`pages`) gets `blobAlignment` raised to its page in
+    /// every capset, and `deferredMapping` cleared if its driver can't have both ([`GuestPages`]).
+    /// The rest is for guests whose kernel's own page is what their programs see.
     ///
     /// The Vulkan capset's `blobAlignment` is the host's page size: 16 KiB on Apple silicon. The
     /// guest driver's deferred mapping path (`deferredMapping`) allocates each host-visible
@@ -85,12 +137,18 @@ pub mod capset {
     /// so binds carry the sub-allocation's offset, at about 46 MB more graphics memory per idle
     /// phone. Stock's guests reach host memory through the address space device and never see
     /// this capset.
-    pub fn for_guest(id: u32, caps: &mut [u8], map_page: u32) {
-        if id != GFXSTREAM_VULKAN || caps.len() < VULKAN_BLOB_ALIGNMENT + 4 {
+    pub fn for_guest(id: u32, caps: &mut [u8], map_page: u32, pages: GuestPages) {
+        let Some(alignment) = blob_alignment(id).filter(|at| caps.len() >= at + 4) else { return };
+        let field = |caps: &[u8], at: usize| u32::from_le_bytes([caps[at], caps[at + 1], caps[at + 2], caps[at + 3]]);
+        if pages.size > GUEST_PAGE {
+            let raised = field(caps, alignment).max(pages.size);
+            caps[alignment..alignment + 4].copy_from_slice(&raised.to_le_bytes());
+            if id == GFXSTREAM_VULKAN && !pages.maps_at_start {
+                caps[VULKAN_DEFERRED_MAPPING..VULKAN_DEFERRED_MAPPING + 4].fill(0);
+            }
             return;
         }
-        let field = |caps: &[u8], at: usize| u32::from_le_bytes([caps[at], caps[at + 1], caps[at + 2], caps[at + 3]]);
-        if field(caps, VULKAN_BLOB_ALIGNMENT) <= GUEST_PAGE {
+        if id != GFXSTREAM_VULKAN || field(caps, VULKAN_BLOB_ALIGNMENT) <= GUEST_PAGE {
             return;
         }
         let (at, value) = if map_page <= GUEST_PAGE { (VULKAN_BLOB_ALIGNMENT, GUEST_PAGE) } else { (VULKAN_DEFERRED_MAPPING, 0) };
@@ -683,13 +741,13 @@ impl Renderer {
     }
 
     /// Capability set `id` at `version`, as the guest should see it from a VMM that maps blobs
-    /// at offsets aligned to `map_page` bytes ([`capset::for_guest`]).
-    pub fn capset(&self, id: u32, version: u32, map_page: u32) -> Vec<u8> {
+    /// at offsets aligned to `map_page` bytes, with `pages` in the guest ([`capset::for_guest`]).
+    pub fn capset(&self, id: u32, version: u32, map_page: u32, pages: capset::GuestPages) -> Vec<u8> {
         let Some((_, size)) = self.capset_info(id) else { return Vec::new() };
         let mut buf = vec![0u8; size as usize];
         // SAFETY: buf has exactly the size the renderer reported for this capset.
         unsafe { (self.api.fill_caps)(id, version, buf.as_mut_ptr().cast()) };
-        capset::for_guest(id, &mut buf, map_page);
+        capset::for_guest(id, &mut buf, map_page, pages);
         buf
     }
 
@@ -2143,14 +2201,14 @@ mod tests {
         // Apple silicon on macOS 26: blobAlignment is the host's 16 KiB page, and the VM's 4 KiB
         // stage-2 granule maps blobs at guest-page offsets (#1133, #1260).
         let mut caps = vulkan_caps(1, 16384);
-        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, capset::GuestPages::default());
         assert_eq!(caps, vulkan_caps(1, 4096), "only blobAlignment changes");
     }
 
     #[test]
     fn the_rewritten_blob_alignment_is_the_guest_page() {
         let mut caps = vulkan_caps(1, 65536);
-        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, capset::GuestPages::default());
         assert_eq!(u32::from_le_bytes([caps[20], caps[21], caps[22], caps[23]]), capset::GUEST_PAGE);
         assert_eq!(capset::GUEST_PAGE, 4096, "the guest driver sub-allocates in 4 KiB pages");
     }
@@ -2160,23 +2218,72 @@ mod tests {
         // A 16 KiB granule (before macOS 26) can't map a blob at a 4 KiB offset, so the guest
         // takes the pooled non-deferred path (#1215).
         let mut caps = vulkan_caps(1, 16384);
-        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 16384);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 16384, capset::GuestPages::default());
         assert_eq!(caps, vulkan_caps(0, 16384), "only deferredMapping changes");
+    }
+
+    /// x86_64's 16 KiB images (#4968). The first blob a guest maps is a ring and its buffer, sized
+    /// as Mesa does, and `mmap` asks for whole 16 KiB pages of it.
+    #[test]
+    fn a_guest_that_emulates_16k_pages_maps_blobs_in_them() {
+        let pages = capset::GuestPages::of_x86_64("bootconfig page_shift=14", Some(36));
+        let ring_blob = |alignment: u32| (12288 + 1_048_576u32).next_multiple_of(alignment);
+        assert_ne!(ring_blob(4096) % pages.size, 0, "what the guest's kernel refused to map");
+
+        let mut caps = vulkan_caps(1, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, pages);
+        assert_eq!(caps, vulkan_caps(1, 16384), "only blobAlignment changes");
+        assert_eq!(ring_blob(16384) % pages.size, 0);
+
+        for id in [capset::GFXSTREAM_GLES, capset::GFXSTREAM_COMPOSER] {
+            let layout = |alignment: u32| -> Vec<u8> { [1u32, 12288, 1_048_576, alignment].iter().flat_map(|v| v.to_le_bytes()).collect() };
+            let mut caps = layout(4096);
+            capset::for_guest(id, &mut caps, 4096, pages);
+            assert_eq!(caps, layout(16384), "capset {id}");
+            let mut short = vec![1u8; 15];
+            capset::for_guest(id, &mut short, 4096, pages);
+            assert_eq!(short, vec![1u8; 15]);
+        }
+
+        let mut coarser = vulkan_caps(1, 65536);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut coarser, 4096, pages);
+        assert_eq!(coarser, vulkan_caps(1, 65536), "never lowered");
+    }
+
+    /// Android 15's driver writes a small allocation 12 KiB past where the GPU reads it when its
+    /// blob is 16 KiB and mapped late, as on a 16 KiB host (#1133).
+    #[test]
+    fn android_15_with_16k_pages_maps_pooled_blocks() {
+        let pages = capset::GuestPages::of_x86_64("page_shift=14", Some(35));
+        let mut caps = vulkan_caps(1, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096, pages);
+        assert_eq!(caps, vulkan_caps(0, 16384));
+    }
+
+    #[test]
+    fn the_kernel_command_line_says_which_pages_the_guest_has() {
+        let size = |cmdline| capset::GuestPages::of_x86_64(cmdline, Some(36)).size;
+        assert_eq!(size("8250.nr_uarts=1 clocksource=pit page_shift=14"), 16384);
+        assert_eq!(size("page_shift=14 page_shift=13"), 8192, "the last one counts");
+        for none in ["", "bootconfig", "page_shift", "page_shift=", "page_shift=12", "page_shift=40", "page_shift=x", "xpage_shift=14"] {
+            assert_eq!(capset::GuestPages::of_x86_64(none, Some(35)), capset::GuestPages::default(), "{none}");
+        }
+        assert!(!capset::GuestPages::of_x86_64("page_shift=14", None).maps_at_start, "an unknown image takes the way every driver can");
     }
 
     #[test]
     fn a_4k_host_and_other_capsets_pass_through() {
         for page in [4096, 16384] {
             let mut caps = vulkan_caps(1, 4096);
-            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, page);
+            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, page, capset::GuestPages::default());
             assert_eq!(caps, vulkan_caps(1, 4096));
             // The GLES capset has its own layout (blobAlignment is its fourth field).
             let mut gles = vulkan_caps(1, 16384);
-            capset::for_guest(capset::GFXSTREAM_GLES, &mut gles, page);
+            capset::for_guest(capset::GFXSTREAM_GLES, &mut gles, page, capset::GuestPages::default());
             assert_eq!(gles, vulkan_caps(1, 16384));
             // A capset too short to hold the fields is left alone.
             let mut short = vec![1u8; 20];
-            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut short, page);
+            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut short, page, capset::GuestPages::default());
             assert_eq!(short, vec![1u8; 20]);
         }
     }
