@@ -158,6 +158,8 @@ impl Env for Machine {
     /// Nothing is cached.
     fn flush(&mut self, _: &CpuState, _: Flush) {}
 
+    fn set_tsc_offset(&mut self, _: u64) {}
+
     fn tsc(&mut self) -> u64 {
         0
     }
