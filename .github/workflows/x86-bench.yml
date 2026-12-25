@@ -18,6 +18,8 @@ name: x86 bench
 #   references: qemu qemu4   patched QEMU with one and four vCPUs; also `kvm` and `kvm4`, or `none`
 #   counts: yes              `profile` leaves out the counted boot, `waits` also the profile and keeps the boot that traces what
 #                            vCPUs sleep for, `no` leaves out all of them
+#   first: no                `yes` also boots each from a disk that nothing has booted from, before the others, which start from one that
+#                            KVM has booted from once; the artifact `x86-bench-first` has their table while the others still run
 #   with: work/4830-seam     merged into a ref that has no `hv/soft_x86.rs`; a conflict fails the build
 #   cpu: soft                `kvm` boots the refs as they are with KVM
 #
@@ -116,7 +118,7 @@ jobs:
   boot:
     needs: [plan, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 270
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       ARMS: ${{ needs.plan.outputs.arms }}
@@ -153,6 +155,14 @@ jobs:
           bins/a/timed -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden
           bins/a/timed -provision-renderer
           "$ANDROID_HOME/platform-tools/adb" start-server
+      - name: First boots
+        if: fromJSON(env.SETTINGS).first == 'yes'
+        run: python3 -I .github/x86-bench.py first
+      - if: fromJSON(env.SETTINGS).first == 'yes'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-bench-first
+          path: out/first.md
       - name: Boots
         run: python3 -I .github/x86-bench.py boot
       - if: ${{ !cancelled() }}
