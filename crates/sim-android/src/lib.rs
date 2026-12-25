@@ -2719,6 +2719,14 @@ impl Device {
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
     }
 
+    /// Takes the simulated location away: the receiver has no fix until the next one. simee's
+    /// emulator only (the stock console can set a fix, not forget it).
+    pub fn clear_location(&self) -> Result<(), String> {
+        self.console(&["geo clear".to_owned()])
+            .map(drop)
+            .map_err(|e| format!("the location can't be cleared here (simee's own emulator can, from this version on): {e}"))
+    }
+
     /// Rotates the device 90° clockwise (the virtual accelerometer) and reports what the guest
     /// did: its display's rotation once it turned, or after [`ROTATE_SETTLE`] without turning,
     /// with why it stayed (the app in front pins its orientation or keeps to one axis, auto-rotate

@@ -1715,7 +1715,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          it holds first. iOS: a simulator never locks itself, so nothing \
          changes: {on: true, changed: false, prior: null, note}",
     ),
-    ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
+    (
+        "location",
+        "device, latitude | clear, longitude?; iOS: set?",
+        "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
+         (simee's emulator; the stock console can't), and an app can still read the last known one",
+    ),
     (
         "location_route",
         "device, action?(start|pause|resume|stop|status), gpx? | kml? | points?, speed? | timestamps?, rate?, loop?, interval_ms?, wait?; iOS: set?",
@@ -1851,6 +1856,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the same `getprop` over simee's own adb client, for devices simee's emu runs (auto runs stock on a stock emulator). \
          Not on iOS",
     ),
+    (
+        "setprop",
+        "device, key, value, backend?(auto|native|stock)",
+        "Set one of Android's system properties and read it back: {key, value, prior (null: it had none), commands}. value is a string, a number \
+         or a boolean of at most 91 bytes; \"\" clears it. As the shell, else as root (an image with `su 0` or a root adbd), since most \
+         names outside debug. are refused to the shell. ro. names are read-only and ctl. ones act instead of holding a value: both are refused. \
+         A leased device's change is put back by journal_revert. backend as getprop's. Not on iOS",
+    ),
     // A Wear OS watch's ambient mode and surfaces (#2523).
     (
         "wear",
@@ -1916,9 +1929,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "clock",
-        "device, time_s?, offset_s?, backend?(auto|native|stock)",
+        "device, time_s?, offset_s?, host?, backend?(auto|native|stock)",
         "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from \
-         what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, \
+         what the guest reads now, host: true puts it back on the host's time (one of the three). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, \
          commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` \
          (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. Native (API 30+, which \
          auto prefers) is simee's guest agent: it reads the clock and zone in the guest and sets the time through the alarm \
@@ -2006,11 +2019,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screen_lock",
-        "device, pin?, password?, none?, old?, backend?(auto|native|stock)",
-        "Android's screen lock (#2473): set a PIN (digits, 4+) or a password (printable ASCII, 4+), or clear the lock with \
-         none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or \
+        "device, pin?, password?, pattern?, none?, old?, backend?(auto|native|stock)",
+        "Android's screen lock (#2473): set a PIN (digits, 4+), a password (printable ASCII, 4+) or a pattern (4 to 9 different digits, the dots 1-9 it joins, row by row), or clear the lock with \
+         none: true; exactly one of the four. old is the credential in force now, which the framework needs to change or \
          clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is \
-         never logged or echoed, and `commands` shows it as ***. A set credential is kept in memory for this serve session (never on disk): old may then be left out (#3614). Returns {lock: pin|password|none, commands, backend_used}. \
+         never logged or echoed, and `commands` shows it as ***. A set credential is kept in memory for this serve session (never on disk): old may then be left out (#3614). Returns {lock: pin|password|pattern|none, commands, backend_used}. \
          backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
     ),
     (
@@ -2064,10 +2077,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "locale",
-        "device, setting(language|locale|app_language|time_zone|rtl), value?, reset?, bundle_id?; iOS: set?",
+        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
         "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas \
          between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an \
-         IANA name) or forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's), each \
+         IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each \
          read back: returns {setting, value, bundle_id?, commands, restarted, restart_ms?, note}. iOS: AppleLanguages and \
          AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device \
          launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to \
@@ -3038,9 +3051,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|package_disable|package_hide|selinux_permissive|readonly_data|memory_pressure|hibernate|kill_profile|reset), \
          on?, bundle_id?, pid?, bucket?(active|working_set|frequent|rare|restricted), \
          status?(none|light|moderate|severe|critical|emergency|shutdown), \
-         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
+         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, light?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
         "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle \
-         force-idle deep`, off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket, read back: `bucket` is the one in effect, `requested` the one asked for, and a `note` says when Android kept another, as API 35 does for system apps and restricted; off puts back the one it \
+         force-idle deep`, or light with light: true; off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket, read back: `bucket` is the one in effect, `requested` the one asked for, and a `note` says when Android kept another, as API 35 does for system apps and restricted; off puts back the one it \
          had, and leaves an app simee never set alone), inactive (`am set-inactive`, read back as `inactive`, with a `note` when Android keeps the app active), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
          restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), \
          always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at \
@@ -4067,6 +4080,7 @@ const ANDROID_ONLY: &[&str] = &[
     // Users and system properties (#2474).
     "users",
     "getprop",
+    "setprop",
     // Home-screen widgets (#3050).
     "widgets",
     // Tasks and their windowing modes (#2483).
@@ -9885,6 +9899,8 @@ pub(crate) mod tests {
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Pixels: an element would be read through the UI reader (by_selector_tests.rs does, on a fake screen).
             "tap" => vec![("x", json!(1)), ("y", json!(1))],
+            // `latitude | clear`, and a latitude goes with its longitude.
+            "location" => vec![("latitude", json!(1)), ("longitude", json!(1))],
             "scroll" => vec![("x", json!(1)), ("y", json!(1)), ("dy", json!(9))],
             "swipe" => vec![("x1", json!(1)), ("y1", json!(1)), ("x2", json!(1)), ("y2", json!(9)), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
