@@ -35,6 +35,14 @@ public class Hello {
       System.gc();
     }
     System.out.println("large arrays " + (stale == 0 ? "ok" : "WRONG: " + stale + " bytes not zero"));
+    // The security providers: conscrypt's native code for the digest and the random numbers,
+    // Bouncy Castle for the key store Android defaults to.
+    String sha = String.format("%064x", new java.math.BigInteger(1, java.security.MessageDigest.getInstance("SHA-256").digest(text)));
+    java.security.KeyStore keys = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+    keys.load(null);
+    boolean random = !java.util.UUID.randomUUID().equals(java.util.UUID.randomUUID());
+    java.nio.file.Files.delete(java.nio.file.Files.createTempDirectory("smoke"));
+    System.out.println("security " + (sha.equals("c41293fa608bc1dd0134c73bbb4c97aaf2ef43b3c4ad582fd33423b646f6617f") && random && keys.size() == 0 ? "ok" : "WRONG: " + sha + " " + random));
     // A timed wait is a futex with a timeout, which macOS has under another name (shims/darwin).
     Object lock = new Object();
     t0 = System.nanoTime();
