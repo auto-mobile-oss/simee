@@ -3,10 +3,13 @@
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
-use std::sync::atomic::{AtomicU64, fence};
+use std::sync::atomic::{AtomicU32, AtomicU64, fence};
 
 /// Pages a chunk: 2 MiB of RAM.
 const CHUNK: usize = 512;
+
+/// Counters of [`Lines::begin_store`]. Pages that share one only refuse each other's blocks now and then.
+const STORING: usize = 64;
 
 #[derive(Debug)]
 struct Chunk {
@@ -29,12 +32,18 @@ pub struct Lines {
     chunks: Box<[OnceLock<Box<Chunk>>]>,
     /// How often [`Lines::keep`] ran, in any page.
     kept: AtomicU64,
+    /// Stores that are being made without a write tag, by page number.
+    storing: [AtomicU32; STORING],
 }
 
 impl Lines {
     /// For RAM that ends below page `pages`.
     pub fn new(pages: usize) -> Lines {
-        Lines { chunks: (0..pages.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect(), kept: AtomicU64::new(0) }
+        Lines {
+            chunks: (0..pages.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect(),
+            kept: AtomicU64::new(0),
+            storing: [const { AtomicU32::new(0) }; STORING],
+        }
     }
 
     /// `None` past the end of RAM.
@@ -81,6 +90,27 @@ impl Lines {
     pub fn get_after_store(&self, frame: u64) -> u64 {
         fence(SeqCst);
         self.get(frame)
+    }
+
+    fn storing(&self, frame: u64) -> &AtomicU32 {
+        &self.storing[(frame / 4096) as usize % STORING]
+    }
+
+    /// Before a slow store to the page first reads its marks. The fence pairs with the one in [`Lines::mark`]: the translator marks, then
+    /// asks [`Lines::is_being_stored_to`]; the store says so here, then reads the marks. One of them sees the other, or both do.
+    pub fn begin_store(&self, frame: u64) {
+        self.storing(frame).fetch_add(1, SeqCst);
+        fence(SeqCst);
+    }
+
+    /// After the store has read the marks again. Release: who no longer sees it sees what it removed.
+    pub fn end_store(&self, frame: u64) {
+        self.storing(frame).fetch_sub(1, Release);
+    }
+
+    /// Whether a slow store to the page is under way, for all that who marked it can tell.
+    pub fn is_being_stored_to(&self, frame: u64) -> bool {
+        self.storing(frame).load(Acquire) != 0
     }
 
     /// See [`crate::Cache::allow_writes`].

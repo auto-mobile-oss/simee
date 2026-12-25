@@ -561,14 +561,18 @@ fn return_far<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
         return Ok(());
     }
     let rip = target(s, &cs, offset, 0)?;
-    // What it frees wraps at the old stack's width. The pointer wraps at the new code's, which may be 64-bit code
-    // that a 16-bit stack returns to.
-    let freed = (2 * size as u64).wrapping_add(room) & mask(stack.width);
+    return_same(s, cs, rip, (2 * size as u64).wrapping_add(room));
+    Ok(())
+}
+
+/// The end of a far return to the same level. What it frees wraps at the old stack's width, the pointer at the new
+/// code's, which may be 64-bit code that a 16-bit stack returns to.
+pub(crate) fn return_same(s: &mut CpuState, cs: Segment, rip: u64, freed: u64) {
+    let freed = freed & mask(Stack::of(s).width);
     enter(s, cs, rip);
     let mut stack = Stack::of(s);
     stack.skip(freed);
     stack.commit(s);
-    Ok(())
 }
 
 /// Where a pseudo-descriptor's base is, and its size there: the limit's two bytes come first.
