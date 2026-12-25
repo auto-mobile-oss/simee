@@ -156,7 +156,7 @@ impl Vector {
             let len = memory.len();
             memory.copy_from_slice(&frame.memory[..len]);
         }
-        if matches!(insn.op(), Op::Pcmpestri | Op::Pcmpistri) {
+        if matches!(insn.op(), Op::Pcmpestri | Op::Pcmpestri64 | Op::Pcmpistri) {
             s.gpr[1] = frame.rcx & 0xffff_ffff;
         }
         // A general register that is the destination; 32 bits clear the rest (SDM volume 1, 3.4.1.1).
