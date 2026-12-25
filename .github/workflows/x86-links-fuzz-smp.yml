@@ -1,0 +1,40 @@
+name: x86 links fuzz smp
+
+# For this branch alone, and dropped before its last commit: the random invalidations (crates/emu-x86soft/tests/invalidate.rs).
+on:
+  push:
+    branches: [work/x86-links-fuzz-smp]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-links-fuzz-smp
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'; nproc
+      - run: cargo test --locked -p simee-emu-x86soft --test invalidate -- --nocapture
+      - name: Many seeds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: SIMEE_X86_INVALIDATE_SEEDS=1000 cargo test --locked --release -p simee-emu-x86soft --test invalidate -- --nocapture
+      - name: Lint
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --all --check
+          cargo clippy --locked -p simee-emu-x86soft --all-targets -- -D warnings
