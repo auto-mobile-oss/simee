@@ -368,11 +368,12 @@ impl Touches {
                 args["hold_ms"] = json!(g.duration_ms());
                 call("tap", args)
             }
-            Kind::Swipe | Kind::Drag => call(
-                "swipe",
-                json!({"x1": g.from.0, "y1": g.from.1, "x2": g.to.0, "y2": g.to.1, "duration_ms": g.duration_ms().max(1)}),
-            ),
-            Kind::Pinch => call("pinch", json!({"direction": if g.distance_px < 0.0 { "in" } else { "out" }, "duration_ms": g.duration_ms().max(1)})),
+            Kind::Swipe | Kind::Drag => {
+                call("swipe", json!({"x1": g.from.0, "y1": g.from.1, "x2": g.to.0, "y2": g.to.1, "duration_ms": g.duration_ms().max(1)}))
+            }
+            Kind::Pinch => {
+                call("pinch", json!({"direction": if g.distance_px < 0.0 { "in" } else { "out" }, "duration_ms": g.duration_ms().max(1)}))
+            }
             Kind::TwoFingerTap | Kind::TwoFingerDrag | Kind::MultiTouch => {
                 Done::Left(format!("a {} isn't recorded: a plan has no step for it", g.kind.as_str().replace('_', " ")))
             }

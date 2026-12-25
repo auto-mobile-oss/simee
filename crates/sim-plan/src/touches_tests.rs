@@ -33,36 +33,58 @@ fn el(key: &str, role: &str, bounds: Value, more: Value) -> Value {
 /// field holding `name`, a password field and, with `keyboard`, a keyboard with a Done key.
 fn screen_at(uptime: u64, name: &str, focus: &str, keyboard: bool) -> ObserveFrame {
     let field = |key: &str, y, value: &str, flag: &str| {
-        el(key, "text_field", b(0, y, 400, 50), json!({"value": value, "identifier": format!("app:id/{key}"), "actions": ["click"], "focused": focus == key,
-            "native": {"class": "android.widget.EditText", "flags": ["visible_to_user", "enabled", "editable", flag]}}))
+        el(
+            key,
+            "text_field",
+            b(0, y, 400, 50),
+            json!({"value": value, "identifier": format!("app:id/{key}"), "actions": ["click"], "focused": focus == key,
+            "native": {"class": "android.widget.EditText", "flags": ["visible_to_user", "enabled", "editable", flag]}}),
+        )
     };
-    let app = el("root", "group", b(0, 0, 400, 800), json!({"children": [
-        el("save", "button", b(0, 0, 200, 50), json!({"actions": ["click"], "children": [
-            el("t", "text", b(50, 0, 100, 50), json!({"label": "Save"})),
-        ]})),
-        el("canvas", "group", b(200, 0, 200, 50), json!({"actions": ["click"]})),
-        el("c2", "group", b(200, 60, 200, 30), json!({"actions": ["click"]})),
-        field("name", 100, name, "x"),
-        field("secret", 200, "••", "password"),
-    ]}));
+    let app = el(
+        "root",
+        "group",
+        b(0, 0, 400, 800),
+        json!({"children": [
+            el("save", "button", b(0, 0, 200, 50), json!({"actions": ["click"], "children": [
+                el("t", "text", b(50, 0, 100, 50), json!({"label": "Save"})),
+            ]})),
+            el("canvas", "group", b(200, 0, 200, 50), json!({"actions": ["click"]})),
+            el("c2", "group", b(200, 60, 200, 30), json!({"actions": ["click"]})),
+            field("name", 100, name, "x"),
+            field("secret", 200, "••", "password"),
+        ]}),
+    );
     let window = |id: i64, kind: &str, layer: i64, bounds: Value, root: Value| {
         json!({"id": id, "kind": kind, "app": "app", "bounds": bounds, "display": 0, "layer": layer, "active": layer == 0,
             "focused": layer == 0, "pip": false, "hash": "0", "root": root})
     };
     let mut windows = vec![window(1, "app", 0, b(0, 0, 400, 800), app)];
-    let bar = el("bar", "group", b(0, 750, 400, 50), json!({"children": [
-        el("b", "button", b(0, 750, 100, 50), json!({"identifier": "com.android.systemui:id/back", "label": "Back", "actions": ["click"]})),
-    ]}));
+    let bar = el(
+        "bar",
+        "group",
+        b(0, 750, 400, 50),
+        json!({"children": [
+            el("b", "button", b(0, 750, 100, 50), json!({"identifier": "com.android.systemui:id/back", "label": "Back", "actions": ["click"]})),
+        ]}),
+    );
     windows.insert(0, window(2, "system", 2, b(0, 750, 400, 50), bar));
     if keyboard {
-        let keys = el("keys", "group", b(0, 500, 400, 250), json!({"children": [
-            el("done", "button", b(300, 700, 100, 50), json!({"label": "Done", "actions": ["click"]})),
-        ]}));
+        let keys = el(
+            "keys",
+            "group",
+            b(0, 500, 400, 250),
+            json!({"children": [
+                el("done", "button", b(300, 700, 100, 50), json!({"label": "Done", "actions": ["click"]})),
+            ]}),
+        );
         windows.insert(0, window(3, "keyboard", 3, b(0, 500, 400, 250), keys));
     }
-    ObserveFrame::from_value(&json!({"wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": 1, "captured_ns": 0,
+    ObserveFrame::from_value(
+        &json!({"wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": 1, "captured_ns": 0,
         "device_uptime_ms": uptime, "source": "uiautomation", "read_ms": 1,
-        "displays": [{"id": 0, "width": 400, "height": 800, "scale": 1.0, "rotation": 0}], "windows": windows}))
+        "displays": [{"id": 0, "width": 400, "height": 800, "scale": 1.0, "rotation": 0}], "windows": windows}),
+    )
     .unwrap()
 }
 
