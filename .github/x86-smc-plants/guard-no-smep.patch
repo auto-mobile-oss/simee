@@ -1,0 +1,11 @@
+--- a/crates/emu-x86walk/src/lib.rs
++++ b/crates/emu-x86walk/src/lib.rs
+@@ -328,7 +328,7 @@ pub fn allows(paging: &Paging, page: Page, access: Access) -> bool {
+     }
+     match access.kind {
+         // SMEP: supervisor mode doesn't execute user pages.
+-        Operation::Fetch => !(supervisor && page.user && paging.smep) && !(paging.no_execute && page.no_execute),
++        Operation::Fetch => !(supervisor && page.user && paging.smep && false) && !(paging.no_execute && page.no_execute),
+         Operation::Read => !blocked_by_smap(paging, page, access.by),
+         // Supervisor writes ignore R/W while CR0.WP is 0.
+         Operation::Write => !blocked_by_smap(paging, page, access.by) && (page.writable || (supervisor && !paging.write_protect)),

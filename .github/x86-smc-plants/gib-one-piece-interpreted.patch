@@ -1,0 +1,11 @@
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -126,7 +126,7 @@ impl Tlb {
+         if slot.number == va >> 12 && whose(slot) {
+             *slot = EMPTY;
+         }
+-        if self.large[0] & large_bit(Size::Large, va) == 0 && self.large[1] & large_bit(Size::Huge, va) == 0 {
++        if self.large[0] & large_bit(Size::Large, va) == 0 {
+             return;
+         }
+         // Any piece of a larger page over `va` goes, wherever it is.

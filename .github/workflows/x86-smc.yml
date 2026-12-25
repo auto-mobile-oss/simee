@@ -43,6 +43,11 @@ jobs:
           git diff --quiet && rc=1
           cargo test --locked -p simee-emu-x86soft --lib a_flag_that_is_open && { echo "the check's test finds nothing"; rc=1; }
           exit "${rc:-0}"
+      # How soon each model finds its planted mistake, over many seeds.
+      - if: ${{ !cancelled() }}
+        run: |
+          scripts/tear.sh install
+          SEEDS=30 .github/x86-smc-tear.sh
   coherence:
     if: ${{ !contains(github.event.head_commit.message, '[plants]') && !contains(github.event.head_commit.message, '[tear]') }}
     runs-on: ubuntu-24.04

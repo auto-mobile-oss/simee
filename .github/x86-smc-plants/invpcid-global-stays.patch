@@ -1,0 +1,11 @@
+--- a/crates/emu-x86walk/src/tlb.rs
++++ b/crates/emu-x86walk/src/tlb.rs
+@@ -104,7 +104,7 @@ pub fn invpcid(kind: u64, low: u64, va: u64, cr4: u64, la57: bool) -> Option<Flu
+         return None;
+     }
+     if kind == 2 {
+-        return Some(Flush::All);
++        return Some(Flush::NotGlobal);
+     }
+     if kind == 3 {
+         return Some(Flush::NotGlobal);
