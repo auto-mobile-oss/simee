@@ -93,6 +93,7 @@ use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyEvent, KeyStroke, keys
 use sim_core::paste::{self, Run};
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
+use sim_core::screenshot::Shape;
 use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::xr::XrCommand;
@@ -1537,6 +1538,17 @@ pub struct Rotated {
     pub note: Option<String>,
 }
 
+/// A running device's screen, for a screenshot ([`Device::screenshot_for`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    /// The pixels, which emu may have shrunk.
+    pub frame: Frame,
+    /// The screen's own width and height.
+    pub screen: (u32, u32),
+    /// What is left to do to `frame`.
+    pub shape: Shape,
+}
+
 /// One AVD, running or not.
 #[derive(Clone, Debug)]
 pub struct Device {
@@ -2157,16 +2169,38 @@ impl Device {
     /// when the socket gives none), its screenshot, decoded.
     pub fn screenshot(&self) -> Result<Frame, String> {
         // Asked for at any width, emu sends the frame as it is.
-        if let Some(Ok(frame)) = self.socket_frame(|| u32::MAX) {
-            return Ok(frame);
+        if let Some(Ok(shot)) = self.socket_frame(|| u32::MAX) {
+            return Ok(shot.frame);
         }
         let (_, _, png) = self.screenshot_png()?;
         sim_core::frame::decode_png(&png)
     }
 
+    /// The current screen for a screenshot of `shape`. When the size is a whole factor of the
+    /// screen's, simee's emu shrinks the frame as [`Shape::pixels`] would have, and only the small
+    /// one crosses the socket (#5152).
+    pub fn screenshot_for(&self, shape: &Shape) -> Result<Capture, String> {
+        // The LCD's own size, which the frame answers with unless the screen is turned or folded.
+        let lcd = self.screen_size().ok().filter(|(w, h)| *w > 0 && *h > 0);
+        if let Some((w, factor)) = lcd.and_then(|(w, h)| Some((w, shape.whole_factor(w, h)?)))
+            && let Some(Ok(Capture { frame, screen, .. })) = self.socket_frame(|| w / factor)
+        {
+            let size = (frame.width, frame.height);
+            if size == screen {
+                return Ok(Capture { frame, screen, shape: *shape });
+            }
+            if shape.whole_factor(screen.0, screen.1).is_some() && size == shape.target(screen.0, screen.1) {
+                return Ok(Capture { frame, screen, shape: shape.at_full_size() });
+            }
+        }
+        let frame = self.screenshot()?;
+        let screen = (frame.width, frame.height);
+        Ok(Capture { frame, screen, shape: *shape })
+    }
+
     /// The newest frame off the display socket, shrunk by emu for `max_width` as `hello` asks.
     /// `None` on a device that isn't running under simee's emu.
-    fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Frame, String>> {
+    fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Capture, String>> {
         let avd = self.avd.as_ref().filter(|_| self.running.as_ref().is_some_and(|r| r.simee))?;
         let read = || {
             let mut display = display::Display::connect(&avd.dir)?;
@@ -2175,7 +2209,8 @@ impl Device {
             emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
             display.send(&Input::Hello { max_width: max_width() })?;
             let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
-            Ok(Frame { width: header.width, height: header.height, rgba })
+            let screen = (header.device_width, header.device_height);
+            Ok(Capture { frame: Frame { width: header.width, height: header.height, rgba }, screen, shape: Shape::default() })
         };
         Some(read())
     }
@@ -2220,7 +2255,7 @@ impl Device {
         self.running()?;
         let width = || sim_core::pixels::hello_width_for(self.layout_size().unwrap_or((1080, 2400)), long_edge);
         if let Some(frame) = self.socket_frame(width) {
-            return Ok(sim_core::thumbnail::shrink(&frame?, long_edge));
+            return Ok(sim_core::thumbnail::shrink(&frame?.frame, long_edge));
         }
         let (_, _, png) = self.screenshot_png()?;
         Ok(sim_core::thumbnail::shrink(&sim_core::frame::decode_png(&png)?, long_edge))
@@ -4654,6 +4689,31 @@ mod tests {
         // The stock fake's 2x1 screenshot, already under the long edge.
         let t = d.thumbnail(240).expect("thumbnail");
         assert_eq!((t.width, t.height, t.rgba[0]), (2, 1, 9));
+    }
+
+    /// #5152: emu shrinks the frame of a screenshot whose size is a whole factor of the screen's, and
+    /// what it sends is taken only when it is what the shape would have made.
+    #[test]
+    fn a_half_size_screenshot_is_shrunk_by_emu() {
+        let f = fixture("half");
+        f.android.create("half", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let fake = fake_emulator(&f.android, "half");
+        let d = f.android.device("half").expect("running");
+        assert_eq!(d.screen_size(), Ok((720, 1280)));
+        let scaled = |scale: f64| Shape::new(Some(scale), None, Some("jpeg"), None).expect("shape");
+        let shot = |shape: Shape| {
+            let Capture { frame, screen, shape: left } = d.screenshot_for(&shape).expect("screenshot");
+            assert_eq!(screen, (4, 2), "the screen's own size");
+            (frame.width, frame.height, left)
+        };
+        assert_eq!(shot(scaled(0.5)), (2, 1, scaled(0.5).at_full_size()), "nothing left but the format");
+        // This emulator doesn't shrink by 8: its whole frame is shaped here.
+        assert_eq!(shot(scaled(0.125)), (4, 2, scaled(0.125)));
+        // A 1x1 frame is no whole factor of 4x2 (a turned screen's would not be either): asked again.
+        assert_eq!(shot(scaled(0.25)), (4, 2, scaled(0.25)));
+        // No whole factor of the LCD: the whole frame from the start.
+        assert_eq!(shot(scaled(0.3)), (4, 2, scaled(0.3)));
+        assert_eq!(wait_for(&fake.display, 5), ["hello 360", "hello 90", "hello 180", "hello 4294967295", "hello 4294967295"]);
     }
 
     /// A fake `adb` whose `dumpsys window displays` answers `before` the first time and `after`
