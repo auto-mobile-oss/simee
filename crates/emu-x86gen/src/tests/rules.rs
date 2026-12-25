@@ -127,7 +127,8 @@ pub fn check(unit: &Unit, key: &Key) {
                         area::stub::INTERPRET,
                         area::stub::EXIT,
                         area::stub::X87,
-                        area::stub::STRING
+                        area::stub::STRING,
+                        area::stub::COMPARE
                     ]
                     .contains(&s)),
                     "a call of something else at {:#x}",
