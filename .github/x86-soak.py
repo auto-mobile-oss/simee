@@ -188,7 +188,7 @@ def commands(run):
     for part in run["parts"]:
         much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots", "tries") if unit in part)
         much += ["--most", str(part["most"]), "--wait", str(part["wait"]), "--sleepers", "bin/sleepers"] if "most" in part else []
-        shape, cpus, ref = {k: str(run[k]) for k in ("image", "cores", "memory", "shard")}, *ARM.fullmatch(part["arm"]).group(4, 6)
+        shape, cpus, ref = {k: str(run[k]) for k in ("image", "cores", "memory", "shard")}, *ARM.fullmatch(part["arm"]).group(4, 7)
         if cpus:
             shape["cores"] = cpus[1]
         much += ["--crash"] if run.get("crash") and part["arm"] == "soft" else []
