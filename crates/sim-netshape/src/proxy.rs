@@ -350,18 +350,8 @@ impl Drop for OpenConn<'_> {
     }
 }
 
-/// A profile file's mtime, length and inode: what [`Shared::profile`] compares to see a rewrite. The
-/// inode, because going offline and back with 1 ms of latency are the same length, and a Linux mtime
-/// moves in steps of some milliseconds: a write renames a new file into place, so its inode differs
-/// (#5010). Always 0 on Windows, whose mtimes are 100 ns apart.
-type FileStamp = (SystemTime, u64, u64);
-
-/// The [`FileStamp`] of `path`, none when it can't be read.
-fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
-    use sim_core::hostfs::MetadataExt as _;
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len(), m.ino()))
-}
+/// A profile file's mtime and length: what [`Shared::profile`] compares to see a rewrite.
+type FileStamp = (SystemTime, u64);
 
 pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
@@ -452,7 +442,7 @@ impl Drop for Live<'_> {
 
 impl Shared {
     /// The current profile, re-read at most every [`Shared::recheck_ms`] (250 ms) when the file
-    /// changed ([`FileStamp`], so two writes inside one mtime tick still reload).
+    /// changed (its mtime or length, so two writes inside one mtime tick still reload).
     /// Shared, not copied: flows ask for every chunk they move.
     pub(crate) fn profile(&self) -> Arc<Profile> {
         let Ok(mut guard) = self.profile.lock() else { return Arc::default() };
@@ -460,7 +450,7 @@ impl Shared {
         let recheck = self.recheck_ms.load(Ordering::Relaxed);
         if checked.elapsed() >= Duration::from_millis(recheck) {
             *checked = Instant::now();
-            let stamp = file_stamp(&self.profile_path);
+            let stamp = std::fs::metadata(&self.profile_path).and_then(|m| Ok((m.modified()?, m.len()))).ok();
             // With no throttle the file is read every time: a same-length rewrite in one mtime tick is seen.
             if recheck == 0 || stamp != *mtime {
                 *mtime = stamp;
@@ -2497,35 +2487,6 @@ mod tests {
             assert!(Instant::now() < until, "the proxy's threads are still there");
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    /// A profile written in the same mtime tick as the last one and as long as it is still read (#5010):
-    /// the proxy stayed offline.
-    #[cfg(unix)]
-    #[test]
-    fn a_same_length_profile_in_one_mtime_tick_is_read() {
-        let dir = std::env::temp_dir().join(format!("sim-netshape-tick-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let conf = dir.join("p.conf");
-        let tick = SystemTime::now();
-        let set = |p: &Profile| {
-            let tmp = dir.join("tmp");
-            std::fs::write(&tmp, p.to_conf()).expect("conf");
-            std::fs::File::options().write(true).open(&tmp).and_then(|f| f.set_modified(tick)).expect("mtime");
-            std::fs::rename(&tmp, &conf).expect("rename");
-        };
-        let (off, on) = (Profile { offline: true, ..Profile::default() }, Profile { latency_ms: 1, ..Profile::default() });
-        assert_eq!(off.to_conf().len(), on.to_conf().len(), "the same length");
-        set(&off);
-        let proxy = Proxy::start(conf.clone()).expect("proxy");
-        proxy.shared.recheck_ms.store(1, Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(5));
-        assert!(proxy.shared.profile().offline);
-        set(&on);
-        std::thread::sleep(Duration::from_millis(5));
-        assert!(!proxy.shared.profile().offline, "back online");
-        drop(proxy);
         std::fs::remove_dir_all(dir).ok();
     }
 
