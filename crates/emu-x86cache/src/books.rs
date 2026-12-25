@@ -138,6 +138,9 @@ struct Page {
 /// So many pages may have numbers before those without blocks lose theirs.
 const PAGES: usize = 1 << 16;
 
+/// How many pages more than it has to [`Books::clear_out`] looks at.
+const IDLE: usize = 32;
+
 #[derive(Debug)]
 pub struct Books {
     pub regions: Regions,
@@ -174,6 +177,8 @@ pub struct Books {
     told: Vec<u64>,
     /// The next pages of the living blocks that have a [`New::beyond`], by [`BlockId`].
     beyond: HashMap<u64, Packed, BuildHasherDefault<Mix>>,
+    /// Pages that had no block left for their number when one was removed. [`Books::clear_out`] takes it away if that is still so.
+    idle: Vec<(u64, u64)>,
     /// For a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     pub noted: Option<Since>,
@@ -247,6 +252,7 @@ impl Books {
             waiting: Vec::new(),
             told: Vec::new(),
             beyond: HashMap::default(),
+            idle: Vec::new(),
             #[cfg(feature = "tear")]
             noted: None,
         }
@@ -449,8 +455,14 @@ impl Books {
         if r.outer.is_some() {
             self.numbered(key).blocks -= 1;
         }
-        if let Some(next) = self.beyond.remove(&id.0.into()) {
+        let next = self.beyond.remove(&id.0.into());
+        if let Some(next) = next {
             self.numbered(next).blocks -= 1;
+        }
+        for page in [Some(key), next].into_iter().flatten().map(Packed::page) {
+            if self.pages.get(&page).is_some_and(|p| p.blocks == 0) {
+                self.idle.push(page);
+            }
         }
         self.block(b).incoming = NONE;
         self.index.bury(b.region(), b.index());
@@ -540,19 +552,12 @@ impl Books {
         for i in from..self.region[r].blocks.len().min(from.saturating_add(most)) {
             let Record { exits_at, exits, .. } = self.region[r].blocks[i];
             let b = self.indexed(At::new(r, i));
-            let (key, id, alive) = (b.packed(), b.id(), b.is_alive());
+            let (key, alive) = (b.packed(), b.is_alive());
             if alive {
                 if !self.owes(key.frame()) {
                     self.waiting.push(key.frame());
                 }
-                let next = self.beyond.get(&id.0.into()).copied();
                 self.remove(table, At::new(r, i), host);
-                // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
-                for page in [Some(key), next].into_iter().flatten().map(Packed::page) {
-                    if self.pages.get(&page).is_some_and(|p| p.blocks == 0) {
-                        self.pages.remove(&page);
-                    }
-                }
             }
             for e in 0..usize::from(exits) {
                 let e = At::new(r, exits_at as usize + e);
@@ -564,6 +569,14 @@ impl Books {
             }
             // One that made the host panic comes again.
             self.cleared = i + 1;
+        }
+        // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
+        // More than were added above, so that those that stores left behind go too, but not all in one hold.
+        let left = self.idle.len().saturating_sub(most.saturating_mul(2).saturating_add(IDLE));
+        for page in self.idle.drain(left..) {
+            if self.pages.get(&page).is_some_and(|p| p.blocks == 0) {
+                self.pages.remove(&page);
+            }
         }
         self.untold += self.cleared - from;
         self.cleared - from
