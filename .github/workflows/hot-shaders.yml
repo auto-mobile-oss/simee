@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: small solid blocks a row at a time, against the blur build
-  BUILDS: blur=51796829306 blocks=51810626677
+  # The first is what the others are compared with: opaque copies, masks, icons and small solid blocks together, against the blended copies
+  BUILDS: over=51806406809 all=51813157364
   MODE: ""
   ROUNDS: "3"
 
