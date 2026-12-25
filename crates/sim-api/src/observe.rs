@@ -1095,6 +1095,7 @@ fn call_with(
             let automation = automation_arg(p, platform)?;
             let view = view_args(p, platform, "observe")?;
             let scope = crate::part_of_screen::ScopeArgs::of(p)?;
+            let suggest = crate::part_of_screen::suggest_arg(p)?;
             // The resident reader first (#2430). iOS has no stock path: `backend: stock` is
             // answered `unsupported` before anything runs. Android's is `uiautomator dump`
             // (#2432), which `auto` reads when the reader fails.
@@ -1130,6 +1131,9 @@ fn call_with(
                     |(reader, _), ()| reader.observe_stock(device),
                 ),
             )?;
+            // From the frame as it was read: a `view` or a `scope` leaves out what covers a node.
+            let suggested =
+                suggest.map(|n| ObserveFrame::from_value(&frame).map(|f| sim_core::selector::suggest::suggest(&f, n))).transpose()?;
             if let Some(key) = view.view {
                 let api = key.automobile.then(|| reader.api_level(device)).flatten();
                 frame = observe_view::view_of(&frame, key, api)?;
@@ -1139,6 +1143,9 @@ fn call_with(
             }
             if let Some(scope) = scope {
                 scope.apply(&mut frame)?;
+            }
+            if let Some(suggested) = suggested {
+                frame["suggestions"] = Value::Array(suggested);
             }
             Ok(frame)
         }

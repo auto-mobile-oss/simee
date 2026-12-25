@@ -12,3 +12,5 @@ device's states offer it, and `rotary` turns and presses an Android Automotive d
 controller.
 `type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` take
 `system_alerts` as `tap` and `swipe` do, and a device's `system_alert_policy` now applies to them.
+`observe {suggest: N}` adds the N likeliest actions on the screen, best first, each as the `tap` or
+`swipe` that does it (AutoMobile's `identifyInteractions`; `simee observe --suggest N`).

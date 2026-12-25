@@ -1469,6 +1469,25 @@ fn dump_of(label: &str) -> Value {
     f
 }
 
+/// #4785: the suggestions come from the frame as read, and a `scope` cuts the tree beside them.
+#[test]
+fn suggest_adds_the_likeliest_actions_of_the_whole_screen() {
+    let mut fake = Fake::default();
+    let recorded = RECORDED.lines().nth(3).expect("a frame");
+    *fake.screen.lock().expect("lock") = Some(serde_json::from_str(recorded).expect("json"));
+    let all = observe(&mut fake, json!({"suggest": 50}));
+    let list = all["suggestions"].as_array().expect("a list");
+    assert_eq!((&list[0]["type"], &list[0]["label"], &list[0]["method"]), (&json!("toggle"), &json!("Use location"), &json!("tap")));
+    let cut = observe(&mut fake, json!({"suggest": 2, "scope": {"focus": {"text": "See all"}}}));
+    assert_eq!(cut["suggestions"].as_array().expect("a list")[..], list[..2]);
+    assert!(cut["scope"]["nodes_after"].as_u64() < cut["scope"]["nodes_before"].as_u64(), "{}", cut["scope"]);
+    assert!(observe(&mut fake, json!({})).get("suggestions").is_none());
+    for bad in [json!(0), json!(51), json!("5"), json!(true)] {
+        let e = call(&mut fake, Platform::Android, &device("suggest"), "observe", &json!({"suggest": bad})).expect_err("refused");
+        assert!(e.contains("`suggest`") && e.contains("1 to 50"), "{e}");
+    }
+}
+
 #[test]
 fn supplement_reads_a_dump_only_for_a_frame_that_is_short_and_merges_what_the_reader_missed() {
     let mut fake = Fake::default();

@@ -23,6 +23,7 @@ pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, norm
 pub mod scroll_search;
 mod sibling;
 pub mod stable_tap;
+pub mod suggest;
 
 #[cfg(test)]
 mod covered_tests;
