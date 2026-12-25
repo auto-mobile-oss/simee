@@ -13,9 +13,9 @@ use std::ffi::c_int;
 use std::sync::atomic::{AtomicPtr, Ordering, compiler_fence};
 
 use emu_x86cpu::{CpuState, Exception, rflags};
-use emu_x86dec::{Flow, Form, Insn, MAX_LEN, Mode, Model, Op, Operand, Reg, decode};
+use emu_x86dec::{Feature, Flow, Form, Insn, MAX_LEN, Mode, Model, Op, Operand, Reg, decode};
 
-use crate::{CodeMemory, Error, fault};
+use crate::{CodeMemory, Error, fault, sys};
 
 /// Room for the stubs, which start over when it is full.
 const ROOM: u32 = 1 << 16;
@@ -29,9 +29,13 @@ const RET: u8 = 0xc3;
 /// runs, so the two can take turns.
 #[derive(Debug)]
 pub struct Vector {
+    /// What the host was found to have, of what a guest may use.
+    offered: Model,
     code: CodeMemory,
     stubs: HashMap<[u8; STUB], (u32, Form)>,
     next: u32,
+    /// The CPU that serialized last, since the last stub was written. `None` too if that can't be told.
+    serialized: Option<u32>,
 }
 
 /// What a stub works on besides the FXSAVE image. The assembly below knows the layout.
@@ -113,13 +117,20 @@ std::arch::global_asm!(
 /// Whether this CPU has the SHA and AES instructions. Where it does, a guest may be offered them: the decoder's model is
 /// then `Model::ANDROID_SHA_AES`, and CPUID says so after `CpuModel::with_sha_aes`.
 pub fn sha_aes() -> bool {
-    std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("aes")
+    sys::has(Feature::SHA) && sys::has(Feature::AES)
 }
 
 impl Vector {
-    pub fn new() -> Result<Vector, Error> {
+    /// For a guest that is offered `offered`, which every instruction it runs has to be decoded with. An error on a host that
+    /// lacks some of it: the stubs are the guest's own instructions.
+    pub fn new(offered: &Model) -> Result<Vector, Error> {
+        Self::on(offered, sys::has)
+    }
+
+    pub(crate) fn on(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<Vector, Error> {
+        sys::can_run(offered, has)?;
         fault::install()?;
-        Ok(Vector { code: CodeMemory::new(ROOM)?, stubs: HashMap::new(), next: 0 })
+        Ok(Vector { offered: *offered, code: CodeMemory::new(ROOM)?, stubs: HashMap::new(), next: 0, serialized: None })
     }
 
     /// Runs `insn` on `s`, with `memory` as its operand: the contract of `emu_x86interp::Env::vector`.
@@ -140,6 +151,7 @@ impl Vector {
         s.fpu.0[26..28].fill(0);
 
         fault::ready_thread();
+        self.serialize();
         let running = Running { at, trap: Cell::new(-1) };
         RUNNING.with(|r| {
             // The handler runs on this thread, so the compiler is all that has to keep the order.
@@ -178,6 +190,16 @@ impl Vector {
         Ok(())
     }
 
+    /// A stub is written through another address than it runs from, so a serializing instruction has to come between (SDM volume 3A,
+    /// 11.1.3), on the CPU that runs it. After this comes no lock and no system call before the stub: see `CodeMemory::entering`.
+    fn serialize(&mut self) {
+        if self.serialized.is_none() || sys::cpu_number() != self.serialized {
+            sys::serialize();
+            // Only now: see `CodeMemory::entering`.
+            self.serialized = sys::cpu_number();
+        }
+    }
+
     /// The address of the stub for `insn`, and the general register that is EAX in it.
     fn stub(&mut self, insn: &Insn) -> (usize, Option<Reg>) {
         let stub = Stub::new(insn);
@@ -185,7 +207,7 @@ impl Vector {
             assert!(form == insn.form(), "{:?} has {form:?}'s stub", insn.form());
             return (self.code.address(at), stub.general);
         }
-        assert!(stub.is(insn), "no stub for {:?}", insn.form());
+        assert!(stub.is(insn, &self.offered), "no stub for {:?}", insn.form());
         if self.next + STUB as u32 > ROOM {
             self.stubs.clear();
             self.next = 0;
@@ -193,8 +215,7 @@ impl Vector {
         let at = self.next;
         self.next += STUB as u32;
         self.code.write(at, &stub.bytes);
-        // Written through another address than it runs from, so a serializing instruction has to come between (SDM volume 3A, 11.1.3).
-        std::hint::black_box(std::arch::x86_64::__cpuid(0));
+        self.serialized = None;
         self.stubs.insert(stub.bytes, (at, insn.form()));
         (self.code.address(at), stub.general)
     }
@@ -261,9 +282,9 @@ impl Stub {
 
     /// Whether this is `insn` with its operands where [`Vector::run`] puts them, and can't do anything else.
     ///
-    /// SHA and AES pass here on any host. Without them the stub is #UD, so a guest there must not be offered them.
-    fn is(&self, insn: &Insn) -> bool {
-        let Ok(own) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, &self.bytes[..self.len], 0) else { return false };
+    /// An instruction that isn't offered isn't one: the host may not have it.
+    fn is(&self, insn: &Insn, offered: &Model) -> bool {
+        let Ok(own) = decode(offered, Mode::Bits64, &self.bytes[..self.len], 0) else { return false };
         let same = |(own, guest): (Operand, Operand)| match (own, guest) {
             (Operand::Reg(a), Operand::Reg(b)) if b.is_gpr() => a.is_gpr() && a.number() == 0 && a.size() == b.size() && b.size() >= 4,
             (Operand::Reg(a), Operand::Reg(b)) => a == b && (a.is_xmm() || a.is_mm() || a.is_st()),

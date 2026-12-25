@@ -13,14 +13,6 @@ use iced_x86::code_asm::*;
 use rig::*;
 use simee_emu_x86soft::{Clock, End, Engine, Message, tsc_hz};
 
-const APIC: u64 = 0xfee0_0000;
-
-/// Turns the local APIC on.
-fn apic_on(a: &mut CodeAssembler) -> Result<(), IcedError> {
-    a.mov(esi, APIC as u32)?;
-    a.mov(dword_ptr(rsi + 0xf0), 0x1ff)
-}
-
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
     const REAL: u64 = 0x8000;
@@ -67,7 +59,6 @@ fn the_way_from_a_reset_to_long_mode() {
     });
     for engine in engines() {
         let g = Guest::new(engine, &long);
-        g.word(GDT + 0x38, 0x00cf_9b00_0000_ffff);
         g.ram.write(REAL, &real).expect("in RAM");
         g.ram.write(REAL + 0x100, &protected).expect("in RAM");
         let mut s = CpuState::reset(true);
@@ -113,6 +104,52 @@ fn a_page_fault_is_fixed_and_the_instruction_runs_again() {
     });
     // A write to a page that isn't there; then the entry has its accessed and dirty bits.
     assert_eq!(ran.said, [2, MISSING as u32 + 0x123, 0x456c, MISSING as u32 | 0x63]);
+}
+
+/// SDM volume 2B, "POPF/POPFD/POPFQ", in 64-bit mode at privilege level 0: every flag but VM, VIF and VIP comes from the stack, RF is
+/// cleared, and the bits without a name stay.
+#[test]
+fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instruction() {
+    const TF: u32 = 1 << 8;
+    const LOADED: u32 = 0x24_7ed5;
+    let values: Vec<u32> = (0..32).map(|bit| 1 << bit).chain([0, LOADED, u32::MAX]).map(|v| v & !TF).collect();
+    let ran = run(|a| {
+        for v in &values {
+            a.mov(eax, *v)?;
+            a.push(rax)?;
+            a.popfq()?;
+            a.pushfq()?;
+            a.pop(rbx)?;
+            a.push(0)?;
+            a.popfq()?;
+            say(a, ebx)?;
+        }
+        let (mut handler, mut after) = (a.create_label(), a.create_label());
+        gate(a, 1, handler, 0)?;
+        a.push(TF as i32)?;
+        a.popfq()?;
+        a.mov(ebx, 0x1234)?;
+        a.set_label(&mut after)?;
+        a.mov(ebx, 0x5678)?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rcx)?;
+        a.push(rdx)?;
+        a.mov(rax, qword_ptr(rsp + 24))?;
+        a.lea(rcx, qword_ptr(after))?;
+        a.sub(rax, rcx)?;
+        say(a, eax)?;
+        say(a, ebx)?;
+        a.and(qword_ptr(rsp + 40), !(TF as i32))?;
+        a.pop(rdx)?;
+        a.pop(rcx)?;
+        a.pop(rax)?;
+        a.iretq()
+    });
+    let expect = values.iter().map(|v| v & LOADED | 2).chain([0, 0x1234, 0x5678]);
+    assert_eq!(ran.said, expect.collect::<Vec<u32>>());
 }
 
 #[test]
@@ -507,6 +544,121 @@ fn system_calls_from_user_mode() {
     );
 }
 
+/// To the 64-bit code at `user` for the first time, on a stack of its own.
+fn to_user(a: &mut CodeAssembler, user: CodeLabel) -> Result<(), IcedError> {
+    a.push(i32::from(UDATA))?;
+    a.push(0x18_0000)?;
+    a.push(0x202)?;
+    a.push(i32::from(UCODE))?;
+    a.lea(rax, qword_ptr(user))?;
+    a.push(rax)?;
+    a.iretq()
+}
+
+/// LSTAR at `system`, and an FMASK without TF.
+fn calls_go_to(a: &mut CodeAssembler, system: CodeLabel) -> Result<(), IcedError> {
+    a.lea(rax, qword_ptr(system))?;
+    a.xor(edx, edx)?;
+    a.mov(ecx, 0xc000_0082u32)?;
+    a.wrmsr()?;
+    wrmsr(a, 0xc000_0084, 0x4_0200)
+}
+
+/// SS keeps the RPL of STAR's selector and CS doesn't (SDM 2B, SYSCALL), as on the CPUs that `emu-x86diff`'s tests/calls.rs asks.
+#[test]
+fn a_system_call_takes_the_stack_segment_as_star_has_it() {
+    for rpl in 0..4u16 {
+        let ran = run(|a| {
+            let (mut user, mut system, mut again, mut fault) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+            gate(a, 13, fault, 0)?;
+            wrmsr(a, 0xc000_0081, u64::from(0x18 | rpl) << 48 | u64::from(KCODE | rpl) << 32)?;
+            calls_go_to(a, system)?;
+            to_user(a, user)?;
+
+            a.set_label(&mut user)?;
+            a.mov(ebx, 1000)?;
+            a.xor(esi, esi)?;
+            a.mov(edi, -1)?;
+            a.xor(ebp, ebp)?;
+            a.set_label(&mut again)?;
+            a.syscall()?;
+            // The user's own.
+            a.mov(eax, ss)?;
+            a.or(ebp, eax)?;
+            a.dec(ebx)?;
+            a.jne(again)?;
+            a.cli()?;
+
+            // All the bits that were on in one of the calls, and those that were in each.
+            a.set_label(&mut system)?;
+            a.mov(eax, ss)?;
+            a.mov(edx, cs)?;
+            a.shl(edx, 16)?;
+            a.or(eax, edx)?;
+            a.or(esi, eax)?;
+            a.and(edi, eax)?;
+            a.sysretq()?;
+
+            a.set_label(&mut fault)?;
+            say(a, esi)?;
+            say(a, edi)?;
+            say(a, ebp)?;
+            exit(a)
+        });
+        let kernel = u32::from(KCODE) << 16 | u32::from(KDATA | rpl);
+        assert_eq!(ran.said, [kernel, kernel, u32::from(UDATA)], "RPL {rpl}");
+    }
+}
+
+/// A SYSRET that loads TF and a SYSCALL that leaves it on have their #DB before the next instruction, a POPF and an IRET after it.
+#[test]
+fn a_single_step_through_system_calls() {
+    let ran = run(|a| {
+        let (mut user, mut system, mut trap, mut goes_on) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+        gate(a, 1, trap, 0)?;
+        wrmsr(a, 0xc000_0081, 0x18 << 48 | u64::from(KCODE) << 32)?;
+        calls_go_to(a, system)?;
+        a.xor(edi, edi)?;
+        a.lea(rcx, qword_ptr(user))?;
+        a.mov(r11d, 0x302)?;
+        a.sysretq()?;
+
+        a.set_label(&mut user)?;
+        a.nop()?;
+        a.nop()?;
+        a.push(0x302)?;
+        a.popfq()?;
+        a.syscall()?;
+
+        a.set_label(&mut system)?;
+        a.nop()?;
+        a.ud2()?;
+
+        // Says how far behind `user` or, in the kernel, `system` it came, and DR6.BS. The second one ends the steps, and the third all.
+        a.set_label(&mut trap)?;
+        a.lea(rsi, qword_ptr(user))?;
+        a.lea(rbp, qword_ptr(system))?;
+        a.test(byte_ptr(rsp + 8), 3)?;
+        a.cmove(rsi, rbp)?;
+        a.mov(rbx, qword_ptr(rsp))?;
+        a.sub(rbx, rsi)?;
+        a.mov(rax, dr6)?;
+        a.and(eax, 0x4000)?;
+        a.or(ebx, eax)?;
+        say(a, ebx)?;
+        a.inc(edi)?;
+        a.cmp(edi, 2)?;
+        a.jb(goes_on)?;
+        a.and(dword_ptr(rsp + 16), !0x100)?;
+        a.cmp(edi, 3)?;
+        a.jb(goes_on)?;
+        exit(a)?;
+        a.set_label(&mut goes_on)?;
+        a.iretq()
+    });
+    assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x4000, 0x4001, 0x4000]));
+}
+
 #[test]
 fn a_level_interrupt_of_the_boards() {
     let code = assemble(64, CODE, |a| {
@@ -778,4 +930,39 @@ fn a_vcpu_runs_once() {
     g.run();
     assert!(g.machine.run(0, &*g.ports).is_err() && g.machine.run(1, &*g.ports).is_err());
     assert!(g.machine.set_boot_state(CpuState::reset(true)).is_err(), "nobody would see it");
+}
+
+/// `pop` to an address that rsp is in counts from rsp after it (SDM 2B, POP), and the 8 more don't fit a displacement every time.
+/// 4 GiB below, where a displacement that wrapped would lead, there is memory too.
+#[test]
+fn a_pop_to_the_farthest_address_from_the_stack() {
+    const FARTHER: u64 = 0x8000;
+    let tables = ROOT + 0x1000;
+    for (d, indexed) in [0x7fff_fff7, 0x7fff_fff8, 0x7fff_ffff].into_iter().flat_map(|d| [(d, false), (d, true)]) {
+        let code = assemble(64, CODE, |a| {
+            a.mov(rsp, 0x1_0018_0000u64)?;
+            a.xor(eax, eax)?;
+            if indexed {
+                a.pop(qword_ptr(rsp + rax + d))?
+            } else {
+                a.pop(qword_ptr(rsp + d))?
+            }
+            a.sub(rsp, 8)?;
+            say(a, esp)?;
+            exit(a)
+        });
+        for engine in engines() {
+            let g = Guest::new(engine, &code);
+            // 4 GiB on is all as from 0, and so is 2 GiB on. The second 2 MiB are 6 GiB on.
+            for gib in [2, 4] {
+                g.word(tables + 8 * gib, LARGE | 7);
+            }
+            g.word(tables + 8 * 6, FARTHER | 7);
+            g.word(FARTHER, 0x20_0000 | 0x87);
+            g.word(0x18_0000, 0x1122_3344_5566_7788);
+            let ran = g.run();
+            assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x18_0000]), "{engine:?}");
+            assert_eq!(g.peek(0x18_0000 + 8 + d as u64 - 0x8000_0000 + 0x20_0000), 0x1122_3344_5566_7788, "{engine:?}: {d:#x}");
+        }
+    }
 }

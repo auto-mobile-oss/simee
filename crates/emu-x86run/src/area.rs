@@ -10,14 +10,16 @@ use std::time::Instant;
 
 use emu_x86cache::{Block, PageId};
 use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
+use emu_x86dec::{Feature, Model};
 use emu_x86gen::{Key, Tally, area};
 use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
+use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
@@ -122,13 +124,11 @@ impl Remote {
     /// What the caller stored before is seen by the vCPU after [`Area::take_requests`] returns the bits.
     pub fn request(&self, bits: u32) {
         assert!(bits & RESERVED_REQUESTS == 0, "request bits {bits:#x} are the runtime's");
-        let word = self.pages.word();
-        word.fetch_or(bits, Ordering::SeqCst);
-        // Dekker's pattern with `Area::wait`, all SeqCst: it stores `asleep` and then has the kernel compare
-        // the word; this stores the word and then loads `asleep`. One of the two sees the other.
-        if self.pages.asleep.load(Ordering::SeqCst) {
+        let bell = self.pages.bell();
+        bell.set(bits);
+        if bell.is_asleep() {
             // SAFETY: wakes waiters on a word that lives as long as `pages`.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
         }
     }
 
@@ -170,7 +170,7 @@ impl Remote {
 }
 
 impl Pages {
-    fn new() -> Result<Pages, Error> {
+    pub(crate) fn new() -> Result<Pages, Error> {
         let os = |e| Error::Os("mapping a vCPU's area", e);
         let own = area::LEN - area::USER;
         let file = memfd(c"simee-vcpu", 0, area::USER + VIEWS * own).map_err(os)?;
@@ -193,6 +193,10 @@ impl Pages {
     fn view(&self, i: usize) -> *mut u8 {
         assert!(i < VIEWS);
         self.space.ptr().wrapping_add(i * area::LEN)
+    }
+
+    fn bell(&self) -> Doorbell<'_> {
+        Doorbell { word: self.word(), asleep: &self.asleep, silent: RESERVED_REQUESTS }
     }
 
     /// The request word, always at its address in the first view: a private futex is known by its address.
@@ -284,6 +288,7 @@ pub struct Area {
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
+    pub(crate) mark: Mark,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
@@ -294,17 +299,20 @@ unsafe impl Send for Area {}
 const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
 impl Area {
-    pub fn new() -> Result<Area, Error> {
-        Self::with(sys::tracks_x87())
+    /// For blocks that were generated for a guest that is offered `offered`. An error on a host that lacks some of it: most of
+    /// the guest's SSE, SHA and AES instructions are in them as they are.
+    pub fn new(offered: &Model) -> Result<Area, Error> {
+        Self::on(offered, sys::has, sys::tracks_x87())
     }
 
     /// [`Area::new`] as it is on a CPU where FNINIT has to put the x87 registers in their initial state, for the tests.
     #[doc(hidden)]
-    pub fn new_without_xrstor() -> Result<Area, Error> {
-        Self::with(false)
+    pub fn new_without_xrstor(offered: &Model) -> Result<Area, Error> {
+        Self::on(offered, sys::has, false)
     }
 
-    fn with(tracks_x87: bool) -> Result<Area, Error> {
+    fn on(offered: &Model, has: impl Fn(Feature) -> bool, tracks_x87: bool) -> Result<Area, Error> {
+        sys::can_run(offered, has)?;
         fault::install()?;
         let pages = Arc::new(Pages::new()?);
         let second = Second::new()?;
@@ -339,6 +347,7 @@ impl Area {
             calls: None,
             here: Box::new(here),
             code: 0,
+            mark: Mark::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
@@ -444,21 +453,17 @@ impl Area {
 
     /// Takes the bits of the request word that others set, and clears them.
     pub fn take_requests(&mut self) -> u32 {
-        // Acquire, with `request`'s store: what was written before the request is seen after this.
-        self.pages.word().fetch_and(RESERVED_REQUESTS, Ordering::SeqCst) & !RESERVED_REQUESTS
+        // What was written before the request is seen after this.
+        self.pages.bell().take()
     }
 
     /// Waits until a request bit is set or `until`.
     pub fn wait(&mut self, until: Option<Instant>) {
-        let word = self.pages.word();
-        self.pages.asleep.store(true, Ordering::SeqCst);
-        loop {
-            // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
-            // is outside translated code, and looks for orders on its way in.
-            let seen = word.load(Ordering::SeqCst);
-            if seen & !RESERVED_REQUESTS != 0 {
-                break;
-            }
+        let bell = self.pages.bell();
+        bell.lie_down();
+        // The runtime's own bits don't end the wait, and setting one doesn't wake: a vCPU that waits
+        // is outside translated code, and looks for orders on its way in.
+        while let Some(seen) = bell.look() {
             let left = until.map(|u| u.saturating_duration_since(Instant::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 break;
@@ -466,13 +471,11 @@ impl Area {
             let time = left
                 .map(|l| libc::timespec { tv_sec: l.as_secs().try_into().unwrap_or(libc::time_t::MAX), tv_nsec: l.subsec_nanos().into() });
             let time = time.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            // Sleeps only if the word still holds `seen`, which the kernel compares after it has queued this thread
-            // for a wake: a request between the load and the sleep isn't lost. Every way back, a
-            // signal's included, goes round again.
+            // Sleeps only if the word still holds `seen`. Every way back, a signal's included, goes round again.
             // SAFETY: a wait on a live word, with a time that outlives the call or none.
-            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
+            unsafe { libc::syscall(libc::SYS_futex, bell.word.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, seen, time) };
         }
-        self.pages.asleep.store(false, Ordering::SeqCst);
+        bell.get_up();
     }
 
     /// Before translated code runs: does what others left to do. True when somebody wants the vCPU for
@@ -493,6 +496,8 @@ impl Area {
             if orders.forget {
                 self.clear_jumps();
                 self.reset_returns();
+                // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
+                self.mark.wanted = true;
             }
         }
         self.adopt(memory.stamp());
@@ -871,6 +876,7 @@ impl Area {
             return;
         }
         self.code_pages(table).jumps = true;
+        self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
         self.put_in(view, at, key.pc);
@@ -1011,14 +1017,16 @@ impl Area {
         // The mode is the one without RFLAGS.AC. SYSRET looks for that itself.
         let enters = there && s.msr.sfmask & rflags::AC != 0 && (s.msr.lstar as i64) << 16 >> 16 == s.msr.lstar as i64;
         let keeps = rflags::DEFINED & !(rflags::RF | s.msr.sfmask);
-        let (kernel, user) = ((s.msr.star >> 32) as u16 & !3, (s.msr.star >> 48) as u16 | 3);
+        // SYSCALL takes STAR's RPL out of CS alone.
+        let (kernel, user) = ((s.msr.star >> 32) as u16, (s.msr.star >> 48) as u16 | 3);
         let mut then = s.clone();
         then.rflags &= !rflags::AC;
         for (on, mode, at, code, stack) in [
-            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel, kernel.wrapping_add(8)),
+            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel & !3, kernel.wrapping_add(8)),
             (there, area::SYSRET_MODE, own::SYSRET_CS, user.wrapping_add(16), user.wrapping_add(8)),
         ] {
-            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (selector & 3) << 5, limit: u32::MAX, base: 0 };
+            // CS's RPL is the CPL.
+            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (code & 3) << 5, limit: u32::MAX, base: 0 };
             // 64-bit code, and data that may be written.
             (then.seg[seg::CS], then.seg[seg::SS]) = (flat(code, 0xa09b), flat(stack, 0xc093));
             self.put(mode, if on { then.code_mode().0.into() } else { 0 });
@@ -1034,6 +1042,11 @@ impl Area {
     /// How often a TLB check of translated code failed.
     pub fn misses(&self) -> u64 {
         self.get(own::MISSES)
+    }
+
+    /// How often its CPU serialized before it went into translated code.
+    pub fn serialized(&self) -> Serialized {
+        self.mark.done
     }
 
     /// What blocks counted of `what` (`emu_x86gen::HostCpu::count`).
@@ -1096,6 +1109,7 @@ const _: () = assert!(own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multip
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vector;
 
     #[test]
     fn the_first_tables_are_the_size_the_proved_arithmetic_is_for() {
@@ -1104,7 +1118,7 @@ mod tests {
 
     #[test]
     fn views_share_the_state_and_the_kernels_tables() {
-        let area = Area::new().expect("an area");
+        let area = Area::new(&Model::ANDROID).expect("an area");
         // SAFETY: words of the area's tables, which no code uses.
         unsafe {
             for view in 0..VIEWS {
@@ -1118,10 +1132,31 @@ mod tests {
         }
     }
 
+    /// Neither an area nor the stubs start where the guest would be offered what the host's CPU doesn't have.
+    #[test]
+    fn a_host_that_lacks_what_the_guest_is_offered_is_an_error() {
+        use Feature as F;
+        let start = |offered: &Model, lacks: Option<F>| {
+            let has = |f| Some(f) != lacks;
+            let (area, vector) = (Area::on(offered, has, false).map(|_| ()), Vector::on(offered, has).map(|_| ()));
+            assert_eq!(area.is_ok(), vector.is_ok(), "{lacks:?}");
+            area
+        };
+        for f in [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B] {
+            let Err(Error::Unavailable(why)) = start(&Model::ANDROID, Some(f)) else { panic!("{f:?} isn't asked for") };
+            assert!(why.contains(&format!("{f:?}")), "{why}");
+        }
+        for f in [F::SHA, F::AES] {
+            assert!(start(&Model::ANDROID, Some(f)).is_ok());
+            assert!(matches!(start(&Model::ANDROID_SHA_AES, Some(f)), Err(Error::Unavailable(_))), "{f:?}");
+        }
+        assert!(start(&Model::ANDROID_SHA_AES, None).is_ok());
+    }
+
     /// Of a vCPU that never runs.
     #[test]
     fn orders_do_not_pile_up() {
-        let mut area = Area::new().expect("an area");
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
         let memory = Memory::new(Arc::new(emu_hvf::GuestRam::new(0, 1 << 20).expect("RAM")));
         let remote = area.remote();
         let waiting = |area: &Area| {
@@ -1143,7 +1178,7 @@ mod tests {
 
     #[test]
     fn spaces_run_out_and_start_over() {
-        let mut area = Area::new().expect("an area");
+        let mut area = Area::new(&Model::ANDROID).expect("an area");
         for i in 0..20_000u32 {
             let pcid = (i % 3) as u16;
             area.select(pcid);

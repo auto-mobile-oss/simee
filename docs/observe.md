@@ -19,7 +19,7 @@ on the host (`sim_core::a11y::ios_wire`, #2180) and their diffs (`wire::Frame::d
 The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device, automation?, backend?, view?, display?, supplement?}`: one read of every window,
+- `observe {device, automation?, backend?, view?, display?, supplement?, stock_timeout_ms?}`: one read of every window,
   answered as an observe frame ([The envelope](#the-envelope)) with `backend_used`. On Android,
   `display` (an id, `active` or `all`) cuts the frame to [one display's windows](#one-display-android),
   `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of one display instead
@@ -116,6 +116,29 @@ A region keeps a node's ancestors, and a node with no bounds. An overview's node
 below it were left out. The answer adds `scope`: `applied`, `nodes_before`, `nodes_after`, and the `app` or `region` used. Node
 keys stay the reader's, so `act` takes them; a window's `hash` is still the whole window's. On the command line:
 `simee observe <device> --focus app --region content --overview`.
+
+## Suggested actions
+
+`observe`'s `suggest: N` (#4785, 1 to 50; AutoMobile's `identifyInteractions`) adds `suggestions`: the N likeliest things to do on
+the main display, best first.
+
+```json
+{"type": "toggle", "label": "Use location", "confidence": 0.85, "method": "tap",
+ "params": {"selector": {"elementId": "android:id/switch_widget"}, "ensure_checked": false}, "window": 30, "key": "..."}
+```
+
+- `method` with `params` and the device does it. Each selector is looked up in the frame before it is suggested, by the
+  rules the call uses, so it reaches the element and nothing covers it. A text field's selector is `type`'s too.
+- `type` is `input`, `toggle` (`ensure_checked` is the state it isn't in), `scroll`, `navigation` (a tab, a link, or a word
+  such as `next` or `settings` in the text or id) or `action`. The words are English, as AutoMobile's are.
+- `confidence` is AutoMobile's score: 0.4, plus 0.2 for clickable, 0.15 for scrollable, 0.15 for a text, 0.1 for an id and 0.05
+  for a description, with a floor per type. It ranks; it is not a probability. Equal scores keep reading order.
+- Left out: disabled controls, controls with no text, description or id, the keyboard and the system bars, and everything
+  under a dialog.
+- `label` is the text, or the id where there is none; null for a list with neither.
+
+The suggestions come from the whole frame, so a `scope` can cut the tree beside them:
+`simee observe <device> --suggest 5 --overview`. AutoMobile's predictions from its navigation graph have no counterpart here.
 
 ## Actions
 
@@ -286,7 +309,10 @@ and later, `dumpsys window displays` cut by `grep` to the lines the insets read 
 second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
 (`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
-starting); the reader's read is one round trip. The frame has the shape above; what a dump can't
+starting); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
+still and simee tries three times, so a screen that keeps moving fails after about 34 s.
+`stock_timeout_ms` on `observe` bounds that, all tries together (#4913): the device's own `timeout`
+ends the dump, and the error says the limit was reached. Under 2 to 3 s even a still screen may not be read. The frame has the shape above; what a dump can't
 give is left out or null, never filled in:
 
 | Field | Stock |
@@ -298,7 +324,7 @@ give is left out or null, never filled in:
 | `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump; `insets` from `dumpsys window displays` as the native reader's, on API 30 and later and when that dump came whole and describes the frame's screen ([Display geometry](#display-geometry-android)), else none (#4568) |
 | `keyboard`, `automation`, `errors` | left out: a dump has none of the keyboard's keys (`keyboard`'s stock path reads `dumpsys input_method`); where the keyboard is, `windows` says |
 | `focus` | the first node the dump marks `focused` |
-| `windows` | the dump's windows: on API 36 the active window only (no status bar or navigation bar). First, while the software keyboard is up, a `keyboard` window (#4502): its box from the visible `ime` source of the same `dumpsys window displays` as `insets` (API 30 and later, and only when that dump came whole and describes the frame's screen), `root`, `app` and `title` null. A floating keyboard takes no room from the app and isn't listed |
+| `windows` | the dump's windows: on API 36 the active window only (no status bar or navigation bar). First, while the software keyboard is up, a `keyboard` window (#4502): its box from the visible `ime` source of the same `dumpsys window displays` as `insets` (API 30 and later, and only when that dump came whole and describes the frame's screen), `root`, `app` and `title` null. A floating keyboard takes no room from the app, so its `ime` source is empty: its box is then the one around the touchable region of its window in `dumpsys window InputMethod` (#4735), which is the box the native reader gives it |
 | window `id` | FNV-1a of `<display>/<package>/<root class>` in 31 bits (the next free id on a clash), the same read to read while that window shows |
 | window `kind` | `alert` by the dialog rule in [Windows](#windows), `system` for `com.android.systemui` and its `com.android.systemui.*` siblings (#4503), else `app`; `keyboard` for the window manager's keyboard above; never `overlay` |
 | window `layer`, `active`, `focused` | `layer` counts down from the first window listed; `active` and `focused` are the window holding the focused node, else the first app window |

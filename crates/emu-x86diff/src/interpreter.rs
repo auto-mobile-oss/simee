@@ -4,14 +4,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Fault, Insn, Mode, Model, Op, decode};
+use emu_x86dec::{Fault, Insn, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86run::Vector;
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
 use crate::accesses::prefixes;
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::runs_alone;
+use crate::forms::{cpu_model, offered, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
 use crate::monitor::{STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
@@ -31,6 +32,8 @@ struct Machine {
     cr8: u8,
     /// It answers as AMD's CPUs do where they read an instruction in their own way.
     amd: bool,
+    /// `Err` where the host isn't x86-64 Linux.
+    vector: Result<Vector, emu_x86run::Error>,
     /// Why the case can't go on, when that isn't the guest's doing.
     unsupported: Option<String>,
 }
@@ -168,10 +171,15 @@ impl Env for Machine {
         self.model.cpuid(leaf, subleaf, 0, 1)
     }
 
-    /// Runs on the host's own CPU, in a crate that may use `unsafe`: not here.
-    fn vector(&mut self, _: &mut CpuState, insn: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
-        self.unsupported = Some(format!("{:?} needs a host CPU", insn.form()));
-        Ok(())
+    /// Runs on the host's own CPU, in a crate that may use `unsafe`.
+    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
+        match &mut self.vector {
+            Ok(vector) => vector.run(s, insn, memory),
+            Err(why) => {
+                self.unsupported = Some(why.to_string());
+                Ok(())
+            }
+        }
     }
 }
 
@@ -188,10 +196,11 @@ impl Interpreter {
     pub fn new(physical_bits: u8) -> Interpreter {
         let machine = Machine {
             memory: Physical(image()),
-            model: CpuModel::android(physical_bits, None),
+            model: cpu_model(physical_bits),
             ports: Vec::new(),
             cr8: 0,
             amd: false,
+            vector: Vector::new(&offered()),
             unsupported: None,
         };
         Interpreter { machine, slot: Slot::new(0) }
@@ -205,16 +214,22 @@ impl Interpreter {
     }
 
     fn one(&mut self, case: &Case) -> Outcome {
-        let outcome = self.try_one(case);
+        self.run_from(case, |_| {})
+    }
+
+    /// Runs the case with something changed that a case doesn't say.
+    pub fn run_from(&mut self, case: &Case, change: impl FnOnce(&mut CpuState)) -> Outcome {
+        let mut start = case.state(self.slot.at);
+        change(&mut start);
+        let outcome = self.try_one(case, start);
         if outcome.left_its_slot(self.slot.at) {
             (self.machine.memory.0, self.slot) = (image(), Slot::new(0));
         }
         outcome
     }
 
-    fn try_one(&mut self, case: &Case) -> Outcome {
+    fn try_one(&mut self, case: &Case, mut s: CpuState) -> Outcome {
         self.slot.fill(&mut self.machine.memory.0, case);
-        let mut s = case.state(self.slot.at);
         (self.machine.unsupported, self.machine.cr8) = (None, 0);
         let end = catch_unwind(AssertUnwindSafe(|| self.machine.execute(&mut s))).unwrap_or_else(|panic| {
             let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
@@ -269,7 +284,7 @@ fn vectored(e: Exception) -> End {
 }
 
 /// Rewrites an instruction that AMD's CPUs read as another, as an EPYC 9V74 did, to that one for Intel's.
-fn as_amd(mode: Mode, bytes: &mut [u8]) {
+pub fn as_amd(mode: Mode, bytes: &mut [u8]) {
     let (before, rex) = prefixes(mode, bytes);
     let repeat = before.iter().rev().copied().find(|b| matches!(b, 0xf2 | 0xf3));
     let (count, at) = (before.len(), before.len() + usize::from(rex.is_some()));
@@ -313,8 +328,10 @@ impl Machine {
             if let Some(vector) = s.rip.checked_sub(STUBS).filter(|at| at / STUB_LEN < 256 && at % STUB_LEN == 0) {
                 return self.unwind(s, (vector / STUB_LEN) as u8);
             }
-            // A trap after the instruction that began with TF set (SDM 3A 19.3.1.4).
-            if trap {
+            // A trap after the instruction that began with TF set (SDM 3B 20.3.1.4), but for these, which go by the flags they
+            // load (tests/calls.rs).
+            let calls = matches!(insn.op(), Op::Syscall | Op::Sysret | Op::Sysretq);
+            if if calls { s.rflags & rflags::TF != 0 } else { trap } {
                 return vectored(Exception::debug());
             }
         }
@@ -349,7 +366,7 @@ impl Machine {
             if self.amd {
                 as_amd(mode, &mut bytes[..len]);
             }
-            match decode(&Model::ANDROID, mode, &bytes[..len], s.rip) {
+            match decode(&offered(), mode, &bytes[..len], s.rip) {
                 Ok(insn) => return Ok(insn),
                 Err(Fault::NeedMore) => {
                     let mut more = [0; 15];

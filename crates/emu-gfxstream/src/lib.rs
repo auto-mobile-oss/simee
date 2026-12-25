@@ -12,6 +12,8 @@
 mod channel;
 #[cfg(target_os = "linux")]
 mod elf;
+#[cfg(feature = "testing")]
+pub mod fake;
 mod loader;
 #[cfg(target_os = "macos")]
 mod macho;
@@ -29,7 +31,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use emu_hvf::HostMemory;
 pub use emu_hvf::HostRange;
 
 #[derive(Debug, thiserror::Error)]
@@ -44,8 +45,6 @@ pub enum Error {
     AlreadyInitialized,
     #[error("unavailable in this renderer: {0}")]
     Unavailable(String),
-    #[error("blob {0} is mapped, and somebody may still use its memory")]
-    Mapped(u32),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -121,7 +120,7 @@ fn retry_without_vulkan_cap(features: Option<&str>, mut attempt: impl FnMut(Opti
     if kept.len() == list.split(',').count() {
         return first;
     }
-    eprintln!("emu: the renderer rejected GuestVulkanMaxApiVersion; retrying without it (the guest's Vulkan version isn't capped)");
+    eprintln!("emu: the renderer didn't start with GuestVulkanMaxApiVersion; retrying without (the guest's Vulkan isn't capped)");
     attempt(Some(&kept.join(",")))
 }
 
@@ -354,7 +353,9 @@ fn iovs(ranges: &[HostRange]) -> Vec<Iov> {
 
 /// A resource's guest memory as the renderer's iovec array, built in place from host ranges
 /// (one allocation, no intermediate list). [`Renderer::attach_backing`] and
-/// [`Renderer::create_blob`] take it and keep it for as long as the renderer may hold it.
+/// [`Renderer::create_blob`] take it and keep the array for as long as the renderer may hold it.
+/// The memory its entries name is the caller's: it stays mapped until the resource's detach or
+/// unref (the GPU device detaches every resource before a reset lets guest RAM go).
 #[derive(Default)]
 pub struct Backing(Vec<Iov>);
 
@@ -423,39 +424,6 @@ impl IovStore {
     }
 }
 
-/// A blob's memory in this process, in whole guest pages. The renderer keeps it as long as anybody has this:
-/// [`Renderer::unmap`] and [`Renderer::resource_unref`] refuse until then.
-pub struct BlobMapping(HostRange);
-
-// SAFETY: `Renderer::map` alone makes one, from a mapping that the renderer keeps until `resource_unmap` or
-// `resource_unref`, and `Mappings::release` lets neither happen while there is a clone.
-unsafe impl HostMemory for BlobMapping {
-    fn range(&self) -> HostRange {
-        self.0
-    }
-}
-
-/// The blobs that are mapped, by resource.
-#[derive(Default)]
-struct Mappings(Mutex<HashMap<u32, Arc<BlobMapping>>>);
-
-impl Mappings {
-    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Arc<BlobMapping>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Forgets `res`'s mapping, if it has one that nobody else has. The renderer may free it then.
-    fn release(&self, res: u32) -> Result<()> {
-        let mut mapped = self.lock();
-        // Nobody can make another clone meanwhile: this is the last one, and it is locked.
-        if mapped.get(&res).is_some_and(|m| Arc::strong_count(m) > 1) {
-            return Err(Error::Mapped(res));
-        }
-        mapped.remove(&res);
-        Ok(())
-    }
-}
-
 fn ok(name: &'static str, rc: c_int) -> Result<()> {
     if rc == 0 { Ok(()) } else { Err(Error::Call(name, rc)) }
 }
@@ -489,7 +457,6 @@ pub struct Renderer {
     gl_composed: AtomicBool,
     /// Iovec arrays the renderer may still point at.
     iovs: Mutex<IovStore>,
-    mappings: Mappings,
     /// The Metal present path ([`Renderer::last_posted_surface`]), set up on first use; `None`
     /// when this renderer doesn't have it in the expected shape.
     #[cfg(target_os = "macos")]
@@ -616,7 +583,6 @@ impl Renderer {
             gl: AtomicBool::new(true),
             gl_composed: AtomicBool::new(false),
             iovs: Mutex::new(IovStore::default()),
-            mappings: Mappings::default(),
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
             post: metal::LastPost::default(),
@@ -751,8 +717,9 @@ impl Renderer {
     pub fn resource_create(&self, mut args: ResourceCreateArgs, backing: &[HostRange]) -> Result<()> {
         let mut v = iovs(backing).into_boxed_slice();
         let p = if v.is_empty() { std::ptr::null_mut() } else { v.as_mut_ptr() };
-        // SAFETY: the iovecs point into guest RAM, which outlives the renderer; the array is kept
-        // until the resource's detach or unref.
+        // SAFETY: the array is kept (in `iovs`) until the resource's detach or unref. The memory it
+        // names is the caller's to keep mapped as long, as [`Backing`] says; the renderer reads and
+        // writes it only within transfer calls for this resource.
         let rc = unsafe { (self.api.resource_create)(&mut args, p, v.len() as u32) };
         if rc == 0 {
             drop(self.iov_store().attach(args.handle, v));
@@ -760,12 +727,8 @@ impl Renderer {
         ok("resource_create", rc)
     }
 
-    /// Unrefs a resource and then frees the iovec arrays kept for it. One whose mapping somebody still has stays.
+    /// Unrefs a resource and then frees the iovec arrays kept for it.
     pub fn resource_unref(&self, id: u32) {
-        if let Err(e) = self.mappings.release(id) {
-            eprintln!("emu: gpu: resource {id} is kept: {e}");
-            return;
-        }
         // SAFETY: plain call.
         unsafe { (self.api.resource_unref)(id) }
         self.iov_store().release(id);
@@ -775,8 +738,8 @@ impl Renderer {
     /// attach, its detach or its unref returns.
     pub fn attach_backing(&self, id: u32, backing: Backing) -> Result<()> {
         let mut v = backing.0.into_boxed_slice();
-        // SAFETY: the array points into guest RAM and stays allocated (in `iovs`) for as long as
-        // the renderer may use it.
+        // SAFETY: the array stays allocated (in `iovs`) for as long as the renderer may use it, and
+        // the caller keeps the memory it names mapped until the detach or unref ([`Backing`]).
         let rc = unsafe { (self.api.attach_iov)(id as c_int, v.as_mut_ptr(), v.len() as c_int) };
         if rc == 0 {
             // The previous array (if any) is dropped only now, after the renderer replaced it.
@@ -857,9 +820,9 @@ impl Renderer {
         let b = CreateBlob { blob_mem, blob_flags, blob_id, size };
         let v = backing.0.into_boxed_slice();
         let p = if v.is_empty() { std::ptr::null() } else { v.as_ptr() };
-        // SAFETY: the blob descriptor lives for the call; the iovec array points into guest RAM
-        // and is kept until the resource's unref, since the renderer may keep it for
-        // guest-memory blobs.
+        // SAFETY: the blob descriptor lives for the call; the iovec array is kept until the
+        // resource's unref, since a renderer may keep the pointer. gfxstream doesn't read the array
+        // or the memory it names, which the caller keeps mapped as for any [`Backing`].
         let rc = unsafe { (self.api.create_blob)(ctx, res, &b, p, v.len() as u32, std::ptr::null()) };
         if rc == 0 {
             self.iov_store().blob(res, v);
@@ -867,25 +830,22 @@ impl Renderer {
         ok("create_blob", rc)
     }
 
-    /// Host mapping of a mappable blob, until [`Renderer::unmap`]. Renderer allocations are page-aligned and
-    /// page-granular, so the rest of the last guest page is part of the same allocation.
-    pub fn map(&self, res: u32) -> Result<Arc<BlobMapping>> {
-        let mut mapped = self.mappings.lock();
-        if mapped.contains_key(&res) {
-            return Err(Error::Mapped(res));
-        }
+    /// Host mapping of a mappable blob, as long as the renderer says the blob is.
+    ///
+    /// The range doesn't keep the memory: it is the renderer's. A ring blob's lives until the
+    /// resource's unref. A Vulkan allocation's lives as long as that allocation, which ends with
+    /// its context at the latest and isn't tied to the resource. Whoever maps the range elsewhere
+    /// removes that mapping first, or holds the memory some other way (its own descriptor of it).
+    pub fn map(&self, res: u32) -> Result<HostRange> {
         let (mut p, mut size) = (std::ptr::null_mut(), 0u64);
         // SAFETY: out-pointers reference live locals.
         ok("resource_map", unsafe { (self.api.resource_map)(res, &mut p, &mut size) })?;
-        // SAFETY: the renderer keeps the mapping alive until resource_unmap/unref, with the page its end is in.
-        let mapping = Arc::new(BlobMapping(unsafe { HostRange::from_raw(p.cast(), (size as usize).next_multiple_of(4096)) }));
-        mapped.insert(res, mapping.clone());
-        Ok(mapping)
+        // SAFETY: the renderer has `size` bytes mapped at `p` now. `HostRange` is an address that
+        // nothing here dereferences; how long it stays good is in this function's doc, for callers.
+        Ok(unsafe { HostRange::from_raw(p.cast(), size as usize) })
     }
 
-    /// Ends [`Renderer::map`]. Refused while somebody else has the mapping.
     pub fn unmap(&self, res: u32) -> Result<()> {
-        self.mappings.release(res)?;
         // SAFETY: plain call.
         ok("resource_unmap", unsafe { (self.api.resource_unmap)(res) })
     }
@@ -1920,18 +1880,36 @@ fn loaded_uuid(handle: *mut c_void) -> Option<[u8; 16]> {
     macho::image_uuid(image)
 }
 
-/// Resolves a guest-physical address to the host address backing it (null if unmapped).
+/// Resolves a guest-physical address to the host address backing it (null if unmapped). It owns
+/// the memory it answers with, or a share of it: an address stays good while the translator lives.
 pub type DmaTranslator = Box<dyn Fn(u64) -> *mut u8 + Send + Sync>;
-static DMA: std::sync::RwLock<Option<DmaTranslator>> = std::sync::RwLock::new(None);
+static DMA: std::sync::RwLock<Option<Arc<DmaTranslator>>> = std::sync::RwLock::new(None);
 
-extern "C" fn dma_get_host_addr(gpa: u64) -> *mut c_void {
-    match DMA.read() {
-        Ok(g) => g.as_ref().map_or(std::ptr::null_mut(), |f| f(gpa).cast()),
-        Err(_) => std::ptr::null_mut(),
-    }
+thread_local! {
+    /// The translator behind the address this thread was last given, which keeps that memory
+    /// mapped while the thread uses it, whatever [`Renderer::set_dma_translator`] does meanwhile.
+    /// A render thread uses one address at a time. It gives the lease back with the unlock; the
+    /// decoder's GL buffer copies never unlock, so theirs ends with the thread's next request or
+    /// with the thread.
+    static DMA_LEASE: std::cell::RefCell<Option<Arc<DmaTranslator>>> = const { std::cell::RefCell::new(None) };
 }
 
-extern "C" fn dma_unlock(_gpa: u64) {}
+/// Makes `lease` this thread's, and lets the one it had go. False when the thread is ending and
+/// can hold none.
+fn lease_dma(lease: Option<Arc<DmaTranslator>>) -> bool {
+    // Dropped out here: the last lease unmaps guest RAM, which needs no borrow held.
+    DMA_LEASE.try_with(|l| l.replace(lease)).map(drop).is_ok()
+}
+
+extern "C" fn dma_get_host_addr(gpa: u64) -> *mut c_void {
+    let translator = DMA.read().ok().and_then(|t| t.clone());
+    let at = translator.as_ref().map_or(std::ptr::null_mut(), |t| t(gpa));
+    if lease_dma(translator.filter(|_| !at.is_null())) { at.cast() } else { std::ptr::null_mut() }
+}
+
+extern "C" fn dma_unlock(_gpa: u64) {
+    lease_dma(None);
+}
 
 /// gfxstream's `gfxstream_window_ops`: what the renderer asks of the host window.
 #[repr(C)]
@@ -1998,10 +1976,12 @@ impl Renderer {
     /// Installs how the renderer turns guest-physical addresses into host pointers. The guest's
     /// gralloc reads color buffers into goldfish address-space memory by physical address
     /// (`rcReadColorBufferDMA`), and direct-mapped GL buffers work the same way; the stock
-    /// emulator registers these through the renderer's exported DMA hooks. Pass `None` before
-    /// the memory the translator points into goes away.
+    /// emulator registers these through the renderer's exported DMA hooks. Pass `None` when the
+    /// guest is gone: the renderer gets no address after that, and the translator, with the memory
+    /// it owns, is dropped once no render thread uses an address it was given before.
     pub fn set_dma_translator(&self, translate: Option<DmaTranslator>) -> Result<()> {
-        *DMA.write().unwrap_or_else(|e| e.into_inner()) = translate;
+        let last = std::mem::replace(&mut *DMA.write().unwrap_or_else(|e| e.into_inner()), translate.map(Arc::new));
+        drop(last);
         let h = self.handle;
         let set_addr: SetDmaGetHostAddr = sym!(h, @mangled::SET_DMA_GET_HOST_ADDR);
         let set_unlock: SetDmaUnlock = sym!(h, @mangled::SET_DMA_UNLOCK);
@@ -2016,20 +1996,6 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_blob_stays_mapped_while_somebody_has_its_mapping() {
-        use super::{BlobMapping, Error, HostRange, Mappings};
-        // SAFETY: nobody reads or writes it.
-        let mapping = std::sync::Arc::new(BlobMapping(unsafe { HostRange::from_raw(std::ptr::dangling_mut(), 4096) }));
-        let mappings = Mappings::default();
-        mappings.lock().insert(7, mapping.clone());
-        assert!(matches!(mappings.release(7), Err(Error::Mapped(7))), "a guest may still reach it");
-        assert!(mappings.release(8).is_ok(), "one that was never mapped");
-        drop(mapping);
-        assert!(mappings.release(7).is_ok());
-        assert!(mappings.lock().is_empty());
-    }
-
     #[test]
     fn the_mangled_names_spell_uint64_as_the_host_does() {
         // `unsigned long long` (`y`) where `long` is 32 bits or the platform says so, `unsigned long` (`m`) on LP64 Linux.
@@ -2373,6 +2339,53 @@ mod tests {
         assert!(s.attach(5, arr(1)).is_none());
         s.blob(5, arr(1));
         assert_eq!(s.release(5), 2, "unref frees attached and blob arrays");
+    }
+
+    /// Guest RAM as a translator owns it, and whether it is still mapped.
+    fn translator(ram: Arc<emu_hvf::GuestRam>) -> (Option<Arc<DmaTranslator>>, std::sync::Weak<emu_hvf::GuestRam>) {
+        let alive = Arc::downgrade(&ram);
+        let t: DmaTranslator = Box::new(move |gpa| ram.host_range(gpa, 1).map_or(std::ptr::null_mut(), |r| r.as_ptr()));
+        (Some(Arc::new(t)), alive)
+    }
+
+    #[test]
+    fn guest_ram_stays_while_a_render_thread_uses_an_address_in_it() {
+        const BASE: u64 = 0x4000_0000;
+        let ram = || Arc::new(emu_hvf::GuestRam::new(BASE, 64 * 4096).expect("ram"));
+        let set = |t| *DMA.write().expect("dma") = t;
+        // Unlocked: the RAM goes with the unlock, not before.
+        let (t, alive) = translator(ram());
+        set(t);
+        assert!(!dma_get_host_addr(BASE).is_null());
+        set(None);
+        assert!(alive.upgrade().is_some(), "the thread still uses the address");
+        assert!(dma_get_host_addr(BASE + 4096).is_null(), "no address of a guest that is gone");
+        assert!(alive.upgrade().is_none(), "asking again ends the last use");
+        let (t, alive) = translator(ram());
+        set(t);
+        assert!(!dma_get_host_addr(BASE).is_null());
+        set(None);
+        dma_unlock(BASE);
+        assert!(alive.upgrade().is_none(), "unlocked");
+        // An address outside guest memory holds nothing.
+        let (t, alive) = translator(ram());
+        set(t);
+        assert!(dma_get_host_addr(0).is_null());
+        set(None);
+        assert!(alive.upgrade().is_none());
+        // Never unlocked, as the GL buffer copies: the RAM goes with the thread.
+        let (t, alive) = translator(ram());
+        set(t);
+        let held = std::thread::spawn({
+            let alive = alive.clone();
+            move || {
+                assert!(!dma_get_host_addr(BASE).is_null());
+                *DMA.write().expect("dma") = None;
+                alive.upgrade().is_some()
+            }
+        });
+        assert!(held.join().expect("render thread"), "held by the thread");
+        assert!(alive.upgrade().is_none(), "the thread is gone");
     }
 
     /// What the GPU device does after a transfer from the host, with the renderer's writes made here.

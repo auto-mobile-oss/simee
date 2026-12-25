@@ -1335,7 +1335,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
          with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
          fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
-         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have, and a swipe or a node action waits for nothing): \
+         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have), a `launchApp` until the app's window shows (5 s at most) and then holds still, and a swipe until the screen does (2.5 s at most, #4982); a node action waits for nothing: \
          `wait_settled` is its embedded gate, 1 s and 1.5 s while only text ticks, `{timeout_ms}` raises it to 3000 at most (3.5 s on a ticking screen; the extension follows the budget and can't be named) and `false` (or `{timeout_ms: 0}`) skips it; a double tap's two taps go out with nothing between them and the wait comes after the second; \
          `retry_if_no_change` (default false) taps once more when a tap changed nothing (Android; skipped on iOS, as in AutoMobile); `system_alerts` (default: the device's `system_alert_policy`) answers system alerts before and \
          after every acting step (#4471). A step's calls show what they did (settle, retry, system_alerts). \
@@ -1607,23 +1607,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "pinch",
-        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
         "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; \
          direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
     ),
     (
         "multi_touch",
-        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
         "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
     ),
     (
         "drag_path",
-        "device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
         "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
     ),
     (
         "drag_and_drop",
-        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over \
          duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or \
          a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true \
@@ -1637,13 +1637,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "button",
-        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
+        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
          held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). siri: iPhone/iPad refuse it on legacy input (crashes backboardd)",
     ),
     (
         "type",
-        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
          stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
@@ -1651,7 +1651,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "key",
-        "device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
+        "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
         "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
          (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
          maps (not META or WAKEUP); stock is `adb shell input`",
@@ -2724,7 +2724,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2752,7 +2752,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's \
          selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 \
          (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; \
-         the answer's scope says applied, nodes_before, nodes_after, app and region. Android: simee's UiAutomation server (app_process, no APK), started by the \
+         the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest \
+         things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method \
+         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -2762,7 +2764,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which \
          auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, \
          path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock \
-         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); while simee's reader holds UiAutomation \
+         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); uiautomator waits for a still screen, so a \
+         moving one fails after about 34 s, or after stock_timeout_ms (at most 90000; the supplement's dump too) when given; while simee's reader holds UiAutomation \
          it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
@@ -3052,8 +3055,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "system_alert_policy",
         "device, mode?(off|report|allow|deny|allow_once), match?; iOS: set?",
-        "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap` and `swipe` \
-         (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it \
+        "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, \
+         `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it \
          whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a \
          one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own \
          dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any \
@@ -3129,7 +3132,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: bundle_id?, port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. An app offline there gets -1004 or -1003 from URLSession, not -1009, and its NWPathMonitor still says satisfied. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. With everything offline, an injected app sees airplane mode: NWPathMonitor says unsatisfied, URLSession answers -1009, and both recover when the network is back. While a rule keeps some host online, and in an app that the proxy alone shapes, the path stays satisfied and calls fail with -1004 or -1003. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
          host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, \
          and without host the system's own calls use up the limit too. \
          On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \

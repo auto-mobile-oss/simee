@@ -97,9 +97,9 @@ fn a_block_that_uses_the_x87_registers_asks_for_them_once() {
     };
     // addps xmm0, xmm1; paddb mm0, mm1; paddb mm1, mm2; fadd st, st(1)
     assert_eq!(asks(&[0x0f, 0x58, 0xc1, 0x0f, 0xfc, 0xc1, 0x0f, 0xfc, 0xca, 0xd8, 0xc1]), [3]);
-    // movq2dq xmm0, mm1; cvtpi2pd xmm0, [rbx] uses none.
+    // movq2dq xmm0, mm1; cvtpi2pd and cvtpi2ps xmm0, [rbx] use none.
     assert_eq!(asks(&[0xf3, 0x0f, 0xd6, 0xc1]), [0]);
-    assert!(asks(&[0x66, 0x0f, 0x2a, 0x03]).is_empty() && asks(&[0x0f, 0x58, 0xc1]).is_empty());
+    assert!(asks(&[0x66, 0x0f, 0x2a, 0x03]).is_empty() && asks(&[0x0f, 0x2a, 0x03]).is_empty() && asks(&[0x0f, 0x58, 0xc1]).is_empty());
 }
 
 /// The mode decides which of them fault before anything else, and the interpreter knows how.
@@ -117,6 +117,20 @@ fn a_mode_that_forbids_them_has_no_blocks_of_them() {
     ] {
         assert_eq!([sse, mmx, x87].map(|b| with(CodeMode(mode), b)), expect, "{mode:x}");
     }
+}
+
+/// The manual has `fcomi` and its kind leave the flags at an exception that isn't masked: the ones before are still wanted.
+#[test]
+fn what_may_leave_the_flags_keeps_the_ones_before() {
+    let mut held = BTreeSet::new();
+    every(|bytes, insn| {
+        if insn.may_keep_flags() {
+            let shape = vector::shape(user().mode, insn, &alu::Raw::new(bytes)).expect("a shape");
+            assert_eq!(shape.flags, alu::Effect::Part, "{bytes:02x?}");
+            held.insert(format!("{:?}", insn.op()));
+        }
+    });
+    assert_eq!(held.iter().map(String::as_str).collect::<Vec<_>>(), ["Fcomi", "Fcomip", "Fucomi", "Fucomip"]);
 }
 
 /// Where a fault can come from there is a point at the instruction itself.

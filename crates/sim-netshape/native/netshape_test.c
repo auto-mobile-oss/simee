@@ -13,10 +13,16 @@ static _Atomic unsigned long test_matches, test_sockopts;
 #define NETSHAPE_COUNT(what) atomic_fetch_add_explicit(&test_##what, 1, memory_order_relaxed)
 static int test_peername(int fd, void *sa, void *len);
 #define NETSHAPE_PEERNAME(fd, sa, len) test_peername(fd, sa, len)
+static _Atomic int test_posts; // how often the shaper said the network changed
+static _Atomic int test_say_fails;   // how many posts fail first
+#define NETSHAPE_SAY() (atomic_fetch_sub(&test_say_fails, 1) > 0 ? 0 : (atomic_store(&test_say_fails, 0), atomic_fetch_add(&test_posts, 1), 1))
+static _Atomic long long test_said; // when another process last did
+#define NETSHAPE_SAID() atomic_load(&test_said)
 #include "netshape.c"
 
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/wait.h>
 #ifdef __APPLE__
@@ -598,6 +604,58 @@ static void swap_conf(const char *text) {
     CHECK(rename(tmp, conf_path) == 0);
 }
 
+/// Two profiles written in one tick of the filesystem's clock have one mtime: the second is still read.
+static void test_same_mtime(void) {
+    const struct timespec times[2] = {{500, 0}, {500, 0}};
+    for (int ms = 1; ms <= 2; ms++) {
+        char tmp[300], text[32];
+        snprintf(tmp, sizeof tmp, "%s.new", conf_path);
+        snprintf(text, sizeof text, "latency_ms=%d\n", ms); // the same length, too
+        FILE *f = fopen(tmp, "w");
+        fputs(text, f);
+        fclose(f);
+        CHECK(utimensat(AT_FDCWD, tmp, times, 0) == 0 && rename(tmp, conf_path) == 0);
+        reload_now();
+        CHECK(effective(0).latency_ms == ms);
+    }
+    unsigned seq = atomic_load(&g_pub_seq);
+    reload_now();
+    CHECK(atomic_load(&g_pub_seq) == seq); // unchanged: not read again
+    set_conf("");
+}
+
+/// A profile that can't be opened, as the app has no descriptor left, isn't taken for an empty one: the last stays
+/// in force and the new one is read once it can be.
+static void test_no_descriptor_left(void) {
+    set_conf("offline=1\n");
+    swap_conf("latency_ms=6\n");
+    struct rlimit was, none;
+    CHECK(getrlimit(RLIMIT_NOFILE, &was) == 0);
+    none = was;
+    none.rlim_cur = 0;
+    CHECK(setrlimit(RLIMIT_NOFILE, &none) == 0);
+    reload_now();
+    CHECK(effective(0).offline);
+    CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+    reload_now();
+    CHECK(!effective(0).offline && effective(0).latency_ms == 6);
+    set_conf("");
+}
+
+/// A profile file that goes away and comes back as it was is read again.
+static void test_file_comes_back(void) {
+    char away[300];
+    snprintf(away, sizeof away, "%s.away", conf_path);
+    set_conf("latency_ms=6\n");
+    CHECK(rename(conf_path, away) == 0);
+    reload_now();
+    CHECK(effective(0).latency_ms == 0);
+    CHECK(rename(away, conf_path) == 0);
+    reload_now();
+    CHECK(effective(0).latency_ms == 6);
+    set_conf("");
+}
+
 /// Waits until the shaper has picked up a profile with `rules` rules that is offline or not.
 static void picked_up(int offline, int rules) {
     int64_t t0 = now_ns();
@@ -724,7 +782,7 @@ static void test_offline_cuts_open_streams(void) {
     swap_conf("");
     picked_up(0, 0);
     remote_pair(&other, &other_s, "192.0.2.8");
-    CHECK(fd_rule(fd_get(keep)) == 1 && echoes(other, other_s)); // back online, new streams work
+    CHECK(echoes(other, other_s)); // back online, new streams work
     swap_conf("rule 192.0.2.8 offline=1\n");
     CHECK(cut_soon(other));
     FAILS(my_read(other, b, 1));
@@ -786,6 +844,195 @@ static void test_offline_cuts_open_streams(void) {
     CHECK(send_gate(u, NULL, "x", 1) == -1 && errno == ENETUNREACH);
     my_close(u);
     memset(&test_peers[u], 0, sizeof test_peers[u]);
+}
+
+// ---- the network path (#5005) ----
+
+/// Whether a routing socket lookup of `text`, of message type `type`, is refused.
+static int no_route(const char *text, int type) {
+    struct sockaddr_storage dst = addr(text, 0);
+    size_t len = dst.ss_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+    unsigned char m[92 + sizeof dst] = {0};
+    m[2] = 5; // RTM_VERSION
+    m[3] = (unsigned char)type;
+    int32_t has_dst = 1; // RTA_DST
+    memcpy(m + 12, &has_dst, sizeof has_dst);
+    memcpy(m + 92, &dst, len);
+    errno = 0;
+    int refused = route_refused(m, 92 + len);
+    CHECK(!refused || errno == ESRCH);
+    CHECK(!route_refused(m, 92)); // no destination in it: the kernel's to refuse
+    return refused;
+}
+
+/// Waits until the shaper has said the network changed `n` times since `from`, and that it then stops.
+static void told_back(int from, int n) {
+    int64_t t0 = now_ns();
+    while (atomic_load(&test_posts) < from + n && elapsed_ms(t0) < 10000) sleep_ns(5000000);
+    sleep_ns(3 * CHECK_NS);
+    CHECK(atomic_load(&test_posts) == from + n);
+    CHECK(!atomic_load(&g_told_off));
+}
+
+static void test_path(void) {
+    enum { GET = 4, SILENT = 0x11, ADD = 1 };
+    // Nothing would tell this process that the path is back: it is never told there is none.
+    atomic_store(&g_hears_nwi, 0);
+    swap_conf("offline=1\n");
+    CHECK(!no_route("0.0.0.0", SILENT) && !atomic_load(&g_told_off));
+    atomic_store(&g_hears_nwi, 1);
+    // The lookup reads the profile itself, however recently it was checked.
+    swap_conf("latency_ms=1\n");
+    reload();
+    CHECK(!no_route("0.0.0.0", SILENT) && !no_route("93.184.215.14", GET));
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT) && no_route("::", SILENT) && no_route("93.184.215.14", GET) && no_route("2606:4700::1", GET));
+    // Offline, a lookup of local names only stays one: it finds nothing, as on an offline device.
+    CHECK(dns_scope(LOCAL_ONLY) == LOCAL_ONLY && dns_scope(0) == 0 && dns_scope(4) == 4);
+    // Loopback stays reachable, and only lookups are refused.
+    CHECK(!no_route("127.0.0.1", SILENT) && !no_route("::1", SILENT) && !no_route("0.0.0.0", ADD));
+    // While offline nothing is posted; back online it is, twice, whoever wrote the profile.
+    int posts = atomic_load(&test_posts);
+    sleep_ns(3 * CHECK_NS);
+    CHECK(atomic_load(&test_posts) == posts && atomic_load(&g_told_off));
+    swap_conf("latency_ms=1\n");
+    // Back, it asks every interface, before the thread has seen the change and for a while after.
+    CHECK(dns_scope(LOCAL_ONLY) == 0);
+    told_back(posts, 2);
+    CHECK(dns_scope(LOCAL_ONLY) == 0 && dns_scope(4) == 4);
+    atomic_fetch_sub(&g_back, 11000000000LL);
+    CHECK(dns_scope(LOCAL_ONLY) == LOCAL_ONLY);
+    // A rule that keeps a host online: the app must still try it.
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    CHECK(!no_route("0.0.0.0", SILENT) && !no_route("203.0.113.1", SILENT));
+    // Such a rule added while the app is offline, and a profile that is simply gone.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    told_back(posts, 2);
+    swap_conf("offline=1\n");
+    CHECK(no_route("::", SILENT));
+    posts = atomic_load(&test_posts);
+    unlink(conf_path);
+    told_back(posts, 2);
+    // What another process said before the last refusal doesn't count; what it says after does, for the
+    // first post only when it is no newer than this process's first look.
+    atomic_store(&test_said, now_ns());
+    for (int newer = 0; newer <= 2; newer++) {
+        swap_conf("offline=1\n");
+        CHECK(no_route("0.0.0.0", SILENT));
+        posts = atomic_load(&test_posts);
+        if (newer) atomic_store(&test_said, newer == 1 ? now_ns() : INT64_MAX);
+        swap_conf("latency_ms=1\n");
+        sleep_ns(4 * CHECK_NS);
+        told_back(posts, 2 - newer);
+    }
+    atomic_store(&test_said, 0);
+    // Posts that fail are made again.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    atomic_store(&test_say_fails, 2);
+    swap_conf("latency_ms=1\n");
+    told_back(posts, 2);
+    // Code that asks for the path's state: "offline" is followed by a post too, and with a host kept
+    // online it isn't the answer, as nothing would follow it.
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    picked_up(1, 1);
+    CHECK(!answers_offline() && !atomic_load(&g_told_off));
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    posts = atomic_load(&test_posts);
+    CHECK(answers_offline() && atomic_load(&g_told_off));
+    swap_conf("latency_ms=1\n");
+    told_back(posts, 2);
+    CHECK(!answers_offline());
+    // A process that hears of no change has to ask again anyway.
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    atomic_store(&g_hears_nwi, 0);
+    CHECK(answers_offline() && !atomic_load(&g_told_off));
+    atomic_store(&g_hears_nwi, 1);
+    // Off and on faster than the thread looks: the refused lookup is still answered.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    swap_conf("latency_ms=2\n");
+    CHECK(!no_route("0.0.0.0", SILENT));
+    told_back(posts, 2);
+}
+
+/// Waits up to 10 s for the socket on `fd` to go by rule `rule`; returns whether it does.
+static int rule_soon(int fd, int rule) {
+    for (int64_t t0 = now_ns(); elapsed_ms(t0) < 10000; sleep_ns(5000000))
+        if (fd_rule(fd_get(fd)) == rule) return 1;
+    return 0;
+}
+
+/// #4979: new rules give an index to another host; an open connection keeps its own host's rule.
+static void test_open_streams_follow_their_rule(void) {
+    int a, a_s, b, b_s, u = udp_socket(AF_INET);
+    char x[8];
+    swap_conf("rule a.order.test latency_ms=1\n");
+    picked_up(0, 1);
+    struct sockaddr_storage at_a = addr("192.0.2.21", 443), at_b = addr("192.0.2.22", 443);
+    learn("a.order.test", (struct sockaddr *)&at_a);
+    learn("b.order.test", (struct sockaddr *)&at_b);
+    remote_pair(&a, &a_s, "192.0.2.21");
+    remote_pair(&b, &b_s, "192.0.2.22");
+    test_peers[u] = at_a;
+    CHECK(admit(u, (struct sockaddr *)&test_peers[u]) == 0);
+    watch_open(u);
+    CHECK(fd_rule(fd_get(a)) == 1 && fd_rule(fd_get(b)) == 0 && fd_rule(fd_get(u)) == 1);
+
+    // b's rule first: nothing is offline, and each goes by its own host's.
+    swap_conf("rule b.order.test latency_ms=300\nrule a.order.test latency_ms=1\n");
+    picked_up(0, 2);
+    CHECK(rule_soon(a, 2) && rule_soon(b, 1) && rule_soon(u, 2));
+    int64_t t0 = now_ns();
+    CHECK(echoes(a, a_s) && elapsed_ms(t0) < 250);
+    t0 = now_ns();
+    CHECK(my_send(b, "ping", 4, 0) == 4 && recv(b_s, x, 4, MSG_WAITALL) == 4 && send(b_s, "pong", 4, 0) == 4);
+    CHECK(my_recv(b, x, 4, MSG_WAITALL) == 4 && elapsed_ms(t0) >= 290);
+
+    // A rule that is gone shapes nothing.
+    swap_conf("rule b.order.test latency_ms=1\n");
+    picked_up(0, 1);
+    CHECK(rule_soon(a, 0) && rule_soon(b, 1) && rule_soon(u, 0) && echoes(a, a_s));
+    close_pair(a, a_s);
+    close_pair(b, b_s);
+    my_close(u);
+    memset(&test_peers[u], 0, sizeof test_peers[u]);
+}
+
+static const char *dns_told; // the host the app's own reply was given
+static void on_dns(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t err, const char *host, const struct sockaddr *sa, uint32_t ttl, void *ctx) {
+    (void)ref, (void)flags, (void)ifi, (void)err, (void)sa, (void)ttl;
+    dns_told = host;
+    ++*(int *)ctx;
+}
+
+/// #5072: an alias's addresses come under the name it leads to; rules name the one the app asked for.
+static void test_dns_alias(void) {
+    int replies = 0;
+    set_conf("offline=1\nrule www.alias.test offline=0\nrule cdn.test latency_ms=1\n");
+    struct sockaddr_storage at = addr("192.0.2.31", 443), direct = addr("192.0.2.32", 443), failed = addr("192.0.2.33", 443);
+    char asked[] = "www.alias.test";
+    dns_ctx_t *c = dns_ask(asked, on_dns, &replies, 0);
+    memset(asked, 'x', sizeof asked - 1); // the caller's string needn't outlive its call
+    dns_reply(NULL, 0, 0, 0, "e1.cdn.test.", (struct sockaddr *)&at, 60, c);
+    CHECK(match_rule((struct sockaddr *)&at) == 1);
+    CHECK(replies == 1 && !strcmp(dns_told, "e1.cdn.test.")); // the app is told what it always was
+    dns_reply(NULL, 0, 0, -65554, "e1.cdn.test.", (struct sockaddr *)&failed, 60, c); // no such record
+    CHECK(match_rule((struct sockaddr *)&failed) == 0 && replies == 2);
+    free(c);
+    // No name asked for: the answer's is all there is.
+    c = dns_ask(NULL, on_dns, &replies, 0);
+    dns_reply(NULL, 0, 0, 0, "e2.cdn.test.", (struct sockaddr *)&direct, 60, c);
+    CHECK(match_rule((struct sockaddr *)&direct) == 2 && replies == 3);
+    free(c);
+    CHECK(!dns_ask("www.alias.test", NULL, NULL, 0));
 }
 
 /// A child forked while other threads hold the shaper's locks and a socket can still use both.
@@ -1022,9 +1269,13 @@ int main(int argc, char **argv) {
     } else {
         test_parse();
         test_reload_and_effective();
+        test_same_mtime();
+        test_no_descriptor_left();
+        test_file_comes_back();
         test_fail();
         test_app();
         test_match();
+        test_dns_alias();
         test_fd_state();
         test_datagram_gate_and_cache();
         test_unshaped_paths();
@@ -1038,6 +1289,8 @@ int main(int argc, char **argv) {
         test_fork_while_sweeping();
         // Last: they leave the shaper's own thread running, which reads the profile when it likes.
         test_offline_cuts_open_streams();
+        test_path();
+        test_open_streams_follow_their_rule();
         test_close_while_sweeping();
     }
     unlink(conf_path);

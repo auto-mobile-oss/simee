@@ -9,7 +9,7 @@ use emu_x86dec::{Insn, Op, Operand as Of, Reg};
 use emu_x86math::Term;
 
 use crate::emit::{Address, Alu, Asm, Bytes, E, NE, Opcode, Rm};
-use crate::flags::{ARITHMETIC, Flags, Source, save};
+use crate::flags::{ARITHMETIC, Flags, Source, given, needed, save};
 use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDI, RDX, RSI, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
@@ -245,7 +245,7 @@ impl Shape {
         let mut s = Shape::of_opcode(insn, raw)?;
         (s.flags, s.reads_flags) = effect(insn, raw, &s);
         // What isn't a string or a branch has no use for F2 and F3 but as part of the opcode, where they
-        // are kept. `pause` is one of those.
+        // are kept.
         if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
             s.reg = raw.modrm >> 3 & 7;
         }
@@ -353,6 +353,10 @@ impl Shape {
                 let mut m = insn.mem()?;
                 if m.base.is_some_and(|r| r.is_gpr() && r.number() == usize::from(RSP)) {
                     m.disp = m.disp.wrapping_add(8);
+                    // A 32-bit address is cut after the sum. In a 64-bit one that displacement has to be one still.
+                    if m.addr_size == 8 && i32::try_from(m.disp as i64).is_err() {
+                        return None;
+                    }
                 }
                 let access = Access { write: true, size: 8, locked: false };
                 (self.kind, self.implicit) = (Kind::PopTo, bit(RSP));
@@ -375,13 +379,9 @@ impl Shape {
             }
             0xfa => self.kind = Kind::Hold,
             0xfb => self.kind = Kind::Release,
-            0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
-                if insn.op() == Op::Pause {
-                    (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
-                } else {
-                    self.kind = Kind::Nop;
-                }
-            }
+            // `pause` ends the block: the machine counts them, for a vCPU that waits for one that has no CPU to run on.
+            0x90 if insn.op() == Op::Pause => return None,
+            0x90 if raw.rex & 1 == 0 => self.kind = Kind::Nop,
             // xchg with the accumulator, as 87.
             0x90..=0x97 => {
                 self.opcode.byte = 0x87;
@@ -622,13 +622,16 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
 }
 
 /// From what the decoder's tables say, which is about the encoding. A shift by nothing leaves the flags,
-/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR).
+/// so one whose count is in CL, or masked to 0, may write none (SDM 2B, SAL/SAR/SHL/SHR). The manual
+/// says the same of an x87 compare whose exception isn't masked (SDM 2A, FCOMI). A Xeon 8573C and an EPYC 9V74 set them all
+/// the same, and this is right for either.
 pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
     let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
             !shift(if raw.opcode.w { 63 } else { 31 })
         }
+        Op::Fcomi | Op::Fcomip | Op::Fucomi | Op::Fucomip => true,
         _ => false,
     };
     let f = insn.flags();
@@ -760,11 +763,15 @@ impl Gen<'_> {
         if s.traps {
             self.flags.recorded(&mut self.asm, self.counts);
         }
+        if reads || s.flags == Effect::Part && d.flags_wanted {
+            needed(&self.asm);
+        }
     }
 
     /// The instruction is done.
     pub fn after(&mut self, d: &Decoded, source: Option<Source>) {
         if matches!(d.shape.flags, Effect::Full | Effect::Part) {
+            given(&self.asm);
             self.flags = Flags { host: true, saved: false, source };
         } else {
             self.flags.after_change(d.shape.writes(&d.raw));
@@ -1066,6 +1073,8 @@ impl Gen<'_> {
     fn pop_flags(&mut self, d: &Decoded) {
         let kernel = self.mode.cpl() == 0;
         let from = self.check(Place::Stack(0), READ);
+        // The interpreter may still find that the read faults, and then they are the ones before it. This may change r11.
+        self.flags.put_away(0, &mut self.asm, self.counts);
         self.touch();
         self.asm.load(SCRATCH2, from, 8);
         let flags = Rm::area(area::STATE + offset::RFLAGS);
@@ -1111,8 +1120,14 @@ impl Gen<'_> {
 
     /// The host's counter and the guest's offset, in EDX and EAX with zeros above (SDM 2B, RDTSC).
     fn counter(&mut self, d: &Decoded, aux: bool) {
-        self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
-        self.asm.bytes(if aux { &[0x0f, 0x01, 0xf9] } else { &[0x0f, 0x31] });
+        if d.flags_wanted {
+            self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
+        } else {
+            // The ones before it may be nowhere by now.
+            self.flags = Flags { host: false, saved: false, source: None };
+        }
+        // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
+        self.asm.bytes(if aux { &[0x0f, 0xae, 0xe8, 0x0f, 0x31] } else { &[0x0f, 0x31] });
         // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
         self.asm.bytes(&[0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0]);
         self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);

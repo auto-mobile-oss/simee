@@ -1,21 +1,23 @@
 //! The blocks: where each is, what it was translated from, and its links.
 //!
-//! [`Cache::find`] and the lines of RAM are read without a lock ([`crate::table`], [`crate::lines`]). Everything that changes
+//! [`Cache::find`], what is asked about a host offset, and the lines of RAM are read without a lock ([`crate::table`], [`crate::index`],
+//! [`crate::lines`]). Everything that changes
 //! holds one lock, never while it waits for a vCPU. What has to be done to the code and the vCPUs' jump caches is done
 //! by [`Host`] under the same lock, so it happens in the order the cache decided it.
 
 use std::ops::Range;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{Acquire, Release};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use emu_x86gen::{Key, Moves, Point, Unit};
-use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, find_point, line_mask, page_piece};
+use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, line_mask, page_piece};
 
 use crate::books::{At, Books, Copy, Exit, New, pack};
+use crate::index::{Found, Index};
 use crate::lines::Lines;
 use crate::table::{Packed, Table};
-use crate::{Exclusive, Grace, Host, Inside, Waiting};
+use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
 ///
@@ -27,6 +29,13 @@ pub struct PageId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
+
+impl BlockId {
+    /// Whether this block was published after `other`. (Not when 2^31 others came between.)
+    pub fn is_after(self, other: BlockId) -> bool {
+        self.0.wrapping_sub(other.0) as i32 > 0
+    }
+}
 
 /// A published block. `entry` is its offset in the cache.
 ///
@@ -40,6 +49,25 @@ pub struct Block {
 /// How many evictions there had been: whether somebody else has made room since.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Evictions(u32);
+
+/// Exit `exit` of `from`, to go straight to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub from: BlockId,
+    pub exit: u16,
+    pub to: BlockId,
+}
+
+/// What [`Cache::link`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linked {
+    /// The exit goes there now.
+    Done,
+    /// It stays as it is: a block is gone, the exit goes elsewhere already, or it isn't one that can go there.
+    Never,
+    /// It stays as it is until a [`Cache::link_all`]: `to` is too new.
+    Later,
+}
 
 /// Why a block wasn't published.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +126,9 @@ pub struct Removed {
     gone: Vec<Range<u32>>,
 }
 
+/// How many blocks [`Cache::retire`] takes out before the vCPUs are told, who then forget all of their jump caches.
+const TELL: usize = 500;
+
 /// Which blocks exist, where, and what links to what. Holds no code and touches none: [`Host`] does. Every
 /// method may be called from any thread.
 ///
@@ -108,6 +139,8 @@ pub struct Cache {
     table: Table,
     lines: Lines,
     books: Mutex<Books>,
+    /// The one that `books` adds to.
+    index: Arc<Index>,
     /// See [`Cache::removals`].
     removals: AtomicU64,
     cpus: usize,
@@ -151,17 +184,32 @@ impl Cache {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
         let books = Books::new(Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
-        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), removals: AtomicU64::new(0), cpus })
+        let index = books.index.clone();
+        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), index, removals: AtomicU64::new(0), cpus })
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
-        self.books.lock().unwrap_or_else(PoisonError::into_inner)
+        match self.books.try_lock() {
+            Ok(books) => books,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let _waits = Timed::begun(Wait::Lock);
+                self.books.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        }
     }
 
     /// The number of `key`'s page, a new one the first time, and when it lost its old one ([`PageId`]). `None` once 2^32 - 1
     /// have been given out: such a page's blocks have no [`Unit::outer`], and no other page links to them.
     pub fn page(&self, key: &Key) -> Option<PageId> {
         self.books().page(pack(key)?)
+    }
+
+    /// [`Cache::page`] for the page of a block that was just found, without the lock if the block compares the number. If it is gone by now,
+    /// that may be the page's last one ([`PageId`]).
+    pub fn page_of(&self, _inside: &Inside<'_>, block: Block) -> Option<PageId> {
+        let found = self.index.of(block)?;
+        found.page().or_else(|| self.books().page(found.packed()))
     }
 
     /// Takes no lock.
@@ -251,8 +299,13 @@ impl Cache {
             Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
             Placement::Never => return Err(Refused::Broken),
         };
+        // The place stays empty then, so that this ends with the region.
+        if !books.index.has_room(entry, points.len()) {
+            return Err(Refused::Broken);
+        }
         let outer = unit.outer.map(|o| entry + o);
-        let new = New { key: packed, entry, len, outer, source_len: unit.source_len, exits: &[], points: &points, spots: spots.as_deref() };
+        let source_len = unit.source_len;
+        let new = New { key: packed, entry, len, outer, page, source_len, exits: &[], points: &points, spots: spots.as_deref() };
         Ok(self.add(&mut books, new, &mut exits, &unit.code, host))
     }
 
@@ -287,9 +340,12 @@ impl Cache {
         }
         // When it is full, whoever translates the block evicts.
         let Placement::At(entry) = books.regions.place(len) else { return Copied::Nothing };
+        if !books.index.has_room(entry, copy.points.len()) {
+            return Copied::Nothing;
+        }
         let outer = Some(entry + copy.outer);
         let Copy { code, exits, source_len, points, spots, .. } = copy;
-        let new = New { key, entry, len, outer, source_len: *source_len, exits: &[], points, spots: Some(spots) };
+        let new = New { key, entry, len, outer, page: Some(page), source_len: *source_len, exits: &[], points, spots: Some(spots) };
         let id = self.add(books, new, exits, code, host);
         Copied::Block(Block { id, entry })
     }
@@ -302,22 +358,30 @@ impl Cache {
             e.stub += entry;
         }
         let id = books.add(&New { exits, ..new });
-        host.write(entry, code);
-        // A CPU that ran the code that was here may still have some of it, fetched ahead. After new code is stored, and before a CPU
-        // runs it, that CPU has to serialize (SDM volume 3A, "Handling Self- and Cross-Modifying Code"). `evict` did so too, but
-        // before the store. Nobody finds the block until this is done.
-        if books.is_reused(entry) {
-            host.serialize();
-        }
-        // Release: who finds the block finds its code.
+        // Release, below: who finds the block finds its code, and that `Host::write` said so. Whether its CPU has old bytes of it,
+        // fetched ahead, is what the vCPU sees to then.
+        host.write(id, entry, code);
         books.publish(&self.table, key, id, entry);
         id
     }
 
-    /// Sends exit `exit` of `from` straight to `to`. False when it stays as it is: a block is gone, the exit
-    /// goes elsewhere already, or it isn't one that can go there.
-    pub fn link(&self, from: BlockId, exit: u16, to: BlockId, host: &dyn Host) -> bool {
-        self.books().link(from, exit, to, host)
+    /// Sends an exit straight to another block, if every CPU may run that one.
+    ///
+    /// Who goes through a link hasn't looked its target up, and so has had no reason to serialize since that code was stored
+    /// ([`Host::write`]). So all have to, between the store and the link. One [`Host::serialize`] does for every block from before it, and
+    /// that is why links to newer ones wait until there are some.
+    pub fn link(&self, link: Link, host: &dyn Host) -> Linked {
+        self.books().link(link, host)
+    }
+
+    /// The links that had to wait: has every CPU serialize, and then makes those that still can be. How many it made.
+    pub fn link_all(&self, links: &[Link], host: &dyn Host) -> usize {
+        let stored = self.books().newest();
+        // Without the lock. It takes the time of a few translations.
+        host.serialize();
+        let mut books = self.books();
+        books.may_be_linked(stored);
+        links.iter().filter(|&&link| books.link(link, host) == Linked::Done).count()
     }
 
     /// The guest or a device wrote these lines. Forgets their blocks. `frame` as for [`Cache::watch`].
@@ -333,20 +397,32 @@ impl Cache {
         // Refuses every translator that marked the page before now, whose bytes may be the old ones.
         books.change(frame);
         let gone = books.remove_lines(&self.table, frame, lines, host);
-        if !gone.is_empty() {
-            self.make_forget(host);
+        // Also when `retire` took this page's blocks out before, and there is nothing left for this store to find.
+        if books.owes(frame) {
+            self.tell(&mut books, host);
         }
         // Only now: a vCPU that stores to these lines and finds no mark goes on at once, and may run them.
         self.unmark(&mut books, frame, !lines);
         Removed { gone }
     }
 
-    /// Removed blocks stay in no vCPU's reach: not through a link it already fetched, nor through its own tables.
+    /// Removed blocks stay in no vCPU's reach, through its own tables or a link that its CPU fetched before that was taken away: it
+    /// serializes when it forgets.
     fn make_forget(&self, host: &dyn Host) {
-        host.serialize();
         (0..self.cpus).for_each(|c| host.forget(c));
         // Release: who sees it gets to none of them. And before `unmark`: who finds a page without marks sees it.
         self.removals.fetch_add(1, Release);
+    }
+
+    /// Has the vCPUs forget every block that was removed until now.
+    fn tell(&self, books: &mut Books, host: &dyn Host) {
+        self.make_forget(host);
+        books.told();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell_now(&self, host: &dyn Host) {
+        self.tell(&mut self.books(), host);
     }
 
     /// Another number after each time that blocks were forgotten. While it is the one from before a [`Cache::find`], a vCPU that ran
@@ -355,11 +431,13 @@ impl Cache {
         self.removals.load(Acquire)
     }
 
-    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away.
+    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. Who then
+    /// finds the page without marks has been told to forget its blocks.
     ///
     /// A mark may stay on a line whose blocks are gone while the page has others. It keeps nothing from the page that they don't,
     /// and the first store to the line takes it away.
     fn unmark(&self, books: &mut Books, frame: u64, lines: u64) {
+        debug_assert!(!books.owes(frame), "a vCPU may go on to a block of {frame:#x} that nobody watches any more");
         let used = books.has_blocks(frame);
         if !used {
             books.changes += 1;
@@ -394,27 +472,41 @@ impl Cache {
 
     /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
     /// many. Nobody has to stop for it, and what it did [`Cache::evict`] needn't do while everyone is stopped.
-    /// Meant for whoever published a block: say 500 at every 250th.
+    /// Meant for whoever published a block: say 32 at every 16th. That is one short hold of the lock at a time. Many in a row would keep the
+    /// others out as one long one does: who unlocks and locks again gets there before who has to wake up first.
     ///
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
+    ///
+    /// The vCPUs are told once for [`TELL`] blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
+    /// itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        let mut books = self.books();
-        if books.is_crowded() { self.clear_out(&mut books, most, false, host) } else { 0 }
+        self.retire_and_tell(most, TELL, host)
     }
 
-    fn clear_out(&self, books: &mut Books, most: usize, stopped: bool, host: &dyn Host) -> usize {
-        let (blocks, frames) = books.clear_out(&self.table, most, stopped, host);
-        if blocks > 0 || stopped {
-            self.make_forget(host);
+    fn retire_and_tell(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
+        let mut books = self.books();
+        // Those from before, so that this hold does only so much of each.
+        self.unwatch(&mut books, most);
+        if !books.is_crowded() {
+            return 0;
         }
-        for frame in frames {
-            if !books.has_blocks(frame) {
+        let blocks = books.clear_out(&self.table, most, false, host);
+        if books.untold >= tell || books.untold > 0 && books.is_cleared() {
+            self.tell(&mut books, host);
+        }
+        blocks
+    }
+
+    /// Sees to up to `most` pages whose blocks were retired: takes the marks of those that have none left.
+    fn unwatch(&self, books: &mut Books, most: usize) {
+        for frame in books.take_told(most) {
+            // Another block of it may have been retired since, and then it comes again.
+            if books.frames.contains_key(&frame) && !books.has_blocks(frame) && !books.owes(frame) {
                 self.unmark(books, frame, 0);
             }
         }
-        blocks
     }
 
     /// How many evictions there have been, for an [`Cache::evict`] that no [`Refused::Full`] asks for.
@@ -432,29 +524,62 @@ impl Cache {
         if books.evictions != seen.0 {
             return Removed { gone: Vec::new() };
         }
-        self.clear_out(&mut books, usize::MAX, true, host);
+        books.clear_out(&self.table, usize::MAX, true, host);
+        // Whoever enters next forgets its tables, though none of these blocks may have been found any more.
+        self.tell(&mut books, host);
+        self.unwatch(&mut books, usize::MAX);
         let start = books.empty_oldest() * books.regions.region_size();
         Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
+    }
+
+    /// The block whose code holds a host offset that a vCPU is at, or left from.
+    fn at_host(&self, host: u32) -> Option<Found<'_>> {
+        // It may have come by a link and see nothing yet of what was stored before that. Who had the lock last saw to it.
+        self.index.at_host(host).or_else(|| {
+            let _books = self.books();
+            self.index.at_host(host)
+        })
     }
 
     /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there: the offset is
     /// another block's once this one was evicted.
     pub fn point(&self, _inside: &Inside<'_>, host: u32) -> Option<(Key, Point)> {
-        let books = self.books();
-        let (key, entry, points) = books.at_host(host)?;
-        Some((key, find_point(points, host - entry).ok()??))
+        let found = self.at_host(host)?;
+        Some((found.key(), found.point(host)?))
     }
 
     /// The block whose code holds a host offset: whose exit it is that a vCPU left through. `inside` as for [`Cache::point`].
     /// It may have been forgotten since; [`Cache::link`] then does nothing.
     pub fn block_at(&self, _inside: &Inside<'_>, host: u32) -> Option<BlockId> {
-        self.books().id_at(host)
+        self.at_host(host).map(|b| b.id())
     }
 
     /// Whether [`Cache::find`] still has the block whose code holds a host offset: whether a vCPU that is in it may go on after a
     /// store of its own or a new write tag ([`Cache::store`]). `inside` as for [`Cache::point`].
+    ///
+    /// It answers for the moment when the caller last read [`Cache::removals`], or a later one.
     pub fn still_has(&self, _inside: &Inside<'_>, host: u32) -> bool {
-        self.books().is_alive_at(host)
+        self.at_host(host).is_some_and(|b| b.is_alive())
+    }
+}
+
+/// What the Tear models take apart, and the bugs they plant.
+#[cfg(feature = "tear")]
+impl Cache {
+    /// [`Cache::retire`], but the vCPUs are told once for `tell` blocks.
+    pub fn retire_some(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
+        self.retire_and_tell(most, tell, host)
+    }
+
+    /// The bug `slice-without-order`, after a retirement: nobody knows any more that vCPUs haven't been told of its blocks.
+    pub fn lose_untold(&self) {
+        self.books().told();
+    }
+
+    /// The bug `alive-after-unmark`: blocks that are removed from here on stay alive for [`Cache::still_has`], until this is called again
+    /// with false.
+    pub fn bury_late(&self, late: bool) {
+        self.index.bury_late(late);
     }
 }
 
@@ -542,7 +667,9 @@ impl Removed {
         &self.gone
     }
 
-    /// Once this has waited, no vCPU is in one of the blocks, or gets into one.
+    /// Once this has waited, no vCPU is in one of the blocks, or gets into one, but for where a call in one comes back: a vCPU may have
+    /// put that address on its return stack just before it polled. The code there only compares the guest's address, and goes on through
+    /// an exit or the jump cache. Neither leads to a block that is gone. [`Cache::evict`] has the stack emptied before other code is there.
     pub fn start<'a>(&self, grace: &'a Grace, cpu: Option<usize>) -> Waiting<'a> {
         if self.gone.is_empty() { grace.nobody() } else { grace.start(cpu) }
     }

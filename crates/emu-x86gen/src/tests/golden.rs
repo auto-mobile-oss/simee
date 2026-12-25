@@ -42,7 +42,7 @@ fn a_load_and_a_loop() {
             "490302",
             "48ffc9",
             "4989cb",
-            "658b0c2500080000",
+            "658b0c2500040000",
             "e305",
             "e95d000000",
             "4c89d9",
@@ -153,7 +153,7 @@ fn a_function_enters_and_leaves() {
             "654c03142550080000",
             "498b2a",
             "4d8d6d08",
-            "65833c250008000000",
+            "65833c250004000000",
             "0f85d8000000",
             "4d89ea",
             "654c33142540080000",
@@ -309,7 +309,7 @@ fn a_poll_comes_before_a_way_back_or_out_of_the_page() {
     let polls = |pc: u64, source: &[u8]| {
         let key = Key { pc, ..user() };
         let (unit, _) = block(&key, source).expect("a block");
-        listing(&unit.code).iter().any(|i| i.contains("2500080000"))
+        listing(&unit.code).iter().any(|i| i.contains("2500040000"))
     };
     let pc = 0x7f12_3456_7100;
     // 64 times `inc eax`, and one more: the limit, not a branch, ends the block.

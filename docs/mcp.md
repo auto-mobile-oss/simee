@@ -222,7 +222,8 @@ crate:
   text (each result's `image` is its place among the image blocks). It is marked as an action, not a read: with `appearance: both` it switches an iOS
   device's appearance and puts it back.
 
-`device_view` is the one tool that is not an API method (see [the app](#the-device-view-app)).
+Two tools are not API methods: `device_view` (see [the app](#the-device-view-app)) and `set_tool_enabled`
+(see [turning tools on](#turning-tools-on-during-a-session)).
 
 ### Toolsets
 
@@ -254,6 +255,7 @@ below, and `core`'s tools, are generated from `sim_api::catalog` (`cargo xtask d
   - `logs`
   - `appearance`
   - `location`
+  - `set_tool_enabled`
   - `device_view`
 - `lifecycle`
 - `apps`
@@ -309,13 +311,32 @@ stderr. A call to a removed tool is refused (`-32602`) naming the setting, and a
 tool back; an added tool outside a client's toolsets isn't served to that client either. Nothing is
 added unless asked for, so the default list and its budget don't change.
 
+#### Turning tools on during a session
+
+`set_tool_enabled {tools?, toolsets?, enabled?}` changes the calling client's own list without a restart (#4773;
+AutoMobile's `setToolEnabled`): `{"toolsets": ["debug"]}` turns a toolset on, `{"tools": ["swipe"], "enabled": false}`
+turns one tool off. It answers `{added, removed, toolsets}`, and the client is told with
+`notifications/tools/list_changed`. A name that is unknown or not allowed refuses the whole call.
+
+- **What the operator set still holds.** A tool in `SIMEE_MCP_DISABLED_TOOLS`, outside the client's policy, or that
+  changes something when the client is read-only stays off; a toolset turned on without some of its tools lists them in `blocked`.
+  `SIMEE_MCP_TOOLSETS` and `SIMEE_MCP_TOOLS` say where a client starts, not how far it may go: to fix the list,
+  disable `set_tool_enabled` itself (`simee mcp --disable-tools set_tool_enabled`) or give the client `toolsets` in a policy.
+- **Unlike AutoMobile,** a tool that isn't listed is refused, not run by name, and the choice isn't kept across restarts.
+- **Whose list.** Over stdio it is the connection's, and over HTTP an `initialize` session's. The current revision has no sessions,
+  so over HTTP the choice belongs to the token and the client's name together: two clients share a list only when both match.
+  The server keeps the 256 choices used last; a client not heard from for longer starts over.
+- A session-scoped token isn't offered it: `session_open` chose its toolsets.
+- **Turning a toolset off** leaves the tools another toolset that is on also has (`tap` is in `core` and in `input`): name the
+  tool to drop it. A resource subscription that is open goes on until it is canceled.
+
 #### Size budget
 
 The `core` `tools/list` is in every agent's context on every turn, so its size is budgeted in
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (38,800 bytes, about 9,700 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (39,700 bytes, about 9,900 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -339,7 +360,9 @@ fails on either rule:
   and by 1,400 for `tap`'s and `swipe`'s `coordinate_space` and `logs`' `since_last_action`, #4785, which bring it to 37,858:
   an agent taps where it saw something in a scaled screenshot, and reads only the lines its last action caused. The rest is
   room for `system_alerts` on `button`, `key` and `type` (#4785), `type`'s input method modes (#2516) and `open_url`'s
-  `accept_prompt` (#4472), 38,711 with all of them);
+  `accept_prompt` (#4472), 38,711 with all of them;
+  and by 900 for `set_tool_enabled` (#4773): with it an agent starts on `core` and turns on a toolset when it needs one,
+  where the choice was a restart or every tool on every turn);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -469,6 +492,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
 | `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
 | `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
+| `simee://prototype/icons{?query}` | The icon names a spec can use that contain `query`, at most 100, with how many there are in all; also read as `automobile:prototype/icons?query=…`, which the validator's unknown icon error names (`prototype`) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
@@ -621,8 +645,9 @@ or expires), and no notification follows.
 Subscribing to `simee://device/{device}/…` and `simee://devices/{device}/…` is one read, announced
 under each spelling. An older client (`initialize`) has no way to ask for `list_changed`, so it is
 not offered it and the device list isn't read for it; `subscriptions/listen` is where
-`resourcesListChanged` is. The server never changes its tool list, so it doesn't offer
-`toolsListChanged`.
+`resourcesListChanged` is. `toolsListChanged` is offered there too, and an older client is sent
+`notifications/tools/list_changed` without asking: a client's list changes when it calls
+`set_tool_enabled` ([above](#turning-tools-on-during-a-session)). A server without that tool offers neither.
 
 Over HTTP every stream of notifications queues at most 256 of them for a client that reads
 slowly: a session's `GET` stream, and the response stream of a `POST` (a `subscriptions/listen`'s

@@ -415,6 +415,18 @@ public class FrameworkProbe {
         android.graphics.text.PositionedGlyphs g = android.graphics.text.TextRunShaper.shapeTextRun("hello", 0, 5, 0, 5, 0, 0, false, new android.graphics.Paint());
         return g.glyphCount() + " glyphs, advance " + g.getAdvance();
       }
+      // Two words a line: line breaking (minikin) and the font's own metrics.
+      case "staticlayout": {
+        android.text.TextPaint p = new android.text.TextPaint();
+        p.setTextSize(20);
+        String text = "hello world hello world";
+        int width = (int) Math.ceil(p.measureText("hello world"));
+        android.text.StaticLayout l = android.text.StaticLayout.Builder.obtain(text, 0, text.length(), p, width).build();
+        if (l.getLineCount() != 2 || l.getLineStart(1) != 12 || l.getHeight() <= 20) {
+          throw new AssertionError(l.getLineCount() + " lines, the second from " + l.getLineStart(l.getLineCount() - 1) + ", height " + l.getHeight());
+        }
+        return l.getLineCount() + " lines, height " + l.getHeight();
+      }
       case "motionevent": {
         android.view.MotionEvent m = android.view.MotionEvent.obtain(10, 20, android.view.MotionEvent.ACTION_MOVE, 3, 4, 5);
         String got = "action " + m.getAction() + " at " + m.getX() + "," + m.getY() + " meta " + m.getMetaState();

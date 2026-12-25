@@ -5,7 +5,7 @@
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
 #![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,8 @@ use sim_core::frame::encode_rgba;
 
 pub struct ConsoleInfo {
     pub avd_name: String,
+    /// `-id`'s value, which `avd id` answers; the AVD's name without one, as stock.
+    pub instance_id: Option<String>,
     pub stop: Arc<AtomicBool>,
     pub display: Option<Arc<emu_vmm::display::FrameStore>>,
     pub inputs: Arc<std::sync::Mutex<Option<emu_vmm::Inputs>>>,
@@ -853,6 +855,7 @@ const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)
 /// Commands this console implements (stock names first, then simee extensions).
 const HELP: &[(&str, &str)] = &[
     ("help|h|?", "print a list of commands"),
+    ("help-verbose", "print a list of commands with descriptions"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
     ("event", "simulate hardware events"),
@@ -1135,7 +1138,7 @@ impl Slots {
             let at =
                 held.iter().position(|h| !h.authed.load(Ordering::Acquire) && now.saturating_duration_since(h.since) >= limits.grace)?;
             // Its thread ends on the closed socket; its own release then finds nothing to remove.
-            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+            emu_vmm::end_connection(&held.remove(at).sock);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let authed = Arc::new(AtomicBool::new(false));
@@ -1298,7 +1301,10 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
     let Some(&cmd) = words.first() else { return String::new() };
     match cmd {
         // Lists what simee implements, in stock's format (tools probe it, e.g. for "finger").
-        "help" | "h" | "?" => {
+        "help" | "h" | "?" | "help-verbose" => {
+            if let Some(help) = words.get(1).and_then(|name| crate::stock_console::help(name)) {
+                return help;
+            }
             let mut s = String::from("Android console commands:\r\n\r\n");
             for (name, what) in HELP {
                 s.push_str(&format!("    {name:<16} {what}\r\n"));
@@ -1477,11 +1483,11 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "avd" => match words.get(1).copied() {
             Some("name") => format!("{}\r\nOK", info.avd_name),
             Some("status") => "virtual device is running\r\nOK".to_string(),
-            Some("id") => format!("{}\r\nOK", info.avd_name),
+            Some("id") => format!("{}\r\nOK", info.instance_id.as_ref().unwrap_or(&info.avd_name)),
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
-        other => not_dispatched(other),
+        other => crate::stock_console::answer(words).unwrap_or_else(|| not_dispatched(other)),
     }
 }
 
@@ -1535,9 +1541,14 @@ fn not_dispatched(name: &str) -> String {
 /// directory (`emu_hvf::host::DirWatch`: kqueue on macOS, inotify on Linux) and writes it back when it is gone, so an idle
 /// device costs no wakeups for it (#2722). Where there is no watch (Windows, or a directory that can't be watched), the
 /// thread checks every [`ADVERTISEMENT_REFRESH`] instead.
+///
+/// On Linux other tools look somewhere else (`emu_avd::linux_discovery_dir`), so there the same
+/// file is in both places.
 pub struct Advertisement {
     path: PathBuf,
     keeper: Option<Keeper>,
+    /// The same advertisement where Linux's tools look; it goes when this one does.
+    _for_tools: Option<Box<Advertisement>>,
 }
 
 /// The refresh thread and what stops it: dropping the sender ends a polling wait, dropping the
@@ -1573,7 +1584,16 @@ impl Advertisement {
         extra: &str,
     ) -> Option<Advertisement> {
         let who = Ports { console: console_port, adb: adb_port, id };
-        Self::write_with(&emu_avd::running_dir()?, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH)
+        let write = |dir: &std::path::Path| Self::write_with(dir, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH);
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "one place is enough there"))]
+        let mut ours = write(&emu_avd::running_dir()?)?;
+        #[cfg(target_os = "linux")]
+        {
+            let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+            let dir = emu_avd::linux_discovery_dir(&var, &emu_avd::run_user_dir());
+            ours._for_tools = dir.and_then(|dir| write(&dir)).map(Box::new);
+        }
+        Some(ours)
     }
 
     /// [`Advertisement::write`] into `dir` with adb at the console port + 1 and no `-id`, restored
@@ -1627,7 +1647,7 @@ impl Advertisement {
                 .ok()
                 .map(|handle| Keeper { stop: (tx, watch_stop), handle })
         };
-        Some(Advertisement { path, keeper })
+        Some(Advertisement { path, keeper, _for_tools: None })
     }
 }
 
@@ -1722,6 +1742,7 @@ mod tests {
             .then(|| Arc::new(crate::fold::Foldable::new(sim_core::fold::pixel_fold().hinge, (2208, 1840), sensors.clone(), true)));
         ConsoleInfo {
             avd_name: "Test_AVD".into(),
+            instance_id: None,
             stop: Arc::default(),
             display: None,
             inputs: Arc::default(),
@@ -2017,6 +2038,37 @@ mod tests {
         assert!(slots.held().is_empty());
     }
 
+    /// An evicted session's thread ends though its client stays connected and says nothing (#5045).
+    #[test]
+    fn an_evicted_sessions_thread_ends_while_its_silent_client_stays() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-evicted-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        token_at(&token_file).expect("token");
+        let limits = Limits { unauthed: 1, sessions: 64, grace: Duration::ZERO };
+        let slots = Arc::new(Slots::default());
+        let connected = std::thread::spawn(move || greeted(port));
+        let (served, _) = listener.accept().expect("accept");
+        let slot = slots.take(&served, limits, Instant::now()).expect("free");
+        let thread = std::thread::spawn(move || drop(session(served, &console(FormFactor::Phone), Some(&token_file), &slot)));
+        let (_silent, greeting) = connected.join().expect("client");
+        assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
+        // Greeted: let its thread get to the read.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "the session waits for its client");
+        let _second = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let (newer, _) = listener.accept().expect("accept");
+        let evicted = Instant::now();
+        let _slot = slots.take(&newer, limits, evicted).expect("evicts the silent one");
+        while !thread.is_finished() {
+            assert!(evicted.elapsed() < Duration::from_secs(5), "the evicted session still holds its thread");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the
     /// largest clipboard the guest can hold.
     #[test]
@@ -2307,8 +2359,15 @@ mod tests {
                 assert!(!run(&info, name).contains("is not implemented"), "{name} is listed but not dispatched");
             }
         }
+        assert_eq!(run(&info, "help-verbose"), help);
+        assert_eq!(run(&info, "help proxy").lines().next(), Some("manage network proxy server settings"));
+        assert_eq!(run(&info, "help ping"), help, "simee has no help of its own for one command");
+        assert_eq!(run(&info, "proxy set"), "KO: Argument missing");
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
+        assert_eq!(run(&info, "avd id"), "Test_AVD\r\nOK", "no -id");
+        let named = ConsoleInfo { instance_id: Some("farm-7".into()), ..console(FormFactor::Phone) };
+        assert_eq!((run(&named, "avd id"), run(&named, "avd name")), ("farm-7\r\nOK".into(), "Test_AVD\r\nOK".into()));
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
         // A name that is no console command at all is the stock console's "unknown command" (#4205).
         assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");

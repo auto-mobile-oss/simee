@@ -316,6 +316,16 @@ struct Shaping {
     up_due: Option<Instant>,
 }
 
+/// A guest connection's gateway end. It sends small writes at once and acknowledges at once:
+/// smoltcp waits 10 ms to acknowledge less than a full segment, and a guest that has Nagle on holds
+/// its next small write (a request's body after its headers) until then (#3936).
+fn tcp_socket() -> tcp::Socket<'static> {
+    let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX]), tcp::SocketBuffer::new(vec![0; TCP_TX]));
+    s.set_nagle_enabled(false);
+    s.set_ack_delay(None);
+    s
+}
+
 /// Whether the conditions shape anything.
 fn shapes(c: &Conditions) -> bool {
     c.upload_bps > 0.0 || c.download_bps > 0.0 || c.min_latency_ms > 0 || c.max_latency_ms > 0
@@ -779,8 +789,7 @@ impl Engine {
     /// there when the SYN arrives.
     fn accept_tcp(&mut self, key: Key, stream: Stream, syn: Vec<u8>) {
         self.poll_iface();
-        let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX]), tcp::SocketBuffer::new(vec![0; TCP_TX]));
-        s.set_nagle_enabled(false);
+        let mut s = tcp_socket();
         let at = IpListenEndpoint { addr: Some(IpAddress::Ipv4(*key.1.ip())), port: key.1.port() };
         if s.listen(at).is_err() {
             self.wire.rx.push_back(syn);
@@ -932,8 +941,7 @@ impl Engine {
                 return;
             }
         }
-        let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX]), tcp::SocketBuffer::new(vec![0; TCP_TX]));
-        s.set_nagle_enabled(false);
+        let mut s = tcp_socket();
         s.set_timeout(Some(INBOUND_TIMEOUT));
         let from = IpListenEndpoint { addr: Some(IpAddress::Ipv4(self.cfg.gateway)), port: local };
         if s.connect(self.iface.context(), (IpAddress::Ipv4(redirect::GUEST), guest_port), from).is_err() {

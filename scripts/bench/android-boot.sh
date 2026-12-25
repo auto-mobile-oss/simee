@@ -108,7 +108,7 @@ bench_start android-boot
 emu_ready
 
 read -r -a arm_list <<<"$arms"
-label() { case $1 in stock) echo "SDK emulator" ;; *) echo "$1" ;; esac }
+label() { if [[ $1 == stock ]]; then echo "SDK emulator"; else echo "$1"; fi; }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # One boot through android-bench.sh; records its numbers under PHASE.
 bench_boot() {

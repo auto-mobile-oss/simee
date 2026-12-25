@@ -103,6 +103,13 @@ impl Reader for Fake {
         Ok(f)
     }
 
+    fn observe_stock_within(&mut self, device: &str, limit: Option<Duration>) -> Result<Value, String> {
+        if let Some(limit) = limit {
+            self.stock.lock().expect("lock").push(json!({"limit_ms": limit.as_millis() as u64}));
+        }
+        self.observe_stock(device)
+    }
+
     fn foreground_package(&mut self, _: &str) -> Option<String> {
         // Each call takes the next answer, the last one for good; the default is the dump's app.
         let mut front = self.front.lock().expect("lock");
@@ -1467,6 +1474,40 @@ fn dump_of(label: &str) -> Value {
     f["source"] = json!("uiautomator");
     f["windows"][0]["incomplete"] = Value::Null;
     f
+}
+
+/// #4785: the suggestions come from the frame as read, and a `scope` cuts the tree beside them.
+#[test]
+fn suggest_adds_the_likeliest_actions_of_the_whole_screen() {
+    let mut fake = Fake::default();
+    let recorded = RECORDED.lines().nth(3).expect("a frame");
+    *fake.screen.lock().expect("lock") = Some(serde_json::from_str(recorded).expect("json"));
+    let all = observe(&mut fake, json!({"suggest": 50}));
+    let list = all["suggestions"].as_array().expect("a list");
+    assert_eq!((&list[0]["type"], &list[0]["label"], &list[0]["method"]), (&json!("toggle"), &json!("Use location"), &json!("tap")));
+    let cut = observe(&mut fake, json!({"suggest": 2, "scope": {"focus": {"text": "See all"}}}));
+    assert_eq!(cut["suggestions"].as_array().expect("a list")[..], list[..2]);
+    assert!(cut["scope"]["nodes_after"].as_u64() < cut["scope"]["nodes_before"].as_u64(), "{}", cut["scope"]);
+    assert!(observe(&mut fake, json!({})).get("suggestions").is_none());
+    for bad in [json!(0), json!(51), json!("5"), json!(true)] {
+        let e = call(&mut fake, Platform::Android, &device("suggest"), "observe", &json!({"suggest": bad})).expect_err("refused");
+        assert!(e.contains("`suggest`") && e.contains("1 to 50"), "{e}");
+    }
+}
+
+#[test]
+fn stock_timeout_ms_reaches_the_stock_read_and_bad_ones_are_refused() {
+    let mut fake = Fake::default();
+    let stock = |fake: &mut Fake, p: Value| call(fake, Platform::Android, "pixel", "observe", &p);
+    stock(&mut fake, json!({"backend": "stock"})).expect("no limit");
+    stock(&mut fake, json!({"backend": "stock", "stock_timeout_ms": 5000})).expect("a limit");
+    assert_eq!(*fake.stock.lock().expect("lock"), [json!("observe"), json!({"limit_ms": 5000}), json!("observe")]);
+    for bad in [json!(0), json!(90_001), json!("5 s"), json!(-1)] {
+        let e = stock(&mut fake, json!({"backend": "stock", "stock_timeout_ms": bad})).expect_err("refused");
+        assert!(e.contains("from 1 to 90000"), "{e}");
+    }
+    let e = call(&mut fake, Platform::Ios, "phone", "observe", &json!({"stock_timeout_ms": 5000})).expect_err("iOS");
+    assert!(e.contains("no stock read"), "{e}");
 }
 
 #[test]

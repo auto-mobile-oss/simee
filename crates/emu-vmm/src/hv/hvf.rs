@@ -22,7 +22,7 @@ use crate::wake::{self, VcpuControl};
 
 pub use emu_hvf::Error;
 use emu_hvf::GuestRam;
-use emu_hvf::HostMemory;
+pub use emu_hvf::HostRange;
 
 const EC_WFX: u64 = 0x01;
 const EC_HVC64: u64 = 0x16;
@@ -264,9 +264,9 @@ impl ForceExit for Hypervisor {
 }
 
 /// Maps host memory the VMM doesn't own (a GPU renderer's host-visible allocation) at `ipa`;
-/// see [`Vm::map_raw`]. Callable from any thread while the VM exists. It doesn't keep `host`.
-pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> Result<(), Error> {
-    Vm::map_raw(host.range(), ipa)
+/// see [`Vm::map_raw`]. Callable from any thread while the VM exists.
+pub fn map_raw(host: HostRange, ipa: u64) -> Result<(), Error> {
+    Vm::map_raw(host, ipa)
 }
 
 pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {

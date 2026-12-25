@@ -3,7 +3,7 @@
 //! (`super::kvm` on arm64, `super::kvm_x86`) share it.
 use std::sync::{Arc, Mutex, PoisonError};
 
-use emu_hvf::HostMemory;
+use emu_hvf::HostRange;
 use emu_kvm::{Error, Vm};
 
 /// The running VM, for [`map_raw`] / [`unmap_raw`] (callable from any thread, like HVF's).
@@ -22,9 +22,9 @@ pub(super) fn clear_current(vm: &Arc<Vm>) {
 }
 
 /// Maps host memory the VMM doesn't own (a GPU renderer's host-visible allocation) at `ipa`.
-/// Callable from any thread while the VM exists. It doesn't keep `host`: the caller unmaps it before that goes.
-pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> Result<(), Error> {
-    current()?.map_raw(host.range(), ipa)
+/// Callable from any thread while the VM exists.
+pub fn map_raw(host: HostRange, ipa: u64) -> Result<(), Error> {
+    current()?.map_raw(host, ipa)
 }
 
 pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {

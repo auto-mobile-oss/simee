@@ -1,5 +1,5 @@
 //! `system_alert_policy` (#4471): a device's opt-in answer to system alerts, applied by
-//! `act_around.rs` before and after each `act`, `tap`, `swipe` and plan step. Off by default.
+//! `act_around.rs` before and after each input (its `METHODS`) and plan step. Off by default.
 //!
 //! The policy is `sim_core::alert_policy`'s: a mode (`report`, `allow`, `deny`, `allow_once`) and
 //! optional `match` entries that name a button for an alert whose text contains something. It is

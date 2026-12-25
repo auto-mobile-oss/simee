@@ -18,7 +18,9 @@ use emu_x86walk::{
     entry_address, fault_code, is_canonical, offset_mask, physical, root, step, walk,
 };
 
-use crate::irq::{self, Irq, Mail, request};
+use crate::irq::{self, Irq};
+use crate::mailbox::{Mail, request};
+use crate::spent::Part;
 use crate::time::Source;
 use crate::translate::Code;
 use crate::{Board, Counters, Inner};
@@ -320,7 +322,7 @@ impl<'a> Bus<'a> {
             here: None,
             unsettled: Vec::new(),
             walk_stored: false,
-            vectors: Vector::new().ok(),
+            vectors: Vector::new(inner.decodes).ok(),
         }
     }
 
@@ -341,6 +343,16 @@ impl<'a> Bus<'a> {
             self.enter();
         }
         result
+    }
+
+    /// Has a device do something.
+    fn on_board<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.outside(|b| {
+            let before = b.counters.spent.enter(Part::Board);
+            let result = f(b);
+            b.counters.spent.leave(before);
+            result
+        })
     }
 
     pub fn paging(&self, s: &CpuState) -> Paging {
@@ -382,6 +394,8 @@ impl<'a> Bus<'a> {
                 Outcome::Fault(code) => Err(Exception::page_fault(code, va)),
                 // Reads where nothing is give ones, and an entry of all ones sets reserved bits.
                 Outcome::NoMemory(_) => Err(Exception::page_fault(fault_code(&paging, access, FAULT_PRESENT | FAULT_RESERVED), va)),
+                // Somebody else changed the entry in between, so somebody gets on. Who wants this vCPU out meanwhile waits a round or
+                // two: an exclusive step has stopped the others by then.
                 Outcome::Again => continue,
             };
         }
@@ -447,7 +461,7 @@ impl<'a> Bus<'a> {
             return self.apic_read(at as u16 & 0xfff, into);
         }
         if !self.memory.read(at, into) {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (from, len) in device_parts(at, into.len()) {
                     b.board.mmio_read(b.cpu, at + from as u64, &mut into[from..from + len]);
                 }
@@ -476,7 +490,7 @@ impl<'a> Bus<'a> {
     /// Runs `write`, a store to physical memory, and has the blocks made from those bytes taken away.
     fn watched(&mut self, at: u64, len: usize, write: &mut dyn FnMut()) {
         // Blocks come from RAM alone (`Vcpu::make`).
-        let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
+        let Some(code) = self.code.filter(|_| self.memory.is_ram_page(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
         if !removed.gone().is_empty() {
             self.taken_away(&removed);
@@ -494,7 +508,7 @@ impl<'a> Bus<'a> {
         let mut done = false;
         self.watched(at, from.len(), &mut || done |= self.memory.write(at, from));
         if !done {
-            self.outside(|b| {
+            self.on_board(|b| {
                 for (to, len) in device_parts(at, from.len()) {
                     b.board.mmio_write(b.cpu, at + to as u64, &from[to..to + len]);
                 }
@@ -539,18 +553,29 @@ impl<'a> Bus<'a> {
         // Only whole ones are written.
         let Some(value) = from.first_chunk::<4>().filter(|_| offset & 15 == 0) else { return };
         let now = self.source.at(self.source.now(), self.offset);
+        if offset == APIC_SVR {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = self.irq.change().mmio_write(offset, u32::from_le_bytes(*value), now);
         self.act(effect);
+    }
+
+    /// Ends the level-triggered interrupts that the APIC was turned off for: see [`Irq::refused`].
+    pub fn end_refused(&mut self) {
+        for vector in self.irq.refused() {
+            self.on_board(|b| b.board.eoi(vector));
+        }
     }
 
     /// Does what a register write asks for.
     fn act(&mut self, effect: Effect) {
         self.irq.publish(&self.mail[self.cpu]);
+        self.end_refused();
         match effect {
             Effect::None => {}
             Effect::Eoi(Ended { vector, broadcast, .. }) => {
                 if broadcast {
-                    self.outside(|b| b.board.eoi(vector));
+                    self.on_board(|b| b.board.eoi(vector));
                 }
             }
             Effect::Send(ipi) => {
@@ -567,6 +592,11 @@ fn device_parts(at: u64, len: usize) -> impl Iterator<Item = (usize, usize)> {
     let rest = if whole.is_some() { 0 } else { len };
     whole.into_iter().chain(aligned_pieces(at as usize, rest))
 }
+
+/// The spurious-interrupt vector register, which has the APIC's switch, in its page and as an MSR in x2APIC mode (SDM volume 3A, 13.9 and
+/// table 13-6).
+const APIC_SVR: u16 = 0xf0;
+const X2APIC_SVR: u32 = 0x80f;
 
 /// #GP(0).
 const REFUSED: Exception = Exception::protection(0);
@@ -634,10 +664,8 @@ impl Env for Bus<'_> {
                 }
                 return Ok(());
             }
-            if new.is_none() && size <= 8 {
-                return Ok(());
-            }
-            // 16 bytes weren't loaded in one step, so an answer that stores nothing is checked too.
+            // One that stores nothing is a full barrier as well (SDM 9.2.3.9), and 16 bytes weren't loaded in one step: so
+            // it stores what is there, as a CPU does (SDM 2A, CMPXCHG).
             let mut done = None;
             let mut exchange = || done = self.memory.compare_exchange(at, size, old, new.unwrap_or(old));
             match new {
@@ -672,11 +700,11 @@ impl Env for Bus<'_> {
     }
 
     fn port_read(&mut self, port: u16, into: &mut [u8]) {
-        self.outside(|b| b.board.port_read(b.cpu, port, into));
+        self.on_board(|b| b.board.port_read(b.cpu, port, into));
     }
 
     fn port_write(&mut self, port: u16, from: &[u8]) {
-        self.outside(|b| b.board.port_write(b.cpu, port, from));
+        self.on_board(|b| b.board.port_write(b.cpu, port, from));
     }
 
     fn msr_read(&mut self, number: u32) -> Result<u64, Exception> {
@@ -690,6 +718,9 @@ impl Env for Bus<'_> {
 
     fn msr_write(&mut self, number: u32, value: u64) -> Result<(), Exception> {
         let now = self.source.at(self.source.now(), self.offset);
+        if matches!(number, IA32_APIC_BASE | X2APIC_SVR) {
+            self.irq.receive(&self.mail[self.cpu]);
+        }
         let effect = match number {
             IA32_APIC_BASE => {
                 let was = self.apic;
@@ -756,7 +787,7 @@ impl Env for Bus<'_> {
         match &mut self.vectors {
             Some(vectors) => vectors.run(s, insn, memory),
             None => {
-                self.unsupported = Some("an SSE, MMX or x87 instruction on a host that isn't x86-64 Linux");
+                self.unsupported = Some("an SSE, MMX or x87 instruction, which this host can't run");
                 Err(Exception::undefined())
             }
         }

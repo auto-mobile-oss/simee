@@ -661,10 +661,11 @@ fn tap_point_on_a_row_a_dialog_covers_names_the_dialog_in_the_raw_frame_and_the_
 }
 
 #[test]
-fn tap_point_off_android_is_the_center() {
+fn tap_point_on_ios_is_refused_under_the_keyboard_too() {
     let mut frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
     frame["platform"] = json!("ios");
-    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 700))));
+    let e = tap_point(&frame, &field()).expect_err("the keyboard would take the press (#5107)");
+    assert!(e.contains("covered") && e.contains("keyboard"), "{e}");
 }
 
 // ---- `lookFor`: swipe or scroll until the element shows (#4461) -------------------------------
@@ -1121,7 +1122,8 @@ fn the_calls_settings_reach_the_steps_they_belong_to() {
     let swipe = &calls_of(&f, "swipe")[0];
     assert!(swipe.get("retry_if_no_change").is_none() && swipe.get("wait_settled").is_none(), "{swipe}");
     assert_eq!(swipe["system_alerts"], "allow_once", "the alert policy goes around every acting step");
-    assert!(calls_of(&f, "button")[0].get("system_alerts").is_none());
+    let button = &calls_of(&f, "button")[0];
+    assert!(button["system_alerts"] == "allow_once" && button.get("wait_settled").is_none(), "{button}");
 }
 
 #[test]
@@ -1407,6 +1409,7 @@ impl Dispatch for Shots {
                     Ok(json!({"ok": true}))
                 }
             }
+            "launch" | "swipe" => Ok(json!({"ok": true})),
             other => Err(format!("fake: no method {other}")),
         }
     }
@@ -2080,4 +2083,74 @@ fn a_plans_os_requirement_is_checked_against_the_devices_runtime() {
     assert_eq!(release_of(&json!({"runtime_id": "ios-27-2"}), &runtimes).as_deref(), Some("27.2"));
     assert_eq!(release_of(&json!({"runtime_id": "gone"}), &runtimes), None);
     assert_eq!(release_of(&json!({}), &json!([{"name": "x"}])), None);
+}
+
+// ---- ensureChecked and ignored keys (#5109) ---------------------------------------------------------
+
+#[test]
+fn ensure_checked_goes_to_tap_with_the_selector_and_ignored_keys_are_in_the_record() {
+    let yaml = "name: c\nsteps:\n  - tool: tapOn\n    text: Save\n    ensureChecked: true\n    preTapStability: true\n";
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    let rec = holding(&mut f, "ensure_checked", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let tap = f.sent("tap")[0];
+    assert_eq!((&tap["selector"], &tap["ensure_checked"], tap.get("x")), (&json!({"text": "Save"}), &json!(true), None), "{tap}");
+    assert_eq!(rec["steps"][0]["ignored"], json!(["preTapStability"]), "{rec}");
+}
+
+#[test]
+fn a_wait_for_absence_needs_a_read_of_the_app() {
+    // The app's window comes back without its elements: nothing says "Save" is gone (#5111).
+    let mut blank = save_at(200, false);
+    blank["windows"][0]["root"] = Value::Null;
+    let yaml = "name: a\nsteps:\n  - tool: observe\n    waitFor:\n      absent:\n        text: Save\n      timeout: 300\n";
+    let rec = holding(&mut Shots::new(vec![blank]), "absent", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("not shown to be gone")), "{rec}");
+}
+
+// ---- The wait after a launch and a swipe (#4982) ----------------------------------------------------
+
+/// `save_at` as the app `app` shows it.
+fn save_in(app: &str, y: i64) -> Value {
+    let mut frame = save_at(y, false);
+    frame["windows"][0]["app"] = json!(app);
+    frame
+}
+
+#[test]
+fn a_launch_waits_for_the_apps_window_and_a_still_screen() {
+    let yaml = "name: l\nsteps:\n  - tool: launchApp\n    appId: a.b\n  - tool: tapOn\n    text: Save\n";
+    let mut f = Shots::new(vec![save_in("the.launcher", 200), save_in("a.b", 300), save_in("a.b", 600), save_in("a.b", 600)]);
+    let rec = holding(&mut f, "launch_waits", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(650), "where it came to rest");
+}
+
+#[test]
+fn a_swipe_waits_until_the_list_rests() {
+    let yaml =
+        "name: s\nsteps:\n  - tool: swipeAt\n    from: { x: 10, y: 900 }\n    to: { x: 10, y: 100 }\n  - tool: tapOn\n    text: Save\n";
+    let moving = || vec![save_at(900, false), save_at(500, false), save_at(300, false), save_at(300, false)];
+    let mut f = Shots::new(moving());
+    assert_eq!(holding(&mut f, "swipe_waits", yaml)["status"], "passed");
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(350));
+    // Turned off, the tap goes where the element was on the first read after the swipe's own.
+    let mut f = Shots::new(moving());
+    let d = dir("swipe_no_wait");
+    let req = parse_request(&json!({"plan": yaml, "run": "swipe_no_wait", "wait_settled": false})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!((&rec["status"], f.sent("tap")[0]["y"].as_i64()), (&json!("passed"), Some(550)));
+}
+
+#[test]
+fn an_app_that_never_shows_does_not_fail_its_launch() {
+    let mut f = Shots::new(vec![save_in("another.app", 200)]);
+    let mut clock = Ticks::default();
+    let d = dir("launch_never_shows");
+    let yaml = "name: l\nsteps:\n  - tool: launchApp\n    appId: a.b\n";
+    let req = parse_request(&json!({"plan": yaml, "run": "launch_never_shows"})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert!((5000..8000).contains(&clock.0), "bounded: {} ms", clock.0);
 }

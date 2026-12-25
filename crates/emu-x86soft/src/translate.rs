@@ -8,18 +8,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, PageId, Patch, Refused, Removed};
+use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, PageId, Patch, Refused, Removed, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
+use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Moves, Point, Unit, generate_movable};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
-use crate::check::Trace;
+use crate::check::{Checks, Trace, Verdict};
 use crate::count::{Why, wanted};
-use crate::irq::request;
+use crate::mailbox::request;
 use crate::mmu::Bus;
+use crate::spent::Part;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};
 
@@ -27,8 +29,12 @@ const PAGE: u64 = 4096;
 /// Bytes of guest code to give the generator: more than its longest block of 64 instructions takes.
 const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time, so that an eviction stops everybody for less.
-const RETIRE_EVERY: u64 = 250;
-const RETIRE: usize = 500;
+const RETIRE_EVERY: u64 = 16;
+const RETIRE: usize = 32;
+/// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
+/// doesn't wait for more.
+const LINKS: usize = 64;
+const TAKEN: u32 = 8;
 
 /// A vCPU's area until it runs, and how others reach it.
 struct Slot {
@@ -48,7 +54,8 @@ pub(crate) struct Translator {
 }
 
 impl Translator {
-    pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
+    /// For a guest that is offered `offered`: an error where the host lacks some of it.
+    pub fn new(offered: &Model, bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
@@ -56,7 +63,7 @@ impl Translator {
             Err(_) => 0,
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
-        let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
+        let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator {
             cache,
             code,
@@ -84,8 +91,8 @@ pub(crate) struct Code<'a> {
 }
 
 impl Host for Code<'_> {
-    fn write(&self, at: u32, code: &[u8]) {
-        self.translator.code.write(at, code);
+    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+        self.translator.code.write_block(id, at, code);
     }
     fn read(&self, at: u32, into: &mut [u8]) {
         self.translator.code.read(at, into);
@@ -94,6 +101,7 @@ impl Host for Code<'_> {
         self.translator.code.patch(patch);
     }
     fn serialize(&self) {
+        let _waits = Timed::begun(Wait::Serialize);
         self.translator.code.serialize();
     }
     fn forget(&self, cpu: usize) {
@@ -155,7 +163,7 @@ impl Blocks for Found<'_, '_> {
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         // No block comes from anything else (`Vcpu::make`), so nobody has to know of stores there.
-        let watched = writable && bus.memory.is_ram(frame);
+        let watched = writable && bus.memory.is_ram_page(frame);
         if watched {
             writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
         }
@@ -181,11 +189,24 @@ impl Blocks for Found<'_, '_> {
     }
 }
 
+/// How a checked block did so far.
+#[derive(Clone, Copy, Default)]
+struct Runs {
+    count: u32,
+    /// How many of its next runs have the guest's memory to themselves.
+    alone: u32,
+}
+
+/// So many follow one that another vCPU may have spoiled.
+const ALONE: u32 = 16;
+
 /// What a vCPU keeps for translated code.
 #[derive(Default)]
 pub(crate) struct Ahead {
     /// The exit it last left through, to be linked to the block that is found for it.
     from: Option<(BlockId, u16)>,
+    /// Links to blocks that are too new for one, and how often each was taken.
+    links: Vec<(Link, u32)>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
@@ -193,8 +214,9 @@ pub(crate) struct Ahead {
     unit: Unit,
     moves: Moves,
     made: u64,
-    /// How often each block ran, while they are checked.
-    checked: HashMap<u32, u32>,
+    /// The blocks that ran while they are checked.
+    checked: HashMap<u32, Runs>,
+    pub checks: Checks,
     /// Whose view the area has.
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
@@ -270,19 +292,51 @@ impl Vcpu<'_> {
             Err(None) => return self.interpret(),
         };
         if code.translator.check != 0 {
-            return self.checked(code, block);
+            return self.checked(code, block, &place.key);
         }
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         if (std::mem::take(&mut self.ahead.missed) || first)
-            && let Some(id) = code.translator.cache.page(&place.key)
+            && let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block))
         {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
-            code.translator.cache.link(from, exit, block.id, &code);
+            self.link(code, Link { from, exit, to: block.id });
         }
         let left = self.start(code, block);
         self.go_on(left)
+    }
+
+    /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
+    /// loop goes round through the exit until then.
+    fn link(&mut self, code: Code<'_>, link: Link) {
+        let cache = &code.translator.cache;
+        let linked = cache.link(link, &code);
+        let waiting = &mut self.ahead.links;
+        if linked != Linked::Later {
+            // It may have waited here: another vCPU's `link_all` was good for it too.
+            waiting.retain(|(l, _)| *l != link);
+            return;
+        }
+        let taken = match waiting.iter_mut().find(|(l, _)| *l == link) {
+            Some((_, taken)) => {
+                *taken += 1;
+                *taken
+            }
+            None => {
+                waiting.push((link, 1));
+                1
+            }
+        };
+        if let Some(count) = &mut self.count
+            && taken > 1
+        {
+            count.leaves("at an exit whose link waits");
+        }
+        if waiting.len() >= LINKS || taken >= TAKEN {
+            let links: Vec<Link> = waiting.drain(..).map(|(l, _)| l).collect();
+            cache.link_all(&links, &code);
+        }
     }
 
     /// Sees to what blocks were left for.
@@ -315,7 +369,11 @@ impl Vcpu<'_> {
     }
 
     fn start(&mut self, code: Code<'_>, block: Block) -> Left {
-        self.enter(code, |area, found| area.run(&code.translator.code, &code.inner.memory, found, block))
+        let inside = self.bus.inside.take().expect("the loop goes in");
+        let left = self.start_inside(code, &inside, block);
+        self.bus.inside = Some(inside);
+        self.bus.settle();
+        left
     }
 
     /// From the block that the jump cache has for RIP, if it has one. Finding it says nothing about `Cache::removals`, which stays
@@ -324,46 +382,87 @@ impl Vcpu<'_> {
         if code.translator.check != 0 {
             return None;
         }
-        self.enter(code, |area, found| area.run_known(&code.translator.code, &code.inner.memory, found))
-    }
-
-    fn enter<T>(&mut self, code: Code<'_>, run: impl FnOnce(&mut Area, &Found<'_, '_>) -> T) -> T {
-        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        self.bus.counters.entries += 1;
-        // What comes from now on sets a bit in the request word.
-        area.hold_interrupt(self.bus.irq.may_have());
         let inside = self.bus.inside.take().expect("the loop goes in");
-        let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
-        let left = run(area, &found);
+        let left = self.enter(code, &inside, |area, found| area.run_known(&code.translator.code, &code.inner.memory, found));
         self.bus.inside = Some(inside);
         self.bus.settle();
         left
     }
 
+    fn start_inside(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block) -> Left {
+        self.enter(code, inside, |area, found| area.run(&code.translator.code, &code.inner.memory, found, block))
+    }
+
+    fn enter<T>(&mut self, code: Code<'_>, inside: &Inside<'_>, run: impl FnOnce(&mut Area, &Found<'_, '_>) -> T) -> T {
+        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
+        self.bus.counters.entries += 1;
+        let before = self.bus.counters.spent.enter(Part::Running);
+        // What comes from now on sets a bit in the request word.
+        area.hold_interrupt(self.bus.irq.may_have());
+        let found = Found { code, inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
+        let left = run(area, &found);
+        self.bus.counters.spent.leave(before);
+        left
+    }
+
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
+    ///
+    /// Another vCPU's store between the two looks like a mistake. So with several, one that differs is only counted, and the block's
+    /// next runs keep the others out: they have to agree.
     #[cold]
-    fn checked(&mut self, code: Code<'_>, block: Block) -> Result<(), Stop> {
+    fn checked(&mut self, code: Code<'_>, block: Block, key: &Key) -> Result<(), Stop> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         let runs = self.ahead.checked.entry(block.id.0).or_default();
-        // It stays inside, or `block` might not be there afterwards.
-        let inside = self.bus.inside.take();
-        let trace = (*runs < code.translator.check).then(|| Trace::new(area.state(), &mut self.bus));
-        self.bus.inside = inside;
-        *runs = runs.saturating_add(1);
-        if self.bus.has_unsettled() {
-            self.bus.settle();
-            return Ok(());
+        let check = runs.count < code.translator.check;
+        let alone = check && runs.alone != 0;
+        runs.count = runs.count.saturating_add(1);
+        runs.alone -= u32::from(alone);
+        // It is out of the bus's hands meanwhile: it stays inside, or `block` might not be there afterwards.
+        let inside = self.bus.inside.take().expect("the loop goes in");
+        let ran = if alone {
+            drop(inside);
+            let mut stopped = code.inner.grace.exclusive(Some(self.bus.cpu), &|c| code.poke(c));
+            let inside = stopped.enter().expect("a vCPU's step");
+            // Unless it went away before the others stopped.
+            let block = code.translator.cache.find(&inside, key);
+            let ran = block.and_then(|block| self.compared(code, &inside, block, true));
+            drop(inside);
+            drop(stopped);
+            self.bus.enter();
+            ran
+        } else {
+            let ran = self.compared(code, &inside, block, check);
+            self.bus.inside = Some(inside);
+            ran
+        };
+        self.bus.settle();
+        let Some((left, verdict)) = ran else { return Ok(()) };
+        if let Some(verdict) = &verdict {
+            self.ahead.checks.add(verdict);
         }
-        let left = self.start(code, block);
-        if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left)) {
-            panic!("{wrong}");
+        if let Some(Verdict::Wrong(wrong)) = &verdict {
+            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
+            self.bus.counters.rechecked += 1;
+            self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
         }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
             Left::NoBlock { .. } | Left::Request => Ok(()),
         }
+    }
+
+    /// Runs `block`, and says whether it did what the interpreter does, if that is to be checked. `None` when it wasn't run, as it may
+    /// be gone.
+    fn compared(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, check: bool) -> Option<(Left, Option<Verdict>)> {
+        let trace = check.then(|| Trace::new(self.regs.get(), &mut self.bus));
+        if self.bus.has_unsettled() {
+            return None;
+        }
+        let left = self.start_inside(code, inside, block);
+        let verdict = trace.map(|t| t.compare(self.regs.get(), self.bus.memory, &left));
+        Some((left, verdict))
     }
 
     /// Does to the area's TLB what instructions and exceptions did to the interpreter's.
@@ -405,17 +504,19 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
-        match self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code)) {
-            Copied::Block(block) => {
-                self.bus.counters.copied += 1;
-                self.bus.counters.blocks += 1;
-                self.ahead.made_one(code);
-                return Ok(block);
-            }
-            Copied::Unfit => self.bus.counters.unfit += 1,
-            Copied::Nothing => {}
+        let before = self.bus.counters.spent.enter(Part::Translating);
+        let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
+        if let Copied::Block(block) = copied {
+            self.bus.counters.copied += 1;
+            self.bus.counters.blocks += 1;
+            self.ahead.made_one(code);
+            self.bus.counters.spent.leave(before);
+            return Ok(block);
         }
-        match self.make(code, &place.key) {
+        self.bus.counters.unfit += u64::from(copied == Copied::Unfit);
+        let made = self.make(code, &place.key);
+        self.bus.counters.spent.leave(before);
+        match made {
             Made::Block => {}
             Made::Never => {
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
@@ -431,7 +532,7 @@ impl Vcpu<'_> {
     /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
     /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
     fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
-        if !self.bus.memory.is_ram(key.frame) {
+        if !self.bus.memory.is_ram_page(key.frame) {
             // Not `Never`, which is about the instruction: RAM may be at this address next.
             return Made::NotNow;
         }
@@ -503,13 +604,67 @@ mod tests {
     use super::*;
     use crate::mmu::tests::{Rig, kernel};
 
+    /// The interpreter reads other bytes than the block was made from, as if that were wrong.
+    #[test]
+    fn a_wrong_block_is_found_with_several_vcpus() {
+        const AT: u64 = 0x8_0000;
+        let mut r = Rig::new(2);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator") });
+        // mov eax, 1; ret
+        assert!(r.inner.memory.write(AT, &[0xb8, 1, 0, 0, 0, 0xc3]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[4]) = (AT, 0x9_0800);
+            assert!(cpu.translated(code).is_ok());
+            cpu.bus.counters.rechecked
+        };
+        // The first miss is the interpreter's.
+        assert_eq!((0..4).map(|_| run(&mut cpu)).max(), Some(0));
+        // Behind the cache's back.
+        assert!(r.inner.memory.write(AT + 1, &[2]));
+        assert_eq!(run(&mut cpu), 1, "another vCPU may have done that");
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
+        let said = again.expect_err("nobody else ran");
+        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
+
+    /// It would count among those that are worth a stop of every CPU.
+    #[test]
+    fn a_link_that_another_vcpu_made_possible_waits_no_longer() {
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let code = r.inner.code().expect("a translator");
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        // jmp to the next one
+        let ids = [0x8_0000, 0x8_0010, 0x8_0020].map(|at| {
+            assert!(r.inner.memory.write(at, &[0xeb, 0x0e]));
+            cpu.regs.get_mut().rip = at;
+            let place = cpu.place().expect("mapped");
+            cpu.find(code, &place, false).ok().expect("a block").id
+        });
+        let links = [0, 1].map(|i| Link { from: ids[i], exit: 0, to: ids[i + 1] });
+        for l in links {
+            cpu.link(code, l);
+        }
+        assert_eq!(cpu.ahead.links, links.map(|l| (l, 1)));
+        // The other vCPU has links of its own.
+        code.translator.cache.link_all(&[], &code);
+        cpu.link(code, links[0]);
+        assert_eq!(cpu.ahead.links, [(links[1], 1)]);
+    }
+
     /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.
     #[test]
     fn a_vcpu_goes_on_only_in_a_block_that_the_cache_still_has() {
         const MINE: u64 = 0x8_0000;
         const OTHER: u64 = 0x8_1000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 2).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
         for at in [MINE, OTHER] {
             // nop; ret
             assert!(r.inner.memory.write(at, &[0x90, 0xc3]));
@@ -547,7 +702,7 @@ mod tests {
         const WINDOW: u64 = 0xd000_0000;
         const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(1);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
         let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
         let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
         r.inner.memory.map(owner, WINDOW).expect("nothing is there");

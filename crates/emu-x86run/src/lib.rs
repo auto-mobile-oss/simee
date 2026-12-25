@@ -4,8 +4,8 @@
 //! elsewhere [`CodeMemory::new`], [`Area::new`] and [`Vector::new`] answer [`Error::Unavailable`].
 //!
 //! All of the translator's `unsafe` is here. What it can't check is the code it is given: the bytes
-//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made, and the patches what
-//! the cache asked for ([`Vector`] checks its own). `emu_x86gen`'s crate description is the contract between that code and this crate.
+//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made for the model that the [`Area`] was made for, and
+//! the patches what the cache asked for ([`Vector`] checks its own). `emu_x86gen`'s crate description is the contract between that code and this crate.
 //!
 //! Who owns what, which is most of why this is sound:
 //!
@@ -20,6 +20,7 @@ mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
 mod counter;
+mod doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod elsewhere;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -42,6 +43,7 @@ pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
 pub use counter::Counter;
+pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
 pub use ram::{HostPage, Memory, aligned_pieces};
@@ -61,10 +63,26 @@ pub enum Error {
     Os(&'static str, std::io::Error),
 }
 
+/// How often a vCPU's CPU serialized on its way into translated code, by the first reason there was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Serialized {
+    /// A block it found is newer than the last time, or it was told to forget some.
+    pub wanted: u64,
+    /// Every CPU had to, for links.
+    pub all: u64,
+    /// It is on another CPU, or on one that can't be told.
+    pub moved: u64,
+}
+
 /// Why generated code stopped. RIP is the instruction to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
     /// No TLB entry allows this access, by the instruction at RIP. After [`Area::insert`], [`Area::resume`].
+    ///
+    /// Where the page tables don't allow it either, have the interpreter run the instruction, and don't raise the #PF that the
+    /// walk found: generated code looks for the page before anything else, but CPUs raise the #GP of an operand that isn't
+    /// aligned and the #MF of an x87 exception that waits first, and an x87 store that raises an exception doesn't access
+    /// memory at all.
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it. `from` is the exit, when it was one that
     /// can be linked.

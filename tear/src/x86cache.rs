@@ -1,17 +1,12 @@
-//! `x86-blocks`, `x86-first-translation`, `x86-copies` and `x86-grace`: the bookkeeping of simee's own x86-64 CPU
+//! `x86-blocks`, `x86-first-translation` and `x86-grace`: the bookkeeping of simee's own x86-64 CPU
 //! translator (`emu_x86cache::{Cache, Grace}`, `crates/emu-x86cache/src/`; #4837, #4838).
 //!
-//! `x86-blocks`, `x86-first-translation` and `x86-copies` run three vCPUs over the real cache, each a step at a time: look a block
+//! `x86-blocks` and `x86-first-translation` run three vCPUs over the real cache, each a step at a time: look a block
 //! up, follow its exit, link it, translate, store to code through the slow path or through a write tag, poll,
 //! evict. An answer to a request is three steps, so that others get between them: the vCPU takes the bits and does what they
 //! ask, says `Inside::point`, and looks at the word again. The code's memory is a fake that knows where each block is and where its exit leads. A line of
 //! guest code is a number that counts its stores, and a block carries the number it was translated from.
-//! The first has more links, stores and evictions, the second more translations and tags, the third copies and retired blocks.
-//!
-//! In `x86-copies` each line is mapped at two virtual addresses, and a line at one of them is a place. A vCPU that is inside can have the
-//! block of one copied to the other (`Cache::copy`). It is a model of its own because with twice the places to choose from, the first
-//! found its planted bug three times less often. What the model knows of a block it reads out of the block's bytes: the line and store it was
-//! made from, its address, its page's number and where its exit leads. A copy has them only as the cache copied and changed them.
+//! The first has more links, stores and evictions, the second more translations and tags.
 //!
 //! `x86-grace` runs three vCPUs and a thread that isn't one over `Grace` alone: enter, poll, leave, waits and exclusive
 //! steps, any number at once. Each wait pokes a vCPU once.
@@ -19,20 +14,18 @@
 //! No threads: a blocking call is taken apart into the steps it is made of, and the actions decide who
 //! takes the next one, so a replay is exact. Not covered: the memory orderings, and the condition variable a
 //! waiter sleeps on. `no_vcpu_enters_an_old_block` and `many_waiters_at_once` in the crate run those on
-//! real threads.
+//! real threads. Nor what a CPU fetched ahead and still has (the design's section 4.1): here every vCPU sees each change to the code
+//! at once, `serialize` does nothing, and a link that has to wait for it is made in the same action.
 //!
 //! `--plant-bug`: `patch-after-unlock` stores a link's displacement one action after the cache made the link, as a
 //! caller would who gets a list of patches. `watched-means-settled` doesn't wait for grace when the page
 //! was watched already, as docs/design/x86-translator.md first had it. `enter-unasked` enters without a look at the
-//! exclusive step. `copy-after-removal` looks up the block to copy in one action and copies it at the vCPU's next: a store or `retire` may
-//! have come between.
+//! exclusive step.
 //!
 //! Invariants: `freed`: no vCPU arrives where there is no block, none is in a block whose bytes are written, and nothing
 //! is patched there; `stale`: once a store to code has waited for grace, no vCPU enters a block from before it,
 //! and the vCPU that stored doesn't as soon as its store returns; `unseen`: no store through a tag hits a line
-//! that has a block, or had its bytes read for one that is published or copied, and every block that is found is from the last store, its
-//! line watched; `own`: a block has its own address and page number, leads nowhere but to its stub when it is new, and is linked
-//! to the next block at its own address and to no other; `alone`: nobody is inside during an exclusive
+//! that has a block, or had its bytes read for one that is published; `alone`: nobody is inside during an exclusive
 //! step; `twice`: vCPUs that found the cache full at the same time evict one region between them; `grace`: a wait is over
 //! exactly when all that were inside have polled or left; `stuck`: when vCPUs answer their pokes, and do no more than that,
 //! every wait and every exclusive step ends, and none is told to leave for nothing.
@@ -40,12 +33,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub mod reads;
+
 use emu_x86cache::{
-    Block, BlockId, Cache, Claim, Copied, Evictions, Exclusive, Grace, Host as Code, Inside, PageId, Patch, Polled, Refused, Settling,
-    Sibling, Source, Waiting,
+    Block, BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused,
+    Settling, Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
-use emu_x86gen::{Exit, ExitKind, Key, Moves, Spot, Unit, What};
+use emu_x86gen::{Exit, ExitKind, Key, Unit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
@@ -53,25 +48,15 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, Wor
 const LATE_PATCH: &str = "patch-after-unlock";
 const TRUST: &str = "watched-means-settled";
 const UNASKED: &str = "enter-unasked";
-const LATE_COPY: &str = "copy-after-removal";
 const CPUS: usize = 3;
 /// Lines of guest code, two in each of two pages. The block of each jumps to the next.
 const LINES: usize = 4;
-/// Each line at each of its two addresses: first all at the one, then all at the other.
-const PLACES: usize = 2 * LINES;
 const CACHE: u32 = 1 << 16;
 const REGION: u32 = CACHE / 16;
 /// A block's length, and where its displacement and its stub are.
 const LEN: u32 = 64;
 const EXIT: u32 = 8;
 const STUB: u32 = 60;
-/// Where it has its address, the store it was translated from, its line plus 1, and 0 minus its page's number.
-const PC: usize = 16;
-const STORE: usize = 24;
-const LINE: usize = 32;
-const NUMBER: usize = 33;
-/// The highest page number that has a field of one byte.
-const SHORT: u32 = 128;
 
 fn fail(name: &str, msg: impl Into<String>) -> Failure {
     Failure::assert(name, msg.into())
@@ -88,15 +73,10 @@ pub enum Act {
     Enter {
         v: usize,
     },
-    /// It looks for the block of `place`, in its jump cache first, and links the exit it came from.
+    /// It looks for the block of `line`, in its jump cache first, and links the exit it came from.
     Find {
         v: usize,
-        place: usize,
-    },
-    /// It has the block of the line's other address copied to `place`, and goes there.
-    Copy {
-        v: usize,
-        place: usize,
+        line: usize,
     },
     /// It takes its block's exit.
     Follow {
@@ -121,10 +101,10 @@ pub enum Act {
     Leave {
         v: usize,
     },
-    /// It begins to translate `place`.
+    /// It begins to translate `line`.
     Translate {
         v: usize,
-        place: usize,
+        line: usize,
     },
     /// Whatever it waits for or works at goes on by a step.
     Step {
@@ -135,7 +115,7 @@ pub enum Act {
         v: usize,
         line: usize,
     },
-    /// The same, and right before or right after the bytes change vCPU `w` takes a step, or if it is inside has the line's block copied.
+    /// The same, and vCPU `w` takes a step right before or right after the bytes change.
     StoreAcross {
         v: usize,
         line: usize,
@@ -163,89 +143,55 @@ pub enum Act {
     Fill {
         n: u32,
     },
-    /// Blocks of half a region fill up all but the end of the newest, so that the oldest is the next to go and there is room.
-    Crowd,
     /// Up to `n` blocks of the oldest region are forgotten ahead of its eviction.
     Retire {
         n: usize,
     },
+    /// vCPU `v` does that to one block, and the vCPUs are told of it if there are `tell` by now.
+    Slice {
+        v: usize,
+        tell: usize,
+    },
+    /// The block it is in stores to `page`, misses, and gets a write tag if it can have one.
+    Write {
+        v: usize,
+        page: usize,
+    },
+    /// The walk for a miss of the block it is in stores to `line`.
+    Walk {
+        v: usize,
+        line: usize,
+    },
+    /// It asks which block and which guest instruction are at a host offset that it was at.
+    Ask {
+        v: usize,
+    },
 }
 
-fn key(place: usize) -> Key {
-    let (line, address) = ((place % LINES) as u64, (place / LINES) as u64);
-    let page = 1 + line / 2;
-    let pc = 0x7f00_0000_0000 + address * 0x12_3456_7000 + page * 4096 + line % 2 * 64;
-    Key { pc, frame: page * 4096, mode: CodeMode(0x4e) }
+fn key(line: usize) -> Key {
+    let page = 1 + line as u64 / 2;
+    Key { pc: 0x7f00_0000_0000 + page * 4096 + line as u64 % 2 * 64, frame: page * 4096, mode: CodeMode(0x4e) }
 }
 
-/// The next line's place, at the same address.
-fn next(place: usize) -> usize {
-    place / LINES * LINES + (place + 1) % LINES
+fn next(line: usize) -> usize {
+    (line + 1) % LINES
 }
 
-fn previous(place: usize) -> usize {
-    place / LINES * LINES + (place + LINES - 1) % LINES
-}
-
-/// What the generator would make of the line as it was after store `value`.
-fn unit(place: usize, value: u64, page: Option<PageId>) -> (Unit, Moves) {
-    let page = page.map_or(0, |p| p.0);
+fn unit(line: usize) -> Unit {
     let mut code = vec![0; LEN as usize];
     code[EXIT as usize] = (STUB - EXIT - 4) as u8;
-    code[PC..PC + 8].copy_from_slice(&key(place).pc.to_le_bytes());
-    code[STORE..STORE + 8].copy_from_slice(&value.to_le_bytes());
-    code[LINE] = 1 + (place % LINES) as u8;
-    code[NUMBER] = page.wrapping_neg() as u8;
-    let kind = if place.is_multiple_of(2) { ExitKind::SamePage } else { ExitKind::OtherPage };
-    let exits = vec![Exit { at: EXIT, kind, target: key(next(place)).pc }];
-    let spots = vec![Spot { at: PC as u32, what: What::Address }, Spot { at: NUMBER as u32, what: What::ShortNumber }];
-    let moves = Moves { spots, pinned: page > SHORT };
-    (Unit { code, source_len: 64, exits, points: Vec::new(), outer: Some(4) }, moves)
+    let kind = if line.is_multiple_of(2) { ExitKind::SamePage } else { ExitKind::OtherPage };
+    let exits = vec![Exit { at: EXIT, kind, target: key(next(line)).pc }];
+    Unit { code, source_len: 64, exits, points: reads::points(line), outer: Some(4) }
 }
 
-/// The bytes of a block.
 #[derive(Clone, Debug)]
-struct Image(Vec<u8>);
-
-/// What they say.
-#[derive(Clone, Copy, Debug)]
-struct Says {
-    line: usize,
-    /// The store it was translated from.
-    value: u64,
-    pc: u64,
-    number: u8,
-}
-
-impl Image {
-    fn len(&self) -> u32 {
-        self.0.len() as u32
-    }
-
-    /// `None` for a block that only fills a region.
-    fn says(&self) -> Option<Says> {
-        let word = |at: usize| u64::from_le_bytes(self.0[at..at + 8].try_into().expect("8 bytes"));
-        let line = usize::from(self.0[LINE]).checked_sub(1)?;
-        Some(Says { line, value: word(STORE), pc: word(PC), number: self.0[NUMBER] })
-    }
-
-    /// Where its exit leads, if it is at `entry`.
-    fn goes(&self, entry: u32) -> u32 {
-        let field = self.0[EXIT as usize..][..4].try_into().expect("4 bytes");
-        (entry + EXIT + 4).wrapping_add_signed(i32::from_le_bytes(field))
-    }
-
-    fn point_to(&mut self, entry: u32, to: u32) {
-        let field = to.wrapping_sub(entry + EXIT + 4).to_le_bytes();
-        self.0[EXIT as usize..][..4].copy_from_slice(&field);
-    }
-}
-
-impl Says {
-    /// `None` when its address isn't one of its line's.
-    fn place(&self) -> Option<usize> {
-        [self.line, self.line + LINES].into_iter().find(|&p| p < PLACES && key(p).pc == self.pc)
-    }
+struct Image {
+    /// Its line and the number it was translated from; `None` for one that only fills a region.
+    of: Option<(usize, u64)>,
+    len: u32,
+    /// Where its exit leads.
+    goes: u32,
 }
 
 /// A `Cell` for a host that has to be `Send`. One thread uses it, so it is never contended.
@@ -280,8 +226,8 @@ impl<T> Slot<T> {
 #[derive(Default)]
 struct Memory {
     images: Slot<BTreeMap<u32, Image>>,
-    /// Where the last new block ends.
-    end: Slot<u32>,
+    /// What the block being published is from.
+    publishing: Slot<Option<(usize, u64)>>,
     /// The entry of the block each vCPU is in.
     at: [Slot<Option<u32>>; CPUS],
     tags: [[Slot<bool>; 2]; CPUS],
@@ -290,78 +236,60 @@ struct Memory {
     /// With the planted bug, a link's patch waits here.
     keep: Slot<bool>,
     kept: Slot<Option<Patch>>,
-    /// The invariant, and what happened.
-    breach: Slot<Option<(&'static str, String)>>,
+    breach: Slot<Option<String>>,
+    /// Which block is where, to compare the cache's answers with.
+    truth: reads::Truth,
 }
 
 impl Memory {
-    fn breach(&self, name: &'static str, msg: String) {
-        self.breach.borrow().get_or_insert((name, msg));
-    }
-
-    /// Whether every region has code, and the newest is half full: then `retire` takes blocks of the oldest.
-    fn is_crowded(&self) -> bool {
-        let mut regions: Vec<u32> = self.images.borrow().keys().map(|e| e / REGION).collect();
-        regions.dedup();
-        regions.len() as u32 == CACHE / REGION && (self.end.get() - 1) % REGION + 1 >= REGION / 2
+    fn breach(&self, msg: String) {
+        self.breach.borrow().get_or_insert(msg);
     }
 
     fn store(&self, p: Patch) {
         let mut images = self.images.borrow();
-        let to = images.get(&(p.to / 16 * 16)).and_then(Image::says);
         match images.range_mut(..=p.at).next_back() {
-            Some((&entry, image)) if p.at == entry + EXIT => {
-                let next = image.says().and_then(|s| s.place()).map(|p| key(next(p)).pc);
-                if p.to != entry + STUB && to.is_some_and(|t| Some(t.pc) != next) {
-                    self.breach("own", format!("the exit of {entry:#x} should go to {next:x?}, and is linked to {to:x?}"));
-                }
-                image.point_to(entry, p.to);
-            }
-            _ => self.breach("freed", format!("a patch at {:#x}, where no block's exit is", p.at)),
+            Some((entry, image)) if p.at == entry + EXIT => image.goes = p.to,
+            _ => self.breach(format!("a patch at {:#x}, where no block's exit is", p.at)),
         }
     }
 }
 
 impl Code for Memory {
-    fn write(&self, at: u32, code: &[u8]) {
+    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
         let len = code.len() as u32;
+        self.truth.look(true);
+        self.truth.written(id, at, len);
         let mut images = self.images.borrow();
-        let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len()).map(|(e, _)| *e).collect();
+        let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
         for e in over {
             images.remove(&e);
-            self.breach("freed", format!("new code at {at:#x} over the block at {e:#x}, which wasn't evicted"));
+            self.breach(format!("new code at {at:#x} over the block at {e:#x}, which wasn't evicted"));
         }
         if let Some(v) = self.at.iter().position(|a| a.get().is_some_and(|a| a >= at && a < at + len)) {
-            self.breach("freed", format!("vCPU {v} is where new code is written, at {at:#x}"));
+            self.breach(format!("vCPU {v} is where new code is written, at {at:#x}"));
         }
-        let image = Image(code.to_vec());
-        if let Some(says) = image.says() {
-            if says.place().is_none() {
-                self.breach("own", format!("the new block at {at:#x} has an address that its line isn't at: {says:x?}"));
-            }
-            if image.goes(at) != at + STUB {
-                self.breach("own", format!("the new block at {at:#x} leads to {:#x}, and nobody linked it", image.goes(at)));
-            }
-        }
-        images.insert(at, image);
-        self.end.set(at + len);
+        images.insert(at, Image { of: self.publishing.get(), len, goes: at + STUB });
     }
 
-    fn read(&self, at: u32, into: &mut [u8]) {
-        match self.images.borrow().get(&at) {
-            Some(image) if image.0.len() == into.len() => into.copy_from_slice(&image.0),
-            _ => self.breach("freed", format!("{} bytes are read at {at:#x}, where there is no such block", into.len())),
-        }
+    fn read(&self, _: u32, _: &mut [u8]) {
+        unreachable!("nothing is copied");
     }
 
     fn patch(&self, p: Patch) {
+        self.truth.look(false);
         if self.keep.get() { self.kept.set(Some(p)) } else { self.store(p) }
     }
 
     fn serialize(&self) {}
 
     fn forget(&self, cpu: usize) {
+        // Nothing is removed between the first vCPU's order and the last one's.
+        if cpu == 0 {
+            self.truth.look(true);
+        }
         self.forget[cpu].set(true);
+        self.truth.untold.set(false);
     }
 
     fn clear_write_tags(&self, cpu: usize, frame: u64) {
@@ -401,17 +329,18 @@ struct Vcpu {
     answer: Answer,
     /// The indirect jump that polled.
     jump: Option<usize>,
-    jumps: [Option<u32>; PLACES],
+    jumps: [Option<u32>; LINES],
     /// The number of its own last store to each line.
     own: [u64; LINES],
-    /// The block whose exit it took last, and the place it wants to go to.
+    /// The block and line whose exit it took last.
     from: Option<(BlockId, usize)>,
     /// A store that has passed its check.
     landing: Option<usize>,
     /// A patch it hasn't stored yet (planted).
     late: Option<Patch>,
-    /// A place, and the block it will copy there (planted).
-    found: Option<(usize, Sibling)>,
+    /// [`Cache::removals`] before it last looked up a block that it then went to.
+    removals: u64,
+    kept: Option<reads::Kept>,
 }
 
 pub struct Machine {
@@ -425,6 +354,8 @@ pub struct Machine {
     filled: u64,
     evictions: u32,
     bug: Option<String>,
+    /// Whose removed blocks are still alive in the index (planted).
+    burier: Option<usize>,
 }
 
 type Outcome = Result<(), Failure>;
@@ -436,12 +367,13 @@ impl Machine {
             doing: Doing::Outside,
             answer: Answer::Done,
             jump: None,
-            jumps: [None; PLACES],
+            jumps: [None; LINES],
             own: [0; LINES],
             from: None,
             landing: None,
             late: None,
-            found: None,
+            removals: 0,
+            kept: None,
         };
         let mut m = Machine {
             cache: Arc::new(Cache::new(CACHE, 1024, CPUS).expect("64 KiB")),
@@ -453,9 +385,12 @@ impl Machine {
             filled: 0,
             evictions: 0,
             bug,
+            burier: None,
         };
-        for place in 0..if warm { LINES } else { 0 } {
-            m.act(Act::Translate { v: 0, place })?;
+        m.memory.truth.start(&m.cache, m.bug.is_some());
+        m.bury();
+        for line in 0..if warm { LINES } else { 0 } {
+            m.act(Act::Translate { v: 0, line })?;
             m.step(0)?;
             m.step(0)?;
         }
@@ -472,123 +407,72 @@ impl Machine {
         let asked = self.memory.poked[v].take();
         let forget = self.memory.forget[v].take();
         if forget {
-            self.cpus[v].jumps = [None; PLACES];
+            self.cpus[v].jumps = [None; LINES];
         }
         self.cpus[v].answer = if asked || forget { Answer::Taken } else { Answer::Done };
         self.cpus[v].answer == Answer::Done
     }
 
     /// The jump cache first, as translated code does, and the exit it came from is linked.
-    fn jump(&mut self, v: usize, inside: &Inside<'_>, place: usize) -> Outcome {
-        let found = self.find(inside, place)?;
-        if let Some(entry) = self.cpus[v].jumps[place].or(found.map(|f| f.entry)) {
-            self.cpus[v].jumps[place] = Some(entry);
-            self.arrive(v, place, entry)?;
+    fn jump(&mut self, v: usize, inside: &Inside<'_>, line: usize) -> Outcome {
+        let removals = self.cache.removals();
+        let found = self.find(inside, line);
+        if let Some((id, entry)) = found {
+            self.ask_page(v, inside, Block { id, entry })?;
         }
-        self.link(v, inside, place, found)
-    }
-
-    /// The vCPU may have come from the line's other address: then the cache has to refuse.
-    fn link(&mut self, v: usize, inside: &Inside<'_>, place: usize, found: Option<Block>) -> Outcome {
-        let (Some((from, target)), Some(to)) = (self.cpus[v].from.take(), found) else { return Ok(()) };
-        if target % LINES != place % LINES {
-            return Ok(());
+        if self.cpus[v].jumps[line].is_none() {
+            self.cpus[v].removals = removals;
         }
-        let good = target == place && self.find(inside, previous(target))?.is_some_and(|b| b.id == from);
-        self.memory.keep.set(self.planted(LATE_PATCH));
-        let linked = self.cache.link(from, 0, to.id, &*self.memory);
-        self.memory.keep.set(false);
-        self.cpus[v].late = self.memory.kept.take();
-        if linked != good {
-            let msg = format!("an exit to {:x?} is offered the block of {:x?}: linked is {linked}", key(target), key(place));
-            return Err(fail("own", msg));
+        if let Some(entry) = self.cpus[v].jumps[line].or(found.map(|f| f.1)) {
+            self.cpus[v].jumps[line] = Some(entry);
+            self.arrive(v, line, entry)?;
+        }
+        if let (Some((from, target)), Some((to, _))) = (self.cpus[v].from.take(), found)
+            && target == line
+        {
+            self.memory.keep.set(self.planted(LATE_PATCH));
+            let link = Link { from, exit: 0, to };
+            if self.cache.link(link, &*self.memory) == Linked::Later {
+                self.cache.link_all(&[link], &*self.memory);
+            }
+            self.memory.keep.set(false);
+            self.cpus[v].late = self.memory.kept.take();
         }
         Ok(())
     }
 
-    fn arrive(&mut self, v: usize, place: usize, entry: u32) -> Outcome {
-        let line = place % LINES;
-        let Some(says) = self.memory.images.borrow().get(&entry).and_then(Image::says) else {
+    fn arrive(&mut self, v: usize, line: usize, entry: u32) -> Outcome {
+        let image = self.memory.images.borrow().get(&entry).cloned();
+        let Some(Image { of: Some((l, value)), .. }) = image else {
             return Err(fail("freed", format!("vCPU {v} goes to {entry:#x} for line {line}, where there is no block of code")));
         };
-        if says.line != line {
-            return Err(fail("freed", format!("vCPU {v} goes to {entry:#x} for line {line}, where line {}'s block is", says.line)));
-        }
-        if says.pc != key(place).pc {
-            return Err(fail(
-                "own",
-                format!("vCPU {v} goes to {entry:#x} for {:x?}, where the block has address {:#x}", key(place), says.pc),
-            ));
+        if l != line {
+            return Err(fail("freed", format!("vCPU {v} goes to {entry:#x} for line {line}, where line {l}'s block is")));
         }
         let floor = self.settled[line].max(self.cpus[v].own[line]);
-        if says.value < floor {
-            let msg = format!("vCPU {v} enters a block of line {line} from store {}, after store {floor}", says.value);
-            return Err(fail("stale", msg));
+        if value < floor {
+            return Err(fail("stale", format!("vCPU {v} enters a block of line {line} from store {value}, after store {floor}")));
         }
         self.memory.at[v].set(Some(entry));
+        self.keep_place(v, entry);
         Ok(())
     }
 
-    /// The living block of `place`, asked by who is inside.
-    fn find(&self, inside: &Inside<'_>, place: usize) -> Result<Option<Block>, Failure> {
-        self.cache.find(inside, &key(place)).map(|b| self.living(place, b)).transpose()
-    }
-
-    /// `block`, which the cache says is `place`'s: made of the line as it is now, and the next store will be seen.
-    fn living(&self, place: usize, block: Block) -> Result<Block, Failure> {
-        let (line, key) = (place % LINES, key(place));
-        let Some(says) = self.memory.images.borrow().get(&block.entry).and_then(Image::says) else {
-            return Err(fail("freed", format!("the block of {key:x?} is said to be at {:#x}, where there is none", block.entry)));
-        };
-        if (says.line, says.pc) != (line, key.pc) {
-            return Err(fail("own", format!("the block of {key:x?} says {says:x?}")));
-        }
-        if says.value != self.ram[line] {
-            let msg = format!("the block of {key:x?} is from store {}, and store {} has landed", says.value, self.ram[line]);
-            return Err(fail("unseen", msg));
-        }
-        if self.cache.watched(key.frame) >> (line % 2) & 1 == 0 {
-            return Err(fail("unseen", format!("nobody watches line {line}, and {key:x?} has a block")));
-        }
-        let number = self.cache.page(&key).map_or(0, |p| p.0);
-        if says.number != number.wrapping_neg() as u8 {
-            return Err(fail("own", format!("the page of {key:x?} has number {number}, and its block says {says:x?}")));
-        }
-        Ok(block)
-    }
-
-    /// What the cache made of a wish for a copy at `place`.
-    fn copied(&self, place: usize, did: Copied) -> Result<Option<Block>, Failure> {
-        match did {
-            Copied::Block(b) => self.living(place, b).map(Some),
-            Copied::Nothing => Ok(None),
-            Copied::Unfit if self.cache.page(&key(place)).is_none_or(|p| p.0 > SHORT) => Ok(None),
-            Copied::Unfit => Err(fail("model", "the cache can't copy a good unit")),
-        }
-    }
-
-    /// With the planted bug, the vCPU copies what it looked up in its last action.
-    fn copy_late(&mut self, v: usize) -> Outcome {
-        if let Some((place, sibling)) = self.cpus[v].found.take()
-            && let Doing::Inside(inside) = &self.cpus[v].doing
-        {
-            let did = self.cache.copy_of(inside, sibling, &key(place), &*self.memory);
-            self.copied(place, did)?;
-        }
-        Ok(())
+    /// The entry of the living block of `line`, asked by who is inside.
+    fn find(&self, inside: &Inside<'_>, line: usize) -> Option<(BlockId, u32)> {
+        self.cache.find(inside, &key(line)).map(|b| (b.id, b.entry))
     }
 
     fn act(&mut self, action: Act) -> Outcome {
         let v = match action {
             Act::Fill { n } => return self.fill(n),
-            Act::Crowd => return self.crowd(),
             Act::Retire { n } => {
                 self.cache.retire(n, &*self.memory);
+                self.removed_by(None);
                 return Ok(());
             }
             Act::Enter { v }
             | Act::Find { v, .. }
-            | Act::Copy { v, .. }
             | Act::Follow { v }
             | Act::Ring { v }
             | Act::Poll { v }
@@ -602,12 +486,16 @@ impl Machine {
             | Act::Tag { v, .. }
             | Act::Check { v, .. }
             | Act::Land { v }
-            | Act::Evict { v } => v,
+            | Act::Evict { v }
+            | Act::Slice { v, .. }
+            | Act::Write { v, .. }
+            | Act::Walk { v, .. }
+            | Act::Ask { v } => v,
         };
+        self.begins(v);
         if let Some(p) = self.cpus[v].late.take() {
             self.memory.store(p);
         }
-        self.copy_late(v)?;
         let outside = matches!(self.cpus[v].doing, Doing::Outside);
         match action {
             Act::Ring { .. } => {
@@ -616,21 +504,22 @@ impl Machine {
             }
             Act::Enter { .. } if outside => {
                 if let Some(inside) = self.grace.enter(v) {
+                    self.drop_place(v);
                     self.look(v);
                     self.cpus[v].doing = Doing::Inside(inside);
                 }
                 Ok(())
             }
-            Act::Translate { place, .. } if outside => {
-                let page = self.cache.page(&key(place));
-                let watched_before = self.cache.watched(key(place).frame) != 0;
-                let watched = self.cache.watch(key(place).frame, 1 << (place % 2));
+            Act::Translate { line, .. } if outside => {
+                let page = self.cache.page(&key(line));
+                let watched_before = self.cache.watched(key(line).frame) != 0;
+                let watched = self.cache.watch(key(line).frame, 1 << (line % 2));
                 self.cpus[v].doing = if watched_before && self.planted(TRUST) {
-                    Doing::Generated(place, page, watched.trust(), self.ram[place % LINES])
+                    Doing::Generated(line, page, watched.trust(), self.ram[line])
                 } else {
                     let settling = watched.clear(&self.cache, self.grace, Some(v), &*self.memory);
                     settling.left().for_each(|c| self.memory.poke(c));
-                    Doing::Settling(place, page, settling)
+                    Doing::Settling(line, page, settling)
                 };
                 Ok(())
             }
@@ -645,6 +534,10 @@ impl Machine {
             }
             Act::Evict { .. } if outside => {
                 self.cpus[v].doing = Doing::Claiming(self.grace.start_claim(Some(v)), None);
+                Ok(())
+            }
+            Act::Slice { tell, .. } if outside => {
+                self.retire_one(v, tell);
                 Ok(())
             }
             Act::Step { .. } => self.step(v),
@@ -664,7 +557,7 @@ impl Machine {
                 if let Some(line) = self.cpus[v].landing.take() {
                     self.ram[line] += 1;
                     self.cpus[v].own[line] = self.ram[line];
-                    if self.find(&inside, line)?.is_some() || self.find(&inside, line + LINES)?.is_some() {
+                    if self.find(&inside, line).is_some() {
                         return Err(fail("unseen", format!("vCPU {v} stores to line {line} through a tag, and the line has a block")));
                     }
                 }
@@ -682,9 +575,9 @@ impl Machine {
             // The stores that the vCPU knows of now are those it may not miss, so nothing gets between this look and the jump.
             Act::Again { .. } if answer == Answer::Pointed => {
                 if self.look(v)
-                    && let Some(place) = self.cpus[v].jump.take()
+                    && let Some(line) = self.cpus[v].jump.take()
                 {
-                    self.jump(v, &inside, place)?;
+                    self.jump(v, &inside, line)?;
                 }
             }
             _ if answer != Answer::Done => {}
@@ -704,41 +597,35 @@ impl Machine {
                     self.cpus[v].landing = Some(line);
                 }
             }
-            Act::Find { place, .. } => {
+            Act::Find { line, .. } => {
                 // An indirect jump polls before it looks in the jump cache.
                 if self.look(v) {
-                    self.jump(v, &inside, place)?;
+                    self.jump(v, &inside, line)?;
                 } else {
                     self.memory.at[v].set(None);
-                    self.cpus[v].jump = Some(place);
+                    self.cpus[v].jump = Some(line);
                 }
-            }
-            Act::Copy { place, .. } if self.planted(LATE_COPY) => {
-                self.cpus[v].found = self.cache.sibling(&inside, &key(place)).map(|s| (place, s));
-            }
-            Act::Copy { place, .. } => {
-                let did = self.cache.copy(&inside, &key(place), &*self.memory);
-                let block = self.copied(place, did)?;
-                if let Some(b) = block {
-                    self.cpus[v].jumps[place] = Some(b.entry);
-                    self.arrive(v, place, b.entry)?;
-                }
-                self.link(v, &inside, place, block)?;
             }
             Act::Follow { .. } => {
                 if let Some(at) = self.memory.at[v].get() {
                     let image = self.memory.images.borrow().get(&at).cloned();
-                    let Some((goes, place)) = image.and_then(|i| Some((i.goes(at), i.says()?.place()?))) else {
+                    let Some(Image { of: Some((line, _)), goes, .. }) = image else {
                         return Err(fail("freed", format!("vCPU {v} is at {at:#x}, where there is no block of code")));
                     };
                     if goes == at + STUB {
-                        self.cpus[v].from = self.find(&inside, place)?.filter(|f| f.entry == at).map(|f| (f.id, next(place)));
+                        self.cpus[v].from = self.left_through(v, &inside, at)?.map(|id| (id, next(line)));
                         self.memory.at[v].set(None);
                     } else {
                         // Another page's block is entered one word in.
-                        self.arrive(v, next(place), goes / 16 * 16)?;
+                        self.arrive(v, next(line), goes / 16 * 16)?;
                     }
                 }
+            }
+            Act::Write { .. } | Act::Walk { .. } | Act::Ask { .. } => {
+                if let Some(inside) = self.ask(v, inside, &action)? {
+                    self.cpus[v].doing = Doing::Inside(inside);
+                }
+                return Ok(());
             }
             _ => {}
         }
@@ -748,13 +635,14 @@ impl Machine {
 
     fn step(&mut self, v: usize) -> Outcome {
         self.cpus[v].doing = match std::mem::replace(&mut self.cpus[v].doing, Doing::Outside) {
-            Doing::Settling(place, page, s) => match s.done(&self.cache) {
-                Ok(source) => Doing::Generated(place, page, source, self.ram[place % LINES]),
-                Err(s) => Doing::Settling(place, page, s),
+            Doing::Settling(line, page, s) => match s.done(&self.cache) {
+                Ok(source) => Doing::Generated(line, page, source, self.ram[line]),
+                Err(s) => Doing::Settling(line, page, s),
             },
-            Doing::Generated(place, page, source, value) => {
-                let (line, (unit, moves)) = (place % LINES, unit(place, value, page));
-                match self.cache.publish(&source, &key(place), page, &unit, Some(&moves), &*self.memory) {
+            Doing::Generated(line, page, source, value) => {
+                self.memory.publishing.set(Some((line, value)));
+                self.memory.truth.publishing(key(line), page, reads::points(line));
+                match self.cache.publish(&source, &key(line), page, &unit(line), None, &*self.memory) {
                     Ok(_) if value != self.ram[line] => {
                         let msg = format!("line {line} was read at store {value} and published after store {}", self.ram[line]);
                         return Err(fail("unseen", msg));
@@ -794,7 +682,9 @@ impl Machine {
             return Err(fail("alone", format!("vCPU {v} is inside during an exclusive step")));
         }
         let (seen, then) = full.unwrap_or_else(|| (self.cache.evictions(), self.evictions));
+        self.bury();
         let removed = self.cache.evict(stopped, seen, &*self.memory);
+        self.removed_by(None);
         match (then == self.evictions, removed.gone().is_empty()) {
             (false, false) => return Err(fail("twice", "a region is evicted for want of room, after another one was")),
             (true, true) => return Err(fail("twice", "nothing is evicted, and nobody made room")),
@@ -802,29 +692,21 @@ impl Machine {
         }
         for gone in removed.gone() {
             self.memory.images.borrow().retain(|e, _| !gone.contains(e));
+            self.memory.truth.evicted(gone);
         }
         Ok(())
-    }
-
-    /// What vCPU `w` does in the middle of another's store to `line`.
-    fn between(&mut self, w: usize, line: usize) -> Outcome {
-        self.copy_late(w)?;
-        if !matches!(self.cpus[w].doing, Doing::Inside(_)) {
-            return self.step(w);
-        }
-        self.run(w, Act::Copy { v: w, place: line })?;
-        self.run(w, Act::Copy { v: w, place: line + LINES })
     }
 
     fn slow_store(&mut self, v: usize, line: usize, across: Option<(usize, bool)>) -> Outcome {
         let (cache, memory, grace) = (self.cache.clone(), self.memory.clone(), self.grace);
         let at = key(line).frame + line as u64 % 2 * 64;
         let (stepped, removed) = cache.store(at, 8, &*memory, || {
-            let before = across.filter(|a| a.1).map_or(Ok(()), |(w, _)| self.between(w, line));
+            let before = across.filter(|a| a.1).map_or(Ok(()), |(w, _)| self.step(w));
             self.ram[line] += 1;
-            let after = across.filter(|a| !a.1).map_or(Ok(()), |(w, _)| self.between(w, line));
+            let after = across.filter(|a| !a.1).map_or(Ok(()), |(w, _)| self.step(w));
             before.and(after)
         });
+        self.removed_by(Some(v));
         stepped?;
         self.cpus[v].own[line] = self.ram[line];
         let waiting = removed.start(grace, Some(v));
@@ -835,35 +717,27 @@ impl Machine {
 
     fn fill(&mut self, n: u32) -> Outcome {
         for _ in 0..n {
-            if !self.filler(REGION)? {
-                break;
+            let k = Key { pc: 0x7e00_0000_0000 + self.filled * 64, frame: 0x3000 + self.filled / 64 * 4096, ..key(0) };
+            let code = vec![0; REGION as usize];
+            let unit = Unit { code, source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+            let settling = self.cache.watch(k.frame, !0).clear(&self.cache, self.grace, None, &*self.memory);
+            let Ok(source) = settling.done(&self.cache) else { return Err(fail("model", "nobody has a tag for this page")) };
+            self.memory.publishing.set(None);
+            self.memory.truth.publishing(k, None, Vec::new());
+            match self.cache.publish(&source, &k, None, &unit, None, &*self.memory) {
+                Ok(_) => self.filled += 1,
+                Err(Refused::Full(_)) => break,
+                Err(e) => return Err(fail("model", format!("a block that fills a region: {e:?}"))),
             }
         }
         Ok(())
-    }
-
-    fn crowd(&mut self) -> Outcome {
-        while !self.memory.is_crowded() && self.filler(REGION / 2)? {}
-        Ok(())
-    }
-
-    /// A block of `len` bytes that no vCPU runs. False when there is no room for it.
-    fn filler(&mut self, len: u32) -> Result<bool, Failure> {
-        let k = Key { pc: 0x7e00_0000_0000 + self.filled * 64, frame: 0x3000 + self.filled / 64 * 4096, ..key(0) };
-        let unit = Unit { code: vec![0; len as usize], source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
-        let settling = self.cache.watch(k.frame, !0).clear(&self.cache, self.grace, None, &*self.memory);
-        let Ok(source) = settling.done(&self.cache) else { return Err(fail("model", "nobody has a tag for this page")) };
-        match self.cache.publish(&source, &k, None, &unit, None, &*self.memory) {
-            Ok(_) => self.filled += 1,
-            Err(Refused::Full(_)) => return Ok(false),
-            Err(e) => return Err(fail("model", format!("a block that fills a region: {e:?}"))),
-        }
-        Ok(true)
     }
 }
 
 pub struct MachineHost {
     warm: bool,
+    /// Every region holds code from the start.
+    full: bool,
 }
 
 impl Host for MachineHost {
@@ -873,14 +747,18 @@ impl Host for MachineHost {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Machine, Failure> {
-        Machine::new(ctx.bug.clone(), self.warm)
+        let mut m = Machine::new(ctx.bug.clone(), self.warm)?;
+        if self.full {
+            m.act(Act::Fill { n: 15 })?;
+        }
+        Ok(m)
     }
 
     fn act(&self, m: &mut Machine, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
         m.act(action)?;
         match m.memory.breach.take() {
-            Some((name, msg)) => Err(fail(name, msg)),
-            None => Ok(json!({ "stores": m.ram })),
+            Some(msg) => Err(fail("freed", msg)),
+            None => m.look_on().map(|()| json!({ "stores": m.ram })),
         }
     }
 
@@ -890,44 +768,35 @@ impl Host for MachineHost {
             Doing::Inside(_) if c.answer == Answer::Taken => "inside, and took its request bits".to_string(),
             Doing::Inside(_) if c.answer == Answer::Pointed => "inside, and said point".to_string(),
             Doing::Inside(i) => format!("inside at {:x?}", m.memory.at[i.cpu()].get()),
-            Doing::Settling(l, ..) => format!("settling for place {l}"),
-            Doing::Generated(l, _, _, value) => format!("generated place {l} from store {value}"),
+            Doing::Settling(l, ..) => format!("settling for line {l}"),
+            Doing::Generated(l, _, _, value) => format!("generated line {l} from store {value}"),
             Doing::Removing(_, l, value) => format!("waiting after store {value} to line {l}"),
             Doing::Claiming(..) => "claiming".to_string(),
         };
-        let block = |(&e, i): (&u32, &Image)| i.says().map(|s| (e, s.place(), s.value, i.goes(e)));
-        let blocks: Vec<_> = m.memory.images.borrow().iter().filter_map(block).collect();
+        let blocks: Vec<_> = m.memory.images.borrow().iter().filter_map(|(e, i)| i.of.map(|of| (*e, of, i.goes))).collect();
         Some(json!({ "cpus": m.cpus.iter().map(doing).collect::<Vec<_>>(), "blocks": blocks, "ram": m.ram, "settled": m.settled }))
     }
 }
 
-/// What the vCPUs do most.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Mix {
-    /// `x86-blocks`.
-    Links,
-    /// `x86-first-translation`.
-    First,
-    /// `x86-copies`: the one that uses the second addresses.
-    Copies,
+/// `x86-blocks`, or `x86-first-translation` with `first`.
+pub struct BlocksTest {
+    pub first: bool,
 }
-
-pub struct BlocksTest(pub Mix);
 
 impl Test for BlocksTest {
     type State = ();
     type Action = Act;
 
     fn info(&self) -> TestInfo {
-        let (id, what, bug) = match self.0 {
-            Mix::Links => ("x86-blocks", "links against stores to code against evictions", LATE_PATCH),
-            Mix::First => ("x86-first-translation", "a store against the first translation of its page", TRUST),
-            Mix::Copies => ("x86-copies", "copies to another address against stores and retired blocks", LATE_COPY),
+        let (id, what, bug) = if self.first {
+            ("x86-first-translation", "a store against the first translation of its page", TRUST)
+        } else {
+            ("x86-blocks", "links against stores to code against evictions", LATE_PATCH)
         };
         TestInfo {
             id: id.into(),
             description: Some(format!("emu_x86cache::Cache: {what}")),
-            max_steps: Some(if self.0 == Mix::First { 40 } else { 80 }),
+            max_steps: Some(if self.first { 40 } else { 80 }),
             bug: Some(bug.into()),
             hosts: vec!["machine".into()],
             ..TestInfo::default()
@@ -935,44 +804,52 @@ impl Test for BlocksTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("machine", MachineHost { warm: self.0 != Mix::First })
+        Hosts::new().host("machine", MachineHost { warm: !self.first, full: false })
     }
 
     fn state(&self) {}
 
-    /// Only what the vCPUs can do from where they are: most of a random mix would do nothing.
     fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
-        let m = w.app::<Machine>("machine");
+        self.offers(w.app::<Machine>("machine"), None)
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Act) -> Result<(), Failure> {
+        w.send("machine", action);
+        Ok(())
+    }
+
+    fn reply(&self, _w: &mut World<'_, ()>, _sent: &Sent, _reply: Value) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+impl BlocksTest {
+    /// Only what the vCPUs can do from where they are: most of a random mix would do nothing.
+    fn offers(&self, m: &Machine, focus: Option<reads::Focus>) -> Vec<Choice<Act>> {
         let mut c = Vec::new();
         let mut add = |weight: u32, a: Act| {
             if weight > 0 {
                 c.push(Choice::exact(a).weight(weight));
             }
         };
-        let first = u32::from(self.0 == Mix::First);
+        let first = u32::from(self.first);
         let blocks = 1 - first;
-        let copies = u32::from(self.0 == Mix::Copies);
         // One page is enough for the race, and is hit more often.
-        let lines = if first == 1 { 2 } else { LINES };
-        let at = |line: usize| (line..PLACES).step_by(LINES).take(1 + copies as usize);
-        let busy = |v: usize| match m.cpus[v].doing {
-            Doing::Outside => false,
-            Doing::Inside(_) => copies == 1,
-            _ => true,
-        };
-        // Dead or alive: whether it may be copied is the cache's to know.
-        let translated: Vec<usize> = m.memory.images.borrow().values().filter_map(|i| i.says().map(|s| s.line)).collect();
+        let lines = if self.first { 2 } else { LINES };
+        // Only the planted bug has a patch that waits. What it breaks is a block that goes before it is stored.
+        let late = m.cpus.iter().any(|c| c.late.is_some());
+        let busy = |v: usize| !matches!(m.cpus[v].doing, Doing::Outside | Doing::Inside(_));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
                 Doing::Outside => {
                     add(10, Act::Enter { v });
                     add(blocks, Act::Evict { v });
                     for page in 0..lines / 2 {
-                        add(1 + 8 * first + copies, Act::Tag { v, page });
+                        add(1 + 8 * first, Act::Tag { v, page });
                     }
                     for line in 0..lines {
-                        at(line).for_each(|place| add(3 - copies, Act::Translate { v, place }));
-                        add(2, Act::Store { v, line });
+                        add(3, Act::Translate { v, line });
+                        add(if late { 12 } else { 2 }, Act::Store { v, line });
                         for w in (0..CPUS).filter(|&w| w != v && busy(w)) {
                             add(1, Act::StoreAcross { v, line, w, before: true });
                             add(1, Act::StoreAcross { v, line, w, before: false });
@@ -989,39 +866,31 @@ impl Test for BlocksTest {
                     if m.memory.at[v].get().is_some() {
                         add(20, Act::Follow { v });
                     }
-                    if let Some((_, place)) = cpu.from {
-                        add(20, Act::Find { v, place });
-                        add(4 * copies, Act::Copy { v, place });
+                    if let Some((_, line)) = cpu.from {
+                        add(20, Act::Find { v, line });
                     }
                     for line in 0..lines {
-                        for place in at(line) {
-                            add(2 - copies, Act::Find { v, place });
-                            add(if translated.contains(&line) { 2 * copies } else { 0 }, Act::Copy { v, place });
-                        }
-                        add(1 + 5 * first + copies, Act::Check { v, line });
+                        add(2, Act::Find { v, line });
+                        add(1 + 5 * first, Act::Check { v, line });
                     }
                 }
+                // What comes between a retirement and its order, and between a removal and its vCPU's next step, is what two of the tests are about.
+                Doing::Removing(..) if focus == Some(reads::Focus::TagInside) => add(4, Act::Step { v }),
                 _ => add(12, Act::Step { v }),
             }
         }
         for n in [5, 16] {
-            add(blocks - copies, Act::Fill { n });
+            add(blocks, Act::Fill { n });
         }
-        add(2 * copies, Act::Crowd);
-        let retire = if copies == 0 { blocks } else { 6 * u32::from(m.memory.is_crowded()) };
         for n in [1, 9] {
-            add(retire, Act::Retire { n });
+            // Where `Slice` is to do it, this leaves it nothing.
+            add(if focus == Some(reads::Focus::Retire) { 0 } else { blocks }, Act::Retire { n });
+        }
+        // The bugs of the two tests without a focus are about other steps, and more kinds of them only make the bugs rarer.
+        if focus.is_some() || m.bug.is_none() {
+            c.extend(reads::choices(m, lines, focus));
         }
         c
-    }
-
-    fn act(&self, w: &mut World<'_, ()>, action: Act) -> Result<(), Failure> {
-        w.send("machine", action);
-        Ok(())
-    }
-
-    fn reply(&self, _w: &mut World<'_, ()>, _sent: &Sent, _reply: Value) -> Result<(), Failure> {
-        Ok(())
     }
 }
 

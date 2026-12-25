@@ -3,7 +3,7 @@ name: x86 lane
 # Lane branches only: builds and tests the translator's crates off the Mac. Dropped before a pull request.
 on:
   push:
-    branches: ['work/x86-*', '!work/x86-seam']
+    branches: [work/x86-*, "!work/x86-links", "!work/x86-links-*", "!work/x86-next", "!work/x86-next-*", "!work/x86-lock2", "!work/x86-lock2-*"]
 
 permissions:
   contents: read
@@ -44,6 +44,33 @@ jobs:
           lscpu | grep 'Model name'
           mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
           cargo test --locked --release --no-fail-fast "${p[@]}" --tests -- --ignored --nocapture --test-threads=1 speed
+  # Guests with several vCPUs, long enough for what is rare.
+  smp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: litmus, times: 5, args: --test litmus -- --nocapture }
+          - { name: guests, times: 15, args: --test smp }
+          # Every block against the interpreter.
+          - { name: checked, times: 1, args: --test smp, check: 1 }
+          - { name: mapping changes, times: 1, args: --test mmstress -- --ignored --nocapture }
+    name: smp, ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - env:
+          TIMES: ${{ matrix.times }}
+          ARGS: ${{ matrix.args }}
+          EMU_X86_CHECK: ${{ matrix.check || 0 }}
+        run: |
+          lscpu | grep 'Model name'
+          read -ra args <<< "$ARGS"
+          for _ in $(seq "$TIMES"); do timeout 10m cargo test --locked --release -p simee-emu-x86soft "${args[@]}" || exit 1; done
   clippy:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -95,18 +122,18 @@ jobs:
       - if: steps.cli.outputs.cache-hit != 'true'
         run: scripts/tear.sh install
       - run: |
-          for t in x86-blocks x86-first-translation x86-grace; do
+          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
         run: |
-          for t in x86-blocks x86-first-translation x86-grace; do
+          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
-        # Only this branch's file: x86_timers.rs has findings from before it.
+        # Only this branch's files: x86_timers.rs has findings from before it.
         run: |
           cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
-          ! grep -A3 -E '^(warning|error)' clippy.log | grep 'src/x86cache.rs'
+          ! grep -A3 -E '^(warning|error)' clippy.log | grep -E 'src/(x86cache|x86smp).rs'
