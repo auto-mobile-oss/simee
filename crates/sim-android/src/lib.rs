@@ -1155,8 +1155,8 @@ fn sysdir_path(image: &str) -> Result<String, String> {
 fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
     let sysdir = sysdir_path(system_image).ok()?;
     let [_, platform, tag, abi] = sysdir.split('/').collect::<Vec<_>>()[..] else { return None };
-    let api = platform.strip_prefix("android-").and_then(|n| n.parse().ok());
-    boot_blocker_with_fix(os, arch, abi == "x86_64", api, Some(tag), false)
+    let named = platform.strip_prefix("android-");
+    boot_blocker_with_fix(os, arch, abi == "x86_64", named.and_then(emu_avd::major_api), named.map(|api| (api, tag)), false)
 }
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
@@ -1560,11 +1560,19 @@ fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Opti
 }
 
 /// [`boot_blocker`] with the fix when there is one: the `emu -provision` that fetches an image of
-/// the same API level and tag that this host runs (`tag` is the image's, e.g. `google_apis`).
+/// the same API level and tag that this host runs. `named` is the image's own API level and tag as
+/// its package has them (`36.1`, `google_apis`): a minor release is a package of its own.
 ///
 /// `allow_old` is `EMU_ALLOW_OLD_IMAGES=1`: emu then boots API 28 and older images, so the level
 /// alone blocks nothing.
-fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>, tag: Option<&str>, allow_old: bool) -> Option<String> {
+fn boot_blocker_with_fix(
+    os: &str,
+    arch: &str,
+    x86_guest: bool,
+    api: Option<u32>,
+    named: Option<(&str, &str)>,
+    allow_old: bool,
+) -> Option<String> {
     let why = boot_blocker(os, arch, x86_guest, api.filter(|_| !allow_old))?;
     let abi = match (os, arch) {
         ("macos" | "linux", "aarch64") => "arm64-v8a",
@@ -1572,10 +1580,10 @@ fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>
         _ => return Some(why),
     };
     match api {
-        Some(api @ 29..) => Some(format!(
-            "{why}; `emu -provision {api} -tag {} -abi {abi}` tries to fetch one that runs here (if Google publishes it)",
-            tag.unwrap_or("google_apis")
-        )),
+        Some(major @ 29..) => {
+            let (api, tag) = named.map_or_else(|| (major.to_string(), "google_apis"), |(api, tag)| (api.to_owned(), tag));
+            Some(format!("{why}; `emu -provision {api} -tag {tag} -abi {abi}` tries to fetch one that runs here (if Google publishes it)"))
+        }
         _ => Some(why),
     }
 }
@@ -1599,10 +1607,13 @@ impl Device {
     /// says that).
     pub fn boot_blocker(&self) -> Option<String> {
         let avd = self.avd.as_ref()?;
-        let tag = avd.sysdir.parent().and_then(|p| p.file_name()).and_then(|t| t.to_str());
+        let named = avd.sysdir.parent().and_then(|tag| {
+            let platform = tag.parent()?.file_name()?.to_str()?;
+            Some((platform.strip_prefix("android-")?, tag.file_name()?.to_str()?))
+        });
         // The same test emu's `allow_old_images` makes.
         let allow_old = std::env::var("EMU_ALLOW_OLD_IMAGES").is_ok_and(|v| v == "1");
-        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), tag, allow_old)
+        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), named, allow_old)
     }
 
     fn running(&self) -> Result<&Running, String> {
@@ -3624,6 +3635,11 @@ mod tests {
         );
         let arm_on_linux = create_blocker("linux", "x86_64", "system-images;android-34;google_apis_playstore;arm64-v8a").expect("blocked");
         assert!(arm_on_linux.contains("-provision 34 -tag google_apis_playstore -abi x86_64"), "{arm_on_linux}");
+        // A minor release and an extension level are packages of their own (#5199).
+        for api in ["36.1", "37.0", "34-ext9"] {
+            let why = create_blocker("macos", "aarch64", &format!("system-images;android-{api};default;x86_64")).expect("blocked");
+            assert!(why.contains(&format!("emu -provision {api} -tag default -abi arm64-v8a")), "{why}");
+        }
         assert_eq!(create_blocker("macos", "aarch64", "system-images;android-36;google_apis;arm64-v8a"), None);
         assert_eq!(create_blocker("linux", "x86_64", "system-images;android-36;google_apis;x86_64"), None);
         assert_eq!(create_blocker("macos", "aarch64", "not an image"), None);
@@ -3649,7 +3665,7 @@ mod tests {
         assert!(old(false).expect("old").contains("API 28"));
         assert_eq!(old(true), None);
         // A wrong-architecture image stays blocked, and still names the fix at its own level.
-        let x86 = boot_blocker_with_fix("macos", "aarch64", true, Some(34), Some("google_apis"), true).expect("x86 on mac");
+        let x86 = boot_blocker_with_fix("macos", "aarch64", true, Some(34), Some(("34", "google_apis")), true).expect("x86 on mac");
         assert!(x86.contains("-provision 34 -tag google_apis -abi arm64-v8a"), "{x86}");
     }
 

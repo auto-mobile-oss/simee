@@ -212,6 +212,7 @@ fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<(std::sync::A
         // Stable per AVD, so its bonds survive a reboot.
         address: emu_vmm::bt::address_for(avd.dir.as_os_str().as_encoded_bytes()),
         version: format!("simee-emu {}", env!("CARGO_PKG_VERSION")),
+        // Stock sends the image's `ro.build.version.sdk`, which has no minor release: 37 for 37.2.
         sdk_version: avd.api_level().map(|a| a.to_string()).unwrap_or_default(),
         arch: avd.get("hw.cpu.arch").unwrap_or_default().to_string(),
         // Empty: netsimd writes the address it gave into the file `avd_path` names (stock's
@@ -1153,10 +1154,7 @@ fn guest_pages(avd: &Avd) -> emu_gfxstream::capset::GuestPages {
     if !avd.is_x86_64() {
         return Default::default();
     }
-    // Google's archives name minor releases here (`36.1`, `37.2`), which `Avd::api_level` doesn't read.
-    let props = emu_avd::parse_ini(&std::fs::read_to_string(avd.sysdir.join("source.properties")).unwrap_or_default());
-    let api = props.get("AndroidVersion.ApiLevel").and_then(|v| v.split('.').next()?.parse().ok());
-    emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), api)
+    emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), avd.api_level())
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
