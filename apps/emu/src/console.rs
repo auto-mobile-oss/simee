@@ -2031,6 +2031,36 @@ mod tests {
         assert!(slots.held().is_empty());
     }
 
+    /// An evicted session's thread ends though its client stays connected and says nothing (#5045).
+    #[test]
+    fn an_evicted_sessions_thread_ends_while_its_silent_client_stays() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-evicted-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        token_at(&token_file).expect("token");
+        let limits = Limits { unauthed: 1, sessions: 64, grace: Duration::ZERO };
+        let slots = Arc::new(Slots::default());
+        let connected = std::thread::spawn(move || greeted(port));
+        let (served, _) = listener.accept().expect("accept");
+        let slot = slots.take(&served, limits, Instant::now()).expect("free");
+        let thread = std::thread::spawn(move || drop(session(served, &console(FormFactor::Phone), Some(&token_file), &slot)));
+        let (_silent, greeting) = connected.join().expect("client");
+        assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
+        // Greeted: let its thread get to the read.
+        std::thread::sleep(Duration::from_millis(200));
+        let _second = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let (newer, _) = listener.accept().expect("accept");
+        let evicted = Instant::now();
+        let _slot = slots.take(&newer, limits, evicted).expect("evicts the silent one");
+        while !thread.is_finished() {
+            assert!(evicted.elapsed() < Duration::from_secs(5), "the evicted session still holds its thread");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the
     /// largest clipboard the guest can hold.
     #[test]

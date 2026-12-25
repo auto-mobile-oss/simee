@@ -325,6 +325,28 @@ mod tests {
         link.close();
     }
 
+    /// Closing the link ends its reader though netsimd keeps its end open and says nothing (#5045).
+    #[test]
+    fn closing_ends_the_reader_while_netsimd_stays() {
+        let server = TcpListener::bind("127.0.0.1:0").expect("test");
+        let link = Link::connect(server.local_addr().expect("test"), frame(b"init")).expect("test");
+        let (mut peer, _) = server.accept().expect("test");
+        let (sink, rx) = sink();
+        link.attach(sink);
+        // A packet that arrives says the reader runs; it goes straight back to its read.
+        peer.write_all(&frame(&[4, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00])).expect("test");
+        rx.recv_timeout(Duration::from_secs(5)).expect("the reader runs");
+        std::thread::sleep(Duration::from_millis(200));
+        link.close();
+        let closed = std::time::Instant::now();
+        // The reader holds the only other handle.
+        while Arc::strong_count(&link) > 1 {
+            assert!(closed.elapsed() < Duration::from_secs(5), "the reader outlives the link");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(peer);
+    }
+
     #[test]
     fn nothing_listening_is_an_error_the_caller_falls_back_on() {
         let addr = {
