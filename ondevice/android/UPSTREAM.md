@@ -48,3 +48,5 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   because `protocol`, `junit-runner` and `test-plan-validation` apply `automobile.published-library`;
   the POM metadata names simee and Apache-2.0.
 - Trimming the SDK to its in-app features is #2478.
+- #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
+  validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
