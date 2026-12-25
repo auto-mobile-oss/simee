@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::End;
+use simee_emu_x86soft::{End, tsc_hz};
 
 type Asm = Result<(), IcedError>;
 
@@ -639,7 +639,7 @@ fn locked_additions_all_count() {
         for at in places {
             let mut value = [0; 8];
             g.ram.read(at, &mut value).expect("in RAM");
-            assert_eq!(u64::from_le_bytes(value), 4 * all << 32 | 3 * all, "{mode:?}, at {at:x}");
+            assert_eq!(u64::from_le_bytes(value), (4 * all) << 32 | (3 * all), "{mode:?}, at {at:x}");
         }
         assert!(ran.counters.split_locks >= u64::from(rounds) * 6, "{mode:?}: {:?}", ran.counters);
     }
@@ -660,7 +660,7 @@ fn code_that_another_vcpu_changed_is_seen_in_order() {
             a.mov(r12, FUNCTION)?;
             a.jnz(reader)?;
             // mov eax, 0; ret
-            a.mov(rax, 0xc3_0000_0000_b8u64)?;
+            a.mov(rax, 0x00c3_0000_0000_00b8u64)?;
             a.mov(qword_ptr(FUNCTION), rax)?;
             meet(a, word(0), CPUS)?;
             let mut again = a.create_label();
@@ -739,7 +739,7 @@ fn an_instruction_is_patched_behind_a_breakpoint() {
             a.jnz(reader)?;
             gate(a, FLUSH, sync, 0)?;
             gate(a, 3, breakpoint, 0)?;
-            a.mov(rax, 0xc3_0000_0000_b8u64)?;
+            a.mov(rax, 0x00c3_0000_0000_00b8u64)?;
             a.mov(qword_ptr(FUNCTION), rax)?;
             meet(a, word(0), CPUS)?;
             a.mov(r14d, 1)?;
@@ -784,5 +784,332 @@ fn an_instruction_is_patched_behind_a_breakpoint() {
         g.run();
         assert_eq!(g.peek(wrong), 0, "{mode:?}: {:x}", g.peek(wrong + 8));
         assert_eq!(g.peek(FUNCTION + 1) as u32, u32::from_ne_bytes([rounds as u8; 4]), "{mode:?}");
+    }
+}
+
+/// Each vCPU has page tables, an FS base and a number of its own, at the same addresses as the others'. What it finds there is its own,
+/// also right after the others changed theirs.
+#[test]
+fn a_vcpus_mappings_and_registers_are_its_own() {
+    const CPUS: usize = 4;
+    const VA: u64 = 0x4000_0000;
+    // For each: a top table, one of 512 GiB, a directory, and a page table for 1 GiB on; then its 64 pages.
+    const TABLES: u64 = 0x20_0000;
+    const PAGES: u64 = 0x30_0000;
+    let rounds = times(3_000);
+    let wrong = word(1);
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            a.mov(ebx, r15d)?;
+            a.shl(ebx, 14)?;
+            a.add(ebx, TABLES as i32)?;
+            a.mov(cr3, rbx)?;
+            wrmsr(a, 0xc000_0100, 0)?;
+            a.lea(eax, dword_ptr(r15 * 8 + VA as i32))?;
+            a.mov(ecx, 0xc000_0100u32)?;
+            a.xor(edx, edx)?;
+            a.wrmsr()?;
+            a.lea(r13, qword_ptr(r15 + 1))?;
+            a.imul_3(r13, r13, 0x0101_0101)?;
+            meet(a, word(0), CPUS)?;
+            a.mov(r14d, rounds)?;
+            let (mut again, mut page, mut good) = (a.create_label(), a.create_label(), a.create_label());
+            a.set_label(&mut again)?;
+            a.mov(edi, VA as u32)?;
+            a.mov(ecx, 64)?;
+            a.set_label(&mut page)?;
+            // This page's number is in its second word, and the vCPU's in the third.
+            a.add(qword_ptr(rdi + 0x100), r13)?;
+            a.mov(rax, qword_ptr(rdi + 0x108))?;
+            a.cmp(rax, r13)?;
+            let mut bad = a.create_label();
+            a.jne(bad)?;
+            a.mov(rax, qword_ptr(0x110).fs())?;
+            a.cmp(rax, r15)?;
+            a.je(good)?;
+            a.set_label(&mut bad)?;
+            a.lock().inc(dword_ptr(wrong))?;
+            a.set_label(&mut good)?;
+            good = a.create_label();
+            a.add(edi, 0x1000)?;
+            a.dec(ecx)?;
+            a.jnz(page)?;
+            // Now and then it loads its tables again.
+            a.test(r14d, 7)?;
+            a.jnz(good)?;
+            a.mov(cr3, rbx)?;
+            a.set_label(&mut good)?;
+            a.dec(r14d)?;
+            a.jnz(again)?;
+            finish(a, CPUS)
+        });
+        for cpu in 0..CPUS as u64 {
+            let table = TABLES + 0x4000 * cpu;
+            g.word(table, (table + 0x1000) | 7);
+            g.word(table + 0x1000, LARGE | 7);
+            g.word(table + 0x1000 + 8, (table + 0x2000) | 7);
+            g.word(table + 0x1000 + 0x18, DEVICES | 7);
+            g.word(table + 0x2000, (table + 0x3000) | 7);
+            for page in 0..64 {
+                let frame = PAGES + ((page * 4 + cpu) << 12);
+                g.word(table + 0x3000 + 8 * page, frame | 7);
+                g.word(frame + 0x108, (cpu + 1) * 0x0101_0101);
+                // FS is 8 bytes on for each.
+                g.word(frame + 0x110 + 8 * cpu, cpu);
+            }
+        }
+        g.run();
+        assert_eq!(g.peek(wrong), 0, "{mode:?}");
+        for (page, cpu) in (0..64).flat_map(|p| [0, 1, 2, 3].map(|c| (p, c))) {
+            let sum = g.peek(PAGES + ((page * 4 + cpu) << 12) + 0x100);
+            assert_eq!(sum, (cpu + 1) * 0x0101_0101 * u64::from(rounds), "{mode:?}: page {page} of {cpu}");
+        }
+    }
+}
+
+/// More code than the cache holds, run by all in different orders: blocks are made, linked, forgotten and evicted under each other.
+#[test]
+fn a_small_code_cache_is_shared() {
+    const CPUS: usize = 4;
+    const FUNCTIONS: u64 = 0x40_0000;
+    const COUNT: u32 = 1 << 13;
+    const SPACING: u64 = 256;
+    let rounds = times(60_000);
+    // Each changes the number it is given in its own way, and has a few blocks.
+    let function = |n: u32| {
+        assemble(64, FUNCTIONS + SPACING * u64::from(n), |a| {
+            let (mut odd, mut end) = (a.create_label(), a.create_label());
+            a.imul_3(eax, eax, (n * 2 + 0x9e37_0001) as i32)?;
+            a.add(eax, n as i32)?;
+            a.test(eax, 0x100)?;
+            a.jnz(odd)?;
+            a.xor(eax, (n ^ 0x55aa) as i32)?;
+            a.jmp(end)?;
+            a.set_label(&mut odd)?;
+            a.rol(eax, n & 15 | 1)?;
+            a.set_label(&mut end)?;
+            a.ret()
+        })
+    };
+    let model = |n: u32, mut x: u32| {
+        x = x.wrapping_mul(n * 2 + 0x9e37_0001).wrapping_add(n);
+        if x & 0x100 != 0 { x.rotate_left(n & 15 | 1) } else { x ^ n ^ 0x55aa }
+    };
+    let size = Size { cpus: CPUS, ram: 16 << 20, code_cache: 1 << 20 };
+    for mode in modes() {
+        let g = smp(mode, size, |a| {
+            a.lea(ebx, dword_ptr(r15 + 1))?;
+            a.mov(eax, ebx)?;
+            a.mov(r14d, rounds)?;
+            let mut again = a.create_label();
+            a.set_label(&mut again)?;
+            // Which function: from what the last one made.
+            a.mov(ecx, eax)?;
+            a.shr(ecx, 7)?;
+            a.and(ecx, COUNT as i32 - 1)?;
+            a.shl(ecx, SPACING.trailing_zeros())?;
+            a.add(ecx, FUNCTIONS as i32)?;
+            a.call(rcx)?;
+            a.add(eax, ebx)?;
+            a.dec(r14d)?;
+            a.jnz(again)?;
+            a.mov(dword_ptr(r15 * 4 + word(1) as i32), eax)?;
+            finish(a, CPUS)
+        });
+        for n in 0..COUNT {
+            let code = function(n);
+            assert!(code.len() <= SPACING as usize);
+            g.ram.write(FUNCTIONS + SPACING * u64::from(n), &code).expect("in RAM");
+        }
+        let ran = g.run();
+        for cpu in 0..CPUS as u32 {
+            let mut x = cpu + 1;
+            for _ in 0..rounds {
+                x = model(x >> 7 & (COUNT - 1), x).wrapping_add(cpu + 1);
+            }
+            assert_eq!(g.peek(word(1) + 4 * u64::from(cpu)) as u32, x, "{mode:?}, vCPU {cpu}");
+        }
+        if mode.engine == simee_emu_x86soft::Engine::Translate && !cfg!(debug_assertions) {
+            let evictions: u64 = (0..CPUS).map(|cpu| g.machine.counters(cpu).evictions).sum();
+            assert!(evictions > 0, "{mode:?}: {:?}", ran.counters);
+        }
+    }
+}
+
+/// Who sees a time that another vCPU read doesn't read an earlier one: `rdtsc` and `rdtscp`, in either engine.
+#[test]
+fn the_tsc_is_one_clock() {
+    const CPUS: usize = 4;
+    let rounds = times(200_000);
+    let (latest, wrong) = (word(1), word(2));
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            meet(a, word(0), CPUS)?;
+            a.mov(r14d, rounds)?;
+            let (mut again, mut good, mut retry, mut older) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+            a.set_label(&mut again)?;
+            a.mov(rbx, qword_ptr(latest))?;
+            a.lfence()?;
+            now(a)?;
+            a.cmp(rax, rbx)?;
+            a.jae(good)?;
+            a.lock().inc(dword_ptr(wrong))?;
+            a.set_label(&mut good)?;
+            a.rdtscp()?;
+            a.shl(rdx, 32)?;
+            a.or(rax, rdx)?;
+            a.mov(rcx, rax)?;
+            // The latest of all of them.
+            a.mov(rax, qword_ptr(latest))?;
+            a.set_label(&mut retry)?;
+            a.cmp(rcx, rax)?;
+            a.jbe(older)?;
+            a.lock().cmpxchg(qword_ptr(latest), rcx)?;
+            a.jne(retry)?;
+            a.set_label(&mut older)?;
+            a.dec(r14d)?;
+            a.jnz(again)?;
+            finish(a, CPUS)
+        });
+        g.run();
+        assert_eq!(g.peek(wrong), 0, "{mode:?}");
+    }
+}
+
+/// Each vCPU has a timer of its own, at its own pace, whether it runs or sleeps: the first two by the crystal's ticks, the others by the TSC.
+#[test]
+fn every_vcpu_has_its_own_timer() {
+    const CPUS: usize = 4;
+    const TICKS: i32 = 20;
+    // The crystal's rate is 38.4 MHz or so: about a millisecond, and more for each vCPU.
+    let step = tsc_hz() / 1000;
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            let (mut handler, mut over, mut deadline) = (a.create_label(), a.create_label(), a.create_label());
+            a.jmp(over)?;
+            // Each has its own vector's number in r12; another's would show.
+            a.set_label(&mut handler)?;
+            a.push(rax)?;
+            a.push(rdx)?;
+            a.push(rcx)?;
+            now(a)?;
+            // Not before its time.
+            a.mov(rcx, rax)?;
+            a.sub(rcx, rbx)?;
+            a.cmp(rcx, r12)?;
+            let mut late = a.create_label();
+            a.jae(late)?;
+            a.lock().inc(dword_ptr(word(2)))?;
+            a.set_label(&mut late)?;
+            a.mov(rbx, rax)?;
+            a.inc(r13d)?;
+            // The next, for those that say when.
+            a.test(r15d, 2)?;
+            let mut end = a.create_label();
+            a.jz(end)?;
+            a.add(rax, r12)?;
+            a.mov(rdx, rax)?;
+            a.shr(rdx, 32)?;
+            a.mov(ecx, 0x6e0)?;
+            a.wrmsr()?;
+            a.set_label(&mut end)?;
+            eoi(a)?;
+            a.pop(rcx)?;
+            a.pop(rdx)?;
+            a.pop(rax)?;
+            a.iretq()?;
+            a.set_label(&mut over)?;
+            a.xor(r13d, r13d)?;
+            a.test(r15, r15)?;
+            let mut ready = a.create_label();
+            a.jnz(ready)?;
+            gate(a, 0x40, handler, 0)?;
+            a.set_label(&mut ready)?;
+            meet(a, word(0), CPUS)?;
+            // r12: how many counts of the TSC at least lie between two.
+            a.lea(eax, dword_ptr(r15 + 2))?;
+            a.mov(r12, step)?;
+            a.imul_2(r12, rax)?;
+            now(a)?;
+            a.mov(rbx, rax)?;
+            a.test(r15d, 2)?;
+            a.jnz(deadline)?;
+            // Periodic: the interval may be measured shorter when the one before was late, so nothing is asked of it.
+            a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
+            a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
+            a.lea(eax, dword_ptr(r15 + 2))?;
+            a.imul_3(eax, eax, 10_000)?;
+            a.xor(r12d, r12d)?;
+            a.mov(dword_ptr(rsi + 0x380), eax)?;
+            let mut run = a.create_label();
+            a.jmp(run)?;
+            a.set_label(&mut deadline)?;
+            a.mov(dword_ptr(rsi + 0x320), 2 << 17 | 0x40)?;
+            a.add(rax, r12)?;
+            a.mov(rdx, rax)?;
+            a.shr(rdx, 32)?;
+            a.mov(ecx, 0x6e0)?;
+            a.wrmsr()?;
+            a.set_label(&mut run)?;
+            a.nop()?;
+            let (mut wait, mut halt, mut done) = (a.create_label(), a.create_label(), a.create_label());
+            a.set_label(&mut wait)?;
+            a.cli()?;
+            a.cmp(r13d, TICKS)?;
+            a.jae(done)?;
+            a.test(r15d, 1)?;
+            a.jnz(halt)?;
+            a.sti()?;
+            a.nop()?;
+            a.jmp(wait)?;
+            a.set_label(&mut halt)?;
+            a.sti()?;
+            a.hlt()?;
+            a.jmp(wait)?;
+            a.set_label(&mut done)?;
+            // Off, and nobody else's timer disturbs it.
+            a.mov(dword_ptr(rsi + 0x320), 1 << 16)?;
+            a.mov(dword_ptr(r15 * 4 + word(1) as i32), r13d)?;
+            finish(a, CPUS)
+        });
+        g.run();
+        assert_eq!(g.peek(word(2)), 0, "{mode:?}: early");
+        for cpu in 0..CPUS as u64 {
+            assert_eq!(g.peek(word(1) + 4 * cpu) as i32, TICKS, "{mode:?}");
+        }
+    }
+}
+
+/// A lock handed round by its tickets, with four times as many vCPUs as there may be CPUs: whoever waits says `pause`, and the one whose turn it is has to
+/// get a CPU.
+#[test]
+fn a_ticket_lock_with_more_vcpus_than_cpus() {
+    const CPUS: usize = 16;
+    let rounds = times(500);
+    let (next, serving, value) = (word(1), word(2), word(3));
+    for mode in modes() {
+        let g = smp(mode, Size::cpus(CPUS), |a| {
+            meet(a, word(0), CPUS)?;
+            a.mov(r14d, rounds)?;
+            let (mut again, mut wait, mut mine) = (a.create_label(), a.create_label(), a.create_label());
+            a.set_label(&mut again)?;
+            a.mov(eax, 1)?;
+            a.lock().xadd(dword_ptr(next), eax)?;
+            a.set_label(&mut wait)?;
+            a.cmp(dword_ptr(serving), eax)?;
+            a.je(mine)?;
+            a.pause()?;
+            a.jmp(wait)?;
+            a.set_label(&mut mine)?;
+            a.inc(qword_ptr(value))?;
+            a.inc(dword_ptr(serving))?;
+            a.dec(r14d)?;
+            a.jnz(again)?;
+            finish(a, CPUS)
+        });
+        g.run();
+        assert_eq!(g.peek(value), u64::from(rounds) * CPUS as u64, "{mode:?}");
+        let yields: u64 = (0..CPUS).map(|cpu| g.machine.counters(cpu).yields).sum();
+        assert!(yields > 0, "{mode:?}");
     }
 }
