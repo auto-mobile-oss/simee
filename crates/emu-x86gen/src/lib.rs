@@ -161,7 +161,7 @@
 //!   the stack's end the runtime has put an address that does so.
 //! - **Another page's number is checked by the block that is entered**, not before the jump: a constant there
 //!   couldn't be patched as one with the displacement. An exit to another page is linked to the target's
-//!   outer entry (`Unit::outer`, from branch `work/x86-cache`), which compares [`area::page_offset`] in the
+//!   outer entry (`Unit::outer`), which compares [`area::page_offset`] in the
 //!   table for its CPL with its own page's number, keeps the guest's flags, and goes on to the block's start.
 //!   When they differ it jumps to `INDIRECT` with its own address and mode. **0 is no page's number.**
 //! - The exit behind a returned call is one to another page (`ExitKind::OtherPage`) even when it isn't: the

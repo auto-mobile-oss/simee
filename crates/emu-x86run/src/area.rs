@@ -4,7 +4,7 @@
 //! tables) followed by one process's own tables, so changing process changes GS base and nothing else.
 //! `emu_x86gen::area` has the layout, [`second`](crate::second) the larger table behind the small ones.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -15,8 +15,8 @@ use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
-use crate::second::{PAGE_MASK, SLOTS, Second, WAYS, flag, set_of, turn_of};
-use crate::sys::{Mapping, PAGE, memfd};
+use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Error, HostPage, Memory, RESERVED_REQUESTS, enter, fault};
 
 const VIEWS: usize = 8;
@@ -58,6 +58,17 @@ pub(crate) mod own {
     pub const TRAP: usize = RUNTIME + 0x78;
     /// What the second table's set of a lower half address is turned by, 128 bytes a set.
     pub const TURN: usize = RUNTIME + 0x80;
+    /// On the way in, 1 to load `X87_IMAGE` and 0 for a guest whose x87 state is the initial one. On the way out, 1 when it was
+    /// stored there and 0 when it is the initial one. 4 bytes.
+    pub const X87: usize = RUNTIME + 0x88;
+    /// Whether XGETBV tells if the x87 state is the initial one. 4 bytes.
+    pub const X87_TRACKED: usize = RUNTIME + 0x8c;
+    /// The host's x87 control word, 2 bytes.
+    pub const HOST_CW: usize = RUNTIME + 0x90;
+    /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
+    pub const X87_IMAGE: usize = 0xa00;
+    pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
+    pub const X87_SIZE: usize = 576;
 }
 
 /// What other threads can reach of an area.
@@ -69,7 +80,8 @@ pub(crate) struct Pages {
     /// The vCPU waits on the request word, or is about to.
     asleep: AtomicBool,
     /// `code`'s, for hosts without `membarrier`.
-    pub running: AtomicU32,
+    /// The stamp of the code memory whose code the vCPU is running, or 0.
+    pub running: AtomicU64,
     pub serialized: AtomicU32,
 }
 
@@ -143,11 +155,12 @@ impl Pages {
             space.place(view * area::LEN, &file, 0, area::USER, rw).map_err(os)?;
             space.place(view * area::LEN + area::USER, &file, area::USER + view * own, own, rw).map_err(os)?;
         }
+        space.not_for_children();
         Ok(Pages {
             space,
             orders: Mutex::default(),
             asleep: AtomicBool::new(false),
-            running: AtomicU32::new(0),
+            running: AtomicU64::new(0),
             serialized: AtomicU32::new(0),
         })
     }
@@ -208,10 +221,18 @@ pub(crate) struct Resume {
     pub begun: u32,
 }
 
-/// One vCPU's area and its views. Belongs to one thread at a time, except through [`Area::remote`].
+/// One vCPU's area and its views. Belongs to one thread at a time, except through [`Area::remote`]; a thread may have several.
 ///
-/// To move it to another thread after it has run, call [`Area::state`] first: the guest's x87 registers stay in
-/// the CPU's until then.
+/// What it asks of the program, besides the code it is given:
+///
+/// - GS base is this crate's on every thread that runs one: x86-64 Linux leaves it to the program, whose C library
+///   uses FS. It is set when it isn't right and never put back. Code that sets it too has nothing to fear from this but
+///   its own value's loss; where only a system call can read GS base (`HWCAP2_FSGSBASE` is missing), it has to put back what it found.
+/// - The handlers of SIGSEGV and SIGFPE are installed by the first [`Area::new`]. A library that installs its own later has to
+///   pass on what isn't its own, as this does, or the guest's faults end the program.
+/// - A handler of any other signal has to be installed with `SA_ONSTACK`, or the signal blocked on the threads that run
+///   an area: it would run on the return stack, which has 64 KiB at most.
+/// - A child made by `fork` doesn't get the area's memory and must not touch it.
 #[derive(Debug)]
 pub struct Area {
     pub(crate) pages: Arc<Pages>,
@@ -229,15 +250,13 @@ pub struct Area {
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
-    /// The thread whose x87 registers are the guest's.
-    pub(crate) x87: Option<u64>,
     pub(crate) here: Box<fault::Here>,
-    /// The code cache it ran from last, by address.
-    pub(crate) code: usize,
+    /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
+    pub(crate) code: u64,
 }
 
 // SAFETY: the raw pointers in `here` are to memory `pages` and `returns` own, which moves with the area. Only the
-// owner's thread follows them, and `x87` has `run` refuse a thread whose registers aren't the guest's.
+// owner's thread follows them. No register of the guest's stays in a thread's between runs.
 unsafe impl Send for Area {}
 
 /// [`emu_x86math::tlb_mask`] of the size the area has. A test compares the two.
@@ -252,6 +271,7 @@ impl Area {
         let mut returns = Mapping::zeroed(RETURNS + 3 * PAGE)?;
         returns.guard(0, PAGE)?;
         returns.guard(PAGE + RETURNS, 2 * PAGE)?;
+        returns.not_for_children();
         let view = |_| View { space: 0, used: 0, code: CodePages::new() };
         let stack = returns.ptr() as usize + PAGE;
         let here = fault::Here {
@@ -274,7 +294,6 @@ impl Area {
             kernel: CodePages::new(),
             memory: 0,
             resume: None,
-            x87: None,
             here: Box::new(here),
             code: 0,
         };
@@ -284,6 +303,7 @@ impl Area {
             area.put(at, stub as u64);
         }
         area.put(own::SECOND, area.second.ptr() as u64);
+        area.put32(own::X87_TRACKED, sys::tracks_x87().into());
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
@@ -300,13 +320,13 @@ impl Area {
         Remote { pages: self.pages.clone() }
     }
 
-    /// The registers, all exact but x87's and MMX's, which [`Area::state`] fetches.
+    /// The registers, all exact.
     pub fn registers(&self) -> &CpuState {
         // SAFETY: `new` put a state there, and only `&mut self` methods or translated code, which they enter, write it.
         unsafe { &*self.base().add(area::STATE).cast() }
     }
 
-    /// [`Area::registers`] to change. What is written to the x87 part of the image is lost.
+    /// [`Area::registers`] to change.
     ///
     /// Forgets where [`Area::resume`] would go on: the vCPU goes on at RIP.
     pub fn registers_mut(&mut self) -> &mut CpuState {
@@ -315,10 +335,8 @@ impl Area {
         unsafe { &mut *self.base().add(area::STATE).cast() }
     }
 
-    /// All of the registers. Costs an `fxsave` when translated code ran since the last call, and an `fxrstor`
-    /// at the next.
+    /// The same as [`Area::registers_mut`].
     pub fn state(&mut self) -> &mut CpuState {
-        self.x87_out();
         self.registers_mut()
     }
 
@@ -350,6 +368,18 @@ impl Area {
         assert!(at.is_multiple_of(4) && at < area::LEN);
         // SAFETY: as in `put_in`, 4 bytes.
         unsafe { self.base().add(at).cast::<u32>().read() }
+    }
+
+    pub(crate) fn put32(&mut self, at: usize, value: u32) {
+        assert!(at.is_multiple_of(4) && at < area::LEN && at != area::REQUEST);
+        // SAFETY: as in `put_in`, 4 bytes.
+        unsafe { self.base().add(at).cast::<u32>().write(value) }
+    }
+
+    /// The FXSAVE image the entry loads the x87 registers from and the way out stores them in.
+    pub(crate) fn x87_image(&mut self) -> &mut [u8; 512] {
+        // SAFETY: 512 bytes of the runtime's own part of the area, which nothing else refers to.
+        unsafe { &mut *self.base().add(own::X87_IMAGE).cast() }
     }
 
     /// The flags at `at`, in the form of `area::SAVED_FLAGS`.
@@ -468,7 +498,7 @@ impl Area {
     fn space(&mut self, pcid: u16) -> u16 {
         let pcid = usize::from(pcid);
         if self.spaces[pcid] == 0 {
-            if self.next_space == 4096 {
+            if self.next_space == SPACES {
                 // All were used: old entries under a number would come back to life with it.
                 self.clear_tables();
             }
@@ -730,9 +760,15 @@ impl Area {
         unsafe { self.pages.view(view).add(pages + 4 * slot).cast::<u32>().write(id) }
     }
 
-    /// Has indirect jumps to `key.pc` in `key.mode` go to `block`. Only once its page has a number ([`Area::set_page`]);
-    /// without one nothing is stored.
+    /// Has indirect jumps to `key.pc` in `key.mode` go to `block`, of the code memory the area ran from last. Only once its page
+    /// has a number ([`Area::set_page`]); without one, or before the area ran, nothing is stored.
+    ///
+    /// Panics when the block isn't in that code memory.
     pub fn set_jump(&mut self, key: &Key, block: Block) {
+        if self.code == 0 {
+            return;
+        }
+        assert!((block.entry as usize) < self.here.code.len(), "a block outside the cache");
         let table = self.table_for(key.mode);
         let page = self.code_pages(table).page[area::page_offset(key.pc) / 4];
         if page == 0 || (page ^ key.pc) & PAGE_MASK != 0 {
@@ -804,6 +840,16 @@ impl Area {
         }
     }
 
+    /// Forgets all that leads into the code the area ran before: jump caches, page numbers, return addresses and where a miss
+    /// was.
+    pub(crate) fn forget_code(&mut self) {
+        for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
+            self.clear_code(table);
+        }
+        self.reset_returns();
+        self.resume = None;
+    }
+
     /// A table's page numbers and jump cache.
     fn clear_code(&mut self, table: Option<usize>) {
         if self.code_pages(table).jumps {
@@ -867,16 +913,8 @@ fn flags_of(entry: Entry) -> u64 {
     whose | size | if page.global { flag::GLOBAL } else { 0 }
 }
 
-impl Drop for Area {
-    fn drop(&mut self) {
-        // Leaves the thread's x87 registers as a program expects them.
-        if self.x87_is_here() {
-            self.x87_out();
-        }
-    }
-}
-
-const _: () = assert!(own::TURN + 8 <= area::KERNEL_TLB && offset::FPU.is_multiple_of(16));
+const _: () =
+    assert!(own::X87_INITIAL + own::X87_SIZE <= area::KERNEL_TLB && own::X87_IMAGE.is_multiple_of(64) && offset::FPU.is_multiple_of(16));
 
 #[cfg(test)]
 mod tests {
@@ -911,7 +949,7 @@ mod tests {
             area.select(pcid);
             area.flush(Flush::Pcid(pcid));
             let space = area.spaces[usize::from(pcid)];
-            assert!((1..4096).contains(&space));
+            assert!((1..SPACES).contains(&space));
             assert_eq!(area.get(own::SPACE), space.into());
             assert_eq!(area.views[area.view].space, space);
             let same = area.spaces.iter().filter(|s| **s == space).count();

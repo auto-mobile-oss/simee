@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Model, Op, Operand, decode};
+use emu_x86dec::{Insn, MAX_LEN, Mode, Model, decode};
 use emu_x86interp::{Env, Flush, Shutdown, deliver, step, turn};
 use emu_x86walk::physical;
 
@@ -27,25 +27,10 @@ struct Known {
     len: usize,
     /// No block begins with it.
     refused: bool,
-    /// It works on the x87's, MMX's or SSE's registers.
-    vector: bool,
     /// Its bytes, the first in the low bits, and which bits those are.
     bytes: u128,
     mask: u128,
     insn: Insn,
-}
-
-/// Whether an instruction needs `CpuState::fpu`: what `emu_x86interp` hands to `Env::vector`, and those that save and load it.
-fn is_vector(insn: &Insn) -> bool {
-    use Op::{Emms, Fxrstor, Fxrstor64, Fxsave, Fxsave64, Ldmxcsr, Stmxcsr};
-    match insn.opcode().1[0] {
-        0x9b | 0xd8..=0xdf => true,
-        0x0f => {
-            matches!(insn.op(), Fxsave | Fxsave64 | Fxrstor | Fxrstor64 | Ldmxcsr | Stmxcsr | Emms)
-                || insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_xmm() || r.is_mm()))
-        }
-        _ => false,
-    }
 }
 
 /// Where [`Decoded`] has an instruction with nothing wrong with it, until it is asked for another. A copy of the instruction
@@ -88,7 +73,7 @@ impl Decoded {
                 };
                 let insn = decode(&Model::ANDROID, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
                 let mask = u128::MAX >> (128 - 8 * insn.len());
-                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: false, vector: is_vector(&insn), bytes, mask, insn })
+                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: false, bytes, mask, insn })
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
@@ -238,7 +223,7 @@ impl<'a> Vcpu<'a> {
 
     /// INIT: as after a reset, but for what SDM table 11-1 says it keeps.
     fn init(&mut self) {
-        let old = self.regs.all();
+        let old = self.regs.get_mut();
         let mut s = CpuState::reset(self.cpu == 0);
         s.fpu = old.fpu.clone();
         // CD and NW stay as they were.
@@ -315,14 +300,14 @@ impl<'a> Vcpu<'a> {
             return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
-        turn(self.regs.all(), &mut self.bus, &Model::ANDROID).map(|_| ())
+        turn(self.regs.get_mut(), &mut self.bus, &Model::ANDROID).map(|_| ())
     }
 
     /// The same for one that is decoded, with no trap after it.
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Shutdown> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
-        let s = if known.vector { self.regs.all() } else { self.regs.get_mut() };
+        let s = self.regs.get_mut();
         match step(s, &mut self.bus, &known.insn) {
             Ok(_) => Ok(()),
             Err(e) => deliver(s, &mut self.bus, Event::Exception(e)),

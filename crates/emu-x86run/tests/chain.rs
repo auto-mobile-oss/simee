@@ -22,7 +22,9 @@ extern "C" fn before(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_
     // SAFETY: what the kernel passes to a handler with SA_SIGINFO.
     unsafe {
         ADDRESS.store((*info).si_addr() as usize, Ordering::SeqCst);
-        (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs[libc::REG_RIP as usize] += 3;
+        if (*info).si_code > 0 {
+            (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs[libc::REG_RIP as usize] += 3;
+        }
         let mut mask: libc::sigset_t = std::mem::zeroed();
         libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask);
         BLOCKED.store(libc::sigismember(&mask, libc::SIGUSR2) as u64, Ordering::SeqCst);
@@ -76,6 +78,27 @@ fn a_fault_that_is_not_the_guests_reaches_the_earlier_handler() {
     let div = rig.block(key(PC, USER), code!("xor ecx, ecx", "div rcx"), vec![point(0, 0, FlagsAt::Host)]);
     assert!(matches!(rig.run(div), Left::Exception(_)));
     assert_eq!(SEEN.load(Ordering::SeqCst), 0);
+
+    // A signal that a program sends to a thread in translated code is no exception of the guest's, whose last one
+    // was a division.
+    let spin = rig.block(
+        key(PC, USER),
+        code!("980:", "cmp dword ptr gs:[{R}], 0", "je 980b", "call qword ptr gs:[{POLL}]", "jmp 980b"; R = area::REQUEST, POLL = area::stub::POLL),
+        vec![point(0, 0, FlagsAt::Host)],
+    );
+    let remote = rig.area.remote();
+    // SAFETY: this thread, which outlives the other: it joins it.
+    let me = unsafe { libc::pthread_self() };
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // SAFETY: as above.
+        unsafe { libc::pthread_kill(me, libc::SIGFPE) };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        remote.request(1);
+    });
+    assert_eq!(rig.run(spin), Left::Request);
+    sender.join().expect("the sender");
+    assert_eq!(SEEN.swap(0, Ordering::SeqCst), 256);
 
     // Another thread, which has no area.
     std::thread::spawn(|| load_from(0x40)).join().expect("the thread goes on");

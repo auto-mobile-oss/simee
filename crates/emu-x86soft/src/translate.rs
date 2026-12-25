@@ -249,7 +249,7 @@ impl Vcpu<'_> {
         let trace = (*runs < code.translator.check).then(|| Trace::new(area.state(), &mut self.bus));
         *runs = runs.saturating_add(1);
         let left = self.start(code, block);
-        if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.all(), self.bus.memory, &left)) {
+        if let Some(wrong) = trace.and_then(|t| t.wrong(self.regs.get(), self.bus.memory, &left)) {
             panic!("{wrong}");
         }
         match left {

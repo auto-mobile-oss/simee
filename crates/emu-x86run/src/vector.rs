@@ -293,10 +293,3 @@ pub(crate) fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
     }
     raised
 }
-
-/// The x87's pointers to its last instruction and operand after translated code. When that ran one, they are host
-/// addresses, which a guest must not see, and there is no telling the guest's: they become 0, which is also what an AMD CPU
-/// saves while no exception is pending (AMD APM volume 5, FXSAVE). `before` is what the state had, `after` what the CPU has.
-pub(crate) fn pointers(before: &[u8; 512], after: &[u8; 512]) -> [u8; 18] {
-    if before[8..16] == after[8..16] { std::array::from_fn(|i| before[6 + i]) } else { [0; 18] }
-}

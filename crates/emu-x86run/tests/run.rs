@@ -882,6 +882,9 @@ fn invalidating_a_large_page_drops_the_jumps_into_it() {
     let end = rig.simple(KERNEL, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let text = 0xffff_ffff_8100_0000u64;
     let pcs = [text + 0x10, text + 0x5020, text + 0x1f_f030];
+    // Entries are for the code memory it runs from.
+    rig.area.state().gpr[1] = text;
+    assert_eq!(rig.run(jump), Left::NoBlock { from: None });
     for (i, pc) in pcs.into_iter().enumerate() {
         let (entry, _) = Kind { size: Size::Large, ..KERNEL_PAGE }.entry(pc, 0x200 + ((pc >> 12) & 511), 0);
         rig.area.set_page(&key(pc, KERNEL), entry, PageId(i as u32 + 1));
@@ -1108,25 +1111,275 @@ fn no_wake_is_lost() {
 fn two_vcpus_on_one_thread_and_one_on_two() {
     let mut a = Rig::new();
     let mut b = Rig::new();
-    let (in_a, in_b) = (load(&mut a, USER), load(&mut b, USER));
-    a.insert(VA, 1, 0, USER_PAGE);
-    b.insert(VA, 2, 0, USER_PAGE);
-    a.area.state().gpr[1] = VA;
-    b.area.state().gpr[1] = VA;
-    for _ in 0..3 {
-        // Each run loads the x87 registers of its own area, so the other's have to be out.
-        assert_eq!(a.run(in_a), Left::Interpret);
-        a.area.state();
-        assert_eq!(b.run(in_b), Left::Interpret);
-        b.area.state();
-        assert_eq!((a.area.registers().gpr[0], b.area.registers().gpr[0]), (first_word(1), first_word(2)));
+    // ST0 += 1.
+    let step = |rig: &mut Rig| rig.simple(USER, code!("fld1", "faddp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let blocks = [step(&mut a), step(&mut b)];
+    // One register in use, with 0 in one and 2^32 in the other, so that each sum is exact and shows where it began.
+    let start = |rig: &mut Rig, high: u16| {
+        let fpu = &mut rig.area.state().fpu.0;
+        fpu[..5].copy_from_slice(&[0x7f, 3, 0, 0x38, 0x80]);
+        fpu[32..42].fill(0);
+        if high != 0 {
+            fpu[39] = 0x80;
+            fpu[40..42].copy_from_slice(&high.to_le_bytes());
+        }
+    };
+    let top = |rig: &Rig| -> f64 {
+        let st = &rig.area.registers().fpu.0[32..42];
+        let mantissa = u64::from_le_bytes(st[..8].try_into().expect("8 bytes"));
+        mantissa as f64 * 2f64.powi(i32::from(u16::from_le_bytes([st[8], st[9]])) - 16383 - 63)
+    };
+    start(&mut a, 0);
+    start(&mut b, 16383 + 32);
+    for i in 1..=5 {
+        assert_eq!(a.run(blocks[0]), Left::Interpret);
+        assert_eq!(b.run(blocks[1]), Left::Interpret);
+        assert_eq!((top(&a), top(&b)), (f64::from(i), 4_294_967_296.0 + f64::from(i)));
     }
     let mut a = std::thread::spawn(move || {
-        assert_eq!(a.run(in_a), Left::Interpret);
-        assert_eq!(a.area.state().gpr[0], first_word(1));
+        assert_eq!(a.run(blocks[0]), Left::Interpret);
         a
     })
     .join()
     .expect("another thread");
-    assert_eq!(a.run(in_a), Left::Interpret);
+    assert_eq!(a.run(blocks[0]), Left::Interpret);
+    assert_eq!(top(&a), 7.0);
+}
+
+/// This thread's x87 control word, status word and tags.
+fn x87() -> (u16, u16, u16) {
+    let mut env = [0u16; 14];
+    // SAFETY: stores 28 bytes in a local, and loads them again since storing masks the exceptions.
+    unsafe { std::arch::asm!("fnstenv [{0}]", "fldenv [{0}]", in(reg) &mut env) };
+    (env[0], env[2], env[4])
+}
+
+#[test]
+fn the_x87_registers_are_the_hosts_between_runs() {
+    let mut rig = Rig::new();
+    let interpret = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    // 1 / 0, noticed by the next x87 instruction that waits.
+    let divide = rig.simple(USER, code!("fld1", "fldz", "fdivp st(1), st", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let wait = rig.simple(USER, code!("fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    // Zero-divide unmasked, and rounded to 53 bits.
+    rig.area.state().fpu.0[..5].copy_from_slice(&[0x7b, 2, 0, 0, 0]);
+    let mine = x87();
+    assert_eq!((mine.0, mine.2), (0x37f, 0xffff));
+    let sound = |what: &str| {
+        assert_eq!((x87().0, x87().2), (mine.0, mine.2), "{what}: the control word, and nothing in use");
+        let mut third = [0u8; 10];
+        // What a C library's `long double` does. A pending exception would end the program here.
+        // SAFETY: uses two registers of the empty stack and leaves it empty.
+        unsafe {
+            std::arch::asm!("fld1", "fld1", "fadd st, st(0)", "fld1", "faddp st(1), st", "fdivp st(1), st", "fstp tbyte ptr [{}]", in(reg) &mut third,
+                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _, out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _);
+        }
+        assert_eq!(third, [0xab, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xfd, 0x3f], "{what}: 1/3 to 64 bits");
+    };
+    assert_eq!(rig.run(divide), Left::Interpret);
+    sound("an exception pending");
+    let pending = rig.area.registers().fpu.clone();
+    assert_eq!((pending.0[0], pending.0[2] & 0x84), (0x7b, 0x84), "the guest's says ES and ZE");
+    assert_eq!(rig.run(wait), Left::Exception(Exception::x87()), "and it comes when the guest waits");
+    sound("an exception taken");
+    assert_eq!(rig.area.registers().fpu.0[..5], pending.0[..5]);
+    assert_eq!(rig.area.registers().fpu.0[32..160], pending.0[32..160]);
+
+    // A guest that never used them finds none of what the host did with them.
+    rig.area.state().fpu.0[..32]
+        .copy_from_slice(&[0x7f, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x1f, 0, 0, 0, 0, 0, 0]);
+    rig.area.state().fpu.0[32..160].fill(0);
+    let expect = rig.area.registers().fpu.clone();
+    for _ in 0..3 {
+        sound("before a run");
+        assert_eq!(rig.run(interpret), Left::Interpret);
+        assert_eq!(rig.area.registers().fpu.0, expect.0);
+        let push = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+        sound("before a run that uses them");
+        assert_eq!(rig.run(push), Left::Interpret);
+        assert_eq!(rig.area.registers().fpu.0[32..160], expect.0[32..160]);
+        rig.area.state().fpu = expect.clone();
+    }
+    // One that gets there by itself.
+    let init = rig.simple(USER, code!("fninit", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    rig.area.state().fpu.0[..5].copy_from_slice(&[0x7f, 2, 0, 0, 0]);
+    assert_eq!(rig.run(init), Left::Interpret);
+    assert_eq!(rig.area.registers().fpu.0[..5], [0x7f, 3, 0, 0, 0]);
+
+    // The host's own precision is kept, as a callee has to.
+    let double = 0x27fu16;
+    // SAFETY: a control word with every exception masked.
+    unsafe { std::arch::asm!("fldcw [{}]", in(reg) &double) };
+    for block in [interpret, divide] {
+        assert_eq!(rig.run(block), Left::Interpret);
+        assert_eq!(x87().0, double);
+    }
+    // SAFETY: the one it was.
+    unsafe { std::arch::asm!("fldcw [{}]", in(reg) &mine.0) };
+}
+
+#[test]
+fn a_write_to_the_first_page_is_not_taken_for_a_read_only_page() {
+    let mut rig = Rig::new();
+    let (load, store) = (load(&mut rig, USER), store(&mut rig, USER));
+    let write = Left::Miss { va: 8, access: Access { kind: Operation::Write, by: By::User } };
+    // In the first page's set of the second table.
+    let text = Kind { writable: false, global: true, ..USER_PAGE };
+    for (pcid, take) in [(0, false), (1, false), (2, true)] {
+        rig.area.select(pcid);
+        // One that was read-only from the start, and one that became so.
+        rig.insert(0x7f00_0000_0000, 20, pcid, Kind { writable: take, ..text });
+        if take {
+            rig.area.remote().clear_write_tags(20 << 12);
+        }
+        rig.area.state().gpr[1] = 8;
+        rig.area.state().gpr[0] = 0x5555;
+        assert_eq!(rig.run(store), write);
+        assert!(matches!(rig.run(load), Left::Miss { .. }), "nor is it readable now");
+        assert_eq!(rig.ram.read_u64((20 << 12) + 8), Ok(first_word(20) + 1));
+    }
+    // And doesn't hide the first page's own entry.
+    rig.insert(0, 21, 2, USER_PAGE);
+    rig.area.state().gpr[0] = 0x5555;
+    assert_eq!(rig.run(store), Left::Interpret);
+    assert_eq!(rig.ram.read_u64((21 << 12) + 8), Ok(0x5555));
+}
+
+#[test]
+fn nothing_leads_from_one_code_memory_into_another() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, USER);
+    let load = load(&mut rig, USER);
+    let mut code = code!("mov eax, 0x77777777", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET).to_vec();
+    put_word(&mut code, 1);
+    let target = rig.block(key(0x5000, USER), &code, vec![point(0, 0, FlagsAt::Host)]);
+    let mut ret = code!("mov r11d, 0x5000", "mov r10d, 0x77777777", "ret").to_vec();
+    put_word(&mut ret, USER.0);
+    let ret = rig.simple(USER, &ret);
+    let call = rig.simple(USER, code!("call 984f", "ud2", "984:", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+
+    // The same blocks at the same places, but for the target, which says 2, and what is behind the call.
+    let other = CodeMemory::new(1 << 20).expect("code memory");
+    for at in (0..rig.code_len()).step_by(16) {
+        other.write(at, &rig.code_at(at));
+    }
+    code[1..5].copy_from_slice(&2u32.to_le_bytes());
+    other.write(target.entry, &code);
+
+    let (entry, _) = USER_PAGE.entry(0x5000, 5, 0);
+    let fill = |rig: &mut Rig| {
+        rig.area.set_page(&key(0x5000, USER), entry, PageId(1));
+        rig.area.set_jump(&key(0x5000, USER), target);
+    };
+    rig.area.state().gpr[1] = 0x5000;
+    fill(&mut rig);
+    assert_eq!(rig.run(jump), Left::NoBlock { from: None }, "of no code memory yet");
+    fill(&mut rig);
+    assert_eq!(rig.run(jump), Left::Interpret);
+    assert_eq!(rig.area.registers().gpr[0], 1);
+    // Jump caches.
+    rig.area.registers_mut().gpr[0] = 0;
+    assert_eq!(rig.area.run(&other, &rig.memory, &*rig.blocks, jump), Left::NoBlock { from: None });
+    // Return addresses.
+    assert_eq!(rig.run(call), Left::Interpret);
+    assert_eq!(rig.area.returns_left(), 1);
+    assert_eq!(rig.area.run(&other, &rig.memory, &*rig.blocks, ret), Left::NoBlock { from: None });
+    // Where a miss was.
+    rig.area.state().gpr[1] = VA;
+    assert!(matches!(rig.run(load), Left::Miss { .. }));
+    assert_eq!(rig.area.resume(&other, &rig.memory, &*rig.blocks), None);
+
+    // A new one where a dropped one was, as far as an address can tell, with the same code.
+    let all = rig.code_at_len(0, rig.code_len() as usize);
+    for n in 0..20 {
+        let code = CodeMemory::new(1 << 20).expect("code memory");
+        code.write(0, &all);
+        assert_eq!(rig.area.resume(&code, &rig.memory, &*rig.blocks), None, "round {n}");
+        rig.area.state().gpr[1] = 0x5000;
+        assert_eq!(rig.area.run(&code, &rig.memory, &*rig.blocks, jump), Left::NoBlock { from: None }, "round {n}");
+        fill(&mut rig);
+        rig.area.state().gpr[1] = VA;
+        assert!(matches!(rig.area.run(&code, &rig.memory, &*rig.blocks, load), Left::Miss { .. }));
+    }
+}
+
+#[test]
+#[should_panic(expected = "outside the cache")]
+fn a_jump_out_of_the_code_memory_is_refused() {
+    let mut rig = Rig::new();
+    let jump = jump_to_rcx(&mut rig, USER);
+    let _ = rig.run(jump);
+    let (entry, _) = USER_PAGE.entry(0x5000, 5, 0);
+    rig.area.set_page(&key(0x5000, USER), entry, PageId(1));
+    rig.area.set_jump(&key(0x5000, USER), emu_x86cache::Block { id: BlockId(9), entry: 1 << 20 });
+}
+
+/// Without `membarrier`, `serialize` waits for the vCPUs that run its code, and for no other's.
+#[test]
+fn a_vcpu_that_went_to_another_code_memory_holds_nobody_up() {
+    let mut rig = Rig::with(CodeMemory::new_without_membarrier(1 << 20).expect("code memory"));
+    let spin = spin(&mut rig);
+    let first = rig.code.clone();
+    // More rounds than the second will see, so that its count alone would never do.
+    for _ in 0..5 {
+        first.serialize();
+    }
+    let remote = rig.area.remote();
+    remote.request(1);
+    assert_eq!(rig.run(spin), Left::Request);
+    rig.area.take_requests();
+    let second = CodeMemory::new_without_membarrier(1 << 20).expect("code memory");
+    second.write(0, &rig.code_at_len(spin.entry, 64));
+    let done = Arc::new(AtomicBool::new(false));
+    let other = std::thread::spawn({
+        let done = done.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let since = Instant::now();
+            for _ in 0..1000 {
+                first.serialize();
+            }
+            let took = since.elapsed();
+            done.store(true, Ordering::SeqCst);
+            remote.request(1);
+            took
+        }
+    });
+    assert_eq!(rig.area.run(&second, &rig.memory, &*rig.blocks, spin), Left::Request);
+    assert!(done.load(Ordering::SeqCst), "nobody asked it to come out for good");
+    assert!(other.join().expect("the other") < Duration::from_secs(5));
+}
+
+#[test]
+fn a_changed_gs_base_is_put_right() {
+    // SAFETY: reads the auxiliary vector.
+    if unsafe { libc::getauxval(libc::AT_HWCAP2) } & 2 == 0 {
+        return;
+    }
+    let mut rig = Rig::new();
+    let interpret = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    for _ in 0..3 {
+        assert_eq!(rig.run(interpret), Left::Interpret);
+        // SAFETY: what a library that uses GS might do.
+        unsafe { std::arch::asm!("wrgsbase {}", in(reg) 0u64) };
+    }
+}
+
+#[test]
+fn a_child_does_not_get_the_area() {
+    let rig = Rig::new();
+    let at = std::ptr::from_ref(rig.area.registers()).addr();
+    let maps = std::fs::read_to_string("/proc/self/smaps").expect("smaps");
+    let mut inside = false;
+    let flags = maps.lines().find(|l| {
+        if let Some((range, _)) = l.split_once(' ')
+            && let Some((from, to)) = range.split_once('-')
+            && let (Ok(from), Ok(to)) = (usize::from_str_radix(from, 16), usize::from_str_radix(to, 16))
+        {
+            inside = (from..to).contains(&at);
+        }
+        inside && l.starts_with("VmFlags:")
+    });
+    // proc(5): "dc", do not copy area on fork.
+    assert!(flags.expect("the area's mapping").split(' ').any(|f| f == "dc"), "{flags:?}");
 }

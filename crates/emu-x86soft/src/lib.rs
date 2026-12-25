@@ -131,19 +131,10 @@ impl Registers {
         }
     }
 
-    /// To change, but for the x87's and MMX's: what is written there is lost.
     fn get_mut(&mut self) -> &mut CpuState {
         match self {
             Registers::Own(s) => s,
             Registers::Area(area) => area.registers_mut(),
-        }
-    }
-
-    /// All of them. Dearer after translated code: the x87's have to be fetched from the CPU.
-    fn all(&mut self) -> &mut CpuState {
-        match self {
-            Registers::Own(s) => s,
-            Registers::Area(area) => area.state(),
         }
     }
 }
