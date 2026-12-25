@@ -18,6 +18,7 @@ name: x86 use
 #   bins: RUN               programs that an earlier run built, instead of building them
 #   emus: NAME=BRANCH ...   other branches' `emu`, for arms called soft-NAME; `bins` is about the rest
 #   tests: PACKAGE ...      whose tests have to pass on each of those branches
+#   speed: NAME             a measurement of crates/emu-x86run/tests/speed.rs, `rounds` times on each of those branches in turns
 #   windows: idle echo      of the part `profile`: what to do under `perf`, by the names of `window_*` in x86-use.py; `load` does
 #   loads: a page fault,... the loads of .github/x86-use/load.c whose names have these words
 #
@@ -63,7 +64,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, re
-          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": "", "emus": "", "tests": ""}
+          found = {"parts": "boot ui work", "arms": "qemu soft kvm", "rounds": "3", "bins": "", "windows": "", "loads": "", "emus": "", "tests": "", "speed": ""}
           for line in os.environ["MESSAGE"].splitlines():
               key, colon, value = line.partition(":")
               if colon and key.strip() in found:
@@ -72,7 +73,7 @@ jobs:
               assert re.fullmatch(r"[A-Za-z0-9:,. =/_-]*", value), (key, value)
           run = found["bins"] or os.environ["GITHUB_RUN_ID"]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\nemus={found['emus']}\ntests={found['tests']}\n")
+              out.write(f"settings={json.dumps(found)}\nparts={json.dumps(found['parts'].split())}\nbins={run}\nemus={found['emus']}\ntests={found['tests']}\nspeed={found['speed']}\n")
           print(found)
           PY
       - if: steps.plan.outputs.bins == github.run_id || steps.plan.outputs.emus
@@ -118,6 +119,8 @@ jobs:
           EMU_X86DIFF_NEEDS_KVM: 1
           # No parts: say how each branch's tests went, and measure nothing.
           ONLY_TESTS: ${{ steps.plan.outputs.parts == '[]' && 'yes' || '' }}
+          SPEED: ${{ steps.plan.outputs.speed }}
+          ROUNDS: ${{ fromJSON(steps.plan.outputs.settings).rounds }}
         run: |
           mkdir -p more
           cp bins/load bins/libfresh.so bins/load.dex more/
@@ -133,11 +136,22 @@ jobs:
               elif [ -n "$ONLY_TESTS" ]; then echo "TESTS $name $package: FAILED"
               else exit 1; fi
             done
+            if [ -n "$SPEED" ]; then
+              made=$(cargo test --locked --release -p simee-emu-x86run --test speed --no-run --message-format json | jq -r 'select(.executable != null and .target.name == "speed").executable')
+              cp "$made" "speed-$name"
+            fi
             if [ -n "$ONLY_TESTS" ]; then continue; fi
             cargo build --locked --profile dist -p simee-emu
             cp target/dist/emu "more/emu-$name"
             if grep -q '"EMU_X86_BOARD=qemu runs"' apps/emu/src/software.rs; then echo soft; else echo native; fi > "more/emu-$name.board"
           done
+          if [ -n "$SPEED" ]; then
+            for round in $(seq "$ROUNDS"); do
+              for emu in $EMUS; do
+                "./speed-${emu%%=*}" --ignored --nocapture --exact "$SPEED" | sed "s/^/SPEED $round ${emu%%=*} /"
+              done
+            done
+          fi
       - if: steps.plan.outputs.emus && steps.plan.outputs.parts != '[]'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
