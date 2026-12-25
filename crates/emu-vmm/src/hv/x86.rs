@@ -185,7 +185,7 @@ impl Hypervisor {
 pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
     match super::soft_x86::current() {
         Some(machine) => Ok(machine.map_host(host, ipa)?),
-        None => Ok(super::kvm_raw::map_raw(host, ipa)?),
+        None => super::kvm_raw::map_raw(host, ipa),
     }
 }
 

@@ -23,8 +23,9 @@ pub(super) fn clear_current(vm: &Arc<Vm>) {
 
 /// Maps host memory the VMM doesn't own (a GPU renderer's host-visible allocation) at `ipa`.
 /// Callable from any thread while the VM exists. It doesn't keep `host`: the caller unmaps it before that goes.
-pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> Result<(), Error> {
-    current()?.map_raw(host.range(), ipa)
+pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
+    // The words `scripts/ci/x86-native-graphics.sh` looks for.
+    current().and_then(|vm| vm.map_raw(host.range(), ipa)).map_err(|e| anyhow::anyhow!("KVM memory slot: {e}"))
 }
 
 pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {

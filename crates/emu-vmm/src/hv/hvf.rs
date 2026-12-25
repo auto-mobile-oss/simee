@@ -265,8 +265,8 @@ impl ForceExit for Hypervisor {
 
 /// Maps host memory the VMM doesn't own (a GPU renderer's host-visible allocation) at `ipa`;
 /// see [`Vm::map_raw`]. Callable from any thread while the VM exists. It doesn't keep `host`.
-pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> Result<(), Error> {
-    Vm::map_raw(host.range(), ipa)
+pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
+    Vm::map_raw(host.range(), ipa).map_err(|e| anyhow::anyhow!("hv_vm_map: {e}"))
 }
 
 pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {

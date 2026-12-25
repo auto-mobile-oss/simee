@@ -118,7 +118,7 @@ pub struct HvWindow {
 impl ShmWindow for HvWindow {
     fn map(&self, _id: u32, host: Option<Arc<dyn HostMemory>>, offset: u64, _len: usize) -> Result<(), String> {
         let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset).map_err(|e| format!("mapping it into the guest: {e}"))
+        crate::hv::map_raw(host, self.base + offset).map_err(|e| e.to_string())
     }
 
     fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {

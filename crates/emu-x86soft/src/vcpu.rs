@@ -91,7 +91,7 @@ impl Decoded {
 
     /// The instruction at RIP, if no block begins with it.
     pub fn refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
-        self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().is_some_and(|known| known.refused == Some(s.code_mode())))
+        self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().and_then(|known| known.refused).is_some_and(|mode| mode == s.code_mode()))
     }
 }
 
