@@ -243,7 +243,7 @@ fn an_access_is_let_through_once() {
         let mut expect = fill(&mut rig.area, rflags::ZF);
         rig.area.state().gpr[1] = VA + 0x20;
         rig.area.state().gpr[0] = round;
-        (expect.gpr[1], expect.gpr[0]) = (VA + 0x20, round);
+        (expect.gpr[1], expect.gpr[0], expect.rip) = (VA + 0x20, round, PC);
         let blocks = OneByOne { rig: &rig.blocks, page, asked: Mutex::default() };
         assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, store), Left::Interpret);
         assert_eq!(blocks.asked.into_inner().expect("no panic"), vec![(VA + 0x20, Some(8)); 2], "nothing is kept");
