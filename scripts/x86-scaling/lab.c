@@ -123,13 +123,30 @@ static uint64_t readshared(Me *m) {
 }
 
 // Its own 4 MiB, a word of a random page each time: past the first TLB, and past the cores' own caches when several do it.
-static uint64_t readown(Me *m) {
+__attribute__((aligned(4096))) static uint64_t readown(Me *m) {
   uint64_t x = m->x, sum = 0;
   for (int i = 0; i < 1000; i++) {
     x = x * 6364136223846793005ull + 1;
     m->own[(x >> 40) & 0xfffff] += 1;
   }
   m->x = x + (sum & 1);
+  return 1000;
+}
+
+// The same loop twice: with an instruction of it across the end of a page, and in the middle of one.
+uint64_t loop_across(uint64_t n), loop_inside(uint64_t n);
+__asm__(".text\n.p2align 12\n.skip 4096 - 3 - 3\nloop_across: xorl %eax, %eax; nop\n"
+        "1: addq $0x1020304, %rax\n decq %rdi\n jnz 1b\n ret\n"
+        ".p2align 6\nloop_inside: xorl %eax, %eax; nop\n"
+        "1: addq $0x1020304, %rax\n decq %rdi\n jnz 1b\n ret\n");
+
+static uint64_t across(Me *m) {
+  m->x += loop_across(1000);
+  return 1000;
+}
+
+static uint64_t inside(Me *m) {
+  m->x += loop_inside(1000);
   return 1000;
 }
 
@@ -249,7 +266,7 @@ typedef struct {
 
 static const Load loads[] = {
     {"compute", compute, 1, 0},   {"bigcode", bigcode, 1, 0},     {"read-shared", readshared, 1, 0},
-    {"write-own", readown, 1, 0}, {"atomic-own", atomicown, 1, 0}, {"atomic-shared", atomicshared, 0, 0},
+    {"write-own", readown, 1, 0}, {"loop-inside-a-page", inside, 1, 0}, {"loop-across-two-pages", across, 1, 0}, {"atomic-own", atomicown, 1, 0}, {"atomic-shared", atomicshared, 0, 0},
     {"mutex", mutex, 0, 0},       {"ticket", ticket, 0, 0},       {"syscall", syscalls, 1, 0},
     {"faults", faults, 1, 0},     {"faults-mt", faults, 0, 0},    {"mprotect-mt", protect, 0, 0},
     {"first-code", firstcode, 1, 0}, {"first-code-mt", firstcode, 0, 0}, {"fork-exec", forkexec, 1, 0},
