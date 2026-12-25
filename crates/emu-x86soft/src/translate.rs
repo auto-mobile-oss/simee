@@ -163,6 +163,7 @@ impl Blocks for Found<'_, '_> {
         if !watched || !writable && (inserted || !once) {
             area.insert(va, entry, memory, writable);
         }
+        bus.counters.let_through += u64::from(once);
         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
         // watches them any more if another vCPU had it forgotten before.
         if writable && watched || once || bus.walk_stored {
@@ -177,7 +178,6 @@ impl Blocks for Found<'_, '_> {
         }
         if once {
             bus.counters.beside_code += 1;
-            bus.counters.let_through += 1;
             return Filled::Once(memory);
         }
         let filled = writable || !write;
@@ -617,8 +617,8 @@ mod tests {
         assert!(r.inner.memory.write(AT, &[0x31, 0xc0, 0x0f, 0x05]));
         let mut user = kernel();
         user.msr.efer |= efer::SCE;
-        (user.msr.star, user.msr.lstar) = (8 << 32, AT + 0x100);
-        // From CPL 0 it is the interpreter's.
+        // Without AC in there it is the interpreter's, as from CPL 0.
+        (user.msr.star, user.msr.lstar, user.msr.sfmask) = (8 << 32, AT + 0x100, rflags::AC);
         user.seg[seg::CS] = Segment { selector: 0x2b, attrs: 0xa0fb, limit: u32::MAX, base: 0 };
         user.seg[seg::SS] = Segment { selector: 0x23, attrs: 0xc0f3, limit: u32::MAX, base: 0 };
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, user.clone());
@@ -634,6 +634,8 @@ mod tests {
             assert!([AT, AT + 2, AT + 0x100].contains(&cpu.regs.get_mut().rip));
         }
         assert_eq!(cpu.regs.get_mut().rip, AT + 0x100);
+        // So a block did it.
+        assert!(cpu.ahead.checks.report().contains("past what only the machine can do"), "{}", cpu.ahead.checks.report());
     }
 
     /// It would count among those that are worth a stop of every CPU.
