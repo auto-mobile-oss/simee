@@ -135,7 +135,10 @@ def count(tree):
     after("emu-x86interp/src/lib.rs", r"(?m)^mod access;\n", "pub mod bench;\n")
     after("emu-x86interp/src/lib.rs", r"(?m)^pub fn step<[^{]*\{\n", "    bench::ran(insn);\n")
     after("emu-x86soft/src/lib.rs", r"(?m)^mod check;\n", "mod bench;\n")
-    after("emu-x86soft/src/lib.rs", r"pub fn counters\(&self, cpu: usize\) -> Counters \{\n", "        bench::print();\n")
+    more = ""
+    if "pub fn profile(" in (crates / "emu-x86soft/src/lib.rs").read_text():
+        more = '        for line in self.profile(cpu).lines() {\n            eprintln!("bench: | {line}");\n        }\n'
+    after("emu-x86soft/src/lib.rs", r"pub fn counters\(&self, cpu: usize\) -> Counters \{\n", "        bench::print();\n" + more)
     after(
         "emu-x86soft/src/translate.rs",
         r"bus\.counters\.blocks \+= 1;\n",
@@ -195,7 +198,8 @@ class Bench:
             return f"bins/{first}/timed", {"EMU_X86_BOARD": "qemu"}, ["-cores", cores, "-accel", "off"]
         if arm == "kvm" or self.set["cpu"] == "kvm":
             return f"bins/{first if arm == 'kvm' else arm}/timed", native, ["-cores", "1"]
-        return f"bins/{arm}/{kind}", {**native, "EMU_X86_CPU": "soft"}, ["-cores", "1"]
+        more = {"EMU_X86_COUNT": "1"} if kind == "counted" else {}
+        return f"bins/{arm}/{kind}", {**native, **more, "EMU_X86_CPU": "soft"}, ["-cores", "1"]
 
     def restore(self):
         shutil.rmtree(self.avd, ignore_errors=True)
@@ -338,6 +342,10 @@ class Bench:
         for a, (_, top) in profiles.items():
             text += ["", f"Most time in {a}:", "", "```"]
             text += [f"{n / HERTZ:6.2f} s  {what:28} {symbol[:110]}" for n, what, _, symbol in top] + ["```"]
+        for a in names:
+            lines = re.findall(r"(?m)^bench: \| (.*)", counted.get(a, ""))
+            if lines:
+                text += ["", f"Counts of {a}:", "", "```", *lines, "```"]
         (self.out / "table.md").write_text("\n".join(text) + "\n")
         print("\n=== TABLE", *text, "=== END", sep="\n", flush=True)
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
