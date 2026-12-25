@@ -506,7 +506,7 @@ pub mod area {
     pub const KERNEL_PAGES: usize = 0x5000;
     /// The jump cache, [`JUMPS`] entries of 16 bytes: the guest address, then the low 32 bits
     /// [`emu_x86cpu::CodeMode`] and the high 32 the host offset from [`CODE_BASE`]. [`jump_offset`]
-    /// says which entry an address has.
+    /// says which set an address has: [`JUMP_WAYS`] entries side by side.
     pub const KERNEL_JUMPS: usize = 0x9000;
     /// The current process's part, which has the same three tables. What comes before it is mapped again
     /// in front of every process's.
@@ -522,6 +522,7 @@ pub mod area {
     /// How many page numbers each table has, and how many jumps each jump cache.
     pub const PAGES: usize = 4096;
     pub const JUMPS: usize = 4096;
+    pub const JUMP_WAYS: usize = 2;
 
     /// How many entries each TLB has.
     pub const TLB_ENTRIES: u32 = 512;
@@ -557,14 +558,14 @@ pub mod area {
         (va >> 12) as usize % PAGES * 4
     }
 
-    /// Where `va`'s entry is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
-    /// bits in each, so that they have [`JUMPS_IN_PAGE`] entries between them.
+    /// Where `va`'s set is, from [`KERNEL_JUMPS`] or, for CPL 3, [`USER_JUMPS`]. What a page's addresses have in common changes the same
+    /// bits in each, so that they have [`JUMP_SETS_IN_PAGE`] sets between them.
     pub const fn jump_offset(va: u64) -> usize {
-        (va ^ va >> 12) as usize & (JUMPS - 1) << 4
+        ((va ^ va >> 12) as usize & (JUMPS / JUMP_WAYS - 1) << 4) * JUMP_WAYS
     }
 
-    /// The addresses of a page are 16 bytes apart in as many entries.
-    pub const JUMPS_IN_PAGE: usize = 256;
+    /// The addresses of a page are 16 bytes apart in as many sets.
+    pub const JUMP_SETS_IN_PAGE: usize = 256;
 }
 
 #[cfg(test)]

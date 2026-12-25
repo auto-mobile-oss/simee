@@ -19,7 +19,7 @@ fn the_areas_parts_do_not_overlap() {
     assert_eq!(area::TLB_ENTRIES as usize * emu_x86math::ENTRY as usize, tlb);
     assert_eq!(area::USER % 4096, 0, "views are mapped by the page");
     assert_eq!(area::page_offset(u64::MAX) + 4, pages);
-    assert_eq!((0..jumps as u64).map(area::jump_offset).max(), Some(jumps - 16));
+    assert_eq!((0..jumps as u64).map(area::jump_offset).max(), Some(jumps - 16 * area::JUMP_WAYS));
 }
 
 #[test]
@@ -32,12 +32,12 @@ fn an_access_names_the_pages_its_code_may_touch() {
 
 /// What dropping a page's jumps relies on.
 #[test]
-fn a_pages_jumps_are_in_entries_of_its_own() {
+fn a_pages_jumps_are_in_sets_of_its_own() {
     for page in [0, 0x1000, 0x7f12_3456_7000, 0xffff_ffff_8123_4000, 0xffff_ffff_ffff_f000] {
         let first = area::jump_offset(page);
         let mut places: Vec<usize> = (0..4096).map(|i| area::jump_offset(page | i)).collect();
-        assert!(places.iter().enumerate().all(|(i, at)| *at == first ^ i & !15));
+        assert!(places.iter().enumerate().all(|(i, at)| *at == first ^ ((i & !15) * area::JUMP_WAYS)));
         places.dedup();
-        assert_eq!(places.len(), area::JUMPS_IN_PAGE);
+        assert_eq!(places.len(), area::JUMP_SETS_IN_PAGE);
     }
 }

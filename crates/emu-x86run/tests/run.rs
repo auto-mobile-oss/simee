@@ -864,7 +864,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
         put_word(&mut code, n);
         rig.block(key(pc, mode), &code, vec![point(0, 0, FlagsAt::Host)])
     };
-    // In one page, in one slot of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
+    // In one page, in one set of the cache (64 KiB and its hash apart), and at addresses an empty entry could match.
     let pcs = [0x40_2000u64, 0x40_2010, 0x41_2011, 0, 0x10, 0xffff_ffff_8100_0000];
     assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[2]));
     let small = |mode: CodeMode| Kind { user: mode.cpl() == 3, ..KERNEL_PAGE };
@@ -908,7 +908,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
     assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
-    // The third has the first's place.
+    // The first's page has had another number since.
     assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
 
