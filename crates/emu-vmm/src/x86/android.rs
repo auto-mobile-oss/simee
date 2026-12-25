@@ -63,11 +63,14 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     };
     let verbose = cfg.launched.is_some();
     let mut drawn = Drawn::default();
+    // Unbound however this boot ends, a failed start included.
+    let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
     let running = start_with(board, |board, host| {
         for (hint, err) in host.ram.advise(cfg.ram_advice) {
             eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
         }
         crate::guest_ram::register(host.ram);
+        host.hv.use_profiler(&cfg.profiler, cfg.cpus, host.ram);
         drawn = attach(&cfg, board, host)?;
         Ok(())
     })?;
@@ -95,6 +98,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
 
     let (reason, _) = wait_for_stop(running.cpus(), &stop);
     running.cpus().request_stop(reason.clone());
+    drop(profiler_bound);
     // Done once the renderer is; it holds guest RAM until then.
     let late_dma = late.and_then(|h| {
         teardown_step(Some("joining renderer-attach"), verbose);
