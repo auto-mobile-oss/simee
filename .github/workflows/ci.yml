@@ -778,8 +778,7 @@ jobs:
       # whose `linux` runs every test uninstrumented), with `linux`'s off-by-default features
       # (`openh264`, `hevc`, `vp9`, `av1`). The tests that exist only without `openh264` run in
       # `linux-tls-off`.
-      # `--tests`, as in `linux`: without it cargo also builds and links the 36 examples, which no test runs.
-      - run: cargo llvm-cov nextest --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
+      - run: cargo llvm-cov nextest --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh

@@ -702,7 +702,9 @@ Tried and not adopted:
 - The same for `windows (big)`: 482 and 332 s, against 434 and 497 s on main. It builds many crates that don't wait for each
   other, so its CPUs are already busy; two runs each don't show a gain.
 - `rust-lld` instead of MSVC's linker for `windows-openh264`: 483 s in its one run, against 355 s for a run without it.
-- `--test-threads 16` for `linux-coverage`: 190 s for the tests in its one run, inside the 163 to 226 s of six runs at 8.
+- `--test-threads 16` for `linux-coverage`: 190 s for the tests in its one run, inside the 163 to 226 s of seven runs at 8.
+- `--tests` for `linux-coverage`, as `linux` has: 418 and 559 s, against 528 and 482 s on main. No gain shown, and the job is the only
+  one that links the 36 examples on Linux.
 
 Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
 build with no dependency cache, then its tests):
