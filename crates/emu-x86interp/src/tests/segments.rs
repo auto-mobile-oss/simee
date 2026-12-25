@@ -484,6 +484,15 @@ fn a_far_return_reads_two_bytes_of_a_selector_and_frees_on_the_new_codes_stack()
         goes(&mut s, &mut ram, &[0xca, low, high]);
         assert_eq!(s.gpr[4], sp);
     }
+    // The same for iret, whose frame ends at 64 KiB; to 32-bit code the pointer wraps.
+    for (code, sp) in [(UCODE, 0x1_0000), (UCODE32, 0)] {
+        let mut s = from.clone();
+        s.seg[seg::SS] = Segment { selector: USTACK16, attrs: 0xf3, limit: 0xffff, base: 0 };
+        s.gpr[4] = 0xfff4;
+        ram.poke(0xfff4, &[0x5000, u32::from(code), 0x202].map(u32::to_le_bytes).concat());
+        goes(&mut s, &mut ram, &[0xcf]);
+        assert_eq!((s.rip, s.gpr[4]), (0x5000, sp));
+    }
 }
 
 #[test]
