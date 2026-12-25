@@ -333,7 +333,7 @@ fn steps() {
         a.jnz(again)?;
         exit(a)
     });
-    let g = Guest::with(Engine::Interpret, Size::cpus(1), &code);
+    let g = Guest::with(Engine::Interpret, Size { ram: 16 << 20, ..Size::cpus(1) }, &code);
     let x = g.ram.host_range(AT + 1024, 8).expect("in RAM").as_ptr().addr();
     g.machine.run(0, &Marks(&g.ports, x)).expect("it runs once");
 }
