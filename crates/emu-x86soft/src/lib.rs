@@ -228,7 +228,7 @@ impl Machine {
         if engine == Engine::Translate {
             let mut translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
             translator.cpu.tsc = inner.source.is_hosts();
-            translator.cpu.apart = Counter::new().apart().is_some();
+            translator.cpu.waits = Counter::new().waits();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
@@ -291,19 +291,7 @@ impl Machine {
     pub fn ram_written(&self, at: u64, len: u64) {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
         let Some(code) = self.inner.code() else { return };
-        // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
-        if self.inner.memory.all_ram(at, len) {
-            let removed = code.store(at, len, || ());
-            if !removed.gone().is_empty() {
-                code.settle(&removed, None);
-            }
-            return;
-        }
-        // The length may be the guest's.
-        for (at, len) in self.inner.memory.overlap(at, len) {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        code.ram_written(at, len);
     }
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
@@ -357,6 +345,10 @@ pub struct Counters {
     pub polls_taken: u64,
     pub invalidated: u64,
     pub watched_writes: u64,
+    /// Stores to a page that holds code, but not to a line that does.
+    pub beside_code: u64,
+    /// How often translated code was let make one itself. Then it did, unless its own block was gone meanwhile.
+    pub let_through: u64,
     pub return_misses: u64,
     pub evictions: u64,
     /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.

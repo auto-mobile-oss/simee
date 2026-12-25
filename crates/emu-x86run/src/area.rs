@@ -19,7 +19,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Counter, Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
+use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
@@ -76,7 +76,7 @@ pub(crate) mod own {
     pub const BOTH: usize = RUNTIME + 0xc0;
     /// Seven words that the stub for `rep movs` keeps registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
-    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= super::area::APART && super::area::APART + 8 <= X87_IMAGE);
+    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -356,7 +356,6 @@ impl Area {
         }
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
-        area.put(area::APART, Counter::new().apart().unwrap_or(0));
         area.hold_interrupt(true);
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.

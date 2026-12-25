@@ -184,17 +184,6 @@ pub fn check(unit: &Unit, key: &Key) {
                 }
                 continue;
             }
-            // What the CPU's counter lacks, by a number that can't be larger than the table.
-            if m.base() == Register::RDX && m.index() == Register::RCX && m.scale() == 4 && at == 0 {
-                let here = all.partition_point(|b| b.ip() < i.ip());
-                let from = &all[here.saturating_sub(2)..here];
-                let table = from.last().is_some_and(|b| b.op0_register() == Register::RDX && area_word(b) == Some(area::APART));
-                let number = from.first().is_some_and(|b| {
-                    b.mnemonic() == Mnemonic::And && b.op0_register() == Register::ECX && b.immediate(1) == area::CPU_NUMBER.into()
-                });
-                rule!(table && number && !writes(m.access()), "a table by another way at {:#x}", i.ip());
-                continue;
-            }
             rule!(m.base() == Register::R10 && m.index() == Register::None, "guest memory by another way at {:#x}", i.ip());
             let size = m.memory_size().size() as u64;
             let ok = match allowed {

@@ -1,5 +1,5 @@
-//! The guest's TSC on a host whose CPUs' counters are apart. Such a host can't be had, so differences are put on top of this one's:
-//! [`Counter::stand_in`].
+//! The guest's TSC on a host whose CPUs' counters are apart. Such a host can't be had for a test, so here the guest's own offset puts one vCPU
+//! ahead of the others: IA32_TSC is a CPU's own, and to who reads the counter it is all the same.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 mod rig;
@@ -35,13 +35,8 @@ fn cpus(list: &str) -> Vec<usize> {
     list.split(',').flat_map(|r| r.split_once('-').map_or_else(|| number(r)..=number(r), |(a, b)| number(a)..=number(b))).collect()
 }
 
-/// Every other CPU is ahead by more than a word takes to it: 700 counts are a few hundred ns.
-fn every_other(cpu: usize) -> u32 {
-    if cpu % 2 == 1 { 700 } else { 0 }
-}
-
-/// How often a vCPU of `cpus` read less than the one before it had, under a lock, in `rounds` reads each; and by how much at most.
-fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32) -> (u64, u64) {
+/// The first vCPU is `ahead` counts ahead. How often one of `cpus` read less than the one before it had, under a lock, in `rounds` reads each; and by how much at most.
+fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64, u64) {
     let (lock, last, most, count) = (word(1), word(1) + 8, word(2), word(3));
     let g = smp(mode, Size::cpus(cpus), |a| {
         let (mut again, mut held, mut good, mut less) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
@@ -87,6 +82,9 @@ fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32) -> (u64, u64) {
         a.jnz(again)?;
         finish(a, cpus)
     });
+    let mut boot = boot_state();
+    boot.msr.tsc_offset = ahead;
+    g.machine.set_boot_state(boot).expect("before it runs");
     g.run();
     assert_eq!(g.peek(count + 8), 0, "{mode:?}: rdtsc changed rcx");
     (g.peek(count), g.peek(most))
@@ -120,61 +118,67 @@ fn while_moving<T>(what: impl FnOnce() -> T) -> T {
     })
 }
 
-/// Whether there are two CPUs, and their counters can be used.
-fn stand_in(corrects: bool) -> bool {
-    let can = cpus(&allowed()).len() > 1 && Counter::stand_in(every_other, corrects);
-    if !can {
-        eprintln!("skipped: one CPU, or no steady TSC");
+/// Whether the guest gets the host's counter. The host here is one that `waits`, or one that has no need to.
+fn stand_in(waits: bool) -> bool {
+    let counter = Counter::new();
+    counter.stand_in(waits);
+    if !counter.is_hosts() || cpus(&allowed()).len() < 2 {
+        eprintln!("skipped: no steady TSC, or one CPU");
+        return false;
     }
-    can
+    true
 }
 
-/// What the next test would miss if it couldn't see it.
+/// By how much a vCPU has to be ahead for time to go back, without a wait; with it that is nowhere near enough.
 #[test]
-fn cpus_that_are_apart_turn_time_back() {
+fn a_wait_hides_that_cpus_are_apart() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    if !stand_in(false) {
-        return;
-    }
-    for mode in modes() {
-        for read in [Read::Fenced, Read::Rdtscp] {
-            let (times, most) = behind(mode, 2, read, times(50_000));
-            println!("{mode:?}, {read:?}: {times} went back, by {most} at most");
-            assert!(times != 0 && most < 700, "{mode:?}, {read:?}: {times}, {most}");
+    let rounds = times(100_000);
+    // The interpreter takes far longer from one read to the next.
+    let mode = Mode { engine: Engine::Translate, mixed: false };
+    for read in [Read::Fenced, Read::Rdtscp] {
+        if !stand_in(false) {
+            return;
         }
+        let ahead = (0..100).map(|n| 8 * n).find(|&ahead| behind(mode, 4, read, rounds, ahead).0 != 0);
+        let ahead = ahead.expect("time doesn't go back however far a vCPU is ahead, so this test sees nothing");
+        stand_in(true);
+        let more = ahead + 24;
+        println!("{read:?}: goes back from {ahead} on; with a wait and {more}: {:?}", behind(mode, 4, read, rounds, more));
+        assert_eq!(behind(mode, 4, read, 4 * rounds, more), (0, 0), "{read:?}, {more} ahead");
     }
 }
 
 #[test]
-fn time_never_goes_back_where_that_is_put_right() {
+fn time_never_goes_back_in_any_mode() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     if !stand_in(true) {
         return;
     }
-    assert!(Counter::new().apart().is_some(), "nothing to put right was found");
     for (mode, vcpus) in modes().into_iter().flat_map(|mode| [(mode, 2), (mode, 4)]) {
         for read in [Read::Fenced, Read::Rdtscp] {
-            assert_eq!(behind(mode, vcpus, read, times(50_000)), (0, 0), "{mode:?}, {vcpus} vCPUs, {read:?}");
+            assert_eq!(behind(mode, vcpus, read, times(50_000), 60), (0, 0), "{mode:?}, {vcpus} vCPUs, {read:?}");
         }
     }
 }
 
-/// One vCPU by itself, and several.
+/// A vCPU's own time, on a host that waits and on one that doesn't.
 #[test]
 fn time_never_goes_back_on_a_thread_that_moves() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    if !stand_in(true) {
-        return;
-    }
-    for (mode, vcpus) in modes().into_iter().flat_map(|mode| [(mode, 1), (mode, 3)]) {
-        for read in [Read::Fenced, Read::Rdtscp] {
-            let went = while_moving(|| behind(mode, vcpus, read, 10 * times(50_000)));
-            assert_eq!(went, (0, 0), "{mode:?}, {vcpus} vCPUs, {read:?}");
+    for waits in [false, true] {
+        if !stand_in(waits) {
+            return;
+        }
+        for (mode, read) in modes().into_iter().flat_map(|mode| [(mode, Read::Fenced), (mode, Read::Rdtscp)]) {
+            let rounds = times(if mode.engine == Engine::Translate { 2_000_000 } else { 100_000 });
+            let went = while_moving(|| behind(mode, 1, read, rounds, 0));
+            assert_eq!(went, (0, 0), "{mode:?}, {read:?}, waits: {waits}");
         }
     }
 }
 
-/// ns for each way to read it, translated, as it is on this host and with something to put right.
+/// ns for each way to read it, translated.
 #[test]
 #[ignore = "a measurement"]
 fn what_a_read_costs() {
@@ -206,9 +210,8 @@ fn what_a_read_costs() {
     let show = |what: &str, [nothing, bare, fenced, rdtscp]: [f64; 4]| {
         println!("{what}: rdtsc {:.2} ns, lfence and rdtsc {:.2}, rdtscp {:.2}", bare - nothing, fenced - nothing, rdtscp - nothing);
     };
-    assert!(Counter::stand_in(|_| 0, false), "no steady TSC");
-    show("as the host is", all());
-    if stand_in(true) {
-        show("put right", all());
+    for (what, waits) in [("without a wait", false), ("with one", true)] {
+        assert!(stand_in(waits));
+        show(what, all());
     }
 }

@@ -109,7 +109,7 @@
 //! - When there is no translation, the runtime leaves the block with the state before the instruction.
 //!   Once there is one, `MISS` returns as if nothing had happened.
 //! - **An instruction is never skipped inside a block.** One that the interpreter runs instead (MMIO, an
-//!   access that crosses a page, a write beside code) is followed by the block for the next RIP, found
+//!   access that crosses a page, a write to code) is followed by the block for the next RIP, found
 //!   or translated.
 //!
 //! ## The kept stack entry
@@ -222,7 +222,7 @@ pub use flags::Counts;
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Mode, Model};
+use emu_x86dec::{Mode, Model, Op};
 use flags::Flags;
 use flow::OutOfLine;
 
@@ -242,11 +242,16 @@ pub struct HostCpu {
     pub bmi2: bool,
     /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
     pub tsc: bool,
-    /// The host's CPUs' counters are apart, and [`area::APART`] leads to what to add to each. Without it that word isn't used.
-    pub apart: bool,
+    /// The host's CPUs' counters are a little apart: a read that is ordered after what comes before it first lets [`APART`] counts pass.
+    pub waits: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
 }
+
+/// With [`HostCpu::waits`]: how many counts lie between what comes before an ordered read of the counter and the value that it gives. What the
+/// guest knows of another vCPU's counter by then is that much older, and a word from there takes some 50 more: so it doesn't see its time go back
+/// while the host's CPUs are apart by less. Below 128, for an immediate of one byte.
+pub const APART: u8 = 64;
 
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
@@ -329,6 +334,7 @@ pub fn generate_counting(
         mode: key.mode,
         held: false,
         x87: false,
+        fenced: false,
         cold: Vec::with_capacity(16),
     };
     g.tally_block(&block);
@@ -339,6 +345,7 @@ pub fn generate_counting(
             ended = true;
         } else {
             g.instruction(d, block.get(i + 1));
+            g.fenced |= matches!(d.insn.op(), Op::Lfence | Op::Mfence);
             if d.shape.kind != Kind::Release {
                 g.let_go();
             }
@@ -417,6 +424,8 @@ struct Gen<'a> {
     held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
+    /// The block has had an `lfence` or `mfence`.
+    fenced: bool,
     cold: Vec<OutOfLine>,
 }
 
@@ -488,12 +497,6 @@ pub mod area {
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
     pub const RUNTIME: usize = 0x8f0;
-
-    /// With [`super::HostCpu::apart`]: the host address of 32 bits for each value of [`CPU_NUMBER`], which are added to the counter that was
-    /// read on that CPU.
-    pub const APART: usize = 0x9f0;
-    /// The bits of what RDTSCP gives in ECX that number the CPU.
-    pub const CPU_NUMBER: u32 = 0xfff;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;

@@ -127,6 +127,21 @@ fn a_counter_is_read_only_where_it_is_the_hosts() {
     assert!(!made(own, CodeMode(super::USER.0 | CodeMode::NO_TSC)));
 }
 
+/// Where the host's CPUs are apart, and only for a read that comes after something: every other block stays as it is.
+#[test]
+fn an_ordered_read_of_the_counter_waits() {
+    let own = HostCpu { tsc: true, ..HostCpu::default() };
+    let made = |host, source: &[&[u8]]| block_on(host, &kernel(), &[&source.concat()[..], &[0xf4]].concat()).expect("a block").0.code;
+    let changes = |source: &[&[u8]]| made(own, source) != made(HostCpu { waits: true, ..own }, source);
+    let (lfence, mfence, rdtsc, rdtscp): (&[u8], &[u8], &[u8], &[u8]) =
+        (&[0x0f, 0xae, 0xe8], &[0x0f, 0xae, 0xf0], &[0x0f, 0x31], &[0x0f, 0x01, 0xf9]);
+    let load: &[u8] = &[0x48, 0x8b, 0x1f];
+    assert!(changes(&[load, rdtscp]));
+    assert!(changes(&[lfence, rdtsc]) && changes(&[load, lfence, load, rdtsc]) && changes(&[mfence, rdtsc]));
+    assert!(changes(&[rdtsc]), "what came before the block may have been a fence");
+    assert!(!changes(&[load, rdtsc]) && !changes(&[load, rdtsc, lfence]) && !changes(&[load, lfence]));
+}
+
 /// A bit's address changes the host's flags on the way out too, so flags that a point has no name for are saved before it.
 #[test]
 fn flags_without_a_name_are_saved_before_a_bits_address() {
@@ -153,15 +168,15 @@ fn a_pop_whose_displacement_wraps_is_the_interpreters() {
 /// Flags that nobody reads may be nowhere by the time the counter is read, which changes the host's.
 #[test]
 fn the_counter_after_flags_nobody_wants() {
-    let apart = HostCpu { tsc: true, apart: true, ..HostCpu::default() };
+    let waits = HostCpu { tsc: true, waits: true, ..HostCpu::default() };
     // cmp rax, 1; mov eax, 5; rdtsc or rdtscp; add ebx, ecx; hlt
     for counter in [&[0x0f, 0x31][..], &[0x0f, 0x01, 0xf9]] {
         let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x01, 0xcb, 0xf4]].concat();
         assert!(block(&kernel(), &code).is_some());
-        assert!(block_on(apart, &kernel(), &code).is_some());
+        assert!(block_on(waits, &kernel(), &code).is_some());
         // The same where somebody does: setb bl instead of the add.
         let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x0f, 0x92, 0xc3, 0xf4]].concat();
         assert!(block(&kernel(), &code).is_some());
-        assert!(block_on(apart, &kernel(), &code).is_some());
+        assert!(block_on(waits, &kernel(), &code).is_some());
     }
 }
