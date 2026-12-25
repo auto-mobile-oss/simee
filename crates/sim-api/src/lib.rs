@@ -142,6 +142,7 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod prototype_export;
 mod record_calls;
 mod record_touches;
 mod sdk_request;

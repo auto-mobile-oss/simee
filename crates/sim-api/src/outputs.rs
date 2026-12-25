@@ -1494,6 +1494,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
+        "prototype_export",
+        r#"{id: any, format: "compose"|"swiftui"|"embed", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+            bytes: number, sha256: string, source?: string, path?: string}"#,
+    ),
+    (
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,

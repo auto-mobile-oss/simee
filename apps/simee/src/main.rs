@@ -2613,6 +2613,23 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// A prototype spec as Compose or SwiftUI code, or as an embed envelope; prints it, or writes --output
+    PrototypeExport {
+        /// The spec, as a file path or JSON text.
+        spec: String,
+        /// compose, swiftui or embed.
+        #[arg(long, default_value = "compose")]
+        format: String,
+        /// The file to write; without it the code is printed.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+        /// compose: the Kotlin package.
+        #[arg(long)]
+        package: Option<String>,
+        /// Replace a file that has other contents.
+        #[arg(long)]
+        overwrite: bool,
+    },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
     WakeAndUnlock {
@@ -5588,6 +5605,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = json!({"device": device, "action": action, "xctestrun": xctestrun, "apk": apk, "version": version, "port": port,
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
+        }
+        Cmd::PrototypeExport { spec, format, output, package, overwrite } => {
+            let path = output.map(std::path::absolute).transpose()?;
+            let mut params = json!({"spec": spec, "format": format});
+            put(&mut params, [("path", json!(path)), ("package", json!(package)), ("overwrite", json!(overwrite.then_some(true)))]);
+            let r = call("prototype_export", params)?;
+            for w in r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                writeln!(err, "simee: left out: {w}")?;
+            }
+            writeln!(out, "{}", r["source"].as_str().or(r["path"].as_str()).unwrap_or_default())?;
         }
         Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, more, backend } => {
             let ops = patch.as_deref().map(prototype_ops).transpose()?;

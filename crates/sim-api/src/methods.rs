@@ -1421,6 +1421,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          itself: `prefs_*`, `db_*`, `reset_keychain` and `network_*`. One path (simee's channel): `backend: stock` answers `unsupported`",
     ),
     (
+        "prototype_export",
+        "spec, format(compose|swiftui|embed), path?, package?, overwrite?",
+        "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose \
+         (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web \
+         package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
+         no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents \
+         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. Not yet: the web page itself and its \
+         live preview",
+    ),
+    (
         "demo_list",
         "dir?, benchmarks?",
         "Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, \
@@ -4322,6 +4332,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_run",
     "pool_set",
     "pool_delete",
+    // Writes code from a prototype spec on the host; no device (#2533).
+    "prototype_export",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
@@ -6417,6 +6429,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::synthesize::is_method(m) => crate::synthesize::call(m, p),
         // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
+        // Turns a prototype spec into code on the host; no device (#2533).
+        m if crate::prototype_export::is_method(m) => crate::prototype_export::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).
@@ -10399,6 +10413,7 @@ pub(crate) mod tests {
             "reset" => vec![("action", json!("forget"))],
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
+            "prototype_export" => vec![("spec", json!({"id": 3})), ("format", json!("compose"))],
             // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
             "demo_list" => vec![
                 ("dir", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos"))),

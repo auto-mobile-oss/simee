@@ -357,7 +357,7 @@ fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
 }
 
 /// The spec as an object, validated: an inline object, JSON text, or the path of a file with it.
-fn load_spec(v: &Value) -> Result<Value, String> {
+pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
     let invalid = |e: sim_prototype::ValidationError| format!("prototype: invalid spec at {}: {}", e.path, e.message);
     match v {
         Value::Object(_) => {

@@ -334,6 +334,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "keystore" => Destroy,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
+        // Writes a file only at `path`; changes nothing on a device (#2533).
+        "prototype_export" => Act,
         "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
@@ -873,7 +875,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" => Debug,
+        "prototype" | "prototype_export" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
