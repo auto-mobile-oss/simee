@@ -10171,6 +10171,10 @@ pub(crate) mod tests {
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
+        (
+            "seed",
+            "requires one or more of five record lists or `reset`, none of them alone: content_seed.rs drives its parameters on a fake guest",
+        ),
         ("erase", "refuses a running device, and reads no parameters"),
         (
             "build_app",
