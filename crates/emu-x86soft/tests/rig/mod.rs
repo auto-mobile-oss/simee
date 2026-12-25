@@ -56,6 +56,8 @@ pub const EXIT: u32 = 0xf4;
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
+/// Four bytes written there are the number of one of [`Ports::writes`], which a device then makes.
+pub const DEVICE: u32 = 0x70;
 
 pub struct Hosts;
 
@@ -64,6 +66,9 @@ impl Clock for Hosts {
         None
     }
 }
+
+/// What a device writes, and where.
+pub type Write = (u64, Vec<u8>);
 
 /// The devices.
 #[derive(Default)]
@@ -78,6 +83,8 @@ pub struct Ports {
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
     pub told: AtomicU8,
+    /// What a device writes, and the memory it does that to.
+    pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
@@ -113,6 +120,16 @@ impl Board for Ports {
         match u32::from(port) {
             SAY => self.said.lock().expect("no panic").push(from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b))),
             EXIT => self.machine().stop(),
+            DEVICE => {
+                let number = from.iter().rev().fold(0, |all, b| all << 8 | usize::from(*b));
+                // A guest that went astray may ask for anything.
+                if let Some((ram, writes)) = self.writes.get()
+                    && let Some((at, bytes)) = writes.get(number)
+                {
+                    ram.write(*at, bytes).expect("in RAM");
+                    self.machine().ram_written(*at, bytes.len() as u64);
+                }
+            }
             _ => {}
         }
     }
@@ -319,6 +336,14 @@ impl Guest {
 
     /// The same, with something else going on.
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
+        let (ran, late) = self.run_or_stop(other);
+        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
+        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
+        ran
+    }
+
+    /// The same for a test that says itself what a guest did that had to be stopped: whether this one had.
+    pub fn run_or_stop(&self, other: impl FnOnce() + Send) -> (Ran, bool) {
         let _alone = (self.runs.len() > 1).then(alone);
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (ends, late) = std::thread::scope(|scope| {
@@ -339,9 +364,7 @@ impl Guest {
         });
         let said = self.ports.said.lock().expect("no panic").clone();
         let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(self.runs[0]), ends };
-        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
-        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
-        ran
+        (ran, late)
     }
 }
 
