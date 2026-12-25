@@ -95,6 +95,22 @@ fn an_entry_goes_with_its_number_and_no_other_gets_it() {
     assert!(kept > 10_000, "{kept}");
 }
 
+/// The numbers begin again in the middle of an insert, and a global page goes in with the number that global pages have then.
+#[test]
+fn a_global_page_may_be_the_one_to_take_the_last_number() {
+    let page = Page { frame: 0x5000, size: Size::Small, writable: true, user: true, no_execute: false, global: true, dirty: true };
+    let mut tlb = Tlb::new();
+    tlb.flush(Flush::All);
+    let before = tlb.global;
+    while tlb.newest < SPACES - 1 {
+        tlb.flush(Flush::Pcid(1));
+        tlb.space(1);
+    }
+    tlb.insert(0xb000, 2, page);
+    assert_ne!(tlb.global, before, "they did begin again");
+    assert_eq!([1, 2, 3].map(|pcid| tlb.find(0xb000, pcid)), [Some(page); 3]);
+}
+
 #[test]
 fn a_flush_of_a_page_drops_it_whole_whatever_its_size() {
     let page = |size, global| Page { frame: 0, size, writable: true, user: true, no_execute: false, global, dirty: true };
