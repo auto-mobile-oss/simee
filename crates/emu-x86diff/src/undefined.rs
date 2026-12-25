@@ -145,7 +145,22 @@ pub fn after(case: &Case, cpu: &Outcome) -> Undefined {
             left = left.or(now);
         }
     }
-    if end == case.end() { now.or(left) } else { left }
+    if end == case.end() { now.or(left) } else { left.or(stray(case, &insns, end)) }
+}
+
+/// The flags that instructions leave undefined which only a jump into the middle of one of `insns` finds, where they lead
+/// to `end`: the last may take the `int3`s after the case for its operand, and so end where none of the case does.
+fn stray(case: &Case, insns: &[Insn], end: u64) -> Undefined {
+    let mut flags = 0;
+    if (case.at..=case.end() + emu_x86dec::MAX_LEN as u64).contains(&end) {
+        for at in (1..case.code.len()).filter(|&at| insns.iter().all(|i| i.pc() != case.at + at as u64)) {
+            let found = case.instructions_from(at);
+            if let Some(n) = found.iter().position(|i| i.pc() + i.len() as u64 == end) {
+                flags |= found[..=n].iter().fold(0, |all, i| all | by(i, None).flags);
+            }
+        }
+    }
+    Undefined { flags, ..Undefined::default() }
 }
 
 fn scans(insn: &Insn) -> bool {
@@ -303,6 +318,11 @@ mod tests {
         // and eax, ecx; loop to the end; add eax, ecx: the loop may skip the add.
         let skips = self::case(&[0x21, 0xc8, 0xe2, 0x02, 0x01, 0xc8]);
         assert_eq!(after(&skips, skips.end() + 1, true).flags, AF);
+        // jmp 1, into a mov of 16 bits whose last byte is test eax, imm32's first: that ends 4 bytes past the case, and no
+        // other place there has anything to do with it.
+        let into = self::case(&[0xeb, 0x03, 0x66, 0xb8, 0x00, 0xa9]);
+        assert_eq!(after(&into, into.end() + 5, true).flags, AF);
+        assert_eq!((after(&into, into.end() + 4, true).flags, after(&into, into.end() + 6, true).flags), (0, 0));
         // and eax, ecx; lahf
         assert!(is_used(&self::case(&[0x21, 0xc8, 0x9f]).instructions()));
     }

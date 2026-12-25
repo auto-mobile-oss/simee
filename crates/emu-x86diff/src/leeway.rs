@@ -127,6 +127,14 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     })
 }
 
+/// Where a case is cut short on an Intel CPU, as [`amd_cut`] says: after an ENTER that may leave EBP another upper half
+/// than the manual's ([`leeway`] knows that), which the next instruction could use.
+pub fn intel_cut(case: &Case) -> Option<(usize, &'static str)> {
+    let insns = case.instructions();
+    let n = insns.iter().position(|i| case.mode == Mode::Bits16 && i.form() == Form::Enterd_imm16_imm8)? + 1;
+    (n < insns.len()).then_some((n, "what follows a 32-bit enter on a 16-bit stack"))
+}
+
 /// Where a case is cut short on an AMD CPU: how many instructions are left, and why. The next one does something else
 /// there, so that nothing after it can be compared; what comes before is. Other instructions that AMD's CPUs read in
 /// their own way [`crate::interpreter::Interpreter::on_amd`] knows.
@@ -450,5 +458,9 @@ mod tests {
         // nop, then ret with 66 and without; the same in 32-bit code; a mov with 66
         assert_eq!((cut("64 user code=9066c3"), cut("64 user code=90c3")), (Some(1), None));
         assert_eq!((cut("32 user code=9066c3"), cut("64 user code=6689c8")), (None, None));
+        // On Intel's, enter 0, 0 with 66 in 16-bit code, then nop: after the enter, if anything is there.
+        let cut = |case: &str| intel_cut(&case.parse().expect("a case")).map(|(n, _)| n);
+        assert_eq!((cut("16 user code=9066c800000090"), cut("16 user code=9066c8000000")), (Some(2), None));
+        assert_eq!((cut("16 user code=90c800000090"), cut("32 user code=90c800000090")), (None, None));
     }
 }
