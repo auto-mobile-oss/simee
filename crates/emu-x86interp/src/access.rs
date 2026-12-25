@@ -402,6 +402,13 @@ impl Stack {
         Ok(value)
     }
 
+    /// The `n`th value from the top, which stays there.
+    pub(crate) fn peek<E: Env>(&self, s: &CpuState, env: &mut E, size: usize, n: usize) -> Result<u64, Exception> {
+        let mut at = *self;
+        at.skip((n * size) as u64);
+        at.pop(s, env, size)
+    }
+
     /// Makes this the state's stack pointer.
     pub(crate) const fn commit(self, s: &mut CpuState) {
         set_low(s, RSP, self.width, self.sp);

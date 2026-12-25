@@ -93,7 +93,8 @@ type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it; after a string instruction's, as
 /// after its last whole iteration, with RIP still on it. Two things stay from an instruction that failed:
-/// IRET has let NMIs in again (SDM 7.7.2), and a guarded debug register has set DR6.BD.
+/// IRET has let NMIs in again (SDM 7.7.2), and a guarded debug register has set DR6.BD. In memory, a
+/// descriptor may have its accessed bit, and SGDT and SIDT may have stored the limit.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), but for a
 /// string instruction with more to do, where it goes on; and the hold on interrupts that an `sti` or a

@@ -9,8 +9,7 @@ use emu_x86cpu::{CpuState, Exception, Segment, Table, cr0, cr4, rflags, seg};
 use emu_x86dec::{Form, Insn, Op, Operand};
 
 use crate::access::{
-    RSP, Stack, address, canonical, finish, first, get, load, mask, modify, next_rip, pair, probe, read, read_system, segment, set, store,
-    write,
+    RSP, Stack, address, canonical, finish, first, get, load, mask, next_rip, pair, read, read_system, segment, set, store, write,
 };
 use crate::msr::kernel;
 use crate::{By, Env, Ran, Step};
@@ -123,11 +122,11 @@ fn find<E: Env>(s: &CpuState, env: &mut E, selector: u16, size: u32) -> Result<O
     Ok(Some(Descriptor { at, raw: u64::from_le_bytes(read_system(s, env, at)?) }))
 }
 
-/// The second half of a 16-byte descriptor of long mode: the base's or offset's upper 32 bits. Where the
-/// next descriptor's type would be there has to be 0, or it is #GP (SDM 6.8.3.1 and 9.2.3).
-fn upper<E: Env>(s: &CpuState, env: &mut E, d: Descriptor, selector: u16) -> Result<u64, Exception> {
+/// The second half of a 16-byte descriptor of long mode: the base's or offset's upper 32 bits. `None` when
+/// there is something where the next descriptor's type would be (SDM 6.8.3.1 and 9.2.3).
+fn upper<E: Env>(s: &CpuState, env: &mut E, d: Descriptor) -> Result<Option<u64>, Exception> {
     let high = u64::from_le_bytes(read_system(s, env, d.at.wrapping_add(8))?);
-    if high >> 40 & 0x1f == 0 { Ok(high << 32) } else { Err(Exception::protection(code(selector))) }
+    Ok((high >> 40 & 0x1f == 0).then_some(high << 32))
 }
 
 /// Sets `bit` in the descriptor in memory, in one atomic step. `false`: it isn't what was read any more.
@@ -299,12 +298,12 @@ pub(crate) fn gate_code<E: Env>(s: &CpuState, env: &mut E, selector: u16, jump: 
 pub(crate) fn return_code<E: Env>(s: &CpuState, env: &mut E, selector: u16) -> Result<Segment, Exception> {
     let bad = Exception::protection(code(selector));
     let level = rpl(selector);
-    if null(selector) || level < s.cpl() {
+    if null(selector) {
         return Err(bad);
     }
     fetch(s, env, selector, bad, |d| {
         let privileged = if conforming(d) { d.dpl() <= level } else { d.dpl() == level };
-        check_code(s, d, privileged, bad, 0)
+        check_code(s, d, privileged && level >= s.cpl(), bad, 0)
     })
 }
 
@@ -407,6 +406,15 @@ pub(crate) fn push_frame<E: Env>(
     Ok(())
 }
 
+/// Goes to `rip` in `cs` at the same CPL, with the way `back` on the stack for a call. The stack is the new
+/// code's: a call from 64-bit code to 32-bit code pushes at ESP.
+fn go<E: Env>(s: &mut CpuState, env: &mut E, cs: Segment, rip: u64, size: usize, back: Option<[u64; 2]>) -> Result<(), Exception> {
+    let from = (s.seg[seg::CS], s.rip);
+    enter(s, cs, rip);
+    let Some(back) = back else { return Ok(()) };
+    push_frame(s, env, size, &back, false, 0).inspect_err(|_| enter(s, from.0, from.1))
+}
+
 /// Far JMP and CALL (SDM 2A, each).
 fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     let (selector, offset, size) = pointer(s, env, &first(insn), insn.form())?;
@@ -430,11 +438,7 @@ fn transfer<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
         Segment { selector: selector & !3 | u16::from(cpl), ..cs }
     };
     let rip = target(s, &cs, offset, 0)?;
-    if call {
-        push_frame(s, env, size, &back, false, 0)?;
-    }
-    enter(s, cs, rip);
-    Ok(())
+    go(s, env, cs, rip, size, call.then_some(back))
 }
 
 /// A far JMP or CALL to a system descriptor: a call gate (SDM 6.8.4), or a task switch, which isn't built.
@@ -461,17 +465,13 @@ fn through<E: Env>(s: &mut CpuState, env: &mut E, d: Descriptor, selector: u16, 
     let mut offset = d.raw & 0xffff | d.raw >> 32 & 0xffff_0000;
     if long {
         find(s, env, selector, 16)?.ok_or(bad)?;
-        offset |= upper(s, env, d, selector)?;
+        offset |= upper(s, env, d)?.ok_or(bad)?;
     }
     let cs = gate_code(s, env, (d.raw >> 16) as u16, !call, 0)?;
     let rip = target(s, &cs, offset & mask(size), 0)?;
     let level = rpl(cs.selector);
     if level == cpl {
-        if call {
-            push_frame(s, env, size, &back, false, 0)?;
-        }
-        enter(s, cs, rip);
-        return Ok(());
+        return go(s, env, cs, rip, size, call.then_some(back));
     }
     // The old stack's pointer, up to 31 parameters copied from it, and the way back.
     let mut old = Stack::of(s);
@@ -499,8 +499,10 @@ fn return_far<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
     };
     let room = if let Some(Operand::Imm(bytes)) = insn.operand(0) { bytes } else { 0 };
     let mut stack = Stack::of(s);
+    // Intel's and AMD's CPUs read the selector first.
+    let selector = stack.peek(s, env, size, 1)? as u16;
     let offset = stack.pop(s, env, size)?;
-    let selector = stack.pop(s, env, size)? as u16;
+    stack.skip(size as u64);
     let cs = if unprotected(s) { plain_code(s, selector) } else { return_code(s, env, selector)? };
     stack.skip(room);
     if !unprotected(s) && rpl(selector) > s.cpl() {
@@ -542,16 +544,16 @@ fn load_table<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), 
     Ok(())
 }
 
-/// Every operand size but 64 bits stores 32 bits of the base, 16-bit ones too.
+/// Every operand size but 64 bits stores 32 bits of the base, 16-bit ones too. When the base's place faults
+/// the limit has been written, as on Intel's and AMD's CPUs.
 fn store_table<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, value: Table) -> Result<(), Exception> {
     let (n, at, after, size) = table(s, insn);
-    probe(s, env, n, at, 2)?;
-    probe(s, env, n, after, size)?;
     write(s, env, n, at, 2, value.limit.into())?;
     write(s, env, n, after, size, value.base)
 }
 
-/// LLDT's and LTR's operand and descriptor, its base whole: a system segment of one of `kinds`.
+/// LLDT's and LTR's operand and descriptor, its base whole: a system segment of one of `kinds`. Only 64-bit
+/// mode reads 16 bytes (SDM 2A, LLDT). Compatibility mode leaves the base's upper half 0.
 fn system_segment<E: Env>(
     s: &CpuState,
     env: &mut E,
@@ -559,7 +561,7 @@ fn system_segment<E: Env>(
     kinds: impl Fn(u8) -> bool,
 ) -> Result<(Descriptor, Segment), Exception> {
     let bad = Exception::protection(code(selector));
-    let long = s.in_long_mode();
+    let long = s.is_64bit();
     // Both are only ever in the GDT.
     let found = if selector & 4 == 0 { find(s, env, selector, if long { 16 } else { 8 })? } else { None };
     let d = found.ok_or(bad)?;
@@ -571,7 +573,7 @@ fn system_segment<E: Env>(
         return Err(Exception::not_present(code(selector)));
     }
     if long {
-        segment.base |= upper(s, env, d, selector)?;
+        segment.base |= upper(s, env, d)?.ok_or(bad)?;
         if !canonical(s, segment.base) {
             return Err(bad);
         }
@@ -633,7 +635,7 @@ fn describe<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
     let selector = load(s, env, &from)? as u16;
     let rights = insn.op() == Op::Lar;
     let long = s.in_long_mode();
-    let found = visible(s, env, selector)?.filter(|(_, segment)| {
+    let mut found = visible(s, env, selector)?.filter(|(_, segment)| {
         segment.code_or_data()
             || match segment.kind() {
                 2 | 9 | 0xb => true,
@@ -643,6 +645,13 @@ fn describe<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
                 _ => false,
             }
     });
+    if let Some((d, segment)) = &found
+        && long
+        && !segment.code_or_data()
+        && (find(s, env, selector, 16)?.is_none() || upper(s, env, *d)?.is_none())
+    {
+        found = None;
+    }
     if let Some((d, segment)) = &found {
         store(s, env, &to, if rights { d.raw >> 32 & 0x00ff_ff00 } else { segment.limit.into() })?;
     }
@@ -663,16 +672,16 @@ fn verify<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
     Ok(())
 }
 
-/// ARPL: raises the first selector's RPL to the second's.
+/// ARPL: raises the first selector's RPL to the second's, and writes nothing if it needn't.
 fn adjust<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     protected(s)?;
     let (to, from) = pair(insn);
     let asked = load(s, env, &from)? & 3;
-    let mut raised = false;
-    modify(s, env, &to, false, |old| {
-        raised = old & 3 < asked;
-        raised.then_some(old & !3 | asked)
-    })?;
+    let old = load(s, env, &to)?;
+    let raised = old & 3 < asked;
+    if raised {
+        store(s, env, &to, old & !3 | asked)?;
+    }
     set_zero(s, raised);
     Ok(())
 }

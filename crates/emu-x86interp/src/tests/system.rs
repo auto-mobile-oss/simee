@@ -356,6 +356,9 @@ fn ports_by_iopl_or_by_the_tss_map() {
     let (mut s, mut ram) = user_mode();
     s.gpr[2] = 0x61;
     assert_eq!(fault(&s, &ram, &[0xec]), GP0);
+    // rep insb and rep outsb, 0 times
+    assert_eq!(fault(&s, &ram, &[0xf3, 0x6c]), GP0);
+    assert_eq!(fault(&s, &ram, &[0xf3, 0x6e]), GP0);
     ram.poke(TSS + 0x68, &[0xff; 0x20]);
     ram.poke(TSS + 0x68 + 0x61 / 8, &[0xfd]);
     s.tr.limit = 0x67 + 0x20;
@@ -383,6 +386,8 @@ fn single_pages_and_pcids_leave_the_tlb() {
         assert_eq!(ram.flushes.pop(), Some(what));
     }
     s.gpr[0] = 4;
+    assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0x38, 0x82, 0x03]), GP0);
+    ram.no_read.insert(DATA);
     assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0x38, 0x82, 0x03]), GP0);
 }
 

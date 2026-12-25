@@ -271,12 +271,16 @@ fn invpcid<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exc
     kernel(s)?;
     let (Operand::Reg(kind), Operand::Mem(mem)) = pair(insn) else { unreachable!("INVPCID takes a register and memory") };
     let (n, offset) = address(s, &mem);
+    let kind = get(s, kind);
+    if kind > 3 {
+        return Err(GP);
+    }
     let at = linear(s, n, offset, 16, false)?;
     let mut descriptor = [0; 16];
     read_linear(s, env, at, by(s), &mut descriptor)?;
     let descriptor = u128::from_le_bytes(descriptor);
     let (low, va) = (descriptor as u64, (descriptor >> 64) as u64);
-    let what = tlb::invpcid(get(s, kind), low, va, s.cr4, s.cr4 & CR4_LA57 != 0).ok_or(GP)?;
+    let what = tlb::invpcid(kind, low, va, s.cr4, s.cr4 & CR4_LA57 != 0).ok_or(GP)?;
     env.flush(s, what);
     Ok(())
 }
@@ -390,9 +394,11 @@ fn iret<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), Except
         unimplemented!("a return to the task that called this one: simee's x86 CPU has no task switches");
     }
     let mut stack = Stack::of(s);
+    // The flags are read first, by which page a fault names on Intel's CPUs.
+    let image = stack.peek(s, env, size, 2)?;
+    let selector = stack.peek(s, env, size, 1)? as u16;
     let rip = stack.pop(s, env, size)?;
-    let selector = stack.pop(s, env, size)? as u16;
-    let image = stack.pop(s, env, size)?;
+    stack.skip(2 * size as u64);
     let flags = iret_flags(s, size, image);
     if unprotected(s) {
         let cs = plain_code(s, selector);

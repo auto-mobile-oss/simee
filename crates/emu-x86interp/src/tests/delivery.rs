@@ -420,6 +420,11 @@ fn a_fault_at_each_pop_of_an_iret_leaves_everything() {
         ram.no_read.insert(STACK + 8 * n);
         assert_eq!(fault(&s, &ram, &IRETQ), Exception::page_fault(0, STACK + 8 * n));
     }
+    // The flags are read first, and by a retfq the selector.
+    let (s, mut ram) = kernel();
+    ram.no_read.extend(STACK..STACK + 24);
+    assert_eq!(fault(&s, &ram, &IRETQ).address, Some(STACK + 16));
+    assert_eq!(fault(&s, &ram, &[0x48, 0xcb]).address, Some(STACK + 8));
     let (s, mut ram) = virtual_8086(3);
     ram.no_read.insert(STACK + 4);
     assert_eq!(fault(&s, &ram, &[0x66, 0xcf]).address, Some(STACK + 4));
