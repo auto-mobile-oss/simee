@@ -943,14 +943,18 @@ impl crate::virtio::gpu::ShmWindow for ShmemWindow {
         self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd.as_fd())).map_err(|e| e.to_string())
     }
 
-    fn unmap(&self, offset: u64, len: usize) {
+    /// Never an error: the frontend maps the blob through its own fd, which keeps the memory alive
+    /// whatever the renderer frees here.
+    fn unmap(&self, offset: u64, len: usize) -> std::result::Result<(), String> {
         if let Err(e) = self.send_unmap(offset, len as u64) {
             eprintln!("emu: vhost-user gpu: unmapping +{offset:#x}: {e}");
         }
+        Ok(())
     }
 
-    fn unmap_stopping(&self, offset: u64, len: usize) {
+    fn unmap_stopping(&self, offset: u64, len: usize) -> std::result::Result<(), String> {
         self.defer_unmap(offset, len as u64);
+        Ok(())
     }
 
     fn forget(&self, id: u32) {
@@ -1252,7 +1256,7 @@ mod tests {
         chan.attach(be, true).expect("attach");
         let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
         let window = Arc::new(ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string()))));
-        window.unmap_stopping(0x1_0000, 0x4000);
+        window.unmap_stopping(0x1_0000, 0x4000).expect("deferred");
         fe.set_nonblocking(true).expect("nonblocking");
         let mut probe = [0u8; 1];
         assert!((&fe).read(&mut probe).is_err(), "nothing sent while stopping");
