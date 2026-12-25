@@ -2,7 +2,13 @@ Found by: coherence smc_of_retired_blocks
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -604,7 +604,7 @@ impl Cache {
+@@ -599,12 +599,12 @@ impl Cache {
+         if books.is_cleared() && books.going.is_none() {
+             // Whoever goes in from here on gets to none of the blocks, and doesn't write there. So only those that are inside now count.
+             // They are told, and then noted: one that isn't noted sees the order as it goes in.
+-            self.tell(books, host);
++            books.told();
+             let since = grace.now();
              since.cpus().for_each(|c| host.poke(c));
              books.going = Some(since);
          } else if books.untold >= tell {
