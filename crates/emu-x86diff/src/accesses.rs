@@ -35,13 +35,15 @@ pub fn offset(m: &Mem, gpr: &[u64; 16]) -> u64 {
 }
 
 /// The bytes a push, pop, call or return moves RSP by: the operand size. 64-bit mode has no 32-bit one, and its near
-/// branches none but 64 (Intel).
+/// branches none but 64 (Intel); its far ones have 32 like any other mode's.
 pub fn stack_slot(case: &Case, insn: &Insn) -> u64 {
     let bytes = case.code.get(insn.pc().wrapping_sub(case.at) as usize..).unwrap_or_default();
     let (prefixes, rex) = prefixes(case.mode, bytes);
     let other = prefixes.contains(&0x66);
-    let near = matches!(insn.op(), Op::Call | Op::Ret) && !crate::forms::is_far(insn);
+    let far = crate::forms::is_far(insn);
+    let near = matches!(insn.op(), Op::Call | Op::Ret) && !far;
     match case.mode {
+        Mode::Bits64 if far && !other && rex.is_none_or(|b| b & 8 == 0) => 4,
         Mode::Bits64 if near || rex.is_some_and(|b| b & 8 != 0) || !other => 8,
         Mode::Bits32 if !other => 4,
         Mode::Bits16 if other => 4,
@@ -79,6 +81,13 @@ fn pushed(case: &Case, insn: &Insn) -> u64 {
         Op::Call | Op::Push | Op::Pushf | Op::Pushfd | Op::Pushfq => slot,
         _ => 0,
     }
+}
+
+/// The first `count` slots of `size` bytes that a push writes with the stack pointer as it is in `now`.
+pub fn pushes(case: &Case, now: &Outcome, count: u64, size: u64) -> Vec<Access> {
+    let mask = stack_mask(case, now);
+    let slot = |n: u64| Access { seg: Reg::SS, offset: now.gpr[4].wrapping_sub(n * size) & mask, size, write: true };
+    (1..=count).map(slot).collect()
 }
 
 /// Whether the byte at linear address `at` is among those `insn` pushes with the stack pointer as it is in `now`.

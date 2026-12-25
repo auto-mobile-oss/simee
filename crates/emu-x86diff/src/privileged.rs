@@ -110,7 +110,6 @@ impl Seen<'_> {
                 if both && insn.op() == Op::Wrmsr && refused(real) && self.only("flags") && real.rflags ^ ours.rflags == rflags::RF {
                     return Some("KVM raises an MSR's #GP itself, sometimes without RF");
                 }
-                let pushes = || accesses(self.case, insn, real).into_iter().filter(|a| a.write);
                 if both && insn.op() == Op::Call && is_far(insn) && vector(ours) == Some(GP) {
                     // From 64-bit code to other code the stack pointer has 32 bits, before anything is pushed.
                     let low = |end: End| match end {
@@ -119,7 +118,13 @@ impl Seen<'_> {
                         }
                         other => other,
                     };
-                    let stack = pushes().any(|a| a.faults(self.case, real).into_iter().any(|end| real.end == end || real.end == low(end)));
+                    // Through a gate the operand size is the gate's.
+                    let gate = if self.case.mode == Mode::Bits64 { 8 } else { 4 };
+                    let sizes = [accesses::stack_slot(self.case, insn), gate];
+                    let stack = sizes
+                        .iter()
+                        .flat_map(|&size| accesses::pushes(self.case, real, 2, size))
+                        .any(|a| a.faults(self.case, real).into_iter().any(|end| real.end == end || real.end == low(end)));
                     return stack.then_some("whether a bad stack or a bad target of a far call comes first");
                 }
                 None
