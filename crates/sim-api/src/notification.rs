@@ -584,7 +584,7 @@ impl<'a> Tray<'a> {
     fn unstack(&mut self, row: &TrayRow) -> Result<TrayRow, String> {
         if let Err(e) = self.act(row.window, &row.key, "click", json!({})) {
             // The list was still being laid out when the row was read: the same row has another key now.
-            let again = tray::tray_rows(&self.read()?).into_iter().find(|r| r.stacked && r.reads_as(row) && r.key != row.key);
+            let again = tray::tray_rows(&self.read()?).into_iter().find(|r| r.stacked && r.reads_as(row));
             let again = again.ok_or(e)?;
             self.act(again.window, &again.key, "click", json!({}))?;
         }
