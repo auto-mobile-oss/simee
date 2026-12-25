@@ -6,6 +6,7 @@ use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
 
 use super::*;
+use crate::cache::Retiring;
 
 const MODE: u32 = 0x4e;
 const VA: u64 = 0x7f00_0000_0000;
@@ -436,6 +437,159 @@ fn a_store_to_a_retired_block_removes_nothing_and_the_block_is_not_found() {
     assert_eq!(r.cache.retire(1, &r.m), 1);
     assert_eq!(r.store(k(0).frame, 1), 0, "a vCPU may still be in it");
     assert_eq!(r.find(&k(0)), None);
+}
+
+/// Between two slices a retired block is found no more, and nobody was told to forget it: a vCPU's jump cache may have it.
+#[test]
+fn a_store_to_a_block_of_a_retirement_under_way_tells_the_vcpus_before_the_marks_go() {
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1 + i % 7, i / 7 * 64);
+    for i in 0..16 {
+        r.publish(&k(i), &unit(1024, 0, 64, &[])).expect("room");
+    }
+    let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
+    let (mut retiring, removals) = (Retiring::new(1), r.cache.removals());
+    // As the last block is taken out, all are told, and the marks stay until the next hold of the lock.
+    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.m));
+    assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
+    assert_ne!(r.cache.watched(k(0).frame), 0);
+    assert!(r.cache.retire_slice(&mut retiring, 1, &r.m));
+    assert_eq!(told(), [0; 2]);
+    let _ = r.evict();
+    r.publish(&key(7, 0x800), &unit(1024, 0, 64, &[])).expect("room");
+    told();
+
+    // Block 1 is the only one of its page.
+    let (mut retiring, removals) = (Retiring::new(2), r.cache.removals());
+    let page = k(1).frame;
+    assert!(r.store(page + 0x800, 1) == 0 && r.find(&k(1)).is_some());
+    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.m));
+    assert_eq!((r.find(&k(1)), told(), r.cache.removals()), (None, vec![0; 2], removals), "nobody was told");
+    assert_ne!(r.cache.watched(page) & 1, 0);
+    assert!(!r.cache.allow_writes(page, || ()));
+    assert_eq!(r.store(page, 1), 0, "there is nothing left to remove");
+    assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
+    while !r.cache.retire_slice(&mut retiring, 1, &r.m) {}
+    assert_eq!(told(), [FORGET; 2], "of block 2");
+}
+
+/// The marks go last. A vCPU that is in a block and gets a write tag for its page, because another's store or a retirement took them, sees
+/// that the block isn't the cache's any more.
+#[test]
+fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
+    const ROUNDS: usize = if cfg!(debug_assertions) { 20_000 } else { 200_000 };
+    let r = Rig::new(1 << 20);
+    let u = unit(16, 0, 64, &[]);
+    let (turn, at) = (AtomicUsize::new(0), AtomicU32::new(0));
+    let wait = |n: usize| {
+        let mut spins = 0;
+        while turn.load(Acquire) != n {
+            spins += 1;
+            if spins % 1000 == 0 { std::thread::yield_now() } else { std::hint::spin_loop() }
+        }
+    };
+    let given = std::thread::scope(|s| {
+        let vcpu = s.spawn(|| {
+            let mut given = 0;
+            for i in 0..ROUNDS {
+                wait(2 * i + 1);
+                let (host, before) = (at.load(Relaxed), r.cache.removals());
+                let inside = r.grace.enter(1).expect("nobody stops it");
+                assert!(r.cache.still_has(&inside, host));
+                turn.store(2 * i + 2, Release);
+                // It tries until it gets one.
+                while !r.cache.allow_writes(0x1000, || ()) {
+                    std::hint::spin_loop();
+                }
+                given += 1;
+                assert_ne!(r.cache.removals(), before, "round {i}: it has no reason to ask");
+                assert!(!r.cache.still_has(&inside, host), "round {i}: a store to its own bytes would go unseen");
+                drop(inside);
+                turn.store(2 * i + 3, Release);
+            }
+            given
+        });
+        for i in 0..ROUNDS {
+            let k = key(1, i as u64 % 8 * 64);
+            loop {
+                match r.publish(&k, &u) {
+                    Ok(_) => break,
+                    Err(Refused::Full(_)) => drop(r.evict()),
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+            at.store(r.entry(&k) + 9, Relaxed);
+            turn.store(2 * i + 1, Release);
+            wait(2 * i + 2);
+            assert_eq!(r.store(k.frame + k.pc % 4096, 1), 1);
+            wait(2 * i + 3);
+        }
+        vcpu.join().expect("no panic")
+    });
+    assert_eq!(given, ROUNDS);
+}
+
+/// A link isn't stored with release, so who comes by it may not see the block's record yet, and asks again.
+#[test]
+fn a_block_that_was_reached_by_a_link_has_its_number_and_its_points() {
+    const BLOCKS: u64 = if cfg!(debug_assertions) { 30_000 } else { 300_000 };
+    let r = Rig::new(1 << 20);
+    let k = |i: u64| key(1 + i / 64 % 2, i % 64 * 64);
+    let u = |i: u64| {
+        let (from, to) = (k(i), k(i + 1));
+        unit(16, i as u32, 64, &[(if from.frame == to.frame { ExitKind::SamePage } else { ExitKind::OtherPage }, to.pc)])
+    };
+    let first = r.publish(&k(0), &u(0)).expect("room");
+    // How far the vCPU is.
+    let reached = AtomicU64::new(0);
+    let start = r.entry(&k(0));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let (mut at, mut inside) = (start, r.grace.enter(1).expect("nobody stops it"));
+            for i in 1..BLOCKS {
+                let to = loop {
+                    let to = r.m.goes(at + 8);
+                    if to != at + 60 {
+                        break to;
+                    }
+                    if inside.point() == Polled::Leave {
+                        drop(inside);
+                        inside = loop {
+                            r.grace.park(1);
+                            if let Some(inside) = r.grace.enter(1) {
+                                break inside;
+                            }
+                        };
+                    }
+                    std::hint::spin_loop();
+                };
+                // Of another page's block the outer entry, one word in.
+                let (key, point) = r.cache.point(&inside, to + 8).unwrap_or_else(|| panic!("block {i} has no record"));
+                assert_eq!((key, point.guest), (k(i), 3));
+                assert!(r.cache.block_at(&inside, to).is_some() && r.cache.still_has(&inside, to));
+                at = to / 16 * 16;
+                assert_eq!(r.m.word(at), i as u32);
+                reached.store(i, Release);
+            }
+        });
+        let mut from = first;
+        for i in 1..BLOCKS {
+            // The vCPU stays in the last one but one at most, so the key's old block can go, and its region too.
+            while reached.load(Acquire) + 1 < i {
+                std::hint::spin_loop();
+            }
+            let _ = r.store(k(i).frame + k(i).pc % 4096, 1);
+            let to = loop {
+                match r.publish(&k(i), &u(i)) {
+                    Ok(id) => break id,
+                    Err(Refused::Full(_)) => drop(r.evict()),
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            assert!(r.cache.link(from, 0, to, &r.m), "{i}");
+            from = to;
+        }
+    });
 }
 
 #[test]

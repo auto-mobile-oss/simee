@@ -1,18 +1,20 @@
 //! The blocks: where each is, what it was translated from, and its links.
 //!
-//! [`Cache::find`] and the lines of RAM are read without a lock ([`crate::table`], [`crate::lines`]). Everything that changes
+//! [`Cache::find`], what is asked about a host offset, and the lines of RAM are read without a lock ([`crate::table`], [`crate::index`],
+//! [`crate::lines`]). Everything that changes
 //! holds one lock, never while it waits for a vCPU. What has to be done to the code and the vCPUs' jump caches is done
 //! by [`Host`] under the same lock, so it happens in the order the cache decided it.
 
 use std::ops::Range;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{Acquire, Release};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use emu_x86gen::{Key, Point, Unit};
-use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, find_point, line_mask, page_piece};
+use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, line_mask, page_piece};
 
 use crate::books::{Books, Exit, New, pack};
+use crate::index::{Found, Index};
 use crate::lines::Lines;
 use crate::table::Table;
 use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
@@ -92,7 +94,7 @@ const SLICE: usize = 32;
 
 /// How far a [`Cache::retire`] is.
 #[derive(Debug, Default)]
-struct Retiring {
+pub struct Retiring {
     /// How many blocks it may still take out, and how many it has.
     left: usize,
     blocks: usize,
@@ -110,6 +112,8 @@ pub struct Cache {
     table: Table,
     lines: Lines,
     books: Mutex<Books>,
+    /// The one that `books` adds to.
+    index: Arc<Index>,
     /// See [`Cache::removals`].
     removals: AtomicU64,
     cpus: usize,
@@ -153,7 +157,8 @@ impl Cache {
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
         let books = Books::new(Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
-        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), removals: AtomicU64::new(0), cpus })
+        let index = books.index.clone();
+        Some(Cache { table, lines: Lines::new(ram_pages), books: Mutex::new(books), index, removals: AtomicU64::new(0), cpus })
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -171,6 +176,13 @@ impl Cache {
     /// have been given out: such a page's blocks have no [`Unit::outer`], and no other page links to them.
     pub fn page(&self, key: &Key) -> Option<PageId> {
         self.books().page(pack(key)?)
+    }
+
+    /// [`Cache::page`] for the page of a block that was just found, without the lock if the block compares the number. If it is gone by now,
+    /// that may be the page's last one ([`PageId`]).
+    pub fn page_of(&self, _inside: &Inside<'_>, block: Block) -> Option<PageId> {
+        let found = self.index.of(block)?;
+        found.page().or_else(|| self.books().page(found.packed()))
     }
 
     /// Takes no lock.
@@ -249,12 +261,16 @@ impl Cache {
             Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
             Placement::Never => return Err(Refused::Broken),
         };
+        // The place stays empty then, so that this ends with the region.
+        if !books.index.has_room(entry, points.len()) {
+            return Err(Refused::Broken);
+        }
         for e in &mut exits {
             e.at += entry;
             e.stub += entry;
         }
         let outer = unit.outer.map(|o| entry + o);
-        let id = books.add(&New { key: packed, entry, len, outer, source_len: unit.source_len, exits: &exits, points: &points });
+        let id = books.add(&New { key: packed, entry, len, outer, page, source_len: unit.source_len, exits: &exits, points: &points });
         host.write(entry, &unit.code);
         // A CPU that ran the code that was here may still have some of it, fetched ahead. After new code is stored, and before a CPU
         // runs it, that CPU has to serialize (SDM volume 3A, "Handling Self- and Cross-Modifying Code"). `evict` did so too, but
@@ -365,13 +381,13 @@ impl Cache {
     /// Others get the lock after every [`SLICE`] blocks. The vCPUs are told once, when all are out. Until then the blocks' pages keep their
     /// marks, and a store to one of them tells the vCPUs itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        let mut r = Retiring { left: most, ..Retiring::default() };
+        let mut r = Retiring::new(most);
         while !self.retire_slice(&mut r, SLICE, host) {}
         r.blocks
     }
 
     /// One hold of the lock: takes up to `slice` blocks out, or the marks of so many pages. True when all is done.
-    fn retire_slice(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
+    pub(crate) fn retire_slice(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
         let mut books = self.books();
         if r.left > 0 {
             // Asked each time: an eviction in between has done the rest.
@@ -424,24 +440,61 @@ impl Cache {
         Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
     }
 
+    /// The block whose code holds a host offset that a vCPU is at, or left from.
+    fn at_host(&self, host: u32) -> Option<Found<'_>> {
+        // It may have come by a link and see nothing yet of what was stored before that. Who had the lock last saw to it.
+        self.index.at_host(host).or_else(|| {
+            let _books = self.books();
+            self.index.at_host(host)
+        })
+    }
+
     /// The guest instruction and flags at a host offset. `inside` since before the vCPU was there: the offset is
     /// another block's once this one was evicted.
     pub fn point(&self, _inside: &Inside<'_>, host: u32) -> Option<(Key, Point)> {
-        let books = self.books();
-        let (key, entry, points) = books.at_host(host)?;
-        Some((key, find_point(points, host - entry).ok()??))
+        let found = self.at_host(host)?;
+        Some((found.key(), found.point(host)?))
     }
 
     /// The block whose code holds a host offset: whose exit it is that a vCPU left through. `inside` as for [`Cache::point`].
     /// It may have been forgotten since; [`Cache::link`] then does nothing.
     pub fn block_at(&self, _inside: &Inside<'_>, host: u32) -> Option<BlockId> {
-        self.books().id_at(host)
+        self.at_host(host).map(|b| b.id())
     }
 
     /// Whether [`Cache::find`] still has the block whose code holds a host offset: whether a vCPU that is in it may go on after a
     /// store of its own or a new write tag ([`Cache::store`]). `inside` as for [`Cache::point`].
+    ///
+    /// It answers for the moment when the caller last read [`Cache::removals`], or a later one.
     pub fn still_has(&self, _inside: &Inside<'_>, host: u32) -> bool {
-        self.books().is_alive_at(host)
+        self.at_host(host).is_some_and(|b| b.is_alive())
+    }
+}
+
+/// What the Tear models take apart, and the bugs they plant.
+#[cfg(feature = "tear")]
+impl Cache {
+    /// One hold of the lock of a [`Cache::retire`], with slices of `slice` blocks or pages. True when all is done.
+    pub fn retire_step(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
+        self.retire_slice(r, slice, host)
+    }
+
+    /// The bug `slice-without-order`, after a slice: nobody knows any more that vCPUs haven't been told of its blocks.
+    pub fn lose_unforgotten(&self) {
+        self.books().unforgotten = false;
+    }
+
+    /// The bug `alive-after-unmark`: blocks that are removed from here on stay alive for [`Cache::still_has`], until this is called again
+    /// with false.
+    pub fn bury_late(&self, late: bool) {
+        self.index.bury_late(late);
+    }
+}
+
+impl Retiring {
+    /// To take out up to `most` blocks.
+    pub fn new(most: usize) -> Retiring {
+        Retiring { left: most, ..Retiring::default() }
     }
 }
 
