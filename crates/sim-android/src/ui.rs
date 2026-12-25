@@ -356,7 +356,7 @@ fn probe_script() -> String {
     format!(
         "echo api $(getprop ro.build.version.sdk); \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; echo pid $p $v; \
-         if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '; then echo alive; fi; fi; \
+         if cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q '^app_process[0-9]* /system/bin {CLASS} '; then echo alive; fi; fi; \
          ps -A -o ARGS 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} ' && echo starting; \
          [ -f {DEVICE_TMP}/{dex} ] && echo pushed; true",
         dex = dex_name()
@@ -369,8 +369,11 @@ const STOP_POLLS: u32 = (STOP_LIMIT.as_millis() / POLL.as_millis()) as u32;
 /// The shell test that `pid`'s command line is the server's own (`app_process /system/bin SimeeUi`
 /// from its start), anchored as [`probe_script`]'s `ps` match is: a shell whose command line only
 /// mentions `SimeeUi` (a probe, the start line, `grep SimeeUi`) that reuses the pid doesn't match.
+///
+/// `cat` reads the file, never `tr`: the read of an exiting process's `cmdline` fails, and Android
+/// 11's `tr` then spins for good, which held `observe_stop` for its whole limit (#4864).
 fn is_server_cmdline(pid: u32) -> String {
-    format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '")
+    format!("cat /proc/{pid}/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q '^app_process[0-9]* /system/bin {CLASS} '")
 }
 
 /// Whether the exit file `text` says the server `pid` left with the framework.

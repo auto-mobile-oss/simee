@@ -572,3 +572,33 @@ fn a_routed_level_interrupt_reports_every_eoi_and_an_edge_one_none() {
     }
     assert!(g.vm.route_ioapic(24, Some(level)).is_err(), "past the IOAPIC's inputs");
 }
+
+/// The guest's own RDTSC follows the offset, on every vCPU, and a deadline put away and armed again
+/// reads back.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_vcpus_tsc_is_the_hosts_plus_its_offset() {
+    // rdtsc; mov edx, 0x70; out dx, eax: the low half is enough for a counter near zero.
+    const OUT: [u8; 8] = [0x0f, 0x31, 0xba, 0x70, 0x00, 0x00, 0x00, 0xef];
+    let (vm, vcpus, _ram) = long_mode_vm(2, &OUT, |vm| vm.split_irqchip().expect("irqchip"));
+    let mhz = u64::from(vcpus[0].tsc_khz().expect("khz")) / 1000;
+    assert!((500..10_000).contains(&mhz), "{mhz} MHz");
+    let zero = crate::host_tsc();
+    for (i, mut vcpu) in vcpus.into_iter().enumerate() {
+        assert!(vcpu.has_tsc_offset(), "Linux 5.16 or newer");
+        let ahead = 1_000_000 * (i as u64 + 1);
+        vcpu.set_tsc_offset(ahead.wrapping_sub(zero)).expect("offset");
+        assert!(!vcpu.is_idle().expect("state"), "it hasn't halted");
+        assert_eq!(vcpu.tsc_deadline().expect("deadline"), None);
+        let read = match vcpu.run().expect("run") {
+            Exit::IoOut { port: 0x70, data, .. } => u64::from(u32::from_le_bytes(data.try_into().expect("4 bytes"))),
+            other => panic!("{other:?}"),
+        };
+        let now = crate::host_tsc() - zero;
+        assert!((ahead..=ahead + now).contains(&read), "vCPU {i} read {read}, not {ahead} plus at most {now}");
+    }
+    let at = vm.clock_ns().expect("clock");
+    vm.set_clock_ns(at + 3_600_000_000_000).expect("set");
+    let moved = vm.clock_ns().expect("clock") - at;
+    assert!((3_600_000_000_000..3_601_000_000_000).contains(&moved), "{moved}");
+}

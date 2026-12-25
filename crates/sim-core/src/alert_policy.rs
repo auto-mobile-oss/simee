@@ -23,7 +23,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::system_alert::{Alert, Button, ButtonKind, Kind, Press, pick};
+use crate::system_alert::{Alert, Button, ButtonKind, Kind, Press, opens_next_step, pick};
 
 /// AutoMobile's `SYSTEM_ALERT_MAX_ANSWERS_PER_ACTION`.
 pub const MAX_ANSWERS_PER_ACTION: u32 = 3;
@@ -31,6 +31,9 @@ pub const MAX_ANSWERS_PER_ACTION: u32 = 3;
 pub const SETTLE_INTERVAL_MS: u64 = 250;
 /// AutoMobile's `SYSTEM_ALERT_SETTLE_MAX_READS`.
 pub const SETTLE_MAX_READS: u32 = 8;
+/// How many reads, [`SETTLE_INTERVAL_MS`] apart, a prompt's second page gets to come up: another
+/// process shows it, about a second after "Continue" (iOS 27.2's contacts prompt, #4854).
+pub const NEXT_STEP_MAX_READS: u32 = 20;
 
 /// How alerts are answered. Off is no policy at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -329,9 +332,27 @@ pub fn run(phase: Phase, policy: &Policy, io: &mut dyn Io) -> Report {
                     button_kind: button.kind,
                 });
                 answered += 1;
+                if opens_next_step(&button) {
+                    await_next_step(io, &mut report, &alert);
+                }
             }
         }
     }
+}
+
+/// Waits until something other than `first` (the page whose "Continue" was pressed) is showing; the
+/// loop then answers that. A page that never comes is a warning: nothing has been granted yet.
+fn await_next_step(io: &mut dyn Io, report: &mut Report, first: &Alert) {
+    let first = alert_key(first);
+    for _ in 0..NEXT_STEP_MAX_READS {
+        let failed = report.warnings.len();
+        match read(io, report) {
+            Some(next) if alert_key(&next) != first => return,
+            None if report.warnings.len() > failed => return,
+            _ => io.sleep_ms(SETTLE_INTERVAL_MS),
+        }
+    }
+    report.warnings.push("the prompt has a second page, which didn't come up: access isn't decided yet; read `system_alert` again".into());
 }
 
 fn read(io: &mut dyn Io, report: &mut Report) -> Option<Alert> {
