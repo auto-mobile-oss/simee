@@ -295,8 +295,7 @@ impl Machine {
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
     ///
-    /// Translated code reads it as it does RAM, but has no write tags there yet, so each store to it is the interpreter's: the cache knows
-    /// only for pages of RAM whether they hold code.
+    /// Translated code reads and writes it as it does RAM. Code in it is interpreted: `owner` may write there without a word.
     pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error> {
         self.inner.memory.map(owner, at)
     }
@@ -305,11 +304,7 @@ impl Machine {
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error> {
         // A vCPU in translated code may use it until then.
         let _owner = self.inner.memory.unmap(at, len)?;
-        // Other memory may be there next. Who is translating from this one finds out when it publishes the block.
-        if let Some(code) = self.inner.code() {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        // No block was made from it.
         self.inner.grace.wait(None, &|cpu| self.inner.mail[cpu].bell.request(request::POKE));
         Ok(())
     }

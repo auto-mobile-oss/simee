@@ -315,6 +315,42 @@ fn eviction_empties_the_oldest_region_only() {
     assert_eq!(r.m.goes(12), before);
 }
 
+/// With the page's last block its marks go, and a vCPU may store there through a tag. That somebody watches the page again doesn't make bytes
+/// good that were read before.
+#[test]
+fn bytes_watched_before_an_eviction_took_the_marks_are_refused_when_the_page_is_watched_again() {
+    let r = Rig::new(1 << 16);
+    for i in 0..16 {
+        r.publish(&key(i, 0), &unit(1024, 0, 5, &[])).expect("room");
+    }
+    let old = r.source(0, 1);
+    assert_eq!(r.evict().gone().len(), 1);
+    assert!(r.cache.allow_writes(0, || ()), "no marks");
+    let new = r.source(0, 1);
+    let u = unit(16, 0, 5, &[]);
+    assert_eq!(r.publish_from(&old, &key(0, 0), &u), Err(Refused::Changed));
+    assert!(r.publish_from(&new, &key(0, 0), &u).is_ok());
+}
+
+/// The store looked for marks before there were any, and what it wrote can be seen before it looks again. Whoever sees that may jump there.
+#[test]
+fn no_block_is_published_from_a_page_while_a_slow_store_to_it_is_under_way() {
+    let r = Rig::new(1 << 16);
+    let u = unit(16, 0, 5, &[]);
+    let (made, _) = r.cache.store(0x1ffc, 8, &r.m, || {
+        // Both pages: a store over the end of one is to the other as well.
+        let made = [key(1, 0xff8), key(2, 0)].map(|k| {
+            let source = r.source(k.frame, !0);
+            // Here the translator reads the old bytes, and then the store lands.
+            (r.publish_from(&source, &k, &u), r.find(&k))
+        });
+        assert!(r.publish(&key(3, 0), &u).is_ok(), "another page's");
+        made
+    });
+    assert_eq!(made, [(Err(Refused::Changed), None); 2]);
+    assert!([key(1, 0xff8), key(2, 0)].iter().all(|k| r.publish(k, &u).is_ok()), "it is over");
+}
+
 /// Marks go with a store to the line, or with the page's last block. In between they are more than there is code, never less.
 #[test]
 fn an_evicted_block_leaves_no_mark_that_outlives_its_page_or_a_store() {

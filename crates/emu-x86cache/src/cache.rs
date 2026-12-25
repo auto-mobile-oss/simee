@@ -208,6 +208,12 @@ impl Cache {
         if books.frames.get(&key.frame).is_none_or(|f| f.changed > source.changes) {
             return Err(Refused::Changed);
         }
+        // A slow store that found no mark, because it looked before this translator set them, may have changed the bytes after they were
+        // read. It will see the marks, but only after others can see what it stored. One that isn't counted here either finds the marks at
+        // its first look, and waits for the lock before it stores, or was over before, and `changed` tells.
+        if self.lines.is_being_stored_to(key.frame) {
+            return Err(Refused::Changed);
+        }
         if let Some(b) = self.table.find(packed) {
             return Ok(b.id);
         }
@@ -298,8 +304,8 @@ impl Cache {
     /// Runs `write`, which stores to the `len` bytes at `at` of guest RAM, and forgets the blocks that were
     /// translated from them. For every store that isn't made through a write tag; after a device's, `write` can be empty.
     ///
-    /// The blocks go before the store, so nobody runs them once the bytes can be seen; then the marks are
-    /// read again, for a translator that read the bytes in between.
+    /// The blocks go before the store, and none is published from the page until this is done, so nobody finds one once the new bytes can
+    /// be seen. Then the marks are read again, for a translator that read the bytes in between.
     ///
     /// **A vCPU that made the store from inside a block looks that block up again** ([`Cache::find`]), and goes on in it only
     /// if it is still there: x86 runs the new bytes from the next instruction on. [`Removed::gone`] doesn't answer that. The block may have
@@ -311,9 +317,11 @@ impl Cache {
                 removed.gone.extend(self.written(frame, lines, host).gone);
             }
         };
+        pieces(at, len).for_each(|(f, _)| self.lines.begin_store(f));
         pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get(f)));
         let value = write();
         pieces(at, len).for_each(|(f, l)| check(f, l, self.lines.get_after_store(f)));
+        pieces(at, len).for_each(|(f, _)| self.lines.end_store(f));
         (value, removed)
     }
 

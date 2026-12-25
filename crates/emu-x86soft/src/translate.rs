@@ -151,15 +151,17 @@ impl Blocks for Found<'_, '_> {
         }
         let Some(memory) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
-        if writable {
+        // No block comes from anything else (`Vcpu::make`), so nobody has to know of stores there.
+        let watched = writable && bus.memory.is_ram(frame);
+        if watched {
             writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, memory, true));
         }
-        if !writable {
-            area.insert(va, entry, memory, false);
+        if !watched || !writable {
+            area.insert(va, entry, memory, writable);
         }
         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
         // watches them any more if another vCPU had it forgotten before.
-        if writable || bus.walk_stored {
+        if writable && watched || bus.walk_stored {
             let cache = &self.code.translator.cache;
             // Before the question: it is about that moment or a later one.
             let now = cache.removals();
@@ -452,8 +454,13 @@ impl Vcpu<'_> {
         self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)).ok_or(None)
     }
 
-    /// Translates the block at `key`.
+    /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
+    /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
     fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
+        if !self.bus.memory.is_ram(key.frame) {
+            // Not `Never`, which is about the instruction: RAM may be at this address next.
+            return Made::NotNow;
+        }
         let (cache, grace) = (&code.translator.cache, &code.inner.grace);
         let from = key.pc & (PAGE - 1);
         let len = SOURCE.min((PAGE - from) as usize);
@@ -509,6 +516,9 @@ fn enter_page(area: &mut Area, place: &Place, id: PageId, block: Block) {
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
+    use std::sync::Arc;
+
+    use emu_hvf::{GuestRam, RamRange};
     use emu_x86walk::By;
 
     use super::*;
@@ -577,5 +587,39 @@ mod tests {
         // Nothing leads into it any more, so what is asked for another block says that this one was left.
         assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
+    }
+
+    /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.
+    #[test]
+    fn code_in_mapped_host_memory_is_interpreted_and_the_page_gets_write_tags() {
+        const WINDOW: u64 = 0xd000_0000;
+        const CODE: u64 = 0x8_0000;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
+        let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
+        let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
+        r.inner.memory.map(owner, WINDOW).expect("nothing is there");
+        assert!([WINDOW, CODE].iter().all(|&at| r.inner.memory.write(at, &[0x90, 0xc3])));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = WINDOW;
+        let place = cpu.place().expect("mapped");
+        assert!(matches!(cpu.make(code, &place.key), Made::NotNow));
+        assert!(cpu.find(code, &place, true).is_err() && cpu.bus.counters.blocks == 0);
+        assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "in RAM a block could begin so");
+        cpu.regs.get_mut().rip = CODE;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+
+        let inside = cpu.bus.inside.take().expect("it went in");
+        let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
+        let access = Access { kind: Operation::Write, by: By::Supervisor };
+        // The first walk sets bits in the table, which is RAM.
+        let _ = found.fill(area, block, WINDOW + 0x800, access);
+        assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
+        assert!(found.fill(area, block, WINDOW + 0x800, access), "the block is gone, and wasn't made from this page");
+        assert!(!found.fill(area, block, CODE + 0x800, access), "as it may have been from this one");
     }
 }
