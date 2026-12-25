@@ -2452,8 +2452,12 @@ mod tests {
         };
         let mut s = crate::init();
         s.debug.processes = list(360);
-        let mut rt =
-            rune::Runtime::new(s, |s: &State, _| processes_view::<State>(&s.debug, tok::theme(true)), (300.0, 900.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &State, _| processes_view::<State>(&s.debug, tok::theme(true)),
+            (300.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
         rt.frame(0.0);
         assert!(rt.find("process-359").is_some(), "the newest");
         assert!(rt.find("processes-more").is_none());

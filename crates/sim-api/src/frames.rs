@@ -423,7 +423,8 @@ pub mod ios {
         };
         while alive.load(Ordering::Relaxed)
             && !used.idle(Instant::now())
-            && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted {
+            && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted
+        {
             std::thread::sleep(CHECK);
         }
         alive.store(false, Ordering::Relaxed);
