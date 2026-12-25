@@ -32,6 +32,7 @@ simee-emu-sdk
 simee-emu-sparse
 simee-emu-vmm
 simee-emu-x86cache
+simee-emu-x86diff
 simee-emu-x86run
 simee-emu-x86soft
 simee-encode

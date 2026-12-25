@@ -114,6 +114,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Builds a project's app on the host; names no device (#4784).
     "build_app",
     "prototype",
+    "keyboard_profiles",
     "help",
     "identity",
     "host",
@@ -220,6 +221,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_run",
     "pool_set",
     "pool_delete",
+    "prototype_export",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
@@ -230,6 +232,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "a11y_element",
     "a11y_audit",
     "tap",
+    "pointer",
     "swipe",
     "scroll",
     "pinch",
@@ -269,6 +272,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "wear",
     "settings",
     "content",
+    "seed",
     "system",
     "clock",
     "ime",
@@ -365,6 +369,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "port_reverse",
     "fault",
     "integrity",
+    "manufacturer_profile",
     "app_ops",
     "notification_policy",
     "notifications",
@@ -612,6 +617,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_run",
     "pool_set",
     "pool_delete",
+    "prototype_export",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "build_app",

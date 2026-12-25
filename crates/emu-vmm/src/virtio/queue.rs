@@ -483,8 +483,13 @@ pub(crate) mod tests {
             (mem.read_u32(e).expect("id"), mem.read_u32(e + 4).expect("len"))
         }
 
+        /// Where the used ring's index is: its change tells the driver that a chain is done.
+        pub fn used_idx_at(&self) -> u64 {
+            self.cfg.used + 2
+        }
+
         pub fn used_idx(&self, mem: &GuestRam) -> u16 {
-            let idx = mem.read_u16(self.cfg.used + 2).expect("used idx");
+            let idx = mem.read_u16(self.used_idx_at()).expect("used idx");
             // Used entries and buffers are read after the index (pairs with add_used's release).
             fence(Ordering::Acquire);
             idx

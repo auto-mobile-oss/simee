@@ -118,7 +118,14 @@ impl Running<'_> {
         Ok(exit)
     }
 
+    /// [`Vcpu::set_registers`].
+    #[cfg(target_arch = "x86_64")]
+    pub fn set_registers(&mut self, r: &crate::Registers) -> Result<()> {
+        self.vcpu.set_registers(r)
+    }
+
     /// [`Vcpu::complete`].
+    #[cfg(target_arch = "x86_64")]
     pub fn complete(&mut self) -> Result<()> {
         self.vcpu.complete()
     }

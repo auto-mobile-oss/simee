@@ -243,7 +243,8 @@ impl Dev {
                 s.sync()?;
             } else if service == "localabstract:simee-ui" {
                 // The UI server: every request frame is answered with a `pong`, until the host closes.
-                while s.need(s.inbox.len() + 1)? {
+                // A request may come before the ack of the last answer: `write` then took it already (#5022).
+                while !s.inbox.is_empty() || s.need(1)? {
                     s.inbox.clear();
                     s.write(&sim_a11y::wire::encode_frame(br#"{"t":"pong","up":7}"#)?)?;
                 }

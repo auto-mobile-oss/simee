@@ -182,15 +182,8 @@ impl Env for World {
     }
 }
 
-/// The interpreter, and `stac` and `clac`, which are a system instruction's piece (SDM 2B, STAC). Only ring 0 has them here.
 fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exception> {
-    match insn.op() {
-        Op::Stac => s.rflags |= rflags::AC,
-        Op::Clac => s.rflags &= !rflags::AC,
-        _ => return emu_x86interp::step(s, world, insn).map(|_| ()),
-    }
-    s.rip = insn.next_pc();
-    Ok(())
+    emu_x86interp::step(s, world, insn).map(|_| ())
 }
 
 /// A program: its instructions with their addresses, and where it ends.

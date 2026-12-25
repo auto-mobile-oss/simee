@@ -424,6 +424,9 @@ type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu
 /// Guest-physical → host for the renderer's DMA paths (gralloc CPU reads land in the goldfish
 /// address-space area; direct-mapped buffers may be anywhere in RAM). Returns the renderer when
 /// it took the translator, to remove at teardown.
+///
+/// What the renderer writes there isn't reported ([`GuestRam::wrote`]): it asks for an address without a
+/// length, from its own threads, and doesn't say whether it reads or writes.
 fn install_dma_translator(
     r: &Arc<emu_gfxstream::Renderer>,
     ram: Arc<GuestRam>,

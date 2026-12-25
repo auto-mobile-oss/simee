@@ -501,6 +501,104 @@ fn fake_closing() -> Client {
     Client::connect(port, Timeouts { connect: Duration::from_secs(5), call: Duration::from_millis(500) }).unwrap()
 }
 
+#[test]
+fn simulate_steps_the_clock_delivers_an_event_and_queues_an_outcome() {
+    let (client, seen) = fake(vec![], |r| {
+        let extra = if r["type"] == "advance_prototype_clock" { json!({"fired": 2}) } else { json!({}) };
+        Some(vec![result(r, extra)])
+    });
+    let mut state = state_with(client);
+    let clock = call(&mut state, json!({"action": "simulate", "id": "home", "advance_time_ms": 250})).unwrap();
+    assert_eq!(clock, json!({"id": "home", "advanced_ms": 250, "fired": 2, "simulated": true}));
+    let event = call(&mut state, json!({"action": "simulate", "id": "home", "event": "battery.changed", "data": {"level": 5}})).unwrap();
+    assert_eq!(event["delivered"], "battery.changed");
+    let outcome = json!({"error": {"code": "cancelled"}});
+    let queued = call(&mut state, json!({"action": "simulate", "id": "home", "call": "share.open", "outcome": outcome})).unwrap();
+    assert_eq!(queued["queued"], "share.open");
+    drop(state);
+    let seen = seen.join().unwrap();
+    assert_eq!((&seen[0]["type"], &seen[0]["advanceTimeMs"]), (&json!("advance_prototype_clock"), &json!(250)));
+    assert_eq!((&seen[1]["type"], &seen[1]["data"]), (&json!("simulate_prototype_platform"), &json!({"level": 5})));
+    assert_eq!((&seen[2]["type"], &seen[2]["outcome"]), (&json!("queue_prototype_call_outcome"), &outcome));
+}
+
+#[test]
+fn a_bad_injection_or_asset_is_refused_before_the_device() {
+    let bad = |p: Value| parse(&p).unwrap_err();
+    let sim = |extra: Value| {
+        let mut p = json!({"action": "simulate", "id": "home"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    assert!(bad(json!({"action": "simulate", "advance_time_ms": 1})).contains("needs `id`"));
+    assert!(bad(sim(json!({}))).contains("exactly one of"));
+    assert!(bad(sim(json!({"advance_time_ms": 1, "event": "battery.changed", "data": {}}))).contains("exactly one of"));
+    assert!(bad(sim(json!({"advance_time_ms": 0}))).contains("1 to 3600000"));
+    assert!(bad(sim(json!({"event": "battery.changed"}))).contains("needs `data`"));
+    assert!(bad(sim(json!({"event": "battery.gone", "data": {}}))).contains("unknown platform event"));
+    assert!(bad(sim(json!({"call": "share.open"}))).contains("needs `outcome`"));
+    assert!(bad(sim(json!({"advance_time_ms": 1, "outcome": {}}))).contains("goes with `call`"));
+    assert!(bad(json!({"action": "status", "event": "x"})).contains("`event` is for `action: simulate`"));
+    let save = |extra: Value| {
+        let mut p = json!({"action": "save", "spec": spec("a")});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    assert!(bad(save(json!({"icon": "logo"}))).contains("isn't one"));
+    assert!(bad(save(json!({"label": ""}))).contains("1 to 120"));
+    assert!(bad(save(json!({"assets": [{"id": "a", "path": "rel.png"}]}))).contains("absolute"));
+    assert!(bad(save(json!({"assets": [{"id": "a", "path": "/no/such.png"}]}))).contains("can't read asset"));
+    assert!(bad(json!({"action": "delete_saved"})).contains("needs `id`"));
+    assert!(bad(json!({"action": "list_saved", "id": "x"})).contains("lists every prototype"));
+}
+
+#[test]
+fn save_sends_its_files_first_then_pins_and_a_refused_pin_keeps_the_save() {
+    let dir = sim_core::scratch::Scratch::new("simee-proto");
+    let png = dir.path().join("logo.png");
+    let mp4 = dir.path().join("clip.mp4");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nxx").unwrap();
+    let mut clip = b"\0\0\0\x18ftypisom".to_vec();
+    clip.resize(sim_prototype::asset::CHUNK_BYTES + 5, 7);
+    std::fs::write(&mp4, &clip).unwrap();
+    let (client, seen) = fake(vec![], |r| {
+        Some(vec![match r["type"].as_str().unwrap() {
+            "save_prototype" => result(r, json!({"saved": {"id": "home", "slug": "home", "replaced": false}})),
+            "pin_saved_prototype" => {
+                json!({"type": "prototype_result", "requestId": r["requestId"], "success": false, "timestamp": 2, "error": "device locked"})
+            }
+            "list_saved_prototypes" => result(r, json!({"savedPrototypes": [{"id": "home", "label": "Home", "pinned": false}]})),
+            "clear_prototype_storage" => result(r, json!({"cleared": 3})),
+            _ => result(r, json!({})),
+        }])
+    });
+    let mut state = state_with(client);
+    let files = json!([{"id": "logo", "path": png}, {"id": "clip", "path": mp4}]);
+    let saved = call(&mut state, json!({"action": "save", "spec": spec("a"), "assets": files, "icon": "logo", "pin": true})).unwrap();
+    assert_eq!((&saved["saved"]["slug"], &saved["uploaded"]), (&json!("home"), &json!(["logo", "clip"])));
+    assert!(saved["pin_error"].as_str().unwrap().contains("device locked"), "{saved}");
+    assert_eq!(call(&mut state, json!({"action": "list_saved"})).unwrap()["saved"][0]["label"], "Home");
+    assert_eq!(call(&mut state, json!({"action": "clear_storage", "id": "home"})).unwrap()["cleared"], 3);
+    assert_eq!(call(&mut state, json!({"action": "delete_saved", "id": "home"})).unwrap()["deleted"], true);
+    drop(state);
+    let seen = seen.join().unwrap();
+    let kinds: Vec<_> = seen.iter().map(|r| r["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds[..7],
+        [
+            "put_prototype_asset",
+            "put_prototype_asset_begin",
+            "put_prototype_asset_chunk",
+            "put_prototype_asset_chunk",
+            "put_prototype_asset_commit",
+            "save_prototype",
+            "pin_saved_prototype"
+        ]
+    );
+    assert_eq!((&seen[1]["size"], &seen[3]["offset"]), (&json!(clip.len()), &json!(sim_prototype::asset::CHUNK_BYTES)));
+    assert_eq!((&seen[5]["label"], &seen[5]["icon"]), (&json!("home"), &json!("logo")));
+}
+
 /// #4874: an MCP client's calls each run on a thread and session of their own. What one shows, the
 /// next patches, and a patch gets in while another call waits for an event.
 #[test]

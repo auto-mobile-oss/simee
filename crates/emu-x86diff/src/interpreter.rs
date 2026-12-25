@@ -4,17 +4,17 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use emu_x86cpu::{CodeSize, CpuModel, CpuState, Exception, rflags, seg, vector};
-use emu_x86dec::{Fault, Insn, Mode, Op, decode};
+use emu_x86dec::{Fault, Insn, Mode, Model, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
-use emu_x86run::Vector;
 use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, physical, walk};
 
+use crate::accesses::prefixes;
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::{cpu_model, offered, runs_alone};
+use crate::forms::runs_alone;
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
 use crate::monitor::{STUB_LEN, TSS};
-use crate::outcome::{End, Outcome, Slot, System, port_value};
+use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
 
 /// Steps a case may take, iterations of a repeated instruction included.
 const LIMIT: usize = 100_000;
@@ -29,8 +29,8 @@ struct Machine {
     model: CpuModel,
     ports: Vec<(u16, Vec<u8>)>,
     cr8: u8,
-    /// `Err` where the host isn't x86-64 Linux.
-    vector: Result<Vector, emu_x86run::Error>,
+    /// It answers as AMD's CPUs do where they read an instruction in their own way.
+    amd: bool,
     /// Why the case can't go on, when that isn't the guest's doing.
     unsupported: Option<String>,
 }
@@ -158,24 +158,20 @@ impl Env for Machine {
     /// Nothing is cached.
     fn flush(&mut self, _: &CpuState, _: Flush) {}
 
+    fn set_tsc_offset(&mut self, _: u64) {}
+
     fn tsc(&mut self) -> u64 {
         0
     }
-    fn set_tsc_offset(&mut self, _: u64) {}
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.model.cpuid(leaf, subleaf, 0, 1)
     }
 
-    /// Runs on the host's own CPU, in a crate that may use `unsafe`.
-    fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception> {
-        match &mut self.vector {
-            Ok(vector) => vector.run(s, insn, memory),
-            Err(why) => {
-                self.unsupported = Some(why.to_string());
-                Ok(())
-            }
-        }
+    /// Runs on the host's own CPU, in a crate that may use `unsafe`: not here.
+    fn vector(&mut self, _: &mut CpuState, insn: &Insn, _: Option<&mut [u8]>) -> Result<(), Exception> {
+        self.unsupported = Some(format!("{:?} needs a host CPU", insn.form()));
+        Ok(())
     }
 }
 
@@ -192,39 +188,44 @@ impl Interpreter {
     pub fn new(physical_bits: u8) -> Interpreter {
         let machine = Machine {
             memory: Physical(image()),
-            model: cpu_model(physical_bits),
+            model: CpuModel::android(physical_bits, None),
             ports: Vec::new(),
             cr8: 0,
-            vector: Vector::new(),
+            amd: false,
             unsupported: None,
         };
         Interpreter { machine, slot: Slot::new(0) }
     }
 
-    fn one(&mut self, case: &Case) -> Outcome {
-        self.run_from(case, |_| {})
+    /// The same model on AMD's CPUs, which do otherwise what `as_amd` and `Machine::advance` say. The guest's CPU is
+    /// one of Intel's: this is only for the comparison, so that it needs no excuse there.
+    pub fn on_amd(mut self, amd: bool) -> Interpreter {
+        self.machine.amd = amd;
+        self
     }
 
-    /// Runs the case with something changed that a case doesn't say.
-    pub fn run_from(&mut self, case: &Case, change: impl FnOnce(&mut CpuState)) -> Outcome {
-        let mut start = case.state(self.slot.at);
-        change(&mut start);
-        let outcome = self.try_one(case, start);
+    fn one(&mut self, case: &Case) -> Outcome {
+        let outcome = self.try_one(case);
         if outcome.left_its_slot(self.slot.at) {
             (self.machine.memory.0, self.slot) = (image(), Slot::new(0));
         }
         outcome
     }
 
-    fn try_one(&mut self, case: &Case, mut s: CpuState) -> Outcome {
+    fn try_one(&mut self, case: &Case) -> Outcome {
         self.slot.fill(&mut self.machine.memory.0, case);
-        self.machine.unsupported = None;
+        let mut s = case.state(self.slot.at);
+        (self.machine.unsupported, self.machine.cr8) = (None, 0);
         let end = catch_unwind(AssertUnwindSafe(|| self.machine.execute(&mut s))).unwrap_or_else(|panic| {
             let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
-            End::Unsupported(text.unwrap_or_else(|| "a panic".into()))
+            match text {
+                // `step` has no module for the instruction yet.
+                Some(why) if why.starts_with("not implemented: ") => End::Unsupported(why),
+                text => End::Panic(text.unwrap_or_else(|| "with no message".into())),
+            }
         });
         let ports = std::mem::take(&mut self.machine.ports);
-        if matches!(end, End::Shutdown | End::Hang | End::Unsupported(_)) {
+        if matches!(end, End::Shutdown | End::Hang | End::Unsupported(_) | End::Panic(_)) {
             return Outcome::only(end);
         }
         let alone = matches!(end, End::Halt) || case.instructions().iter().any(runs_alone);
@@ -238,13 +239,14 @@ impl Interpreter {
             gs_base: s.seg[seg::GS].base,
             writes: self.slot.writes(&self.machine.memory.0, case),
             ports,
-            system: alone.then(|| Box::new(system(&s))),
+            system: alone.then(|| Box::new(system(&s, self.machine.cr8))),
             fpu: s.fpu,
+            emulated: false,
         }
     }
 }
 
-fn system(s: &CpuState) -> System {
+fn system(s: &CpuState, cr8: u8) -> System {
     let m = &s.msr;
     System {
         cr0: s.cr0,
@@ -257,11 +259,32 @@ fn system(s: &CpuState) -> System {
         tr: s.tr,
         dr: [s.dr[0], s.dr[1], s.dr[2], s.dr[3], s.dr[6], s.dr[7]],
         msrs: [m.star, m.lstar, m.cstar, m.sfmask, m.kernel_gs_base, m.sysenter_cs, m.sysenter_esp, m.sysenter_eip, m.pat],
+        cr8: cr8.into(),
+        data: [seg::DS, seg::ES, seg::FS, seg::GS].map(|n| visible(s.seg[n])),
     }
 }
 
 fn vectored(e: Exception) -> End {
     End::Vector { vector: e.vector, code: e.code, address: e.address }
+}
+
+/// Rewrites an instruction that AMD's CPUs read as another, as an EPYC 9V74 did, to that one for Intel's.
+fn as_amd(mode: Mode, bytes: &mut [u8]) {
+    let (before, rex) = prefixes(mode, bytes);
+    let repeat = before.iter().rev().copied().find(|b| matches!(b, 0xf2 | 0xf3));
+    let (count, at) = (before.len(), before.len() + usize::from(rex.is_some()));
+    match (&bytes[at..], repeat) {
+        // PREFETCHW takes memory only, and UD0 and UD1 have no operand: UD2 (0F 0B) ends as they do.
+        ([0x0f, 0x0d, 0xc0..=0xff, ..] | [0x0f, 0xff | 0xb9, ..], _) => bytes[at + 1] = 0x0b,
+        // The repeat prefix says which value of ZF goes on, not the opcode.
+        ([0xe0 | 0xe1, ..], Some(repeat)) => bytes[at] = 0xe0 | repeat & 1,
+        // NOP is XCHG with rAX, which REX.B makes another register's, and no PAUSE then.
+        ([0x90, ..], Some(_)) if rex.is_some_and(|b| b & 1 != 0) => {
+            // DS means nothing in 64-bit mode.
+            bytes[..count].iter_mut().filter(|b| matches!(b, 0xf2 | 0xf3)).for_each(|b| *b = 0x3e);
+        }
+        _ => {}
+    }
 }
 
 impl Machine {
@@ -277,14 +300,13 @@ impl Machine {
                 s.rip = insn.next_pc();
                 return End::Vector { vector: vector::BP, code: None, address: None };
             }
-            let done = step(s, self, &insn);
+            let done = self.advance(s, &insn);
             if let Some(why) = self.unsupported.take() {
                 return End::Unsupported(why);
             }
             match done {
                 Err(e) => return vectored(e),
                 Ok(Step::Halt) => return End::Halt,
-                Ok(Step::Unsupported) => return End::Unsupported("the interpreter doesn't have it".into()),
                 Ok(_) => {}
             }
             // `int n` went through the IDT by itself, to one of the monitor's stubs.
@@ -299,6 +321,20 @@ impl Machine {
         End::Hang
     }
 
+    /// One instruction, or one iteration of it.
+    fn advance(&mut self, s: &mut CpuState, insn: &Insn) -> Result<Step, Exception> {
+        const REGISTERS: [usize; 3] = [1, 6, 7];
+        let before = REGISTERS.map(|n| s.gpr[n]);
+        let done = step(s, self, insn);
+        // A repeated string instruction with 32-bit addresses writes RCX, RSI and RDI as 32-bit registers. On an EPYC
+        // 9V74 not when it did nothing: a count of 0, or a fault in its first iteration.
+        let repeats = (insn.rep() || insn.repne()) && insn.mem().is_some_and(|m| m.addr_size == 4);
+        if self.amd && repeats && s.code_size() == CodeSize::Bits64 && s.gpr[1] as u32 == before[0] as u32 {
+            REGISTERS.iter().zip(before).for_each(|(&n, value)| s.gpr[n] = value);
+        }
+        done
+    }
+
     /// Fetches and decodes the instruction at RIP.
     fn next(&mut self, s: &CpuState) -> Result<Insn, Exception> {
         let mode = match s.code_size() {
@@ -310,7 +346,10 @@ impl Machine {
         let mut bytes = [0; 15];
         let mut len = self.fetch(s, base.wrapping_add(s.rip), &mut bytes)?;
         loop {
-            match decode(&offered(), mode, &bytes[..len], s.rip) {
+            if self.amd {
+                as_amd(mode, &mut bytes[..len]);
+            }
+            match decode(&Model::ANDROID, mode, &bytes[..len], s.rip) {
                 Ok(insn) => return Ok(insn),
                 Err(Fault::NeedMore) => {
                     let mut more = [0; 15];
@@ -366,5 +405,49 @@ mod tests {
         // `add eax, imm32` with its last byte on a page that isn't there.
         assert_eq!(end("64 user at=2ffc code=05010203"), (vector(14, Some(0x14), Some(0x3000)), 0x2ffc));
         assert_eq!(end("64 user at=8000000000000000 code="), (vector(13, Some(0), None), 1 << 63));
+    }
+    /// Each as an EPYC 9V74 and a Xeon 6975P-C ended it.
+    #[test]
+    fn amds_reading_of_an_instruction_is_its_own() {
+        let mut intel = Interpreter::new(40);
+        let mut amd = Interpreter::new(40).on_amd(true);
+        let mut both = |case: &str| {
+            let case = case.parse().expect("a case");
+            (amd.run_one(&case), intel.run_one(&case))
+        };
+        // xchg r8, rax with F3; nop with REX.B and another opcode
+        let (a, i) = both("64 user code=f34190 rax=1 r8=2");
+        assert_eq!(((a.gpr[0], a.gpr[8]), (i.gpr[0], i.gpr[8])), ((2, 1), (1, 2)));
+        // loope and loopne with each prefix, ZF clear, then set; the last prefix counts.
+        for (code, taken) in [("f2e1", (true, false)), ("f3e0", (false, true)), ("f2e0", (true, true)), ("f3f2e1", (true, false))] {
+            let (a, i) = both(&format!("64 user code={code}10 rcx=2 flags=202"));
+            assert_eq!((a.rip > 0x1410, i.rip > 0x1410), taken, "{code}");
+            let (a, i) = both(&format!("64 user code={code}10 rcx=2 flags=242"));
+            assert_eq!((a.rip < 0x1410, i.rip < 0x1410), taken, "{code}");
+        }
+        // prefetchw with a register; ud0 and ud1 whose ModRM byte is on a page that isn't there
+        let ud = End::Vector { vector: vector::UD, code: None, address: None };
+        let fetch = End::Vector { vector: vector::PF, code: Some(0x14), address: Some(0x3000) };
+        assert_eq!(both("64 user code=0f0dc1").0.end, ud);
+        for code in ["0fff", "0fb9"] {
+            let (a, i) = both(&format!("64 user at=2ffe code={code}"));
+            assert_eq!((a.end, i.end), (ud.clone(), fetch.clone()), "{code}");
+        }
+        // rep stosb with a 32-bit address: 0 times, twice, and with a fault in the first iteration.
+        let registers = |(a, i): (Outcome, Outcome)| ((a.gpr[1], a.gpr[7]), (i.gpr[1], i.gpr[7]));
+        let upper = 0xff << 32;
+        let run = |rcx: u64, rdi: u64| format!("64 user code=67f3aa rcx={:x} rdi={:x}", upper | rcx, upper | rdi);
+        assert_eq!(registers(both(&run(0, 0x4000))), ((upper, upper | 0x4000), (0, 0x4000)));
+        assert_eq!(registers(both(&run(2, 0x4000))), ((0, 0x4002), (0, 0x4002)));
+        assert_eq!(registers(both(&run(2, 0x3000))), ((upper | 2, upper | 0x3000), (2, 0x3000)));
+        assert_eq!(registers(both(&run(2, 0x5fff))), ((1, 0x6000), (1, 0x6000)));
+    }
+
+    #[test]
+    fn a_register_of_the_machine_is_as_new_for_the_next_case() {
+        let mut engine = Interpreter::new(40);
+        engine.machine.cr8 = 5;
+        engine.run_one(&"64 kernel code=90".parse().expect("a case"));
+        assert_eq!(engine.machine.cr8, 0);
     }
 }

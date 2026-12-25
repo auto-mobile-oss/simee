@@ -47,6 +47,10 @@ webpki-roots = { workspace = true, optional = true }
 name = "proxy_bench_tls"
 required-features = ["inspect"]
 
+# `proxy::end`: wakes the threads blocked on a connection being ended, which `shutdown` doesn't on Windows.
+[target.'cfg(windows)'.dependencies]
+sim-winpipe.workspace = true
+
 [dev-dependencies]
 
 [lints]
