@@ -111,7 +111,11 @@ impl Rig {
     }
 
     fn publish(&self, key: &Key, unit: &Unit) -> Result<BlockId, Refused> {
-        self.cache.publish(&self.source(key.frame, !0), key, unit, &self.m)
+        self.publish_from(&self.source(key.frame, !0), key, unit)
+    }
+
+    fn publish_from(&self, source: &Source, key: &Key, unit: &Unit) -> Result<BlockId, Refused> {
+        self.cache.publish(source, key, self.cache.page(key), unit, &self.m)
     }
 
     fn find(&self, key: &Key) -> Option<Block> {
@@ -127,7 +131,11 @@ impl Rig {
     }
 
     fn evict(&self) -> Removed {
-        self.cache.evict(&self.grace.exclusive(None, &|_| ()), &self.m)
+        self.evict_since(self.cache.evictions())
+    }
+
+    fn evict_since(&self, seen: Evictions) -> Removed {
+        self.cache.evict(&self.grace.exclusive(None, &|_| ()), seen, &self.m)
     }
 }
 
@@ -166,12 +174,29 @@ fn a_page_keeps_its_number_and_no_other_gets_it() {
 }
 
 #[test]
-fn a_number_outlives_the_eviction_before_its_block_is_published() {
+fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);
-    let n = r.cache.page(&key(1, 0));
+    let (k, u) = (key(1, 0), unit(16, 0, 5, &[]));
+    let n = r.cache.page(&k);
+    let _ = (r.evict(), r.evict(), r.evict());
+    r.cache.publish(&r.source(k.frame, 1), &k, n, &u, &r.m).expect("room");
+    assert_eq!(r.cache.page(&k), n, "the block compares this one");
+}
+
+#[test]
+fn a_page_has_one_number_at_a_time() {
+    let r = Rig::new(1 << 16);
+    let (k, u) = (key(1, 0), unit(16, 0, 5, &[]));
+    let publish = |n| r.cache.publish(&r.source(k.frame, 1), &k, n, &u, &r.m);
+    let old = r.cache.page(&k);
     let _ = r.evict();
-    r.publish(&key(1, 0), &unit(16, 0, 5, &[])).expect("room");
-    assert_eq!(r.cache.page(&key(1, 0)), n);
+    let new = r.cache.page(&k);
+    assert_ne!(old, new);
+    // vCPUs have the new one in their tables, and would never get past this block's check.
+    assert_eq!(publish(old), Err(Refused::Changed));
+    assert_eq!(publish(None), Err(Refused::Broken), "it compares a number, and there is none");
+    assert!(publish(new).is_ok());
+    assert_eq!(r.cache.page(&k), new);
 }
 
 #[test]
@@ -269,9 +294,11 @@ fn eviction_empties_the_oldest_region_only() {
     }
     let source = r.source(0x1000, !0);
     let more = Key { pc: VA + 0x1000 + 17, ..k(0) };
-    assert_eq!(r.cache.publish(&source, &more, &u(0), &r.m), Err(Refused::Full));
+    let Err(Refused::Full(seen)) = r.publish_from(&source, &more, &u(0)) else { panic!("every region is full") };
 
-    assert!(r.evict().gone().iter().eq(std::iter::once(&(0..4096))));
+    assert!(r.evict_since(seen).gone().iter().eq(std::iter::once(&(0..4096))));
+    // Another vCPU was refused at the same time, and gets its turn now.
+    assert!(r.evict_since(seen).gone().is_empty(), "there is room already");
     assert_eq!(r.find(&k(0)), None);
     for i in 1..16 {
         let at = r.entry(&k(i));
@@ -280,7 +307,7 @@ fn eviction_empties_the_oldest_region_only() {
     }
     assert_eq!(r.cache.watched(0x1000), !1 & 0xffff);
     assert!(!r.cache.link(ids[0], 1, ids[1], &r.m), "an old number is nobody's");
-    assert_eq!(r.cache.publish(&source, &k(0), &u(0), &r.m), Err(Refused::Changed), "its marks are gone");
+    assert_eq!(r.publish_from(&source, &k(0), &u(0)), Err(Refused::Changed), "its marks are gone");
     let id = r.publish(&k(0), &u(0)).expect("room");
     assert_eq!(r.entry(&k(0)), 0);
     // The evicted block's exit to block 1 isn't in that block's list any more: this must not touch new code.
@@ -290,20 +317,93 @@ fn eviction_empties_the_oldest_region_only() {
     assert_eq!(r.m.goes(12), before);
 }
 
+/// A code memory that notes what is done to it, and whether the block can be found by then.
+struct Noted<'a> {
+    r: &'a Rig,
+    key: Key,
+    did: std::cell::RefCell<Vec<(&'static str, bool)>>,
+}
+
+impl Noted<'_> {
+    fn note(&self, what: &'static str) {
+        self.did.borrow_mut().push((what, self.r.find(&self.key).is_some()));
+    }
+}
+
+impl Host for Noted<'_> {
+    fn write(&self, _: u32, _: &[u8]) {
+        self.note("write");
+    }
+    fn patch(&self, _: Patch) {}
+    fn serialize(&self) {
+        self.note("serialize");
+    }
+    fn forget(&self, _: usize) {}
+    fn clear_write_tags(&self, _: usize, _: u64) {}
+    fn poke(&self, _: usize) {}
+}
+
+/// Code goes where other code was: every CPU serializes after it is stored, and before anybody can run it.
+#[test]
+fn new_code_in_a_used_region_is_serialized_before_it_is_found() {
+    let r = Rig::new(1 << 16);
+    let publish = |i: u64| {
+        let key = Key { pc: VA + 0x1000 + i * 64, ..key(1, 0) };
+        let host = Noted { r: &r, key, did: Vec::new().into() };
+        let source = r.source(0x1000, !0);
+        r.cache.publish(&source, &key, r.cache.page(&key), &unit(512, 0, 64, &[]), &host).expect("room");
+        assert!(r.find(&key).is_some());
+        host.did.into_inner()
+    };
+    for i in 0..32 {
+        assert_eq!(publish(i), [("write", false)], "nothing ever ran there");
+    }
+    let _ = r.evict();
+    for i in 32..34 {
+        assert_eq!(publish(i), [("write", false), ("serialize", false)]);
+    }
+}
+
+/// Why a vCPU looks its block up again after a store from inside it, and doesn't ask what the store removed.
+#[test]
+fn a_store_to_a_retired_block_removes_nothing_and_the_block_is_not_found() {
+    let r = Rig::new(1 << 16);
+    let k = |i: u64| key(1 + i % 7, i / 7 * 64);
+    for i in 0..16 {
+        r.publish(&k(i), &unit(1024, 0, 64, &[])).expect("room");
+    }
+    assert!(r.find(&k(0)).is_some());
+    assert_eq!(r.cache.retire(1, &r.m), 1);
+    assert_eq!(r.store(k(0).frame, 1), 0, "a vCPU may still be in it");
+    assert_eq!(r.find(&k(0)), None);
+}
+
+#[test]
+#[should_panic(expected = "watching lines 0x0 of 0x1000")]
+fn watching_nothing_is_a_mistake() {
+    let _ = Rig::new(1 << 16).cache.watch(0x1000, 0);
+}
+
+#[test]
+#[should_panic(expected = "watching lines 0x1 of 0x1040")]
+fn watching_what_is_not_a_page_is_a_mistake() {
+    let _ = Rig::new(1 << 16).cache.watch(0x1040, 1);
+}
+
 #[test]
 fn bytes_written_after_they_were_watched_refuse_the_block() {
     let r = Rig::new(1 << 16);
     let u = unit(16, 0, 5, &[]);
     let source = r.source(0x1000, 1);
     assert_eq!(r.store(0x1000 + 0x40, 1), 0);
-    assert!(r.cache.publish(&source, &key(1, 0), &u, &r.m).is_ok(), "nobody watched that line");
+    assert!(r.publish_from(&source, &key(1, 0), &u).is_ok(), "nobody watched that line");
     let source = r.source(0x2000, 1);
     let _ = r.store(0x2000, 1);
-    assert_eq!(r.cache.publish(&source, &key(2, 0), &u, &r.m), Err(Refused::Changed));
+    assert_eq!(r.publish_from(&source, &key(2, 0), &u), Err(Refused::Changed));
     // The marks are back, but they are another translator's.
     let source_2 = r.source(0x2000, 1);
-    assert_eq!(r.cache.publish(&source, &key(2, 0), &u, &r.m), Err(Refused::Changed));
-    assert!(r.cache.publish(&source_2, &key(2, 0), &u, &r.m).is_ok());
+    assert_eq!(r.publish_from(&source, &key(2, 0), &u), Err(Refused::Changed));
+    assert!(r.publish_from(&source_2, &key(2, 0), &u).is_ok());
 }
 
 #[test]
@@ -328,8 +428,8 @@ fn a_unit_the_cache_cannot_hold_is_refused() {
     }
     assert_eq!(r.publish(&key(1, 0xffe), &good), Err(Refused::Broken), "it goes on in another page");
     let source = r.source(0x1000, 1);
-    assert_eq!(r.cache.publish(&source, &key(1, 0x40), &good, &r.m), Err(Refused::Broken), "not watched");
-    assert_eq!(r.cache.publish(&source, &key(2, 0), &good, &r.m), Err(Refused::Broken), "another page's source");
+    assert_eq!(r.publish_from(&source, &key(1, 0x40), &good), Err(Refused::Broken), "not watched");
+    assert_eq!(r.publish_from(&source, &key(2, 0), &good), Err(Refused::Broken), "another page's source");
     assert!(r.publish(&key(1, 0), &good).is_ok());
     assert!(Cache::new(0xffff, 8, 1).is_none());
 }
@@ -363,7 +463,7 @@ fn a_tag_is_taken_away_before_the_bytes_are_read() {
     let second = r.cache.watch(0x1000, 2).clear(&r.cache, &r.grace, None, &r.m);
     let Err(second) = second.done(&r.cache) else { panic!("the first translator hasn't waited yet") };
     assert_eq!(second.left().collect::<Vec<_>>(), [1]);
-    inside.point();
+    assert_eq!(inside.point(), Polled::GoOn);
     assert!(first.done(&r.cache).is_ok() && second.done(&r.cache).is_ok());
     // Nobody has had a tag since, so nobody has to wait.
     assert!(r.cache.watch(0x1000, 4).clear(&r.cache, &r.grace, None, &r.m).done(&r.cache).is_ok());
@@ -396,13 +496,13 @@ fn a_wait_from_before_a_new_tag_does_not_settle_the_page() {
     let inside = r.grace.enter(1).expect("nobody stops it");
     let Err(first) = translate(1) else { panic!("vCPU 1 may have a store on its way") };
     let _ = r.cache.store(0x1000, 1, &r.m, || ());
-    inside.point();
+    assert_eq!(inside.point(), Polled::GoOn);
     assert!(r.cache.allow_writes(0x1000, || tag.store(true, Relaxed)), "nothing there is code");
     let Err(second) = translate(2) else { panic!("vCPU 1 may have a store on its way, with its new tag") };
     assert!(!tag.load(Relaxed));
     assert!(first.done(&r.cache).is_ok());
     assert!(translate(4).is_err(), "the store may still be on its way");
-    inside.point();
+    assert_eq!(inside.point(), Polled::GoOn);
     assert!(second.done(&r.cache).is_ok() && translate(8).is_ok());
 }
 
@@ -487,7 +587,7 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                             }
                         },
                         Err(e) => {
-                            assert_eq!((e, order.len()), (Refused::Full, 16));
+                            assert_eq!((e, order.len()), (Refused::Full(r.cache.evictions()), 16));
                             let region = order.remove(0);
                             evictions += 1;
                             all_retired += std::mem::take(&mut retired);
@@ -608,7 +708,7 @@ fn no_vcpu_enters_an_old_block() {
         let mut jumps = [None::<u32>; LINES];
         // The value of this vCPU's own last store to each line.
         let mut own = [0u64; LINES];
-        for _ in 0..turns {
+        'turn: for _ in 0..turns {
             let mut l = x.below(LINES as u64) as usize;
             let page = 1 + l / 6;
             let frame = page as u64 * 4096;
@@ -636,16 +736,29 @@ fn no_vcpu_enters_an_old_block() {
                 grace.park(cpu);
                 continue;
             };
-            let poll = |jumps: &mut [Option<u32>; LINES]| {
+            let asked = || m.request[cpu].load(Relaxed) != 0;
+            // Takes its request bits, does what they ask and says so. Whether it may stay. When it still has its jumps, it sometimes
+            // waits a little for another request before it says so, and then for that one's store to be over: a vCPU that didn't look
+            // at the word again would jump to the old block of `l`.
+            let answer = |jumps: &mut [Option<u32>; LINES], x: &mut Mixer, l: usize| {
+                let wait = |done: &dyn Fn() -> bool| (0..5000).any(|_| done() || std::hint::black_box(false));
                 let bits = m.request[cpu].swap(0, Relaxed);
                 if bits & FORGET != 0 {
                     *jumps = [None; LINES];
                 }
-                if bits != 0 {
-                    inside.point();
+                let before = settled[l].load(Relaxed);
+                let again = bits & FORGET == 0 && x.below(4) == 0 && wait(&asked);
+                let polled = inside.point();
+                if again {
+                    wait(&|| settled[l].load(Relaxed) != before);
                 }
+                polled == Polled::GoOn
             };
-            poll(&mut jumps);
+            while asked() {
+                if !answer(&mut jumps, &mut x, l) {
+                    continue 'turn;
+                }
+            }
             // The block it is in.
             let mut now: Option<Block> = None;
             for _ in 0..8 {
@@ -654,10 +767,15 @@ fn no_vcpu_enters_an_old_block() {
                     own[l] = ram[l].fetch_add(1, Relaxed) + 1;
                     fast.fetch_add(1, Relaxed);
                 }
-                let floor = settled[l].load(Acquire).max(own[l]);
-                if m.request[cpu].load(Relaxed) != 0 {
-                    poll(&mut jumps);
+                // The stores it knows of, before each look at its request word. So those count whose wait its own `point` has ended.
+                // Later ones don't: a store that finds its block removed already by another, which still waits, doesn't wait itself.
+                let mut floor = settled[l].load(Acquire).max(own[l]);
+                while asked() {
+                    if !answer(&mut jumps, &mut x, l) {
+                        continue 'turn;
+                    }
                     now = None;
+                    floor = settled[l].load(Acquire).max(own[l]);
                 }
                 // Through the link, if the exit has one. Another page's outer entry is one word in.
                 let linked = now.map(|b| m.goes(b.entry + 8)).filter(|&to| Some(to) != now.map(|b| b.entry + 60));
@@ -685,9 +803,9 @@ fn no_vcpu_enters_an_old_block() {
             u.code[8..12].copy_from_slice(&48u32.to_le_bytes());
             u.code[12..16].copy_from_slice(&(value as u32).to_le_bytes());
             cache.retire(2, &m);
-            if cache.publish(&source, &key(l), &u, &m) == Err(Refused::Full) {
+            if let Err(Refused::Full(seen)) = cache.publish(&source, &key(l), cache.page(&key(l)), &u, &m) {
                 let stopped = grace.exclusive(Some(cpu), &|c| m.poke(c));
-                let _ = cache.evict(&stopped, &m);
+                let _ = cache.evict(&stopped, seen, &m);
                 evictions.fetch_add(1, Relaxed);
             }
         }

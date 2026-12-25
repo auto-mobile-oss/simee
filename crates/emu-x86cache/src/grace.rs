@@ -5,13 +5,32 @@
 //! odd, waits until it is another one. So a vCPU that is outside, because it is halted, on the bus or
 //! waiting itself, is never waited for, and two that wait can't wait for each other.
 //!
+//! # A poll
+//!
+//! A vCPU looks at its request word right after [`Grace::enter`], and at every poll. The same each time:
+//!
+//! ```text
+//! while request.load() != 0 {
+//!     let bits = request.swap(0);
+//!     // do what they ask
+//!     if inside.point() == Polled::Leave { drop(inside); /* park, enter again */ }
+//! }
+//! ```
+//!
+//! - **Bits are taken only with a `point` after them.** Who waits pokes once, after it read the number. If the poke's
+//!   bit is gone and the number stays, nobody asks again, and the wait never ends.
+//! - **It leaves when it is told to.** A poll ends a [`Grace::wait`], but not a [`Grace::exclusive`], which
+//!   doesn't poke again either.
+//! - **It looks again after `point`,** until the word is 0. A request may come between the swap and `point`, from
+//!   somebody whose wait that `point` ends: to forget the jump cache, say. The vCPU may not go on without having seen it.
+//!
 //! # Orderings
 //!
 //! Both sides store, then load what the other one stores ("store buffering", SDM 9.2.3.4), and one of them has to
 //! see the other:
 //!
-//! - a vCPU stores its number in [`Grace::enter`], then loads `stop`, its request word, and in translated
-//!   code its TLB's tags and its jump cache;
+//! - a vCPU stores its number in [`Grace::enter`] and [`Inside::point`], then loads `stop`, its request word, and in
+//!   translated code its TLB's tags and its jump cache;
 //! - who waits has stored `stop`, a request bit, or an empty tag, then loads the numbers.
 //!
 //! So there is a sequentially consistent fence between the store and the load on both sides. If the waiter's fence
@@ -61,6 +80,16 @@ pub struct Inside<'a> {
     cpu: usize,
 }
 
+/// What a vCPU does after [`Inside::point`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "an exclusive step waits for ever for a vCPU that doesn't leave"]
+pub enum Polled {
+    /// Look at the request word again, and go on once it is 0.
+    GoOn,
+    /// An exclusive step waits: drop the [`Inside`] now, then [`Grace::park`].
+    Leave,
+}
+
 /// The vCPUs that were in translated code when it was made, and haven't polled or left since.
 #[derive(Debug)]
 #[must_use = "nothing has waited yet"]
@@ -106,8 +135,8 @@ impl Grace {
 
     /// `None` while an exclusive step waits or runs: [`Grace::park`], then try again.
     ///
-    /// Once inside, the vCPU looks at its request word before it runs anything. Whoever takes bits out of
-    /// that word says [`Inside::point`], or leaves, after it took them: a waiter pokes once.
+    /// Once inside, the vCPU looks at its request word before it runs anything, as at a poll: whenever it has taken bits
+    /// out of that word it says [`Inside::point`], or leaves.
     ///
     /// # Panics
     /// When `cpu` is inside already.
@@ -166,12 +195,14 @@ impl Grace {
         Waiting { grace: self, left: Vec::new() }
     }
 
-    /// Returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's request word.
+    /// Returns when every other vCPU has been outside, or polled, since the call. `poke` sets a vCPU's request word. It is
+    /// called once for each vCPU that is waited for.
     pub fn wait(&self, cpu: Option<usize>, poke: &dyn Fn(usize)) {
         self.start(cpu).wait(poke);
     }
 
-    /// Returns when every other vCPU is outside, and stays there. `cpu` as for [`Grace::start`].
+    /// Returns when every other vCPU is outside, and stays there. `cpu` as for [`Grace::start`]. `poke` is called once for
+    /// each that is inside. Its next [`Inside::point`] tells it to leave.
     pub fn exclusive(&self, cpu: Option<usize>, poke: &dyn Fn(usize)) -> Exclusive<'_> {
         let mut claim = self.claim(cpu);
         let mut lock = self.lock();
@@ -252,9 +283,12 @@ impl Inside<'_> {
         self.cpu
     }
 
-    /// A poll was taken. Blocks found before it may be gone.
-    pub fn point(&self) {
+    /// A poll was taken, and what the request bits asked for is done. Blocks found before it may be gone. Afterwards the vCPU
+    /// leaves, if it is told to, or looks at its request word again: see the module's "A poll".
+    pub fn point(&self) -> Polled {
         self.grace.moved(self.cpu, 2);
+        // After the fence. Whoever found this poke's bit gets the answer that goes with it: `stop` was stored before the poke.
+        if self.grace.stop.load(Relaxed) { Polled::Leave } else { Polled::GoOn }
     }
 }
 
@@ -271,7 +305,7 @@ impl Waiting<'_> {
         self.left.is_empty()
     }
 
-    /// The vCPUs still waited for.
+    /// The vCPUs still waited for. Who calls [`Waiting::done`] instead of [`Waiting::wait`] pokes each of them, once.
     pub fn left(&self) -> impl Iterator<Item = usize> {
         self.left.iter().map(|&(c, _)| c)
     }
@@ -376,7 +410,7 @@ mod tests {
         let one = g.enter(1).expect("no step");
         let mut w = g.start(Some(0));
         assert_eq!((w.done(), w.left().collect::<Vec<_>>()), (false, vec![1]));
-        one.point();
+        assert_eq!(one.point(), Polled::GoOn);
         assert!(w.done(), "it polled");
         let mut w = g.start(Some(0));
         drop(one);
@@ -394,6 +428,22 @@ mod tests {
         drop(step);
         g.park(1);
         assert!(g.enter(1).is_some() && g.enter(0).is_some());
+    }
+
+    #[test]
+    fn a_poll_tells_a_vcpu_to_leave_for_an_exclusive_step() {
+        let g = Grace::new(2);
+        let inside = g.enter(0).expect("no step");
+        let mut c = g.claim(Some(1));
+        assert!(c.take(&g.lock(), true));
+        c.look();
+        assert_eq!(c.left, [0]);
+        assert_eq!(inside.point(), Polled::Leave);
+        assert!(!c.done(), "it is still inside");
+        drop(inside);
+        assert!(c.done());
+        drop(c);
+        assert_eq!(g.enter(0).expect("the step is over").point(), Polled::GoOn);
     }
 
     #[test]
@@ -441,6 +491,24 @@ mod tests {
         assert_eq!(both_missed(vcpu, waiter), 0, "vCPUs used it after the wait");
     }
 
+    /// The same, with a vCPU that is inside all the time, and polls: its look at the request word comes after `point`.
+    #[test]
+    fn a_wait_that_a_poll_ends_asked_for_nothing_the_vcpu_misses() {
+        let g = Grace::new(1);
+        let asked: Vec<AtomicBool> = (0..ROUNDS).map(|_| AtomicBool::new(false)).collect();
+        let inside = g.enter(0).expect("no step");
+        let vcpu = |i: usize| {
+            assert_eq!(inside.point(), Polled::GoOn);
+            (asked[i].load(Relaxed), ())
+        };
+        // Its number says how many polls there were.
+        let waiter = |i: usize| {
+            asked[i].store(true, Relaxed);
+            (g.start(None).left[0].1 > 2 * i as u64 + 1, ())
+        };
+        assert_eq!(both_missed(vcpu, waiter), 0, "a poll ended a wait, and the vCPU missed what it was for");
+    }
+
     #[test]
     fn who_enters_during_an_exclusive_step_is_seen_or_kept_out() {
         let g = Grace::new(1);
@@ -467,10 +535,12 @@ mod tests {
         let requests: Vec<AtomicBool> = (0..CPUS).map(|_| AtomicBool::new(false)).collect();
         let (tag, value) = (AtomicBool::new(false), AtomicU64::new(0));
         let (inside, writers) = (AtomicU32::new(0), Mutex::new(()));
+        let through = AtomicUsize::new(0);
         let poke = |c: usize| requests[c].store(true, Relaxed);
         std::thread::scope(|s| {
             for cpu in 0..CPUS {
                 let (g, requests, tag, value, inside, writers, poke) = (&g, &requests, &tag, &value, &inside, &writers, &poke);
+                let through = &through;
                 s.spawn(move || {
                     for turn in 0..turns {
                         match (turn + cpu * 7) % 50 {
@@ -494,18 +564,23 @@ mod tests {
                                     continue;
                                 };
                                 inside.fetch_add(1, SeqCst);
-                                for _ in 0..turn % 9 {
+                                // The first vCPU sometimes stays until it is told to leave, however often it is poked.
+                                let stays = cpu == 0 && turn % 50 == 25;
+                                let mut n = 0;
+                                while n < turn % 9 || stays && through.load(Relaxed) < CPUS - 1 {
+                                    n += 1;
                                     if tag.load(Relaxed) {
                                         value.fetch_add(1, Relaxed);
                                     }
-                                    if requests[cpu].swap(false, Relaxed) {
-                                        here.point();
+                                    if requests[cpu].swap(false, Relaxed) && here.point() == Polled::Leave {
+                                        break;
                                     }
                                 }
                                 inside.fetch_sub(1, SeqCst);
                             }
                         }
                     }
+                    through.fetch_add(1, Relaxed);
                 });
             }
         });

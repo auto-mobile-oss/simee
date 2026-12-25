@@ -7,21 +7,29 @@
 //!
 //! ```text
 //! let Some(inside) = grace.enter(cpu) else { grace.park(cpu); continue };
-//! // take the request bits, and do what they ask: forget the jump cache and the return stack
+//! // Here, and at every poll in translated code:
+//! while request.load() != 0 {
+//!     let bits = request.swap(0);
+//!     // do what they ask: forget the jump cache and the return stack
+//!     if inside.point() == Polled::Leave { drop(inside); /* and start over */ }
+//! }
 //! match cache.find(&inside, &key) {
 //!     Some(block) => // link the exit it came from, run, and keep `inside` until it is out again
 //!     None => {
 //!         drop(inside);
+//!         let page = cache.page(&key);
 //!         let source = cache.watch(frame, lines).clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
-//!         // read the bytes, generate
-//!         match cache.publish(&source, &key, &unit, host) {
+//!         // read the bytes, generate, with the page's number
+//!         match cache.publish(&source, &key, page, &unit, host) {
 //!             Ok(_) => // once more
-//!             Err(Refused::Full) => // evict, with grace.exclusive(..), and publish again
+//!             Err(Refused::Full(seen)) => // cache.evict(&grace.exclusive(..), seen, host), and publish again
 //!             Err(_) => // interpret an instruction
 //!         }
 //!     }
 //! }
 //! ```
+//!
+//! `point` belongs after every swap, and the look at the word after every `point`: the `grace` module's "A poll" says why.
 
 mod books;
 mod cache;
@@ -30,10 +38,10 @@ mod host;
 mod lines;
 mod table;
 
-pub use cache::{Block, BlockId, Cache, PageId, Refused, Removed, Settling, Source, Watched};
+pub use cache::{Block, BlockId, Cache, Evictions, PageId, Refused, Removed, Settling, Source, Watched};
 #[cfg(feature = "tear")]
 pub use grace::Claim;
-pub use grace::{Exclusive, Grace, Inside, Waiting};
+pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};
 pub use host::{Host, Patch};
 
 #[cfg(test)]

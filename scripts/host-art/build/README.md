@@ -33,9 +33,23 @@ interprets only (switch interpreter: no JIT, no nterp). On Linux, `HOST_ART_CFLA
 builds the same: Hello and framework-smoke.sh give the same results as without it (19 of 20
 calls), the heap above 4 GB. Next: nterp, then the JIT, add the base.
 
-layoutlib-runtime 16.0.1 registers Parcel's natives as plain JNI: framework-smoke.sh needs
-`SIMEE_HOST_ART_PLAIN_JNI=<the graphics list>,android.os.Parcel` for Parcel to read back what it
-wrote (15.0.1's are real @CriticalNative).
+macOS arm64 differs from what ART assumes in two more places a wrong answer hides in:
+
+- Native stack arguments (`patches/art.darwin-stack-args.patch`): Apple packs them by their own
+  size, AAPCS64 gives each eight bytes. The generic JNI frame followed AAPCS64, so a native with
+  two or more small arguments past the eighth read garbage: `Bitmap.getPixels` got `height` 0 and
+  left the array as it was, `Deflater.deflate` returned 2 bytes that didn't inflate. The patch
+  covers the interpreter's path (the generic JNI trampoline); the compiled JNI stubs and
+  `@CriticalNative` calls from compiled code need the same before the JIT is on.
+- Futex timeouts (`shims/darwin/linux/futex.h`): `os_sync_wait_on_address_with_timeout` takes
+  nanoseconds whatever its clock. In ticks, every timed wait ended 42 times too early.
+
+`smoke/Hello.java` checks both.
+
+layoutlib-runtime 16.0.1 registers Parcel's natives as plain JNI, 15.0.1 as real @CriticalNative.
+`lib.sh` tries both and keeps the one that reads back what it wrote. The macOS library has none
+for Parcel, Binder and MessageQueue, and 16.0.1 has none for Trace and Process on either host:
+`lib.sh` builds simee's own (`scripts/host-art/natives`) for those that are missing.
 
 Soong flags that matter at run time: `-ftrivial-auto-var-init=zero` (ART 16's `InlinedVector`
 leaves its size to it; without it reflection asks for gigabytes) and `-DUSE_D8_DESUGAR=1`
@@ -47,4 +61,15 @@ system image involved. `scripts/host-art/framework-smoke.sh <dir>/out ...` takes
 with the API 36 image's framework and layoutlib-runtime 16.0.1's `libandroid_runtime` (16.2.x
 expects newer framework fields) and fonts, 51,049 of 51,466 framework classes initialize and 19
 of its 20 API calls work (Log, Parcel with the setting below, Matrix, Path, Bitmap, Canvas, Paint text; SQLite
-doesn't yet), which R8's host ART 15 couldn't run. macOS arm64 is in progress (#4514).
+doesn't yet), which R8's host ART 15 couldn't run.
+
+On macOS arm64 (2026-12-24, layoutlib-runtime 16.0.1's mac-arm library, the API 36 image):
+`smoke/smoke.sh` passes, 51,188 of 51,467 framework classes initialize and all 26 of
+framework-smoke.sh's calls work, `Bitmap.getPixels`, SQLite, text, a Bundle through a Parcel and a
+HandlerThread among them. A clean build takes about 2.5 minutes with 8 jobs on Apple silicon.
+
+Known problem on macOS (#5012): with fonts loaded and several threads printing uncaught exceptions
+during the class pass, ART aborts in `NativeConverter.encode` (a `char[]` argument read as a
+`byte[]`), and not with other heap limits (`-XX:HeapMinFree=512k -XX:HeapMaxFree=1m`). The two fixes
+above don't change it. With simee's natives nothing throws there, so the smoke doesn't reach it. Its
+cause isn't known.

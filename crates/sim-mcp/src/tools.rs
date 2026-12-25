@@ -139,6 +139,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "hit_test",
     // Waits up to 60 s, and its first read may start the reader as observe does (#4768).
     "wait_for",
+    // A path through an app, and up to an hour of pressing (#4035).
+    "navigate_to",
+    "explore",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
     // Looks through a long share sheet a swipe at a time (#4100).
