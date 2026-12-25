@@ -23,9 +23,9 @@ pub(crate) fn is_one(insn: &Insn, raw: &Raw) -> bool {
         (1, 0xae) => matches!(insn.op(), Op::Ldmxcsr | Op::Stmxcsr),
         // What is left among these are the extensions with 0F B6 and its kind, and `movnti`.
         (1, byte) => matches!(byte, 0x10..=0x17 | 0x28..=0x2f | 0x50..=0x7f | 0xc2 | 0xc4..=0xc6 | 0xd0..=0xfe),
-        // `crc32`
-        (2, byte) => byte < 0xf0,
-        _ => true,
+        // SSSE3 to SSE4.2. `invept`, `invvpid` and `invpcid` come after them, and `movbe` and `crc32`.
+        (2, byte) => byte <= 0x41,
+        (_, byte) => byte <= 0x63,
     }
 }
 
@@ -97,8 +97,9 @@ impl Shape {
         if has(0xf2) && has(0xf3) {
             return None;
         }
-        let mxcsr = matches!(insn.op(), Op::Ldmxcsr | Op::Stmxcsr);
-        let (mut xmm, mut mmx) = (mxcsr, false);
+        // SSE's without an XMM register, too: cvtps2pi mm0, [rax].
+        use Op::{Cvtpd2pi, Cvtps2pi, Cvttpd2pi, Cvttps2pi, Ldmxcsr, Stmxcsr};
+        let (mut xmm, mut mmx) = (matches!(insn.op(), Ldmxcsr | Stmxcsr | Cvtps2pi | Cvttps2pi | Cvtpd2pi | Cvttpd2pi), false);
         for (n, operand) in insn.operands().enumerate() {
             let Of::Reg(r) = operand else { continue };
             xmm |= r.is_xmm();
@@ -125,7 +126,7 @@ impl Shape {
         self.imm = u8::from(opcode.map == 3 || opcode.map == 1 && matches!(opcode.byte, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6));
         // An MMX instruction raises what an x87 one left pending (SDM 1, 9.5).
         self.traps = mmx || calculates(raw) || insn.mem().is_some_and(|m| m.size == 16) && must_align(insn.op());
-        Some(!mxcsr && matches!(insn.operand(0), Some(Of::Mem(_))) || insn.op() == Op::Stmxcsr)
+        Some(insn.op() != Op::Ldmxcsr && matches!(insn.operand(0), Some(Of::Mem(_))))
     }
 }
 
