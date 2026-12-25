@@ -142,11 +142,36 @@ fn a_case_that_breaks_the_machine_leaves_the_next_one_alone() {
     assert_eq!(system("64 kernel code=0f01f8 gsbase=4000").gs_base, 0x5100);
 }
 
+/// What decides on this host which instructions KVM has to run itself, for a log.
+fn host() -> String {
+    let read = |path: &str| std::fs::read_to_string(path).map_or_else(|_| "none".into(), |s| s.trim().to_string());
+    let info = read("/proc/cpuinfo");
+    let flags: Vec<&str> = info.lines().find(|l| l.starts_with("flags")).unwrap_or_default().split_whitespace().collect();
+    // With SVM's decode assists an exit names the register of a MOV to a control register (APM 3, CPUID Fn8000_000A EDX bit 7).
+    let has = ["hypervisor", "svm", "npt", "nrip_save", "decodeassists", "vmx"].map(|f| format!("{f} {}", flags.contains(&f)));
+    let of = |module: &str, name: &str| format!("{module}.{name} {}", read(&format!("/sys/module/{module}/parameters/{name}")));
+    let set = [("kvm_amd", "npt"), ("kvm_amd", "nested"), ("kvm_intel", "ept"), ("kvm_intel", "unrestricted_guest")];
+    let set = set.map(|(module, name)| of(module, name));
+    format!("{}, Linux {}: {}; {}", host_cpu(), read("/proc/sys/kernel/osrelease"), has.join(", "), set.join(", "))
+}
+
 /// The monitor saves the x87 and SSE state and the bases of FS and GS whatever a case left in CR0 and CR4, and shows those as they
-/// were left.
+/// were left. On some hosts KVM runs a MOV to CR0 or CR4 itself: that isn't the CPU's answer, so it isn't compared.
 #[test]
 fn a_case_may_leave_any_cr0_and_cr4() {
     let Some(mut kvm) = kvm() else { return };
+    println!("{}", host());
+    // The least and the most instructions that KVM counts in runs of the same case.
+    let counted = |kvm: &mut Kvm, case: &Case| {
+        let runs: Vec<u64> = (0..5).map(|_| kvm.alone(case).1.map_or(0, |c| c.emulated)).collect();
+        (runs.iter().copied().min().unwrap(), runs.into_iter().max().unwrap())
+    };
+    // nop; mov rax, cr0; mov rax, cr4; mov cr0, rax; mov cr4, rcx
+    let [nop, ..] = ["90", "0f20c0", "0f20e0", "0f22c0", "0f22e1"].map(|code| {
+        let n = counted(&mut kvm, &format!("64 kernel code={code} rax={CR0:x} rcx={CR4:x}").parse().unwrap());
+        println!("{code}: {} to {} instructions emulated", n.0, n.1);
+        n.0
+    });
     let mut interpreter = Interpreter::new(kvm.physical_bits).on_amd(is_amd());
     let state = "ftw=81 st0=0100000000000080ff3f xmm0=0102030405060708090a0b0c0d0e0f10 xmm15=112233445566778899aabbccddeeff00 fsbase=4123 gsbase=5123";
     let (usual, fxsr, bases) = (CR4, cr4::OSFXSR, cr4::FSGSBASE);
@@ -163,9 +188,16 @@ fn a_case_may_leave_any_cr0_and_cr4() {
         // mov cr4, rcx; mov cr0, rax
         let case: Case = format!("64 kernel code=0f22e10f22c0 rax={cr0:x} rcx={cr4:x} {state}").parse().unwrap();
         let (real, ours) = (kvm.run_one(&case), interpreter.run_one(&case));
-        assert_eq!((&real.end, real.emulated), (&vector(3, None, None), false), "{case}");
+        assert_eq!(real.end, vector(3, None, None), "{case}");
         assert_eq!(real.system.as_ref().map(|s| (s.cr0, s.cr4)), Some((cr0, cr4)), "{case}");
         assert_eq!((real.fpu.0[160..176].to_vec(), real.fs_base, real.gs_base), (case.fpu.0[160..176].to_vec(), 0x4123, 0x5123), "{case}");
+        if real.emulated {
+            // What KVM does for an instruction of the case it does each time. Else the mark is wrong.
+            let (least, most) = counted(&mut kvm, &case);
+            println!("not compared, {least} to {most} instructions emulated: {case}");
+            assert!(least > nop, "marked, but only at times emulated: {least} to {most}, a nop {nop}: {case}\n{}", host());
+            continue;
+        }
         assert_eq!(compare(&case, &real, &ours).iter().map(ToString::to_string).collect::<Vec<_>>(), Vec::<String>::new(), "{case}");
     }
 }
