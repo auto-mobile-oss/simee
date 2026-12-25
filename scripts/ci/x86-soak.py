@@ -747,9 +747,10 @@ class Soak:
 
     def run(self):
         """True if at least one boot completed."""
-        subprocess.run([self.adb_bin, "start-server"], check=True, timeout=60)
         if not self.provision():
             return False
+        # An SDK without adb gets it with the image.
+        subprocess.run([self.adb_bin, "start-server"], check=True, timeout=60)
         self.start_clock()
         self.write_run()
         threading.Thread(target=self.beside, daemon=True).start()
