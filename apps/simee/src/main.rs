@@ -1054,9 +1054,12 @@ enum Cmd {
         /// iOS: `app` delivers an https link to --bundle-id as a universal link (its domain approved first), `auto` as the system routes it.
         #[arg(long)]
         route: Option<String>,
-        /// iOS: the app a `--route app` link is for.
+        /// The app the link is for: Android opens it there, past any app chooser; iOS with `--route app`.
         #[arg(long)]
         bundle_id: Option<String>,
+        /// iOS: press Open when the system asks "Open in ...?".
+        #[arg(long)]
+        accept_prompt: bool,
     },
     /// Android: send an intent (am start, broadcast or startservice).
     Intent {
@@ -4567,8 +4570,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::OpenUrl { device, url, route, bundle_id } => {
+        Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
             let mut p = json!({"device": device, "url": url});
+            if accept_prompt {
+                p["accept_prompt"] = json!(true);
+            }
             for (k, v) in [("route", route), ("bundle_id", bundle_id)] {
                 if let Some(v) = v {
                     p[k] = json!(v);

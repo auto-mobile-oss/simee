@@ -1657,7 +1657,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start` VIEW)"),
+    (
+        "open_url",
+        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
+        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
+    ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
@@ -2958,11 +2962,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "system_alert",
         "device, press?(accept|deny|<label>), backend?(auto|native|stock); iOS: set?",
-        "The system alert on top of the screen (Android: an ANR or crash dialog, a runtime permission prompt, any AlertDialog; iOS: a permission or paste prompt, an app's own alert), \
-         and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|paste|other), \
+        "The system alert on top of the screen (Android: an ANR or crash dialog, a runtime permission prompt, the app chooser, any AlertDialog; iOS: a permission or paste prompt, an app's own alert), \
+         and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|paste|chooser|other), \
          title, message, buttons: [{label, kind(allow|allow_once|deny|other), window, key, id, bounds}], window, process, \
          system_process}}. press is accept (the first allow button, else the first allow-once one), deny (the first deny one), or a \
-         button's label matched whole, ignoring case; the result adds {pressed: the button, via}. A crash dialog has only a \
+         button's label matched whole, ignoring case; the result adds {pressed: the button, via}. An app chooser's buttons are its apps, then \
+         Just once (accept) and Always once an app is chosen. A crash dialog has only a \
          close button, which accept and deny both press. An ANR of a system process (System UI, the launcher, the phone), or of one \
          the frame doesn't name, is answered with Wait only: accept, deny and `Wait` press it, and a label that names Close app or \
          App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that \
@@ -6661,6 +6666,17 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let result = crate::focus_navigate::call(s, platform, &udid, p);
             note_input(s, platform, &udid, method, result)
         }
+        // iOS's "Open in <app>?" (#4472): the URL is opened, then the prompt read and answered.
+        "open_url" if crate::params::opt_bool(p, "accept_prompt")?.unwrap_or(false) && resolve(s, p)?.0 == Platform::Ios => {
+            let (platform, udid) = resolve(s, p)?;
+            let udid = ios_state_id(s, platform, &udid)?;
+            let mut asked = p.clone();
+            asked["device"] = json!(udid);
+            let mut opened = crate::ios::call(&mut s.ios, method, &asked)?;
+            s.observe.ios.use_set(s.ios.set()?);
+            opened["prompt"] = json!(crate::system_alert_ios::accept_open_in(s, &udid)?);
+            Ok(opened)
+        }
         // The system alert on top of the screen (#3433): the UI reader's frames, or `uiautomator dump`.
         m if crate::system_alert::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
@@ -6669,7 +6685,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
             }
-            let result = crate::system_alert::call(s, platform, &udid, m, p);
+            let result = crate::system_alert::call(s, platform, &udid, m, p, dispatch_method);
             note_input(s, platform, &udid, m, result)
         }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.

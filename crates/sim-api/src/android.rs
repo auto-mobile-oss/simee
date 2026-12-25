@@ -427,7 +427,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         _ => {
             let url = url_param(p)?;
             let adb = d.adb(android)?;
-            adb.open_url(url)?;
+            adb.open_url(url, str_param(p, "bundle_id"))?;
             // The app that received the URL (#3135): the resumed activity's package, read once
             // with no wait (`am start` returns once the activity is started). Reads that fail or
             // find nothing resumed name no app; the URL was opened either way.
@@ -4904,6 +4904,8 @@ mod tests {
         assert_eq!(opened, json!({"url": "https://example.com/", "app": "com.android.chrome"}));
         let reads = adb.calls().iter().filter(|c| c.contains("topResumedActivity=")).count();
         assert_eq!(reads, 1, "no wait: one read after the open");
+        run(&mut s, "open_url", json!({"url": "https://example.com/", "bundle_id": "com.example.app"})).expect("in one app");
+        assert!(adb.calls().iter().any(|c| c.ends_with("-d 'https://example.com/' -p 'com.example.app'")), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 
