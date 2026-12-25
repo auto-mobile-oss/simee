@@ -21,7 +21,7 @@ got=$("$here/../run.sh" "$art" -cp "$tmp/classes.dex" Hello 2>"$tmp/err") || {
 echo "$got"
 # The French line groups with U+202F, so the pattern skips over the separators.
 for want in '^hello from simee-built host ART .* 100 ' '^1.*234.*567,89$' '^deflate round trip ok$' '^wait ok$' \
-  '^time zones ok$' '^large arrays ok$' '^cpu time ok$' '^security ok$' '^files and sockets ok$' '^faults ok$' '^method handles ok$'; do
+  '^time zones ok$' '^large arrays ok$' '^cpu time ok$' '^security ok$' '^files and sockets ok$' '^faults ok$' '^method handles ok$' '^xml ok$'; do
   grep -q "$want" <<<"$got" || {
     echo "smoke.sh: no line matches '$want'" >&2
     exit 1

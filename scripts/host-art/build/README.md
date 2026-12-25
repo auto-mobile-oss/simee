@@ -13,8 +13,8 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   itself (operator_out sources, mterp, `asm_defines.h`, aconfig flag headers, which read false).
 - `overrides.json`: what Soong decides in Go (global flags, ART's `art.go` flags, codegen arches),
   modules taken from the system (libcap on Linux), dropped, or extended.
-- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp, ICU4J, conscrypt
-  and Bouncy Castle in one dex jar), the way Soong compiles core-all: javac with
+- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp, ICU4J, conscrypt,
+  Bouncy Castle and Apache XML in one dex jar), the way Soong compiles core-all: javac with
   `--patch-module java.base`, then D8 (R8 9.6.3, sha256-checked: the tag's own D8 can't read
   Java 21 class files). aconfig flags compile as `Flags` classes that read false, like the C
   headers. On macOS, `OsConstants` gets that system's numbers instead of Linux's. Lays out the

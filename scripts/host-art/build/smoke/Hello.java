@@ -36,6 +36,14 @@ public class Hello {
     in.setInput(packed, 7, n);
     int got = in.inflate(back);
     System.out.println("deflate " + (java.util.Arrays.equals(text, back) ? "round trip ok" : "WRONG: " + n + " bytes, " + got + " back"));
+    // Apache XML: an identity transform, whose output needs the serializer's property files, and XPath.
+    java.io.StringWriter xml = new java.io.StringWriter();
+    org.w3c.dom.Document doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        .parse(new java.io.ByteArrayInputStream("<a><b c='1'>x &amp; y</b></a>".getBytes("UTF-8")));
+    javax.xml.transform.TransformerFactory.newInstance().newTransformer().transform(
+        new javax.xml.transform.dom.DOMSource(doc), new javax.xml.transform.stream.StreamResult(xml));
+    String c = javax.xml.xpath.XPathFactory.newInstance().newXPath().evaluate("/a/b/@c", doc);
+    System.out.println("xml " + (xml.toString().endsWith("<a><b c=\"1\">x &amp; y</b></a>") && c.equals("1") ? "ok" : "WRONG: " + xml + " " + c));
     // libcore's own zone data, java.time's rules and ICU's, each from the time zone files.
     java.util.TimeZone ny = java.util.TimeZone.getTimeZone("America/New_York");
     String zones = ny.getOffset(1766620800000L) / 3600000 + " " + java.time.ZonedDateTime.of(2026, 7, 1, 12, 0, 0, 0, java.time.ZoneId.of("Europe/Paris"))
