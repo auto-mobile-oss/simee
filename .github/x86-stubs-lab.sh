@@ -29,5 +29,5 @@ for _ in 1 2 3 4 5 6 7 8 9; do
     done
   done
 done
-kernel EMU_X86_COUNT=1
+kernel EMU_X86_COUNT=1 EMU_X86_LAB=1
 [ -z "${failed:-}" ]

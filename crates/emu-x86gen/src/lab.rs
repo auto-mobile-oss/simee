@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use crate::alu::Kind;
 use crate::emit::{Address, Rm};
@@ -37,6 +37,8 @@ pub(crate) struct Record {
     length: u32,
 }
 
+/// A record of every block, which is too many for Android: its emulator has 15 s to end.
+static WANTED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("EMU_X86_LAB").is_some());
 static ALL: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 
 impl Gen<'_> {
@@ -49,7 +51,7 @@ impl Gen<'_> {
     }
 
     pub fn lab_block(&mut self, block: &[Decoded]) {
-        if !self.host.count {
+        if !self.host.count || !*WANTED {
             return;
         }
         let ran: &'static [AtomicU64; 2] = Box::leak(Box::default());
