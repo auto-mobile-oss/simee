@@ -3,9 +3,9 @@
 //! the iOS ones `ios.rs`'s.
 
 use serde_json::{Value, json};
-use sim_core::startup::{Compile, Extras, Kind, Summary, summarize};
+use sim_core::startup::{Kind, Summary, summarize};
 
-use crate::params::{need_str, opt_bool, opt_u64, str_param};
+use crate::params::{need_str, opt_u64, str_param};
 
 /// How many starts one call times at most: a cold start takes seconds.
 pub(crate) const MAX_RUNS: u64 = 50;
@@ -20,16 +20,6 @@ pub(crate) fn options(p: &Value) -> Result<(&str, Kind, usize), String> {
         return Err(format!("`runs` is 1 to {MAX_RUNS}, not {runs}"));
     }
     Ok((package, kind, runs as usize))
-}
-
-/// What only Android's starts take: `compile`, `drop_caches` (cold starts only) and `fully_drawn`.
-pub(crate) fn extras(p: &Value, kind: Kind) -> Result<Extras, String> {
-    let compile = str_param(p, "compile").map(Compile::parse).transpose()?;
-    let drop_caches = opt_bool(p, "drop_caches")?.unwrap_or(false);
-    if drop_caches && kind != Kind::Cold {
-        return Err(format!("`drop_caches` is for cold starts, not {}: the others start an app whose process is in memory", kind.name()));
-    }
-    Ok(Extras { compile, drop_caches, fully_drawn: opt_bool(p, "fully_drawn")?.unwrap_or(false) })
 }
 
 /// The answer: the summary of `samples_ms` under the `method` that measured them.
@@ -51,16 +41,6 @@ mod tests {
         assert_eq!(options(&p), Ok(("com.example.app", Kind::Cold, 5)));
         let p = json!({"bundle_id": "a.b", "kind": "hot", "runs": 3});
         assert_eq!(options(&p), Ok(("a.b", Kind::Hot, 3)));
-    }
-
-    #[test]
-    fn extras_are_off_unless_asked_for_and_a_cache_drop_is_for_cold_starts() {
-        assert_eq!(extras(&json!({}), Kind::Hot), Ok(Extras::default()));
-        let p = json!({"compile": "speed-profile", "drop_caches": true, "fully_drawn": true});
-        let all = Extras { compile: Some(Compile::SpeedProfile), drop_caches: true, fully_drawn: true };
-        assert_eq!(extras(&p, Kind::Cold), Ok(all));
-        assert!(extras(&p, Kind::Warm).expect_err("warm").contains("cold starts, not warm"));
-        assert!(extras(&json!({"compile": "fast"}), Kind::Cold).expect_err("mode").contains("speed-profile"));
     }
 
     #[test]

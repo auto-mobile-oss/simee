@@ -1169,15 +1169,6 @@ enum Cmd {
         kind: String,
         #[arg(long, default_value_t = 5)]
         runs: u64,
-        /// Android: compile the app first (speed-profile, speed or verify). It stays so compiled.
-        #[arg(long)]
-        compile: Option<String>,
-        /// Android: drop the page cache before each cold start (needs root).
-        #[arg(long)]
-        drop_caches: bool,
-        /// Android: also the time until the app called `reportFullyDrawn`.
-        #[arg(long)]
-        fully_drawn: bool,
     },
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
     Apps {
@@ -4456,17 +4447,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::StartupTime { device, bundle_id, kind, runs, compile, drop_caches, fully_drawn } => {
-            let mut params = json!({"device": device, "bundle_id": bundle_id, "kind": kind, "runs": runs});
-            if let Some(mode) = compile {
-                params["compile"] = json!(mode);
-            }
-            for (key, on) in [("drop_caches", drop_caches), ("fully_drawn", fully_drawn)] {
-                if on {
-                    params[key] = json!(true);
-                }
-            }
-            let r = call("startup_time", params)?;
+        Cmd::StartupTime { device, bundle_id, kind, runs } => {
+            let r = call("startup_time", json!({"device": device, "bundle_id": bundle_id, "kind": kind, "runs": runs}))?;
             writeln!(
                 out,
                 "{} start of {bundle_id}: median {} ms, p90 {} ms over {} runs",
@@ -4474,12 +4456,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 tenths(&r["median_ms"]),
                 tenths(&r["p90_ms"]),
                 r["runs"]
-            )?;
-            match r.get("fully_drawn_median_ms") {
-                None => {}
-                Some(Value::Null) => writeln!(out, "fully drawn: the app reported none")?,
-                Some(ms) => writeln!(out, "fully drawn: median {} ms", tenths(ms))?,
-            }
+            )?
         }
         Cmd::AppInfo { device, bundle_id, backend } => {
             let mut params = json!({"device": device, "bundle_id": bundle_id});

@@ -182,70 +182,6 @@ pub fn parse_am_start(out: &str) -> Result<AmStart, String> {
     Ok(start)
 }
 
-/// How `startup_time` compiles the app first (`cmd package compile -m <mode> -f`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compile {
-    /// The methods its profile names, as a device compiles an installed app in time.
-    SpeedProfile,
-    /// Every method.
-    Speed,
-    /// Nothing compiled ahead: checked only, then interpreted and JIT compiled.
-    Verify,
-}
-
-impl Compile {
-    pub fn parse(s: &str) -> Result<Compile, String> {
-        match s {
-            "speed-profile" => Ok(Compile::SpeedProfile),
-            "speed" => Ok(Compile::Speed),
-            "verify" => Ok(Compile::Verify),
-            other => Err(format!("`compile` is speed-profile, speed or verify, not `{other}`")),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Compile::SpeedProfile => "speed-profile",
-            Compile::Speed => "speed",
-            Compile::Verify => "verify",
-        }
-    }
-}
-
-/// What Android's `startup_time` does beside starting the app.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Extras {
-    pub compile: Option<Compile>,
-    /// Drop the guest's page cache before each cold start (root).
-    pub drop_caches: bool,
-    /// Read when the app called `reportFullyDrawn`, too.
-    pub fully_drawn: bool,
-}
-
-/// The time in the last `Fully drawn <package>/<activity>: +1s234ms` line of `log`, which the
-/// activity manager logs when the app calls `reportFullyDrawn`; `None` when it has none.
-pub fn parse_fully_drawn(log: &str, package: &str) -> Option<u64> {
-    log.lines().rev().find_map(|line| {
-        let ours = line.split_once("Fully drawn ")?.1.strip_prefix(package)?.strip_prefix('/')?;
-        duration_ms(ours.rsplit_once(": +")?.1)
-    })
-}
-
-/// Android's `TimeUtils.formatDuration` text (`523ms`, `1s234ms`, `2m3s4ms`) in ms, whatever
-/// follows it on the line.
-fn duration_ms(text: &str) -> Option<u64> {
-    let (mut total, mut rest, mut any) = (0u64, text, false);
-    loop {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let Ok(n) = rest[..digits].parse::<u64>() else { break };
-        rest = &rest[digits..];
-        let (unit, scale) = [("ms", 1), ("s", 1_000), ("m", 60_000), ("h", 3_600_000)].into_iter().find(|(u, _)| rest.starts_with(u))?;
-        total = total.checked_add(n.checked_mul(scale)?)?;
-        (rest, any) = (&rest[unit.len()..], true);
-    }
-    any.then_some(total)
-}
-
 /// Whether an activity of `package` is still on its way out in `dumpsys activity activities`' output
 /// (paused, stopping), or in front: a start now brings it back without a first frame to time.
 /// Each `Hist` line names an activity, and the first `state=` after it is that activity's.
@@ -348,29 +284,6 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
-    }
-
-    #[test]
-    fn a_fully_drawn_line_gives_the_apps_own_time() {
-        let log = "12-24 19:01:02.003  612  640 I ActivityTaskManager: Fully drawn com.example.app/.Main: +1s234ms\n\
-                   12-24 19:01:03.003  612  640 I ActivityTaskManager: Fully drawn com.example.app.beta/.Main: +7ms\n";
-        assert_eq!(parse_fully_drawn(log, "com.example.app"), Some(1234));
-        assert_eq!(parse_fully_drawn(log, "com.example.app.beta"), Some(7));
-        assert_eq!(parse_fully_drawn(log, "com.example"), None, "not a prefix of another package");
-        let two = "Fully drawn a.b/.M: +900ms\nFully drawn a.b/.M: +2m3s4ms (total +5s)\n";
-        assert_eq!(parse_fully_drawn(two, "a.b"), Some(123_004), "the last one, without what follows");
-        for bad in ["Fully drawn a.b/.M: +", "Fully drawn a.b/.M: +12", "Fully drawn a.b/.M: +99999999999999999h", "Displayed a.b/.M: +5ms"]
-        {
-            assert_eq!(parse_fully_drawn(bad, "a.b"), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_compile_mode_has_automobiles_names() {
-        for name in ["speed-profile", "speed", "verify"] {
-            assert_eq!(Compile::parse(name).map(Compile::name), Ok(name));
-        }
-        assert!(Compile::parse("everything").expect_err("mode").contains("speed-profile, speed or verify"));
     }
 
     #[test]

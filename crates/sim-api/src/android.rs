@@ -398,19 +398,11 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             Ok(answer)
         }
         "startup_time" => {
-            let (package, kind, runs, extras) = startup_request(p)?;
-            let t = d.adb(android)?.startup_time(package, kind, runs, extras)?;
+            let (package, kind, runs) = startup_request(p)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs)?;
             let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
-            if let Some(mode) = extras.compile {
-                answer["compiled"] = json!(mode.name());
-            }
-            if extras.fully_drawn {
-                let reported: Vec<f64> = t.fully_drawn.iter().flatten().map(|ms| *ms as f64).collect();
-                answer["fully_drawn_ms"] = json!(t.fully_drawn);
-                answer["fully_drawn_median_ms"] = json!(sim_core::startup::summarize(&reported).map(|s| s.median_ms));
-            }
             if !t.discarded.is_empty() {
                 answer["discarded"] = json!(t.discarded);
             }
@@ -564,11 +556,11 @@ fn launch_intent(
 /// The longest `exec` `timeout_s`: a day.
 const MAX_EXEC_TIMEOUT_S: u64 = 86_400;
 
-/// `startup_time`'s app, kind, runs and Android extras, with no iOS-only parameter.
-fn startup_request(p: &Value) -> Result<(&str, sim_core::startup::Kind, usize, sim_core::startup::Extras), String> {
-    let (package, kind, runs) = crate::startup::options(p)?;
+/// `startup_time`'s app, kind and runs, with no iOS-only parameter.
+fn startup_request(p: &Value) -> Result<(&str, sim_core::startup::Kind, usize), String> {
+    let request = crate::startup::options(p)?;
     reject_ios_params("startup_time", p, IOS_STARTUP_PARAMS)?;
-    Ok((package, kind, runs, crate::startup::extras(p, kind)?))
+    Ok(request)
 }
 
 /// What `kill` does: stop an app, or signal a process.
@@ -4919,14 +4911,7 @@ mod tests {
         assert_eq!((r["median_ms"].as_f64(), r["p90_ms"].as_f64()), (Some(200.0), Some(300.0)));
         assert_eq!(r["samples_ms"], json!([300.0, 100.0, 200.0]));
         assert_eq!(r["activity"], "com.example.app/.MainActivity");
-        assert!(["discarded", "compiled", "fully_drawn_ms"].iter().all(|k| r.get(k).is_none()), "{r}");
-        adb.put("drawn.log", b"I ActivityTaskManager: Fully drawn com.example.app/.MainActivity: +640ms\n");
-        let r = run(&mut s, "startup_time", json!({"bundle_id": "com.example.app", "runs": 2, "compile": "speed", "fully_drawn": true}))
-            .expect("timed");
-        assert_eq!(
-            (&r["compiled"], &r["fully_drawn_ms"], &r["fully_drawn_median_ms"]),
-            (&json!("speed"), &json!([640, 640]), &json!(640.0))
-        );
+        assert!(r.get("discarded").is_none(), "{r}");
         std::fs::remove_dir_all(root).ok();
     }
 
