@@ -234,14 +234,18 @@ fn many<E: Env>(s: &CpuState, env: &mut E, e: &Elements) -> Option<u64> {
     };
     bytes -= bytes % size;
     let len = bytes as usize;
-    if bytes < 2 * size || misaligned(s, at, e.size) || linear(s, seg::ES, to, len, true).is_err() || !env.plain(s, at, true) {
+    if bytes < 2 * size || misaligned(s, at, e.size) || linear(s, seg::ES, to, len, true).is_err() {
+        return None;
+    }
+    // The source first: to ask for the destination sets its dirty bit, and an element whose load faults stores nothing.
+    let readable = from.is_none_or(|(from, source)| {
+        !misaligned(s, source, e.size) && linear(s, e.source, from, len, false).is_ok() && env.plain(s, source, false)
+    });
+    if !readable || !env.plain(s, at, true) {
         return None;
     }
     let chunk = &mut buffer[..len];
-    if let Some((from, source)) = from {
-        if misaligned(s, source, e.size) || linear(s, e.source, from, len, false).is_err() || !env.plain(s, source, false) {
-            return None;
-        }
+    if let Some((_, source)) = from {
         read_linear(s, env, source, by(s), chunk).ok()?;
     } else {
         let value = s.gpr[RAX].to_le_bytes();
