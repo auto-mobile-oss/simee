@@ -137,11 +137,6 @@ impl How {
     }
 }
 
-/// Whether to run everything: see the top.
-fn full() -> bool {
-    std::env::var("SIMEE_X86_FULL").is_ok_and(|n| n != "0")
-}
-
 /// Every mode with so many vCPUs, but more than 2 only in a full run.
 fn ways(cpus: &[usize]) -> Vec<How> {
     ways_up_to(if full() { 4 } else { 2 }, cpus)

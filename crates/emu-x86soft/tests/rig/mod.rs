@@ -542,6 +542,17 @@ pub fn now(a: &mut CodeAssembler) -> Result<(), IcedError> {
     a.or(rax, rdx)
 }
 
+/// Whether the tests with several vCPUs run all of their rounds: `SIMEE_X86_FULL=1`, on a host that does nothing else. By itself they run
+/// a part of them, for a busy one: whoever waits for another vCPU there may wait for milliseconds each time.
+pub fn full() -> bool {
+    std::env::var("SIMEE_X86_FULL").is_ok_and(|n| n != "0")
+}
+
+/// [`times`], and a tenth of that unless it is a [`full`] run.
+pub fn meetings(rounds: u32) -> u32 {
+    if full() { times(rounds) } else { times(rounds) / 10 }
+}
+
 /// Fewer rounds without optimization, so that a test takes seconds.
 pub fn times(rounds: u32) -> u32 {
     if cfg!(debug_assertions) { rounds / 10 } else { rounds }
