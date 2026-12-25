@@ -270,7 +270,7 @@ pub fn chooser_row(alert: &Alert, button: &Button) -> Option<(i64, i64)> {
     Some((i64::from(b.x) + i64::from(b.width) / 2, i64::from(b.y) + i64::from(b.height) / 2))
 }
 
-/// The button that opens the app in SpringBoard's "Open in <app>?": the last of its two, in every
+/// The button that opens the app in SpringBoard's "Open in ...?": the last of its two, in every
 /// language. `None` for any other alert.
 pub fn open_in_button(alert: &Alert) -> Option<&Button> {
     let asks = alert.kind == Kind::Other && alert.process.as_deref() == Some("com.apple.springboard");

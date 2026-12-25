@@ -1039,7 +1039,7 @@ enum Cmd {
         /// The app the link is for: Android opens it there, past any app chooser; iOS with `--route app`.
         #[arg(long)]
         bundle_id: Option<String>,
-        /// iOS: press Open when the system asks "Open in <app>?".
+        /// iOS: press Open when the system asks "Open in ...?".
         #[arg(long)]
         accept_prompt: bool,
     },

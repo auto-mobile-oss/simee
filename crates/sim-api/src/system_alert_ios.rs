@@ -71,11 +71,11 @@ pub(crate) fn call(s: &mut crate::Session, udid: &str, p: &Value, asked: Option<
     )
 }
 
-/// How long SpringBoard gets to ask "Open in <app>?".
+/// How long SpringBoard gets to ask "Open in ...?".
 const ASKS_WITHIN: Duration = Duration::from_secs(4);
 const EVERY: Duration = Duration::from_millis(250);
 
-/// Presses Open on SpringBoard's "Open in <app>?" once it shows (`open_url`'s `accept_prompt`): the
+/// Presses Open on SpringBoard's "Open in ...?" once it shows (`open_url`'s `accept_prompt`): the
 /// prompt's title, or `None` when none came. An error when it is still up after the press.
 pub(crate) fn accept_open_in(s: &mut crate::Session, udid: &str) -> Result<Option<String>, String> {
     let start = Instant::now();
