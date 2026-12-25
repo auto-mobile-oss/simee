@@ -1,7 +1,7 @@
 //! Branches, calls and the ends of blocks (docs/design/x86-translator.md section 3), and what a block
 //! keeps out of line.
 
-use emu_x86cpu::offset;
+use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Insn, Op, Operand};
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
@@ -79,10 +79,19 @@ pub(crate) enum Cold {
         on: u32,
         size: u8,
     },
+    /// [`area::stub::STRING`] came back before the end. `at` and `on` are as for a poll.
+    String {
+        at: u32,
+        on: u32,
+        moves: bool,
+        size: u8,
+    },
     /// Asks for the exit's link.
     Landing(u16),
     /// The instruction is the interpreter's after all. `at` is as for a poll.
     Interpret(u32),
+    /// A jump or call at this displacement goes to this address in another mode than the block's.
+    Away(u32, u64),
     /// Where the `call` whose displacement is at this offset goes, for an address in [`SCRATCH2`].
     Indirect(u32),
 }
@@ -93,18 +102,19 @@ pub(crate) struct OutOfLine {
     path: Cold,
     guest: u16,
     flags: Flags,
+    mode: CodeMode,
 }
 
 impl Gen<'_> {
     pub fn out_of_line(&mut self, path: Cold) {
-        self.cold.push(OutOfLine { path, guest: self.guest, flags: self.flags });
+        self.cold.push(OutOfLine { path, guest: self.guest, flags: self.flags, mode: self.mode });
     }
 
     /// Emits what was put off to the block's end.
     pub fn finish(&mut self) {
         for i in 0..self.cold.len() {
-            let OutOfLine { path, guest, flags } = self.cold[i];
-            (self.guest, self.flags) = (guest, flags);
+            let OutOfLine { path, guest, flags, mode } = self.cold[i];
+            (self.guest, self.flags, self.mode) = (guest, flags, mode);
             match path {
                 Cold::Miss(m) => {
                     self.land_miss(&m);
@@ -134,6 +144,15 @@ impl Gen<'_> {
                 Cold::Interpret(at) => {
                     self.asm.land(at);
                     self.interpret();
+                }
+                Cold::Away(at, target) => {
+                    self.asm.land(at);
+                    self.asm.constant(SCRATCH2, target);
+                    self.indirect();
+                }
+                Cold::String { at, on, moves, size } => {
+                    self.asm.land(at);
+                    self.string_again(on, moves, size);
                 }
                 Cold::Indirect(at) => {
                     self.asm.land(at);
@@ -169,6 +188,10 @@ impl Gen<'_> {
     /// Emits the branch that ends the block.
     pub fn branch(&mut self, d: &Decoded, flow: Flow) {
         self.kept = false;
+        if self.held && matches!(flow, Flow::Syscall | Flow::Sysret) {
+            self.interpret();
+            return;
+        }
         let next = d.insn.next_pc();
         match flow {
             Flow::Jump(target) => {
@@ -176,6 +199,7 @@ impl Gen<'_> {
                 if self.polls(target) {
                     self.poll(false);
                 }
+                self.let_go();
                 self.bring_back();
                 self.exit(Go::Jump, target);
             }
@@ -184,6 +208,7 @@ impl Gen<'_> {
                 if self.polls(target) || self.polls(next) {
                     self.poll(false);
                 }
+                self.let_go();
                 self.bring_back();
                 self.exit(Go::If(condition), target);
                 self.tally(Tally::NotTaken, 1);
@@ -194,6 +219,7 @@ impl Gen<'_> {
                 if self.polls(target) || self.polls(next) {
                     self.poll(false);
                 }
+                self.let_go();
                 self.bring_back();
                 self.asm.bytes(&[0xe3, 0]);
                 let taken = self.asm.here() - 1;
@@ -208,6 +234,7 @@ impl Gen<'_> {
                     self.poll(true);
                 }
                 self.push_return(next);
+                self.let_go();
                 self.exit(Go::Call, target);
                 self.returned(next);
             }
@@ -218,6 +245,7 @@ impl Gen<'_> {
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
                 self.canonical();
+                self.let_go();
                 self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                 self.move_stack(8 + i32::from(drop));
                 self.constant_mode();
@@ -236,6 +264,7 @@ impl Gen<'_> {
                 }
                 self.canonical();
                 if !call {
+                    self.let_go();
                     self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
                     self.indirect();
                     return;
@@ -248,6 +277,7 @@ impl Gen<'_> {
                     self.push_return(next);
                     self.register_target(d);
                 }
+                self.let_go();
                 // A `call` for the host's stack, whatever the guest calls.
                 self.asm.bytes(&[0xe8, 0, 0, 0, 0]);
                 self.out_of_line(Cold::Indirect(self.asm.here() - 4));

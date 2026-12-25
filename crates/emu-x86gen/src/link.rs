@@ -27,6 +27,18 @@ pub(crate) enum Go {
 impl Gen<'_> {
     /// Leaves for `target`, with the guest's flags in the host's.
     pub fn exit(&mut self, how: Go, target: u64) {
+        // A link is to a block of this one's mode. The one behind a returned call has looked.
+        if self.mode != self.key.mode && how != Go::Returned {
+            let opcode: &[u8] = match how {
+                Go::If(c) => &[0x0f, 0x80 | c],
+                Go::Call => &[0xe8],
+                _ => &[0xe9],
+            };
+            self.asm.bytes(opcode);
+            self.asm.bytes(&[0; 4]);
+            self.out_of_line(Cold::Away(self.asm.here() - 4, target));
+            return;
+        }
         let opcode: &[u8] = match how {
             Go::If(c) => &[0x0f, 0x80 | c],
             Go::Jump | Go::Returned => &[0xe9],
@@ -50,7 +62,7 @@ impl Gen<'_> {
 
     /// What `INDIRECT` and a returned call take beside the address.
     pub fn constant_mode(&mut self) {
-        self.asm.constant(SCRATCH, self.key.mode.0.into());
+        self.asm.constant(SCRATCH, self.mode.0.into());
     }
 
     /// `jmp gs:[stub]`.
@@ -94,6 +106,7 @@ impl Gen<'_> {
     /// Where the callee's `ret` arrives, or another's: r11 is the address the guest returned to and r10 the
     /// mode it did so in. Goes on at `next` if they are this call's.
     pub fn returned(&mut self, next: u64) {
+        self.mode = self.key.mode;
         let rcx = Rm::area(area::SPILL);
         self.asm.store(rcx, RCX);
         let away = self.key.mode.0.wrapping_neg() as i32;

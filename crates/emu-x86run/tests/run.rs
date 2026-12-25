@@ -298,7 +298,7 @@ fn both_kinds_of_pages_hit_after_the_first_miss() {
     let both = load(&mut rig, KERNEL_BOTH);
     // A program for the kernel has supervisor pages in the lower half too.
     let pages = [(VA, 10, USER_PAGE), (0xffff_8880_0000_1000, 11, KERNEL_PAGE), (0x20_2000, 12, Kind { global: false, ..KERNEL_PAGE })];
-    let mut round = |rig: &mut Rig, misses: u64| {
+    let round = |rig: &mut Rig, misses: u64| {
         let before = rig.area.misses();
         for (va, frame, _) in pages {
             rig.area.state().gpr[1] = va;
@@ -310,7 +310,10 @@ fn both_kinds_of_pages_hit_after_the_first_miss() {
     for pcid in [0, 1] {
         rig.area.select(pcid);
         for (va, frame, kind) in pages {
-            rig.insert(va, frame, pcid, kind);
+            // The global one is everybody's.
+            if pcid == 0 || !kind.global {
+                rig.insert(va, frame, pcid, kind);
+            }
         }
         round(&mut rig, 3);
         round(&mut rig, 0);

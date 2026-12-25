@@ -409,7 +409,7 @@ impl Cpu {
                 Some(b) => *b,
                 None => {
                     let Some(block) = self.translate(key, &program.bytes[(rip - program.order[0]) as usize..]) else {
-                        assert!(refused(&program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
+                        assert!(refused(mode.cpl(), &program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
                         from = None;
                         if let Some(e) = self.interpret(program, None) {
                             return e;
@@ -510,7 +510,7 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
 
 /// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode, is only for ring 0 or lets interrupts
 /// in, or its operand is at a known place where an access can't be checked.
-fn refused(insn: &Insn) -> bool {
+fn refused(cpl: u8, insn: &Insn) -> bool {
     let crosses = |at: u64, len: u64, piece: u64| at % piece + len > piece;
     let known = |m: emu_x86dec::Mem| {
         let locked = insn.lock() || insn.op() == Op::Xchg;
@@ -519,7 +519,7 @@ fn refused(insn: &Insn) -> bool {
         far || crosses(m.disp, size, 4096) || locked && crosses(m.disp, size, 64)
     };
     crosses(insn.pc(), insn.len() as u64, 4096)
-        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq | Op::Cli | Op::Sti)
+        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq | Op::Cli | Op::Sti) && cpl != 0
         || insn.mem().filter(|m| m.base.is_none() && m.index.is_none()).is_some_and(known)
 }
 
@@ -947,8 +947,16 @@ fn system_calls_do_what_the_interpreter_does() {
 #[test]
 fn flags_saved_and_restored_around_cli_and_sti() {
     // pushfq; pop rbx; pop [rsp + 8]; pop [rsi]; cli; sti; sti; nop; sti and adc eax, ebx, which reads the flags; sti; hlt's place has a
-    // load, which may leave; cmp rax, rbx; sub ax, 101h; shl eax, 3
-    let all: [&[u8]; 12] = [
+    // load, which may leave; cmp rax, rbx; sub ax, 101h; shl eax, 3; popfq; sti before a pop, a jump and a return to where rbx says;
+    // stac and clac, and both around a load
+    let all: [&[u8]; 19] = [
+        &[0x9d],
+        &[0xfb, 0x5b],
+        &[0xfb, 0x75, 0],
+        &[0xfb, 0x53, 0xc3],
+        &[0x0f, 0x01, 0xcb],
+        &[0x0f, 0x01, 0xca],
+        &[0x0f, 0x01, 0xcb, 0x48, 0x8b, 0x06, 0x0f, 0x01, 0xca],
         &[0x9c],
         &[0x5b],
         &[0x8f, 0x44, 0x24, 8],
@@ -972,12 +980,69 @@ fn flags_saved_and_restored_around_cli_and_sti() {
         if r.one_in(3) {
             s.rflags &= !rflags::IF;
         }
+        // What `popfq` may find. The rest of the data rarely is.
+        s.gpr[3] = s.rflags
+            ^ [0, rflags::IF, rflags::AC, rflags::TF, 3 << 12, rflags::DF, rflags::ID, rflags::RF][r.below(8) as usize]
+            ^ r.next() & rflags::ARITHMETIC;
         s.rflags |= [0, rflags::DF, rflags::NT, 3 << 12, rflags::ID][r.below(5) as usize];
         let parts: Vec<Vec<u8>> = (0..1 + r.below(8)).map(|_| all[r.below(all.len() as u64) as usize].to_vec()).collect();
         let fill = r.next();
         compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
     }
     println!("{:?}", cpu.seen);
+}
+
+/// `rep movs` and `rep stos`: over the ends of pages, onto themselves, from and to pages that aren't there or may not be written, up and
+/// down. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
+#[test]
+fn string_and_bit_instructions_do_what_the_interpreter_does() {
+    let all: [&[u8]; 17] = [
+        &[0xf3, 0xa4],
+        &[0xf3, 0x66, 0xa5],
+        &[0xf3, 0xa5],
+        &[0xf3, 0x48, 0xa5],
+        &[0xf3, 0xaa],
+        &[0xf2, 0x66, 0xab],
+        &[0xf3, 0xab],
+        &[0xf3, 0x48, 0xab],
+        // cmp rcx, rsi, whose registers those change; adc eax, ebx, which reads the flags
+        &[0x48, 0x39, 0xf1],
+        &[0x11, 0xd8],
+        // bt [rsi], rbx; bts [rsi + 8], ebx; lock btr [rsp + 8], r10; btc [rdi + rax * 8], r13
+        &[0x48, 0x0f, 0xa3, 0x1e],
+        &[0x0f, 0xab, 0x5e, 8],
+        &[0xf0, 0x4c, 0x0f, 0xb3, 0x54, 0x24, 8],
+        &[0x4c, 0x0f, 0xbb, 0x2c, 0xc7],
+        // mov ecx, ss; mov [rsi], cs; mov r10w, ss
+        &[0x8c, 0xd1],
+        &[0x8c, 0x0e],
+        &[0x66, 0x41, 0x8c, 0xd2],
+    ];
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(9);
+    for _ in 0..40_000 {
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut s = state(&mut r, place);
+        s.gpr[1] = [r.below(20), r.below(600), r.below(5000), r.next()][r.below(4) as usize];
+        s.gpr[6] = place.data + r.below(PAGES * 4096);
+        // Often over each other, or in the same entry of the TLB as nothing else is.
+        s.gpr[7] = if r.one_in(3) { s.gpr[6].wrapping_add(r.below(64)).wrapping_sub(32) } else { place.data + r.below(PAGES * 4096) };
+        if r.one_in(2) {
+            (s.gpr[6], s.gpr[7]) = (s.gpr[6] & !7, s.gpr[7] & !7);
+        }
+        s.gpr[0] = r.below(400);
+        for n in [3, 10, 13] {
+            s.gpr[n] = [r.below(64), r.below(40_000), r.below(40_000).wrapping_neg(), r.next()][r.below(4) as usize];
+        }
+        if r.one_in(8) {
+            s.rflags |= rflags::DF;
+        }
+        let parts: Vec<Vec<u8>> = (0..1 + r.below(5)).map(|_| all[r.below(all.len() as u64) as usize].to_vec()).collect();
+        let fill = r.next();
+        compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+    }
+    println!("{:?}", cpu.seen);
+    assert!(cpu.seen.faults > 5000 && cpu.seen.misses > 20_000, "{:?}", cpu.seen);
 }
 
 /// As many instructions as a block may have, and more.

@@ -42,6 +42,8 @@ struct At {
     rflags: u64,
     /// CS and SS, and the bases that `swapgs` exchanges.
     system: ([Segment; 2], [u64; 2]),
+    /// An `sti` holds interrupts back.
+    held: bool,
     image: usize,
     writes: usize,
     open: u64,
@@ -49,7 +51,7 @@ struct At {
 
 impl At {
     fn new(s: &CpuState, image: usize, writes: usize, open: u64) -> At {
-        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, system: system(s), image, writes, open }
+        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, system: system(s), held: s.blocked.after_sti, image, writes, open }
     }
 }
 
@@ -98,6 +100,8 @@ impl Trace {
                 break;
             }
         }
+        // Generated code may be further in a long `rep` than this.
+        aside.cut |= states.len() > MOST;
         Trace { states, path, images, writes: aside.writes, cut: aside.cut }
     }
 
@@ -108,8 +112,13 @@ impl Trace {
             return None;
         }
         let mut wrong = String::from("generated code went where the interpreter didn't");
-        for t in there {
+        for t in &there {
             wrong = self.differs(t, s, memory)?;
+        }
+        // In the middle of a `rep` each has stopped where it liked.
+        let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
+        if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
+            return None;
         }
         let path: Vec<_> = self.path.iter().map(|i| format!("{:x}: {:02x?}", i.pc(), i.bytes())).collect();
         let (first, writes) = (&self.states[0], &self.writes);
@@ -134,6 +143,9 @@ impl Trace {
         }
         if t.system != system(s) {
             return Some(format!("CS and SS, and GS's bases: {:x?} interpreted, {:x?} generated", t.system, system(s)));
+        }
+        if t.held != s.blocked.after_sti {
+            return Some(format!("interrupts held back: {} interpreted, {} generated", t.held, s.blocked.after_sti));
         }
         let fpu = &self.images[t.image];
         for range in COMPARED {

@@ -195,10 +195,10 @@ pub(crate) struct Ahead {
     removals: u64,
 }
 
-/// Whether blocks do all that this state asks for. They know nothing of a single step, breakpoints, RF, or an instruction
-/// that holds interrupts back.
+/// Whether blocks do all that this state asks for. They know nothing of a single step, breakpoints, or an instruction
+/// that holds interrupts back. RF is about breakpoints alone.
 fn suits(s: &CpuState) -> bool {
-    s.rflags & (rflags::TF | rflags::RF) == 0
+    s.rflags & rflags::TF == 0
         && s.dr[7] & DR7_ENABLED == 0
         && !s.blocked.after_sti
         && !s.blocked.after_mov_ss
@@ -226,6 +226,10 @@ impl Vcpu<'_> {
         if !suits(self.regs.get()) {
             self.because(Why::State);
             return self.interpret();
+        }
+        // The next instruction turns it off (SDM 3B, 19.3.1.1), and blocks don't. An IRET leaves it on, after a page fault say.
+        if self.regs.get().rflags & rflags::RF != 0 {
+            self.regs.get_mut().rflags &= !rflags::RF;
         }
         // Its bytes are compared each time.
         let first = std::mem::take(&mut self.ahead.interpreted);
@@ -465,9 +469,10 @@ mod tests {
         let removed = code.store(MINE, 1, || ());
         assert_eq!(removed.gone().len(), 1);
         assert!(!fill(mine, MINE + 0x800, Operation::Write), "the page is anybody's now, and the block stale after that");
-        assert!(fill(other, MINE + 0x800, Operation::Write));
         // The first walk to a page sets a bit in its table, which may be the block's bytes as well.
-        assert!(!fill(mine, 0x9_1000, Operation::Read) && fill(mine, 0x9_1000, Operation::Read));
+        assert!(!fill(mine, 0x9_1000, Operation::Read) && !fill(mine, 0x9_1000, Operation::Read));
+        // Nothing leads into it any more, so what is asked for another block says that this one was left.
+        assert!(fill(other, MINE + 0x800, Operation::Write));
         assert!(fill(other, 0x9_2000, Operation::Read));
     }
 }

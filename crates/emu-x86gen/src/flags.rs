@@ -236,6 +236,17 @@ impl Flags {
         self.host = false;
     }
 
+    /// The host's flags and the registers in `writes` are about to change, with points in between.
+    pub fn put_away(&mut self, writes: u16, asm: &mut Asm, counts: &mut Counts) {
+        if self.source.is_some_and(|s| s.uses() & writes != 0) {
+            if !self.saved {
+                self.bring_back(asm, counts);
+            }
+            self.source = None;
+        }
+        self.clobber(true, asm, counts);
+    }
+
     /// Brings them into the host's flags. Changes [`SCRATCH2`].
     pub fn bring_back(&mut self, asm: &mut Asm, counts: &mut Counts) {
         self.bring_back_with(SCRATCH2, asm, counts);

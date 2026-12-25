@@ -46,6 +46,7 @@
 //! | [`INTERPRET`](area::stub::INTERPRET) | `call` | | | never |
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
+//! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
 //! | [`SYSRET`](area::stub::SYSRET) | `jmp` | | guest rcx | never |
@@ -65,6 +66,23 @@
 //! `SYSCALL` takes over with guest rcx written already and the flags in the host's. `SYSRET` takes them from guest r11, so the
 //! host's are free. Before that the block looks that guest r11 has none of the bits in [`area::HELD_FLAGS`], and that
 //! rcx is canonical. Both stubs then go on as `INDIRECT` does.
+//!
+//! ## `rep movs` and `rep stos`
+//!
+//! `STRING` runs one with 64-bit addresses, a page's piece at a time, on what the first-level TLB has. It moves guest rcx, rsi and
+//! rdi with each piece, so the guest's state is right whenever it comes back, which it does in one of three ways:
+//!
+//! - ZF is 1: the count ran out.
+//! - ZF is 0 and r11 isn't 0: a page isn't in the TLB, and r10 and r11 are what `MISS` takes for it. The block calls that and `STRING`
+//!   again. Two pages may share an entry, so it doesn't do this for ever.
+//! - ZF is 0 and r11 is 0: it is the interpreter's. DF is on, an element crosses a page, or somebody wants the vCPU.
+//!
+//! r10 and r11 are lost otherwise.
+//!
+//! ## `sti`
+//!
+//! Interrupts wait for one more instruction, and so does everything here: `CpuState::blocked` says so while that instruction runs,
+//! unless it can neither fault nor leave the block. The vCPU's loop takes no interrupt then and has the interpreter finish it.
 //!
 //! ## Memory
 //!
@@ -165,8 +183,8 @@
 //!
 //! - A guest call's exit is a host `call` to the target or its landing. The return address it pushed stays
 //!   on the stack below what the landing pushes, and is there when the callee returns.
-//! - An exit goes to a block **for the same `CodeMode`**. After an instruction that changes the mode (`stac`,
-//!   `clac`), go on through `INDIRECT` with the new mode.
+//! - An exit goes to a block **for the same `CodeMode`**. After an instruction that changed the mode (`stac`,
+//!   `clac`) the block goes on in the new one, and leaves through `INDIRECT` with it, unless it is back in its own.
 //! - **An indirect target is canonical** when it gets to `INDIRECT` or a host `ret`: generated code looks, and leaves
 //!   the instruction to the interpreter otherwise. Going to one that isn't is #GP at the branch, with rsp as it was.
 //! - `INDIRECT` looks in the jump cache for the address and the mode, and polls: the code before it needs no
@@ -303,28 +321,35 @@ pub fn generate_counting(
         flags: Flags::HOST,
         guest: 0,
         kept: false,
+        mode: key.mode,
+        held: false,
         x87: false,
         cold: Vec::with_capacity(16),
     };
     g.tally_block(&block);
     let mut ended = false;
-    for d in &block {
+    for (i, d) in block.iter().enumerate() {
         if let Kind::Flow(flow) = d.shape.kind {
             g.branch(d, flow);
             ended = true;
         } else {
-            g.instruction(d);
+            g.instruction(d, block.get(i + 1));
+            if d.shape.kind != Kind::Release {
+                g.let_go();
+            }
         }
         g.guest += d.insn.len() as u16;
     }
     out.source_len = g.guest;
-    if unknown {
+    // What an `sti` holds back waits for the next instruction, which isn't here.
+    if unknown || g.held {
         g.tally(Tally::Interpret, 1);
         g.interpret();
     } else if !ended {
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
     g.counts.hot += u64::from(g.asm.here());
+    g.mode = key.mode;
     let outer = page.map(|number| g.outer(number));
     g.finish();
     out.outer = outer;
@@ -353,12 +378,6 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
             break;
         }
     }
-    // An interrupt waits for one more instruction after `sti` (SDM 2B, STI). `hlt` is often that one, so it matters.
-    let alone = |i: usize| block[i].shape.kind == Kind::Release && !block.get(i + 1).is_some_and(|next| next.shape.stays());
-    if let Some(i) = (0..block.len()).find(|&i| alone(i)) {
-        block.truncate(i);
-        unknown = true;
-    }
     // Backward: are the flags after an instruction seen by anything before all of them are overwritten?
     // Whatever can fault or leave sees them, and so does the next block.
     let mut wanted = true;
@@ -383,6 +402,10 @@ struct Gen<'a> {
     guest: u16,
     /// Its last check used the entry kept for the stack.
     kept: bool,
+    /// The guest's mode by now: the block's own until a `stac` or `clac`.
+    mode: CodeMode,
+    /// `CpuState::blocked` may say that the instruction being translated is the one after an `sti`.
+    held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
     cold: Vec<OutOfLine>,
@@ -435,6 +458,8 @@ pub mod area {
         /// A guest's `syscall`, and its `sysretq`.
         pub const SYSCALL: usize = 0x8b8;
         pub const SYSRET: usize = 0x8c0;
+        /// `rep movs` and `rep stos`.
+        pub const STRING: usize = 0x8e0;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -447,7 +472,7 @@ pub mod area {
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8e0;
+    pub const RUNTIME: usize = 0x8e8;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
@@ -484,6 +509,8 @@ pub mod area {
     pub const ACCESS_USER: u32 = 1 << 18;
     /// Keep the page for the stack.
     pub const ACCESS_KEPT: u32 = 1 << 19;
+    /// For [`stub::STRING`]: the elements come from rsi, not from rax.
+    pub const ACCESS_MOVES: u32 = 1 << 20;
 
     /// The word [`stub::MISS`] takes in r11d for an access of `size` bytes, 1 to 4096, by code of `mode`.
     /// `kept` asks for the page to be kept for the stack.

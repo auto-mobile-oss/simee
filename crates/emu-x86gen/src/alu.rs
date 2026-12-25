@@ -2,21 +2,25 @@
 //! them. What an instruction does is then the host CPU's business; what has to be known here is which
 //! operands it reads and writes ([`Shape`]), and what becomes of the flags.
 
-use emu_x86cpu::{Msrs, offset, rflags, seg};
-use emu_x86dec::{Insn, Op};
+use std::mem::offset_of;
+
+use emu_x86cpu::{Blocked, CodeMode, Msrs, Segment, offset, rflags, seg};
+use emu_x86dec::{Insn, Op, Operand as Of, Reg};
 use emu_x86math::Term;
 
-use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
+use crate::emit::{Address, Alu, Asm, Bytes, E, NE, Opcode, Rm};
 use crate::flags::{ARITHMETIC, Flags, Source, save};
 use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
-use crate::regs::{Home, RAX, RBP, RCX, RDX, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
+use crate::regs::{Home, RAX, RBP, RCX, RDI, RDX, RSI, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
 use crate::{Gen, area};
 
 pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
 pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
 /// Where a push goes.
 pub(crate) const TOP: Place = Place::Stack(-8);
+/// Where the guest's state says that an `sti` holds interrupts back.
+const AFTER_STI: usize = area::STATE + offset::BLOCKED + offset_of!(Blocked, after_sti);
 /// The generator's own word in the area, for a value across a second check.
 pub(crate) const SPILL: Rm = Rm::area(area::SPILL);
 
@@ -166,8 +170,18 @@ pub(crate) enum Kind {
     PushFlags,
     /// `cli`.
     Hold,
-    /// `sti`, where the instruction it holds interrupts back for can't leave the block.
+    /// `sti`.
     Release,
+    PopFlags,
+    /// `stac`, or `clac`.
+    Access(bool),
+    /// `mov` from a segment register, by number.
+    Selector(u8),
+    /// `rep movs`, or `rep stos`.
+    String {
+        moves: bool,
+        size: u8,
+    },
     /// `swapgs`.
     SwapGs,
     Flow(Flow),
@@ -341,6 +355,20 @@ impl Shape {
                 self.memory = Some((Place::new(&m).filter(|p| p.fits(access))?, access));
             }
             0x9c if size != 2 => (self.kind, self.implicit) = (Kind::PushFlags, bit(RSP)),
+            0x9d if size != 2 => (self.kind, self.implicit) = (Kind::PopFlags, bit(RSP)),
+            // The register takes the selector and zeros (SDM 2B, MOV), memory 16 bits.
+            0x8c if raw.reg() < 8 && raw.modrm >> 3 & 7 < 6 => {
+                (self.kind, self.rm_is) = (Kind::Selector(raw.modrm >> 3 & 7), write(if raw.is_memory() { 2 } else { size }));
+            }
+            0xa4 | 0xa5 | 0xaa | 0xab if raw.opcode.rep != 0 => {
+                let moves = byte < 0xa8;
+                // With 64-bit addresses, and not from FS or GS.
+                let plain = |m: emu_x86dec::Mem| m.addr_size == 8 && ![Reg::FS, Reg::GS].contains(&m.seg);
+                if !insn.operands().all(|o| if let Of::Mem(m) = o { plain(m) } else { true }) {
+                    return None;
+                }
+                (self.kind, self.implicit) = (Kind::String { moves, size: sized }, bit(RCX) | bit(RSI) | bit(RDI));
+            }
             0xfa => self.kind = Kind::Hold,
             0xfb => self.kind = Kind::Release,
             0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
@@ -410,6 +438,7 @@ impl Shape {
             }
             Op::Lfence | Op::Mfence | Op::Sfence => {}
             Op::Swapgs => self.kind = Kind::SwapGs,
+            Op::Stac | Op::Clac => self.kind = Kind::Access(insn.op() == Op::Stac),
             Op::Syscall | Op::Sysretq => self.flow(insn, raw)?,
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
             Op::Popcnt => {
@@ -426,7 +455,13 @@ impl Shape {
                     self.imm = 1;
                 } else if raw.is_memory() {
                     // The register is a distance from the operand, which it may be far away from.
-                    return None;
+                    if size == 2 {
+                        return None;
+                    }
+                    let access = Access { write: insn.op() != Op::Bt, size: size.into(), locked: self.opcode.lock };
+                    self.memory = Some((Place::new(&insn.mem()?)?.bit(raw.reg(), size)?, access));
+                    self.reg_is = read(size);
+                    self.rm_is = NONE;
                 } else {
                     self.reg_is = read(size);
                 }
@@ -490,17 +525,17 @@ impl Shape {
     /// Whether it may fault or leave the block, and show the flags it found.
     pub fn shows_flags(&self) -> bool {
         match self.kind {
-            Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::Leave | Kind::LoadMxcsr | Kind::Release | Kind::Flow(_) => {
-                true
-            }
+            Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::PushFlags | Kind::PopFlags | Kind::Leave | Kind::LoadMxcsr => true,
+            Kind::Release | Kind::String { .. } | Kind::Flow(_) => true,
+            Kind::Selector(_) => self.memory.is_some(),
             Kind::Modrm => self.memory.is_some() || self.traps,
-            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::SwapGs | Kind::Hold => false,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::SwapGs | Kind::Hold | Kind::Access(_) => false,
         }
     }
 
     /// Only for CPL 0.
     pub fn privileged(&self) -> bool {
-        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Flow(Flow::Sysret))
+        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Access(_) | Kind::Flow(Flow::Sysret))
     }
 
     /// Nothing can come between it and the instruction before it: it neither faults nor leaves.
@@ -540,9 +575,21 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
     Some(match (raw.opcode.map, raw.opcode.byte) {
         _ if insn.op() == Op::Mov => (Effect::None, false),
         _ if s.kind == Kind::PushFlags => (Effect::Read, true),
+        _ if s.kind == Kind::PopFlags => (Effect::Full, false),
         _ if matches!(
             s.kind,
-            Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::Push(_) | Kind::Pop | Kind::PopTo | Kind::Leave | Kind::Hold | Kind::Release
+            Kind::Nop
+                | Kind::Constant(_)
+                | Kind::Lea
+                | Kind::Push(_)
+                | Kind::Pop
+                | Kind::PopTo
+                | Kind::Leave
+                | Kind::Hold
+                | Kind::Release
+                | Kind::Access(_)
+                | Kind::Selector(_)
+                | Kind::String { .. }
         ) =>
         {
             (Effect::None, false)
@@ -611,8 +658,8 @@ fn source(insn: &Insn, raw: &Raw, s: &Shape) -> Option<Source> {
 }
 
 impl Gen<'_> {
-    /// Emits an instruction that isn't a branch.
-    pub fn instruction(&mut self, d: &Decoded) {
+    /// Emits an instruction that isn't a branch, before `next`.
+    pub fn instruction(&mut self, d: &Decoded, next: Option<&Decoded>) {
         self.kept = false;
         if d.shape.x87 && !self.x87 {
             self.call(area::stub::X87);
@@ -638,15 +685,18 @@ impl Gen<'_> {
                 self.flags.clobber(true, &mut self.asm, self.counts);
                 self.asm.alu_imm(Alu::And, Rm::area(area::STATE + offset::RFLAGS), !(rflags::IF as i32), 4);
             }
-            Kind::Release => {
+            Kind::Release => self.release(next.is_some_and(|n| n.shape.stays())),
+            Kind::PopFlags => self.pop_flags(d),
+            Kind::Access(on) => {
                 self.flags.clobber(true, &mut self.asm, self.counts);
-                // test dword ptr gs:[HELD_FLAGS], IF
-                let held = Rm::area(area::HELD_FLAGS);
-                self.asm.modrm(Opcode::sized(0xf7, 4), 0, held, Bytes::None, &(rflags::IF as u32).to_le_bytes());
-                let refused = self.asm.jcc(NE);
-                self.out_of_line(Cold::Interpret(refused));
-                self.asm.alu_imm(Alu::Or, Rm::area(area::STATE + offset::RFLAGS), rflags::IF as i32, 4);
+                let flags = Rm::area(area::STATE + offset::RFLAGS);
+                let (op, value) = if on { (Alu::Or, rflags::AC as i32) } else { (Alu::And, !(rflags::AC as i32)) };
+                self.asm.alu_imm(op, flags, value, 4);
+                // Where SMAP is off they may be touched after `clac` too. The block then does without, and the interpreter does those.
+                self.mode.0 = if on { self.mode.0 | CodeMode::USER_PAGES } else { self.mode.0 & !CodeMode::USER_PAGES };
             }
+            Kind::Selector(n) => self.selector(d, n),
+            Kind::String { moves, size } => self.string(d, moves, size),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
                 let from = self.check(Place::FRAME, READ);
@@ -667,7 +717,7 @@ impl Gen<'_> {
             Kind::LoadMxcsr => self.load_mxcsr(d),
             Kind::SwapGs => {
                 let base = Rm::area(area::STATE + offset::SEG + seg::GS * offset::SEGMENT_SIZE + offset::SEGMENT_BASE);
-                let other = Rm::area(area::STATE + offset::MSR + std::mem::offset_of!(Msrs, kernel_gs_base));
+                let other = Rm::area(area::STATE + offset::MSR + offset_of!(Msrs, kernel_gs_base));
                 self.asm.load(SCRATCH, base, 8);
                 self.asm.load(SCRATCH2, other, 8);
                 self.asm.store(base, SCRATCH2);
@@ -705,6 +755,10 @@ impl Gen<'_> {
     /// An instruction with a ModRM byte.
     fn modrm(&mut self, d: &Decoded) {
         let s = &d.shape;
+        if let Some((place @ Place::Bit(..), access)) = s.memory {
+            self.bit(d, place, access);
+            return;
+        }
         let source = source(&d.insn, &d.raw, s);
         // A compare of registers does nothing but set the flags: it can wait until they are read.
         if let Some(put_off @ (Source::Compare { .. } | Source::Test { .. })) = source {
@@ -941,6 +995,134 @@ impl Gen<'_> {
         self.asm.store(to, SCRATCH2);
         self.move_stack(-8);
         self.after(d, None);
+    }
+
+    /// `bt` and its kind on a bit that a register numbers. Its word is at the address already, so the host's instruction gets only what
+    /// is left of the number.
+    fn bit(&mut self, d: &Decoded, place: Place, access: Access) {
+        let on = self.check(place, access);
+        self.copy(SCRATCH2, d.shape.reg);
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), i32::from(access.size) * 8 - 1, 4);
+        self.asm.store(SPILL, SCRATCH2);
+        self.before(d);
+        self.asm.load(SCRATCH2, SPILL, 8);
+        self.asm.modrm(d.shape.opcode, SCRATCH2, on, Bytes::None, &[]);
+        self.after(d, None);
+    }
+
+    /// `to` takes a guest register's value.
+    fn copy(&mut self, to: u8, guest: u8) {
+        match home(guest) {
+            Home::Host(r) => self.asm.mov(to, r),
+            Home::Area(m) => self.asm.load(to, m, 8),
+        }
+    }
+
+    /// `simple`: the instruction after it can neither fault nor leave.
+    fn release(&mut self, simple: bool) {
+        self.flags.clobber(true, &mut self.asm, self.counts);
+        // test dword ptr gs:[HELD_FLAGS], IF
+        self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::area(area::HELD_FLAGS), Bytes::None, &(rflags::IF as u32).to_le_bytes());
+        let refused = self.asm.jcc(NE);
+        self.out_of_line(Cold::Interpret(refused));
+        if simple {
+            self.asm.alu_imm(Alu::Or, Rm::area(area::STATE + offset::RFLAGS), rflags::IF as i32, 4);
+            return;
+        }
+        // bts dword ptr gs:[RFLAGS], 9; setnc gs:[after_sti]. It holds nothing back when they were on (SDM 2B, STI).
+        const { assert!(rflags::IF == 1 << 9) };
+        self.asm.modrm(Opcode { map: 1, ..Opcode::sized(0xba, 4) }, 5, Rm::area(area::STATE + offset::RFLAGS), Bytes::None, &[9]);
+        self.asm.modrm(Opcode { map: 1, ..Opcode::sized(0x93, 4) }, 0, Rm::area(AFTER_STI), Bytes::None, &[]);
+        self.held = true;
+    }
+
+    /// The instruction after an `sti` is done, or can't fail or leave any more. Leaves the flags.
+    pub fn let_go(&mut self) {
+        if std::mem::take(&mut self.held) {
+            self.asm.modrm(Opcode::sized(0xc6, 4), 0, Rm::area(AFTER_STI), Bytes::None, &[0]);
+        }
+    }
+
+    /// The interpreter gets the ones that change more than this knows: TF, AC, IOPL, and IF outside ring 0 or when an interrupt waits.
+    fn pop_flags(&mut self, d: &Decoded) {
+        let kernel = self.mode.cpl() == 0;
+        let from = self.check(Place::Stack(0), READ);
+        self.touch();
+        self.asm.load(SCRATCH2, from, 8);
+        let flags = Rm::area(area::STATE + offset::RFLAGS);
+        self.asm.mov(SCRATCH, SCRATCH2);
+        // xor r10d, gs:[RFLAGS]; test r10d, the others
+        self.asm.modrm(Opcode::sized(0x33, 4), SCRATCH, flags, Bytes::None, &[]);
+        let free = ARITHMETIC | rflags::DF | rflags::NT | rflags::ID | if kernel { rflags::IF } else { 0 };
+        self.asm.modrm(Opcode::sized(0xf7, 4), 0, Rm::Reg(SCRATCH), Bytes::None, &(!free as u32).to_le_bytes());
+        let more = self.asm.jcc(NE);
+        self.out_of_line(Cold::Interpret(more));
+        if kernel {
+            // test r11d, gs:[HELD_FLAGS]
+            self.asm.modrm(Opcode::sized(0x85, 4), SCRATCH2, Rm::area(area::HELD_FLAGS), Bytes::None, &[]);
+            let waits = self.asm.jcc(NE);
+            self.out_of_line(Cold::Interpret(waits));
+        }
+        // The upper half means nothing. The six are kept as `lahf` and `seto` give them: AH is the low byte, OF bit 11.
+        self.asm.modrm(Opcode::sized(0x8b, 4), SCRATCH2, Rm::Reg(SCRATCH2), Bytes::None, &[]);
+        self.asm.store(flags, SCRATCH2);
+        self.asm.modrm(Opcode::sized(0x88, 4), SCRATCH2, Rm::area(area::SAVED_FLAGS + 1), Bytes::None, &[]);
+        self.asm.modrm(Opcode::sized(0xc1, 4), 5, Rm::Reg(SCRATCH2), Bytes::None, &[11]);
+        self.asm.alu_imm(Alu::And, Rm::Reg(SCRATCH2), 1, 4);
+        self.asm.modrm(Opcode::sized(0x88, 4), SCRATCH2, Rm::area(area::SAVED_FLAGS), Bytes::None, &[]);
+        self.move_stack(8);
+        self.after(d, None);
+        self.flags = Flags { host: false, saved: true, source: None };
+    }
+
+    fn selector(&mut self, d: &Decoded, n: u8) {
+        let to = d.shape.memory.map(|(place, access)| self.check(place, access));
+        self.before(d);
+        // movzx r11d, word ptr gs:[selector]
+        let from = Rm::area(area::STATE + offset::SEG + usize::from(n) * offset::SEGMENT_SIZE + offset_of!(Segment, selector));
+        self.asm.modrm(Opcode { map: 1, ..Opcode::sized(0xb7, 4) }, SCRATCH2, from, Bytes::None, &[]);
+        let to = to.unwrap_or(match home(d.shape.rm) {
+            Home::Host(r) => Rm::Reg(r),
+            Home::Area(m) => m,
+        });
+        self.touch();
+        self.asm.modrm(Opcode::sized(0x89, if d.shape.rm_is.size == 2 { 2 } else { 8 }), SCRATCH2, to, Bytes::None, &[]);
+        self.after(d, None);
+    }
+
+    fn string(&mut self, d: &Decoded, moves: bool, size: u8) {
+        self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
+        self.piece(moves, size);
+        let at = self.asm.jcc(NE);
+        self.out_of_line(Cold::String { at, on: self.asm.here(), moves, size });
+    }
+
+    /// Calls [`area::stub::STRING`].
+    fn piece(&mut self, moves: bool, size: u8) {
+        self.asm.constant(SCRATCH, self.table() as u64);
+        let word = area::access(self.mode, size.into(), false, false) | if moves { area::ACCESS_MOVES } else { 0 };
+        self.asm.constant(SCRATCH2, word.into());
+        self.point();
+        self.call(area::stub::STRING);
+    }
+
+    /// It came back early. The second page's miss may have driven out the first, so there is a third try, and no more.
+    pub fn string_again(&mut self, on: u32, moves: bool, size: u8) {
+        for _ in 0..2 {
+            // test r11d, r11d
+            self.asm.modrm(Opcode::sized(0x85, 4), SCRATCH2, Rm::Reg(SCRATCH2), Bytes::None, &[]);
+            let refused = self.asm.jcc(E);
+            self.point();
+            self.call(area::stub::MISS);
+            self.piece(moves, size);
+            let early = self.asm.jcc(NE);
+            self.asm.jmp_back(on);
+            self.asm.land(refused);
+            self.point();
+            self.call(area::stub::INTERPRET);
+            self.asm.land(early);
+        }
+        self.interpret();
     }
 
     fn pop(&mut self, d: &Decoded) {
