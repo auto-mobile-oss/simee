@@ -77,7 +77,8 @@ fn register_forms_are_the_guests_own_bytes() {
         // One that raises an exception stores the flags it found first.
         let flags = [0x49, 0x89, 0xc3, 0x9f, 0x0f, 0x90, 0xc0];
         let x87 = matches!(insn.opcode().1[0], 0xd8..=0xdf) || insn.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_mm()));
-        let code = if x87 { unit.code.strip_prefix(&LOADED).expect("the x87 registers") } else { &unit.code[..] };
+        let code = &unit.code[unit.start as usize..];
+        let code = if x87 { code.strip_prefix(&LOADED).expect("the x87 registers") } else { code };
         assert!(!code.starts_with(&flags), "{bytes:02x?} saves flags that are the host's: {code:02x?}");
         assert!(code.starts_with(bytes), "{bytes:02x?} became {code:02x?}");
         count += 1;
@@ -93,7 +94,7 @@ const LOADED: [u8; 8] = [0x65, 0xff, 0x14, 0x25, 0xb0, 0x08, 0, 0];
 fn a_block_that_uses_the_x87_registers_asks_for_them_once() {
     let asks = |code: &[u8]| {
         let (unit, _) = block(&user(), code).expect("a block");
-        unit.code.windows(8).enumerate().filter(|(_, w)| **w == LOADED).map(|(n, _)| n).collect::<Vec<_>>()
+        unit.code[unit.start as usize..].windows(8).enumerate().filter(|(_, w)| **w == LOADED).map(|(n, _)| n).collect::<Vec<_>>()
     };
     // addps xmm0, xmm1; paddb mm0, mm1; paddb mm1, mm2; fadd st, st(1)
     assert_eq!(asks(&[0x0f, 0x58, 0xc1, 0x0f, 0xfc, 0xc1, 0x0f, 0xfc, 0xca, 0xd8, 0xc1]), [3]);

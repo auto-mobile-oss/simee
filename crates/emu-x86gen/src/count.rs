@@ -6,6 +6,7 @@ use emu_x86dec::Op;
 use crate::alu::{Effect, Kind, Shape, Use};
 use crate::emit::{Address, Bytes, Opcode, Rm};
 use crate::flags::{ARITHMETIC, Source};
+use crate::flow::Flow;
 use crate::mem::Place;
 use crate::regs::{SCRATCH, SCRATCH2, STACK, bit};
 use crate::{Decoded, Gen, area};
@@ -174,6 +175,8 @@ const HOWS: [&str; 3] = ["sahf", "put-off", "again"];
 const READERS: [&str; 5] = ["instruction", "branch", "end", "record", "change"];
 const ENTRIES: [&str; 4] = ["read", "unread, saved", "unread, never touched", "through"];
 
+const LEAVES: [&str; 4] = ["jump, branch or none", "call", "indirect", "return"];
+
 const FIRST: usize = 0;
 const SAVES: usize = FIRST;
 const SAVED_READ: usize = SAVES + SITES.len() * ORIGINS.len() * FATES.len();
@@ -185,11 +188,15 @@ const NEXT: usize = ENTRY + ENTRIES.len();
 const KNOWN: usize = NEXT + 4;
 const FLAGLESS: usize = KNOWN + 2;
 const OUTER: usize = FLAGLESS + ORIGINS.len();
-const END: usize = OUTER + ENTRIES.len();
+/// How a block was left behind which its flags had to be brought back for that by `sahf`, by what the next does with them.
+const LEFT: usize = OUTER + ENTRIES.len();
+const END: usize = LEFT + LEAVES.len() * ENTRIES.len();
 /// Not counts: whether the block before left flags that it had brought back for that by `sahf`, or worked out for it, and whether it knew registers
 /// that give them.
-const PENDING: usize = 508;
-const SOURCE: usize = 510;
+const PENDING: usize = 504;
+const SOURCE: usize = 506;
+/// One for each of [`LEAVES`].
+const LEAVING: usize = 508;
 const _: () = assert!(END <= PENDING);
 
 /// What word `n` of [`area::FLAG_TALLY`] counts.
@@ -211,6 +218,9 @@ pub fn flags_tally(n: usize) -> Option<String> {
             format!("save of entry flags whose registers the block before knew | {}", ["fate read or out", "unread"][at(KNOWN)])
         }
         _ if n < OUTER => format!("jrcxz poll | {}", ORIGINS[at(FLAGLESS)]),
+        _ if n >= LEFT => {
+            format!("sahf before | {} | then {}", LEAVES[at(LEFT) / 4], ENTRIES[at(LEFT) % 4])
+        }
         _ => format!("arrivals from another page by entry flags | {}", ENTRIES[at(OUTER)]),
     })
 }
@@ -325,6 +335,9 @@ impl Gen<'_> {
         }
         let class = self.entry_class();
         self.tally_word(SCRATCH2, ENTRY + class);
+        for n in 0..LEAVES.len() {
+            self.tally_moved(LEFT + 4 * n + class, LEAVING + n, true);
+        }
         if class != 3 {
             for n in 0..2 {
                 self.tally_moved(NEXT + 2 * n + usize::from(class != 0), PENDING + n, true);
@@ -413,6 +426,15 @@ impl Gen<'_> {
         self.tally_word(temp, BACK + 5 * how + who as usize);
         if who == Reader::End {
             self.set(PENDING + usize::from(how != 0), 1);
+            if how == 0 {
+                let leave = match self.block.last().map(|d| d.shape.kind) {
+                    Some(Kind::Flow(Flow::Call(_) | Flow::Indirect { call: true })) => 1,
+                    Some(Kind::Flow(Flow::Indirect { call: false })) => 2,
+                    Some(Kind::Flow(Flow::Return(_))) => 3,
+                    _ => 0,
+                };
+                self.set(LEAVING + leave, 1);
+            }
         }
     }
 

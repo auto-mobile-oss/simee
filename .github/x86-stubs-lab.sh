@@ -5,8 +5,8 @@ failed=0
 rustc -O --edition 2024 -o "$RUNNER_TEMP/flags" docs/research/x86-stubs-lab/flags.rs && "$RUNNER_TEMP/flags" || failed=1
 
 # Links through the real generator and cache: this branch and the lab's start, with the same measuring test, in turn.
-base=e5c61868aa
-git fetch -q --depth 60 origin work/x86-stubs-lab && base=$(git rev-parse FETCH_HEAD)
+base=e5c61868ab3a42d49921db02b3b38c07f5f81957
+git fetch -q --depth 1 origin "$base" || failed=1
 git worktree add -q "$RUNNER_TEMP/base" "$base" && cp crates/emu-x86run/tests/speed.rs "$RUNNER_TEMP/base/crates/emu-x86run/tests/" \
   && cp crates/emu-x86run/tests/rig/mod.rs "$RUNNER_TEMP/base/crates/emu-x86run/tests/rig/"
 export CARGO_TARGET_DIR="$PWD/target"

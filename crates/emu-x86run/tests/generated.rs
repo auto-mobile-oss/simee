@@ -799,6 +799,8 @@ fn compare(
     };
     cpu.world.ram.write(16 << 12, &memory).expect("in RAM");
     let got = cpu.run(&program, start, random);
+    // A fault's handler finds RF set (SDM 3B 19.3.1.1), whether or not it was in the middle of a `rep`.
+    let undefined = undefined | if expect.fault.is_some() { rflags::RF } else { 0 };
     let known = |s: &CpuState| {
         let mut s = CpuState { rflags: s.rflags & !undefined, ..s.clone() };
         // The x87's pointers to its last instruction and operand, which translated code has none of.
@@ -810,8 +812,6 @@ fn compare(
         format!("{place:x?} fill {fill:#x}\nfrom {:x?} flags {:#x}\n{}", start.gpr, start.rflags, list.join("\n"))
     };
     assert_eq!(got.fault, expect.fault, "{}", show());
-    // A fault's handler finds RF set (SDM 3B 19.3.1.1), whether or not it was in the middle of a `rep`.
-    let undefined = undefined | if expect.fault.is_some() { rflags::RF } else { 0 };
     assert_eq!(
         (got.state.rip, got.state.rflags & !undefined),
         (expect.state.rip, expect.state.rflags & !undefined),
