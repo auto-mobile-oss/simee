@@ -661,10 +661,11 @@ fn tap_point_on_a_row_a_dialog_covers_names_the_dialog_in_the_raw_frame_and_the_
 }
 
 #[test]
-fn tap_point_off_android_is_the_center() {
+fn tap_point_on_ios_is_refused_under_the_keyboard_too() {
     let mut frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
     frame["platform"] = json!("ios");
-    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 700))));
+    let e = tap_point(&frame, &field()).expect_err("the keyboard would take the press (#5107)");
+    assert!(e.contains("covered") && e.contains("keyboard"), "{e}");
 }
 
 // ---- `lookFor`: swipe or scroll until the element shows (#4461) -------------------------------
