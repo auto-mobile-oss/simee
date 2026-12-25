@@ -259,6 +259,11 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
         crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
+    // Blobs come as descriptors, which [`blob_window`] maps.
+    #[cfg(hv_kvm_x86)]
+    {
+        flags |= emu_gfxstream::flags::USE_EXTERNAL_BLOB;
+    }
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
         let _ = TICKER.set(t.clone());
@@ -353,6 +358,19 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
+/// The GPU's host-visible region, with each blob mapped through its own descriptor
+/// ([`virtio::blob_window`]).
+#[cfg(hv_kvm_x86)]
+fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<virtio::blob_window::BlobWindow> {
+    let renderer = renderer.clone();
+    let export = Box::new(move |id| renderer.export_blob(id).map(|(fd, _)| fd).map_err(|e| e.to_string()));
+    let slots = virtio::blob_window::Slots {
+        map: Box::new(|host, at| crate::hv::map_raw(host, at).map_err(|e| format!("KVM memory slot: {e}"))),
+        unmap: Box::new(|at, len| crate::hv::unmap_raw(at, len).map_err(|e| e.to_string())),
+    };
+    Arc::new(virtio::blob_window::BlobWindow::new(place.shm.0, place.page, export, slots))
+}
+
 /// What [`attach_gpu`] leaves the boot.
 #[derive(Default)]
 pub(crate) struct Renderers {
@@ -383,15 +401,11 @@ pub(crate) fn attach_gpu(
     let make: GpuMaker = {
         let (width, height, display, verbose) = (spec.width, spec.height, spec.display.clone(), spec.verbose);
         Box::new(move |renderer| {
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
-                width,
-                height,
-                renderer,
-                shm: place.shm,
-                window: Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page }),
-                display,
-                verbose,
-            })
+            #[cfg(hv_kvm_x86)]
+            let window = blob_window(place, &renderer);
+            #[cfg(not(hv_kvm_x86))]
+            let window = Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page });
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, display, verbose })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {

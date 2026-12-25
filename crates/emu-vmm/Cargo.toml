@@ -75,6 +75,10 @@ emu-x86soft.workspace = true
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 emu-whpx.workspace = true
 
+# `end_connection`: waking a read on a socket this side ends (`cancel_socket_io`).
+[target.'cfg(windows)'.dependencies]
+sim-winpipe.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
 

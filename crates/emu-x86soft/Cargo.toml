@@ -32,7 +32,7 @@ emu-x86walk.workspace = true
 
 [dev-dependencies]
 # The assembler the tests' guests are written with.
-iced-x86 = { workspace = true, features = ["code_asm"] }
+iced-x86.workspace = true
 
 # The board an SDK image's kernel boots on in `tests/kernel.rs`. By path alone: `emu-vmm` is to depend on this crate, and
 # a version would have each wait for the other to be published.

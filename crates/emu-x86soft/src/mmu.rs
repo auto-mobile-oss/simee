@@ -757,7 +757,7 @@ impl Env for Bus<'_> {
         match &mut self.vectors {
             Some(vectors) => vectors.run(s, insn, memory),
             None => {
-                self.unsupported = Some("an SSE, MMX or x87 instruction on a host that isn't x86-64 Linux");
+                self.unsupported = Some("an SSE, MMX or x87 instruction, which this host can't run");
                 Err(Exception::undefined())
             }
         }

@@ -109,7 +109,13 @@ fn image_id(build_prop: &str, api: u32) -> String {
 
 /// What an extraction was made for: the profile it patched for and the layoutlib it matches.
 fn stamp(profile: &ApiProfile) -> String {
-    format!("api={} layoutlib={} critical={}\n", profile.api, profile.layoutlib, profile.graphics_native_classes.join(","))
+    let real: Vec<String> = profile.real_critical.iter().map(|(c, m)| format!("{c}.{m}")).collect();
+    format!("api={} layoutlib={} critical={} real={}\n", profile.api, profile.layoutlib, rewritten(profile).join(","), real.join(","))
+}
+
+/// The classes [`patch_jars`] rewrites.
+fn rewritten(profile: &ApiProfile) -> Vec<&'static str> {
+    [profile.graphics_native_classes, profile.plain_jni_classes].concat()
 }
 
 /// The directory a framework of `image` is kept in under `cache`.
@@ -267,7 +273,7 @@ fn image_jars(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 /// Rewrites each boot jar's dex so the classes layoutlib registers with plain JNI are called that way
 /// ([`sim_core::dex_critical`]).
 fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
-    let prefixes = profile.graphics_native_classes;
+    let prefixes = rewritten(profile);
     for (_, jar) in image_jars(dir)? {
         let bytes = std::fs::read(&jar).map_err(Error::io(&jar))?;
         let mut zin = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
@@ -281,7 +287,8 @@ fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
             let name = entry.name().map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?.into_owned();
             let mut data = read_bounded(entry, &name).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
             if name.ends_with(".dex") {
-                let patched = dex_critical::patch(&data, prefixes).map_err(|e| Error::Setup(format!("{}: {name}: {e}", jar.display())))?;
+                let patched = dex_critical::patch(&data, &prefixes, profile.real_critical)
+                    .map_err(|e| Error::Setup(format!("{}: {name}: {e}", jar.display())))?;
                 if let Some(new) = patched.dex {
                     data = new;
                     changed = true;
@@ -374,6 +381,7 @@ mod tests {
     fn the_stamp_names_what_the_extraction_was_patched_for() {
         let a = stamp(host_art::api_profile(35).expect("35"));
         assert!(a.starts_with("api=35 layoutlib=15.0.1 critical=android.graphics.Bitmap"), "{a}");
+        assert!(a.contains(",android.view.MotionEvent real=android.view.MotionEvent.nativeGetSurfaceRotation"), "{a}");
     }
 
     #[test]

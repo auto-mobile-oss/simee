@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
+use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
@@ -48,8 +49,8 @@ pub(crate) struct Translator {
 }
 
 impl Translator {
-    /// For a guest that is offered `offered`.
-    pub fn new(bytes: u32, ram_pages: usize, cpus: usize, offered: &emu_x86dec::Model) -> Result<Translator, Error> {
+    /// For a guest that is offered `offered`: an error where the host lacks some of it.
+    pub fn new(offered: &Model, bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
         let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
@@ -534,7 +535,8 @@ mod tests {
     fn a_wrong_block_is_found_with_several_vcpus() {
         const AT: u64 = 0x8_0000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator { check: u32::MAX, ..Translator::new(1 << 20, 256, 2, r.inner.decodes).expect("a translator") });
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator") });
         // mov eax, 1; ret
         assert!(r.inner.memory.write(AT, &[0xb8, 1, 0, 0, 0, 0xc3]));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
@@ -562,7 +564,7 @@ mod tests {
         const MINE: u64 = 0x8_0000;
         const OTHER: u64 = 0x8_1000;
         let mut r = Rig::new(2);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 2, r.inner.decodes).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
         for at in [MINE, OTHER] {
             // nop; ret
             assert!(r.inner.memory.write(at, &[0x90, 0xc3]));
@@ -600,7 +602,7 @@ mod tests {
         const WINDOW: u64 = 0xd000_0000;
         const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(1);
-        r.inner.translator = Some(Translator::new(1 << 20, 256, 1, r.inner.decodes).expect("a translator"));
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
         let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
         let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
         r.inner.memory.map(owner, WINDOW).expect("nothing is there");

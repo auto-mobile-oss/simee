@@ -92,9 +92,16 @@ java_binary(
 # Dexes a module's tests for host ART (host_art_dex.bzl), with the D8 that dexes the APKs.
 kt_jvm_library(
     name = "host_art_dexer_lib",
-    srcs = ["HostArtDexer.kt"],
+    srcs = [
+        "DexNames.kt",
+        "HostArtDexer.kt",
+    ],
     tags = ["manual"],
-    deps = ["@rules_android_maven//:com_android_tools_r8"],
+    deps = [
+        "@maven//:org_ow2_asm_asm",
+        "@maven//:org_ow2_asm_asm_commons",
+        "@rules_android_maven//:com_android_tools_r8",
+    ],
 )
 
 java_binary(

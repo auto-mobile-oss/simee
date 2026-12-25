@@ -4,11 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use iced_x86::{
-    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register, RflagsBits,
+    CpuidFeature, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+    RflagsBits,
 };
 
 use crate::flags::trace::Trace;
 use crate::*;
+
+/// What iced says an x87 instruction needs.
+const X87: [CpuidFeature; 5] =
+    [CpuidFeature::FPU, CpuidFeature::FPU287, CpuidFeature::FPU287XL_ONLY, CpuidFeature::FPU387, CpuidFeature::FPU387SL_ONLY];
 
 /// The access a check has allowed at r10.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,7 +168,7 @@ pub fn check(unit: &Unit, key: &Key) {
 
         let used = info.info(i);
         // iced names no register for some of x87's.
-        let on_x87 = i.cpuid_features().iter().any(|f| format!("{f:?}").starts_with("FPU"))
+        let on_x87 = i.cpuid_features().iter().any(|f| X87.contains(f))
             || used.used_registers().iter().any(|r| r.register().is_mm() || r.register().is_st());
         rule!(!on_x87 || x87, "x87 registers that may not be the guest's at {:#x}", i.ip());
         for m in used.used_memory().iter().filter(|m| m.access() != OpAccess::None && m.access() != OpAccess::NoMemAccess) {
