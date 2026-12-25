@@ -107,6 +107,8 @@ jobs:
             EMU_X86_CPU=$cpu target/release/examples/x86_boot "$kernel" --timeout 240 > "$cpu.log" 2>&1 || { tail -40 "$cpu.log"; exit 1; }
             grep '^x86_boot:' "$cpu.log"
           done
+          EMU_X86_CPU=soft target/release/examples/x86_boot "$kernel" --timeout 240 --cpus 4 --expect 'smp: Brought up 1 node, 4 CPUs' > smp.log 2>&1 || { tail -40 smp.log; exit 1; }
+          grep '^x86_boot:' smp.log
           target/release/emu -avd ci -dry-run | grep timeouts
           EMU_TIMEOUT_MULTIPLIER=3 target/release/emu -avd ci -dry-run | grep 'stretched 3 times$'
           if EMU_TIMEOUT_MULTIPLIER=0 target/release/emu -avd ci -dry-run; then exit 1; fi
