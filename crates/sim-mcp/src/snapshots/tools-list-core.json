@@ -749,7 +749,10 @@
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
-            "type": "string"
+            "type": [
+              "string",
+              "object"
+            ]
           },
           "hold_ms": {
             "description": "milliseconds",
@@ -903,7 +906,10 @@
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
-            "type": "string"
+            "type": [
+              "string",
+              "object"
+            ]
           },
           "inset": {
             "type": "number"

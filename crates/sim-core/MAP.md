@@ -45,6 +45,7 @@
 - `boot_ready.rs` (`ready` of `boot` and `settle` on iOS, #2485: `booted|ui`, what a read must show to count as SpringBoard's screen readable, and the deadline-bounded poll both backends share)
 - `boot_watch.rs` (an iOS boot's stages and deadline, #2380: `Watchdog`, the watchdog threads blocking service calls run on and the count of abandoned ones that refuses a retry, `Budget`, the one deadline a boot's steps share, `Stage`/`Seen`, how far the wait got from each look, and the stalled-call and timed-out messages)
 - BGRA→RGBA conversion
+- `build_app.rs` (`build_app`'s pure half, #4784: which tool a directory shows, the `xcodebuild`, Gradle and Bazel command lines, the artifacts each names, and the error lines of a failed build's output)
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)
 - `ca_trust.rs` (where a device keeps the CAs it trusts and which stores HTTPS inspection puts the simee CA in on each platform and Android API level, #182, #873 (research in `docs/research/ca-trust.md`))
 - `car_handshake.rs` (a DHU's handshake with the phone, #3353: `classify` reads `dhu.log` and `ss` output as connected, stalled, dropped or pending)
