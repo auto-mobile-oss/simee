@@ -648,6 +648,532 @@ fn speed_of_other_ways_to_the_next_block() {
     three_rounds(&mut arms);
 }
 
+/// The pieces of a call and its return, as the generator has them and in other forms. Each is some lines of assembly; what they have in
+/// common is [`turn`]. A piece that finds something wrong goes to 8, which never runs.
+macro_rules! piece {
+    // What there is now.
+    (save) => {
+        "mov r11, rax\n lahf\n seto al\n mov gs:[{SAVED}], ax\n mov rax, r11"
+    };
+    (back_r11) => {
+        "mov r11, rax\n movzx eax, word ptr gs:[{SAVED}]\n add al, 0x7f\n sahf\n mov rax, r11"
+    };
+    (back_r10) => {
+        "mov r10, rax\n movzx eax, word ptr gs:[{SAVED}]\n add al, 0x7f\n sahf\n mov rax, r10"
+    };
+    (poll) => {
+        "cmp dword ptr gs:[{REQUEST}], 0\n jne 8f"
+    };
+    (down) => {
+        "lea r10, [r13 - 8]\n xor r10, gs:[{STACK}]\n cmp r10, 0xff8\n ja 8f\n add r10, gs:[{STACK} + 16]"
+    };
+    (up) => {
+        "mov r10, r13\n xor r10, gs:[{STACK}]\n cmp r10, 0xff8\n ja 8f\n add r10, gs:[{STACK} + 16]"
+    };
+    (store) => {
+        "mov qword ptr [r10], {NEXT}\n lea r13, [r13 - 8]"
+    };
+    (load) => {
+        "mov r11, [r10]"
+    };
+    (canonical) => {
+        "mov r10, r11\n sar r10, 47\n inc r10\n cmp r10, 1\n ja 8f"
+    };
+    (leave) => {
+        "lea r13, [r13 + 8]\n mov r10d, {MODE}\n ret"
+    };
+    (landing) => {
+        "mov gs:[{SPILL}], rcx\n lea ecx, [r10 - {MODE}]\n jrcxz 7f\n jmp 8f\n 7: lea rcx, [r11 - {NEXT}]\n jrcxz 7f\n jmp 8f\n 7: mov rcx, gs:[{SPILL}]"
+    };
+    (to_outer) => {
+        "jmp 561f\n .p2align 4\n 661:"
+    };
+    (outer_61) => {
+        ".p2align 2\n 561: mov r11, rcx\n mov ecx, gs:[{PAGE}]\n lea ecx, [rcx - 7]\n jrcxz 7f\n ud2\n 7: mov rcx, r11\n jmp 661b"
+    };
+    (outer_62) => {
+        ".p2align 2\n 562: mov r11, rcx\n mov ecx, gs:[{PAGE}]\n lea ecx, [rcx - 7]\n jrcxz 7f\n ud2\n 7: mov rcx, r11\n jmp 662b"
+    };
+    // Without one of them.
+    (down_unchecked) => {
+        "mov r10, r13\n add r10, gs:[{SPILL} + 24]"
+    };
+    (up_unchecked) => {
+        "mov r10, r13\n add r10, gs:[{SPILL} + 32]"
+    };
+    (loaded) => {
+        "mov r11d, {NEXT}"
+    };
+    (moved) => {
+        "lea r13, [r13 - 8]"
+    };
+    (landing_address) => {
+        "mov gs:[{SPILL}], rcx\n lea rcx, [r11 - {NEXT}]\n jrcxz 7f\n jmp 8f\n 7: mov rcx, gs:[{SPILL}]"
+    };
+    (landing_mode) => {
+        "mov gs:[{SPILL}], rcx\n lea ecx, [r10 - {MODE}]\n jrcxz 7f\n jmp 8f\n 7: mov rcx, gs:[{SPILL}]"
+    };
+    (to_start) => {
+        "jmp 661f\n .p2align 4\n 661:"
+    };
+    // Where the flags are free.
+    (is_next) => {
+        "cmp r11, {NEXT}\n jne 8f"
+    };
+    (is_next_long) => {
+        "movabs r10, {LONG}\n cmp r11, r10\n jne 8f"
+    };
+    (is_mode) => {
+        "cmp r10d, {MODE}\n jne 8f"
+    };
+    (is_page) => {
+        "cmp dword ptr gs:[{PAGE}], 7\n jne 8f"
+    };
+    (enter_free) => {
+        "562: cmp dword ptr gs:[{PAGE}], 7\n jne 8f"
+    };
+    // For user code the bits from 47 on are 0, and for the kernel's all 1.
+    (user_address) => {
+        "mov r10, r11\n shr r10, 47\n jne 8f"
+    };
+    (store_long) => {
+        "movabs r11, {LONG}\n mov [r10], r11\n lea r13, [r13 - 8]"
+    };
+    // The compare at the return: the host's return address leads to the constant that the call stored, 20 bytes in front of it, and to
+    // the mode in a nop in front of that.
+    (store_found) => {
+        ".byte 0x0f, 0x1f, 0x80\n .long {MODE}\n movabs r11, {LONG}\n mov [r10], r11\n lea r13, [r13 - 8]"
+    };
+    (find) => {
+        "mov r10, [rsp]\n cmp r11, [r10 - 20]\n jne 8f"
+    };
+    (find_mode) => {
+        "cmp dword ptr [r10 - 26], {MODE}\n jne 8f"
+    };
+    (leave_bare) => {
+        "lea r13, [r13 + 8]\n ret"
+    };
+    // One landing check, and the flags left alone: the address, then the mode and the page in one, whose differences have 32 bits each.
+    (landing_short) => {
+        "lea r11, [r11 - {NEXT}]\n lea r10d, [r10 - {MODE}]\n xchg rcx, r11\n jrcxz 7f\n jmp 8f\n 7: mov ecx, gs:[{PAGE}]\n lea ecx, [rcx - 7]\n lea rcx, [rcx + r10]\n jrcxz 7f\n jmp 8f\n 7: mov rcx, r11"
+    };
+}
+
+/// A loop of a call and its return. The caller does `$before`, calls 562 after `$call`, gets back to `$land` and does `$after`; `$behind` is
+/// out of line. The function begins with `$arrive`, and `$leave` ends in its `ret`; `$outer` is behind it.
+macro_rules! turn {
+    ($before:expr, [$($call:expr),*], $go:expr, [$($land:expr),*], $after:expr, [$($behind:expr),*], [$($arrive:expr),*], [$($body:expr),*], [$($leave:expr),*], [$($outer:expr),*]) => {
+        code!(
+            // The kept entry, and what leads from guest rsp to the host's page: at the call and at the return.
+            "lea r10, [r13 - 8]", "mov r11d, {WORD}", "call qword ptr gs:[{MISS}]", "lea r10, [r10 + r11]", "sub r10, r13",
+            "mov gs:[{SPILL} + 24], r10", "lea r10, [r10 + 8]", "mov gs:[{SPILL} + 32], r10",
+            ".p2align 4", "60:", $before, $($call,)* $go, $($land,)* $after, "sub rbx, 1", "jnz 60b", "call qword ptr gs:[{INTERPRET}]",
+            $($behind,)*
+            ".p2align 4", $($arrive,)* "662:", $($body,)* $($leave,)* $($outer,)*
+            "8: ud2", "/* {PAGE} {REQUEST} {SPILL} {SAVED} {MODE} {NEXT} {LONG} {STACK} */";
+            PAGE = area::USER_PAGES + area::page_offset(PC), REQUEST = area::REQUEST, INTERPRET = area::stub::INTERPRET,
+            MISS = area::stub::MISS, WORD = area::access(USER, 8, true, true), STACK = area::STACK_ENTRY[1], SPILL = area::SPILL,
+            SAVED = area::SAVED_FLAGS, MODE = USER.0, NEXT = 0x40_1005, LONG = 0x7f12_3456_7105u64
+        )
+    };
+}
+
+/// What a function of 14 instructions does around its return: push rbp; push r12; eight sums; cmp edx, 1; jne; pop r12; pop rbp; ret.
+macro_rules! function {
+    (push) => {
+        concat!(piece!(down), "\n mov [r10], rbp\n lea r13, [r13 - 8]\n", piece!(down), "\n mov [r10], r12\n lea r13, [r13 - 8]")
+    };
+    (work) => {
+        "add rax, rdx\n add rsi, rdx\n add rdi, rdx\n add r8, rdx\n add rax, rdx\n add rsi, rdx\n add rdi, rdx\n add r8, rdx\n cmp edx, 1\n jne 8f"
+    };
+    (pop) => {
+        concat!(piece!(up), "\n mov r12, [r10]\n lea r13, [r13 + 8]\n", piece!(up), "\n mov rbp, [r10]\n lea r13, [r13 + 8]")
+    };
+}
+
+/// Forty cycles that wait for each other, to see what of a return waits with them.
+macro_rules! waits {
+    ($what:literal) => {
+        concat!(".rept 40\n ", $what, "\n .endr")
+    };
+}
+
+/// One way to call and return in every surrounding there is a number for. `$again` brings the flags back for what reads them where the call
+/// came back; `$entered` saves them for the function's first push.
+macro_rules! ways {
+    ($what:literal, [$($call:expr),*], $go:expr, [$($land:expr),*], $again:expr, [$($behind:expr),*], [$($arrive:expr),*], $entered:expr, $save:expr, [$($leave:expr),*], [$($outer:expr),*]) => {
+        [
+            Way::new($what, "alone", turn!("", [$($call),*], $go, [$($land),*], "", [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "function", turn!("", [$($call),*], $go, [$($land),*], "", [$($behind),*], [$($arrive),*],
+                [$entered, function!(push), function!(work)], [$save, function!(pop), $($leave),*], [$($outer),*])),
+            Way::new($what, "beside 40", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rdi, [rdi + 1]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rax", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rax, [rax + 1]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rcx", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rcx, [rcx + 1]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rsp", turn!("", [$($call),*], $go, [$($land),*], waits!("lea r13, [r13 + 0]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and flags", turn!("add rdi, 1", [$($call),*], $go, [$($land,)* $again], concat!("adc rdi, 0\n", waits!("lea rdi, [rdi + 1]")), [$($behind),*],
+                [$($arrive),*], ["lea rsi, [rsi + rdx]"], [$save, $($leave),*], [$($outer),*])),
+        ]
+    };
+}
+
+/// A piece of code to time.
+struct Way {
+    what: &'static str,
+    around: &'static str,
+    code: &'static [u8],
+}
+
+impl Way {
+    fn new(what: &'static str, around: &'static str, code: &'static [u8]) -> Way {
+        Way { what, around, code }
+    }
+}
+
+/// The turns of a way's loop, whose code begins `shift` bytes behind a multiple of 64.
+fn way(code: &[u8], sums: u64, shift: usize, turns: u64) -> Box<dyn FnMut()> {
+    let mut rig = Rig::new();
+    initial_x87(&mut rig);
+    let first = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    assert_eq!(rig.run(first), Left::Interpret);
+    let fill = (64 + shift - rig.code_len() as usize % 64) % 64;
+    if fill != 0 {
+        rig.simple(USER, &[0xcc].repeat(fill));
+    }
+    let block = rig.simple(USER, code);
+    assert_eq!(rig.code_len() as usize % 64, (shift + code.len().next_multiple_of(16)) % 64);
+    rig.area.set_page(&key(PC, USER), USER_PAGE.entry(PC, 6, 0).0, PageId(7));
+    Box::new(move || {
+        let s = rig.area.registers_mut();
+        s.gpr = [0; 16];
+        (s.gpr[2], s.gpr[3], s.gpr[4]) = (1, turns, DATA + 0x800);
+        let mut left = rig.run(block);
+        while let Left::Miss { va, .. } = left {
+            rig.insert(va, 5, 0, USER_PAGE);
+            left = rig.resume().expect("where the miss was");
+        }
+        assert_eq!(left, Left::Interpret);
+        let s = rig.area.registers();
+        assert_eq!((s.gpr[3], s.gpr[4], s.gpr[6]), (0, DATA + 0x800, sums * turns), "it came back each time");
+    })
+}
+
+/// What a guest's return costs, taken apart, and what it would in other forms: written by hand from the generator's pieces, in several
+/// surroundings. "alone" is a loop of an empty function, bound by how much there is of it; "beside 40" has forty cycles of other work a
+/// turn, which hide what only takes room; "40 and rax" has them wait for rax and it for them, and so on, so that what is left over the
+/// native loop is what rax, rcx, rsp or the flags wait for a call and its return.
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_ways_to_return() {
+    const TURNS: u64 = 10_000;
+    macro_rules! now {
+        ($what:literal, [$($call:expr),*], $go:expr, [$($land:expr),*], [$($leave:expr),*]) => {
+            ways!($what, [$($call),*], $go, [$($land),*], "", [piece!(outer_61)], [], piece!(save), piece!(save), [$($leave),*], [piece!(outer_62)])
+        };
+    }
+    /// The call as it is now, and the flags in the area where the return lands.
+    macro_rules! saved {
+        ($what:literal, [$($land:expr),*], [$($leave:expr),*]) => {
+            ways!($what, [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)], "call 562f", [$($land),*], piece!(back_r11), [], [],
+                piece!(save), piece!(save), [$($leave),*], [piece!(outer_62)])
+        };
+    }
+    /// The flags in the area at the function's entry too.
+    macro_rules! both_saved {
+        ($what:literal, [$($call:expr),*], [$($land:expr),*], [$($arrive:expr),*], [$($leave:expr),*]) => {
+            ways!($what, [$($call),*], "call 562f", [$($land),*], piece!(back_r11), [], [$($arrive),*], "", piece!(save), [$($leave),*], [])
+        };
+    }
+    let ways: Vec<Way> = [
+        now!(
+            "as generated",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        // One part less.
+        now!(
+            "less: the call's poll",
+            [piece!(save), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: the call's stack check",
+            [piece!(save), piece!(poll), piece!(down_unchecked), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: flags kept over the call's checks",
+            [piece!(poll), piece!(down), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: the guest's push",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(moved)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(loaded), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: the return's poll",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: the return's stack check",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up_unchecked), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: the return's canonical check",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(back_r10), piece!(leave)]
+        ),
+        ways!(
+            "less: flags kept over the return's checks",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_outer)],
+            "",
+            [piece!(outer_61)],
+            [],
+            piece!(save),
+            "",
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)],
+            [piece!(outer_62)]
+        ),
+        now!(
+            "less: the mode at the landing",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing_address), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave_bare)]
+        ),
+        now!(
+            "less: the address at the landing",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing_mode), piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: both at the landing",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(to_outer)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave_bare)]
+        ),
+        now!(
+            "less: the page behind the landing",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing), piece!(to_start)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        now!(
+            "less: mode, address and page",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(to_start)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave_bare)]
+        ),
+        ways!(
+            "less: the function's page",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 662f",
+            [piece!(landing), piece!(to_outer)],
+            "",
+            [piece!(outer_61)],
+            [],
+            piece!(save),
+            piece!(save),
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)],
+            []
+        ),
+        now!(
+            "less: the host's call and ret",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "jmp 562f\n 563:",
+            [piece!(landing), piece!(to_outer)],
+            [
+                piece!(poll),
+                piece!(up),
+                piece!(load),
+                piece!(canonical),
+                piece!(back_r10),
+                "lea r13, [r13 + 8]\n mov r10d, {MODE}\n jmp 563b"
+            ]
+        ),
+        ways!(
+            "only the guest's own",
+            [piece!(down_unchecked), piece!(store)],
+            "call 662f",
+            [],
+            "",
+            [],
+            [],
+            "",
+            "",
+            [piece!(up_unchecked), piece!(load), piece!(leave_bare)],
+            []
+        ),
+        // Other forms. The flags stay in the host's over the return.
+        now!(
+            "one check at the landing, by jrcxz",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store)],
+            "call 562f",
+            [piece!(landing_short), piece!(to_start)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(back_r10), piece!(leave)]
+        ),
+        ways!(
+            "compared at the return, page by order",
+            [piece!(save), piece!(poll), piece!(down), piece!(back_r11), piece!(store_found)],
+            "call 562f",
+            [],
+            "",
+            [],
+            [],
+            piece!(save),
+            piece!(save),
+            [piece!(poll), piece!(up), piece!(load), piece!(find), piece!(find_mode), piece!(back_r10), piece!(leave_bare)],
+            [piece!(outer_62)]
+        ),
+        // They stay in the area.
+        saved!(
+            "saved: compares, then a jump",
+            [piece!(is_next), piece!(is_mode), piece!(is_page), piece!(to_start)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        saved!(
+            "saved: compares, flags back, a jump",
+            [piece!(is_next), piece!(is_mode), piece!(is_page), piece!(back_r11), piece!(to_start)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        saved!(
+            "saved: compares, and on",
+            [piece!(is_next), piece!(is_mode), piece!(is_page)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        saved!(
+            "the same, canonical by one shift",
+            [piece!(is_next), piece!(is_mode), piece!(is_page)],
+            [piece!(poll), piece!(up), piece!(load), piece!(user_address), piece!(leave)]
+        ),
+        saved!(
+            "the same, canonical by the compare",
+            [piece!(is_next), piece!(is_mode), piece!(is_page)],
+            [piece!(poll), piece!(up), piece!(load), piece!(leave)]
+        ),
+        saved!(
+            "the same, and the page by order",
+            [piece!(is_next), piece!(is_mode)],
+            [piece!(poll), piece!(up), piece!(load), piece!(leave)]
+        ),
+        saved!("the same, and the poll in the stack's tag", [piece!(is_next), piece!(is_mode)], [piece!(up), piece!(load), piece!(leave)]),
+        // And at the call.
+        both_saved!(
+            "saved both ways",
+            [piece!(save), piece!(poll), piece!(down), piece!(store)],
+            [piece!(is_next), piece!(is_mode), piece!(is_page)],
+            [piece!(enter_free)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        both_saved!(
+            "saved both ways, addresses of 64 bits",
+            [piece!(save), piece!(poll), piece!(down), piece!(store_long)],
+            [piece!(is_mode), piece!(is_next_long), piece!(is_page)],
+            [piece!(enter_free)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        both_saved!(
+            "saved both ways, canonical by the compare",
+            [piece!(save), piece!(poll), piece!(down), piece!(store)],
+            [piece!(is_next), piece!(is_mode), piece!(is_page)],
+            [piece!(enter_free)],
+            [piece!(poll), piece!(up), piece!(load), piece!(leave)]
+        ),
+        both_saved!(
+            "and the page by order, polls in the tag",
+            [piece!(save), piece!(down), piece!(store)],
+            [piece!(is_next), piece!(is_mode)],
+            [piece!(enter_free)],
+            [piece!(up), piece!(load), piece!(leave)]
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    // The same loops as guest code, for the CPU and for the generator.
+    let lea = |modrm: u8| [0x48, 0x8d, modrm, 1].repeat(40);
+    let same_rsp = [0x48, 0x8d, 0x64, 0x24, 0].repeat(40);
+    let sum = &[0x48, 0x01, 0xd6][..];
+    let sums = [ADD, sum, &[0x48, 0x01, 0xd7], &[0x49, 0x01, 0xd0]].concat();
+    let function = [&[0x55, 0x41, 0x54], &*sums, &sums, &[0x83, 0xfa, 1, 0x0f, 0x85, 0x40, 0, 0, 0, 0x41, 0x5c, 0x5d]].concat();
+    let guests: [(&str, u64, &[u8], Vec<u8>, &[u8]); 7] = [
+        ("alone", 1, &[], vec![], sum),
+        ("function", 2, &[], vec![], &function),
+        ("beside 40", 1, &[], lea(0x7f), sum),
+        ("40 and rax", 1, &[], lea(0x40), sum),
+        ("40 and rcx", 1, &[], lea(0x49), sum),
+        ("40 and rsp", 1, &[], same_rsp, sum),
+        ("40 and flags", 1, &[0x48, 0x83, 0xc7, 1], [&[0x48, 0x83, 0xd7, 0][..], &lea(0x7f)].concat(), &[0x48, 0x8d, 0x34, 0x16]),
+    ];
+    let mut arms = Vec::new();
+    let mut native = Vec::new();
+    for (around, _, before, after, body) in &guests {
+        let mut image = Image::default();
+        let at = image.put(CODE, before);
+        let at = image.near(at, &[0xe8], CODE + 0x1040);
+        let at = image.put(at, after);
+        image.again(at, CODE);
+        let at = image.put(CODE + 0x1040, body);
+        image.put(at, &[0xc3]);
+        native.push((*around, arms.len() + 1));
+        arms.extend(both(&format!("{around}\tthe generator's"), &image, TURNS, 1));
+    }
+    const SHIFTS: [usize; 4] = [0, 16, 32, 48];
+    let first = arms.len();
+    for w in &ways {
+        let sums = guests.iter().find(|g| g.0 == w.around).expect("its surroundings").1;
+        for shift in SHIFTS {
+            arms.push(Arm { what: format!("{}\t{}\t+{shift}", w.around, w.what), per: TURNS as f64, run: way(w.code, sums, shift, TURNS) });
+        }
+    }
+    let took = three_rounds(&mut arms);
+    println!("TABLE\tcycles a turn, the median of four places in the code (least to most); over the native loop; bytes of the whole loop");
+    for (around, at) in &native {
+        println!("TABLE\t{around}\tnatively\t{:.2}", took[*at]);
+        println!("TABLE\t{around}\tby the generator\t{:.2}\t{:+.2}", took[at - 1], took[at - 1] - took[*at]);
+    }
+    for (i, w) in ways.iter().enumerate() {
+        let mut each = took[first + i * SHIFTS.len()..][..SHIFTS.len()].to_vec();
+        each.sort_by(f64::total_cmp);
+        let (middle, own) = ((each[1] + each[2]) / 2.0, native.iter().find(|n| n.0 == w.around).expect("natively").1);
+        println!(
+            "TABLE\t{}\t{}\t{middle:.2}\t({:.2} to {:.2})\t{:+.2}\t{}",
+            w.around,
+            w.what,
+            each[0],
+            each[3],
+            middle - took[own],
+            w.code.len()
+        );
+    }
+}
+
 /// A guest that polls once in a while: the last instruction of its first page goes back to the first, and nothing between them leads
 /// back or out. So a pass is as long as it goes without a look at the request word.
 struct Page {
