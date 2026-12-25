@@ -867,7 +867,6 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_lock" => Settings,
         "haptics" => Debug,
         "prototype" | "prototype_export" => Debug,
-        "prototype" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
