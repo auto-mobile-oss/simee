@@ -152,6 +152,12 @@ jobs:
           path: logs
       - name: Check
         run: |
+          # One artifact alone is unpacked without a directory of its name.
+          if ! compgen -G 'logs/logs-*' > /dev/null; then
+            mv logs only
+            mkdir logs
+            mv only "logs/logs-$(jq -r '.[0].name' <<< "$RUNS")"
+          fi
           code=0
           python3 -I scripts/ci/x86-soak-check.py "$WHAT" --runs "$RUNS" logs/* > table.md || code=$?
           echo '=== TABLE'; cat table.md; echo '=== END'
