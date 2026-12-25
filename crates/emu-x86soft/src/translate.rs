@@ -295,7 +295,10 @@ impl Vcpu<'_> {
 
     /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
     /// loop goes round through the exit until then.
+    #[allow(unreachable_code)]
     fn link(&mut self, code: Code<'_>, link: Link) {
+        // TEMPORARY, for the hang of the soak's WebView page (#4841): no block goes straight to another one.
+        return;
         let cache = &code.translator.cache;
         if cache.link(link, &code) != Linked::Later {
             return;
