@@ -11,7 +11,8 @@
 //!
 //! Which one loads is [`Preference`]: what `SIMEE_RENDERER_SOURCE` says, else the fork's on Linux and
 //! arm64 Windows and Google's elsewhere. A preferred source that isn't installed
-//! falls back to the other ([`crate::renderer::choose`]).
+//! falls back to the other ([`crate::renderer::choose`]), except that a boot refuses to replace one
+//! named by `SIMEE_RENDERER_SOURCE` ([`crate::renderer::check_named_source`]).
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -288,6 +289,17 @@ pub fn preference_from(value: Option<&str>, host: Host) -> (Preference, Option<S
         Some(Err(e)) => (default_preference(host), Some(e)),
         None => (default_preference(host), None),
     }
+}
+
+/// The source `value` (the text of [`SOURCE_ENV`]) asks for by name; `None` when it is unset, empty or
+/// invalid (then the host's default is in force, [`preference_from`]).
+pub fn named_in(value: Option<&str>) -> Option<Preference> {
+    value?.parse().ok()
+}
+
+/// The source [`SOURCE_ENV`] asks for by name.
+pub fn named() -> Option<Preference> {
+    named_in(std::env::var(SOURCE_ENV).ok().as_deref())
 }
 
 /// The preference in force on this host ([`SOURCE_ENV`], else the default).
@@ -708,14 +720,14 @@ mod tests {
     #[test]
     fn the_compiled_in_lavapipe_pin_names_the_linux_hosts() {
         let p = lavapipe_pin().expect("lavapipe-pin.txt is well formed");
-        assert_eq!((p.release.as_str(), p.mesa.as_str(), p.llvm.as_str()), ("lavapipe-26.2.8-9", "26.2.8", "22.1.8"));
+        assert_eq!((p.release.as_str(), p.mesa.as_str(), p.llvm.as_str()), ("lavapipe-26.2.8-10", "26.2.8", "22.1.8"));
         let x = p.asset_for(LINUX_X64).expect("x86_64");
-        assert_eq!((x.size, x.sha256.as_str()), (21_080_567, "8acca41708c46c313a4391d382aa0ab18490a0cf53ca3a7331e46179cc880680"));
+        assert_eq!((x.size, x.sha256.as_str()), (21_081_807, "884e7681f16a12cfe469fce5a358f1cdf3af59f29febf44aec33086d4ea858f3"));
         let a = p.asset_for(LINUX_ARM64).expect("arm64");
-        assert_eq!((a.size, a.sha256.as_str()), (19_761_299, "a95013398626384f504e1ce5be21f6a69c3914a5691c961bbfef62d36fea61a7"));
+        assert_eq!((a.size, a.sha256.as_str()), (19_763_389, "1b3db3d936ab9e8aba4ec50aee7a2f5afa6a62faa21da58a1f6086a88962b707"));
         assert_eq!(p.asset_for(MAC), None, "macOS has MoltenVK");
         assert_eq!(p.asset_for(Host { os: "windows", arch: "x64" }), None);
-        assert_eq!(download_of(&p.release, a, "https://x/").url, format!("https://x/lavapipe-26.2.8-9/{}", a.file));
+        assert_eq!(download_of(&p.release, a, "https://x/").url, format!("https://x/lavapipe-26.2.8-10/{}", a.file));
         let sha = "cd".repeat(32);
         for (what, t) in [
             ("no mesa", format!("release=l-1\nllvm=1\nasset=linux-arm64 a.tar.gz 1 {sha}\n")),
@@ -1280,5 +1292,41 @@ mod tests {
             assert!(!c.skipped.iter().any(|s| s.contains(SOURCE_ENV)), "{ok:?}: {:?}", c.skipped);
         }
         let _ = std::fs::remove_dir_all(work);
+    }
+
+    /// A source named by `SIMEE_RENDERER_SOURCE` that another would replace is an error; the host's
+    /// default (nothing named, or an invalid value) falls back as before.
+    #[test]
+    fn a_named_source_is_never_replaced_by_the_other() {
+        let names = [None, Some(""), Some("both"), Some("fork"), Some("prebuilt")].map(named_in);
+        assert_eq!(names, [None, None, None, Some(Preference::Fork), Some(Preference::Prebuilt)]);
+        let work = scratch("named");
+        let sdk = work.join("sdk");
+        let google = sdk.join("emulator/lib64");
+        std::fs::create_dir_all(&google).expect("mkdir");
+        std::fs::write(google.join(BACKEND), b"").expect("backend");
+        let check = |named: Option<Preference>, dir: Option<&Path>| {
+            let c = renderer::choose_with(&sdk, dir, named.unwrap_or(Preference::Fork)).expect("ok");
+            renderer::check_named_source(named, c.as_ref())
+        };
+        // Only Google's is installed.
+        assert_eq!(check(None, None), Ok(()));
+        assert_eq!(check(Some(Preference::Prebuilt), None), Ok(()));
+        let why = check(Some(Preference::Fork), None).expect_err("no fork");
+        assert!(why.contains("SIMEE_RENDERER_SOURCE=fork") && why.contains("not installed"), "{why}");
+        assert!(why.contains(&google.display().to_string()), "names the one that would run: {why}");
+        // An override wins over the name.
+        assert_eq!(check(Some(Preference::Fork), Some(&google)), Ok(()));
+        // Only the fork's is installed.
+        let tag = pin().expect("pin").release;
+        let fork = dir(&sdk, &tag);
+        std::fs::create_dir_all(fork.join("lib64")).expect("mkdir");
+        std::fs::write(fork.join("lib64").join(BACKEND), b"").expect("backend");
+        let m = Marker { release: tag, asset: "a".into(), sha256: "0".repeat(64), base: "none".into(), lavapipe: None };
+        std::fs::write(fork.join(MARKER), m.to_string()).expect("marker");
+        std::fs::remove_dir_all(sdk.join("emulator")).expect("rm");
+        assert_eq!(check(Some(Preference::Fork), None), Ok(()));
+        assert!(check(Some(Preference::Prebuilt), None).is_err());
+        assert_eq!(renderer::check_named_source(Some(Preference::Fork), None), Ok(()), "no renderer at all is refused elsewhere");
     }
 }

@@ -703,7 +703,16 @@ mod tests {
     }
 
     fn observation(windows: Vec<Window>) -> Observation {
-        Observation { windows, focus: None, errors: vec![], enabled_app_accessibility: false, automation: None, helper_ms: 0.0, turn: None }
+        Observation {
+            windows,
+            focus: None,
+            errors: vec![],
+            enabled_app_accessibility: false,
+            automation: None,
+            helper_ms: 0.0,
+            turn: None,
+            card_hits: vec![],
+        }
     }
 
     #[test]

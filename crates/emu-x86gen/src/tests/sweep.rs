@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use emu_x86dec::{Mode, Model, decode};
 
-use super::{block, kernel, user};
+use super::{block, block_on, kernel, user};
 use crate::alu::{Effect, Raw, Shape, effect_by_tables, known_effect};
 use crate::{CodeMode, HostCpu, Key, Unit, generate};
 
@@ -23,7 +23,7 @@ const RECOMPUTED: &[u8] = &[0x48, 0x29, 0xf1, 0x48, 0x8b, 0x13];
 const READS: &[u8] = &[0x11, 0xdb, 0xf4];
 
 /// Instructions by brute force: prefixes, REX, opcode, ModRM and what may follow.
-pub(super) fn every(mut f: impl FnMut(&[u8])) {
+fn every(mut f: impl FnMut(&[u8])) {
     let prefixes: [&[u8]; 9] = [&[], &[0x66], &[0xf3], &[0xf2], &[0xf0], &[0x64], &[0x65], &[0x67], &[0xf0, 0x66]];
     for prefix in prefixes {
         for rex in [0, 0x40, 0x48, 0x4f, 0x45] {
@@ -62,10 +62,11 @@ fn every_block_keeps_the_rules() {
         let key = user();
         let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, bytes, key.pc) else { return };
         let own = &bytes[..insn.len()];
-        if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
+        let raw = Raw::new(&insn);
+        if let Some(shape) = Shape::new(&insn, &raw) {
             assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");
-            if let Some(known) = known_effect(&insn, &Raw::new(own), &shape) {
-                assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
+            if let Some(known) = known_effect(&insn, &raw, &shape) {
+                assert_eq!(known, effect_by_tables(&insn, &raw, &shape), "{own:02x?}");
             }
         }
         for before in [HOST_ONLY, PUT_OFF, NAMELESS, LOST, RECOMPUTED] {
@@ -127,6 +128,21 @@ fn a_counter_is_read_only_where_it_is_the_hosts() {
     assert!(!made(own, CodeMode(super::USER.0 | CodeMode::NO_TSC)));
 }
 
+/// Where the host's CPUs are apart, and only for a read that comes after something: every other block stays as it is.
+#[test]
+fn an_ordered_read_of_the_counter_waits() {
+    let own = HostCpu { tsc: true, ..HostCpu::default() };
+    let made = |host, source: &[&[u8]]| block_on(host, &kernel(), &[&source.concat()[..], &[0xf4]].concat()).expect("a block").0.code;
+    let changes = |source: &[&[u8]]| made(own, source) != made(HostCpu { waits: true, ..own }, source);
+    let (lfence, mfence, rdtsc, rdtscp): (&[u8], &[u8], &[u8], &[u8]) =
+        (&[0x0f, 0xae, 0xe8], &[0x0f, 0xae, 0xf0], &[0x0f, 0x31], &[0x0f, 0x01, 0xf9]);
+    let load: &[u8] = &[0x48, 0x8b, 0x1f];
+    assert!(changes(&[load, rdtscp]));
+    assert!(changes(&[lfence, rdtsc]) && changes(&[load, lfence, load, rdtsc]) && changes(&[mfence, rdtsc]));
+    assert!(changes(&[rdtsc]), "what came before the block may have been a fence");
+    assert!(!changes(&[load, rdtsc]) && !changes(&[load, rdtsc, lfence]) && !changes(&[load, lfence]));
+}
+
 /// A bit's address changes the host's flags on the way out too, so flags that a point has no name for are saved before it.
 #[test]
 fn flags_without_a_name_are_saved_before_a_bits_address() {
@@ -153,12 +169,15 @@ fn a_pop_whose_displacement_wraps_is_the_interpreters() {
 /// Flags that nobody reads may be nowhere by the time the counter is read, which changes the host's.
 #[test]
 fn the_counter_after_flags_nobody_wants() {
+    let waits = HostCpu { tsc: true, waits: true, ..HostCpu::default() };
     // cmp rax, 1; mov eax, 5; rdtsc or rdtscp; add ebx, ecx; hlt
     for counter in [&[0x0f, 0x31][..], &[0x0f, 0x01, 0xf9]] {
         let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x01, 0xcb, 0xf4]].concat();
         assert!(block(&kernel(), &code).is_some());
+        assert!(block_on(waits, &kernel(), &code).is_some());
         // The same where somebody does: setb bl instead of the add.
         let code = [&[0x48, 0x83, 0xf8, 1, 0xb8, 5, 0, 0, 0], counter, &[0x0f, 0x92, 0xc3, 0xf4]].concat();
         assert!(block(&kernel(), &code).is_some());
+        assert!(block_on(waits, &kernel(), &code).is_some());
     }
 }

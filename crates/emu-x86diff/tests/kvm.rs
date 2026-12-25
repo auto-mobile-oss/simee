@@ -7,12 +7,12 @@
 use std::time::{Duration, Instant};
 
 use emu_x86cpu::{cr0, cr4, rflags};
-use emu_x86dec::{Insn, Mode, Op, Operand};
+use emu_x86dec::{Feature, Insn, Mode, Op, Operand};
 use simee_emu_x86diff::campaign::{self, Failure, Plan};
 use simee_emu_x86diff::case::{CR0, CR4, Case};
 use simee_emu_x86diff::compare::compare;
 use simee_emu_x86diff::engine::{Engine, Planted};
-use simee_emu_x86diff::forms::Group;
+use simee_emu_x86diff::forms::{Group, offered};
 use simee_emu_x86diff::interpreter::Interpreter;
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
@@ -278,6 +278,45 @@ fn an_instruction_kvm_emulates_is_marked() {
     }
 }
 
+/// A case that ends the entry itself, so that nothing of the monitor runs after it, is marked as any other.
+#[test]
+fn an_emulated_instruction_before_a_halt_is_marked() {
+    let Some(mut kvm) = kvm() else { return };
+    if !kvm.counts() {
+        eprintln!("skipped: this kernel doesn't count what KVM emulates");
+        return;
+    }
+    println!("{}", host());
+    let mut run = |code: &str| {
+        let case: Case = format!("64 kernel code={code} rax={CR4:x} rdx=60 rdi=4000").parse().unwrap();
+        let (o, counters) = kvm.alone(&case);
+        println!("{code}: {:?}, {} instructions emulated", o.end, counters.unwrap().emulated);
+        (o.end, o.emulated)
+    };
+    // hlt; then insb, which KVM does itself on every host, and mov cr4, rax, which it does on some, without hlt and with it
+    assert_eq!(run("f4"), (End::Halt, false));
+    assert_eq!(run("6cf4"), (End::Halt, true));
+    let (end, marked) = run("0f22e0");
+    assert_eq!(end, vector(3, None, None));
+    assert_eq!(run("0f22e0f4"), (End::Halt, marked));
+}
+
+/// What KVM emulates of the monitor isn't a case's: a batch runs once.
+#[test]
+fn a_batch_of_plain_cases_runs_once() {
+    const BATCHES: u64 = 20;
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host());
+    let cases: Vec<Case> = (0..64).map(|n| format!("64 user code=4801c8 rax={n:x} rcx=2").parse().unwrap()).collect();
+    for _ in 0..BATCHES {
+        let sums: Vec<(u64, bool)> = kvm.run(&cases).iter().map(|o| (o.gpr[0], o.emulated)).collect();
+        assert_eq!(sums, (0..64).map(|n| (n + 2, false)).collect::<Vec<_>>());
+    }
+    println!("{} of {BATCHES} batches ran again", kvm.batches_repeated);
+    // One that waits for the host's CPU does too, and one for which an EPYC counts an instruction that is nobody's.
+    assert!(kvm.batches_repeated < BATCHES / 2, "{} of {BATCHES} batches ran again\n{}", kvm.batches_repeated, host());
+}
+
 /// The real CPU, asked after every batch whether it still runs a plain case as at first.
 struct Checked {
     inner: Kvm,
@@ -473,6 +512,53 @@ fn speed_of_cases() {
             let start = Instant::now();
             let report = campaign::run(&plan, &real, &real, &campaign::all).expect("both engines");
             println!("{name}, {threads} threads, each case twice, {:.1} s:\n{report}\n", start.elapsed().as_secs_f64());
+        }
+    }
+}
+
+/// RDRAND and RDSEED on the CPU: what is around the number, and the prefixes with which there is none (SDM 2B, "NFx" and LOCK). F3 with
+/// the second is RDPID, which a guest runs where the host has it, whatever its CPUID says.
+#[test]
+fn a_random_number_is_all_that_may_differ() {
+    let Some(mut kvm) = kvm() else { return };
+    println!("{}", host_cpu());
+    let mut interpreter = Interpreter::new(40).on_amd(is_amd());
+    for (feature, last) in [(Feature::RDRAND, "f0"), (Feature::RDSEED, "f8")] {
+        if !offered().has(feature) {
+            println!("no {feature:?} here");
+            continue;
+        }
+        let old = 0x1111_2222_3333_4444u64;
+        for (prefix, kept) in [("", 0), ("66", !0xffff), ("48", 0), ("6648", 0), ("67", 0)] {
+            let case: Case = format!("64 user code={prefix}0fc7{last} rax={old:x} flags=8d7").parse().unwrap();
+            let (mut numbers, mut none) = (Vec::new(), 0);
+            for _ in 0..200 {
+                for real in [kvm.run_one(&case), interpreter.run_one(&case)] {
+                    assert_eq!((&real.end, real.rip), (&vector(3, None, None), case.end() + 1), "{case}");
+                    assert_eq!(real.gpr[0] & kept, old & kept, "{case}: {real}");
+                    assert!(prefix.contains("48") || kept != 0 || real.gpr[0] >> 32 == 0, "{case}: {real}");
+                    assert_eq!(real.rflags & rflags::ARITHMETIC & !rflags::CF, 0, "{case}: {real}");
+                    assert!(real.writes.is_empty(), "{case}: {real}");
+                    if real.rflags & rflags::CF != 0 {
+                        numbers.push(real.gpr[0] & !kept);
+                    } else {
+                        assert_eq!(real.gpr[0] & !kept, 0, "{case}: {real}");
+                        none += 1;
+                    }
+                }
+                let (a, b) = (kvm.run_one(&case), interpreter.run_one(&case));
+                assert!(compare(&case, &a, &b).is_empty(), "{case}: {a} and {b}");
+            }
+            println!("{case}: {} numbers, and {none} times none", numbers.len());
+            let different: std::collections::HashSet<_> = numbers.iter().collect();
+            assert!(different.len() * 10 > numbers.len() * 9, "{case}: {numbers:x?}");
+        }
+        for prefix in ["f0", "f2", "66f2", "f3"].iter().filter(|p| (**p, last) != ("f3", "f8")) {
+            let case: Case = format!("64 user code={prefix}0fc7{last} rax={old:x}").parse().unwrap();
+            let (real, ours) = (kvm.run_one(&case), interpreter.run_one(&case));
+            println!("{case}: {:?}", real.end);
+            assert_eq!((&real.end, real.gpr[0]), (&vector(6, None, None), old), "{case}");
+            assert_eq!((ours.end, ours.gpr[0]), (real.end, old), "{case}");
         }
     }
 }

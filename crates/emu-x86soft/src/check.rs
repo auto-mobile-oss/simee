@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
 
@@ -31,11 +31,8 @@ const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
 pub(crate) enum Short {
     /// It went on in a repeated instruction for longer than [`REPEATS`], or the two stopped at different counts.
     Rep,
-    /// Past an instruction that reaches more than registers and RAM, or reads a clock.
+    /// Past an instruction that reaches more than registers and RAM, or reads a clock or a random number.
     Reach,
-    /// Past an access to host memory that is mapped for the guest. Others write there, the renderer say, and nobody tells: what the
-    /// interpreter read needn't be there any more, nor what generated code wrote.
-    Window,
     /// Past [`MOST`] instructions.
     Long,
 }
@@ -72,7 +69,6 @@ impl Checks {
                 match why {
                     Short::Rep => "a repeated instruction stopped elsewhere",
                     Short::Reach => "past what only the machine can do",
-                    Short::Window => "past memory that others have too",
                     Short::Long => "past the last instruction followed",
                 }
             );
@@ -92,8 +88,6 @@ pub(crate) struct Trace {
     writes: Vec<(u64, u8)>,
     /// Why it ends before the block may.
     cut: Option<Short>,
-    /// Generated code doesn't stop there.
-    goes_on: bool,
     /// The last access that the interpreter got no page for.
     fault: Option<(u64, Exception)>,
 }
@@ -128,8 +122,6 @@ struct Aside<'a, 'b> {
     /// The last of `writes` to each address.
     last: HashMap<u64, u8>,
     cut: bool,
-    /// It was cut at mapped host memory. Generated code goes on there, unlike at a device.
-    window: bool,
     /// The page that the block is in: its linear address by 4 KiB, and its frame.
     code: Option<(u64, u64)>,
     fault: Option<(u64, Exception)>,
@@ -138,25 +130,24 @@ struct Aside<'a, 'b> {
 impl Trace {
     pub fn new(s: &CpuState, bus: &mut Bus<'_>) -> Trace {
         let mut s = s.clone();
-        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, window: false, code: None, fault: None };
+        let mut aside = Aside { bus, writes: Vec::new(), last: HashMap::new(), cut: false, code: None, fault: None };
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let (mut open, mut repeats, mut short, mut goes_on) = (0, 0, None, false);
+        let (mut open, mut repeats, mut short) = (0, 0, None);
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
             let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
-            let (before, count) = (aside.writes.len(), s.gpr[1]);
-            // Each reads another time, or changes who runs next.
-            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
+            let before = aside.writes.len();
+            // Each reads another time or another random number, or changes who runs next.
+            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
             aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
-            goes_on = aside.cut && insn.op() != Op::Hlt;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
-                // It ends at the element that can't be reached, with the ones before it done, and generated code too.
-                if (insn.rep() || insn.repne()) && s.gpr[1] != count {
+                if repeats_a_string(&insn) {
+                    // The elements before the one that failed are done.
                     states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
                     path.push(insn);
                 } else {
@@ -182,9 +173,8 @@ impl Trace {
             }
         }
         // Generated code may be further in a long `rep` than this.
-        let at = if aside.window { Short::Window } else { Short::Reach };
-        let cut = short.or(aside.cut.then_some(at)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window, fault: aside.fault }
+        let cut = short.or(aside.cut.then_some(Short::Reach)).or((states.len() > MOST).then_some(Short::Long));
+        Trace { states, path, images, writes: aside.writes, cut, fault: aside.fault }
     }
 
     pub fn fault(&self) -> Option<(u64, Exception)> {
@@ -204,12 +194,8 @@ impl Trace {
                 None => return Verdict::Same,
             }
         }
-        // It went on from where the trace ends, and may have come back to an instruction that is in it: a loop that waits for the clock.
-        if let (true, Some(why)) = (self.goes_on, self.cut) {
-            return Verdict::Partly(why);
-        }
         // In the middle of a `rep` each has stopped where it liked.
-        let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
+        let rep = self.path.iter().any(|i| i.pc() == s.rip && repeats_a_string(i));
         if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
             return Verdict::Partly(Short::Rep);
         }
@@ -255,6 +241,11 @@ impl Trace {
     }
 }
 
+/// `movs`, `cmps`, `stos`, `lods` or `scas`, repeated.
+fn repeats_a_string(insn: &Insn) -> bool {
+    (insn.rep() || insn.repne()) && matches!(insn.bytes().last(), Some(0xa4..=0xa7 | 0xaa..=0xaf))
+}
+
 /// What an access answers that isn't made. The instruction doesn't count.
 const NOTHING: Exception = Exception::protection(0);
 
@@ -275,10 +266,6 @@ impl Aside<'_, '_> {
             let place = self.translate(s, at, access)?;
             if self.bus.is_apic(place) || !self.bus.memory.read(place, part) {
                 self.cut = true;
-                return Err(NOTHING);
-            }
-            if !self.bus.memory.is_ram(place) {
-                (self.cut, self.window) = (true, true);
                 return Err(NOTHING);
             }
             places.extend((0..part.len() as u64).map(|i| place + i));
@@ -372,6 +359,9 @@ impl Env for Aside<'_, '_> {
     }
     fn set_tsc_offset(&mut self, _: u64) {
         self.cut(());
+    }
+    fn random(&mut self, _: Random) -> Option<u64> {
+        self.cut(None)
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.bus.cpuid(leaf, subleaf)

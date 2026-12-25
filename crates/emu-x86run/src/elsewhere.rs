@@ -34,10 +34,6 @@ impl CodeMemory {
         match self.never {}
     }
 
-    pub fn read(&self, _at: u32, _into: &mut [u8]) {
-        match self.never {}
-    }
-
     pub fn patch(&self, _p: Patch) {
         match self.never {}
     }
@@ -168,6 +164,26 @@ impl Area {
 /// Whether translated code may use the SHA and AES instructions: none runs here.
 pub fn sha_aes() -> bool {
     false
+}
+
+/// Whether a guest may be offered RDRAND: none that runs here may.
+pub fn has_rdrand() -> bool {
+    false
+}
+
+/// The same for RDSEED.
+pub fn has_rdseed() -> bool {
+    false
+}
+
+/// No number, ever.
+pub fn rdrand() -> Option<u64> {
+    None
+}
+
+/// No number, ever.
+pub fn rdseed() -> Option<u64> {
+    None
 }
 
 #[derive(Debug)]

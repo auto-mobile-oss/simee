@@ -8,7 +8,7 @@ use super::{block, user};
 use crate::*;
 
 /// Every one of them with registers 1 and 2, with REX's extra bits, and with [rbx] and [rbx + rcx*4 + 8].
-pub(super) fn every(mut f: impl FnMut(&[u8], &Insn)) {
+fn every(mut f: impl FnMut(&[u8], &Insn)) {
     let mut one = |bytes: &[u8]| {
         let mut padded = [0; 15];
         padded[..bytes.len()].copy_from_slice(bytes);
@@ -125,7 +125,7 @@ fn what_may_leave_the_flags_keeps_the_ones_before() {
     let mut held = BTreeSet::new();
     every(|bytes, insn| {
         if insn.may_keep_flags() {
-            let shape = vector::shape(user().mode, insn, &alu::Raw::new(bytes)).expect("a shape");
+            let shape = vector::shape(user().mode, insn, &alu::Raw::new(insn)).expect("a shape");
             assert_eq!(shape.flags, alu::Effect::Part, "{bytes:02x?}");
             held.insert(format!("{:?}", insn.op()));
         }

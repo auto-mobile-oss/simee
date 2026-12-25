@@ -12,7 +12,7 @@ The integer core, the system instructions, SSE, MMX and x87 are built; task swit
 - `flow.rs` (jumps, calls, returns, `setcc`, `cmovcc`, `loop`, `bound` and `ud2`)
 - `lib.rs` (`Env`, what an instruction reaches outside the registers; `step`, which asks each group in turn)
 - `mov.rs` (moves, extensions, `lea`, the stack, no-ops, fences and hints)
-- `msr.rs` (`rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `rdpmc`, `cpuid`)
+- `msr.rs` (`rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `rdpmc`, `cpuid`, `rdrand`, `rdseed`)
 - `segment.rs` (segment loads, far transfers and call gates, what a task switch checks before it, the TSS's stacks, descriptor tables, `swapgs` and the FS and GS bases)
 - `string.rs` (`movs`, `stos`, `cmps`, `scas`, `lods`, `ins` and `outs`, a page at a time)
 - `system.rs` (control and debug registers, `hlt`, `cli` and `sti`, ports, TLB invalidation, `syscall` and `iret`)

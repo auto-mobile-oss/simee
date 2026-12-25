@@ -10,7 +10,7 @@ use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
 use emu_x86dec::{Insn, Model};
-use emu_x86interp::{By, Env, Flush};
+use emu_x86interp::{By, Env, Flush, Random};
 use emu_x86run::{Memory, Vector, aligned_pieces};
 use emu_x86walk::tlb::{current_pcid, drops, entry, usable};
 use emu_x86walk::{
@@ -683,6 +683,14 @@ impl Env for Bus<'_> {
     /// The loop sees the change too, before the next instruction, and sets the timer again.
     fn set_tsc_offset(&mut self, offset: u64) {
         self.offset = offset;
+    }
+
+    /// The host has what the guest is offered: `Machine::new` looks.
+    fn random(&mut self, from: Random) -> Option<u64> {
+        match from {
+            Random::Rdrand => emu_x86run::rdrand(),
+            Random::Rdseed => emu_x86run::rdseed(),
+        }
     }
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {

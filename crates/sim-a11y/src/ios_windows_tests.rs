@@ -207,6 +207,102 @@ fn a_window_of_two_as_large_is_left_out_and_said() {
     assert_eq!(o.errors.iter().map(|e| (e.pid, e.error.contains("left out"))).collect::<Vec<_>>(), [(11, true)]);
 }
 
+/// Clip's two windows of one size, as Safari's came on an iPad Air 11-inch (M3), iOS 27.2: each with
+/// its overlay window, and what the helper saw drawn on the cards at `front` and `back`.
+fn twins(front: [f64; 4], back: [f64; 4], hits: Value) -> Observation {
+    let cards = vec![named_card("back", back, false), named_card("front", front, true)];
+    let window = |class: &str, context: u64, nodes: Vec<Value>| json!({"class": class, "type": 2, "window_context": context, "frame": [0, 0, 375, 486], "children": nodes});
+    let button = |label: &str| vec![el("Button", label, [0.0, 460.0, 375.0, 20.0], vec![])];
+    let windows = vec![
+        window("UITextEffectsWindow", 71, vec![]),
+        window("UIWindow", 22, button("Second")),
+        window("UIWindow", 11, button("First")),
+        window("UITextEffectsWindow", 72, vec![]),
+    ];
+    let clip = json!({"pid": CLIP.0, "bundle": CLIP.1, "role": "app", "tree": {"class": "App", "type": 1, "children": windows}});
+    let mut o = read("Clip", cards, vec![clip]);
+    o.card_hits = serde_json::from_value(hits).expect("hits");
+    o
+}
+
+fn named_card(scene: &str, frame: [f64; 4], live: bool) -> Value {
+    let mut c = card(CLIP.1, "Clip", frame, live);
+    c["identifier"] = json!(card_id(scene));
+    c
+}
+
+fn card_id(scene: &str) -> String {
+    format!("card:{}:sceneID:{scene}", CLIP.1)
+}
+
+#[test]
+fn two_windows_of_one_size_are_told_apart_by_what_shows_on_their_cards() {
+    let (left, right) = ([20.0, 100.0, 372.0, 482.0], [410.0, 100.0, 375.0, 486.0]);
+    let both = json!([{"cards": [card_id("back")], "context": 11}, {"cards": [card_id("front")], "context": 22}]);
+    // One seen is enough: the other window has the card that is left.
+    let one = json!([{"cards": [card_id("back")], "context": 11}, {"cards": [card_id("back")], "context": 990}]);
+    for hits in [both, one] {
+        let mut o = twins(right, left, hits);
+        AppOrder::default().apply(&mut o, 0);
+        let at = |o: &Observation, label: &str| find(o, label).and_then(|(_, n)| n.bounds).map(|b| (b.x, b.y));
+        assert_eq!(at(&o, "Second"), Some((820, 1120)));
+        assert_eq!(at(&o, "First"), Some((40, 1112)), "drawn smaller behind");
+        assert!(o.errors.is_empty(), "the empty overlays have nothing to say: {:?}", o.errors);
+        assert_eq!(o.focus.as_ref().map(|f| f.window), find(&o, "Second").map(|(i, _)| i), "the focused window is the front card's");
+    }
+}
+
+#[test]
+fn a_window_under_another_of_its_app_is_left_out() {
+    // Behind and inside the front one, as a new window opens: no point is the back card's alone.
+    let shared = json!([{"cards": [card_id("back"), card_id("front")], "context": 22}]);
+    let mut o = twins([223.0, 290.0, 375.0, 486.0], [224.5, 292.0, 372.0, 482.0], shared);
+    AppOrder::default().apply(&mut o, 0);
+    assert_eq!(find(&o, "Second").and_then(|(_, n)| n.bounds).map(|b| (b.x, b.y)), Some((446, 1500)));
+    assert!(find(&o, "First").is_none() && o.errors.is_empty(), "{:?}", o.errors);
+}
+
+#[test]
+fn a_window_that_isnt_drawn_is_left_out_and_holds_no_focus() {
+    let window = |context: Option<u64>, size: [f64; 2], label: &str| {
+        let mut field = el("Field", label, [0.0, 40.0, 300.0, 40.0], vec![]);
+        field["native_focus"] = json!(context.is_none());
+        json!({"class": "UIWindow", "type": 2, "window_context": context, "frame": [0, 0, size[0], size[1]], "children": [field]})
+    };
+    let app = |windows: Vec<Value>| json!({"pid": CLIP.0, "bundle": CLIP.1, "role": "app", "tree": {"class": "App", "type": 1, "children": windows}});
+    let windows = vec![window(None, [820.0, 1180.0], "Closed"), window(Some(22), [375.0, 486.0], "Shown")];
+    let mut o = read("Clip", vec![card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true)], vec![app(windows.clone())]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(find(&o, "Closed").is_none());
+    let (i, shown) = find(&o, "Shown").expect("the window on screen");
+    assert_eq!((shown.bounds.map(|b| (b.x, b.y)), o.focus.as_ref().map(|f| f.window)), (Some((776, 1360)), Some(i)));
+    // The same with no switcher in the read (an iPhone): the focus still names a window that is there.
+    let mut o = read("", vec![], vec![app(windows)]);
+    AppOrder::default().apply(&mut o, 0);
+    let shown = find(&o, "Shown").map(|(i, _)| i);
+    assert!(find(&o, "Closed").is_none() && shown.is_some() && o.focus.as_ref().map(|f| f.window) == shown);
+    // A helper that names no context leaves every window.
+    let mut o = read("", vec![], vec![app(vec![window(None, [820.0, 1180.0], "One"), window(None, [820.0, 1180.0], "Two")])]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(find(&o, "One").is_some() && find(&o, "Two").is_some());
+}
+
+#[test]
+fn a_full_screen_window_and_a_floating_one_of_an_app_are_both_placed() {
+    let cards = vec![named_card("full", [0.0, 0.0, 820.0, 1180.0], false), named_card("small", [388.0, 640.0, 375.0, 486.0], true)];
+    let window = |context: u64, size: [f64; 2], label: &str| {
+        json!({"class": "UIWindow", "type": 2, "window_context": context, "frame": [0, 0, size[0], size[1]],
+               "children": [el("Button", label, [0.0, 40.0, 300.0, 40.0], vec![])]})
+    };
+    let windows = vec![window(1, [820.0, 1180.0], "Under"), window(2, [375.0, 486.0], "Over")];
+    let clip = json!({"pid": CLIP.0, "bundle": CLIP.1, "role": "app", "tree": {"class": "App", "type": 1, "children": windows}});
+    let mut o = read("Clip", cards, vec![clip]);
+    AppOrder::default().apply(&mut o, 0);
+    let at = |label: &str| find(&o, label).and_then(|(_, n)| n.bounds).map(|b| (b.x, b.y));
+    assert_eq!((at("Under"), at("Over")), (Some((0, 80)), Some((776, 1360))));
+    assert_eq!(o.focus.as_ref().map(|f| f.window), find(&o, "Over").map(|(i, _)| i));
+}
+
 /// SpringBoard's frame around the app's window isn't over the app; its window controls are, and so
 /// is another app's window.
 #[test]
@@ -240,6 +336,31 @@ fn a_press_in_a_floating_window_lands_in_it() {
     let (i, corner) = find(&o, "Corner").expect("node");
     let window = ios_wire::window_ids(&o).into_iter().find(|w| w.0 == i).expect("id").1;
     assert!(press_point(&o, window, corner, SCREEN, 0).expect_err("covered").reason().contains("Window Controls"));
+}
+
+/// #4746: iPadOS gives a touch within about 5 points of the front window to that window, so a small
+/// node beside it is pressed on its far side, and one with no such side isn't pressed.
+#[test]
+fn a_press_beside_the_front_window_keeps_clear_of_its_edge() {
+    // Clip's window starts at 388 points; Settings' space is drawn from 224.5 at 383/386.
+    let beside = |width: f64| {
+        let x = (388.0 - 224.5) * 386.0 / 383.0 - width;
+        let behind = app(SETTINGS, [386.0, 528.0], vec![el("Button", "Info", [x, 450.0, width, 16.0], vec![])]);
+        let cards = vec![
+            card(SETTINGS.1, "Settings", [224.5, 263.0, 383.0, 524.0], false),
+            card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true),
+        ];
+        let mut o = read("Clip", cards, vec![behind, clip()]);
+        AppOrder::default().apply(&mut o, 0);
+        let (i, info) = find(&o, "Info").expect("node");
+        let id = ios_wire::window_ids(&o).into_iter().find(|w| w.0 == i).expect("id").1;
+        press_point(&o, id, info, SCREEN, 0).map(|p| 776 - p.0).map_err(|b| b.reason())
+    };
+    let clear = beside(14.0).expect("its far side");
+    assert!((17..28).contains(&clear), "{clear} px from the front window");
+    let center = beside(60.0).expect("a wider one");
+    assert!((58..=61).contains(&center), "its center, not {center} px from the front window");
+    assert!(beside(7.0).expect_err("all of it is within the edge").contains("`Plain`"));
 }
 
 /// Turned to landscape (the interface `rotation` 1), the recorded read: SpringBoard's card for Clip

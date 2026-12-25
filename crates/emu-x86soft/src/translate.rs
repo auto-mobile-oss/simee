@@ -8,10 +8,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{MAX_LEN, Model};
-use emu_x86gen::{HostCpu, Key, Moves, Point, Unit, generate_movable};
+use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{Stop, deliver};
 use emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
@@ -53,10 +53,6 @@ pub(crate) struct Translator {
     pub cpu: HostCpu,
     /// `EMU_X86_CHECK`: how many of a block's runs are checked. 0: that is off.
     pub check: u32,
-    /// Blocks are copied where they can be. `EMU_X86_COPY=0` turns that off, to tell what a mistake comes from.
-    copying: bool,
-    /// While blocks are checked: what each copy is of, for a report.
-    copies: Mutex<HashMap<u32, Key>>,
 }
 
 impl Translator {
@@ -76,8 +72,6 @@ impl Translator {
             areas: (0..cpus).map(area).collect::<Result<_, _>>()?,
             cpu: HostCpu { count: wanted(), ..HostCpu::default() },
             check,
-            copying: std::env::var("EMU_X86_COPY").as_deref() != Ok("0"),
-            copies: Mutex::default(),
         })
     }
 
@@ -101,14 +95,6 @@ pub(crate) struct Code<'a> {
 impl Host for Code<'_> {
     fn write(&self, id: BlockId, at: u32, code: &[u8]) {
         self.translator.code.write_block(id, at, code);
-    }
-    fn read(&self, at: u32, into: &mut [u8]) {
-        self.translator.code.read(at, into);
-    }
-    fn copied(&self, id: BlockId, from: Key) {
-        if self.translator.check != 0 {
-            self.translator.copies.lock().unwrap_or_else(PoisonError::into_inner).insert(id.0, from);
-        }
     }
     fn patch(&self, patch: Patch) {
         self.translator.code.patch(patch);
@@ -225,7 +211,6 @@ pub(crate) struct Ahead {
     /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
     interpreted: bool,
     unit: Unit,
-    moves: Moves,
     /// The guest's bytes for it.
     source: Bytes,
     made: u64,
@@ -236,16 +221,6 @@ pub(crate) struct Ahead {
     pcid: Option<u16>,
     /// `Cache::removals` before the last block was looked up.
     removals: u64,
-}
-
-impl Ahead {
-    /// There is a new block.
-    fn made_one(&mut self, code: Code<'_>) {
-        self.made += 1;
-        if self.made.is_multiple_of(RETIRE_EVERY) {
-            code.translator.cache.retire(RETIRE, &code);
-        }
-    }
 }
 
 struct Bytes([u8; SOURCE]);
@@ -505,8 +480,6 @@ impl Vcpu<'_> {
             Some((key, _)) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
             None => format!("block {} at {:x} isn't there", block.id.0, block.entry),
         };
-        let copies = code.translator.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        text += &copies.get(&block.id.0).map_or(", generated".into(), |from| format!(", a copy of {from:x?}"));
         text += &format!("\nthe interpreter's fault: {fault:x?}\nthe last invalidation: {:x?}", self.bus.last_dropped());
         for (what, va) in [("the block", Some(pc)), ("the fault", fault.map(|f| f.0))] {
             if let Some(va) = va {
@@ -556,21 +529,12 @@ impl Vcpu<'_> {
             return Err(Some(plain));
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let inside = self.bus.inside.as_ref().filter(|_| code.translator.copying);
-        let copied = inside.map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
-        if let Copied::Block(block) = copied {
-            let counters = &mut self.bus.counters;
-            (counters.copied, counters.blocks) = (counters.copied + 1, counters.blocks + 1);
-            self.ahead.made_one(code);
-            self.bus.counters.spent.leave(before);
-            return Ok(block);
-        }
-        self.bus.counters.unfit += u64::from(copied == Copied::Unfit);
         let made = self.make(code, &place.key);
         self.bus.counters.spent.leave(before);
         match made {
             Made::Block => {}
             Made::Never => {
+                self.bus.counters.refused += 1;
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
                 return Err(None);
             }
@@ -604,8 +568,7 @@ impl Vcpu<'_> {
                 if !bus.memory.read(key.frame + from, bytes) {
                     return Made::NotNow;
                 }
-                let number = page.map(|id| id.0);
-                let made = generate_movable(code.translator.cpu, code.inner.decodes, key, number, bytes, &mut ahead.unit, &mut ahead.moves);
+                let made = generate(code.translator.cpu, code.inner.decodes, key, page.map(|id| id.0), bytes, &mut ahead.unit);
                 // The first instruction, which it couldn't translate, was all there.
                 if made.is_err() {
                     return Made::Never;
@@ -615,7 +578,7 @@ impl Vcpu<'_> {
                     len = most;
                     continue;
                 }
-                match cache.publish(&source, key, page, &ahead.unit, Some(&ahead.moves), &code) {
+                match cache.publish(&source, key, page, &ahead.unit, &code) {
                     Ok(_) => break,
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
@@ -627,7 +590,10 @@ impl Vcpu<'_> {
                 }
             }
             bus.counters.blocks += 1;
-            ahead.made_one(code);
+            ahead.made += 1;
+            if ahead.made.is_multiple_of(RETIRE_EVERY) {
+                cache.retire(RETIRE, &code);
+            }
             Made::Block
         })
     }
@@ -656,7 +622,7 @@ mod tests {
 
     use super::*;
     use crate::Machine;
-    use crate::mmu::tests::{ROOT, Rig, TABLE, kernel};
+    use crate::mmu::tests::{Rig, TABLE, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
     #[test]
@@ -742,67 +708,6 @@ mod tests {
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
     }
 
-    /// What [`crate::mmu`]'s known pages must not hide: a block for an address that isn't mapped, or not any more.
-    #[test]
-    fn a_copy_at_an_address_that_is_not_mapped_is_a_mistake() {
-        const AT: u64 = 0x8_0000;
-        // By the second and the third entry of the top table, which lead where the first does: only a block above 4 GiB can be moved.
-        const HERE: u64 = (1 << 39) + AT;
-        const THERE: u64 = (2 << 39) + AT;
-        let mut r = Rig::new(1);
-        r.inner.translator =
-            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
-        // mov eax, 7; ret
-        assert!(r.inner.memory.write(AT, &[0xb8, 7, 0, 0, 0, 0xc3]));
-        let mut low = [0; 8];
-        assert!(r.inner.memory.read(ROOT, &mut low));
-        let map = |va: u64, entry: [u8; 8]| assert!(r.inner.memory.write(ROOT + (va >> 39 & 511) * 8, &entry));
-        map(HERE, low);
-        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
-        cpu.bus.enter();
-        let code = r.inner.code().expect("a translator");
-        let go = |cpu: &mut Vcpu<'_>, to: u64| {
-            let s = cpu.regs.get_mut();
-            (s.rip, s.gpr[0], s.gpr[4]) = (to, 1, 0x9_0800);
-        };
-        for _ in 0..2 {
-            go(&mut cpu, HERE);
-            assert!(cpu.translated(code).is_ok());
-            assert_eq!((cpu.regs.get().rip, cpu.regs.get().gpr[0]), (0, 7));
-        }
-        go(&mut cpu, HERE);
-        let key = Key { pc: THERE, ..cpu.place().expect("mapped").key };
-        let copied = code.translator.cache.copy(cpu.bus.inside.as_ref().expect("it went in"), &key, &code);
-        let Copied::Block(block) = copied else { panic!("{copied:?}") };
-        let refused = |cpu: &mut Vcpu<'_>| {
-            go(cpu, THERE);
-            assert!(cpu.place().is_none(), "only a mistake gets there");
-            go(cpu, THERE);
-            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpu.checked(code, block, &key).is_ok()));
-            let said = ran.expect_err("nothing is mapped there");
-            let said = said.downcast_ref::<String>().expect("a report").clone();
-            for part in ["went where the interpreter didn't", "a copy of Key { pc: 8000080000", "10000080000, Exception", "known: nothing"]
-            {
-                assert!(said.contains(part), "{part} isn't in: {said}");
-            }
-            cpu.bus.enter();
-        };
-        refused(&mut cpu);
-
-        // Another vCPU takes it out again. Until the `invlpg` the vCPU may go on there, and not after it.
-        map(THERE, low);
-        for entry in [low, [0; 8]] {
-            map(THERE, entry);
-            go(&mut cpu, THERE);
-            assert!(cpu.translated(code).is_ok());
-            assert_eq!((cpu.regs.get().rip, cpu.regs.get().gpr[0]), (0, 7));
-        }
-        let s = cpu.regs.get().clone();
-        Env::flush(&mut cpu.bus, &s, Flush::Page { va: THERE, pcid: 0 });
-        cpu.pass_on();
-        refused(&mut cpu);
-    }
-
     /// A block that is found where nothing is mapped any more: a mistake from this vCPU's `invlpg` on, and not before.
     #[test]
     fn a_block_at_an_address_that_is_not_mapped_is_a_mistake() {
@@ -841,7 +746,12 @@ mod tests {
         cpu.pass_on();
         let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = missed.expect_err("nothing is mapped there");
-        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
+        let said = said.downcast_ref::<String>().expect("a report");
+        for part in
+            ["went where the interpreter didn't", "is of Key { pc: 91000", "the block's page, 91000", "known: nothing", "Page { va: 91000"]
+        {
+            assert!(said.contains(part), "{part} isn't in: {said}");
+        }
     }
 
     /// The same for the block's own page, which the store in the block is the first to find changed.
@@ -916,6 +826,42 @@ mod tests {
         assert_eq!(cpu.regs.get_mut().rip, AT + 0x100);
         // So a block did it.
         assert!(cpu.ahead.checks.report().contains("past what only the machine can do"), "{}", cpu.ahead.checks.report());
+    }
+
+    /// Runs each of `all`, then a `ret`, checked, on 100 elements at `to`: zeros, but for a 1 in RAX to look for. Answers the counts left.
+    fn checked_strings(all: [&[u8]; 4], to: u64) -> [u64; 4] {
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let mut at = 0x8_0000;
+        all.map(|own| {
+            at += 16;
+            assert!(r.inner.memory.write(at, &[own, &[0xc3]].concat()));
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[1], s.gpr[4]) = (at, 1, 100, 0x9_0800);
+            (s.gpr[6], s.gpr[7]) = (0x9_4000, to);
+            assert!(cpu.translated(code).is_ok());
+            cpu.regs.get_mut().gpr[1]
+        })
+    }
+
+    /// Generated code leaves an element across a page's end to the interpreter, whose trace goes on to the end.
+    #[test]
+    fn a_repeated_instruction_may_stop_before_the_interpreter_does() {
+        // repe cmpsw, repne scasw, rep movsw and rep stosw, which leaves no zeros
+        let left = checked_strings([&[0xf3, 0x66, 0xa7], &[0xf2, 0x66, 0xaf], &[0xf3, 0x66, 0xa5], &[0xf3, 0x66, 0xab]], 0x9_1fe1);
+        assert!(left.iter().all(|&n| n < 85), "{left:?}");
+    }
+
+    /// There is no RAM after 16 bytes, so both stop there: in the middle, with those done.
+    #[test]
+    fn a_repeated_instruction_may_fail_in_the_middle() {
+        // repe cmpsb, repne scasb, rep movsb and rep stosb, which leaves no zeros
+        let left = checked_strings([&[0xf3, 0xa6], &[0xf2, 0xae], &[0xf3, 0xa4], &[0xf3, 0xaa]], (1 << 20) - 16);
+        assert!(left.iter().all(|&n| n < 85), "{left:?}");
     }
 
     /// It would count among those that are worth a stop of every CPU.
@@ -1016,7 +962,7 @@ mod tests {
         for page in 8..40 {
             let key = Key { pc: page << 12, frame: page << 12, mode: kernel().code_mode() };
             let source = cache.watch(key.frame, 1).clear(cache, &r.inner.grace, None, &code).wait(cache, &code);
-            cache.publish(&source, &key, None, &unit, None, &code).expect("room");
+            cache.publish(&source, &key, None, &unit, &code).expect("room");
         }
         assert_eq!(cache.retire(1, &code), 1);
         let machine = Machine { inner: Arc::new(r.inner), alarm: None };
@@ -1102,5 +1048,47 @@ mod tests {
             "the block is gone, and wasn't made from this page"
         );
         assert!(matches!(found.fill(area, block, CODE + 0x800, access, None), Filled::No), "as it may have been from this one");
+    }
+
+    /// Each run of one was another try at a block, and the interpreter decoded it anew: a boot has 1.4 million runs of the same one.
+    #[test]
+    fn an_instruction_that_goes_on_in_the_next_page_is_known_until_its_bytes_change() {
+        const AT: u64 = 0x8_0ffe;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // mov eax, imm32
+        assert!(r.inner.memory.write(AT, &[0xb8, 1, 2, 3, 4]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = AT;
+        let place = cpu.place().expect("mapped");
+        assert!(matches!(cpu.find(code, &place, true), Err(None)), "no block, and nothing known of it");
+        for last in [4, 5] {
+            // In the second page alone.
+            assert!(r.inner.memory.write(AT + 4, &[last]));
+            cpu.regs.get_mut().rip = AT;
+            if last == 4 {
+                let Err(Some(plain)) = cpu.find(code, &place, true) else { panic!("it is known") };
+                cpu.plain(plain).expect("it runs");
+            } else {
+                assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "other bytes");
+                cpu.instruction().expect("it runs");
+            }
+            let s = cpu.regs.get();
+            assert_eq!((s.gpr[0], s.rip), (u64::from(last) << 24 | 0x03_0201, AT + 5));
+        }
+        // Without the second page there is a page fault, and here no handler for it.
+        assert!(r.inner.memory.write(0x4000 + 0x81 * 8, &[0; 8]));
+        cpu.regs.get_mut().rip = AT;
+        cpu.bus.flush(cpu.regs.get(), Flush::All);
+        assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none());
+        assert!(cpu.instruction().is_err());
+        assert_eq!(cpu.regs.get().cr2, 0x8_1000);
+        // nop; ret
+        assert!(r.inner.memory.write(AT, &[0x90, 0xc3]));
+        cpu.regs.get_mut().rip = AT;
+        assert!(cpu.find(code, &place, true).is_ok(), "all in the first page");
+        assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
     }
 }

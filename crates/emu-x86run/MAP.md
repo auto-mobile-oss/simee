@@ -6,6 +6,7 @@ The host side of simee's own CPU translator (#4827, docs/design/x86-translator.m
 x86-64 Linux only, and the one crate of it that has `unsafe`. `emu-x86gen`'s crate description is the
 contract with the code that runs here.
 
+- `apart.rs` (whether the host's CPUs' counters are apart, found out by passing the counter from each to each)
 - `area.rs` (`Area`, a vCPU's state, views, TLBs, page numbers and jump caches, and `Remote`, what other threads may ask of it)
 - `code.rs` (`CodeMemory`, the code cache's two mappings, patching a jump and `serialize`)
 - `counter.rs` (`Counter`: the host's TSC and how fast it counts, or a clock where it isn't steady)
@@ -18,6 +19,7 @@ contract with the code that runs here.
 - `lib.rs` (`Error`, `Left`, `Blocks`)
 - `link.rs` (what an unlinked exit asks for, and the stack of return addresses: not built yet)
 - `ram.rs` (`Memory` and `HostPage`, guest physical memory)
+- `random.rs` (`rdrand` and `rdseed`: one number from the host's instruction, or none, for the guest's)
 - `second.rs` (the second TLB, 4 ways of 1,024 sets, which the miss stub probes)
 - `sys.rs` (mappings, `memfd_create`, `membarrier`)
 - `vector.rs` (`Vector`: one SSE, MMX or x87 instruction for the interpreter, in a stub on the real CPU)

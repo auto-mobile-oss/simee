@@ -10,7 +10,6 @@ use emu_x86math::{align_padding, page_tag};
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
-use crate::moved::What;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
 use crate::{Exit, ExitKind, Gen, Tally, area};
 
@@ -30,30 +29,24 @@ impl Gen<'_> {
     /// Leaves for `target`, with the guest's flags in the host's.
     pub fn exit(&mut self, how: Go, target: u64) {
         needed(&self.asm);
+        // The displacement's four bytes are zeros for now.
+        let (opcode, len) = match how {
+            Go::If(c) => (0x800f | u64::from(c) << 8, 2),
+            Go::Jump | Go::Returned => (0xe9, 1),
+            Go::Call => (0xe8, 1),
+        };
         // A link is to a block of this one's mode. The one behind a returned call has looked.
         if self.mode != self.key.mode && how != Go::Returned {
-            let opcode: &[u8] = match how {
-                Go::If(c) => &[0x0f, 0x80 | c],
-                Go::Call => &[0xe8],
-                _ => &[0xe9],
-            };
-            self.asm.bytes(opcode);
-            self.asm.bytes(&[0; 4]);
+            self.asm.low(opcode, len as usize + 4);
             self.out_of_line(Cold::Away(self.asm.here() - 4, target));
             return;
         }
-        let opcode: &[u8] = match how {
-            Go::If(c) => &[0x0f, 0x80 | c],
-            Go::Jump | Go::Returned => &[0xe9],
-            Go::Call => &[0xe8],
-        };
         let same = how != Go::Returned && page_tag(target) == page_tag(self.key.pc);
         let kind = if same { ExitKind::SamePage } else { ExitKind::OtherPage };
-        pad(&mut self.asm, opcode.len() as u32);
-        self.asm.bytes(opcode);
+        pad(&mut self.asm, len);
+        self.asm.low(opcode, len as usize + 4);
         let number = self.exits.len() as u16;
-        self.exits.push(Exit { at: self.asm.here(), kind, target });
-        self.asm.bytes(&[0; 4]);
+        self.exits.push(Exit { at: self.asm.here() - 4, kind, target });
         self.out_of_line(Cold::Landing(number));
     }
 
@@ -123,7 +116,6 @@ impl Gen<'_> {
             self.asm.lea(RCX, Address { base: Some(SCRATCH2), index: None, disp: away }, 8);
         } else {
             self.asm.constant(RCX, next.wrapping_neg());
-            self.asm.moves(8, What::Opposite);
             self.asm.lea(RCX, Address { base: Some(RCX), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
         }
         self.asm.bytes(&[0xe3, 0]);
@@ -147,20 +139,12 @@ impl Gen<'_> {
         self.tally(Tally::Outer, 1);
         self.asm.mov(SCRATCH2, RCX);
         self.asm.load(RCX, Rm::area(table + area::page_offset(self.key.pc)), 4);
-        self.asm.moves(4, What::PageSlot);
-        let start = self.asm.here();
         self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: number.wrapping_neg() as i32 }, 4);
-        // Opcode and ModRM come before it.
-        match self.asm.here() - start - 2 {
-            0 => {}
-            1 => self.asm.moves(1, What::ShortNumber),
-            _ => self.asm.moves(4, What::Number),
-        }
         self.asm.bytes(&[0xe3, 0]);
         let same = self.asm.here() - 1;
         self.asm.mov(RCX, SCRATCH2);
         self.tally(Tally::OuterWrong, 1);
-        self.asm.own_address(SCRATCH2, self.key.pc);
+        self.asm.constant(SCRATCH2, self.key.pc);
         self.indirect();
         self.asm.land_short(same);
         self.asm.mov(RCX, SCRATCH2);
@@ -171,11 +155,7 @@ impl Gen<'_> {
 
 /// Makes the displacement of a jump with `opcode` bytes of opcode a multiple of 4.
 fn pad(asm: &mut Asm, opcode: u32) {
-    let nops: &[u8] = match align_padding(asm.here(), opcode) {
-        0 => &[],
-        1 => &[0x90],
-        2 => &[0x66, 0x90],
-        _ => &[0x0f, 0x1f, 0x00],
-    };
-    asm.bytes(nops);
+    let len = align_padding(asm.here(), opcode);
+    // nop; 66 nop; nop dword ptr [rax]
+    asm.low([0, 0x90, 0x9066, 0x00_1f0f][len as usize], len as usize);
 }
