@@ -239,6 +239,7 @@ pub mod tear_seams;
 mod thumbnail;
 mod tooling_host;
 mod touch_latency;
+mod trace;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -885,11 +886,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// files, every on-demand trace, so no `perfetto` or `xctrace` outlives the server (#668), and
+/// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    trace::stop_all();
     ios::stop_log_streams();
     // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
     observe::close_kept();

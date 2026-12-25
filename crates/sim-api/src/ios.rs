@@ -945,6 +945,29 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
 }
 
+/// What a trace (#668) must know before it starts: the booted device's runtime, and whether it is
+/// in the default device set, the only one `xctrace` sees.
+pub(crate) fn trace_device(s: &mut Session, p: &Value) -> Result<(String, bool), String> {
+    let default_set = s.set()?.is_none();
+    Ok((booted_with_simctl(s, p)?.info().runtime_id, default_set))
+}
+
+/// What a trace records: the app `bundle_id` names, running (or, when the template `launches` it,
+/// its bundle, with a running instance terminated first), or everything.
+pub(crate) fn trace_subject(s: &mut Session, p: &Value, launches: bool) -> Result<crate::trace::Subject, String> {
+    use crate::trace::Subject;
+    let device = s.device(p)?;
+    let Some(app) = str_param(p, "bundle_id") else { return Ok(Subject::Everything) };
+    if !launches {
+        return app_pid(&device_tree(&device.info().udid)?, &json!({"bundle_id": app})).map(Subject::Pid);
+    }
+    let root = device.runtime_root().ok().map(std::path::PathBuf::from);
+    let bundle = crate::app_info::ios_app_find(Path::new(&device.data_path()), root.as_deref(), p)?;
+    // Not running is the state wanted.
+    let _ = device.terminate(app);
+    Ok(Subject::Launch(bundle))
+}
+
 static HANG_WATCHES: std::sync::LazyLock<crate::ios_hang::Watches> = std::sync::LazyLock::new(Default::default);
 
 /// How long `sample` may take to capture a stalled main thread (a cold symbol cache can take 10 s).

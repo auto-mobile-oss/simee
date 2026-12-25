@@ -73,6 +73,8 @@ pub(crate) fn covered(platform: Platform, method: &str) -> bool {
 
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 const IOS: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
     ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),

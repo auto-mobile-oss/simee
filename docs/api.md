@@ -2266,6 +2266,48 @@ and the manifest's `summary.trace_file` its name; it counts toward the record's 
 with the record (`perf_record_delete`, retention). When it can't be moved there, `trace_file` is null
 and `limits` says why.
 
+## System traces (`trace`, `trace_start`, `trace_stop`, `traces`)
+
+`trace_start` starts a system trace and answers once it records, `trace_stop {trace_id}` ends it and
+answers its record, and `trace {duration_s}` does both in one call (#668). `traces` lists the ones
+under way in this process.
+
+```text
+→ {"method": "trace_start", "params": {"device": "Pixel_9", "template": "cpu", "bundle_id": "com.example.app"}}
+← {"id":null,"ok":true,"result":{"trace_id":"trace-…","state":"recording","template":"cpu","max_s":30.0,"buffer_mb":64,"backend_used":"native",…}}
+→ {"method": "trace_stop", "params": {"trace_id": "trace-…"}}
+← {"id":null,"ok":true,"result":{"id":"trace-…","kind":"trace","tool":"perfetto","bytes":…,"summary":{"ended":"stopped","functions":[…]},…}}
+```
+
+| `template` | Android (`perfetto`) | iOS simulator (`xcrun xctrace`) | summary |
+| --- | --- | --- | --- |
+| `system` (default) | scheduling, CPU frequency, gfx, view, am, wm and binder sections | Time Profiler and System Trace, at most 5 s | functions; Android with `bundle_id`: frames |
+| `app_launch` | launches the app | App Launch, launches the app, at most 6 s | launch time or phases |
+| `frames` | the app's `Choreographer#doFrame` slices | refused: Animation Hitches doesn't support a simulator, so use the `frames` method | frames |
+| `cpu` | callstack samples, 100 Hz | Time Profiler, at most 51 s | the busiest functions |
+| `allocations` | heapprofd | Allocations, at most 32 s | none: open the trace |
+
+- **Android's `categories`** (`sched`, `gfx`, `view`, `am`, `wm`, `binder_driver`, `memory`, `app`)
+  record without a template; `app` needs `bundle_id`. simee's emulator records no FrameTimeline
+  events, so frames are read from the app's own slices.
+- **There is no `hangs` template**: Xcode 27.2's Instruments has none. Record `cpu` and ask
+  `perf_record_query {query: "hangs"}`.
+- **Lengths.** `max_s` is 30 by default (less where iOS's cap is lower) and at most 300. It is in
+  perfetto's config and `xctrace`'s `--time-limit` too, so a trace whose server was killed ends by
+  itself. One that reaches it is saved as if stopped, with `summary.ended: "time_limit"`.
+- **The record** is in the [performance store](#performance-store-perf_), `kind: "trace"`, under the
+  trace's id. Its `summary` holds what was asked and what was found, or `no_summary` with why there is
+  nothing; `summary.limits` says what the numbers leave out. `perf_record_open` opens it in Perfetto or
+  Instruments and `perf_record_query` asks it more. `trace_processor_shell` is not needed.
+- **Whose trace it is.** It lives in the process that started it, one per device. Canceling a `trace`
+  or a `trace_start` that hasn't answered, closing the device's session, and stopping the server
+  discard it and leave no `perfetto` on the device and no `xctrace` on the host.
+- **Backends.** Android records by simee's adb client (`native`) or the `adb` binary (`stock`). iOS
+  has only `xctrace` (`stock`), which sees only the default device set and needs a full Xcode.
+
+`simee trace record <device> --seconds 5 --template cpu --app com.example.app --open` records and
+opens one. `simee trace start`, `stop` and `list` go to a running `simee serve`.
+
 ## Method trace (`method_trace`)
 
 `method_trace {device, app, duration_s?, top?}` (Android) traces a running app with ART's instrumentation
@@ -2964,7 +3006,7 @@ sample. A record bigger than `records_gb` is refused when it is added, not added
 (its artifact stays in its directory for the caller to keep or delete). A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
 up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
 dumps and traces). What a crash can lose is in the research page. The samplers that write
-the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
+the series (#665, #666) and other captures that add records (#669) come in their own changes:
 until then the store answers empty. The format, and what it costs, is
 [research/perf-store.md](research/perf-store.md).
 

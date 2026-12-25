@@ -1541,7 +1541,7 @@ impl Guard {
         queries.dedup();
         sources.sort();
         sources.dedup();
-        if matches!(method, "streams" | "camera_links") && params.get("device").is_none_or(Value::is_null) {
+        if matches!(method, "streams" | "camera_links" | "traces") && params.get("device").is_none_or(Value::is_null) {
             return Err(format!(
                 "{REFUSED}`{method}` without `device` lists every device's, and this client may touch only some: name a device"
             ));
@@ -1572,6 +1572,16 @@ impl Guard {
             let streams = self.inner.call("streams", &json!({}))?;
             let owner = streams.as_array().into_iter().flatten().find(|s| s["stream_id"] == id).and_then(|s| s["device"].as_str());
             if let Some(device) = owner {
+                self.permit(method, device, set, None, false)?;
+            }
+        }
+        // So is a trace. One that isn't listed has ended: its record is read as `perf_record` reads it.
+        if method == "trace_stop"
+            && let Some(id) = params.get("trace_id").and_then(Value::as_str)
+        {
+            let traces = self.inner.call("traces", &json!({}))?;
+            let live = traces["traces"].as_array().into_iter().flatten().find(|t| t["trace_id"] == id);
+            if let Some(device) = live.and_then(|t| t["device"].as_str()) {
                 self.permit(method, device, set, None, false)?;
             }
         }

@@ -287,6 +287,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // spawned through CoreSimulator; stock: `xcrun simctl spawn <udid> log stream`. `status` and
     // `stop` act on the server's session and refuse `backend`.
     ("signposts", Platform::Ios, Support::All, Support::All),
+    // On-demand traces (#668). Android: the device's `perfetto`, native over simee's adb client,
+    // stock over the `adb` binary. iOS: only `xcrun xctrace` records one.
+    ("trace_start", Platform::Android, Support::All, Support::All),
+    ("trace_start", Platform::Ios, Support::Missing, Support::All),
+    ("trace", Platform::Android, Support::All, Support::All),
+    ("trace", Platform::Ios, Support::Missing, Support::All),
     // `ui_updates {source: "uikit"}` on iOS (#741): UIKit's update signposts read from one
     // `log stream --signpost` in the device. Native: `log` spawned through CoreSimulator. Stock:
     // `xcrun simctl spawn <udid> log stream`. The same `log`, arguments and lines. iOS's other
@@ -491,6 +497,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // Each path's window is timed on the host around its own stream, and kept as its own
         // performance record (#741).
         "ui_updates" => &["duration_ms", "record"],
+        // Two recordings are never the same: each its own record, times, size and measurements.
+        "trace_start" => &["trace_id", "started_ms"],
+        "trace" => &["id", "t0", "t1", "bytes", "dir", "artifact", "summary"],
         // Each path presses its own way, and names windows and nodes its own way: the reader's window ids and
         // source node keys, or a dump's hashed window ids and path keys (#2431).
         "system_alert" => &["via", "window", "key"],
@@ -626,11 +635,13 @@ mod tests {
                 crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
             // `sdk_request` and `sdk_capabilities` run through one call, given the method's name.
             let sdk = crate::sdk_request::is_method(m) && include_str!("sdk_request.rs").contains("crate::backend::run(\n        method,");
+            // `trace` and `trace_start` run through one call per platform, given the method's name.
+            let trace = crate::trace::is_method(m) && include_str!("trace.rs").contains("crate::backend::run(\n        method,");
             // iOS's clipboard methods run through one call (`ios.rs`'s `clipboard`), given the method's name.
             let clipboard = matches!(*m, "clipboard_get" | "clipboard_set")
                 && include_str!("ios.rs").contains("crate::backend::run(\n        method,\n        sim_core::platform::Platform::Ios,");
             assert!(
-                source.contains(&arm) || call || keyboard || highlight || a11y || sdk || clipboard,
+                source.contains(&arm) || call || keyboard || highlight || a11y || sdk || trace || clipboard,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

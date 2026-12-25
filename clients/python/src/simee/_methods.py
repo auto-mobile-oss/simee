@@ -506,6 +506,30 @@ class Methods:
         params.update(extra)
         return self.call("perf_baselines", {k: v for k, v in params.items() if v is not None})
 
+    def trace_start(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, buffer_mb: Optional[int] = None, bundle_id: Optional[str] = None, categories: Optional[List[Any]] = None, max_s: Optional[float] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, template: Optional[Literal["system", "app_launch", "frames", "cpu", "allocations"]] = None, **extra: Any) -> Any:
+        """Start a system trace and return once it records; trace_stop ends it, or max_s does (30, at most 300; it is in the recorder too, so a trace whose server died still ends). template: system (the default), app_launch (launches the app), frames, cpu, allocations; app_launch and allocations need bundle_id. Android: the device's perfetto, native over simee's adb client, stock over adb; categories (sched, gfx, view, am, wm, binder_driver, memory, app) instead of a template; buffer_mb up to 256. iOS simulators: xcrun xctrace only, so stock is the one path (native is missing), on the default device set, for at most 5 s (system), 6 (app_launch), 51 (cpu) or 32 (allocations), as its traces are big; no frames there (use the frames method). One trace per device; it lives in the process that started it, which discards it when it stops or the device's session closes Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "buffer_mb": buffer_mb, "bundle_id": bundle_id, "categories": categories, "max_s": max_s, "package": package, "platform": platform, "set": set, "template": template}
+        params.update(extra)
+        return self.call("trace_start", {k: v for k, v in params.items() if v is not None})
+
+    def trace_stop(self, *, trace_id: str, **extra: Any) -> Any:
+        """End a trace and save it: its record in the performance store (kind trace), with the tool's version, start and end, bytes and a summary (frames, the busiest functions, launch phases) or no_summary with why; perf_record_open opens it, perf_record_query asks it more. A trace that ended by itself answers the same Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"trace_id": trace_id}
+        params.update(extra)
+        return self.call("trace_stop", {k: v for k, v in params.items() if v is not None})
+
+    def trace(self, *, device: str, duration_s: float, backend: Optional[Literal["auto", "native", "stock"]] = None, buffer_mb: Optional[int] = None, bundle_id: Optional[str] = None, categories: Optional[List[Any]] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, template: Optional[Literal["system", "app_launch", "frames", "cpu", "allocations"]] = None, **extra: Any) -> Any:
+        """Record a system trace for duration_s and save it: trace_start and trace_stop in one call, with trace_start's templates and limits and trace_stop's answer. iOS has only the stock path (xcrun xctrace) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "duration_s": duration_s, "backend": backend, "buffer_mb": buffer_mb, "bundle_id": bundle_id, "categories": categories, "package": package, "platform": platform, "set": set, "template": template}
+        params.update(extra)
+        return self.call("trace", {k: v for k, v in params.items() if v is not None})
+
+    def traces(self, *, device: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("traces", {k: v for k, v in params.items() if v is not None})
+
     def screen(self, *, device: str, display: Optional[Literal["main", "outer", "inner", "carplay", "car"]] = None, panel: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "display": display, "panel": panel, "platform": platform, "set": set}
@@ -2163,6 +2187,10 @@ METHOD_NAMES = (
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    "trace_start",
+    "trace_stop",
+    "trace",
+    "traces",
     "screen",
     "safe_area",
     "screenshot",

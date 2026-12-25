@@ -30,6 +30,7 @@ mod storage_cli;
 mod stream_cli;
 mod text_out;
 mod tooling_cli;
+mod trace_cli;
 
 use std::io::Write;
 use std::time::Duration;
@@ -2574,6 +2575,12 @@ enum Cmd {
         #[command(subcommand)]
         command: stream_cli::StreamCmd,
     },
+    /// System traces, kept in the performance store: Android's Perfetto, an iOS simulator's Instruments.
+    /// `record` runs here for a set time; `start`, `stop` and `list` go to a running `simee serve`.
+    Trace {
+        #[command(subcommand)]
+        command: trace_cli::TraceCmd,
+    },
     /// Record a device's screen (H.264 segments, markers and a manifest in a directory per recording):
     /// `start` records in the foreground until Ctrl-C, `start --detach` hands the recording to a
     /// running `simee serve`.
@@ -3614,15 +3621,36 @@ struct ServerOnly<'a>(&'a mut Transport);
 
 impl stream_cli::Api for ServerOnly<'_> {
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        if !self.0.connected() {
-            let why = self.0.unused.as_deref().unwrap_or("no server answered");
-            anyhow::bail!(
-                "`simee stream` needs a running server of this build (`simee serve`): a stream lives in the process that started it and \
-                 would die with this command without sending its WHIP DELETE ({why})"
-            );
-        }
-        self.0.call(method, params)
+        on_server(self.0, method, params, "`simee stream`", "a stream", "without sending its WHIP DELETE")
     }
+}
+
+/// `method` on a running server, or why `command` needs one.
+fn on_server(transport: &mut Transport, method: &str, params: Value, command: &str, what: &str, how: &str) -> Result<Value> {
+    if !transport.connected() {
+        let why = transport.unused.as_deref().unwrap_or("no server answered");
+        anyhow::bail!(
+            "{command} needs a running server of this build (`simee serve`): {what} lives in the process that started it and \
+             would die with this command {how} ({why})"
+        );
+    }
+    transport.call(method, params)
+}
+
+/// `simee trace ...`, in a frame of its own as [`record`]'s is.
+#[inline(never)]
+fn trace(transport: &mut Transport, command: trace_cli::TraceCmd, out: &mut dyn Write) -> Result<()> {
+    if matches!(command, trace_cli::TraceCmd::Record { .. }) {
+        // The recorder isn't in this terminal's process group: the call sees a Ctrl-C and ends it.
+        sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+    }
+    let mut call = |method: &str, params: Value| match method {
+        "trace_start" | "trace_stop" | "traces" => {
+            on_server(transport, method, params, "this `simee trace` command", "a trace", "(`simee trace record` runs here)")
+        }
+        _ => transport.call_here(method, params),
+    };
+    trace_cli::run(command, &mut call, out)
 }
 
 /// `simee record ...`, in a frame of its own: the dispatcher's holds every arm's locals at once, and a
@@ -5442,6 +5470,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut stop = stream_cli::enter_to_stop();
             stream_cli::run(command, &mut api, &mut stop, out)?;
         }
+        Cmd::Trace { command } => trace(transport, command, out)?,
         Cmd::Record { command } => record(transport, command, out)?,
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
@@ -7065,6 +7094,7 @@ mod tests {
             include_str!("storage_cli.rs"),
             include_str!("stream_cli.rs"),
             include_str!("tooling_cli.rs"),
+            include_str!("trace_cli.rs"),
         ];
         // Cut at the `tests` module only: another `#[cfg(test)]` item above the calls (main.rs on main
         // has `exec_exit_tests`) must not hide them.

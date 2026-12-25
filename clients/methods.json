@@ -3701,6 +3701,204 @@
     },
     {
       "deprecated": null,
+      "description": "Start a system trace and return once it records; trace_stop ends it, or max_s does (30, at most 300; it is in the recorder too, so a trace whose server died still ends). template: system (the default), app_launch (launches the app), frames, cpu, allocations; app_launch and allocations need bundle_id. Android: the device's perfetto, native over simee's adb client, stock over adb; categories (sched, gfx, view, am, wm, binder_driver, memory, app) instead of a template; buffer_mb up to 256. iOS simulators: xcrun xctrace only, so stock is the one path (native is missing), on the default device set, for at most 5 s (system), 6 (app_launch), 51 (cpu) or 32 (allocations), as its traces are big; no frames there (use the frames method). One trace per device; it lives in the process that started it, which discards it when it stops or the device's session closes",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "buffer_mb": {
+            "description": "Android only",
+            "type": "integer"
+          },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "categories": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "max_s": {
+            "description": "seconds",
+            "type": "number"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "template": {
+            "enum": [
+              "system",
+              "app_launch",
+              "frames",
+              "cpu",
+              "allocations"
+            ]
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "trace_start",
+      "parameters": "device, template?(system|app_launch|frames|cpu|allocations), bundle_id?, max_s?:num, backend?(auto|native|stock); Android: categories?:strings, buffer_mb?:int, package?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "End a trace and save it: its record in the performance store (kind trace), with the tool's version, start and end, bytes and a summary (frames, the busiest functions, launch phases) or no_summary with why; perf_record_open opens it, perf_record_query asks it more. A trace that ended by itself answers the same",
+      "input_schema": {
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "trace_id"
+        ],
+        "type": "object"
+      },
+      "name": "trace_stop",
+      "parameters": "trace_id:str",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Record a system trace for duration_s and save it: trace_start and trace_stop in one call, with trace_start's templates and limits and trace_stop's answer. iOS has only the stock path (xcrun xctrace)",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "buffer_mb": {
+            "description": "Android only",
+            "type": "integer"
+          },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "categories": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "duration_s": {
+            "description": "seconds",
+            "type": "number"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "template": {
+            "enum": [
+              "system",
+              "app_launch",
+              "frames",
+              "cpu",
+              "allocations"
+            ]
+          }
+        },
+        "required": [
+          "device",
+          "duration_s"
+        ],
+        "type": "object"
+      },
+      "name": "trace",
+      "parameters": "device, duration_s:num, template?(system|app_launch|frames|cpu|allocations), bundle_id?, backend?(auto|native|stock); Android: categories?:strings, buffer_mb?:int, package?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones",
+      "input_schema": {
+        "properties": {
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "traces",
+      "parameters": "device?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
       "input_schema": {
         "properties": {

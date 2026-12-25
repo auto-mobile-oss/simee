@@ -1523,6 +1523,11 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "trace" | "trace_start") => {
+                let mut p = p.clone();
+                p["duration_s"] = json!(1);
+                text(crate::trace::options(method, platform, &p))
+            }
             (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),

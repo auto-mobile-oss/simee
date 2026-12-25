@@ -965,6 +965,38 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     ("perf_baselines", "device?, name?", "List saved baselines (one device's), or one baseline's statistics with `name`"),
     (
+        "trace_start",
+        "device, template?(system|app_launch|frames|cpu|allocations), bundle_id?, max_s?:num, backend?(auto|native|stock); \
+         Android: categories?:strings, buffer_mb?:int, package?; iOS: set?",
+        "Start a system trace and return once it records; trace_stop ends it, or max_s does (30, at most 300; it is in the \
+         recorder too, so a trace whose server died still ends). template: system (the default), app_launch (launches the \
+         app), frames, cpu, allocations; app_launch and allocations need bundle_id. Android: the device's perfetto, native \
+         over simee's adb client, stock over adb; categories (sched, gfx, view, am, wm, binder_driver, memory, app) instead of \
+         a template; buffer_mb up to 256. iOS simulators: xcrun xctrace only, so stock is the one path (native is missing), \
+         on the default device set, for at most 5 s (system), 6 (app_launch), 51 (cpu) or 32 (allocations), as its traces are \
+         big; no frames there (use the frames method). One trace per device; it lives in the process that started it, which \
+         discards it when it stops or the device's session closes",
+    ),
+    (
+        "trace_stop",
+        "trace_id:str",
+        "End a trace and save it: its record in the performance store (kind trace), with the tool's version, start and end, bytes \
+         and a summary (frames, the busiest functions, launch phases) or no_summary with why; perf_record_open opens it, \
+         perf_record_query asks it more. A trace that ended by itself answers the same",
+    ),
+    (
+        "trace",
+        "device, duration_s:num, template?(system|app_launch|frames|cpu|allocations), bundle_id?, backend?(auto|native|stock); \
+         Android: categories?:strings, buffer_mb?:int, package?; iOS: set?",
+        "Record a system trace for duration_s and save it: trace_start and trace_stop in one call, with trace_start's templates \
+         and limits and trace_stop's answer. iOS has only the stock path (xcrun xctrace)",
+    ),
+    (
+        "traces",
+        "device?; iOS: set?",
+        "The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones",
+    ),
+    (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
         "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
@@ -3990,6 +4022,11 @@ const ALL_PLATFORMS: &[&str] = &[
     "frame_stats",
     // A still screen: iOS's frame callback (#114), Android's frame count, native or stock (#2448).
     "wait_idle",
+    // On-demand traces (#668): Android's perfetto, iOS's xctrace.
+    "trace_start",
+    "trace_stop",
+    "trace",
+    "traces",
     "stream_start",
     "stream_status",
     "stream_stop",
@@ -6299,6 +6336,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::scene_view::is_method(m) => crate::scene_view::call(s, m, p),
         "scene_play" => crate::scene_play::call(s, p),
         "scene_record" => crate::scene_record::call(s, p),
+        // Traces outlive the call too: the process's own registry, which resolves `device` itself (#668).
+        m if crate::trace::is_method(m) => crate::trace::call(s, m, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
@@ -10454,6 +10493,7 @@ pub(crate) mod tests {
             "record_stop",
             "with `device` it always refuses, naming the takes; with `id` it needs a take: record/ring_tests.rs and tests.rs run both",
         ),
+        ("trace_start", "runs `perfetto` in the guest, which the shared fake adb's host sh lacks: trace_tests.rs runs it on a fake guest"),
         ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         (

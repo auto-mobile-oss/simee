@@ -1534,6 +1534,8 @@ pub(crate) type Early = fn(&Value) -> Result<(), String>;
 /// The Android methods that refuse a call for its parameters before they reach the device, each
 /// as its handler reads them ([`refuse_early`]).
 pub(crate) const EARLY: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", sim_core::platform::Platform::Android, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", sim_core::platform::Platform::Android, p).map(drop)),
     ("tap", |p| tap_request(p).map(drop)),
     ("swipe", |p| swipe_samples(p).map(drop)),
     ("scroll", |p| scroll_params(p).map(drop)),
@@ -3232,6 +3234,9 @@ mod tests {
                         // Native only, over the SDK channel: `sdk_request/tests.rs` drives them against a fake SDK.
                         | "sdk_request"
                         | "sdk_capabilities"
+                        // `trace_tests.rs` records on a fake guest's perfetto by both paths (#668).
+                        | "trace"
+                        | "trace_start"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"

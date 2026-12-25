@@ -109,6 +109,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         "signposts" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
+        // On-demand traces (#668): a recorder on the device or the host, and a record of simee's own.
+        // `app_launch` restarts the app (`call_effect`). Stopping one twice changes nothing more.
+        "trace_start" | "trace" => Act,
+        "trace_stop" => Set,
+        "traces" => Read,
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
         // lowered for one kallsyms read and put back; the profile's files go in the AVD's state dir.
         "profile_vm" => Read,
@@ -635,6 +640,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "ui_updates" && params.get("relaunch").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return Some(Effect::Danger);
     }
+    // The `app_launch` template launches the app, ending a running instance: `launch`'s class (#668).
+    if matches!(method, "trace_start" | "trace") && params.get("template").is_some_and(|t| t == "app_launch") {
+        return Some(Effect::Danger);
+    }
     effect(method)
 }
 
@@ -875,7 +884,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
-        m if crate::perf::is_method(m) => Perf,
+        m if crate::perf::is_method(m) || crate::trace::is_method(m) => Perf,
         "touch_latency" => Perf,
         m if crate::record::is_method(m) => Record,
         _ => return None,

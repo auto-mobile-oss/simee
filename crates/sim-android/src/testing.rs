@@ -13,6 +13,9 @@ use crate::Android;
 #[path = "testing_adbd.rs"]
 mod adbd;
 pub use adbd::{Answer, FakeAdbd};
+#[path = "testing_perfetto.rs"]
+mod perfetto;
+pub use perfetto::PerfettoGuest;
 
 /// What a fake emulator received.
 pub struct FakeEmulator {

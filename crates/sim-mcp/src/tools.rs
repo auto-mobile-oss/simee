@@ -170,6 +170,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "ui_updates",
     // A window of up to 8 s, then the trace's transfer over adb (about 25 to 30 MB a second of it).
     "method_trace",
+    // A trace lasts up to 300 s, starting `xctrace` takes tens of seconds, and saving up to 180 s (#668).
+    "trace",
+    "trace_start",
+    "trace_stop",
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",

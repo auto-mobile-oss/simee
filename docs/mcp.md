@@ -428,6 +428,7 @@ reverse):
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
 | `mem_alloc_sites` | Android (malloc_debug's `backtrace` heap dump, `am dumpheap -n`: live native allocations by stack, for an app launched with `malloc_stack_logging`; Android's counterpart to the iOS-only `mem_history`, by site rather than by address) |
 | `ui_updates` | Android, iOS (which views or composables re-ran over a window. iOS, SwiftUI: source `trace`, the app's own graph trace when launched with `ui_trace`, or `instruments`, xctrace's SwiftUI template. Android, Compose: source `inspector`, simee's agent in a debuggable app, or `trace`, the runtime's own trace sections in a Perfetto capture of any app; see [api.md](api.md#ui-updates-ui_updates)) |
+| `trace_start`, `trace_stop`, `trace`, `traces` | Android, iOS (system traces on demand, each a `trace` record of the performance store: Android's `perfetto` over simee's adb client or `adb`, iOS simulators through `xcrun xctrace` only, on macOS; see [api.md](api.md#system-traces-trace-trace_start-trace_stop-traces)) |
 | `method_trace` | Android (ART method tracing of a debuggable or shell-profileable app for up to 8 s: exact call counts and wall time per method and per composable; see [api.md](api.md#method-trace-method_trace)) |
 | `tooling_inventory` | Android, iOS (the host's SDK packages, simee's renderer, AVD homes, orphan `.avd` directories and goldens; on macOS the Xcodes, simulator runtimes with their devices, every known device set, and SDKs paired with a runtime build that isn't installed; with sizes, references and in-use state; read-only; [#865](https://github.com/auto-mobile-oss/simee/issues/865), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
 | `tooling_check` | Android, iOS (newer revisions of the installed system images, platform-tools and renderer against Google's SDK manifests, per install channel, never a downgrade; on macOS each Xcode and runtime against what `xcodes` lists, and each SDK's runtime pairing; read-only, `openWorldHint` since it fetches manifests and xcodes' lists; see [api.md](api.md))|
@@ -686,7 +687,7 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools: the ones whose page in [docs/api/methods/](api/methods/) says `MCP task: yes`
 (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`).
 
-A call can run for seconds (`db_exec`'s one `sqlite3` run for up to 60 s; see `ui_updates` and
+A call can run for seconds (`db_exec`'s one `sqlite3` run for up to 60 s; see `ui_updates`, `trace` and
 `method_trace` in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
