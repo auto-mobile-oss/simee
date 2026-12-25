@@ -769,14 +769,15 @@ class Soak:
                 add("interrupts and timers, 5 s after", counts)
                 add("binder", "cat /dev/binderfs/binder_logs/transactions")
             add("busy threads", "top -H -b -n 2 -d 3 -m 25")
+            # Before anything touches the page: a tap that has no answer in time has Android kill the app.
+            for what, pid in those.items():
+                add(f"stacks of the {what}", f"debuggerd -b {pid}")
+            self.host_stacks(self.path(f"{why}-{self.asked}.host"))
             if why == "stuck":
                 for line in path.read_text(errors="replace").splitlines():
                     if line.startswith("SUSPECT"):
                         print(f"  {line}", flush=True)
                 self.free(those)
-            for what, pid in those.items():
-                add(f"stacks of the {what}", f"debuggerd -b {pid}")
-            self.host_stacks(self.path(f"{why}-{self.asked}.host"))
         except Late as e:
             print(f"{why}: {e}", flush=True)
 
