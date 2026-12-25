@@ -1272,6 +1272,19 @@ enum Cmd {
         #[arg(long)]
         limit: Option<u64>,
     },
+    /// Keep the calls a server runs on a device and end with them as a plan (`plan-run` runs it): `begin`, `status`, `end`.
+    /// `end` prints the plan's YAML, or writes it to --output; what a replay will not do goes to stderr.
+    RecordCalls {
+        device: String,
+        #[arg(value_parser = ["begin", "status", "end"])]
+        action: String,
+        /// The plan's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// With `end`: the file to write the plan to.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
     /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },
     /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
@@ -4563,6 +4576,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::PlanRuns { plan, device, status, days, latest, limit } => {
             let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
+        }
+        Cmd::RecordCalls { device, action, name, output } => {
+            let r = call("record_calls", json!({"device": device, "action": action, "name": name}))?;
+            let Some(plan) = r["plan"].as_str() else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            };
+            for w in r["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                eprintln!("warning: {w}");
+            }
+            match output {
+                Some(path) => std::fs::write(&path, plan).with_context(|| format!("can't write {}", path.display()))?,
+                None => write!(out, "{plan}")?,
+            }
         }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {

@@ -173,6 +173,26 @@ class AndroidBiometricSourceTest {
     }
 
   @Test
+  fun `a second call reads busy while the first prompt holds the window focus`() = runTest {
+    val gateway = Gateway()
+    val source = AndroidBiometricSource(gateway, StandardTestDispatcher(testScheduler))
+    val pending = async { source.authenticate(request).toList() }
+    runCurrent()
+    gateway.foreground = false
+    assertEquals(PrototypeBiometricOutcome.BUSY, source.authenticate(request).single())
+    pending.cancelAndJoin()
+    assertEquals(PrototypeBiometricOutcome.UNAVAILABLE, source.authenticate(request).single())
+    source.close()
+  }
+
+  @Test
+  fun `API 29 takes a set device credential without an enrolled biometric`() {
+    assertEquals(0, api29Preflight(credentialSet = true) { 11 })
+    assertEquals(11, api29Preflight(credentialSet = false) { 11 })
+    assertEquals(0, api29Preflight(credentialSet = false) { 0 })
+  }
+
+  @Test
   fun `teardown caller cancellation and competing prompt release ownership`() = runTest {
     val gateway = Gateway()
     val source = AndroidBiometricSource(gateway, StandardTestDispatcher(testScheduler))

@@ -228,6 +228,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "plan_list" => Read,
         "plan_status" | "plan_runs" => Read,
         "plan_cancel" => Set,
+        // Starts or ends a list kept in memory; the device is untouched (#4783).
+        "record_calls" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
         // Reads the clip files and `docs/benchmarks.md`; nothing is written or rendered (#3605).
@@ -730,6 +732,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "plan_status"
         | "plan_runs"
         | "plan_cancel"
+        | "record_calls"
         | "pools"
         | "demo_list"
         | "demo_render"

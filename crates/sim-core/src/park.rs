@@ -486,6 +486,7 @@ const NEVER: &[&str] = &[
     "plan_status",
     "plan_runs",
     "plan_cancel",
+    "record_calls",
     "demo_list",
 ];
 
