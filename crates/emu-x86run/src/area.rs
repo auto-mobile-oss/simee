@@ -76,7 +76,7 @@ pub(crate) mod own {
     pub const SYSRET_CS: usize = RUNTIME + 0xb0;
     /// The miss stub has put something in `area::BOTH_TLB`. A byte, of 4 that are cleared.
     pub const BOTH: usize = RUNTIME + 0xc0;
-    /// Seven words that the stub for `rep movs` keeps registers in.
+    /// Seven words that the stubs for `rep movs` and `repe cmps` keep registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
     const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
