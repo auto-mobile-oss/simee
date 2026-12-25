@@ -1385,7 +1385,6 @@ struct TypeRequest<'a> {
 struct ProxyKeyboard<'a> {
     android: &'a Android,
     d: &'a sim_android::Device,
-    state: &'a mut crate::android_prototype::State,
 }
 
 impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
@@ -1393,7 +1392,7 @@ impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
         crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
     }
     fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
-        crate::android_prototype::ask(self.android, self.d, self.state, r)
+        crate::android_prototype::ask(self.android, self.d, r)
     }
 }
 
@@ -2146,12 +2145,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let TypeRequest { text, mode, restore, settle, ime } = type_request(p)?;
             if let Some(how) = ime {
                 let clear = opt_bool(p, "clear")?.unwrap_or(false);
-                return crate::ime_typing::type_text(
-                    &mut ProxyKeyboard { android: &android, d: &d, state: &mut s.prototype },
-                    how,
-                    text,
-                    clear,
-                );
+                return crate::ime_typing::type_text(&mut ProxyKeyboard { android: &android, d: &d }, how, text, clear);
             }
             d.check_type(&android, text, mode)?;
             // Below API 34 a field can ignore the clear's chord (#1831): say so rather than null.
@@ -2175,13 +2169,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             "keyboard_profiles",
             sim_core::platform::Platform::Android,
             p,
-            &mut s.prototype,
+            &mut (),
             |_| None,
             (
-                |_: &mut _| Ok(()),
-                |state: &mut crate::android_prototype::State, ()| {
-                    crate::ime_typing::profiles(&mut ProxyKeyboard { android: &android, d: &d, state }, str_param(p, "set"))
-                },
+                |_: &mut ()| Ok(()),
+                |_: &mut (), ()| crate::ime_typing::profiles(&mut ProxyKeyboard { android: &android, d: &d }, str_param(p, "set")),
             ),
             (
                 |_: &mut _| Err::<(), String>(crate::ime_typing::STOCK_UNSUPPORTED.into()),
