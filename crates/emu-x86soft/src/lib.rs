@@ -297,10 +297,6 @@ impl Machine {
 
     /// As of the vCPU's last halt or request, or its end.
     pub fn counters(&self, cpu: usize) -> Counters {
-        // LAB: `emu` prints its counters at its end, and this with them.
-        for line in self.profile(cpu).lines() {
-            eprintln!("bench: | {line}");
-        }
         *self.inner.counters(cpu)
     }
 

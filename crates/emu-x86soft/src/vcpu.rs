@@ -161,6 +161,10 @@ impl<'a> Vcpu<'a> {
         if let Registers::Area(area) = &mut self.regs {
             profile += &area.end_trace();
         }
+        // LAB: here, as `emu` reads the counters before this thread has ended.
+        for line in profile.lines() {
+            eprintln!("bench: | {line}");
+        }
         *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = profile;
         end
     }
