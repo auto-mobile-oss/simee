@@ -878,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_track_with_no_owner_is_its_parents_processs_and_no_threads() {
+    fn a_track_with_no_owner_belongs_to_its_parents_process_and_no_thread() {
         let describe = |fields: &[(u32, u64)], owner: &[(u32, &[u8])]| message(&[(10, 3)], &[(60, &message(fields, owner))]);
         let process = message(&[(1, 40)], &[]);
         let thread = message(&[(1, 40), (2, 41)], &[]);
