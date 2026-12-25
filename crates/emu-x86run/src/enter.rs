@@ -690,7 +690,9 @@ mod tests {
         code.write(0, &block);
         area.adopt_code(&code);
         area.ready();
-        area.x87_in();
+        area.registers_mut().fpu.0[..INITIAL_HEAD.len()].copy_from_slice(&INITIAL_HEAD);
+        area.registers_mut().fpu.0[X87_REGISTERS].fill(0);
+        assert!(!area.x87_in() || area.get32(own::X87_TRACKED) == 0);
         area.put(own::ENTER_AT, code.address(0) as u64);
         let mut rounds: Vec<f64> = (0..15)
             .map(|_| {

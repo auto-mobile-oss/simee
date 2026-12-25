@@ -43,6 +43,14 @@ fn measure(what: &str, n: u32, mut f: impl FnMut()) -> f64 {
     rounds[7]
 }
 
+/// As FNINIT leaves the registers, which is how a kernel starts a program's. A reset leaves others.
+fn initial_x87(rig: &mut Rig) {
+    let fpu = &mut rig.area.state().fpu.0;
+    fpu[..24].fill(0);
+    fpu[..2].copy_from_slice(&[0x7f, 3]);
+    fpu[32..160].fill(0);
+}
+
 #[test]
 #[ignore = "a measurement"]
 fn speed_of_the_runtime() {
@@ -60,6 +68,7 @@ fn speed_of_the_runtime() {
     let one = One(key(PC, USER), point(0, 0, FlagsAt::Host));
     println!("CPU\t{}\t{:.3} ns a cycle", cpu_name(), cycle());
     let mut rig = Rig::new();
+    initial_x87(&mut rig);
 
     let mut indirect = code!("mov r11d, 0x1000", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT).to_vec();
     put_word(&mut indirect, USER.0);
@@ -135,16 +144,13 @@ fn speed_of_the_runtime() {
         remote.clear_write_tags(black_box(0x5000));
         black_box(rig.area.run(&rig.code, &rig.memory, &one, interpret));
     });
-    // Three ways the x87 registers can go: never touched (all above), used in a run by a guest that had them initial or not, and
-    // left initial by a guest while the host used its own.
+    // The x87 registers, untouched in all of the above: used by the guest, and by the host between two runs.
     let uses = rig.simple(USER, code!("fldz", "fstp st(0)", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
-    measure("in and out, with x87 registers in use", 20_000, || {
+    measure("in and out, when the guest uses the x87 registers", 20_000, || {
         black_box(rig.area.run(&rig.code, &rig.memory, &one, uses));
     });
-    let fpu = &mut rig.area.state().fpu.0;
-    fpu[..24].fill(0);
-    fpu[..2].copy_from_slice(&[0x7f, 3]);
-    fpu[32..160].fill(0);
+    assert_eq!(rig.run(uses), Left::Interpret);
+    initial_x87(&mut rig);
     measure("in and out, when the host used the x87 registers", 20_000, || {
         // SAFETY: leaves the x87 stack empty.
         unsafe {
