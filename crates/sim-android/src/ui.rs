@@ -351,14 +351,15 @@ struct Probe {
 
 /// The probe's shell line: every answer on a line of its own, keyed. `starting`: a server process
 /// runs (serving or not yet), matched on its command line from the start, which no shell line
-/// (this one included) begins with.
+/// (this one included) begins with. A dex of 0 bytes, what a guest that stopped before it wrote the
+/// file out has, is not `pushed`.
 fn probe_script() -> String {
     format!(
         "echo api $(getprop ro.build.version.sdk); \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; echo pid $p $v; \
          if cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q '^app_process[0-9]* /system/bin {CLASS} '; then echo alive; fi; fi; \
          ps -A -o ARGS 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} ' && echo starting; \
-         [ -f {DEVICE_TMP}/{dex} ] && echo pushed; true",
+         [ -s {DEVICE_TMP}/{dex} ] && echo pushed; true",
         dex = dex_name()
     )
 }
@@ -545,7 +546,7 @@ pub fn read_restarting<C, T>(
 fn install_dex_script(pushed: &str) -> String {
     let name = dex_name();
     format!(
-        "mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-ui-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
+        "fsync {pushed} 2>/dev/null; mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-ui-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
     )
 }
 

@@ -2584,6 +2584,10 @@ fn clear_app_data(d: &Device, app: &str, prefs: &mut crate::prefs::ios::Ios) -> 
         crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
     let name = container.file_name().ok_or("the container has no name")?.to_string_lossy();
     if d.state() == DeviceState::Booted {
+        // Asked before the app is stopped: a watch or a Vision Pro has no writer for its preferences.
+        sim_netshape::Sdk::for_runtime(&d.info().runtime_id).map_err(|_| {
+            format!("`{app}`'s UserDefaults can only be cleared on a booted iPhone, iPad or Apple TV: shut the device down first. Nothing was changed")
+        })?;
         sim_core::already::settle(d.terminate(app).map(|()| Value::Null).map_err(err), terminate_found_nothing)?;
         wait_app_gone(d, app)?;
         // The files' deletion alone leaves its UserDefaults in cfprefsd's memory.
@@ -3269,8 +3273,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let samples = pencil_samples(p)?;
             null(input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
-                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?.point);
-                sim_core::input_check::point_on_screen(first.x, first.y, size.width, size.height)?;
+                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?);
+                if first.phase == sim_core::gesture::Phase::Down {
+                    sim_core::input_check::point_on_screen(first.point.x, first.point.y, size.width, size.height)?;
+                }
                 paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
             }))
         }
@@ -3299,16 +3305,19 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
                 hid.button(button, Direction::Down).map_err(err)?;
                 sleep(hold);
-                hid.button(button, Direction::Up).map_err(err)
+                hid.button(button, Direction::Up).map_err(err)?;
+                Ok(hid.form_factor())
             });
             input.pressing = None;
-            if locks && result.is_ok() {
+            // A watch's side button opens Control Center: only these lock.
+            let lockable = matches!(result, Ok(Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)));
+            if locks && lockable {
                 let until = Instant::now() + LOCK_LIMIT;
                 while lock_state(input, udid) == Some(0) && Instant::now() < until {
                     sleep(LOCK_POLL);
                 }
             }
-            null(result)
+            null(result.map(|_| ()))
         }
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121);
         // `clear` empties the focused field first with Cmd+A and Backspace (#2435).
@@ -4504,8 +4513,11 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
         let screen = screen.size();
-        // A drag may end past an edge; where it starts, or a click, is on the screen (#4858).
-        sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
+        // A drag may end past an edge; where it starts, or a click, is on the screen (#4858). A
+        // move or a release stops at the edge: a button held must always be let go.
+        if pressing {
+            sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
+        }
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -6597,9 +6609,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
-            let category = content_size_request(p)?;
-            s.device(p)?.set_content_size(category).map_err(err)?;
-            Ok(json!({"size": debug::CONTENT_SIZES[category as usize], "backend_used": "native"}))
+            let asked = content_size_request(p)?;
+            let d = s.device(p)?;
+            // No size: a read of the one in force.
+            let category = match asked {
+                Some(category) => d.set_content_size(category).map(|()| Some(category)),
+                None => d.content_size(),
+            };
+            let size = category.map_err(err)?.and_then(|i| debug::CONTENT_SIZES.get(usize::try_from(i).ok()?));
+            Ok(json!({"size": size, "backend_used": "native"}))
         }
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
@@ -7939,6 +7957,11 @@ mod tests {
                 "wait_for" => {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
+                // It names a target or lists them all: this sweep lists.
+                "share_sheet" => {
+                    p["action"] = json!("list");
+                    p.as_object_mut().map(|o| (o.remove("label"), o.remove("bundle_id")));
                 }
                 "set_ui_state" => {
                     p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);

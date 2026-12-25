@@ -100,7 +100,7 @@ fn show_then_patch_then_dismiss_send_the_right_requests_and_count_revisions() {
     let home = &status["prototypes"][0];
     assert_eq!(home["revision"], 2, "{status}");
     assert_eq!(home["revisions"][1]["operation"], "patch");
-    assert_eq!(home["revisions"][1]["device_revision"], 7);
+    assert!(home["revisions"][1]["device_revision"].is_null(), "what changed on the device before 7 isn't known: {home}");
     assert_eq!(status["connected"], true);
 
     let inspected = call(&mut state, json!({"action": "inspect"})).unwrap();
@@ -169,7 +169,153 @@ fn a_stale_or_invalid_patch_is_refused_before_it_is_sent() {
     drop(state);
     let seen = seen.join().unwrap();
     assert_eq!(seen.len(), 2, "only the show and the one good patch were sent: {seen:?}");
-    assert!(seen[1].get("baseRevision").is_none(), "the device's revision is unknown until a patch reports one");
+    assert_eq!(seen[1]["baseRevision"], 0, "the device's revision is unknown until it answers with one");
+}
+
+/// A device that keeps state as CtrlProxy does: the show is revision 5; every patch and every value
+/// in `typed` (the request it comes before, the key, the value) is one more; a patch of a key changed
+/// after its `baseRevision` conflicts, naming only the keys it touches; a secure key is never said.
+fn keeping(typed: Vec<(usize, &'static str, Value)>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
+    let (mut at, mut asked, mut secure) = (5, 0, Vec::<String>::new());
+    let mut kept: std::collections::BTreeMap<String, (Value, u64)> = std::collections::BTreeMap::new();
+    move |request| {
+        asked += 1;
+        for (_, key, value) in typed.iter().filter(|(before, ..)| *before == asked) {
+            at += 1;
+            kept.insert((*key).to_owned(), (value.clone(), at));
+        }
+        let extra = match request["type"].as_str().unwrap() {
+            "show_prototype" => {
+                secure = request["spec"]["storage"]["secure"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                kept = request["spec"]["state"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), (v.clone(), at))).collect();
+                json!({})
+            }
+            "inspect_prototypes" => json!({"prototypes": [{"id": "home", "state": said(&kept, &secure, |_, _| true)}]}),
+            "patch_prototype" => {
+                let ops: Vec<(String, Value)> = request["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|op| Some((op["path"].as_str()?.strip_prefix("/state/")?.to_owned(), op["value"].clone())))
+                    .collect();
+                let base = request["baseRevision"].as_u64();
+                let stale = |name: &str, rev: u64| ops.iter().any(|(n, _)| n == name) && base.is_some_and(|b| rev > b);
+                if !ops.is_empty() && base.is_none() {
+                    json!({"success": false, "error": "baseRevision is required"})
+                } else if kept.iter().any(|(name, (_, rev))| stale(name, *rev)) {
+                    json!({"success": false, "error": "Prototype state changed", "revision": at,
+                           "conflict": {"revision": at, "state": said(&kept, &secure, stale)}})
+                } else {
+                    at += 1;
+                    kept.extend(ops.into_iter().map(|(name, value)| (name, (value, at))));
+                    json!({"revision": at})
+                }
+            }
+            _ => json!({}),
+        };
+        Some(vec![result(request, extra)])
+    }
+}
+
+/// The public part of what a [`keeping`] device holds, of the keys `only` picks.
+fn said(kept: &std::collections::BTreeMap<String, (Value, u64)>, secure: &[String], only: impl Fn(&str, u64) -> bool) -> Value {
+    kept.iter()
+        .filter(|(name, (_, rev))| only(name, *rev) && !secure.contains(&format!("state:{name}")))
+        .map(|(name, (value, _))| (name.clone(), value.clone()))
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+fn form() -> Value {
+    let mut form = spec("one");
+    form["state"] = json!({"count": 0, "name": "", "pin": ""});
+    form["requires"] = json!({"platform": ["secureStorage"]});
+    form["storage"] = json!({"version": 1, "keys": ["state:count"], "secure": ["state:pin"]});
+    form
+}
+
+fn set(base: u64, key: &str, value: Value) -> Value {
+    json!({"action": "patch", "id": "home", "base_revision": base, "patch": [{"op": "replace", "path": format!("/state/{key}"), "value": value}]})
+}
+
+/// The bases of the patches a fake received, in order.
+fn bases(seen: Seen) -> Vec<Value> {
+    seen.join().unwrap().iter().filter(|r| r["type"] == "patch_prototype").map(|r| r["baseRevision"].clone()).collect()
+}
+
+#[test]
+fn the_first_state_patch_after_a_show_learns_the_devices_revision() {
+    let (client, seen) = fake(vec![], keeping(vec![]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let landed = call(&mut state, set(1, "count", json!(3))).unwrap();
+    assert_eq!((&landed["revision"], &landed["device_revision"]), (&json!(2), &json!(6)), "{landed}");
+    let next = call(&mut state, set(2, "count", json!(4))).unwrap();
+    assert_eq!((&next["revision"], &next["device_revision"]), (&json!(3), &json!(7)), "{next}");
+    drop(state);
+    assert_eq!(bases(seen), [0, 5, 6], "asked, then built on what the device holds");
+}
+
+#[test]
+fn a_state_the_user_changed_is_reported_and_the_next_patch_can_build_on_it() {
+    let (client, seen) = fake(vec![], keeping(vec![(2, "count", json!(9))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let e = call(&mut state, set(1, "count", json!(3))).unwrap_err();
+    assert!(e.contains(r#"{"count":9}"#) && e.contains("revision 2"), "{e}");
+    let landed = call(&mut state, set(2, "count", json!(3))).unwrap();
+    assert_eq!((&landed["revision"], &landed["device_revision"]), (&json!(3), &json!(7)), "{landed}");
+    drop(state);
+    assert_eq!(bases(seen), [0, 6], "the user's change is never overwritten unseen");
+}
+
+/// The device's conflict names only the patched key: a value the user gave another one is said too,
+/// or the next patch would overwrite it.
+#[test]
+fn a_change_to_a_key_the_patch_leaves_alone_is_reported_too() {
+    let (client, seen) = fake(vec![], keeping(vec![(2, "name", json!("Ada"))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let e = call(&mut state, set(1, "count", json!(3))).unwrap_err();
+    assert!(e.contains(r#"{"name":"Ada"}"#) && e.contains("revision 2"), "{e}");
+    call(&mut state, set(2, "count", json!(3))).unwrap();
+    drop(state);
+    assert_eq!(bases(seen), [0, 6]);
+}
+
+/// A value typed between two patches that both land doesn't hide behind the second one's revision.
+#[test]
+fn a_change_before_a_patch_that_lands_is_found_by_the_next_one() {
+    // Requests: show, patch, inspect, patch again; the user types before the fifth, a patch of `count`.
+    let (client, seen) = fake(vec![], keeping(vec![(5, "name", json!("Ada"))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    call(&mut state, set(1, "count", json!(3))).unwrap();
+    call(&mut state, set(2, "count", json!(4))).unwrap();
+    let e = call(&mut state, set(3, "name", json!(""))).unwrap_err();
+    assert!(e.contains(r#"{"name":"Ada"}"#) && e.contains("revision 4"), "{e}");
+    call(&mut state, set(4, "name", json!("Grace"))).unwrap();
+    drop(state);
+    assert_eq!(bases(seen), [0, 5, 6, 6, 8]);
+}
+
+/// The device never says what a secure key holds, so a patch of one isn't retried by itself.
+#[test]
+fn a_secure_value_is_never_overwritten_without_saying_so() {
+    let (client, seen) = fake(vec![], keeping(vec![(2, "pin", json!("1234")), (2, "name", json!("Ada"))]));
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": form()})).unwrap();
+    let e = call(&mut state, set(1, "pin", json!("0000"))).unwrap_err();
+    assert!(e.contains("pin may hold what the user typed") && e.contains(r#"{"name":"Ada"}"#) && !e.contains("1234"), "{e}");
+    call(&mut state, set(2, "pin", json!("0000"))).unwrap();
+    drop(state);
+    assert_eq!(bases(seen), [0, 7]);
 }
 
 #[test]
@@ -239,6 +385,45 @@ fn a_dead_connection_is_reported_dropped_and_never_replayed() {
     assert_eq!(shown["revision"], 1);
     drop(state);
     assert_eq!(seen.join().unwrap().len(), 1);
+}
+
+#[test]
+fn a_connection_closed_between_calls_is_replaced_and_only_what_is_still_shown_is_kept() {
+    let (client, seen) = fake(vec![], answering());
+    let mut state = state_with(client);
+    for id in ["home", "gone"] {
+        let mut spec = spec("one");
+        spec["id"] = json!(id);
+        call(&mut state, json!({"action": "show", "spec": spec})).unwrap();
+    }
+    state.adopt("emulator-5554", fake_closing());
+    thread::sleep(Duration::from_millis(300));
+    seen.join().unwrap();
+    // CtrlProxy restarted: its `inspect` still has "home" alone.
+    let (second, seen) = fake(vec![], answering());
+    let mut second = Some(second);
+    let plan = parse(&json!({"action": "inspect"})).unwrap();
+    run(&mut state, "emulator-5554", plan, || second.take().ok_or_else(|| "connected twice".to_owned()), 2_000).unwrap();
+    let status = call(&mut state, json!({"action": "status"})).unwrap();
+    assert_eq!((&status["connected"], status["prototypes"].as_array().unwrap().len()), (&json!(true), 1), "{status}");
+    assert_eq!(status["prototypes"][0]["id"], "home", "{status}");
+    let e = call(&mut state, json!({"action": "await_event", "id": "gone", "timeout_ms": 100})).unwrap_err();
+    assert!(e.contains("isn't shown"), "{e}");
+    drop(state);
+    assert_eq!(seen.join().unwrap().len(), 2, "one to ask what is there, one for the call");
+}
+
+#[test]
+fn status_says_a_closed_connection_is_closed() {
+    let (client, seen) = fake(vec![], answering());
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    state.adopt("emulator-5554", fake_closing());
+    thread::sleep(Duration::from_millis(300));
+    let status = call(&mut state, json!({"action": "status"})).unwrap();
+    assert_eq!((&status["connected"], &status["prototypes"][0]["shown"]), (&json!(false), &json!(false)), "{status}");
+    drop(state);
+    seen.join().unwrap();
 }
 
 #[test]
