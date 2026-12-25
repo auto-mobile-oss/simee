@@ -1,0 +1,37 @@
+name: x86 moved blocks
+
+# Temporary, for this branch only: moved blocks of the translator, run on an x86-64 CPU.
+on:
+  push:
+    branches: ['x86-cache2-runs-ci']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-cache2-runs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
+      - run: lscpu | grep 'Model name'
+      - run: cargo test --locked --no-fail-fast -p simee-emu-x86gen -p simee-emu-x86run --all-targets -- --show-output
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked -p simee-emu-x86gen -p simee-emu-x86run --all-targets -- -D warnings
+          python3 scripts/check-map.py
+          scripts/repo-rules.sh
