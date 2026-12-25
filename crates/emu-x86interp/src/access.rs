@@ -164,24 +164,60 @@ fn aligned(s: &CpuState, n: usize, offset: u64, size: usize, write: bool) -> Res
 }
 
 /// How many of `len` bytes come before linear addresses start again at 0: all, but for an access that
-/// wraps at 4 GiB outside 64-bit mode, or at the very top in it.
-fn before_wrap(s: &CpuState, at: u64, len: usize) -> usize {
-    let room = at.wrapping_neg() & if s.is_64bit() { u64::MAX } else { 0xffff_ffff };
+/// wraps at the very top when addresses are `wide`, or else at 4 GiB.
+const fn before_wrap(wide: bool, at: u64, len: usize) -> usize {
+    let room = at.wrapping_neg() & if wide { u64::MAX } else { 0xffff_ffff };
     if room != 0 && room < len as u64 { room as usize } else { len }
 }
 
-/// Reads at a linear address.
+/// Reads at a linear address of the running code.
 pub(crate) fn read_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, into: &mut [u8]) -> Result<(), Exception> {
-    let (first, rest) = into.split_at_mut(before_wrap(s, at, into.len()));
+    read_at(s, env, (s.is_64bit(), at), by, into)
+}
+
+/// Reads at an address and whether such addresses are wide.
+fn read_at<E: Env>(s: &CpuState, env: &mut E, (wide, at): (bool, u64), by: By, into: &mut [u8]) -> Result<(), Exception> {
+    let (first, rest) = into.split_at_mut(before_wrap(wide, at, into.len()));
     env.read(s, at, by, first)?;
     if rest.is_empty() { Ok(()) } else { env.read(s, 0, by, rest) }
 }
 
-/// Writes at a linear address, all of it or nothing.
+/// Whether nothing is wrong with an address in this CPU's canonical form (SDM 4.5).
+pub(crate) fn canonical(s: &CpuState, at: u64) -> bool {
+    is_canonical(at, s.cr4 & CR4_LA57 != 0)
+}
+
+/// Reads from a descriptor table or the TSS, as the CPU itself. Long mode has all 64 bits of an address
+/// here even while it runs 32-bit code; elsewhere addresses wrap at 4 GiB.
+pub(crate) fn read_system<const N: usize, E: Env>(s: &CpuState, env: &mut E, at: u64) -> Result<[u8; N], Exception> {
+    let mut bytes = [0; N];
+    let long = s.in_long_mode();
+    if long && !(canonical(s, at) && canonical(s, at.wrapping_add(N as u64 - 1))) {
+        return Err(Exception::protection(0));
+    }
+    read_at(s, env, (long, if long { at } else { at & 0xffff_ffff }), By::Implicit, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// Writes for the CPU itself at an address as [`read_system`] has them, all of it or nothing.
+pub(crate) fn write_system<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
+    write_at(s, env, (s.in_long_mode(), at), by, from)
+}
+
+/// Changes eight bytes of a descriptor table in one atomic step, at an address as [`read_system`] has them.
+pub(crate) fn update_system<E: Env>(s: &CpuState, env: &mut E, at: u64, f: &mut dyn FnMut(u128) -> Option<u128>) -> Result<(), Exception> {
+    update_at(s, env, (s.in_long_mode(), at), By::Implicit, 8, true, f)
+}
+
+/// Writes at a linear address of the running code, all of it or nothing.
 pub(crate) fn write_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, from: &[u8]) -> Result<(), Exception> {
-    let (first, rest) = from.split_at(before_wrap(s, at, from.len()));
+    write_at(s, env, (s.is_64bit(), at), by, from)
+}
+
+fn write_at<E: Env>(s: &CpuState, env: &mut E, (wide, at): (bool, u64), by: By, from: &[u8]) -> Result<(), Exception> {
+    let (first, rest) = from.split_at(before_wrap(wide, at, from.len()));
     if !rest.is_empty() {
-        probe_linear(s, env, at, from.len())?;
+        probe_at(s, env, (wide, at), by, from.len())?;
     }
     env.write(s, at, by, first)?;
     if rest.is_empty() { Ok(()) } else { env.write(s, 0, by, rest) }
@@ -204,19 +240,30 @@ pub(crate) fn write<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, si
 /// Raises what a write of `size` bytes (1 to 16) at `offset` in segment `n` would, and writes nothing.
 pub(crate) fn probe<E: Env>(s: &CpuState, env: &mut E, n: usize, offset: u64, size: usize) -> Result<(), Exception> {
     let at = aligned(s, n, offset, size, true)?;
-    probe_linear(s, env, at, size)
+    probe_at(s, env, (s.is_64bit(), at), by(s), size)
 }
 
-pub(crate) fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize) -> Result<(), Exception> {
-    let first = before_wrap(s, at, size);
-    env.update(s, at, first, false, &mut |_| None)?;
-    if first == size { Ok(()) } else { env.update(s, 0, size - first, false, &mut |_| None) }
+/// Raises what a write at a linear address of the running code would.
+pub(crate) fn probe_linear<E: Env>(s: &CpuState, env: &mut E, at: u64, by: By, size: usize) -> Result<(), Exception> {
+    probe_at(s, env, (s.is_64bit(), at), by, size)
+}
+
+/// Of more than 16 bytes only for an access that wraps.
+fn probe_at<E: Env>(s: &CpuState, env: &mut E, (wide, at): (bool, u64), by: By, size: usize) -> Result<(), Exception> {
+    let first = before_wrap(wide, at, size);
+    if first == size {
+        return env.update(s, at, by, size, false, &mut |_| None);
+    }
+    for (at, len) in [(at, first), (0, size - first)] {
+        for done in (0..len).step_by(16) {
+            env.update(s, at + done as u64, by, (len - done).min(16), false, &mut |_| None)?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads `size` bytes (1 to 16) at `offset` in segment `n` and stores what `f` makes of them, if
 /// anything: in one atomic step when `locked`. `f` may run more than once.
-///
-/// An access that wraps at 4 GiB is two, and not atomic.
 pub(crate) fn update<E: Env>(
     s: &CpuState,
     env: &mut E,
@@ -226,14 +273,27 @@ pub(crate) fn update<E: Env>(
     f: &mut dyn FnMut(u128) -> Option<u128>,
 ) -> Result<(), Exception> {
     let at = aligned(s, n, offset, size, true)?;
-    if before_wrap(s, at, size) == size {
-        return env.update(s, at, size, locked, f);
+    update_at(s, env, (s.is_64bit(), at), by(s), size, locked, f)
+}
+
+/// An access that wraps is two, and not atomic.
+fn update_at<E: Env>(
+    s: &CpuState,
+    env: &mut E,
+    (wide, at): (bool, u64),
+    by: By,
+    size: usize,
+    locked: bool,
+    f: &mut dyn FnMut(u128) -> Option<u128>,
+) -> Result<(), Exception> {
+    if before_wrap(wide, at, size) == size {
+        return env.update(s, at, by, size, locked, f);
     }
-    probe_linear(s, env, at, size)?;
+    probe_at(s, env, (wide, at), by, size)?;
     let mut bytes = [0; 16];
-    read_linear(s, env, at, by(s), &mut bytes[..size])?;
+    read_at(s, env, (wide, at), by, &mut bytes[..size])?;
     match f(u128::from_le_bytes(bytes)) {
-        Some(new) => write_linear(s, env, at, by(s), &new.to_le_bytes()[..size]),
+        Some(new) => write_at(s, env, (wide, at), by, &new.to_le_bytes()[..size]),
         None => Ok(()),
     }
 }
@@ -320,14 +380,13 @@ pub(crate) fn check_port<E: Env>(s: &CpuState, env: &mut E, port: u16, size: usi
     if matches!(s.tr.kind(), 1 | 3) || limit < MAP + 1 {
         return Err(Exception::protection(0));
     }
-    let mut word = [0; 2];
-    read_linear(s, env, s.tr.base.wrapping_add(MAP), By::Implicit, &mut word)?;
+    let word = read_system(s, env, s.tr.base.wrapping_add(MAP))?;
     let start = u64::from(u16::from_le_bytes(word)) + u64::from(port / 8);
     // Two bytes always, both inside the segment.
     if start + 1 > limit {
         return Err(Exception::protection(0));
     }
-    read_linear(s, env, s.tr.base.wrapping_add(start), By::Implicit, &mut word)?;
+    let word = read_system(s, env, s.tr.base.wrapping_add(start))?;
     let used = ((1 << size) - 1) << (port % 8);
     if u16::from_le_bytes(word) & used == 0 { Ok(()) } else { Err(Exception::protection(0)) }
 }
@@ -369,10 +428,26 @@ impl Stack {
         probe(s, env, seg::SS, self.sp, size)
     }
 
+    /// Pushes each of `values`, `size` bytes of it, or none of them.
+    pub(crate) fn push_all<E: Env>(&mut self, s: &CpuState, env: &mut E, size: usize, values: &[u64]) -> Result<(), Exception> {
+        let mut probe = *self;
+        for _ in values {
+            probe.probe_push(s, env, size)?;
+        }
+        values.iter().try_for_each(|value| self.push(s, env, size, *value))
+    }
+
     pub(crate) fn pop<E: Env>(&mut self, s: &CpuState, env: &mut E, size: usize) -> Result<u64, Exception> {
         let value = read(s, env, seg::SS, self.sp, size)?;
         self.skip(size as u64);
         Ok(value)
+    }
+
+    /// Reads `size` bytes that are `bytes` above the pointer, which stays.
+    pub(crate) fn peek<E: Env>(&self, s: &CpuState, env: &mut E, bytes: usize, size: usize) -> Result<u64, Exception> {
+        let mut at = *self;
+        at.skip(bytes as u64);
+        at.pop(s, env, size)
     }
 
     /// Makes this the state's stack pointer.
@@ -385,7 +460,7 @@ impl Stack {
 /// be there: not canonical, or past CS's limit (SDM 2A, JMP). RIP hasn't moved then.
 pub(crate) fn near(s: &CpuState, target: u64, size: usize) -> Result<u64, Exception> {
     let target = target & mask(size);
-    let good = if s.is_64bit() { is_canonical(target, s.cr4 & CR4_LA57 != 0) } else { target <= u64::from(s.seg[seg::CS].limit) };
+    let good = if s.is_64bit() { canonical(s, target) } else { target <= u64::from(s.seg[seg::CS].limit) };
     if good { Ok(target) } else { Err(Exception::protection(0)) }
 }
 

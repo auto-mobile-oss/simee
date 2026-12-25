@@ -225,7 +225,7 @@ fn masked<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
         if misaligned(s, at, 8) {
             return Err(Exception::alignment());
         }
-        probe_linear(s, env, at, 8)?;
+        probe_linear(s, env, at, by(s), 8)?;
         halves[half] = at;
     }
     for i in (0..size).filter(|&i| chosen(i)) {
@@ -491,7 +491,7 @@ fn last_byte<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<
 
 /// The page fault of up to 4 bytes, if they have one.
 fn look<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize, write: bool) -> Result<(), Exception> {
-    if write { probe_linear(s, env, at, size) } else { read_linear(s, env, at, by(s), &mut [0; 4][..size]) }
+    if write { probe_linear(s, env, at, by(s), size) } else { read_linear(s, env, at, by(s), &mut [0; 4][..size]) }
 }
 
 /// Whether an environment of this size, or with 80 bytes of registers, is the one with 16-bit fields.
