@@ -12,6 +12,9 @@ vmm_sys_util::ioctl_iow_nr!(KVM_HAS_DEVICE_ATTR, KVMIO, 0xe3, kvm_device_attr);
 /// The guest TSC at which the local APIC's timer fires; 0: not armed.
 const MSR_IA32_TSC_DEADLINE: u32 = 0x6e0;
 
+/// The local APIC's interrupt request register.
+const LAPIC_IRR: usize = 0x200;
+
 /// This host's time stamp counter, which a guest's is offset from.
 pub fn host_tsc() -> u64 {
     // SAFETY: RDTSC reads a counter every x86_64 CPU has, and touches no memory.
@@ -68,10 +71,17 @@ impl Vcpu {
         }
     }
 
-    /// Whether the vCPU waits in the kernel rather than running code: halted, or not started by the
-    /// guest yet.
-    pub fn is_halted(&self) -> Result<bool> {
-        Ok(self.fd.get_mp_state().map_err(kvm_err("KVM_GET_MP_STATE"))?.mp_state != KVM_MP_STATE_RUNNABLE)
+    /// Whether the vCPU waits in the kernel with nothing to do: halted, or not started by the guest
+    /// yet, and no interrupt pending. A timer that fired as the vCPU was stopped has woken nothing yet:
+    /// it is no longer armed, but its interrupt is pending.
+    pub fn is_idle(&self) -> Result<bool> {
+        if self.fd.get_mp_state().map_err(kvm_err("KVM_GET_MP_STATE"))?.mp_state == KVM_MP_STATE_RUNNABLE {
+            return Ok(false);
+        }
+        let apic = self.fd.get_lapic().map_err(kvm_err("KVM_GET_LAPIC"))?;
+        // The interrupt request register: 256 bits in the low 4 bytes of each of 8 registers.
+        let requested = &apic.regs[LAPIC_IRR..LAPIC_IRR + 0x80];
+        Ok(requested.chunks(0x10).all(|r| r[..4].iter().all(|&b| b == 0)))
     }
 
     /// Tells the guest its host stopped it for a while, so its lockup detectors start over. Nothing to

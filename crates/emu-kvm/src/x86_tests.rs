@@ -588,7 +588,7 @@ fn a_vcpus_tsc_is_the_hosts_plus_its_offset() {
         assert!(vcpu.has_tsc_offset(), "Linux 5.16 or newer");
         let ahead = 1_000_000 * (i as u64 + 1);
         vcpu.set_tsc_offset(ahead.wrapping_sub(zero)).expect("offset");
-        assert!(!vcpu.is_halted().expect("mp state"));
+        assert!(!vcpu.is_idle().expect("state"), "it hasn't halted");
         assert_eq!(vcpu.tsc_deadline().expect("deadline"), None);
         let read = match vcpu.run().expect("run") {
             Exit::IoOut { port: 0x70, data, .. } => u64::from(u32::from_le_bytes(data.try_into().expect("4 bytes"))),
