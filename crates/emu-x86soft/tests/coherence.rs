@@ -1348,7 +1348,10 @@ fn over_two_pages(rounds: u32) {
 }
 
 /// An instruction over the end of a page changes by a store to its bytes in the first page, to those in the second, and to all of them at
-/// once. Between those are stores beside it in both pages, which change nothing.
+/// once. Between those are stores beside it in both pages, which change nothing, and another frame behind the second.
+///
+/// A store to the first page has the instruction translated anew, from the bytes that are there then: what follows finds a block that would
+/// still be right but for the change.
 fn in_both_pages(rounds: u32) {
     const SECOND: u64 = VA + PAGE;
     for how in ways(&[1, 2, 4]) {
@@ -1383,14 +1386,31 @@ fn in_both_pages(rounds: u32) {
                 a.imul_3(r13d, r12d, 0x1_0003)?;
                 a.mov(dword_ptr(SECOND - 2), r13d)?;
                 a.mov(ebp, r13d)?;
+                check(a)?;
+                // The first frame keeps its bytes, so whoever still looks there finds nothing changed.
+                a.not(r12d)?;
+                a.mov(word_ptr(frame(2)), r12w)?;
+                a.rol(ebp, 16)?;
+                a.mov(bp, r12w)?;
+                a.rol(ebp, 16)?;
+                a.not(r12d)?;
+                a.push(rbp)?;
+                a.mov(qword_ptr(PTES + 8), (frame(2) | 7) as i32)?;
+                shoot(a, c, SECOND, Flush::Invlpg)?;
+                a.pop(rbp)?;
+                check(a)?;
+                a.mov(qword_ptr(PTES + 8), (frame(1) | 7) as i32)?;
+                shoot(a, c, SECOND, Flush::Invlpg)?;
+                a.mov(ebp, r13d)?;
                 check(a)
             })
         });
         // nop; mov eax, n; ret
         g.ram.write(frame(1) - 4, &[0x90, 0xb8, 0, 0, 0, 0, 0xc3]).expect("in RAM");
+        g.ram.write(frame(2) + 2, &[0xc3]).expect("in RAM");
         g.word(PTES, frame(0) | 7);
         g.word(PTES + 8, frame(1) | 7);
-        drive("smc-both-pages", &how, g, rounds * 4, alone);
+        drive("smc-both-pages", &how, g, rounds * 6, alone);
     }
 }
 
@@ -2001,6 +2021,8 @@ fn protects_the_second(rounds: u32) {
                     next(a)?;
                     a.shl(ebp, 16)?;
                     a.mov(word_ptr(frame(1)), r12w)?;
+                    // The same byte, for a new block: only the rights change after that, and not what the block would look at.
+                    a.mov(byte_ptr(SECOND - 3), 0xb8)?;
                     set_word(a, PTES + 8, frame(1) | 7)?;
                     shoot(a, c, SECOND, Flush::Invlpg)?;
                     for entry in ENTRIES {
