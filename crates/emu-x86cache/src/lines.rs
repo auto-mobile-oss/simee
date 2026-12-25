@@ -11,7 +11,8 @@ const CHUNK: usize = 512;
 #[derive(Debug)]
 struct Chunk {
     lines: [AtomicU64; CHUNK],
-    /// A bit for each page: some vCPU's TLB may have a write tag for it, or a store that used one may be on its way.
+    /// A bit for each page: some vCPU's TLB may have a write tag for it, or a store that used one may be on its way. Such a
+    /// store is over by its vCPU's next [`crate::Inside::point`], or when it leaves: [`crate::Cache::allow_writes`] asks for that.
     tagged: [AtomicU64; CHUNK / 64],
 }
 

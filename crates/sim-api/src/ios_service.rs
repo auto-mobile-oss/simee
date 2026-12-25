@@ -88,6 +88,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
     "demo_render",
+    // A build on the host; the simulator it may name is only `xcodebuild`'s destination (#4784).
+    "build_app",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",

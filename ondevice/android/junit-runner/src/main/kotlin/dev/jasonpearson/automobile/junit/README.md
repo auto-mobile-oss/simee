@@ -303,13 +303,3 @@ Ensure AutoMobile Daemon is installed:
 npm install -g auto-mobile
 # The runner will start the daemon automatically when needed.
 ```
-
-## Publishing (Maintainers)
-
-```bash
-cd android
-./gradlew :junit-runner:publishToMavenCentral
-```
-
-Release the deployment in https://central.sonatype.com (or use
-`./gradlew :junit-runner:publishAndReleaseToMavenCentral` for auto-release).

@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 // Tests run in parallel threads against one device. These take `front_app()` because they launch,
 // terminate or press home on the shared front app (Settings, SpringBoard) or read what is in front:
 // `input_and_app_commands_succeed`, `foreground_names_the_front_app`,
-// `settle_ready_ui_reads_springboard_both_ways` and `act_runs_accessibility_actions_on_ios_nodes`.
+// `settle_ready_ui_reads_springboard_both_ways`, `act_runs_accessibility_actions_on_ios_nodes` and
+// `wake_and_unlock_right_after_a_lock_stays_unlocked`.
 // The rest touch no shared screen state. A panicking test poisons the lock; the next test ignores it.
 static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -607,6 +608,16 @@ fn system_alert_answers_the_location_prompt_both_ways() {
         let read = call("privacy", serde_json::json!({"device": udid, "bundle_id": app, "service": "location", "action": "read"}));
         assert_eq!(read["states"]["location"]["state"], state, "{press}: {read}");
     }
+    // Accepting it makes iOS 27 ask about Maps' widgets too, some seconds later: refused here, or it
+    // covers the screen for the tests after this one.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < until {
+        let read = call("system_alert", serde_json::json!({"device": udid}));
+        if !read["alert"].is_null() {
+            call("system_alert", serde_json::json!({"device": udid, "press": "deny"}));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 }
 
 /// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
@@ -645,4 +656,53 @@ fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
             assert!(std::path::Path::new(report).exists(), "{report} is gone: {c}");
         }
     }
+}
+
+/// Every network, Wi-Fi, cellular and battery name `status_bar` takes puts the override in place that
+/// `simctl status_bar override` puts there for the same name (#4850), as `simctl` lists them.
+#[test]
+fn status_bar_sets_what_simctl_sets_for_every_name() {
+    let Some(udid) = udid() else { return };
+    let simctl = |args: &[&str]| -> String {
+        let out = Command::new("xcrun").args(["simctl", "status_bar", &udid]).args(args).output().expect("simctl");
+        assert!(out.status.success(), "simctl status_bar {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let names: [(&str, &str, &[&str]); 4] = [
+        ("data_network", "--dataNetwork", &["hide", "wifi", "3g", "4g", "lte", "lte-a", "lte+", "5g", "5g+", "5g-uwb", "5g-uc"]),
+        ("wifi_mode", "--wifiMode", &["searching", "failed", "active"]),
+        ("cellular_mode", "--cellularMode", &["notSupported", "searching", "failed", "active"]),
+        ("battery_state", "--batteryState", &["charging", "charged", "discharging"]),
+    ];
+    let mut wrong = Vec::new();
+    for (param, flag, values) in names {
+        for value in values {
+            simctl(&["clear"]);
+            ok(&["call", "--in-process", "status_bar", &serde_json::json!({"device": udid, param: value}).to_string()]);
+            let ours = simctl(&["list"]);
+            simctl(&["clear"]);
+            simctl(&["override", flag, value]);
+            let theirs = simctl(&["list"]);
+            if ours != theirs {
+                wrong.push(format!("{param} {value}:\nsimee {ours}\nsimctl {theirs}"));
+            }
+        }
+    }
+    simctl(&["clear"]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `wake_and_unlock` with no wait after a lock leaves the device unlocked (#4853): it used to read
+/// "unlocked" from a device about to lock.
+#[test]
+fn wake_and_unlock_right_after_a_lock_stays_unlocked() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    ok(&["button", &udid, "lock"]);
+    let r = ok(&["call", "--in-process", "wake_and_unlock", &serde_json::json!({"device": udid}).to_string()]);
+    let r: serde_json::Value = serde_json::from_str(&r).expect("json");
+    assert_eq!((&r["unlocked"], &r["was_locked"]), (&serde_json::json!(true), &serde_json::json!(true)), "{r}");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+    assert_eq!((&f["locked"], &f["screen_on"]), (&serde_json::json!(false), &serde_json::json!(true)), "{f}");
 }

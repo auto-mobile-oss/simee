@@ -185,7 +185,8 @@ impl<'a> Vcpu<'a> {
     /// Takes the request word and does what it asks for, until there is nothing in it.
     ///
     /// Whoever poked may be waiting for this vCPU to have been outside since, or for an exclusive step to
-    /// go out and stay there. It pokes once, so that comes after the word was taken, each time. The runtime's
+    /// go out and stay there. It pokes once, so that comes after the word was taken, each time, and after what it
+    /// asked for (`emu_x86cache::Grace`, "A poll"). Out and in again is a `point` that also leaves. The runtime's
     /// own bits stay in the word: `Area::run` does what they ask before it uses the jump cache or the return stack.
     #[cold]
     fn requests(&mut self) -> Option<End> {
@@ -194,10 +195,10 @@ impl<'a> Vcpu<'a> {
                 Registers::Own(_) => self.inner.mail[self.cpu].bell.take(),
                 Registers::Area(area) => area.take_requests(),
             };
-            self.bus.outside(|_| ());
             if let Some(end) = self.request(bits) {
                 return Some(end);
             }
+            self.bus.outside(|_| ());
         }
         None
     }

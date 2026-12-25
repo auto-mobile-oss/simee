@@ -46,6 +46,7 @@ mod android_intent;
 mod android_locale;
 mod android_logs;
 mod android_media;
+mod android_media_session;
 mod android_mem;
 mod android_method_trace;
 mod android_net;
@@ -101,6 +102,7 @@ mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
@@ -130,8 +132,10 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod record_calls;
 mod sdk_request;
 mod session_broker;
+mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;

@@ -198,6 +198,7 @@ await Promise.all([
     configs: ["android", "ci"],
     targets: [
       "//ondevice/android:apks",
+      "//ondevice/android:dependency_boundaries",
       "//bazel/android/testing:runner_test",
       "//ondevice/android/auto-mobile-sdk:tests",
       "//ondevice/android/control-proxy:tests",

@@ -644,6 +644,24 @@ fn desktop_feed(ios: &Ios) -> std::os::unix::net::UnixListener {
     std::os::unix::net::UnixListener::bind(socket).expect("bind")
 }
 
+/// `simee mcp` runs `camera_links` in its own process while `simee serve` serves the feed (#4858).
+#[cfg(unix)]
+#[test]
+fn a_feed_another_process_serves_is_linked_not_saved() {
+    let ios = Ios::new("elsewhere", false);
+    let mut s = ios.session(ios.env(true, false, true));
+    run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:x"})).expect("saved for the boot");
+    ios.sim.target.lock().expect("target").booted = true;
+    let row = |s: &mut _| run(s, "camera_links", json!({"device": UDID})).expect("links")[0].clone();
+    let alone = row(&mut s);
+    assert_eq!(alone["state"], "saved", "{alone}");
+    assert!(alone["fix"].is_string(), "{alone}");
+    let feed = desktop_feed(&ios);
+    let served = row(&mut s);
+    assert_eq!((&served["state"], &served["fix"], &served["live"]), (&json!("linked"), &Value::Null, &Value::Null), "{served}");
+    drop(feed);
+}
+
 #[test]
 fn an_unlink_asks_the_desktop_to_stop_its_feed() {
     let ios = Ios::new("desk-unlink", true);

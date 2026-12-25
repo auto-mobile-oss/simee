@@ -741,7 +741,10 @@
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
-            "type": "string"
+            "type": [
+              "string",
+              "object"
+            ]
           },
           "hold_ms": {
             "description": "milliseconds",
@@ -887,7 +890,10 @@
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
-            "type": "string"
+            "type": [
+              "string",
+              "object"
+            ]
           },
           "inset": {
             "type": "number"
@@ -1204,7 +1210,10 @@
         "properties": {
           "android_keycode": {
             "description": "give one of `usage`, `android_keycode`",
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "backend": {
             "description": "auto prefers native",
@@ -1420,7 +1429,10 @@
             "type": "boolean"
           },
           "user": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           }
         },
         "required": [
@@ -1792,7 +1804,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto) | follow_host?; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1803,6 +1815,7 @@
             "type": "boolean"
           },
           "mode": {
+            "description": "auto: Android",
             "enum": [
               "light",
               "dark",

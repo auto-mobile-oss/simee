@@ -20,6 +20,9 @@ pub(crate) const METHODS: [&str; 1] = ["locale"];
 
 /// How long a framework restart may take to come back with the new locales.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the restarted framework gets to open apps again; a device with a PIN waits for it.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+const NOT_READY: &str = "the new locales are in force, but the device can't open apps yet: unlock it if it has a PIN (wake_and_unlock), else wait until `launch` works";
 /// How often the configuration is asked for while the framework restarts.
 const RESTART_POLL: Duration = Duration::from_millis(500);
 
@@ -331,7 +334,16 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
                 ));
             }
         }
+        // The configuration is back seconds before the framework can start anything (#4866).
         let ms = clock.now().saturating_duration_since(started).as_millis();
+        let ready_by = clock.now() + LAUNCH_TIMEOUT;
+        while !can_launch(sh)? {
+            if clock.now() >= ready_by {
+                out["warning"] = json!(NOT_READY);
+                break;
+            }
+            clock.sleep(RESTART_POLL);
+        }
         out["restarted"] = json!(true);
         out["restart_ms"] = json!(ms);
         out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
@@ -341,6 +353,17 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
         Setting::Locale => config.locales.first().map_or(Value::Null, |t| json!(t)),
         _ => json!(config.locales),
     })
+}
+
+/// Whether the framework resolves and starts activities again after its restart: the user is
+/// unlocked (before that only direct-boot aware apps exist to the package manager) and Home resolves to the
+/// real launcher, not Settings' stand-in for the time before it.
+fn can_launch(sh: &impl Shell) -> Result<bool, String> {
+    let unlocked = read(sh, &cmd::user_state())?;
+    if !unlocked.trim().starts_with("RUNNING_UNLOCKED") {
+        return Ok(false);
+    }
+    Ok(cmd::has_launcher(&read(sh, &cmd::resolve_home())?))
 }
 
 /// The settings file's write time before a change to `system_locales`, and when it was taken.
@@ -410,6 +433,8 @@ mod tests {
         running: RefCell<String>,
         /// Reads of the configuration that fail after a restart, as while system_server is down.
         down: Cell<u32>,
+        /// Reads of the user's state until apps can be opened after a restart.
+        starting: Cell<u32>,
         root: bool,
         refuse_restart: bool,
         /// The settings provider's file: the `system_locales` it holds, how many times it was
@@ -429,6 +454,7 @@ mod tests {
                 state: RefCell::new(state.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()),
                 running: RefCell::new("en-rUS".into()),
                 down: Cell::new(0),
+                starting: Cell::new(0),
                 root: false,
                 refuse_restart: false,
                 disk: RefCell::default(),
@@ -479,6 +505,7 @@ mod tests {
                 .collect();
             *self.running.borrow_mut() = quals.join(",");
             self.down.set(3);
+            self.starting.set(3);
         }
     }
 
@@ -527,6 +554,16 @@ mod tests {
                     let dir = if self.running.borrow().starts_with("ar") { "ldrtl" } else { "ldltr" };
                     format!("config: mcc310-mnc260-{}-{dir}-sw411dp-w411dp-h842dp-normal-long-port-finger-v34\n", self.running.borrow())
                 }
+                // The user unlocks, then the launcher answers, one read each after the configuration.
+                ["am", "get-started-user-state", "0"] => {
+                    self.starting.set(self.starting.get().saturating_sub(1));
+                    if self.starting.get() > 1 { "RUNNING_LOCKED\n" } else { "RUNNING_UNLOCKED\n" }.into()
+                }
+                ["cmd", "package", "resolve-activity", ..] => match self.starting.get() {
+                    0 => "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.android.launcher3/.uioverrides.QuickstepLauncher\n",
+                    _ => "priority=-1000 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.android.settings/.FallbackHome\n",
+                }
+                .into(),
                 ["am", "restart"] if self.refuse_restart => "Security exception: Permission Denial: restart()\n".into(),
                 ["am", "restart"] => {
                     self.restarted();
@@ -691,7 +728,10 @@ mod tests {
         let de = apply(&g, Some(36), &req(json!({"setting": "language", "value": "de-DE,en-US"})), &clock).expect("de");
         assert_eq!(de["value"], json!(["de-DE", "en-US"]));
         assert_eq!(*g.running.borrow(), "de-rDE,en-rUS");
-        assert!(clock.now() - start < cmd::SETTINGS_WRITE_MAX, "it saw the write and didn't wait out the longest delay");
+        assert!(
+            clock.now() - start < cmd::SETTINGS_WRITE_MAX + Duration::from_secs(1),
+            "it saw the write and didn't wait out the longest delay"
+        );
         assert!(g.log.borrow().iter().any(|l| l == "su 0 stat -c %y /data/system/users/0/settings_system.xml"));
 
         let reset = apply(&g, Some(36), &req(json!({"setting": "language", "reset": true})), &clock).expect("reset");
@@ -745,6 +785,32 @@ mod tests {
         let g = Stuck(Guest::default());
         let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &Fake::default());
         assert_eq!(e, Err("the framework restarted but its locales read nothing (the framework isn't back) after 90s, not ja-JP".into()));
+    }
+
+    /// #4866: the configuration is back seconds before apps can be opened. The call waits for that,
+    /// and one that never comes (a device locked by a PIN) is a warning, not a failed change.
+    #[test]
+    fn it_answers_once_apps_can_be_opened_again() {
+        struct Locked(Guest);
+        impl Shell for Locked {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                if argv.get(1).is_some_and(|a| a == "get-started-user-state") {
+                    return Ok(("RUNNING_LOCKED\n".into(), Some(0)));
+                }
+                self.0.run(argv)
+            }
+        }
+        let req = parse(&json!({"setting": "language", "value": "fr-FR"})).expect("req");
+        let g = Guest::default();
+        let set = apply(&g, Some(34), &req, &Fake::default()).expect("set");
+        assert_eq!(set.get("warning"), None);
+        assert_eq!(g.starting.get(), 0, "asked until the launcher answered");
+        let clock = Fake::default();
+        let start = clock.now();
+        let set = apply(&Locked(Guest::default()), Some(34), &req, &clock).expect("set");
+        assert!(set["warning"].as_str().is_some_and(|w| w.contains("PIN")), "{set}");
+        assert_eq!(set["value"], json!(["fr-FR"]));
+        assert!(clock.now() - start < LAUNCH_TIMEOUT + cmd::SETTINGS_WRITE_MAX + Duration::from_secs(5));
     }
 
     /// The restart's limit is 90 s of time, not a number of reads: with each `am get-config` an

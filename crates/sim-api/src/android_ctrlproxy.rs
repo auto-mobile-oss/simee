@@ -406,7 +406,7 @@ mod tests {
             (json!({"action": "install", "apk": "/x/app.aab"}), "isn't an .apk"),
             (json!({"action": "start"}), "install, enable, status or remove"),
             (json!({"port": 70000}), "`port` must be a host port"),
-            (json!({"port": "80"}), "`port` must be a host port"),
+            (json!({"port": "80"}), "`port` must be a whole number"),
         ] {
             let e = f.run(p.clone()).expect_err(&p.to_string());
             assert!(e.contains(says), "{p}: {e}");

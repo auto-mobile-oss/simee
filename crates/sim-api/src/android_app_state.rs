@@ -81,7 +81,7 @@ impl Lifecycle for Guest<'_> {
 
     /// One guarded `adb shell` ([`app::android_signal_command`]): the pid is checked to be still
     /// the package's and signaled in the same shell, as the shell user, and again (check and
-    /// signal) as root (`su 0`) only when the shell user may not signal it.
+    /// signal) through `run-as`, then as root (`su 0`), only when the shell user may not signal it.
     fn signal(&mut self, pid: i32, signal: CrashSignal) -> Result<(), String> {
         let line = app::android_signal_command(self.package, pid, signal.linux());
         let what = format!("kill -{} {pid}", signal.name());
@@ -92,13 +92,21 @@ impl Lifecycle for Guest<'_> {
             app::Signaled::Failed(text) => return Err(format!("{what}: {text}")),
             app::Signaled::NotPermitted(text) => text,
         };
+        // A debuggable app signals itself as its own user, also on an image with no root (#4868).
+        let own = format!("run-as {} sh -c {}", self.package, sim_core::shell::quote(&line));
+        let (ok, out) = self.adb.shell_output(&own, self.adb.deadlines.query)?;
+        match app::android_signal_outcome(ok, &out) {
+            app::Signaled::Sent => return Ok(()),
+            // `Reused` too: `run-as` is user 0's app, which can't see a secondary user's process.
+            app::Signaled::Reused | app::Signaled::NotPermitted(_) | app::Signaled::Failed(_) => {}
+        }
         let root = sim_core::root_access::wrap(sim_core::root_access::Access::Su, &line);
         let (ok, out) = self.adb.shell_output(&root, self.adb.deadlines.query)?;
         match app::android_signal_outcome(ok, &out) {
             app::Signaled::Sent => Ok(()),
             app::Signaled::Reused => Err(app::reused(self.package, pid)),
             app::Signaled::NotPermitted(text) | app::Signaled::Failed(text) => Err(format!(
-                "{what}: {shell}; as root (`su 0`): {}; an image without su (google_apis_playstore) can't crash an app",
+                "{what}: {shell}; as root (`su 0`): {}; an image without su (google_apis_playstore) can crash only a debuggable app",
                 if text.is_empty() { "no output" } else { &text }
             )),
         }

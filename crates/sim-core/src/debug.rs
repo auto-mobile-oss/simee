@@ -47,12 +47,37 @@ pub fn unknown_content_size(size: &str) -> String {
     format!("unknown size `{size}` ({}, or 0-{})", CONTENT_SIZES.join(", "), CONTENT_SIZES.len() - 1)
 }
 
-/// Status bar data network names in service order.
+/// Status bar data network names; [`IOS_DATA_NETWORKS`] has the simulator service's numbers.
 pub const DATA_NETWORKS: &[&str] = &["hide", "wifi", "3g", "4g", "lte", "lte-a", "lte+", "5g", "5g+", "5g-uwb", "5g-uc"];
 /// Wi-Fi / cellular mode names in service order.
 pub const RADIO_MODES: &[&str] = &["not-supported", "searching", "failed", "active"];
-/// Battery state names in service order.
+/// Battery state names; [`IOS_BATTERY_STATES`] has the simulator service's numbers.
 pub const BATTERY_STATES: &[&str] = &["charging", "charged", "discharging"];
+
+/// The number the simulator service takes for each of [`DATA_NETWORKS`], as `simctl status_bar
+/// override` sets them and `list` reads them (Xcode 27.2, #4850).
+pub const IOS_DATA_NETWORKS: &[(&str, u64)] = &[
+    ("hide", 0),
+    ("wifi", 1),
+    ("3g", 6),
+    ("4g", 7),
+    ("lte", 8),
+    ("lte-a", 9),
+    ("lte+", 10),
+    ("5g", 11),
+    ("5g+", 12),
+    ("5g-uwb", 13),
+    ("5g-uc", 14),
+];
+/// The same for [`RADIO_MODES`].
+pub const IOS_RADIO_MODES: &[(&str, u64)] = &[("not-supported", 0), ("searching", 1), ("failed", 2), ("active", 3)];
+/// The same for [`BATTERY_STATES`].
+pub const IOS_BATTERY_STATES: &[(&str, u64)] = &[("discharging", 0), ("charging", 1), ("charged", 2)];
+
+/// A status bar value as the tables here spell it: `simctl` writes the first of [`RADIO_MODES`] `notSupported`.
+pub fn status_bar_name(name: &str) -> &str {
+    if name == "notSupported" { RADIO_MODES[0] } else { name }
+}
 
 /// Index of `name` in `table`.
 pub fn index_of(table: &[&str], name: &str) -> Option<u64> {

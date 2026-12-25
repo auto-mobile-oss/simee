@@ -858,6 +858,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "media_session",
+        r#"{sessions: [{package: string, tag: string, user_id: number, active: boolean, state: string, position_ms?: number,
+            speed?: number, actions?: [string], metadata?: object, is_media_button_session: boolean}],
+            media_button_session: object|null, matched?: boolean, waited_ms?: number, key?: string, handled_by?: object|null,
+            previous_state?: string, state?: string, state_changed?: boolean, restore?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "jobs",
         r#"{package: string|null, backend_used: "native"|"stock", fallback_reason?: string, count?: number,
             jobs?: [{job_id: number, user_id: number, package: string, service: string, work_manager: boolean,
@@ -1161,6 +1169,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "share_sheet",
+        r#"{kind?: "android_intentresolver"|"android_legacy"|"ios_activity_view_controller", collapsed?: boolean,
+            targets?: [{label: string, title: string, kind: "app"|"direct"|"action", app_id?: string, position?: object, suggested?: boolean, bounds: object}],
+            selected?: object, closed?: boolean, choices?: [string], backend_used?: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "set_ui_state",
         r#"{set: boolean, fields: [{selector: object, kind: "text"|"switch"|"wheel"|"menu"|null, ok: boolean, changed: boolean,
             verified: boolean|null, observed?: string, normalized?: boolean, error?: string, not_attempted?: boolean}],
@@ -1368,11 +1382,22 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             failures: [{plan: string, tool: string|null, label: string|null, index: number|null, error: string, count: number, first_started_ms: number,
             last_started_ms: number, last_run: string, devices: [string]}]}"#,
     ),
+    (
+        "record_calls",
+        r#"{device: string, recording: boolean, name?: string|null, started_ms?: number, duration_ms?: number, calls?: number, steps?: number,
+            warnings?: [string], already_active?: boolean, plan?: string}"#,
+    ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
+    ),
+    (
+        "build_app",
+        r#"{status: "built"|"failed"|"timeout"|"no_artifact", built: boolean, tool: "xcode"|"gradle"|"bazel",
+            target_os: "ios"|"tvos"|"watchos"|"visionos"|"android"|null, artifact?: string, artifacts?: [string], errors?: [string], exit_code?: number,
+            duration_ms: number, command: [string], output: string, output_truncated: boolean}"#,
     ),
     (
         "host_test",

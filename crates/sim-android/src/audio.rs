@@ -12,8 +12,23 @@
 
 use crate::apps::{Adb, failure};
 
-/// `AudioManager.STREAM_MUSIC`.
-pub const MUSIC: u8 = 3;
+/// A stream whose volume can be set: its `AudioManager.STREAM_*` code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeStream {
+    Ring = 2,
+    Music = 3,
+    Alarm = 4,
+}
+
+impl VolumeStream {
+    fn name(self) -> &'static str {
+        match self {
+            VolumeStream::Music => "media",
+            VolumeStream::Ring => "ring",
+            VolumeStream::Alarm => "alarm",
+        }
+    }
+}
 
 /// Where a mute before API 35 keeps the media index it replaced, in the guest (so it lasts across
 /// simee processes and goes with the device).
@@ -94,7 +109,20 @@ pub fn index_for(level: u8, min: u32, max: u32) -> u32 {
 impl Adb {
     /// The media stream's volume.
     pub fn media_volume(&self) -> Result<Volume, String> {
-        self.volume_ctrl(&format!("--stream {MUSIC} --get"))
+        self.stream_volume(VolumeStream::Music)
+    }
+
+    fn stream_volume(&self, stream: VolumeStream) -> Result<Volume, String> {
+        self.volume_ctrl(&format!("--stream {} --get", stream as u8))
+    }
+
+    /// Sets `stream`'s volume to `level` (0 to 100, more is 100) of its range.
+    pub fn set_stream_volume(&self, stream: VolumeStream, level: u8) -> Result<Volume, String> {
+        if stream == VolumeStream::Music {
+            return self.set_media_volume(level);
+        }
+        let now = self.stream_volume(stream)?;
+        self.set_index(stream, index_for(level, now.min, now.max))
     }
 
     /// Sets the media stream's volume to `level` (0 to 100, more is 100) of its range; returns the
@@ -109,12 +137,16 @@ impl Adb {
         Ok(volume)
     }
 
-    /// Sets the media stream's index, as the shell, then as root when the shell's set didn't
+    fn set_media_index(&self, index: u32) -> Result<Volume, String> {
+        self.set_index(VolumeStream::Music, index)
+    }
+
+    /// Sets a stream's index, as the shell, then as root when the shell's set didn't
     /// apply: Android 14's AudioService refuses the shell's VolumeCtrl (it checks the app op
     /// AUDIO_MEDIA_VOLUME for the package `com.android.server.media` on the shell's uid, which
     /// fails, logs a SecurityException and changes nothing), and root's goes through.
-    fn set_media_index(&self, index: u32) -> Result<Volume, String> {
-        let args = format!("--stream {MUSIC} --set {index} --get");
+    fn set_index(&self, stream: VolumeStream, index: u32) -> Result<Volume, String> {
+        let args = format!("--stream {} --set {index} --get", stream as u8);
         let after = self.volume_ctrl(&args)?;
         if after.index == index {
             return Ok(after);
@@ -129,7 +161,13 @@ impl Adb {
         } else {
             " (a fixed-volume device, or a cap on the stream)"
         };
-        Err(format!("the media volume didn't change: asked for index {index} of {}..{}, it is {}{why}", after.min, after.max, after.index))
+        Err(format!(
+            "the {} volume didn't change: asked for index {index} of {}..{}, it is {}{why}",
+            stream.name(),
+            after.min,
+            after.max,
+            after.index
+        ))
     }
 
     /// Mutes (or unmutes) the media stream, then reads back whether it is muted.
@@ -145,7 +183,8 @@ impl Adb {
         if self.api_level()? < 35 {
             return self.set_media_mute_by_index(on);
         }
-        let command = format!("cmd audio {} {MUSIC}", if on { "adj-mute" } else { "adj-unmute" });
+        // 3 is `STREAM_MUSIC`.
+        let command = format!("cmd audio {} 3", if on { "adj-mute" } else { "adj-unmute" });
         let (ok, text) = self.run(&["shell", &command], self.deadlines.query)?;
         if text.contains("Unknown command") || text.contains("No shell command implementation") {
             return self.set_media_mute_by_index(on);

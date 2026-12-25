@@ -1,3 +1,4 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
 load("//bazel/android:notices.bzl", "third_party_notices")
 
@@ -17,7 +18,7 @@ _DEPS = [
     "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
 ]
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_app_module(
     package = "dev.jasonpearson.automobile.protoviewer",
     application_id = "dev.jasonpearson.automobile.protoviewer",
@@ -47,4 +48,18 @@ third_party_notices(
     licenses = ["license-config/licenses/Apache-2.0.json"],
     notices = "notices.json",
     deps = _DEPS,
+)
+
+# A standalone app with no privileged code or host transport (Ktor).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":lib",
+    forbidden_groups = [
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-saved",
+    ],
 )

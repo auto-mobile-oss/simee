@@ -58,8 +58,9 @@ pub(crate) mod own {
     pub const TRAP: usize = RUNTIME + 0x78;
     /// What the second table's set of a lower half address is turned by, 128 bytes a set.
     pub const TURN: usize = RUNTIME + 0x80;
-    /// On the way in, 1 to load `X87_IMAGE` and 0 for a guest whose x87 state is the initial one. On the way out, 1 when it was
-    /// stored there and 0 when it is the initial one. 4 bytes.
+    /// On the way in, 1 to load `X87_IMAGE` and 0 for a guest whose x87 state is the initial one, 2 when
+    /// the CPU still has it, after a miss that was filled. On the way out, 1 when it was stored there and 0 when it is the
+    /// initial one. 4 bytes.
     pub const X87: usize = RUNTIME + 0x88;
     /// Whether XGETBV tells if the x87 state is the initial one. 4 bytes.
     pub const X87_TRACKED: usize = RUNTIME + 0x8c;

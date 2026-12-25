@@ -69,6 +69,7 @@ fn main() -> std::process::ExitCode {
         high_window: args.high_window,
         acpi: Vec::new(),
         console: Box::new(console),
+        clock: Default::default(),
     };
     let running = match start(cfg) {
         Ok(r) => r,

@@ -917,11 +917,12 @@ mod launch_error_tests {
     }
 
     #[test]
-    fn any_other_refusal_keeps_the_services_own_message() {
+    fn any_other_refusal_keeps_the_services_own_message_and_its_reason() {
         let e = wrapped("NotFound", "Application info provider (FBSApplicationLibrary) returned nil for \"dev.simee.tiny\"");
         assert_eq!(
             message(&e),
-            "launch failed: Simulator device failed to launch dev.simee.tiny. (The request to open \"dev.simee.tiny\" failed.)"
+            "launch failed: Simulator device failed to launch dev.simee.tiny. (The request to open \"dev.simee.tiny\" failed.; \
+             The operation couldn’t be completed. Application info provider (FBSApplicationLibrary) returned nil for \"dev.simee.tiny\")"
         );
         assert_eq!(
             launch_error("dev.simee.tiny", ptr::null_mut()).to_string(),

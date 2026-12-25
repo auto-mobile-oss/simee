@@ -547,8 +547,8 @@ build-for-testing` (`AutoMobileTVTest`, `AutoMobileVisionTest` and `CtrlProxyWat
 test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a booted simulator:
 `TEST_RUNNER_CTRL_PROXY_IOS_PORT=8765 xcodebuild test-without-building -xctestrun <the ctrlproxy-iphone-xctestrun>
 -destination id=<udid> -only-testing:CtrlProxyUITests/CtrlProxyUITests/testRunService`, then
-`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
-`.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
+`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`ondevice/out`,
+`OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
 
 On Android, CtrlProxy is the `control-proxy` module's APK (`control-proxy-debug.apk`). `simee ctrlproxy <device> install --apk
 ondevice/out/android/control-proxy-debug.apk` installs it, `enable` adds its accessibility service to
@@ -1491,12 +1491,11 @@ dependencies (#1768). The rules:
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`; 3.3 GB when it held all of `~/.gradle/caches`, now only `modules-2`, `jars-*` and the wrapper, sized by the job's "Size the Gradle caches" step), to the Windows system
-  image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
+  to the Windows system image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
   rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
-  tag and ABI, QEMU's arch and OS, `ondevice-gradle` as one, on main's ref) it keeps the most
+  tag and ABI, QEMU's arch and OS, on main's ref) it keeps the most
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
@@ -1505,11 +1504,11 @@ dependencies (#1768). The rules:
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
+  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml`, `verify.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
-  run (a pending one a newer push replaced: it never started) start none, so a push gets two
-  prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  run (a pending one a newer push replaced: it never started) start none, so a push gets three
+  prunes (`ci.yml`'s `cache-prune-early`, once its shorter jobs have saved and before `linux` does, is the third), not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different
@@ -1536,7 +1535,7 @@ dependencies (#1768). The rules:
   caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
   `source.properties` (about 20 MB), not the 1.8 GB system image.
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
-  `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
+  `actions: write` (which only it, `cache-prune-early` and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
   usage, the bytes per ref, the largest entries with their last use and main's bytes per family, and
   warns past 8 GB, naming the largest families and any holding two entries (it never fails on the size). Both

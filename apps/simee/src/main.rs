@@ -9,6 +9,7 @@
 
 mod a11y_cli;
 mod autostart;
+mod build_app_cli;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
@@ -1271,6 +1272,19 @@ enum Cmd {
         #[arg(long)]
         limit: Option<u64>,
     },
+    /// Keep the calls a server runs on a device and end with them as a plan (`plan-run` runs it): `begin`, `status`, `end`.
+    /// `end` prints the plan's YAML, or writes it to --output; what a replay will not do goes to stderr.
+    RecordCalls {
+        device: String,
+        #[arg(value_parser = ["begin", "status", "end"])]
+        action: String,
+        /// The plan's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// With `end`: the file to write the plan to.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
     /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },
     /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
@@ -1346,6 +1360,25 @@ enum Cmd {
         /// One of the app's processes (default: the newest connection).
         #[arg(long)]
         process: Option<String>,
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: the media sessions apps have open as JSON, or a transport key sent to the one that
+    /// takes them (play, pause, play-pause, next, previous, stop, fast-forward, rewind)
+    MediaSession {
+        device: String,
+        #[arg(default_value = "get")]
+        action: String,
+        /// get: this app's sessions. A key: refuse to send it when another app would get it.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// get: wait until a session reports this state (playing, paused, stopped, ...).
+        #[arg(long)]
+        state: Option<String>,
+        /// With --state: how long to wait (default 10000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -2196,6 +2229,10 @@ enum Cmd {
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
     /// summary; exits non-zero unless every test ran and passed.
     HostTest(host_test_cli::HostTestArgs),
+    /// Builds a project's app with Xcode (`--scheme`), Gradle (`--module`, `--variant`) or Bazel
+    /// (`--target`) and prints the artifact's path, for `simee install`. A failed build prints its
+    /// first errors and exits non-zero.
+    BuildApp(build_app_cli::BuildAppArgs),
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
@@ -2264,6 +2301,9 @@ enum Cmd {
     /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
     /// system process is only ever answered with Wait
     SystemAlert(observe_cli::SystemAlertArgs),
+    /// The share sheet an app has open, as one JSON line: `list` its targets, `select` one by
+    /// `--label` or `--bundle-id` (Android), or `dismiss` it
+    ShareSheet(observe_cli::ShareSheetArgs),
     /// Android: a device's opt-in answer to system alerts, applied around its `act`, `tap` and
     /// `swipe` calls and plan steps: `--mode report|allow|deny|allow_once` sets it, `off` clears it,
     /// no `--mode` reads it. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
@@ -4406,8 +4446,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if !signing_sha256.is_empty() {
                 p["signing_sha256"] = json!(signing_sha256);
             }
-            call("uninstall", p)?;
-            writeln!(out, "uninstalled {bundle_id} from {device}")?;
+            let r = call("uninstall", p)?;
+            if r["already"] == true {
+                writeln!(out, "{bundle_id} wasn't installed on {device}")?;
+            } else {
+                writeln!(out, "uninstalled {bundle_id} from {device}")?;
+            }
         }
         Cmd::Launch {
             device,
@@ -4532,6 +4576,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::PlanRuns { plan, device, status, days, latest, limit } => {
             let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
+        }
+        Cmd::RecordCalls { device, action, name, output } => {
+            let r = call("record_calls", json!({"device": device, "action": action, "name": name}))?;
+            let Some(plan) = r["plan"].as_str() else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            };
+            for w in r["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                eprintln!("warning: {w}");
+            }
+            match output {
+                Some(path) => std::fs::write(&path, plan).with_context(|| format!("can't write {}", path.display()))?,
+                None => write!(out, "{plan}")?,
+            }
         }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
@@ -4716,6 +4774,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
             let r = call("connectivity", params)?;
             write_json_or(out, json, &r, text_out::connectivity)?;
+        }
+        Cmd::MediaSession { device, action, bundle_id, state, timeout_ms, backend } => {
+            let params = json!({"device": device, "action": action, "bundle_id": bundle_id, "state": state, "timeout_ms": timeout_ms,
+                "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("media_session", params)?)?)?;
         }
         Cmd::Jobs { device, bundle_id, run, force, backend } => {
             let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
@@ -5105,6 +5168,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
             host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
         }
+        Cmd::BuildApp(a) => {
+            // As `HostTest`: the build is in a group of its own, which a Ctrl-C reaches only through this call.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            build_app_cli::run(&a, &mut |method, params| transport.call_here(method, params), out, err)?;
+        }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
@@ -5141,6 +5209,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::FocusNavigate(a) => observe_cli::focus_navigate(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
+        Cmd::ShareSheet(a) => observe_cli::share_sheet(a, &mut call, out)?,
         Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
             let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;

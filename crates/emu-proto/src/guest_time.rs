@@ -365,13 +365,16 @@ impl StepPlan {
 
     /// The guest time to advance to next, from `now` with the vCPUs' armed `deadlines`; `None`
     /// once the step is done. Deadlines at or before `now` are the guest's to handle already.
-    pub fn next(&self, now: u64, deadlines: &[Option<u64>]) -> Option<u64> {
+    /// `unarmed`: a vCPU was stopped before it armed its next timer (in its timer interrupt, say), so
+    /// having no deadline doesn't mean it has none: go no further than a granule and ask again.
+    pub fn next(&self, now: u64, deadlines: &[Option<u64>], unarmed: bool) -> Option<u64> {
         if now >= self.target {
             return None;
         }
         let earliest = deadlines.iter().flatten().copied().filter(|&d| d > now).min();
         let floor = now.saturating_add(self.granule);
-        Some(earliest.map_or(self.target, |d| d.max(floor)).min(self.target))
+        let last = if unarmed { floor } else { self.target };
+        Some(earliest.map_or(last, |d| d.max(floor)).min(last).min(self.target))
     }
 }
 
@@ -608,15 +611,21 @@ mod tests {
         let target = 100 + 3600 * S;
         assert_eq!(plan.target(), target);
         let deadlines = [Some(100 + 1200 * S), None, Some(100 + 30 * S), Some(50)];
-        assert_eq!(plan.next(100, &deadlines), Some(100 + 30 * S));
-        assert_eq!(plan.next(100 + 30 * S, &deadlines), Some(100 + 1200 * S));
-        assert_eq!(plan.next(100 + 1200 * S, &deadlines), Some(target));
+        assert_eq!(plan.next(100, &deadlines, false), Some(100 + 30 * S));
+        assert_eq!(plan.next(100 + 30 * S, &deadlines, false), Some(100 + 1200 * S));
+        assert_eq!(plan.next(100 + 1200 * S, &deadlines, false), Some(target));
         // Within a granule (3600 s / MAX_SUBSTEPS) of now: the stop is a granule out.
-        assert_eq!(plan.next(100, &[Some(100 + 5 * S)]), Some(100 + 3600 * S / MAX_SUBSTEPS));
-        assert_eq!(plan.next(target, &deadlines), None);
-        assert_eq!(plan.next(target, &[Some(target + 1)]), None);
+        assert_eq!(plan.next(100, &[Some(100 + 5 * S)], false), Some(100 + 3600 * S / MAX_SUBSTEPS));
+        assert_eq!(plan.next(target, &deadlines, false), None);
+        assert_eq!(plan.next(target, &[Some(target + 1)], false), None);
         // Past the window: straight to the target.
-        assert_eq!(plan.next(100, &[Some(target + S)]), Some(target));
+        assert_eq!(plan.next(100, &[Some(target + S)], false), Some(target));
+        // A vCPU stopped in its timer interrupt has nothing armed yet: not past the next granule.
+        let granule = 3600 * S / MAX_SUBSTEPS;
+        assert_eq!(plan.next(100, &[None], true), Some(100 + granule));
+        assert_eq!(plan.next(100, &[None, Some(100 + 1200 * S)], true), Some(100 + granule));
+        assert_eq!(plan.next(target - 1, &[None], true), Some(target));
+        assert_eq!(plan.next(100, &[None], false), Some(target));
         assert_eq!(
             due_in(&deadlines, 100, target),
             vec![(2, 100 + 30 * S), (0, 100 + 1200 * S)],
@@ -630,7 +639,7 @@ mod tests {
         let plan = StepPlan::new(0, 3600 * S);
         // A 4 ms tick re-armed after every sub-step.
         let (mut now, mut stops) = (0, 0);
-        while let Some(next) = plan.next(now, &[Some(now + 4 * MS)]) {
+        while let Some(next) = plan.next(now, &[Some(now + 4 * MS)], false) {
             assert!(next > now);
             now = next;
             stops += 1;

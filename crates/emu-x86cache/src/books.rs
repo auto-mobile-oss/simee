@@ -8,7 +8,6 @@
 //! exits may still be linked, and those links are taken away like any other when their targets go.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
@@ -107,6 +106,8 @@ struct Region {
     exits: Vec<Exit>,
     /// Every block's points, one after the other.
     points: Vec<u8>,
+    /// It held other code before.
+    reused: bool,
 }
 
 /// A page of RAM that has marked lines.
@@ -123,10 +124,12 @@ pub struct Frame {
 #[derive(Clone, Copy, Debug)]
 struct Page {
     id: PageId,
+    /// How many living blocks compare that number at their outer entry.
     blocks: u32,
-    /// How many evictions there had been when its number was last asked for.
-    asked: u32,
 }
+
+/// So many pages may have numbers before those without blocks lose theirs.
+const PAGES: usize = 1 << 16;
 
 #[derive(Debug)]
 pub struct Books {
@@ -135,12 +138,15 @@ pub struct Books {
     writer: Writer,
     pub frames: HashMap<u64, Frame, BuildHasherDefault<Mix>>,
     pages: HashMap<(u64, u64), Page, BuildHasherDefault<Mix>>,
+    /// How many there may be before the next sweep: twice as many as the last one left, so that a sweep costs little for each
+    /// new page.
+    most_pages: usize,
     /// Counts the changes to marked lines, so that a translator can tell whether its bytes may be old.
     pub changes: u64,
     next_block: u32,
     /// 0 when they ran out.
     next_page: u32,
-    evictions: u32,
+    pub evictions: u32,
     sweeps: u32,
     /// How many blocks of the oldest region [`Books::clear_out`] is through with.
     cleared: usize,
@@ -206,6 +212,7 @@ impl Books {
             writer: Writer::default(),
             frames: HashMap::default(),
             pages: HashMap::default(),
+            most_pages: PAGES,
             changes: 0,
             next_block: 0,
             next_page: 1,
@@ -233,24 +240,38 @@ impl Books {
         })
     }
 
+    /// The number of the key's page, a new one if it has none. `None` when there are none left.
     pub fn page(&mut self, key: Packed) -> Option<PageId> {
-        self.numbered(key).map(|p| p.id)
+        if let Some(p) = self.pages.get(&key.page()) {
+            return Some(p.id);
+        }
+        let id = PageId(self.next_page);
+        if id.0 == 0 {
+            return None;
+        }
+        self.next_page = self.next_page.wrapping_add(1);
+        self.keep_number(key, id);
+        Some(id)
     }
 
-    /// The key's page, with a new number the first time. `None` when there are none left.
-    fn numbered(&mut self, key: Packed) -> Option<&mut Page> {
-        let (evictions, next) = (self.evictions, &mut self.next_page);
-        let page = match self.pages.entry(key.page()) {
-            Entry::Occupied(p) => p.into_mut(),
-            Entry::Vacant(_) if *next == 0 => return None,
-            Entry::Vacant(v) => {
-                let id = PageId(*next);
-                *next = next.wrapping_add(1);
-                v.insert(Page { id, blocks: 0, asked: evictions })
-            }
-        };
-        page.asked = evictions;
-        Some(page)
+    /// Whether `id`, which [`Books::page`] once said for this key, is the page's number: still, or again. The page may have lost it
+    /// meanwhile, but nobody else got it.
+    pub fn keep_number(&mut self, key: Packed, id: PageId) -> bool {
+        if let Some(p) = self.pages.get(&key.page()) {
+            return p.id == id;
+        }
+        // The guest names the pages, as many as it likes, and needn't fill the cache for that.
+        if self.pages.len() >= self.most_pages {
+            self.sweep_pages();
+        }
+        self.pages.insert(key.page(), Page { id, blocks: 0 });
+        true
+    }
+
+    /// Takes the numbers of pages without blocks away.
+    fn sweep_pages(&mut self) {
+        self.pages.retain(|_, p| p.blocks > 0);
+        self.most_pages = PAGES.max(2 * self.pages.len());
     }
 
     /// Marks a page of RAM as one with marked lines.
@@ -264,7 +285,8 @@ impl Books {
         self.region.iter().all(|r| r.blocks.len() < MOST && r.exits.len() + exits < MOST && r.points.len() < MOST)
     }
 
-    /// Adds a block and returns its number. Nobody finds it before [`Books::publish`].
+    /// Adds a block and returns its number. Nobody finds it before [`Books::publish`]. If it has an outer entry, its page has the
+    /// number that is compared there ([`Books::keep_number`]).
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
         let &New { key, entry, len, outer, exits, source_len, points } = new;
         let id = BlockId(self.next_block);
@@ -296,10 +318,20 @@ impl Books {
         if let Some(n) = next.get() {
             self.block(n).prev = at;
         }
-        if let Some(p) = self.numbered(key) {
-            p.blocks += 1;
+        if outer.is_some() {
+            self.numbered(key).blocks += 1;
         }
         id
+    }
+
+    /// The page of a block with an outer entry.
+    fn numbered(&mut self, key: Packed) -> &mut Page {
+        self.pages.get_mut(&key.page()).expect("a page keeps its number as long as it has such a block")
+    }
+
+    /// Whether other code was at `entry` before.
+    pub fn is_reused(&self, entry: u32) -> bool {
+        self.region[self.regions.region_of(entry) as usize].reused
     }
 
     pub fn publish(&mut self, table: &Table, key: Packed, id: BlockId, entry: u32) {
@@ -373,8 +405,8 @@ impl Books {
         if let Some(n) = r.next.get() {
             self.block(n).prev = r.prev;
         }
-        if let Some(p) = self.pages.get_mut(&r.key.page()) {
-            p.blocks -= 1;
+        if r.outer.is_some() {
+            self.numbered(r.key).blocks -= 1;
         }
         let block = self.block(b);
         (block.alive, block.incoming) = (false, NONE);
@@ -462,11 +494,10 @@ impl Books {
         region.blocks.clear();
         region.exits.clear();
         region.points.clear();
+        region.reused = true;
         self.cleared = 0;
-        // A number asked for since the last eviction may be in a block that is about to be published.
-        let last = self.evictions;
-        self.pages.retain(|_, p| p.blocks > 0 || p.asked == last);
-        self.evictions = last.wrapping_add(1);
+        self.sweep_pages();
+        self.evictions = self.evictions.wrapping_add(1);
         oldest
     }
 
@@ -489,5 +520,41 @@ impl Books {
         let i = region.blocks.partition_point(|b| b.entry <= host).checked_sub(1)?;
         let b = &region.blocks[i];
         (host - b.entry < b.len).then_some((region, i))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The guest maps pages, jumps there, and nothing is ever translated.
+    #[test]
+    fn pages_without_blocks_cost_a_bounded_amount() {
+        let mut b = Books::new(Regions::new(1 << 16).expect("room"));
+        let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
+        let new = |n| New { key: key(n), entry: n as u32 * 16, len: 16, outer: Some(0), exits: &[], source_len: 1, points: &[] };
+        let kept: Vec<_> = (0..100).map(|n| b.page(key(n)).expect("numbers left")).collect();
+        for n in 0..100 {
+            b.add(&new(n));
+        }
+        let mut last = kept[99];
+        for n in 100..5 * PAGES as u64 {
+            let id = b.page(key(n)).expect("numbers left");
+            assert!(id.0 > last.0, "a number was given out twice");
+            last = id;
+            assert!(b.pages.len() <= PAGES, "{}", b.pages.len());
+        }
+        assert!((0..100).all(|n| b.page(key(n)) == Some(kept[n as usize])), "a page with a block keeps its number");
+        // More pages with blocks than that keep theirs too, and a sweep doesn't come with every new one then.
+        for p in b.pages.values_mut() {
+            p.blocks = 1;
+        }
+        for n in 0..PAGES as u64 {
+            let k = key(1 << 30 | n);
+            assert!(b.page(k).is_some());
+            b.numbered(k).blocks = 1;
+        }
+        b.page(key(1 << 31));
+        assert!(b.pages.len() > PAGES && b.most_pages > b.pages.len(), "{} of {}", b.pages.len(), b.most_pages);
     }
 }

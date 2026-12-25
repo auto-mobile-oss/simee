@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/ondevice-bazel-pin.py, bazel/android/maven_metadata.py and notices.py (#4732): the
 # versions a bump picks, on artifacts made here, what --check reports, and an app's notices. Last, --check on the tree itself:
-# maven.MODULE.bazel, maven_install.json, the BUILD files and the version catalog agree. Offline.
+# maven.MODULE.bazel, maven_install.json, and the BUILD files agree. Offline.
 #
 #   scripts/test-ondevice-bazel-pin.sh
 set -uo pipefail
@@ -123,7 +123,7 @@ class Check(unittest.TestCase):
                           ["g:found:3", "", 0], ["g:other:3", "", 0, {"requests": [{}]}]]}
 
     def problems(self, module=None, lock=None, labels=None):
-        return pin.problems(module or pin.render(self.pins), lock or self.lock, labels or {"g_a": "BUILD"}, "[versions]\n[libraries]\n")
+        return pin.problems(module or pin.render(self.pins), lock or self.lock, labels or {"g_a": "BUILD"})
 
     def test_files_that_agree(self):
         self.assertEqual(self.problems(), [])
@@ -167,18 +167,6 @@ class Notices(unittest.TestCase):
         self.assertEqual(notices.problems([self.notice("")], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a declares no license"])
         mit = self.notice("<licenses><license><name>MIT</name></license></licenses>")
         self.assertEqual(notices.problems([mit], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a's license isn't reviewed: MIT"])
-
-
-class Catalog(unittest.TestCase):
-    text = (root / "ondevice/android/gradle/libs.versions.toml").read_text()
-
-    def test_a_bump_rewrites_the_catalogs_version(self):
-        pins = {"com.squareup.okhttp3:okhttp": "99.0"}
-        self.assertEqual([d[0] for d in pin.catalog_drift(self.text, pins)], ["com.squareup.okhttp3:okhttp"])
-        updated = pin.update_catalog(self.text, pins, {"androidx.compose:compose-bom": "2099.01.00"})
-        self.assertEqual(pin.catalog_drift(updated, pins), [])
-        self.assertIn('okhttp = "99.0"\n', updated)
-        self.assertIn('androidx-compose-bom = "2099.01.00"\n', updated)
 
 
 unittest.main(verbosity=1)

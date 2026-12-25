@@ -2,7 +2,7 @@
 //! `network_shape`, `privacy`, `system`, `display_profile` and `app_links`. Each is a group of
 //! facets, one journal entry a facet: [`read`] answers every facet of the group from one read of the
 //! device, `journal` compares a read before the setter with one after it and records the facets that
-//! moved, and [`write`] puts one back through the setter's own method. Values are text (JSON where a
+//! moved, and [`write()`] puts one back through the setter's own method. Values are text (JSON where a
 //! facet holds more than a word), so the journal compares them as it does a settings row.
 //!
 //! - iOS `privacy {service: all}` keeps one row that stands for every service without its own:

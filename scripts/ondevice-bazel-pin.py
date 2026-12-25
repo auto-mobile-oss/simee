@@ -15,9 +15,6 @@ name (`@maven//:...`), it follows what each one's module file or POM asks for, r
 the highest version anything asks for, adds the ones a new version needs and drops the ones nothing
 reaches. A bump takes the group's other artifacts at the same version along, and lowers nothing else. maven_install.json is the lock Bazel then writes, and
 protoviewer/notices.json the third-party notices of what that app packages, from the POMs.
-
-While the Gradle build is here (#4732), its version catalog has to agree: a bump rewrites
-gradle/libs.versions.toml too, and --check compares the two (docs/bazel.md "On-device Android").
 """
 
 import argparse
@@ -26,7 +23,6 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -43,7 +39,6 @@ LOCK = ANDROID / "maven_install.json"
 # The apps with a licenses screen: the package whose :notices_artifacts lists what the app packages, and
 # its notices.json, which Bazel checks against that list as it builds the app (bazel/android/notices.bzl).
 NOTICES = ["ondevice/android/protoviewer"]
-CATALOG = ANDROID / "gradle" / "libs.versions.toml"
 
 # Kotlin's own artifacts follow the compiler Bazel uses (kotlinc_version in
 # ondevice/android/android.MODULE.bazel), whatever asks for another version.
@@ -219,48 +214,8 @@ def render(pins):
     return "\n".join(lines)
 
 
-def catalog_versions(text):
-    """The version catalog's libraries the modules Bazel builds use: {g:a: (version, its [versions] key or None)}."""
-    catalog = tomllib.loads(text)
-    used = set()
-    for f in ANDROID.rglob("build.gradle.kts"):
-        if not (f.parent / "BUILD.bazel").exists():
-            continue
-        used.update(re.findall(r"\blibs\.([A-Za-z0-9.]+)", f.read_text()))
-    aliases = {a for a in catalog["libraries"] if a.replace("-", ".") in used}
-    for bundle, members in catalog.get("bundles", {}).items():
-        if "bundles." + bundle.replace("-", ".") in used:
-            aliases.update(members)
-    out = {}
-    for alias in sorted(aliases):
-        lib = catalog["libraries"][alias]
-        ga, version = lib.get("module") or f"{lib['group']}:{lib['name']}", lib.get("version")
-        if isinstance(version, dict):
-            out[ga] = (catalog["versions"][version["ref"]], version["ref"])
-        elif version:
-            out[ga] = (version, None)
-    return out
-
-
-def catalog_drift(text, pins, boms=None):
-    """The catalog's libraries at another version than Bazel's: [(g:a, its version, Bazel's, key)]."""
-    want = {**pins, **(boms or {})}
-    return [
-        (ga, version, want[ga], key)
-        for ga, (version, key) in catalog_versions(text).items()
-        if ga in want and want[ga] != version and not KOTLIN.match(ga)
-    ]
-
-
-def update_catalog(text, pins, boms):
-    for _, _, version, key in catalog_drift(text, pins, boms):
-        if key:
-            text = re.sub(rf'(?m)^({re.escape(key)}\s*=\s*)"[^"]*"', rf'\g<1>"{version}"', text)
-    return text
-
-
-def problems(module, lock, labels, catalog):
-    """What --check fails on: maven.MODULE.bazel against its lock, the BUILD files and the catalog."""
+def problems(module, lock, labels):
+    """What --check fails on: maven.MODULE.bazel against its lock and the BUILD files."""
     out = []
     pins = read_pins(module)
     if module != render(pins):
@@ -277,8 +232,6 @@ def problems(module, lock, labels, catalog):
             out.append(f"{ga} is {pins.get(ga, 'not listed')} in maven.MODULE.bazel and {listed.get(ga, 'not listed')} in maven_install.json")
     names = {label_name(ga) for ga in pins}
     out += [f"{where} names @maven//:{name}, which maven.MODULE.bazel doesn't list" for name, where in sorted(labels.items()) if name not in names]
-    for ga, theirs, ours, _ in catalog_drift(catalog, pins):
-        out.append(f"{ga} is {ours} in maven.MODULE.bazel and {theirs} in gradle/libs.versions.toml")
     return out
 
 
@@ -306,7 +259,7 @@ def main():
     if args.check:
         if args.bumps:
             p.error("--check takes no artifacts")
-        found = problems(before, json.loads(LOCK.read_text()), named_labels(), CATALOG.read_text())
+        found = problems(before, json.loads(LOCK.read_text()), named_labels())
         for problem in found:
             print(f"ondevice-bazel-pin: {problem}", file=sys.stderr)
         if found:
@@ -347,11 +300,6 @@ def main():
         if new[ga] != pins[ga]:
             print(f"note: {ga} stays at {new[ga]}: {why[ga]} asks for it", file=sys.stderr)
     OUT.write_text(render(new))
-    catalog = CATALOG.read_text()
-    updated = update_catalog(catalog, new, boms)
-    if updated != catalog:
-        CATALOG.write_text(updated)
-        print(f"updated {CATALOG.relative_to(ROOT)}", file=sys.stderr)
     if not args.no_repin:
         subprocess.run(["bazel", "run", "@maven//:pin"], cwd=ROOT, env=dict(os.environ, REPIN="1"), check=True)
         write_notices(repo)

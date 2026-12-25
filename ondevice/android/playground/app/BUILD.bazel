@@ -1,6 +1,6 @@
 load("//bazel/android:defs.bzl", "android_app_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_app_module(
     package = "dev.jasonpearson.automobile.playground",
     application_id = "dev.jasonpearson.automobile.playground",
@@ -9,7 +9,7 @@ android_app_module(
     build_config = True,
     neverlink_deps = ["@maven//:androidx_media3_media3_exoplayer"],
     robolectric_sdks = [30, 33],
-    # CI ran this module's tests under Gradle neither; `bazel test` runs them only by name.
+    # CI doesn't run this module's tests; `bazel test` runs them only by name.
     tests_manual = True,
     test_deps = [
         "//ondevice/android/junit-runner",

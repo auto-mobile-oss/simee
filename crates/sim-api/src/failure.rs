@@ -31,6 +31,7 @@ const RULES: &[(&str, Rule)] = &[
     ("wait_idle", wait_idle),
     ("wait_for_app_state", wait_for_app_state),
     ("wait_for", wait_for),
+    ("media_session", media_session),
     ("set_ui_state", set_ui_state),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
@@ -38,7 +39,19 @@ const RULES: &[(&str, Rule)] = &[
     ("screenshot_compare", compare),
     ("screen_compare", compare),
     ("host_test", host_test),
+    ("build_app", build_app),
 ];
+
+/// `build_app`'s build left no app: its first error, or that it ran out of time.
+fn build_app(_: &Value, r: &Value) -> Option<String> {
+    let first = r["errors"][0].as_str().unwrap_or("it printed nothing").trim();
+    match r["status"].as_str()? {
+        "built" => None,
+        "no_artifact" => Some(first.to_owned()),
+        "timeout" => Some(format!("the build was stopped at its deadline after {} ms (give a longer timeout_s)", r["duration_ms"])),
+        _ => Some(format!("the build failed: {first}")),
+    }
+}
 
 /// `host_test`'s run didn't pass: the tests that failed, or how the process ended.
 fn host_test(_: &Value, r: &Value) -> Option<String> {
@@ -70,6 +83,10 @@ fn wait_for_app_state(p: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| {
         format!("{} wasn't {} within {} ms (it is {})", text(&p["bundle_id"]), text(&p["state"]), r["waited_ms"], text(&r["state"]))
     })
+}
+
+fn media_session(p: &Value, r: &Value) -> Option<String> {
+    (r["matched"] == json!(false)).then(|| format!("no media session was {} within {} ms", text(&p["state"]), r["waited_ms"]))
 }
 
 fn wait_for(_: &Value, r: &Value) -> Option<String> {

@@ -878,6 +878,27 @@ mod device {
         }
     }
 
+    impl Ios {
+        /// Removes every default `app` keeps in its own container (its domain and any other there; an
+        /// app group's shared ones stay), through cfprefsd: deleting the files alone leaves the
+        /// values in its memory, and the app reads them at its next launch.
+        pub fn clear_own(&mut self, udid: &str, app: &str) -> Result<(), String> {
+            let stores = self.list(udid, app)?;
+            let Some(own) = stores.first().cloned() else { return Ok(()) };
+            let (container, _) = self.locate(udid, &own)?;
+            for store in stores {
+                if self.locate(udid, &store)?.0 != container {
+                    continue;
+                }
+                let ops: Vec<Op> = self.read_fresh(udid, &store)?.into_keys().map(|key| Op::Delete { key }).collect();
+                if !ops.is_empty() {
+                    self.write_batch(udid, &store, &ops)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
     impl Backend for Ios {
         fn stores(&mut self, device: &str, app: &str) -> Result<Vec<Store>, String> {
             self.list(device, app)

@@ -139,6 +139,9 @@ impl Blocks for Found<'_, '_> {
         let Some(host) = bus.memory.page(frame) else { return false };
         let mut writable = page.writable && page.dirty;
         if writable {
+            // Going on in this block is right only while the cache still has it (`Cache::allow_writes`): its own bytes may be on
+            // the page. It has it, because only this vCPU makes the cache forget, and never in a block. With others,
+            // that has to be asked here.
             writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, host, true));
         }
         if !writable {
@@ -331,7 +334,8 @@ impl Vcpu<'_> {
         let (first, last) = (from >> 6, (from + len as u64 - 1) >> 6);
         let lines = u64::MAX >> (63 - (last - first)) << first;
         let ahead = &mut self.ahead;
-        let number = cache.page(key).map(|id| id.0);
+        let page = cache.page(key);
+        let number = page.map(|id| id.0);
         self.bus.outside(|bus| {
             let cpu = Some(bus.cpu);
             loop {
@@ -344,19 +348,13 @@ impl Vcpu<'_> {
                 if made.is_err() {
                     return Made::Never;
                 }
-                match cache.publish(&source, key, &ahead.unit, &code) {
+                match cache.publish(&source, key, page, &ahead.unit, &code) {
                     Ok(_) => break,
-                    Err(Refused::Full) => {}
-                    Err(_) => return Made::NotNow,
-                }
-                let stopped = grace.exclusive(cpu, &|c| code.poke(c));
-                // Another vCPU that found it full may have made room by now.
-                match cache.publish(&source, key, &ahead.unit, &code) {
-                    Ok(_) => break,
-                    Err(Refused::Full) => {
-                        bus.counters.evictions += 1;
-                        // Nobody is in there, and whoever comes back forgets the way first.
-                        let _ = cache.evict(&stopped, &code);
+                    Err(Refused::Full(seen)) => {
+                        // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
+                        // it full, one makes room.
+                        let stopped = grace.exclusive(cpu, &|c| code.poke(c));
+                        bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
                     }
                     Err(_) => return Made::NotNow,
                 }

@@ -106,6 +106,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `jobs` and `alarms` (#2513). Stock: `dumpsys jobscheduler`, `dumpsys alarm` and `cmd
     // jobscheduler run` over adb. Native, the app_process server's JobScheduler and AlarmManager
     // reads, is missing.
+    // `media_session` (#2520): `dumpsys media_session` and `cmd media_session dispatch`, over simee's own adb client or the `adb` binary.
+    ("media_session", Platform::Android, Support::All, Support::All),
     ("jobs", Platform::Android, Support::Missing, Support::All),
     ("alarms", Platform::Android, Support::Missing, Support::All),
     // `install` options (#2441). Native: the files streamed over simee's own adb client into one
@@ -226,6 +228,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `wait_for` (#4768) reads by `observe`.
     ("wait_for", Platform::Android, Support::All, Support::All),
     ("wait_for", Platform::Ios, Support::All, Support::Missing),
+    // `share_sheet` (#4100) reads by `observe`, and works the sheet by `tap`, `swipe` and `global_action`.
+    ("share_sheet", Platform::Android, Support::All, Support::All),
+    ("share_sheet", Platform::Ios, Support::All, Support::Missing),
     // `set_ui_state` (#4776) reads by `observe`, and sets by `act` and `tap`.
     ("set_ui_state", Platform::Android, Support::All, Support::All),
     ("set_ui_state", Platform::Ios, Support::All, Support::Missing),
@@ -555,6 +560,7 @@ mod tests {
                         include_str!("android_display_profile.rs"),
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
+                        include_str!("android_media_session.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
@@ -581,7 +587,7 @@ mod tests {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
-            if matches!(*m, "wait_for" | "set_ui_state") {
+            if matches!(*m, "wait_for" | "set_ui_state" | "share_sheet") {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its

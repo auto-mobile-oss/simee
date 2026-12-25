@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -381,12 +381,38 @@ pub(crate) struct Shared {
     /// ends them.
     live: Mutex<std::collections::HashMap<u64, TcpStream>>,
     live_seq: AtomicU64,
+    /// Every connection being relayed now, so going offline ends it (#4102): `end_offline`.
+    relays: Mutex<std::collections::HashMap<u64, Ends>>,
+    relay_seq: AtomicU64,
+    /// Signaled when `relays` stops being empty, and when the proxy stops.
+    relaying: Condvar,
     /// Mock rules (#708), applied to connections inspection decrypts or watches.
     pub(crate) mocks: crate::mock::File,
     /// Breakpoints (#709) and the exchanges they hold now.
     pub(crate) breakpoints: Arc<crate::breakpoint::Registry>,
     observer: Mutex<Option<Arc<dyn FlowObserver>>>,
 }
+
+/// A relayed connection: the host its client named and its two sockets.
+struct Ends {
+    host: String,
+    socks: Vec<TcpStream>,
+}
+
+/// A connection in [`Shared::relays`]; it leaves when this drops.
+pub(crate) struct OpenRelay<'a> {
+    s: &'a Shared,
+    id: u64,
+}
+
+impl Drop for OpenRelay<'_> {
+    fn drop(&mut self) {
+        self.s.relays().remove(&self.id);
+    }
+}
+
+/// How often the open relays are checked against the profile, while there are any.
+const OFFLINE_CHECK: Duration = Duration::from_millis(250);
 
 /// A connection in [`Shared::live`]; it leaves when this drops.
 pub(crate) struct Live<'a> {
@@ -663,6 +689,52 @@ impl Shared {
         (self.generation() == generation).then_some(guard)
     }
 
+    fn relays(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Ends>> {
+        self.relays.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Enters a connection about to be relayed to `host`: it ends when `host` goes offline.
+    pub(crate) fn open_relay(&self, host: &str, client: &TcpStream, upstream: &TcpStream) -> OpenRelay<'_> {
+        let id = self.relay_seq.fetch_add(1, Ordering::Relaxed);
+        let socks = [client, upstream].into_iter().filter_map(|s| s.try_clone().ok()).collect();
+        self.relays().insert(id, Ends { host: host.to_owned(), socks });
+        self.relaying.notify_one();
+        OpenRelay { s: self, id }
+    }
+
+    /// Ends the open relays to hosts that are offline now: both sockets shut, which wakes the
+    /// threads blocked reading them.
+    fn end_offline(&self) {
+        let profile = self.profile();
+        self.relays().retain(|_, r| {
+            let offline = profile.offline_for(&r.host);
+            if offline {
+                for sock in &r.socks {
+                    let _ = sock.shutdown(Shutdown::Both);
+                }
+            }
+            !offline
+        });
+    }
+
+    /// Checks the open relays every [`OFFLINE_CHECK`], asleep while there are none, until the
+    /// proxy has stopped and its last relay ended. Every check looks at all of them, so one opened
+    /// as the profile changed is seen by the next.
+    fn watch_offline(&self) {
+        loop {
+            let mut relays = self.relays();
+            while relays.is_empty() {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                relays = self.relaying.wait(relays).unwrap_or_else(PoisonError::into_inner);
+            }
+            drop(relays);
+            std::thread::sleep(OFFLINE_CHECK);
+            self.end_offline();
+        }
+    }
+
     /// Ends every connection being decrypted or watched.
     fn end_live(&self) {
         let socks: Vec<TcpStream> = self.live.lock().map(|mut l| l.drain().map(|(_, s)| s).collect()).unwrap_or_default();
@@ -718,6 +790,9 @@ impl Proxy {
             generation: AtomicU64::new(0),
             live: Mutex::default(),
             live_seq: AtomicU64::new(0),
+            relays: Mutex::default(),
+            relay_seq: AtomicU64::new(0),
+            relaying: Condvar::new(),
             mocks: crate::mock::File::default(),
             breakpoints: Arc::default(),
             observer: Mutex::new(None),
@@ -729,6 +804,8 @@ impl Proxy {
                 s.evict(need);
             }
         }));
+        let offline = shared.clone();
+        std::thread::Builder::new().name("simee-proxy-offline".into()).spawn(move || offline.watch_offline())?;
         let accept = shared.clone();
         std::thread::Builder::new().name("simee-proxy".into()).spawn(move || {
             for stream in listener.incoming() {
@@ -960,7 +1037,10 @@ impl Drop for Proxy {
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
         self.shared.breakpoints.set(crate::breakpoint::Breakpoints::default());
         self.shared.end_live();
-        // Wake the accept loop so it sees `stop`.
+        // Wake the offline check and the accept loop so they see `stop`. (Taking the lock: the check
+        // is then either waiting, or yet to read `stop`.)
+        drop(self.shared.relays());
+        self.shared.relaying.notify_all();
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
 }
@@ -1310,6 +1390,7 @@ pub(crate) fn relay_size(len: usize, n: usize, kbps: u32) -> usize {
 /// Pumps both directions until either side closes, shaping each chunk (and showing it to `watch`).
 /// Returns (up, down) bytes.
 pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str, watch: Option<&Watch>) -> (u64, u64) {
+    let _relay = s.open_relay(host, &client, &upstream);
     // A relay mustn't add Nagle's delay to the small writes it forwards; shaping adds its own.
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
@@ -2313,6 +2394,85 @@ mod tests {
         assert_eq!(flows.iter().filter(|f| f.outcome == "ok" && f.method == "SOCKS").count(), 1);
         assert!(flows.iter().filter(|f| f.outcome == "ok").all(|f| f.bytes_down >= 20_000));
         assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Going offline ends the connections already open (#4102): an idle `CONNECT` tunnel and a kept
+    /// HTTP/1.1 connection close within 2 s with no traffic of their own, first under a host's rule,
+    /// then all; a tunnel to a host whose rule doesn't match goes on until then.
+    #[test]
+    fn going_offline_ends_open_connections() {
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let port = origin.local_addr().expect("addr").port();
+        // Answers every read, whatever it says, until the client closes.
+        std::thread::spawn(move || {
+            for mut s in origin.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 1024];
+                    while s.read(&mut b).is_ok_and(|n| n > 0) {
+                        if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sim-netshape-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("p.conf");
+        // As `write_profile` does: a rename, so no reader sees half a file.
+        let set = |p: Profile| {
+            std::fs::write(dir.join("tmp"), p.to_conf()).expect("conf");
+            std::fs::rename(dir.join("tmp"), &conf).expect("rename");
+        };
+        set(Profile::default());
+        let proxy = Proxy::start(conf.clone()).expect("proxy");
+        let ask = |c: &mut TcpStream, req: &str| -> io::Result<()> {
+            c.write_all(req.as_bytes())?;
+            let mut answer = [0u8; 40];
+            c.read_exact(&mut answer)
+        };
+        let connect = || {
+            let c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("connect");
+            c.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+            c
+        };
+        let tunnel_to = |host: &str| {
+            let mut c = connect();
+            c.write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\n\r\n").as_bytes()).expect("head");
+            c.read_exact(&mut [0u8; 39]).expect("established");
+            ask(&mut c, "hello").expect("before");
+            c
+        };
+        let get = format!("GET http://localhost:{port}/ HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+        let (mut other, mut tunnel, mut plain) = (tunnel_to("127.0.0.1"), tunnel_to("localhost"), connect());
+        ask(&mut plain, &get).expect("before");
+        // An end or a reset, not the read timeout: what a client blocked on the connection sees.
+        let ended = |c: &mut TcpStream| match c.read(&mut [0u8; 1]) {
+            Ok(n) => n == 0,
+            Err(e) => e.kind() == io::ErrorKind::ConnectionReset,
+        };
+        set(Profile {
+            rules: vec![crate::Rule { pattern: "localhost".into(), offline: Some(true), ..crate::Rule::default() }],
+            ..Profile::default()
+        });
+        assert!(ended(&mut tunnel), "the tunnel");
+        assert!(ended(&mut plain), "the plain connection");
+        std::thread::sleep(OFFLINE_CHECK * 2);
+        ask(&mut other, "hello").expect("another host's tunnel goes on");
+        set(Profile { offline: true, ..Profile::default() });
+        assert!(ended(&mut other), "all offline");
+        set(Profile { latency_ms: 1, ..Profile::default() });
+        std::thread::sleep(OFFLINE_CHECK * 2);
+        ask(&mut tunnel_to("localhost"), "hello").expect("back online");
+        // Every relay left the table, and with the proxy gone its thread ends.
+        let shared = Arc::downgrade(&proxy.shared);
+        drop(proxy);
+        let until = Instant::now() + Duration::from_secs(10);
+        while shared.strong_count() > 0 {
+            assert!(Instant::now() < until, "the proxy's threads are still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -113,13 +113,19 @@ x_optin = "x_optin"
 labelled_by = "labelled_by"
 # A field of AboutLibraries' notices (bazel/android/notices.py).
 organisationUrl = "organisationUrl"
-# The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
-POM_LICENCE_NAME = "POM_LICENCE_NAME"
-POM_LICENCE_URL = "POM_LICENCE_URL"
 # KVM's flag, misspelled in the kernel's own header (crates/emu-kvm/src/x86.rs).
 KVM_CPUID_FLAG_SIGNIFCANT_INDEX = "KVM_CPUID_FLAG_SIGNIFCANT_INDEX"
 
 [default.extend-words]
+# simee's own x86-64 CPU (crates/emu-x86*): DAA and AAS, the decimal adjustments; ENTERD and SETP, as iced-x86 names
+# the forms; the interrupt stack table (IST) of a 64-bit TSS; MXCSR's underflow flag UE; `CMOVcc` cut in two.
+daa = "daa"
+aas = "aas"
+enterd = "enterd"
+setp = "setp"
+ist = "ist"
+ue = "ue"
+cmo = "cmo"
 # mek (tinkworks/mek), the CI service whose checks mek/pull-request.js describes.
 mek = "mek"
 # AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.

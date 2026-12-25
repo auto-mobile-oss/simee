@@ -62,6 +62,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
             .chain(graphics.then(|| fixed_goldfish_pipe_ssdt(GOLDFISH_PIPE_BASE as u32, GOLDFISH_PIPE_SIZE as u32, GOLDFISH_PIPE_GSI)))
             .collect(),
         console: std::mem::replace(&mut cfg.console, Box::new(std::io::sink())),
+        clock: cfg.clock.clone(),
     };
     let verbose = cfg.launched.is_some();
     let mut drawn = Drawn::default();

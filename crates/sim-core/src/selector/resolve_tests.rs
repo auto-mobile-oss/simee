@@ -793,6 +793,27 @@ fn an_ios_tap_on_a_label_goes_to_the_switch_it_labels() {
     assert_eq!(look.node.role, sim_a11y::Role::Text);
 }
 
+/// iOS 27.2's Settings, Display & Text Size: the row is the switch, and over its text is a button of
+/// the same label that a tap does nothing on (#4855).
+#[test]
+fn an_ios_tap_on_text_inside_a_switch_goes_to_the_switch() {
+    let row = |inner: &str, label: &str| {
+        let mut switch = ios_node("switch", "Show Borders", [20, 100, 360, 52], &["click"], vec![]);
+        switch["checked"] = json!(false);
+        switch["children"] = json!([ios_node(inner, label, [36, 112, 120, 28], &["click"], vec![])]);
+        ios_frame(vec![switch])
+    };
+    let f = row("button", "Show Borders");
+    for selector in [json!({"text": "Show Borders"}), json!({"text": "Show Borders", "selectionStrategy": "first"})] {
+        let tap = find(&f, selector, Intent::Tap).expect("found");
+        assert_eq!((tap.node.role, tap.tap_point(&f)), (sim_a11y::Role::Switch, Ok((200, 126))));
+    }
+    // A button in the row with a name of its own is what a tap on it means.
+    let f = row("button", "Learn More");
+    let other = find(&f, json!({"text": "Learn More"}), Intent::Tap).expect("found");
+    assert_eq!(other.node.role, sim_a11y::Role::Button);
+}
+
 #[test]
 fn an_ios_label_beside_a_labeled_switch_or_a_plain_label_stays_where_it_is() {
     // The switch names itself: the text is only text.
