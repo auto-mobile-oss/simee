@@ -1,0 +1,48 @@
+{
+  "spec": {
+    "id": "platform-callback-last-generated",
+    "requires": {
+      "platform": ["clipboard"]
+    },
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "data": {
+      "note": ""
+    },
+    "root": {
+      "type": "button",
+      "label": "Copy",
+      "onTap": [
+        {
+          "type": "setData",
+          "path": "/data/note",
+          "value": {
+            "generate": "id"
+          }
+        },
+        {
+          "type": "platform",
+          "call": "clipboard.copy",
+          "args": {
+            "text": {
+              "value": "copied"
+            }
+          },
+          "onSuccess": [
+            {
+              "type": "setData",
+              "path": "/data/note",
+              "value": {
+                "lastGenerated": true
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.onTap[1].onSuccess[0]"
+}
