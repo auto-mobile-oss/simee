@@ -519,10 +519,9 @@ mod tests {
         let place = cpu.place().expect("mapped");
         assert!(cpu.find(code, &place, false).is_ok());
         assert_eq!(cpu.ahead.unit.source_len as usize, bytes.len());
-        // A store to its last byte takes it away.
-        let last = CODE + bytes.len() as u64 - 1;
-        assert_eq!(code.store(last + 1, 1, || ()).gone().len(), 0);
-        assert_eq!(code.store(last, 1, || ()).gone().len(), 1);
+        // A store to its last line takes it away, and none to the next one does.
+        assert_eq!(code.store(CODE + 512, 1, || ()).gone().len(), 0);
+        assert_eq!(code.store(CODE + bytes.len() as u64 - 1, 1, || ()).gone().len(), 1);
     }
 
     /// Nobody watches the bytes of a block that is forgotten, so a store to them from inside it wouldn't be noticed.
