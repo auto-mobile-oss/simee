@@ -12,6 +12,7 @@ use crate::access::{
     RAX, RCX, RDI, RDX, RSI, address, by, check_port, linear, low, mask, misaligned, next_rip, probe, read, read_linear, set_low, write,
     write_linear,
 };
+use crate::turn::DR7_ENABLED;
 use crate::{Env, Ran, Step, alu};
 
 const PAGE: u64 = 4096;
@@ -79,8 +80,9 @@ fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Resu
         s.rip = next_rip(s, insn);
         return Ok(Step::Next);
     }
-    // With TF on, every iteration ends in a trap (SDM 20.3.1.4), which is the caller's to raise.
-    let single = s.rflags & rflags::TF != 0;
+    // With TF on, every iteration ends in a trap (SDM 20.3.1.4), which is the caller's to raise; and one that
+    // meets a data breakpoint does.
+    let single = s.rflags & rflags::TF != 0 || s.dr[7] & DR7_ENABLED != 0;
     if !single && let Some(done) = many(s, env, e) {
         advance(s, e, done);
         return Ok(ended(s, insn, e));
