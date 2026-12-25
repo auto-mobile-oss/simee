@@ -13,6 +13,7 @@
 //!
 //! "SDM" is Intel's manual (325462-093) and "APM" AMD's (40332 revision 4.08).
 
+pub mod accesses;
 pub mod campaign;
 pub mod case;
 pub mod compare;

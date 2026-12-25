@@ -172,6 +172,15 @@ impl Case {
         out
     }
 
+    /// What a data page holds at `at` before the case runs; `None` where there is none.
+    pub fn byte(&self, at: u64) -> Option<u8> {
+        let brought = self.memory.iter().rev().find_map(|(from, bytes)| {
+            let offset = usize::try_from(at.wrapping_sub(*from)).ok()?;
+            bytes.get(offset).copied()
+        });
+        brought.or_else(|| layout::Page::at(at).map(|(n, page)| page.initial(n)[(at - page.linear) as usize]))
+    }
+
     /// The address after the last byte of code.
     pub fn end(&self) -> u64 {
         self.at + self.code.len() as u64

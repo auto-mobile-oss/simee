@@ -4,7 +4,7 @@ use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::FileExt;
 
-use kvm_bindings::{CpuId, KVM_CPUID_FLAG_SIGNIFCANT_INDEX, Msrs};
+use kvm_bindings::{CpuId, KVM_CPUID_FLAG_SIGNIFCANT_INDEX, KVM_VCPUEVENT_VALID_SHADOW, Msrs};
 use kvm_bindings::{kvm_cpuid_entry2, kvm_debugregs, kvm_dtable, kvm_fpu, kvm_msr_entry, kvm_regs, kvm_segment, kvm_vcpu_events};
 use kvm_ioctls::VcpuExit;
 
@@ -219,14 +219,18 @@ impl Vcpu {
     ///
     /// After an exit that KVM completes on the next run (a port or device access), call
     /// [`Vcpu::complete`] first: the completion would otherwise land in the new state.
-    pub fn set_registers(&self, r: &Registers) -> Result<()> {
+    pub fn set_registers(&mut self, r: &Registers) -> Result<()> {
         let mut s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
         [s.es, s.cs, s.ss, s.ds, s.fs, s.gs] = r.seg.map(to_kvm);
         (s.ldt, s.tr) = (to_kvm(r.ldt), to_kvm(r.tr));
         (s.gdt, s.idt) = (dtable(r.gdt), dtable(r.idt));
         (s.cr0, s.cr2, s.cr3, s.cr4, s.cr8, s.efer) = (r.cr0, r.cr2, r.cr3, r.cr4, r.cr8, r.efer);
         s.interrupt_bitmap = [0; 4];
-        self.fd.set_vcpu_events(&kvm_vcpu_events::default()).map_err(kvm_err("KVM_SET_VCPU_EVENTS"))?;
+        // Without the flag KVM keeps the hold on interrupts of an `sti` or `mov ss` that ran last.
+        let events = kvm_vcpu_events { flags: KVM_VCPUEVENT_VALID_SHADOW, ..Default::default() };
+        self.fd.set_vcpu_events(&events).map_err(kvm_err("KVM_SET_VCPU_EVENTS"))?;
+        // Without a local APIC in the kernel, KVM takes CR8 from here at each run (the KVM API's section 5).
+        self.fd.get_kvm_run().cr8 = r.cr8;
         self.fd.set_sregs(&s).map_err(kvm_err("KVM_SET_SREGS"))?;
         let entries: Vec<kvm_msr_entry> =
             MSRS.iter().zip(r.msrs).map(|(&index, data)| kvm_msr_entry { index, data, ..Default::default() }).collect();
@@ -258,12 +262,15 @@ impl Vcpu {
         done
     }
 
-    /// The vCPU's counters, or `None` on a kernel without them (before 5.14).
+    /// The vCPU's counters, or `None` on a kernel without them (before 5.14). Any other failure is an error.
     pub fn counters(&self) -> Result<Option<CounterFile>> {
         // SAFETY: `KVM_GET_STATS_FD` takes no argument and touches no memory of ours.
         let fd = unsafe { libc::ioctl(self.fd.as_raw_fd(), KVM_GET_STATS_FD) };
         if fd < 0 {
-            return Ok(None);
+            let err = std::io::Error::last_os_error();
+            // What an ioctl a vCPU doesn't know answers.
+            let unknown = matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOTTY));
+            return if unknown { Ok(None) } else { Err(Error::Kvm { call: "KVM_GET_STATS_FD", err }) };
         }
         // SAFETY: the kernel just made this descriptor for us and nothing else owns it.
         let file = unsafe { File::from_raw_fd(fd) };
