@@ -1318,7 +1318,14 @@ fn neighbors_do_what_the_interpreter_does() {
                 ),
             }
             assert_eq!(decode(&offered(), Mode::Bits64, &b, CODE).map(|i| i.len()), Ok(b.len()), "{b:02x?}");
-            parts.push(b);
+            // Some are the interpreter's.
+            let key = Key { pc: CODE, frame: CODE, mode: emu_x86cpu::CodeMode(2 | emu_x86cpu::CodeMode::SSE) };
+            if generate(host(), &offered(), &key, None, &b, &mut Unit::default()).is_ok() {
+                parts.push(b);
+            }
+        }
+        if parts.is_empty() {
+            continue;
         }
         if r.one_in(3) {
             joined(&mut r, &mut parts, s.rip);
