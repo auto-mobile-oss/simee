@@ -693,6 +693,7 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
@@ -1216,6 +1217,26 @@ const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK_POLL: Duration = Duration::from_millis(50);
 /// A press at least this long asks for something else (Siri, the power-off slider).
 const LONG_PRESS: Duration = Duration::from_millis(400);
+
+/// How long after a home press a launch or an opened link waits. SpringBoard acts on a press while the home screen is
+/// in front (back to its first page) some time after it, and an app launched before then ends up
+/// behind it: lost 6 of 6 times up to 0.1 s after the press, 1 of 3 at 0.2 s, never from 0.35 s on
+/// (iOS 27.2, #4978). Over an app the press is not late, but telling costs as much as the wait.
+const HOME_SETTLE: Duration = Duration::from_millis(500);
+/// When each device's home button was last pressed by this process.
+static HOME_PRESSES: std::sync::Mutex<std::collections::BTreeMap<String, Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What is left at `now` of the wait after a home press at `pressed`.
+fn home_settle_left(pressed: Option<Instant>, now: Instant) -> Duration {
+    pressed.map_or(Duration::ZERO, |at| HOME_SETTLE.saturating_sub(now.saturating_duration_since(at)))
+}
+
+/// Waits until SpringBoard has acted on this process's last home press on `udid`.
+fn settle_home_press(udid: &str) {
+    let pressed = HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(udid);
+    std::thread::sleep(home_settle_left(pressed, Instant::now()));
+}
 
 /// Whether pressing `button` for `hold` locks an unlocked device.
 fn locks_screen(button: Button, hold: Option<Duration>) -> bool {
@@ -2437,6 +2458,7 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     }
     let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    settle_home_press(&d.udid());
     d.open_url(url).map_err(err)?;
     // Only `route: app` knows which app to wait for; `auto` answers `app: null` at once.
     let wait_for = if let Route::App(bundle) = route { Some(bundle) } else { None };
@@ -3315,6 +3337,13 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 let until = Instant::now() + LOCK_LIMIT;
                 while lock_state(input, udid) == Some(0) && Instant::now() < until {
                     sleep(LOCK_POLL);
+                }
+            }
+            if button == Button::Home && result.is_ok() {
+                HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(udid.to_owned(), Instant::now());
+                // The next call's process won't know of this press.
+                if !crate::holds_across_calls() {
+                    settle_home_press(udid);
                 }
             }
             null(result.map(|_| ()))
@@ -7793,6 +7822,22 @@ mod tests {
             assert_eq!(super::button_hold(Button::Home, f), Duration::from_millis(80), "{f:?}: unmeasured, as before");
         }
         assert!(super::BUTTON_HOLD <= Duration::from_millis(20));
+    }
+
+    /// A launch or a link right after a home press waits for what is left of the settle, once (#4978).
+    #[test]
+    fn a_launch_waits_out_a_home_press_and_nothing_else() {
+        let now = std::time::Instant::now();
+        let ago = |ms| now.checked_sub(Duration::from_millis(ms));
+        assert_eq!(super::home_settle_left(None, now), Duration::ZERO, "no press");
+        assert_eq!(super::home_settle_left(Some(now), now), super::HOME_SETTLE);
+        assert_eq!(super::home_settle_left(ago(100), now), super::HOME_SETTLE - Duration::from_millis(100));
+        assert_eq!(super::home_settle_left(ago(3000), now), Duration::ZERO, "long done");
+        let udid = "a-launch-waits-out-a-home-press";
+        super::HOME_PRESSES.lock().expect("presses").insert(udid.to_owned(), now);
+        super::settle_home_press(udid);
+        assert!(now.elapsed() >= super::HOME_SETTLE);
+        assert!(super::HOME_PRESSES.lock().expect("presses").get(udid).is_none(), "waited for once");
     }
 
     /// A `UISwitch` ignores a touch that begins and ends within one display frame.
