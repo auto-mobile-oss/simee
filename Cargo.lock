@@ -3831,6 +3831,14 @@ dependencies = [
 [[package]]
 name = "simee-emu-x86diff"
 version = "0.5.1"
+dependencies = [
+ "simee-emu-hvf",
+ "simee-emu-kvm",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86interp",
+ "simee-emu-x86walk",
+]
 
 [[package]]
 name = "simee-emu-x86gen"
