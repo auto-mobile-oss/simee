@@ -1,0 +1,74 @@
+name: x86 tsc
+
+# This lane's branch only: whether a guest on simee's own CPU keeps its TSC while the host's clock is slewed. Never merged.
+on:
+  push:
+    branches: ['x86-tsc/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-tsc-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  IMAGE: google_apis/x86_64-36_r07.zip
+  KERNEL_SHA256: 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86
+
+jobs:
+  slew:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'; cat /sys/devices/system/clocksource/clocksource0/current_clocksource; systemctl is-active chrony systemd-timesyncd || true
+      - name: The seam's tests with translated code
+        run: cargo test --locked -p simee-emu-vmm --lib -- on_any_host soft_x86
+      - name: Fetch the kernel
+        run: python3 -I scripts/ci/fetch-sysimg-file.py "$IMAGE" x86_64/kernel-ranchu "$KERNEL_SHA256" "$RUNNER_TEMP/kernel-ranchu"
+      - name: Build with the fix and without
+        run: |
+          cargo build --locked --release -p simee-emu-vmm --example x86_boot
+          cp target/release/examples/x86_boot fixed
+          python3 -I - <<'P'
+          p = 'crates/emu-vmm/src/hv/x86.rs'
+          s = open(p).read()
+          a = "            Hypervisor::Soft(hv) => hv.board_time(),\n"
+          assert s.count(a) == 1
+          open(p, 'w').write(s.replace("            #[cfg(any(hv_kvm_x86, test))]\n" + a, ""))
+          P
+          git diff --stat
+          cargo build --locked --release -p simee-emu-vmm --example x86_boot
+          cp target/release/examples/x86_boot before
+      - name: Boot with the host's clock as it is, and 1 percent fast
+        run: |
+          cat > tick.py <<'P'
+          import ctypes, struct, sys
+          # struct timex on x86-64 (adjtimex(2)): modes at 0, tick at 88. ADJ_TICK is 0x4000.
+          buf = ctypes.create_string_buffer(256)
+          struct.pack_into("I", buf, 0, 0x4000)
+          struct.pack_into("q", buf, 88, int(sys.argv[1]))
+          if ctypes.CDLL(None, use_errno=True).adjtimex(buf) < 0:
+              sys.exit(f"adjtimex: errno {ctypes.get_errno()}")
+          P
+          sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
+          for tick in 10000 10100; do
+            sudo python3 -I tick.py "$tick"
+            for cpus in 1 4; do
+              for emu in before fixed; do
+                log="$emu-$cpus-$tick.log"
+                # It waits for the kernel to give up the TSC, or the time is over.
+                EMU_X86_CPU=soft "./$emu" "$RUNNER_TEMP/kernel-ranchu" --cpus "$cpus" --timeout 60 --expect 'simee-x86-boot-ok' --expect 'as unstable' > "$log" 2>&1 || true
+                grep -q simee-x86-boot-ok "$log" || { echo "$log: it didn't boot"; tail -20 "$log"; }
+                echo "== $emu, $cpus vCPUs, tick $tick: $(grep -c 'as unstable' "$log" || true) times unstable"
+                grep -aE 'unstable|skew|cs_nsec|wd_nsec|Switched to clocksource' "$log" | cut -c1-200 || true
+              done
+            done
+          done
+          sudo python3 -I tick.py 10000
