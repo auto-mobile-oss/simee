@@ -2,7 +2,7 @@
 //! differences here are neither engine's mistake. Each rule names its case narrowly, so that nothing else
 //! hides behind it, and the report counts how often each was used.
 
-use emu_x86cpu::vector::{AC, BR, GP, NP, PF, SS, TS};
+use emu_x86cpu::vector::{AC, BR, DB, GP, NP, PF, SS, TS};
 use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
 
 use crate::case::{Case, NAMES};
@@ -76,15 +76,17 @@ fn amd_differs(case: &Case, insn: &Insn) -> Option<&'static str> {
     let is_prefix = |b: &&u8| matches!(**b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
     let prefixes = bytes.iter().take_while(is_prefix).count();
     let (prefixes, rest) = bytes.split_at(prefixes);
+    let rex = rest.first().copied().filter(|b| case.mode == Mode::Bits64 && b & 0xf0 == 0x40);
+    let opcode = &rest[usize::from(rex.is_some())..];
     match insn.op() {
         // Intel forces near branches to 64 bits; AMD honors 66H and truncates RIP to 16.
         _ if case.mode == Mode::Bits64 && prefixes.contains(&0x66) && insn.ends_block() && group(insn) == Group::Integer => {
             Some("a near branch with a 66 prefix in 64-bit mode")
         }
         // PREFETCH and PREFETCHW take memory only; a reserved NOP to Intel.
-        Op::Reservednop if rest.starts_with(&[0x0f, 0x0d]) => Some("0F 0D with a register is #UD"),
+        Op::Reservednop if opcode.starts_with(&[0x0f, 0x0d]) => Some("0F 0D with a register is #UD"),
         // NOP is XCHG with rAX, which REX.B makes another register's.
-        Op::Pause if rest.first().is_some_and(|b| b & 0xf1 == 0x41) => Some("F3 90 with REX.B exchanges"),
+        Op::Pause if rex.is_some_and(|b| b & 1 != 0) => Some("F3 90 with REX.B exchanges"),
         Op::Loope | Op::Loopne if prefixes.iter().any(|p| matches!(p, 0xf2 | 0xf3)) => Some("LOOPE and LOOPNE with a repeat prefix"),
         // With a 16-bit operand size it still reads 32 bits.
         Op::Movsxd if matches!(insn.operand(0), Some(Operand::Reg(r)) if r.size() == 2) => Some("MOVSXD to 16 bits reads 32"),
@@ -97,16 +99,18 @@ fn amd_differs(case: &Case, insn: &Insn) -> Option<&'static str> {
 /// Faults of the instruction that both engines stopped at.
 fn amd_faults_differently(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
-    let fault = |v: &u8| [SS, GP, PF].contains(v);
-    if first.rip != second.rip || !fault(a) || !fault(b) {
+    if first.rip != second.rip {
         return None;
     }
+    // A trap between two iterations (TF) shows them as a fault does.
+    let between = |v: &u8| [DB, SS, GP, PF].contains(v);
     let only = |what: &str| differences.iter().all(|d| d.what == what);
     match insn.op() {
         // Intel restores EFLAGS (SDM 2B, REP); AMD leaves those of the last iteration done.
-        Op::Cmpsb | Op::Cmpsw | Op::Cmpsd | Op::Cmpsq | Op::Scasb | Op::Scasw | Op::Scasd | Op::Scasq if only("flags") => {
-            Some("the flags after a repeated compare that faulted")
+        Op::Cmpsb | Op::Cmpsw | Op::Cmpsd | Op::Cmpsq | Op::Scasb | Op::Scasw | Op::Scasd | Op::Scasq if between(a) && only("flags") => {
+            Some("the flags halfway through a repeated compare")
         }
+        _ if [a, b].iter().any(|v| ![SS, GP, PF].contains(v)) => None,
         Op::Call if only("end") => Some("which of a call's faults comes first"),
         Op::Cmpxchg16b if only("end") => Some("which of cmpxchg16b's faults comes first"),
         // An offset that isn't canonical is #GP before the base is added, which may make it so.
@@ -183,12 +187,13 @@ mod tests {
         // ret, with 66 and without, and in 32-bit code
         assert!(why("64 user code=66c3", (14, 14), rsp) && !why("64 user code=c3", (14, 14), rsp));
         assert!(!why("32 user code=66c3", (14, 14), rsp));
+        assert!(why("64 user code=480f0dc1", (6, 3), same));
         assert!(why("64 user code=0f0dc1", (6, 3), same) && !why("64 user code=0f1ec1", (6, 3), same));
         assert!(why("64 user code=f34190", (3, 3), rsp) && !why("64 user code=f390", (3, 3), rsp));
         assert!(why("64 user code=f3e010", (3, 3), rsp) && !why("64 user code=e010", (3, 3), rsp));
         // repne scasb that faulted, and one that ran
         assert!(why("64 user code=f2ae", (14, 14), flags) && !why("64 user code=f2ae", (3, 3), flags));
-        assert!(!why("64 user code=f2ae", (14, 14), rsp));
+        assert!(why("64 user code=f2ae", (1, 1), flags) && !why("64 user code=f2ae", (14, 14), rsp));
         // mov al, fs:[rax] and ds:[rax]
         assert!(why("64 user code=648a00 rax=7ffffffffffffff", (13, 14), same));
         assert!(!why("64 user code=8a00 rax=7ffffffffffffff", (13, 14), same));
