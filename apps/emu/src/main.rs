@@ -640,7 +640,12 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     #[cfg(soft)]
     if let Some(board) = &mut plan.x86_board {
         match software::x86_board(opts.accel) {
-            Ok(picked) => *board = picked,
+            Ok((picked, needs)) => {
+                *board = picked;
+                if let Some(needs) = needs {
+                    eprintln!("emu: note: this AVD can't boot here yet: {needs}");
+                }
+            }
             Err(why) => no_board = Some(why),
         }
     }
@@ -669,7 +674,8 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
 
 /// What can boot a guest, for the hosts that can't.
 #[cfg(not(boots))]
-const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux";
+const NO_BOOT: &str =
+    "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM, or in QEMU without it)";
 /// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
 #[cfg(all(not(boots), target_os = "macos"))]
 const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";

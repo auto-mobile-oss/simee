@@ -90,7 +90,8 @@ options:
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
-                    and init is asked to start its console shell there (androidboot.console)
+                    and init is asked to start its console shell there (androidboot.console).
+                    On x86_64 Linux only the output is shown: stdin isn't sent to the guest
   -shell-serial stdio
                     the same as -shell; stock's other devices (tcp:..., fdpair:...) are refused
   -read-only        keep every disk write in memory (several instances per AVD)

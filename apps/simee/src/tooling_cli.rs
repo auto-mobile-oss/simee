@@ -1650,21 +1650,39 @@ mod tests {
         assert_eq!(run[0].1["accept_android_sdk_license"], true);
     }
 
-    /// The environment is the whole process's, so this test runs itself again with the variable set.
-    #[test]
-    fn setup_accepts_the_license_by_variable_for_the_run_alone() {
-        const CHILD: &str = "SIMEE_TEST_SETUP_LICENSE_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            return assert_only_the_run_accepts(&android_setup_calls(false, None));
-        }
-        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args(["--exact", "tooling_cli::tests::setup_accepts_the_license_by_variable_for_the_run_alone", "--nocapture"])
-            .env(CHILD, "1")
-            .env("SIMEE_ACCEPT_ANDROID_SDK_LICENSE", "1")
-            .output()
-            .expect("run the child");
+    const LICENSE_CHILD: &str = "SIMEE_TEST_SETUP_LICENSE_CHILD";
+
+    /// Runs this module's `test` again in a process of its own, whose environment has the license
+    /// variable as `accepted`, or not at all: the environment is the whole process's.
+    fn in_a_child(test: &str, accepted: Option<&str>) {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        child.args(["--exact", &format!("tooling_cli::tests::{test}"), "--nocapture"]).env(LICENSE_CHILD, "1");
+        match accepted {
+            Some(value) => child.env("SIMEE_ACCEPT_ANDROID_SDK_LICENSE", value),
+            None => child.env_remove("SIMEE_ACCEPT_ANDROID_SDK_LICENSE"),
+        };
+        let out = child.output().expect("run the child");
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn setup_accepts_the_license_by_variable_for_the_run_alone() {
+        if std::env::var_os(LICENSE_CHILD).is_none() {
+            return in_a_child("setup_accepts_the_license_by_variable_for_the_run_alone", Some("1"));
+        }
+        assert_only_the_run_accepts(&android_setup_calls(false, None));
+    }
+
+    /// A yes to the plan is no yes to the license.
+    #[test]
+    fn setup_accepts_no_license_without_the_flag_or_the_variable() {
+        if std::env::var_os(LICENSE_CHILD).is_none() {
+            return in_a_child("setup_accepts_no_license_without_the_flag_or_the_variable", None);
+        }
+        let calls = android_setup_calls(false, None);
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|(_, p)| p.get("accept_android_sdk_license").is_none()), "{calls:?}");
     }
 
     #[test]

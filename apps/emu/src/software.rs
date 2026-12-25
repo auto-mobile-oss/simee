@@ -94,15 +94,18 @@ pub fn needs_qemu(accel: Option<bool>) -> bool {
     board_here(accel) != Ok(Pick::Native)
 }
 
-/// What a boot with `-accel` would put the guest on, for `-dry-run`; the error is the boot's own.
-pub fn x86_board(accel: Option<bool>) -> std::result::Result<instance::X86Board, String> {
-    if board_here(accel)? == Pick::Native {
-        return Ok(instance::X86Board::Native);
-    }
-    // As `board` asks, except that a QEMU that isn't there yet doesn't end a dry run.
-    let usable = if accel == Some(false) { Ok(()) } else { find_qemu().map_or_else(kvm_device, |q| kvm(&q)) };
+/// What a boot with `-accel` would put the guest on, for `-dry-run`, and what that boot still needs:
+/// a QEMU that isn't there yet doesn't end a dry run. The error is the boot's own.
+pub fn x86_board(accel: Option<bool>) -> std::result::Result<(instance::X86Board, Option<String>), String> {
+    let Pick::Qemu(why) = board_here(accel)? else { return Ok((instance::X86Board::Native, None)) };
+    let qemu = usable_qemu(&why);
+    let usable = match &qemu {
+        _ if accel == Some(false) => Ok(()),
+        Ok((path, _)) => kvm(path),
+        Err(_) => kvm_device(),
+    };
     let (cpu, _) = pick_accel(accel, usable).map_err(|e| e.to_string())?;
-    Ok(instance::X86Board::Qemu { kvm: cpu == Accel::Kvm })
+    Ok((instance::X86Board::Qemu { kvm: cpu == Accel::Kvm }, qemu.err()))
 }
 
 /// What runs the guest, ready to start.
@@ -188,6 +191,11 @@ fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time:
         match out.reason {
             emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {
                 emu_vmm::teardown_step(None, opts.verbose);
+                // The guest boots again in its natural orientation, and logs a rotation only
+                // when it next makes one.
+                if let Some(display) = &inst.display {
+                    display.set_rotation(sim_core::rotation::Rotation::Deg0);
+                }
                 inst.booted.store(false, Ordering::Release);
                 cfg = inst.machine_config(opts, launched)?;
             }
