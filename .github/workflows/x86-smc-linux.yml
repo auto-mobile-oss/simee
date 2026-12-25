@@ -1,0 +1,100 @@
+name: x86 code that changes, in Linux
+
+# Lane branches only: scripts/qemu/tcg-coherence.c (does a guest ever run or read what a mapping used to hold?) in a real
+# Linux guest, an SDK image's kernel with an initramfs, on simee's own x86-64 CPU (#4838). KVM runs it too: what fails
+# there is the program's mistake. Dropped before a pull request.
+#
+# `[long]` in the pushed commit's message runs each test for 30 s instead, on several runners at once, as they have
+# different CPUs. The tables: gh run view <run> -R auto-mobile-oss/simee --log | grep -A60 '=== TABLE'
+on:
+  push:
+    branches: [work/x86-smc-linux, work/x86-smc]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-smc-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      arms: ${{ steps.arms.outputs.arms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - id: arms
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ $MESSAGE == *'[long]'* ]]; then
+            arms=$(jq -nc '[range(1; 7) | {name: "long \(.)", seconds: 30, arms: "soft:1 soft:2 soft:4"}]')
+          else
+            arms=$(jq -nc '[
+              {name: "kvm", arms: "kvm:1 kvm:2"},
+              {name: "soft", arms: "soft:1 soft:2 soft:4"},
+              {name: "interpreter", arms: "interpreter:1 interpreter:2"},
+              {name: "both ways", arms: "check100:1 check100:2"}
+            ] | map(. + {seconds: 3})')
+          fi
+          echo "arms=$arms" >> "$GITHUB_OUTPUT"
+      - name: The guest
+        run: |
+          mkdir -p bin
+          gcc -O2 -Wall -static -o bin/tcg-coherence scripts/qemu/tcg-coherence.c -lpthread
+          gcc -O2 -Wall -static -o bin/init scripts/qemu/coherence-init.c
+          python3 -I .github/x86-smc-linux.py pack bin/initramfs bin/init bin/tcg-coherence
+          cpio -tv < bin/initramfs
+          bin/tcg-coherence 0.3
+      - name: The machine
+        run: |
+          cargo build --locked --profile dist -p simee-emu-vmm --example x86_boot
+          cp target/dist/examples/x86_boot bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-smc-linux-bin
+          path: bin/
+          retention-days: 3
+
+  guest:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.build.outputs.arms) }}
+    name: ${{ matrix.run.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: x86-smc-linux-bin
+          path: bin
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - name: Run
+        env:
+          ARMS: ${{ matrix.run.arms }}
+          SECONDS_EACH: ${{ matrix.run.seconds }}
+        run: |
+          chmod +x bin/x86_boot
+          read -ra arms <<< "$ARMS"
+          python3 -I .github/x86-smc-linux.py run bin/x86_boot "$RUNNER_TEMP/kernel-ranchu" bin/initramfs --seconds "$SECONDS_EACH" "${arms[@]}"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-smc-linux ${{ matrix.run.name }}
+          path: out/
+          if-no-files-found: ignore
