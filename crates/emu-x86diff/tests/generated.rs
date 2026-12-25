@@ -13,6 +13,7 @@ use emu_x86cpu::{CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Model, Op, decode};
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step};
+use emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
 use emu_x86walk::tlb::entry;
 use emu_x86walk::{Access, Memory as _, Operation, Outcome as Walk, Page, physical, walk};
 use simee_emu_x86diff::campaign::{self, Plan};
@@ -20,10 +21,9 @@ use simee_emu_x86diff::case::Case;
 use simee_emu_x86diff::engine::Engine;
 use simee_emu_x86diff::forms::Group;
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
-use simee_emu_x86diff::layout::{self, FILL, PAGE, Ram};
+use simee_emu_x86diff::layout::{self, PAGE, Ram};
 use simee_emu_x86diff::leeway;
 use simee_emu_x86diff::outcome::{End, Outcome, Slot};
-use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory};
 
 struct Physical(Arc<GuestRam>);
 
@@ -331,8 +331,8 @@ impl Engine for Generated {
     }
 }
 
-#[test]
-fn generated_code_agrees_with_the_cpu() {
+/// Compares `cases` of each integer form, and prints the report.
+fn compare(cases: u64) {
     if let Err(e) = Kvm::new() {
         assert!(std::env::var_os("EMU_X86DIFF_NEEDS_KVM").is_none(), "{e}");
         eprintln!("skipped: {e}");
@@ -343,7 +343,6 @@ fn generated_code_agrees_with_the_cpu() {
     assert_eq!((o.end, o.gpr[0], o.gpr[4]), (End::Vector { vector: 3, code: None, address: None }, 3, 0x47f8));
     assert_eq!(o.writes, [(0x47f8, vec![3, 0, 0, 0, 0, 0, 0, 0])]);
 
-    let cases = std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let plan = Plan { modes: vec![Mode::Bits64], groups: vec![Group::Integer], cases, threads, ..Plan::default() };
     let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
@@ -354,4 +353,15 @@ fn generated_code_agrees_with_the_cpu() {
     println!("{}\n{report}\n{skipped} of {} cases not compared", host_cpu(), report.cases);
     assert!(report.failures.is_empty());
     assert!(report.cases - skipped > report.cases / 4, "most cases weren't compared");
+}
+
+#[test]
+fn generated_code_agrees_with_the_cpu() {
+    compare(std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100));
+}
+
+#[test]
+#[ignore = "a longer comparison, whose report says how fast it goes"]
+fn speed_of_a_long_comparison() {
+    compare(2_000);
 }

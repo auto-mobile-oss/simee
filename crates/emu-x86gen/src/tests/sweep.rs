@@ -71,7 +71,7 @@ fn every_block_keeps_the_rules() {
 
 /// docs/research/x86-coverage/executed.tsv has every form an Android 36 guest executed and how often.
 #[test]
-fn most_of_what_a_guest_executes_is_translated() {
+pub(super) fn most_of_what_a_guest_executes_is_translated() {
     let table = include_str!("../../../../docs/research/x86-coverage/executed.tsv");
     let mut taken: BTreeMap<String, bool> = BTreeMap::new();
     every(|bytes| {
