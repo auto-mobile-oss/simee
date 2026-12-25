@@ -17,6 +17,8 @@ use crate::apps::Adb;
 const DUMP: &str = "uiautomator dump --compressed /dev/tty";
 /// How long one dump gets; a loaded guest takes several seconds.
 const DUMP_LIMIT: Duration = Duration::from_secs(30);
+/// What a stock read's other commands (`wm`, `dumpsys`) get beside its dump.
+const AROUND_DUMP: Duration = Duration::from_secs(10);
 /// How often a dump that failed the way an animating screen makes it fail is tried again.
 const ATTEMPTS: usize = 3;
 /// What uiautomator prints when the window is changing under it.
@@ -113,10 +115,23 @@ impl Adb {
     /// time. An animating screen is tried again as [`Adb::a11y_tree`] does; a dump the system
     /// killed because another UiAutomation client holds the connection says so.
     pub fn stock_read(&self) -> Result<(Printed, Duration), String> {
+        self.stock_read_within(None)
+    }
+
+    /// [`Adb::stock_read`] whose dumps get at most `limit` in all, however many tries that is (#4913):
+    /// a moving screen otherwise takes three tries of about 11 s to fail.
+    pub fn stock_read_within(&self, limit: Option<Duration>) -> Result<(Printed, Duration), String> {
         let mut last = String::new();
-        for _ in 0..ATTEMPTS {
+        let began = Instant::now();
+        for attempt in 0..ATTEMPTS {
+            let left = limit.map(|l| l.saturating_sub(began.elapsed()));
+            if attempt > 0 && left.is_some_and(|l| l.is_zero()) {
+                break;
+            }
             let start = Instant::now();
-            let (_, text) = self.run(&["exec-out", uiautomator_wire::READ], DUMP_LIMIT)?;
+            let bounded = left.map(uiautomator_wire::read_within);
+            let read = bounded.as_deref().unwrap_or(uiautomator_wire::READ);
+            let (_, text) = self.run(&["exec-out", read], DUMP_LIMIT.max(left.unwrap_or_default() + AROUND_DUMP))?;
             let took = start.elapsed();
             let printed = uiautomator_wire::split_read(&text);
             if printed.xml.contains("<hierarchy") {
@@ -130,6 +145,13 @@ impl Adb {
             if !TRANSIENT.iter().any(|t| text.contains(t)) {
                 break;
             }
+        }
+        if let Some(limit) = limit.filter(|l| began.elapsed() >= *l) {
+            return Err(format!(
+                "uiautomator couldn't dump the screen within `stock_timeout_ms` ({} ms): it waits for the screen to be still, and starting it takes \
+                 1 to 2 s. The native backend (`backend: auto` or `native`) reads a moving screen",
+                limit.as_millis()
+            ));
         }
         // Each such dump waits 10 s for the screen to be still.
         let moving = if last.contains(TRANSIENT[1]) {
@@ -223,6 +245,23 @@ cat "$d/answer-$n"
         assert!(err.contains("(ERROR: could not get idle state.): something on it keeps moving"), "{err}");
         assert_eq!(std::fs::read_to_string(dir.join("calls")).expect("calls").lines().count(), ATTEMPTS, "each try is made");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_stock_read_given_a_limit_has_the_device_end_the_dump_and_says_so() {
+        let moving = "611.19 2076.66\nPhysical size: 720x1280\nPhysical density: 320\n";
+        let (dir, adb) = rig("limit", &[&format!("{moving}ERROR: could not get idle state.\n")]);
+        let err = adb.stock_read_within(Some(Duration::from_millis(1))).expect_err("no dump");
+        assert!(err.contains("within `stock_timeout_ms` (1 ms)"), "{err}");
+        let calls = calls(&dir);
+        assert_eq!(calls.len(), 1, "no second try once the limit is over: {calls:?}");
+        assert!(calls[0].contains("echo timeout 0.001) uiautomator dump /dev/tty"), "{calls:?}");
+        let _ = std::fs::remove_dir_all(dir);
+        // Time left: the next try gets what remains, and a still screen is read as ever.
+        let (dir, adb) = rig("limit-ok", &[&format!("{moving}ERROR: could not get idle state.\n"), READ_SETTINGS]);
+        let (printed, _) = adb.stock_read_within(Some(Duration::from_secs(60))).expect("read");
+        assert_eq!(printed.size, Some((720, 1280)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
