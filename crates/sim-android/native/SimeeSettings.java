@@ -80,7 +80,7 @@
 //
 // And `app_ops` and `notification_policy`'s native path (#2472): a system service's own shell
 // command or dump, as `cmd <service>` and `dumpsys <service>` run them, with no shell:
-//   {"v","op":"svc","call":"shell"|"dump","service":"appops"|"notification"|"package","args":[..]}
+//   {"v","op":"svc","call":"shell"|"dump","service":"appops"|"notification"|"package"|..,"args":[..]}
 // calls the service's IBinder.shellCommand (`cmd appops get|set`, `cmd notification
 // allow_listener|disallow_listener|allow_dnd|disallow_dnd`, `cmd package grant|revoke`: `appops` and
 // `pm` are `cmd` themselves) or IBinder.dump (`dumpsys notification`, `dumpsys package`) with the

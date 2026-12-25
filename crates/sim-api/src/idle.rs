@@ -241,8 +241,12 @@ pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device,
         (
             |_: &mut JankPicked| crate::tasks::native_agent(d, android).map(|a| a.adb),
             |picked: &mut JankPicked, adb: Adb| {
-                let limit = timeout.min(adb.deadlines.query);
-                adb.agent_request(&|| sim_android::settings_agent::local_dex(android), &json!({"op": "ping"}), limit)?;
+                // The clock runs from here, less the time the agent takes to start.
+                let (now, mut starting) = (Instant::now(), Duration::ZERO);
+                let dex = || sim_android::settings_agent::local_dex(android);
+                let ready = adb.settings_agent_ready(&dex, timeout.min(adb.deadlines.query), &mut starting);
+                picked.begun = Some(now + starting);
+                ready?;
                 let agent = DeviceAgent { adb, android };
                 jank_setup(picked, &agent, p, timeout)?;
                 (picked.adb, picked.native) = (Some(agent.adb), true);

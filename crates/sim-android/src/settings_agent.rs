@@ -54,6 +54,8 @@ const START_LIMIT: Duration = Duration::from_secs(20);
 /// How long a stopped agent gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
+/// The least time an exchange's `adb forward` gets.
+const FORWARD_LEAST: Duration = Duration::from_secs(1);
 /// The lowest API the agent runs on: the provider's DELETE_ and LIST_ calls are Android 11's.
 pub const MIN_API: u32 = 30;
 
@@ -244,6 +246,31 @@ pub(crate) fn exchange(
     }
 }
 
+/// [`Adb::settings_agent_ready`] over a ping's `send`. An agent answers a ping whatever its version,
+/// so its answer's `version` says whether to replace it.
+fn ready(
+    send: &mut dyn FnMut() -> Result<Option<Vec<u8>>, String>,
+    start: &mut dyn FnMut() -> Result<(), String>,
+    stop: &mut dyn FnMut() -> Result<(), String>,
+    starting: &mut Duration,
+) -> Result<(), String> {
+    let mut start = || {
+        let begun = Instant::now();
+        let started = start();
+        *starting += begun.elapsed();
+        started
+    };
+    let current = |reply: &Value| reply.get("version").and_then(Value::as_str) == Some(version().as_str());
+    if current(&exchange(send, &mut start, stop, true)?) {
+        return Ok(());
+    }
+    stop().and_then(|()| start()).map_err(|e| format!("{START_FAILED}{e}"))?;
+    if current(&exchange(send, &mut start, stop, true)?) {
+        return Ok(());
+    }
+    Err(format!("{START_FAILED}another version of it still answers"))
+}
+
 impl Adb {
     /// One exchange with the guest socket `name`: `request` written, the reply read until the
     /// guest closes. `None` when nothing listens there (nothing reached the guest). Over simee's
@@ -256,7 +283,10 @@ impl Adb {
                 Err(e) => return Err(e.message()),
             }
         }
-        let port = self.forward_abstract(name)?;
+        let begun = Instant::now();
+        // A forward stopped halfway may be left on the host, so a short `limit` still gives it a moment.
+        let port = self.forward_abstract_within(name, limit.max(FORWARD_LEAST))?;
+        let limit = limit.saturating_sub(begun.elapsed()).max(Duration::from_millis(1));
         let ran = (|| -> std::io::Result<Vec<u8>> {
             let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
             stream.set_write_timeout(Some(limit))?;
@@ -295,6 +325,23 @@ impl Adb {
         let fields = request.as_object_mut().ok_or("an agent request is an object")?;
         fields.insert("v".into(), json!(version()));
         self.agent_line(local_dex, &format!("{request}\n"), limit, repeatable)
+    }
+
+    /// Has this version of the agent serving, started or replaced when it isn't, and adds the time
+    /// that took to `starting`, whether or not it worked. `limit` is for its answer, not its start.
+    pub fn settings_agent_ready(
+        &self,
+        local_dex: &dyn Fn() -> Result<PathBuf, String>,
+        limit: Duration,
+        starting: &mut Duration,
+    ) -> Result<(), String> {
+        let line = format!("{}\n", json!({"op": "ping", "v": version()}));
+        ready(
+            &mut || self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit),
+            &mut || self.settings_agent_start(local_dex).map(drop),
+            &mut || self.settings_agent_stop().map(drop),
+            starting,
+        )
     }
 
     /// [`agent_request`](Self::agent_request)'s line: the agent started on demand, and a start that
@@ -469,6 +516,39 @@ mod tests {
             assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "`{service} {verb}` isn't served");
         }
+    }
+
+    /// #4556: a ping is answered by any version, so an old agent is replaced before the caller's clock runs.
+    #[test]
+    fn an_agent_is_ready_once_this_version_answers_and_its_start_is_timed() {
+        let answer = |v: &str| Some(json!({"ok": true, "version": v}).to_string());
+        let run = |replies: Vec<Option<String>>, start_fails: bool| {
+            let mut replies = replies.into_iter();
+            let (mut starts, mut stops, mut starting) = (0, 0, Duration::ZERO);
+            let out = ready(
+                &mut || Ok(replies.next().expect("a scripted reply").map(|r| format!("{r}\n").into_bytes())),
+                &mut || {
+                    starts += 1;
+                    std::thread::sleep(Duration::from_millis(2));
+                    if start_fails { Err("no d8".to_owned()) } else { Ok(()) }
+                },
+                &mut || {
+                    stops += 1;
+                    Ok(())
+                },
+                &mut starting,
+            );
+            (out, starts, stops, starting >= Duration::from_millis(2))
+        };
+        assert_eq!(run(vec![answer(&version())], false), (Ok(()), 0, 0, false));
+        assert_eq!(run(vec![None, answer(&version())], false), (Ok(()), 1, 0, true), "none served");
+        assert_eq!(run(vec![answer("old"), answer(&version())], false), (Ok(()), 1, 1, true), "replaced");
+        for replies in [vec![None], vec![answer("old")]] {
+            let (out, _, _, timed) = run(replies, true);
+            assert!(nothing_ran(&out.expect_err("no start")) && timed);
+        }
+        let (out, starts, ..) = run(vec![answer("old"), answer("old")], false);
+        assert!(nothing_ran(&out.expect_err("still old")) && starts == 1);
     }
 
     /// A scripted guest socket: the replies it gives in order ([`DROP`] for a connection that

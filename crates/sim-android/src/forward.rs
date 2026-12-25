@@ -64,11 +64,16 @@ impl Adb {
     /// `adb forward tcp:0 localabstract:<name>`: a host port adb picks, reaching the device's
     /// abstract socket `name`; returns the port (`remove_forward` takes it down).
     pub fn forward_abstract(&self, name: &str) -> Result<u16, String> {
+        self.forward_abstract_within(name, self.deadlines.query)
+    }
+
+    /// [`Self::forward_abstract`] with at most `limit` (and never more than the query deadline).
+    pub(crate) fn forward_abstract_within(&self, name: &str, limit: std::time::Duration) -> Result<u16, String> {
         if !abstract_name_ok(name) {
             return Err(format!("`{name}` isn't an abstract socket name adb forward takes (letters, digits, `.`, `_`, `-`)"));
         }
         let target = format!("localabstract:{name}");
-        match self.run(&["forward", "tcp:0", &target], self.deadlines.query)? {
+        match self.run(&["forward", "tcp:0", &target], limit.min(self.deadlines.query))? {
             (true, text) => picked_port(&text).ok_or_else(|| format!("adb forward tcp:0 {target} printed no port: {}", text.trim())),
             (false, text) => Err(failure("adb forward", &text)),
         }
