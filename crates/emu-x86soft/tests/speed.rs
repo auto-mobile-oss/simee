@@ -219,12 +219,12 @@ fn speed_of_what_a_kernel_does() {
         }),
         // Nothing has the page. The load keeps a piece of a 2 MiB page in the TLBs, as a kernel's own data does.
         ("invlpg and a load from a large page", |a| {
-            a.mov(rax, qword_ptr(0x20_0000))?;
+            a.mov(rbx, qword_ptr(0x20_0000))?;
             a.invlpg(byte_ptr(0x5000))
         }),
         // 128 MiB further: a filter by the low bits of a large page's number takes the two for one.
         ("invlpg 64 large pages from one that is loaded from", |a| {
-            a.mov(rax, qword_ptr(0x20_0000))?;
+            a.mov(rbx, qword_ptr(0x20_0000))?;
             a.invlpg(byte_ptr(0x820_0000))
         }),
         ("iretq to where it is, with its frame", |a| {
