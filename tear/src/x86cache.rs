@@ -386,10 +386,6 @@ impl Code for Memory {
         }
     }
 
-    fn read(&self, _: u32, _: &mut [u8]) {
-        unreachable!("nothing is copied");
-    }
-
     fn patch(&self, p: Patch) {
         self.truth.look(false);
         if self.keep.get() { self.kept.set(Some(p)) } else { self.store(p) }
