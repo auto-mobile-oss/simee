@@ -524,7 +524,7 @@ fn unmasked_sse_and_x87_exceptions_are_the_guests() {
 }
 
 fn unmasked_exceptions(mut rig: Rig) {
-    let sse = rig.simple(USER, code!("divss xmm1, xmm2", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let sse = rig.simple(USER, code!("mov byte ptr gs:[{C}], 1", "divss xmm1, xmm2", "call qword ptr gs:[{S}]"; C = area::COMPUTED, S = area::stub::INTERPRET));
     let x87 = rig.simple(USER, code!("call qword ptr gs:[{X87}]", "fld1", "fldz", "fdivp st(1), st", "fwait", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET, X87 = area::stub::X87));
     let set = |rig: &mut Rig, mxcsr: u32, fcw: u16, cr4: u64| {
         fill(&mut rig.area, 0);

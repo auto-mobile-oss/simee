@@ -15,7 +15,14 @@ rust() {
   done
 }
 tests() {
-  RUSTFLAGS="-A unexpected_cfgs" CARGO_TARGET_DIR=target/lab cargo test --no-fail-fast --locked --release -p simee-emu-x86run -p simee-emu-x86gen -p simee-emu-x86soft 2>&1 | grep "test result\|FAILED\|failed\|panicked\|error"
+  # The same tests on the crates as they were, on the prototype but with MXCSR always stored, and on the prototype.
+  for flags in "--cfg lab_before" "--cfg lab_always" ""; do
+    echo "## tests with RUSTFLAGS=$flags"
+    RUSTFLAGS="$flags -A unexpected_cfgs" CARGO_TARGET_DIR="target/lab${flags//[^a-z]/}" cargo test --no-fail-fast --locked --release -p simee-emu-x86run 2>&1 |
+      grep "test result\|FAILED\|panicked\|^error\|^LAB\|left:\|right:" | cut -c1-1500 || true
+  done
+  RUSTFLAGS="-A unexpected_cfgs" CARGO_TARGET_DIR=target/lab cargo test --no-fail-fast --locked --release -p simee-emu-x86gen -p simee-emu-x86soft 2>&1 |
+    grep "test result\|FAILED\|panicked\|^error" | cut -c1-600 || true
 }
 kernel() {
   python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu \
@@ -93,6 +100,9 @@ RS
   echo "x86_64-unknown-linux-gnu: $(objdump -d "$RUNNER_TEMP/hard.o" | grep -c '%xmm' || true) lines with xmm; calls out:"; nm -u "$RUNNER_TEMP/hard.o"
   rustc -O --edition 2024 --crate-type lib --emit obj -C panic=abort -C target-feature=-sse,-sse2,+soft-float -o "$RUNNER_TEMP/none.o" "$RUNNER_TEMP/soft.rs" 2>&1 | head -12 || true
 }
-rust
 tests
+if grep -q GenuineIntel /proc/cpuinfo; then
+  bench vector
+  rust
+fi
 # Done, in run 51777280185: soft; kernel; reach "$(find target/dist/deps -name 'kernel-*' -type f -executable | head -1)"

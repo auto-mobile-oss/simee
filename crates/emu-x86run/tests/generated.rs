@@ -820,7 +820,13 @@ fn compare(
     for (n, (a, b)) in got.state.gpr.iter().zip(expect.state.gpr).enumerate() {
         assert_eq!(*a, b, "register {n}: {a:#x}, not {b:#x}\n{}", show());
     }
-    assert_eq!(known(&got.state), known(&expect.state), "{}", show());
+    let (a, b) = (known(&got.state), known(&expect.state));
+    if a != b {
+        let bytes: Vec<String> =
+            (0..a.fpu.0.len()).filter(|&i| a.fpu.0[i] != b.fpu.0[i]).map(|i| format!("{i}:{:02x}/{:02x}", a.fpu.0[i], b.fpu.0[i])).collect();
+        eprintln!("LAB differs: fpu bytes got/expected {bytes:?}, mxcsr at the start {:#x}, fault {:?}\nLAB {}", start.fpu.mxcsr(), got.fault, show().replace('\n', " | "));
+    }
+    assert!(a == b, "the state");
     let (a, b) = (data(&cpu.world.ram), data(&other.ram));
     let wrong: BTreeSet<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
     assert!(wrong.is_empty(), "memory at {wrong:x?}\n{}", show());

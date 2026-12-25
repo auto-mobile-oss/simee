@@ -825,7 +825,7 @@ impl Area {
         self.put(own::FLAGS, ax.into());
         self.learn_calls();
         self.obey(memory);
-        self.put(area::COMPUTED, 0);
+        self.put(area::COMPUTED, cfg!(lab_always).into());
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
     }
 
@@ -842,7 +842,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
-        self.put(area::COMPUTED, 0);
+        self.put(area::COMPUTED, cfg!(lab_always).into());
         Some(self.go(code, memory, blocks, code.address(entry), false, simee_x86run_enter))
     }
 
