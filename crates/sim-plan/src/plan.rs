@@ -26,10 +26,11 @@ pub mod cond;
 pub mod include;
 pub mod map;
 pub mod run;
+mod typed;
 
 pub use cond::{DeviceFacts, Guard, When};
 pub use include::{FsLoader, Loader, MAX_INCLUDE_DEPTH};
-pub use map::{Call, MappedStep, Resolve, Section, Space, Target};
+pub use map::{Call, MappedStep, Resolve, Section, Shown, Space, Target};
 
 /// The most steps and devices a plan may have. A plan is data from outside; these keep one file
 /// from making validation or mapping allocate without bound.
@@ -220,7 +221,25 @@ struct ProbeParams {
     steps: Option<Vec<Node>>,
 }
 
+fn unmark_nodes(nodes: &mut [Node]) {
+    for n in nodes {
+        n.value = std::mem::take(&mut n.value)
+            .into_iter()
+            .map(|(mut k, mut v)| {
+                typed::unmark(&mut k);
+                typed::unmark_value(&mut v);
+                (k, v)
+            })
+            .collect();
+    }
+}
+
 impl ProbeStep {
+    fn unmark(&mut self) {
+        let params = self.params.as_mut().and_then(|p| p.steps.as_mut());
+        params.into_iter().chain(&mut self.steps).for_each(|s| unmark_nodes(s));
+    }
+
     fn into_nested(self) -> Vec<Node> {
         self.params.and_then(|p| p.steps).or(self.steps).unwrap_or_default()
     }
@@ -247,7 +266,21 @@ const STEP_KEYS: &[&str] = &[
 impl Plan {
     /// Parse and validate a plan file.
     pub fn parse(yaml: &str) -> Result<Plan, PlanError> {
-        let raw: Raw = read_yaml(yaml).map_err(|e| {
+        // A bare `${name}` inside `{...}` or `[...]` is no YAML: read the plan with its braces out of
+        // the way (#5124). A plan that can't be read that way either gets the first reading's error.
+        let read = match read_yaml::<Raw>(yaml) {
+            Err(e) => match typed::mark(yaml).and_then(|marked| Some((read_yaml::<Raw>(&marked).ok()?, marked))) {
+                Some((mut raw, marked)) => {
+                    raw.unmark();
+                    let mut nested = read_yaml::<Probe>(&marked).map(|p| p.steps).unwrap_or_default();
+                    nested.iter_mut().for_each(ProbeStep::unmark);
+                    return raw.finish(nested);
+                }
+                None => Err(e),
+            },
+            read => read,
+        };
+        let raw = read.map_err(|e| {
             let (line, column) = e.location().map_or((0, 0), |l| (l.line() as u32, l.column() as u32));
             invalid(Pos { line, column }, strip_position(&e.to_string()))
         })?;
@@ -286,6 +319,16 @@ fn strip_position(s: &str) -> String {
 }
 
 impl Raw {
+    /// Put the placeholders of a plan read from [`typed::mark`]'s text back.
+    fn unmark(&mut self) {
+        typed::unmark(&mut self.name.value);
+        self.description.iter_mut().for_each(typed::unmark);
+        self.secret_parameters.iter_mut().for_each(typed::unmark);
+        self.requires.iter_mut().for_each(|r| typed::unmark_value(&mut r.value));
+        self.devices.iter_mut().flat_map(|d| &mut d.value).for_each(|d| typed::unmark_value(&mut d.value));
+        unmark_nodes(&mut self.steps.value);
+    }
+
     fn finish(self, nested: Vec<ProbeStep>) -> Result<Plan, PlanError> {
         let at = Pos::of(&self.name);
         if self.name.value.trim().is_empty() {

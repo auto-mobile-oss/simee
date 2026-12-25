@@ -581,20 +581,21 @@ fn expectations_wait_for_absence_and_for_text() {
     let (clock, log) = fixtures();
     let mut port = FakePort::new(&clock, &log);
     assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
-    let waits: Vec<(Value, bool)> = port
+    let shown = |text: &str, exact: bool| Some(Shown { text: text.into(), exact });
+    let waits: Vec<(Value, bool, Option<Shown>)> = port
         .resolved
         .iter()
         .filter_map(|r| match r {
-            Resolve::Wait { selector, gone, .. } => Some((Value::Object(selector.clone()), *gone)),
+            Resolve::Wait { selector, gone, shown, .. } => Some((Value::Object(selector.clone()), *gone, shown.clone())),
             _ => None,
         })
         .collect();
     assert_eq!(
         waits,
         [
-            (json!({"text": "Loading"}), true),
-            (json!({"testTag": "n", "text": "3", "match": "exact"}), false),
-            (json!({"text": "item", "match": "contains"}), false)
+            (json!({"text": "Loading"}), true, None),
+            (json!({"testTag": "n"}), false, shown("3", true)),
+            (json!({}), false, shown("item", false))
         ]
     );
     for bad in [

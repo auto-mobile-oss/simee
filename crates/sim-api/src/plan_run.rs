@@ -48,9 +48,10 @@ use sim_core::selector as lookup;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
 use sim_core::selector::{Intent, Query, stable_tap};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
-use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
+use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Step, Target};
 
 use crate::act_around::Found;
+use crate::by_selector::{self, Goal, SWIPE_TRAVEL, pick};
 use crate::methods::Session;
 use crate::params::str_param;
 
@@ -499,6 +500,19 @@ pub(crate) fn execute(
     execute_on(dispatch, state, perf, device_id, device, owner, req, &mut SystemClock(Instant::now()))
 }
 
+/// Whether a step, or one in its section, turns the device to an orientation by name.
+fn names_orientation(s: &Step) -> bool {
+    (s.tool == "rotate" && s.params.contains_key("orientation")) || s.nested.iter().any(names_orientation)
+}
+
+/// Whether the main display of an `observe` frame is wider than high before it is turned (#5121): a
+/// tablet's or a car's. A frame that can't say reads as a phone's.
+fn built_landscape(frame: &Value) -> bool {
+    let Some((_, _, w, h)) = screen_of(frame) else { return false };
+    let turned = frame["displays"][0]["rotation"].as_u64().is_some_and(|r| r % 2 == 1);
+    if turned { h > w } else { w > h }
+}
+
 /// [`execute`] with the clock `waitFor` polls by, so a test needs no real waiting.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_on(
@@ -512,7 +526,12 @@ pub(crate) fn execute_on(
     wait_clock: &mut dyn Clock,
 ) -> Result<Value, String> {
     let platform = dispatch.platform();
-    let steps = req.plan.map_for(Target { platform, ..Target::default() }).map_err(|e| format!("plan: {e}"))?;
+    let mut plan = req.plan.clone();
+    plan.fill_typed(&req.params);
+    // Only a plan that names an Android orientation needs to know which way the device is built.
+    let turns = platform == Some(PlanPlatform::Android) && plan.steps.iter().any(names_orientation);
+    let landscape_natural = turns && dispatch.call("observe", device).is_ok_and(|f| built_landscape(&f));
+    let steps = plan.map_for(Target { platform, landscape_natural }).map_err(|e| format!("plan: {e}"))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut t = table();
@@ -834,6 +853,31 @@ impl Port<'_> {
         }
     }
 
+    /// Reads the screen until `query` has a point to press, for `search_ms` (0: one look), and answers
+    /// the last read with what it gave. A selector that can't be used, or that names several where it
+    /// asked for one, won't change by waiting.
+    fn look(&mut self, query: &Query, goal: Goal, search_ms: u64) -> Result<(Value, PressPoint), PortError> {
+        let start = self.clock.now_ms();
+        loop {
+            let frame = self.observe_within(None, "looking for the element")?;
+            let typed = frame_of(&frame)?;
+            let settled = match pick(&typed, query, goal) {
+                Ok(found) => found.tap_point(&typed).is_ok(),
+                Err(e) => matches!(e, lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. }),
+            };
+            let spent = self.clock.now_ms().saturating_sub(start);
+            if settled || spent >= search_ms {
+                let point = tap_point(&frame, query, goal);
+                return Ok((frame, point));
+            }
+            if self.watch.poll() {
+                self.stopped_wait = true;
+                return Err(PortError::Interrupted(format!("canceled while looking for the element{}", self.sent.earlier())));
+            }
+            self.clock.sleep_ms(by_selector::POLL_MS.min(search_ms - spent));
+        }
+    }
+
     /// The step's selector as a query, `exact` applied; a key it doesn't know, or one `exact` has no
     /// answer to, fails the step.
     fn query(&self, selector: &Map<String, Value>) -> Result<Query, PortError> {
@@ -896,6 +940,10 @@ impl Port<'_> {
 /// An `observe` answer as the typed frame the resolver reads.
 fn frame_of(frame: &Value) -> Result<ObserveFrame, PortError> {
     ObserveFrame::from_value(frame).map_err(PortError::Failed)
+}
+
+fn way_of(direction: &str) -> Result<Direction, PortError> {
+    Direction::parse(direction).ok_or_else(|| PortError::Failed(format!("`direction` is up, down, left or right, not `{direction}`")))
 }
 
 /// Why a lookup failed: nothing matched (the step names its selector), or the selector or its
@@ -969,7 +1017,7 @@ impl StepPort for Port<'_> {
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
         match resolve {
-            Resolve::Element { selector, checked: Some(on), .. } => {
+            Resolve::Element { selector, checked: Some(on), search_ms, .. } => {
                 // `tap` reads the toggle, taps it only when it is in the other state and checks that it flipped.
                 self.query(selector)?;
                 if self.exact {
@@ -979,10 +1027,11 @@ impl StepPort for Port<'_> {
                 }
                 args.insert("selector".into(), Value::Object(selector.clone()));
                 args.insert("ensure_checked".into(), json!(on));
+                args.insert("search_ms".into(), json!(search_ms));
                 self.target = None;
                 Ok(())
             }
-            Resolve::Element { selector, stable, retry, checked: None, field } => {
+            Resolve::Element { selector, stable, retry, checked: None, field, search_ms } => {
                 let query = self.query(selector)?;
                 // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
                 // only: elsewhere the tap goes as it would without them.
@@ -994,12 +1043,12 @@ impl StepPort for Port<'_> {
                     args.insert("retry_if_no_change".into(), json!(true));
                 }
                 self.target = None;
-                let frame = self.observe_within(None, "looking for the element")?;
+                let goal = if *field { Goal::Field } else { Goal::Tap };
+                let (frame, point) = self.look(&query, goal, *search_ms)?;
                 if stable {
                     return self.stable_point(selector, &query, &frame_of(&frame)?, args);
                 }
-                let goal = if *field { Goal::Field } else { Goal::Tap };
-                let (x, y) = tap_point(&frame, &query, goal)
+                let (x, y) = point
                     .map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?
                     .ok_or_else(|| not_found(selector))?;
                 args.insert("x".into(), json!(x));
@@ -1010,8 +1059,8 @@ impl StepPort for Port<'_> {
                 }
                 Ok(())
             }
-            Resolve::Wait { selector, timeout_ms, gone } => {
-                let query = self.query(selector)?;
+            Resolve::Wait { selector, timeout_ms, gone, shown } => {
+                let query = if shown.is_some() && selector.is_empty() { None } else { Some(self.query(selector)?) };
                 let start = self.clock.now_ms();
                 loop {
                     if self.watch.poll() {
@@ -1025,7 +1074,13 @@ impl StepPort for Port<'_> {
                     let frame = frame_of(&frame)?;
                     // A read without the app's elements doesn't show that this one is gone (#5111).
                     let unread = frame.unread().filter(|_| *gone);
-                    match lookup::resolve(&frame, &query, Intent::Inspect) {
+                    let there = match (shown, &query) {
+                        (Some(s), q) => lookup::shows(&frame, q.as_ref(), &s.text, s.exact)
+                            .and_then(|yes| if yes { Ok(()) } else { Err(lookup::Error::NotFound) }),
+                        (None, Some(q)) => lookup::resolve(&frame, q, Intent::Inspect).map(drop),
+                        (None, None) => Err(lookup::Error::NotFound),
+                    };
+                    match there {
                         Ok(_) if !gone => return Ok(()),
                         Err(lookup::Error::NotFound) if *gone && unread.is_none() => return Ok(()),
                         // Several matches are still there, whichever is meant.
@@ -1048,7 +1103,18 @@ impl StepPort for Port<'_> {
                                 Value::Object(selector.clone())
                             )));
                         }
-                        return Err(PortError::Failed(format!("{} within {timeout_ms} ms", no_match(selector))));
+                        let missing = match shown {
+                            None => no_match(selector),
+                            Some(s) => {
+                                let of = if selector.is_empty() {
+                                    "nothing on screen".to_owned()
+                                } else {
+                                    format!("no element of {}", Value::Object(selector.clone()))
+                                };
+                                format!("{of} shows {}{:?}", if s.exact { "exactly " } else { "" }, s.text)
+                            }
+                        };
+                        return Err(PortError::Failed(format!("{missing} within {timeout_ms} ms")));
                     }
                     self.clock.sleep_ms(POLL_MS);
                 }
@@ -1086,17 +1152,24 @@ impl StepPort for Port<'_> {
                 }
                 Ok(())
             }
-            Resolve::Gesture { direction, container, .. } => {
-                let container = container.as_ref().map(|sel| self.query(sel).map(|q| (sel, q))).transpose()?;
-                let frame = self.observe_within(None, "looking for the container")?;
-                let rect = match container {
-                    Some((sel, query)) => {
-                        let b = lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect).map_err(|e| lookup_error(sel, &e))?.bounds;
-                        (i64::from(b.x), i64::from(b.y), i64::from(b.width), i64::from(b.height))
-                    }
-                    None => screen_of(&frame).ok_or_else(|| PortError::Failed("the observe frame has no display size".into()))?,
+            // AutoMobile's `getSwipeWithinBounds` across the container, or its auto target (#5123).
+            Resolve::Gesture { direction, container, screen, .. } => {
+                let way = way_of(direction)?;
+                let query = container.as_ref().map(|sel| self.query(sel)).transpose()?;
+                let frame = frame_of(&self.observe_within(None, "looking for the container")?)?;
+                let area = if *screen && query.is_none() {
+                    scroll_search::screen_area(&frame)
+                } else {
+                    scroll_search::pick_container(&frame, way, query.as_ref(), None)
                 };
-                fill_gesture(args, direction, rect)
+                let area = area.map_err(|e| match container {
+                    Some(sel) => lookup_error(sel, &e),
+                    None => PortError::Failed(e.to_string()),
+                })?;
+                let m = scroll_search::plan_move(area, way, SWIPE_TRAVEL);
+                // The method's own parameters are written once it is known ([`gesture_args`]).
+                args.insert("gesture".into(), json!({"x": m.x, "y": m.y, "dx": m.dx, "dy": m.dy}));
+                Ok(())
             }
         }
     }
@@ -1163,11 +1236,11 @@ impl Port<'_> {
     /// [`StepPort::search`]'s work: the step's answer, and `swipes` set to what was sent even when
     /// the search fails, so the record shows what was tried.
     fn searching(&mut self, method: &str, resolve: &Resolve, swipes: &mut u32) -> Result<Value, PortError> {
-        let Resolve::Gesture { direction, container, look_for: Some(look_for), max_swipes, max_time_ms, max_unchanged } = resolve else {
+        let Resolve::Gesture { direction, container, look_for: Some(look_for), max_swipes, max_time_ms, max_unchanged, .. } = resolve
+        else {
             return Err(PortError::Failed("a search needs a gesture with `lookFor`".into()));
         };
-        let way = Direction::parse(direction)
-            .ok_or_else(|| PortError::Failed(format!("`direction` is up, down, left or right, not `{direction}`")))?;
+        let way = way_of(direction)?;
         let target = self.query(look_for)?;
         let container = container.as_ref().map(|sel| self.query(sel)).transpose()?;
         let default = Limits::default();
@@ -1334,11 +1407,14 @@ fn not_found(selector: &Map<String, Value>) -> PortError {
 /// x, y, width, height in pixels.
 type Rect = (i64, i64, i64, i64);
 
+/// Where to press; `None` when no element matches, `Err` why one that does can't be pressed.
+type PressPoint = Result<Option<(i64, i64)>, String>;
+
 /// Where a `tap` on the element `query` names presses (`None`: no element matches). That is the
 /// center of the node's clickable owner, or on Android its visible part, off the keyboard and any
 /// window over it (`sim_a11y::android_press`, #4460); a node nothing of which shows is an `Err`
 /// naming what covers it.
-fn tap_point(frame: &Value, query: &Query, goal: Goal) -> Result<Option<(i64, i64)>, String> {
+fn tap_point(frame: &Value, query: &Query, goal: Goal) -> PressPoint {
     let frame = ObserveFrame::from_value(frame)?;
     match pick(&frame, query, goal) {
         Ok(found) => found.tap_point(&frame).map(Some),
@@ -1350,21 +1426,6 @@ fn tap_point(frame: &Value, query: &Query, goal: Goal) -> Result<Option<(i64, i6
 fn screen_of(frame: &Value) -> Option<Rect> {
     let d = frame.get("displays")?.as_array()?.first()?;
     Some((0, 0, d.get("width")?.as_i64()?, d.get("height")?.as_i64()?))
-}
-
-/// A swipe's finger or a scroll's content moves `direction` over a third of `rect`, about its
-/// center. The executor fills before it knows the method, so the geometry goes in `gesture`
-/// (`x`, `y`, `dx`, `dy`) and [`gesture_args`] turns it into the method's own parameters.
-fn fill_gesture(args: &mut Map<String, Value>, direction: &str, (x, y, w, h): Rect) -> Result<(), PortError> {
-    let (ux, uy) = match direction {
-        "up" => (0, -1),
-        "down" => (0, 1),
-        "left" => (-1, 0),
-        "right" => (1, 0),
-        other => return Err(PortError::Failed(format!("`direction` is up, down, left or right, not `{other}`"))),
-    };
-    args.insert("gesture".into(), json!({"x": x + w / 2, "y": y + h / 2, "dx": ux * w / 3, "dy": uy * h / 3}));
-    Ok(())
 }
 
 /// `swipe`'s `x1, y1, x2, y2` (the finger moves by `dx, dy` about the center) or `scroll`'s

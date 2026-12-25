@@ -201,7 +201,7 @@ fn plan_run_wait_for_polls_until_the_timeout_and_a_swipe_fills_its_geometry() {
     let swipe = f.calls.iter().find(|(m, _)| m == "swipe").expect("swipe").1.clone();
     assert_eq!(
         (swipe["x1"].as_i64(), swipe["y1"].as_i64(), swipe["x2"].as_i64(), swipe["y2"].as_i64()),
-        (Some(500), Some(1333), Some(500), Some(667))
+        (Some(500), Some(1800), Some(500), Some(200))
     );
 
     let miss = "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: Nope\n      timeout: 300\n";
@@ -2189,4 +2189,76 @@ fn an_app_that_never_shows_does_not_fail_its_launch() {
     let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
     assert_eq!(rec["status"], "passed", "{rec}");
     assert!((5000..8000).contains(&clock.0), "bounded: {} ms", clock.0);
+}
+
+#[test]
+fn a_tap_waits_for_an_element_that_shows_a_moment_later() {
+    // #5122: the screen before the last step's change has no Save.
+    let mut empty = save_at(200, false);
+    empty["windows"][0]["root"]["children"] = json!([]);
+    for (yaml, passes) in [(PLAIN, true), ("name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    searchUntil: {duration: 200}\n", false)] {
+        let mut frames = vec![empty.clone(); 5];
+        frames.push(save_at(200, false));
+        let mut f = Shots::new(frames);
+        let rec = holding(&mut f, if passes { "tap_waits" } else { "tap_gives_up" }, yaml);
+        assert_eq!((rec["status"] == "passed", f.sent("tap").len()), (passes, usize::from(passes)), "{rec}");
+    }
+    // `tap` does its own looking for a toggle.
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    holding(&mut f, "toggle_waits", "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    ensureChecked: true\n");
+    assert_eq!(f.sent("tap")[0]["search_ms"], json!(1500));
+}
+
+#[test]
+fn a_swipe_crosses_the_list_it_moves_or_the_screen_when_told() {
+    // #5123: a list in the lower half, which the screen's center is not in.
+    let mut frame = save_at(200, false);
+    let list = json!({"key": "list", "role": "list", "bounds": {"x": 0, "y": 1200, "width": 1000, "height": 500}, "actions": [],
+        "native": {"class": "androidx.recyclerview.widget.RecyclerView", "flags": ["scrollable", "enabled", "visible_to_user"]}, "children": []});
+    frame["windows"][0]["root"]["children"].as_array_mut().expect("children").push(list);
+    let ends = |run: &str, extra: &str| {
+        let mut f = Shots::new(vec![frame.clone()]);
+        let rec = holding(&mut f, run, &format!("name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n{extra}"));
+        assert_eq!(rec["status"], "passed", "{rec}");
+        let s = f.sent("swipe")[0].clone();
+        (s["x1"].as_i64(), s["y1"].as_i64(), s["y2"].as_i64())
+    };
+    assert_eq!(ends("swipe_list", ""), (Some(500), Some(1650), Some(1250)), "80% of the list");
+    let screen = ends("swipe_screen", "    autoTarget: false\n");
+    assert!(screen.1 > Some(1700) && screen.2 < Some(400), "{screen:?}");
+}
+
+#[test]
+fn rotate_asks_which_way_the_device_is_built() {
+    // #5121: portrait is a quarter turn of a tablet built landscape, whichever way it is held now.
+    let yaml = "name: s\nsteps:\n  - tool: rotate\n    orientation: portrait\n";
+    for (w, h, turned, side) in [(1000, 2000, 0, 0), (2000, 1000, 1, 0), (2000, 1000, 0, 1), (1000, 2000, 1, 1)] {
+        let mut frame = save_at(200, false);
+        (frame["displays"][0]["width"], frame["displays"][0]["height"]) = (json!(w), json!(h));
+        frame["displays"][0]["rotation"] = json!(turned);
+        let mut f = Shots::new(vec![frame]);
+        holding(&mut f, &format!("rotate_{w}_{turned}"), yaml);
+        assert_eq!(f.sent("rotate")[0]["user_rotation"], json!(side), "{w}x{h} turned {turned}");
+    }
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    holding(&mut f, "no_rotate", PLAIN);
+    assert_eq!(f.observes, 1, "a plan that turns nothing reads nothing more");
+}
+
+#[test]
+fn an_expected_text_is_the_one_shown_in_its_case() {
+    // #5120: the button shows "Save".
+    for (kind, text, passes) in
+        [("textEquals", "Save", true), ("textEquals", "SAVE", false), ("textContains", "sav", true), ("textContains", "Saved", false)]
+    {
+        let yaml = format!(
+            "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    expectations:\n      - type: {kind}\n        text: {text}\n        timeoutMs: 200\n"
+        );
+        let rec = holding(
+            &mut Shots::new(vec![save_at(200, false)]),
+            &format!("shown_{}_{}", kind.to_lowercase(), text.len() + usize::from(passes)),
+            &yaml,
+        );
+        assert_eq!(rec["status"] == "passed", passes, "{kind} {text}: {rec}");
+    }
 }

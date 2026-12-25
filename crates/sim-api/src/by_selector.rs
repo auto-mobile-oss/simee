@@ -42,7 +42,7 @@ const PARAMS: [&str; 9] =
 /// The longest `search_ms` (AutoMobile's `searchUntil.duration`).
 const MAX_SEARCH_MS: u64 = 12_000;
 /// Pause between two looks for an element.
-const POLL_MS: u64 = 100;
+pub(crate) const POLL_MS: u64 = 100;
 /// The waits between the reads that judge `ensure_checked` after the tap (AutoMobile's
 /// `ENSURE_CHECKED_POLL_BACKOFF_MS`).
 const CHECKED_POLLS_MS: [u64; 4] = [50, 100, 200, 400];
@@ -54,7 +54,7 @@ const FOCUS_MS: u64 = 3_000;
 /// How long a search's swipe takes: slow, so the list doesn't fling past the element.
 const SEARCH_SWIPE_MS: u64 = 600;
 /// How much of the container one swipe covers.
-const SWIPE_TRAVEL: f64 = 0.8;
+pub(crate) const SWIPE_TRAVEL: f64 = 0.8;
 
 fn given<'a>(p: &'a Value, key: &str) -> Option<&'a Value> {
     p.get(key).filter(|v| !v.is_null())

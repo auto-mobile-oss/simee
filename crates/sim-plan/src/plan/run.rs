@@ -47,7 +47,7 @@ use std::collections::VecDeque;
 use sim_core::broker::requirement::Requirement;
 
 use super::cond::{DeviceFacts, Guard, When, check_requirement};
-use super::{Call, MappedStep, Resolve};
+use super::{Call, MappedStep, Resolve, Shown};
 
 /// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
 /// `observe`'s `waitFor`, which it runs an expectation through.
@@ -794,11 +794,12 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
     match kind {
         "elementVisible" | "elementAbsent" | "textEquals" | "textContains" => {
             let by_text = kind.starts_with("text");
-            let mut selector = match o.get("selector") {
+            let selector = match o.get("selector") {
                 Some(Value::Object(m)) if by_text || !m.is_empty() => m.clone(),
                 None if by_text => Map::new(),
                 _ => return Err(ExpectationError::Invalid(format!("`{kind}` needs a `selector` mapping"))),
             };
+            let mut shown = None;
             if by_text {
                 if selector.contains_key("text") {
                     return Err(ExpectationError::Invalid(format!("`{kind}` takes the expected value in `text`, not `selector.text`")));
@@ -806,15 +807,14 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
                 let Some(text) = o.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else {
                     return Err(ExpectationError::Invalid(format!("`{kind}` needs a non-empty `text`")));
                 };
-                selector.insert("text".into(), text.into());
-                selector.insert("match".into(), if kind == "textEquals" { "exact" } else { "contains" }.into());
+                shown = Some(Shown { text: text.to_owned(), exact: kind == "textEquals" });
             }
             let gone = kind == "elementAbsent";
             let timeout_ms = match o.get("timeoutMs") {
                 None => DEFAULT_EXPECTATION_TIMEOUT_MS,
                 Some(t) => t.as_u64().ok_or_else(|| ExpectationError::Invalid("`timeoutMs` is a number of milliseconds".into()))?,
             };
-            match port.resolve(&Resolve::Wait { selector, timeout_ms, gone }, &mut Map::new()) {
+            match port.resolve(&Resolve::Wait { selector, timeout_ms, gone, shown }, &mut Map::new()) {
                 Ok(()) => Ok(()),
                 Err(PortError::Failed(m)) => {
                     let still = if gone { "still visible" } else { "not visible" };
@@ -884,15 +884,26 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         _ => unreachable!("an object stays one"),
     };
     match r {
-        Resolve::Element { selector, stable, retry, checked, field } => {
-            Resolve::Element { selector: map(selector), stable: *stable, retry: *retry, checked: *checked, field: *field }
-        }
-        Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
+        Resolve::Element { selector, stable, retry, checked, field, search_ms } => Resolve::Element {
+            selector: map(selector),
+            stable: *stable,
+            retry: *retry,
+            checked: *checked,
+            field: *field,
+            search_ms: *search_ms,
+        },
+        Resolve::Wait { selector, timeout_ms, gone, shown } => Resolve::Wait {
+            selector: map(selector),
+            timeout_ms: *timeout_ms,
+            gone: *gone,
+            shown: shown.as_ref().map(|s| Shown { text: fill(&s.text, params), exact: s.exact }),
+        },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
         Resolve::Points { space } => Resolve::Points { space: *space },
-        Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
+        Resolve::Gesture { direction, container, screen, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
             direction: fill(direction, params),
             container: container.as_ref().map(map),
+            screen: *screen,
             look_for: look_for.as_ref().map(map),
             max_swipes: *max_swipes,
             max_time_ms: *max_time_ms,

@@ -1235,3 +1235,23 @@ fn a_container_id_repeated_inside_is_the_outermost() {
     let q = json!({"text": "Turbo", "container": {"elementId": "cell"}, "selectionStrategy": "unique"});
     assert!(matches!(find(&f, q, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })));
 }
+
+// ---- What an element shows (#5120) ----------------------------------------------------------------
+
+#[test]
+fn shown_text_is_its_own_and_not_a_description() {
+    let icon = button(json!({"desc": "Total", "flags": CLICKABLE}), 0);
+    let f = android(vec![icon, button(json!({"text": "TOTAL  due", "resource-id": "app:id/sum", "flags": CLICKABLE}), 100)]);
+    let shows = |q: Option<Value>, want: &str, exact: bool| super::shows(&f, q.map(query).as_ref(), want, exact).expect("asked");
+    assert!(shows(None, "TOTAL due", true), "whitespace is one space");
+    assert!(!shows(None, "Total due", true), "another case");
+    assert!(!shows(None, "TOTAL", true), "a part");
+    assert!(shows(None, "total", false));
+    assert!(shows(Some(json!({"elementId": "sum"})), "total", false));
+    assert!(!shows(Some(json!({"elementId": "other"})), "total", false));
+    // The icon's description is no text on the screen.
+    let f = android(vec![button(json!({"desc": "Total", "flags": CLICKABLE}), 0)]);
+    for exact in [true, false] {
+        assert_eq!(super::shows(&f, None, "Total", exact), Ok(false));
+    }
+}
