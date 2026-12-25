@@ -31,7 +31,7 @@ use emu_lapic::Lapic;
 use emu_x86cache::Grace;
 pub use emu_x86cache::Took;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
-use emu_x86dec::Model;
+use emu_x86dec::{Feature, Model};
 pub use emu_x86run::Error;
 use emu_x86run::{Area, Counter, Memory};
 
@@ -86,10 +86,38 @@ pub enum Engine {
 }
 
 /// The CPU to offer an Android guest on this host. With the SHA and AES instructions where the host has them: a first boot
-/// takes half the instructions then.
+/// takes half the instructions then. And with RDRAND and RDSEED where it has those: init waits for random numbers otherwise.
 pub fn host_model(physical_bits: u8) -> CpuModel {
-    let model = CpuModel::android(physical_bits, Some(tsc_hz()));
-    if emu_x86run::sha_aes() { model.with_sha_aes() } else { model }
+    let mut model = CpuModel::android(physical_bits, Some(tsc_hz()));
+    if emu_x86run::sha_aes() {
+        model = model.with_sha_aes();
+    }
+    if emu_x86run::has_rdrand() {
+        model = model.with_rdrand();
+    }
+    if emu_x86run::has_rdseed() {
+        model = model.with_rdseed();
+    }
+    model
+}
+
+/// The instructions that `model`'s CPUID says it has.
+fn decodes(model: &CpuModel) -> &'static Model {
+    const fn with(sha_aes: bool, rdrand: bool, rdseed: bool) -> Model {
+        let base = if sha_aes { Model::ANDROID_SHA_AES } else { Model::ANDROID };
+        let base = if rdrand { base.with(&[Feature::RDRAND]) } else { base };
+        if rdseed { base.with(&[Feature::RDSEED]) } else { base }
+    }
+    static ALL: [Model; 8] = {
+        let mut all = [Model::none(); 8];
+        let mut n = 0;
+        while n < all.len() {
+            all[n] = with(n & 1 != 0, n & 2 != 0, n & 4 != 0);
+            n += 1;
+        }
+        all
+    };
+    &ALL[usize::from(model.sha_aes) | usize::from(model.rdrand) << 1 | usize::from(model.rdseed) << 2]
 }
 
 /// How fast the counter behind the guest's TSC goes on this host, for [`CpuModel::android`].
@@ -172,7 +200,7 @@ impl Inner {
         let source = Source::new(clock, &model);
         Inner {
             memory: Arc::new(Memory::new(ram)),
-            decodes: if model.sha_aes { &Model::ANDROID_SHA_AES } else { &Model::ANDROID },
+            decodes: decodes(&model),
             model,
             source,
             mail: (0..cpus).map(|cpu| Mail::new(&Lapic::new(cpu as u32, cpu == 0))).collect(),
@@ -222,6 +250,9 @@ impl Machine {
         }
         if model.sha_aes && !emu_x86run::sha_aes() {
             return Err(unavailable("the CPU model has SHA and AES instructions, and this host's CPU doesn't"));
+        }
+        if model.rdrand && !emu_x86run::has_rdrand() || model.rdseed && !emu_x86run::has_rdseed() {
+            return Err(unavailable("the CPU model has RDRAND or RDSEED, and this host's CPU doesn't"));
         }
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
@@ -339,11 +370,11 @@ pub struct Counters {
     pub walks: u64,
     /// Made, those in `copied` included.
     pub blocks: u64,
+    /// How often it asked for a block at an instruction that none begins with. Each such place should be asked about once.
+    pub refused: u64,
     /// From a living block of the same code at another address, and how often there was one that couldn't be copied.
     pub copied: u64,
     pub unfit: u64,
-    /// How often it asked for a block at an instruction that none begins with. Each such place should be asked about once.
-    pub refused: u64,
     pub lookups: u64,
     /// How often it went into translated code, from the loop or after a miss.
     pub entries: u64,

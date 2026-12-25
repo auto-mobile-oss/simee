@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
 
@@ -31,7 +31,7 @@ const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
 pub(crate) enum Short {
     /// It went on in a repeated instruction for longer than [`REPEATS`], or the two stopped at different counts.
     Rep,
-    /// Past an instruction that reaches more than registers and RAM, or reads a clock.
+    /// Past an instruction that reaches more than registers and RAM, or reads a clock or a random number.
     Reach,
     /// Past an access to host memory that is mapped for the guest. Others write there, the renderer say, and nobody tells: what the
     /// interpreter read needn't be there any more, nor what generated code wrote.
@@ -143,8 +143,8 @@ impl Trace {
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
             let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
             let (before, count) = (aside.writes.len(), s.gpr[1]);
-            // Each reads another time, or changes who runs next.
-            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
+            // Each reads another time or another random number, or changes who runs next.
+            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
             aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
             goes_on = aside.cut && insn.op() != Op::Hlt;
@@ -349,6 +349,9 @@ impl Env for Aside<'_, '_> {
     }
     fn set_tsc_offset(&mut self, _: u64) {
         self.cut(());
+    }
+    fn random(&mut self, _: Random) -> Option<u64> {
+        self.cut(None)
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.bus.cpuid(leaf, subleaf)

@@ -41,7 +41,7 @@ fn until(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Result<(
 /// write over it.
 #[test]
 fn no_access_reaches_host_memory_after_the_unmapping() {
-    const ROUNDS: u32 = 300;
+    let rounds = if full() { 300 } else { 30 };
     let code = assemble(64, CODE, |a| {
         let (mut again, mut read, mut fill, mut bad) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
         a.mov(r8, WINDOW)?;
@@ -122,7 +122,7 @@ fn no_access_reaches_host_memory_after_the_unmapping() {
         };
         let mut result = Ok(());
         let ran = g.run_beside(|| {
-            result = (0..ROUNDS).try_for_each(|n| round(n).map_err(|e| format!("round {n}: {e}")));
+            result = (0..rounds).try_for_each(|n| round(n).map_err(|e| format!("round {n}: {e}")));
             g.machine.stop();
         });
         assert_eq!((result, ran.end, ran.said), (Ok(()), End::Stopped, vec![]), "{engine:?}");

@@ -1514,14 +1514,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements, ttl_s?, timeout_s?, provider?, mcp?, artifacts?",
+        "requirements, timeout_s?, one_shot?(false), idle_s?, provider?, mcp?, artifacts?",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
-         lease (owner `session:<id>`, `ttl_s`: 1-3600, default 3600). A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
+         lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
+         `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
+         `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): \
          the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install \
-         (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the lease's `ttl_s` starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
-         (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner, expires_at_ms} \
-         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file, expires_at_ms}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that `session_close` or the lease's end revokes. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
+         (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
+         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes; `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
          Not yet: `state` is recorded, not restored; `admission: wait` queues nothing; an app that was installed already and is updated from its path keeps the update. Android and iOS",
     ),
     (
@@ -1531,10 +1533,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. A device the session created stays, for the next open. Closing twice is an error",
     ),
     (
+        "session_heartbeat",
+        "session",
+        "Say that a broker session's client is alive (#5119). A client that isn't a one-shot command sends it every 2 s from `session_open` to `session_close`: about 10 s after the last one the session is released, its device reset. \
+         It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
+    ),
+    (
         "sessions",
         "all?",
-        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). Recovery runs first: a lapsed lease closes \
-         its session, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
+        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
     ),
     (
         "a11y_tree",
@@ -4353,6 +4360,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "build_app",
     "session_open",
     "session_close",
+    "session_heartbeat",
     "sessions",
     // What an app's SDK answers over the SDK channel (`sdk_request.rs`, #3338).
     "sdk_capabilities",
@@ -4851,6 +4859,9 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     crate::schema::check_params(method, p)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
+    // A call that carries a broker session's owner keeps the session while it runs, its wait for the
+    // device included (#5119).
+    let _in_session = crate::session_broker::enter(method, p)?;
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
     // at a time per device (#2461). Held until the call ends.
     let _turn = crate::lease::admit(s, method, p)?;
@@ -10440,7 +10451,7 @@ pub(crate) mod tests {
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // A requirement no device matches, refused before the broker's store is written.
             "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
-            "session_close" => vec![("session", json!("nosuchsession"))],
+            "session_close" | "session_heartbeat" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],

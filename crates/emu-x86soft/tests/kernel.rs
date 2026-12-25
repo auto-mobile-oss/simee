@@ -244,3 +244,16 @@ fn kernel_runs_its_first_program() {
         boot(engine(), cpus, &expect, Duration::from_secs(600));
     }
 }
+
+/// With RDRAND its random number generator is ready before the first timer interrupt, when it calibrates its delay loop. Without, it
+/// takes the timing of interrupts to get there, and programs that ask for a random number wait for that.
+#[test]
+#[ignore = "needs SIMEE_X86_KERNEL; run it in release"]
+fn kernel_has_random_numbers_early() {
+    if !host_model(40).rdrand {
+        eprintln!("skipped: this host has no RDRAND");
+        return;
+    }
+    let (found, _) = boot(engine(), cpus().0, &["random: crng init done", "Calibrating delay loop"], Duration::from_secs(300));
+    assert!(found[0] <= found[1], "the generator was ready after {:?}, and the delay loop calibrated after {:?}", found[0], found[1]);
+}

@@ -40,6 +40,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
+use crate::keeper::Keeper;
 use crate::rpc::{self, INVALID_REQUEST, Incoming, LEGACY, META_SUBSCRIPTION, MODERN, PARSE_ERROR};
 use crate::safety::Safety;
 use crate::scope::{self, Scope, Scopes, Scoping};
@@ -336,13 +337,13 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     // `session_open`'s `mcp` mints a scoped token and `session_close` revokes it, in front of the real backend.
     let scopes = Arc::new(Scopes::default());
     let backend: Arc<dyn Backend> = Arc::new(Scoping {
+        keeper: Keeper::new(backend.clone(), config.timing.session),
         inner: backend,
         scopes: scopes.clone(),
         base: Safety::shared(),
         url: format!("{}{ENDPOINT}", stream_origin(addr, tls.is_some())),
         dir: config.scope_dir.clone().or_else(|| state_dir().map(|d| d.join(scope::DIR))),
         authenticated,
-        clock: config.clock.clone(),
     });
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
         .with_viewer(viewer.clone());
@@ -1058,7 +1059,7 @@ impl Session {
 
     /// No request running, and none for `idle`.
     fn expired(&self, idle: Duration) -> bool {
-        if self.scope.as_ref().is_some_and(|s| s.ended(self.clock.now())) {
+        if self.scope.as_ref().is_some_and(|s| s.ended()) {
             return true;
         }
         self.requests.load(Ordering::SeqCst) == 0 && self.clock.now().saturating_duration_since(*lock(&self.last_used)) >= idle
@@ -1124,7 +1125,7 @@ impl Shared {
     /// Who an `Authorization` header names, if it is a token of the file or a valid access token,
     /// or a live scoped token (then with its scope, which is all it may do).
     fn authenticate(&self, authorization: Option<&str>) -> Result<(String, Option<Arc<Scope>>), oauth::Refusal> {
-        if let Some(scope) = self.scopes.check(authorization, self.config.clock.now()) {
+        if let Some(scope) = self.scopes.check(authorization) {
             return Ok((scope.token().to_owned(), Some(scope)));
         }
         let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
