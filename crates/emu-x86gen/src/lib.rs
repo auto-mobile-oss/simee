@@ -47,6 +47,9 @@ pub struct Unit {
     pub exits: Vec<Exit>,
     /// In order of `host`: from here on, a fault belongs to this guest instruction.
     pub points: Vec<Point>,
+    /// Where links from another page arrive, an offset in `code`: it compares the number of the block's own page
+    /// with the vCPU's current one, and goes on to the block's start. `None`: only its own page links to it.
+    pub outer: Option<u32>,
 }
 
 /// A place the block goes on from, unlinked until the cache patches it.

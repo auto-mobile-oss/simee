@@ -47,6 +47,7 @@ mod ws;
 mod x86_clocks;
 mod x86_ioapic;
 mod x86_timers;
+mod x86cache;
 
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
@@ -68,6 +69,9 @@ fn main() {
         Box::new(x86_clocks::X86ClocksTest),
         Box::new(kvm_slots::KvmSlotsTest),
         Box::new(vcpu_stop::VcpuStopTest),
+        Box::new(x86cache::BlocksTest { first: false }),
+        Box::new(x86cache::BlocksTest { first: true }),
+        Box::new(x86cache::GraceTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),
