@@ -82,8 +82,11 @@ pub const FPS: &str = "frames.fps";
 pub const INTERVAL_P95_MS: &str = "frames.interval_p95_ms";
 pub const LONG: &str = "frames.long";
 pub const IDLE_S: &str = "frames.idle_s";
+/// 1 when nothing moved in the last second ([`Rollup::idle`]), so its [`FPS`] says nothing of how
+/// smoothly the device draws; else 0.
+pub const STILL: &str = "frames.still";
 /// Every metric [`Rollup::samples`] gives, in its order.
-pub const METRICS: [&str; 4] = [FPS, INTERVAL_P95_MS, LONG, IDLE_S];
+pub const METRICS: [&str; 5] = [FPS, INTERVAL_P95_MS, LONG, IDLE_S, STILL];
 
 const NS_PER_S: f64 = 1e9;
 const NS_PER_MS: f64 = 1e6;
@@ -404,8 +407,14 @@ impl Rollup {
     }
 
     /// The store's samples of this rollup, named by [`METRICS`]. A missing p95 is 0.
-    pub fn samples(&self) -> [(&'static str, f64); 4] {
-        [(FPS, self.fps), (INTERVAL_P95_MS, self.interval_p95_ms.unwrap_or(0.0)), (LONG, f64::from(self.long)), (IDLE_S, self.idle_s)]
+    pub fn samples(&self) -> [(&'static str, f64); 5] {
+        [
+            (FPS, self.fps),
+            (INTERVAL_P95_MS, self.interval_p95_ms.unwrap_or(0.0)),
+            (LONG, f64::from(self.long)),
+            (IDLE_S, self.idle_s),
+            (STILL, f64::from(u8::from(self.idle))),
+        ]
     }
 
     /// One `key=value` line, as emu's `frames stats` answers: `fps`, `frames`, `window_s`,

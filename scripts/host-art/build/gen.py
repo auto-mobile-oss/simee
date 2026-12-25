@@ -69,6 +69,11 @@ class Gen:
                     self.bp.resolve(name, self.host, tuple(self.ov["codegen"].get(self.host.arch, []))),
                     self.ov.get("extra_props", {}).get(name, {}),
                 )
+                # `drop_whole_static`: archives this library doesn't take in, the shared build serving instead
+                gone = self.per_os(self.ov.get("drop_whole_static", {}).get(name, []))
+                if gone:
+                    self.props[name]["whole_static_libs"] = [d for d in self.props[name]["whole_static_libs"] if d not in gone]
+                    self.props[name]["shared_libs"] = (self.props[name].get("shared_libs") or []) + [d for d in gone if not d.endswith("_stubdata")]
         return self.props[name]
 
     def deps(self, name, keys=("shared_libs", "static_libs", "whole_static_libs", "header_libs")):

@@ -134,7 +134,7 @@ pub struct Startup {
 /// What `launch` started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launched {
-    /// The app's process, `None` when no process named for the package showed up.
+    /// The app's process ([`Adb::wait_pid`]), `None` when none showed up.
     pub pid: Option<u32>,
     /// The launcher activity it started (`com.example.app/.MainActivity`).
     pub activity: String,
@@ -410,8 +410,7 @@ impl Adb {
 
     /// Starts the app's own launcher activity, the first one its package lists (an app can have
     /// more than one, as a debug build with LeakCanary's "Leaks" alias does, where resolving one
-    /// gives the system's chooser), and returns it with the app's process id (`None` when no
-    /// process named for the package shows up: an activity declared in another process). With
+    /// gives the system's chooser), and returns it with the app's process id ([`Adb::wait_pid`]). With
     /// `restart` a running instance is stopped first (`am start -S`); without, it is brought to
     /// the front.
     pub fn launch(&self, package: &str, restart: bool) -> Result<Launched, String> {
@@ -422,20 +421,37 @@ impl Adb {
         if let Some(error) = am_error(&started) {
             return Err(format!("launching {package}: {error}"));
         }
-        Ok(Launched { pid: self.wait_pid(package)?, activity })
+        Ok(Launched { pid: self.wait_pid(&activity)?, activity })
     }
 
-    /// Waits up to `pid_wait` for a process named for `package` (a checked name), as `launch` does.
-    pub fn wait_pid(&self, package: &str) -> Result<Option<u32>, String> {
-        let package = package_name(package)?;
+    /// Waits up to `pid_wait` for the app of `activity` (`com.example.app/.MainActivity`), just started:
+    /// the process named for its package, else the one the activity is declared in (#3935; the Google
+    /// app's launcher activity runs in `…googlequicksearchbox:search`, and nothing is named for its
+    /// package). The device is asked which one that is only when the first look finds no process.
+    pub fn wait_pid(&self, activity: &str) -> Result<Option<u32>, String> {
+        let package = package_name(activity.split('/').next().unwrap_or(activity))?;
         let deadline = Instant::now() + self.pid_wait;
+        let mut own = None;
         loop {
-            let pid = self.pid(package)?;
-            if pid.is_some() || Instant::now() >= deadline {
-                return Ok(pid);
+            if let Some(pid) = self.pid(package)? {
+                return Ok(Some(pid));
+            }
+            if let Some(process) = own.get_or_insert_with(|| self.activity_process(activity))
+                && let Some(pid) = self.pid(process)?
+            {
+                return Ok(Some(pid));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
             }
             sleep(PID_POLL);
         }
+    }
+
+    /// The process `activity` is declared in, when that isn't the one named for its package.
+    fn activity_process(&self, activity: &str) -> Option<String> {
+        let found = self.shell(&format!("cmd package resolve-activity -n {}", shell_quote(activity)), self.deadlines.query).ok()?;
+        own_process(&found).map(str::to_owned)
     }
 
     /// Waits up to `limit` until `package` is the app in front (`foreground`'s resumed activity),
@@ -595,8 +611,9 @@ impl Adb {
         Ok(())
     }
 
-    /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
-    /// passes that on: a failure with no output is "no process (yet)", not an error.
+    /// The process named `package` (a package, or a process of one; the caller checked the name), if
+    /// one runs. toybox's `pidof` exits 1 when none does, and adb passes that on: a failure with no
+    /// output is "no process (yet)", not an error.
     pub fn pid(&self, package: &str) -> Result<Option<u32>, String> {
         let command = format!("pidof -s {package}");
         match self.run(&["shell", &command], self.deadlines.query)? {
@@ -1050,6 +1067,14 @@ pub(crate) fn am_error(out: &str) -> Option<String> {
     out.lines().map(str::trim).find(|l| l.starts_with("Error") && !l.starts_with("Error type")).map(str::to_owned)
 }
 
+/// The activity's own `processName=` in `cmd package resolve-activity`'s output, which prints one only
+/// when it isn't the package's name; the application's, printed after, is not it.
+fn own_process(resolved: &str) -> Option<&str> {
+    let activity = resolved.split("ApplicationInfo:").next()?;
+    let name = activity.lines().find_map(|l| l.trim().strip_prefix("processName="))?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':'))).then_some(name)
+}
+
 /// The first process id `pidof` printed.
 fn parse_pid(out: &str) -> Option<u32> {
     out.split_whitespace().next()?.parse().ok()
@@ -1406,6 +1431,32 @@ mod tests {
         assert_eq!(f.adb.launch("com.example.svc", false).map(|l| l.pid), Ok(None));
         let probes = f.calls.calls().iter().filter(|c| *c == "shell pidof -s com.example.svc").count();
         assert!(probes >= 1, "it looked for the process: {:?}", f.calls.calls());
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn an_activity_in_another_process_is_found_there_at_once() {
+        // The Google app's launcher activity, as API 36 describes it: no process has the package's name.
+        let resolved = include_str!("../testdata/resolve-activity-own-process-api36.txt");
+        assert_eq!(own_process(resolved), Some("com.google.android.googlequicksearchbox:search"));
+        let line = "  processName=com.google.android.googlequicksearchbox:search\n";
+        assert_eq!(own_process(&resolved.replacen(line, "", 1)), None, "the application's isn't the activity's");
+        assert_eq!(own_process(&resolved.replacen(":search", ":search; reboot", 1)), None);
+        assert_eq!(own_process("No activity found\n"), None);
+
+        let mut f = fixture("ownprocess");
+        f.adb.pid_wait = Duration::from_secs(5);
+        let launched = f.adb.launch("com.example.remote", false);
+        assert_eq!(launched.map(|l| l.pid), Ok(Some(5151)), "{:?}", f.calls.calls());
+        assert_eq!(
+            f.calls.calls()[2..],
+            [
+                // One look each, so nothing was waited for.
+                "shell pidof -s com.example.remote",
+                "shell cmd package resolve-activity -n 'com.example.remote/.MainActivity'",
+                "shell pidof -s com.example.remote:ui",
+            ]
+        );
         std::fs::remove_dir_all(&f.root).ok();
     }
 

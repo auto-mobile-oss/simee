@@ -21,4 +21,5 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `report_console.rs` (`-report-console <socket>`, #3594: the bound console port sent to a script's TCP or Unix socket, as a client with retries or as a one-connection server, before the guest starts; `emu_proto::report_console` parses the value; builds and tests on any host)
 - `sdk_root.rs` (the SDK root `build.rs` bakes into rpaths, in the runtime's order: `ANDROID_HOME` when a directory, else `ANDROID_SDK_ROOT`; #2557)
 - `software.rs` (software mode's boot on x86_64 Linux: QEMU's TCG with emu's devices). Boots on Apple silicon, and x86_64 images on x86_64 Linux in software mode; elsewhere it lists, creates and provisions AVDs.
+- `stock_console.rs` (the stock console commands simee doesn't carry out (#4608): their help and the answers stock gives to missing or wrong arguments, checked against a transcript of the SDK emulator)
 - `vkprobe.rs` (the one-time check, in a child process, that gfxstream can bring up Vulkan on MoltenVK or KosmicKrisp, its verdict cached per renderer build)

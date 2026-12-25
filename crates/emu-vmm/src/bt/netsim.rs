@@ -108,7 +108,7 @@ impl Link {
 
     fn hang_up(&self) {
         if let Some(s) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            crate::end_connection(&s);
         }
     }
 
@@ -124,7 +124,7 @@ impl Link {
         };
         if s.write_all(&frame(packet)).is_err() {
             // The reader sees the close too and reconnects.
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            crate::end_connection(s);
             *guard = None;
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -323,6 +323,28 @@ mod tests {
         assert_eq!(link.reconnects.load(Ordering::Relaxed), 0, "nothing split a frame and dropped the link");
         assert!(link.connected());
         link.close();
+    }
+
+    /// Closing the link ends its reader though netsimd keeps its end open and says nothing (#5045).
+    #[test]
+    fn closing_ends_the_reader_while_netsimd_stays() {
+        let server = TcpListener::bind("127.0.0.1:0").expect("test");
+        let link = Link::connect(server.local_addr().expect("test"), frame(b"init")).expect("test");
+        let (mut peer, _) = server.accept().expect("test");
+        let (sink, rx) = sink();
+        link.attach(sink);
+        // A packet that arrives says the reader runs; it goes straight back to its read.
+        peer.write_all(&frame(&[4, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00])).expect("test");
+        rx.recv_timeout(Duration::from_secs(5)).expect("the reader runs");
+        std::thread::sleep(Duration::from_millis(200));
+        link.close();
+        let closed = std::time::Instant::now();
+        // The reader holds the only other handle.
+        while Arc::strong_count(&link) > 1 {
+            assert!(closed.elapsed() < Duration::from_secs(5), "the reader outlives the link");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(peer);
     }
 
     #[test]

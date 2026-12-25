@@ -47,13 +47,14 @@ pub const SOURCE: &str = "uiautomator";
 /// `exec-out`; not `--compressed`, so the views accessibility ignores are in it, as natively).
 ///
 /// After the dump, in the same call (#4568), the display's insets: `dumpsys window displays` cut
-/// to the lines [`window_insets`] reads, between two marker lines, on a device at the insets'
+/// to the lines [`window_insets`] reads and the input method window's (#4735), between two marker lines, on a device at the insets'
 /// API floor; the first marker line carries the API level. The dump is read last so that the
 /// frame is never later than the insets: a turn between the two is seen by comparing rotations.
 pub const READ: &str = concat!(
     "cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty; ",
     "s=$(getprop ro.build.version.sdk); echo \"--simee-window-displays-- sdk=$s\"; ",
-    "if [ \"${s:-0}\" -ge 30 ]; then dumpsys window displays | grep -E '^ *(Display: |DisplayFrames |InsetsSource)|^ *mDisplayCutout='; fi; ",
+    "if [ \"${s:-0}\" -ge 30 ]; then dumpsys window displays | grep -E '^ *(Display: |DisplayFrames |InsetsSource)|^ *mDisplayCutout='; ",
+    "dumpsys window InputMethod | grep -E '^ *(mDisplayId=|touchable region=)'; fi; ",
     "echo --simee-window-displays-end--"
 );
 
@@ -83,6 +84,8 @@ pub fn split_read(text: &str) -> Printed {
         None => (text, text),
     };
     let mut out = Printed { xml: xml.to_owned(), window, ..Printed::default() };
+    // What a dump that failed said: the lines that aren't the other commands' answers.
+    let mut said = Vec::new();
     let (mut size, mut override_size, mut density, mut override_density) = (None, None, None, None);
     for line in head.lines().map(str::trim) {
         if let Some(v) = line.strip_prefix("Physical size:") {
@@ -100,10 +103,15 @@ pub fn split_read(text: &str) -> Printed {
             && s >= 0.0
         {
             out.uptime_ms = Some((s * 1000.0).round() as u64);
+        } else if !line.is_empty() {
+            said.push(line);
         }
     }
     out.size = override_size.or(size);
     out.density = override_density.or(density);
+    if start.is_none() {
+        out.xml = said.join("\n");
+    }
     out
 }
 
