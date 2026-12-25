@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use emu_x86cache::{Block, PageId};
-use emu_x86cpu::{CodeMode, CpuState, offset};
+use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
 use emu_x86gen::{Key, Tally, area};
 use emu_x86math::{empty_tag, tlb_offset};
 use emu_x86walk::physical;
@@ -65,6 +65,12 @@ pub(crate) mod own {
     pub const X87_TRACKED: usize = RUNTIME + 0x8c;
     /// The host's x87 control word, when the CPU has the guest's. 2 bytes.
     pub const HOST_CW: usize = RUNTIME + 0x90;
+    /// The flags that SYSCALL leaves on.
+    pub const SYSCALL_KEEPS: usize = RUNTIME + 0x98;
+    /// The first half of CS and of SS after it, and after a 64-bit SYSRET.
+    pub const SYSCALL_CS: usize = RUNTIME + 0xa0;
+    pub const SYSRET_CS: usize = RUNTIME + 0xb0;
+    const _: () = assert!(SYSRET_CS + 16 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = 0xa00;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -267,6 +273,8 @@ pub struct Area {
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
+    /// What [`Area::learn_calls`] last went by.
+    calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
@@ -321,6 +329,7 @@ impl Area {
             kernel: CodePages::new(),
             memory: 0,
             resume: None,
+            calls: None,
             here: Box::new(here),
             code: 0,
         };
@@ -331,6 +340,7 @@ impl Area {
         }
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
+        area.hold_interrupt(true);
         // What a `ret` with no call left finds, again and again: the stub puts rsp back.
         // SAFETY: a word near the end of the return stack.
         unsafe { (area.here.top as *mut u64).write(enter::underflow() as u64) };
@@ -918,6 +928,43 @@ impl Area {
     /// Empties the stack of return addresses: a `ret` then looks its target up.
     pub fn reset_returns(&mut self) {
         self.put(own::RETURN_SP, self.here.top as u64);
+    }
+
+    /// Whether an interrupt waits for RFLAGS.IF: then the interpreter runs a SYSRET that sets it. Until this is first called
+    /// one may.
+    pub fn hold_interrupt(&mut self, waits: bool) {
+        self.put(area::SYSRET_STOPS, rflags::TF | rflags::AC | if waits { rflags::IF } else { 0 });
+    }
+
+    /// Works out what SYSCALL and SYSRET do, when a register that decides it has changed (SDM 2B, SYSCALL and SYSRET).
+    pub(crate) fn learn_calls(&mut self) {
+        let s = self.registers();
+        let from = [s.msr.efer, s.msr.star, s.msr.lstar, s.msr.sfmask, s.cr0, s.cr4];
+        if self.calls == Some(from) {
+            return;
+        }
+        let there = s.in_long_mode() && s.msr.efer & efer::SCE != 0;
+        // The mode is the one without RFLAGS.AC. SYSRET looks for that itself.
+        let enters = there && s.msr.sfmask & rflags::AC != 0 && (s.msr.lstar as i64) << 16 >> 16 == s.msr.lstar as i64;
+        let keeps = rflags::DEFINED & !(rflags::RF | s.msr.sfmask);
+        let (kernel, user) = ((s.msr.star >> 32) as u16 & !3, (s.msr.star >> 48) as u16 | 3);
+        let mut then = s.clone();
+        then.rflags &= !rflags::AC;
+        for (on, mode, at, code, stack) in [
+            (enters, area::SYSCALL_MODE, own::SYSCALL_CS, kernel, kernel.wrapping_add(8)),
+            (there, area::SYSRET_MODE, own::SYSRET_CS, user.wrapping_add(16), user.wrapping_add(8)),
+        ] {
+            let flat = |selector: u16, attrs: u16| Segment { selector, attrs: attrs | (selector & 3) << 5, limit: u32::MAX, base: 0 };
+            // 64-bit code, and data that may be written.
+            (then.seg[seg::CS], then.seg[seg::SS]) = (flat(code, 0xa09b), flat(stack, 0xc093));
+            self.put(mode, if on { then.code_mode().0.into() } else { 0 });
+            for (at, n) in [(at, seg::CS), (at + 8, seg::SS)] {
+                let s = &then.seg[n];
+                self.put(at, u64::from(s.selector) | u64::from(s.attrs) << 16 | u64::from(s.limit) << 32);
+            }
+        }
+        self.put(own::SYSCALL_KEEPS, keeps);
+        self.calls = Some(from);
     }
 
     /// How often a TLB check of translated code failed.

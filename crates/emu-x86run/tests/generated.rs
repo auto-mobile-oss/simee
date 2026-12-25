@@ -318,6 +318,8 @@ struct Seen {
     full: u64,
     /// Returns to a call whose block is for another mode.
     another_mode: u64,
+    /// `syscall` and `sysretq` that the interpreter ran without a fault.
+    calls_interpreted: u64,
 }
 
 /// The CPU with generated code.
@@ -439,6 +441,7 @@ impl Cpu {
             if random.one_in(8) {
                 self.area.remote().request(1);
             }
+            self.area.hold_interrupt(random.one_in(8));
             let calls = self.area.returns_left();
             let mut left = self.area.run(&self.code, &self.memory, &self.table, block);
             while let Left::Miss { va, access } = left {
@@ -490,6 +493,7 @@ impl Cpu {
             Ok(_) => {
                 let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
                 assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
+                self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq));
                 *self.area.state() = s;
                 None
             }
@@ -503,8 +507,8 @@ fn held_back(s: &CpuState, insn: &Insn) -> bool {
     matches!(insn.opcode().1[0], 0xd8..=0xdf) && s.fpu.0[2] & 0x80 != 0
 }
 
-/// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode, or its operand is
-/// at a known place where an access can't be checked.
+/// Whether an instruction is the interpreter's: it crosses into the next page, it changes the mode or is only for ring 0, or its
+/// operand is at a known place where an access can't be checked.
 fn refused(insn: &Insn) -> bool {
     let crosses = |at: u64, len: u64, piece: u64| at % piece + len > piece;
     let known = |m: emu_x86dec::Mem| {
@@ -514,7 +518,7 @@ fn refused(insn: &Insn) -> bool {
         far || crosses(m.disp, size, 4096) || locked && crosses(m.disp, size, 64)
     };
     crosses(insn.pc(), insn.len() as u64, 4096)
-        || matches!(insn.op(), Op::Stac | Op::Clac)
+        || matches!(insn.op(), Op::Stac | Op::Clac | Op::Swapgs | Op::Sysretq)
         || insn.mem().filter(|m| m.base.is_none() && m.index.is_none()).is_some_and(known)
 }
 
@@ -888,6 +892,54 @@ fn flags_get_to_the_end_of_a_block() {
             }
         }
     }
+}
+
+/// Into the kernel and back, with what decides it as it should be and otherwise.
+#[test]
+fn system_calls_do_what_the_interpreter_does() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(6);
+    // cmp rax, rbx; sub ax, 101h; shl eax, 3; nothing
+    let before: [&[u8]; 4] = [&[0x48, 0x39, 0xd8], &[0x66, 0x2d, 1, 1], &[0xc1, 0xe0, 3], &[]];
+    // xor ebx, ebx; cmovc rdx, rbx and adc edi, edi, which show the flags; or r11d, a constant; or rcx, rsi
+    let inside: [&[u8]; 5] = [&[0x31, 0xdb], &[0x48, 0x0f, 0x42, 0xd3], &[0x11, 0xff], &[0x41, 0x81, 0xcb], &[0x48, 0x09, 0xf1]];
+    for _ in 0..20_000 {
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut s = state(&mut r, place);
+        s.rflags &= !rflags::AC;
+        let maker = before[r.below(4) as usize];
+        // syscall; pushfq's flags by setc, seto and sbb; jmp to the end
+        let mut parts = vec![maker.to_vec(), vec![0x0f, 0x05], vec![0x0f, 0x90, 0xc0], vec![0x11, 0xdb], vec![0xeb, 0]];
+        let user: usize = parts.iter().map(Vec::len).sum();
+        for _ in 0..r.below(4) {
+            let mut part = inside[r.below(5) as usize].to_vec();
+            if part[..] == [0x41, 0x81, 0xcb] {
+                let bits = [rflags::AC, rflags::RF, rflags::IF, rflags::OF, rflags::ARITHMETIC, rflags::VM, 0xffff_ffff & !rflags::TF];
+                part.extend((bits[r.below(7) as usize] as u32).to_le_bytes());
+            }
+            parts.push(part);
+        }
+        if !r.one_in(4) {
+            parts.push(vec![0x0f, 0x01, 0xf8]);
+        }
+        parts.push(vec![0x48, 0x0f, 0x07]);
+        parts.retain(|p| !p.is_empty());
+        let len: usize = parts.iter().map(Vec::len).sum();
+        let jump = parts.iter().position(|p| p[0] == 0xeb).expect("the jump");
+        parts[jump][1] = (len - user) as u8;
+        // Mostly a small rsi, which leaves rcx canonical.
+        s.gpr[6] = if r.one_in(8) { 1 << 60 } else { 0 };
+        s.msr.efer |= if r.one_in(16) { 0 } else { efer::SCE };
+        s.msr.lstar = if r.one_in(32) { 1 << 50 } else { place.code + user as u64 };
+        s.msr.star = r.next();
+        s.msr.sfmask = r.next() & rflags::DEFINED | if r.one_in(8) { 0 } else { rflags::AC | rflags::TF };
+        s.msr.kernel_gs_base = r.next();
+        s.cr0 |= if r.one_in(4) { cr0::TS } else { 0 };
+        let fill = r.next();
+        compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+    }
+    println!("{:?}", cpu.seen);
+    assert!(cpu.seen.calls_interpreted < 10_000 && cpu.seen.faults > 100, "{:?}", cpu.seen);
 }
 
 /// As many instructions as a block may have, and more.

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use emu_x86cpu::{CpuState, Exception, Fpu, rflags};
+use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Step, step};
 use emu_x86run::{Left, Memory};
@@ -40,6 +40,8 @@ struct At {
     rip: u64,
     gpr: [u64; 16],
     rflags: u64,
+    /// CS and SS, and the bases that `swapgs` exchanges.
+    system: ([Segment; 2], [u64; 2]),
     image: usize,
     writes: usize,
     open: u64,
@@ -47,8 +49,12 @@ struct At {
 
 impl At {
     fn new(s: &CpuState, image: usize, writes: usize, open: u64) -> At {
-        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, image, writes, open }
+        At { rip: s.rip, gpr: s.gpr, rflags: s.rflags, system: system(s), image, writes, open }
     }
+}
+
+fn system(s: &CpuState) -> ([Segment; 2], [u64; 2]) {
+    ([s.seg[seg::CS], s.seg[seg::SS]], [s.seg[seg::GS].base, s.msr.kernel_gs_base])
 }
 
 /// The bus, but for what others would notice.
@@ -123,6 +129,9 @@ impl Trace {
         }
         if (t.rflags ^ s.rflags) & !(t.open & rflags::ARITHMETIC) != 0 {
             return Some(format!("flags: {:x} interpreted, {:x} generated, {:x} open", t.rflags, s.rflags, t.open));
+        }
+        if t.system != system(s) {
+            return Some(format!("CS and SS, and GS's bases: {:x?} interpreted, {:x?} generated", t.system, system(s)));
         }
         let fpu = &self.images[t.image];
         for range in COMPARED {

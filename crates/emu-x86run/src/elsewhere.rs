@@ -124,6 +124,10 @@ impl Area {
         match self.never {}
     }
 
+    pub fn hold_interrupt(&mut self, _waits: bool) {
+        match self.never {}
+    }
+
     pub fn tally(&self, _what: Tally) -> u64 {
         match self.never {}
     }

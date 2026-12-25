@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 use emu_x86cache::Block;
-use emu_x86cpu::{CpuState, offset, rflags};
+use emu_x86cpu::{CpuState, Msrs, offset, rflags, seg};
 use emu_x86gen::area;
 use emu_x86walk::{Access, By, Operation};
 
@@ -43,16 +43,20 @@ unsafe extern "C" {
     static simee_x86run_landing: u8;
     static simee_x86run_x87: u8;
     static simee_x86run_x87_here: u8;
+    static simee_x86run_syscall: u8;
+    static simee_x86run_sysret: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 5] {
+pub(crate) fn stubs() -> [(usize, usize); 7] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
         (area::stub::INTERPRET, (&raw const simee_x86run_interpret).addr()),
         (area::stub::EXIT, (&raw const simee_x86run_exit).addr()),
         (area::stub::INDIRECT, (&raw const simee_x86run_indirect).addr()),
+        (area::stub::SYSCALL, (&raw const simee_x86run_syscall).addr()),
+        (area::stub::SYSRET, (&raw const simee_x86run_sysret).addr()),
     ]
 }
 
@@ -75,7 +79,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     ".endr",
@@ -373,6 +377,8 @@ std::arch::global_asm!(
     "lahf",
     "seto al",
     "mov gs:[{FLAGS}], ax",
+    // rax and the flags are stored.
+    "73:",
     "cmp dword ptr gs:[{REQUEST}], 0",
     "jne 71f",
     "mov gs:[{SAVE} + 8], rcx",
@@ -408,6 +414,53 @@ std::arch::global_asm!(
     "71:",
     "mov dword ptr gs:[{REASON}], {INDIRECT_POLL}",
     "jmp 95b",
+    // Jumped to by a guest's SYSCALL (SDM 2B), with rcx written and the flags in the CPU. `Area::learn_calls` has worked out what
+    // doesn't change from one to the next.
+    ".p2align 4",
+    "simee_x86run_syscall:",
+    "mov gs:[{GPR}], rax",
+    "lahf",
+    "seto al",
+    // LAHF's AH is RFLAGS' low byte. OF is bit 11.
+    "movzx r10d, al",
+    "shl r10d, 11",
+    "movzx eax, ah",
+    "or r10d, eax",
+    "mov rax, gs:[{RFLAGS}]",
+    "and rax, {OTHER_FLAGS}",
+    "or rax, r10",
+    "mov gs:[{GPR} + 8 * 11], rax",
+    "and rax, gs:[{SYSCALL_KEEPS}]",
+    "mov r10, gs:[{SYSCALL_CS}]",
+    "mov gs:[{CS}], r10",
+    "mov r10, gs:[{SYSCALL_SS}]",
+    "mov gs:[{SS}], r10",
+    "mov r11, gs:[{LSTAR}]",
+    "mov r10, gs:[{SYSCALL_MODE}]",
+    "jmp 74f",
+    // The same for a SYSRET with 64-bit operands. r11: guest rcx.
+    ".p2align 4",
+    "simee_x86run_sysret:",
+    "mov gs:[{GPR}], rax",
+    "mov r10, gs:[{SYSRET_CS}]",
+    "mov gs:[{CS}], r10",
+    "mov r10, gs:[{SYSRET_SS}]",
+    "mov gs:[{SS}], r10",
+    "mov rax, gs:[{GPR} + 8 * 11]",
+    "and rax, {SYSRET_KEEPS}",
+    "mov r10, gs:[{SYSRET_MODE}]",
+    // rax: the new flags. Both segments start at 0.
+    "74:",
+    "or rax, 2",
+    "mov gs:[{RFLAGS}], rax",
+    "mov qword ptr gs:[{CS} + {BASE}], 0",
+    "mov qword ptr gs:[{SS} + {BASE}], 0",
+    // The six flags as the way out and the jump below take them: the low byte in AH, OF in AL.
+    "bt eax, 11",
+    "mov ah, al",
+    "setc al",
+    "mov gs:[{FLAGS}], ax",
+    "jmp 73b",
     ".popsection",
     HOST_MXCSR = const own::HOST_MXCSR,
     HOST_RSP = const own::HOST_RSP,
@@ -432,6 +485,20 @@ std::arch::global_asm!(
     GPR = const area::STATE + offset::GPR,
     FPU = const area::STATE + offset::FPU,
     REQUEST = const area::REQUEST,
+    RFLAGS = const area::STATE + offset::RFLAGS,
+    OTHER_FLAGS = const !((rflags::ARITHMETIC | rflags::RF) as i32),
+    LSTAR = const area::STATE + offset::MSR + std::mem::offset_of!(Msrs, lstar),
+    CS = const area::STATE + offset::SEG + seg::CS * offset::SEGMENT_SIZE,
+    SS = const area::STATE + offset::SEG + seg::SS * offset::SEGMENT_SIZE,
+    BASE = const offset::SEGMENT_BASE,
+    SYSCALL_MODE = const area::SYSCALL_MODE,
+    SYSCALL_KEEPS = const own::SYSCALL_KEEPS,
+    SYSCALL_CS = const own::SYSCALL_CS,
+    SYSCALL_SS = const own::SYSCALL_CS + 8,
+    SYSRET_MODE = const area::SYSRET_MODE,
+    SYSRET_KEEPS = const (rflags::DEFINED & !(rflags::RF | rflags::VM)) as i32,
+    SYSRET_CS = const own::SYSRET_CS,
+    SYSRET_SS = const own::SYSRET_CS + 8,
     CODE_BASE = const area::CODE_BASE,
     KERNEL_TLB = const area::KERNEL_TLB,
     USER_TLB = const area::USER_TLB,
@@ -506,6 +573,7 @@ impl Area {
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
+        self.learn_calls();
         self.obey(memory);
         self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
     }

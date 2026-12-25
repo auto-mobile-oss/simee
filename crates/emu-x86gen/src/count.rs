@@ -42,6 +42,8 @@ tallies! {
     Return = "returns",
     Returned = "returns that came back behind their call",
     ReturnedElsewhere = "returns that came back behind another",
+    Syscall = "syscall",
+    Sysret = "sysretq",
     Through = "blocks that end in the next one",
     Interpret = "blocks that end before the interpreter's",
     Outer = "arrivals from another page",

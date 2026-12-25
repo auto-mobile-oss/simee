@@ -269,6 +269,8 @@ impl Vcpu<'_> {
     fn start(&mut self, code: Code<'_>, block: Block) -> Left {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         self.bus.counters.entries += 1;
+        // What comes from now on sets a bit in the request word.
+        area.hold_interrupt(self.bus.irq.may_have());
         let inside = self.bus.inside.take().expect("the loop goes in");
         let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus) };
         let left = area.run(&code.translator.code, &code.inner.memory, &found, block);

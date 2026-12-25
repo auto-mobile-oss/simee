@@ -53,7 +53,8 @@ impl Gen<'_> {
         self.asm.constant(SCRATCH, self.key.mode.0.into());
     }
 
-    fn jump(&mut self, stub: usize) {
+    /// `jmp gs:[stub]`.
+    pub fn jump(&mut self, stub: usize) {
         self.asm.modrm(Opcode::sized(0xff, 4), 4, Rm::area(stub), Bytes::None, &[]);
     }
 

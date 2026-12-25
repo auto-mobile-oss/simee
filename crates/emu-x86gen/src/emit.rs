@@ -75,6 +75,7 @@ pub(crate) enum Alu {
 }
 
 /// Condition codes (SDM 2D table B-10, tttn).
+pub(crate) const E: u8 = 4;
 pub(crate) const NE: u8 = 5;
 pub(crate) const A: u8 = 7;
 

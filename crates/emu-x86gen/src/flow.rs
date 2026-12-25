@@ -1,10 +1,11 @@
 //! Branches, calls and the ends of blocks (docs/design/x86-translator.md section 3), and what a block
 //! keeps out of line.
 
+use emu_x86cpu::offset;
 use emu_x86dec::{Insn, Op, Operand};
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
-use crate::emit::{A, Alu, Bytes, Opcode, Rm};
+use crate::emit::{A, Alu, Bytes, E, NE, Opcode, Rm};
 use crate::flags::Flags;
 use crate::link::Go;
 use crate::mem::{Miss, Place};
@@ -26,6 +27,9 @@ pub(crate) enum Flow {
     Indirect {
         call: bool,
     },
+    Syscall,
+    /// With 64-bit operands.
+    Sysret,
 }
 
 impl Flow {
@@ -51,6 +55,8 @@ impl Flow {
             // `call rsp` goes where rsp was before the push.
             (0, 0xff, 2) if raw.modrm != 0xc0 | 2 << 3 | RSP || raw.rex & 1 != 0 => (Flow::Indirect { call: true }, bit(RSP)),
             (0, 0xff, 4) => (Flow::Indirect { call: false }, 0),
+            (1, 0x05, _) => (Flow::Syscall, bit(RCX) | bit(11)),
+            (1, 0x07, _) if raw.opcode.w => (Flow::Sysret, 0),
             _ => return None,
         })
     }
@@ -246,6 +252,35 @@ impl Gen<'_> {
                 self.asm.bytes(&[0xe8, 0, 0, 0, 0]);
                 self.out_of_line(Cold::Indirect(self.asm.here() - 4));
                 self.returned(next);
+            }
+            Flow::Syscall => {
+                self.tally(Tally::Syscall, 1);
+                self.bring_back();
+                self.asm.mov(SCRATCH2, RCX);
+                self.asm.load(RCX, Rm::area(area::SYSCALL_MODE), 8);
+                // jrcxz
+                self.asm.bytes(&[0xe3, 0]);
+                let refused = self.asm.here() - 1;
+                self.asm.constant(RCX, next);
+                self.jump(area::stub::SYSCALL);
+                self.asm.land_short(refused);
+                self.asm.mov(RCX, SCRATCH2);
+                self.interpret();
+            }
+            Flow::Sysret => {
+                self.tally(Tally::Sysret, 1);
+                self.flags.clobber(false, &mut self.asm, self.counts);
+                self.asm.alu_imm(Alu::Cmp, Rm::area(area::SYSRET_MODE), 0, 8);
+                let refused = self.asm.jcc(E);
+                self.out_of_line(Cold::Interpret(refused));
+                self.asm.load(SCRATCH, Rm::area(area::STATE + offset::GPR + 8 * 11), 8);
+                // test r10, gs:[SYSRET_STOPS]
+                self.asm.modrm(Opcode::sized(0x85, 8), SCRATCH, Rm::area(area::SYSRET_STOPS), Bytes::None, &[]);
+                let stopped = self.asm.jcc(NE);
+                self.out_of_line(Cold::Interpret(stopped));
+                self.asm.mov(SCRATCH2, RCX);
+                self.canonical();
+                self.jump(area::stub::SYSRET);
             }
         }
     }

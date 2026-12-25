@@ -75,7 +75,13 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut aligned = 1;
     // The accesses that came with a way out of line, by where it comes back.
     let mut back: BTreeMap<u64, Allowed> = BTreeMap::new();
-    let own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
+    let mut own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
+    if key.mode.cpl() == 0 {
+        // `swapgs`
+        use emu_x86cpu::{Msrs, offset, seg};
+        own.insert(area::STATE + offset::SEG + seg::GS * offset::SEGMENT_SIZE + offset::SEGMENT_BASE);
+        own.insert(area::STATE + offset::MSR + std::mem::offset_of!(Msrs, kernel_gs_base));
+    }
     let (mut ends, mut x87) = (false, false);
     for i in &all {
         ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return);
@@ -105,7 +111,8 @@ pub fn check(unit: &Unit, key: &Key) {
                 continue;
             }
             FlowControl::IndirectBranch => {
-                rule!(area_word(i) == Some(area::stub::INDIRECT), "a jump to something else at {:#x}", i.ip());
+                let to = [area::stub::INDIRECT, area::stub::SYSCALL, area::stub::SYSRET];
+                rule!(area_word(i).is_some_and(|w| to.contains(&w)), "a jump to something else at {:#x}", i.ip());
                 continue;
             }
             FlowControl::Return => {

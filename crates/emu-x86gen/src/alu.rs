@@ -2,6 +2,7 @@
 //! them. What an instruction does is then the host CPU's business; what has to be known here is which
 //! operands it reads and writes ([`Shape`]), and what becomes of the flags.
 
+use emu_x86cpu::{Msrs, offset, seg};
 use emu_x86dec::{Insn, Op};
 use emu_x86math::Term;
 
@@ -160,6 +161,8 @@ pub(crate) enum Kind {
     Leave,
     /// `ldmxcsr`.
     LoadMxcsr,
+    /// `swapgs`.
+    SwapGs,
     Flow(Flow),
 }
 
@@ -386,6 +389,8 @@ impl Shape {
                 self.kind = Kind::Nop
             }
             Op::Lfence | Op::Mfence | Op::Sfence => {}
+            Op::Swapgs => self.kind = Kind::SwapGs,
+            Op::Syscall | Op::Sysretq => self.flow(insn, raw)?,
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
             Op::Popcnt => {
                 self.opcode.rep = 0xf3;
@@ -467,8 +472,13 @@ impl Shape {
         match self.kind {
             Kind::Push(_) | Kind::Pop | Kind::Leave | Kind::LoadMxcsr | Kind::Flow(_) => true,
             Kind::Modrm => self.memory.is_some() || self.traps,
-            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea => false,
+            Kind::Fixed | Kind::Nop | Kind::Constant(_) | Kind::Lea | Kind::SwapGs => false,
         }
+    }
+
+    /// Only for CPL 0.
+    pub fn privileged(&self) -> bool {
+        matches!(self.kind, Kind::SwapGs | Kind::Flow(Flow::Sysret))
     }
 
     /// The guest registers it writes.
@@ -602,6 +612,14 @@ impl Gen<'_> {
                 self.after(d, None);
             }
             Kind::LoadMxcsr => self.load_mxcsr(d),
+            Kind::SwapGs => {
+                let base = Rm::area(area::STATE + offset::SEG + seg::GS * offset::SEGMENT_SIZE + offset::SEGMENT_BASE);
+                let other = Rm::area(area::STATE + offset::MSR + std::mem::offset_of!(Msrs, kernel_gs_base));
+                self.asm.load(SCRATCH, base, 8);
+                self.asm.load(SCRATCH2, other, 8);
+                self.asm.store(base, SCRATCH2);
+                self.asm.store(other, SCRATCH);
+            }
             Kind::Modrm => self.modrm(d),
         }
     }

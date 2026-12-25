@@ -47,6 +47,8 @@
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
+//! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
+//! | [`SYSRET`](area::stub::SYSRET) | `jmp` | | guest rcx | never |
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
@@ -55,6 +57,14 @@
 //! **The CPU has the guest's x87 and MMX registers only after `X87`**: a block calls it before its first instruction that uses
 //! them, whatever ran before the block. They then stay to the block's end, also when a call of `MISS` or `POLL` comes back. So a guest
 //! that doesn't use them doesn't pay for them when it goes in and out.
+//!
+//! ## `syscall` and `sysretq`
+//!
+//! What they do depends on registers that only the interpreter changes. The runtime works that out when one has changed, and
+//! says in [`area::SYSCALL_MODE`] and [`area::SYSRET_MODE`] which mode they lead to, or 0 when the interpreter has to run them.
+//! `SYSCALL` takes over with guest rcx written already and the flags in the host's. `SYSRET` takes them from guest r11, so the
+//! host's are free. Before that the block looks that guest r11 has none of the bits in [`area::SYSRET_STOPS`], and that
+//! rcx is canonical. Both stubs then go on as `INDIRECT` does.
 //!
 //! ## Memory
 //!
@@ -331,7 +341,7 @@ fn decode(model: &Model, key: &Key, source: &[u8]) -> (Vec<Decoded>, bool) {
         let decoded = emu_x86dec::decode(model, Mode::Bits64, bytes, key.pc.wrapping_add(at as u64)).ok().and_then(|insn| {
             let raw = Raw::new(&bytes[..insn.len()]);
             let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw)? } else { Shape::new(&insn, &raw)? };
-            Some(Decoded { insn, raw, shape, flags_wanted: true })
+            (key.mode.cpl() == 0 || !shape.privileged()).then_some(Decoded { insn, raw, shape, flags_wanted: true })
         });
         let Some(d) = decoded else {
             unknown = true;
@@ -416,12 +426,22 @@ pub mod area {
         pub const INDIRECT: usize = 0x8a0;
         /// The guest's x87 registers have to be in the CPU.
         pub const X87: usize = 0x8b0;
+        /// A guest's `syscall`, and its `sysretq`.
+        pub const SYSCALL: usize = 0x8b8;
+        pub const SYSRET: usize = 0x8c0;
     }
+
+    /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
+    pub const SYSCALL_MODE: usize = 0x8c8;
+    pub const SYSRET_MODE: usize = 0x8d0;
+    /// The flags in guest r11 with which `sysretq` is the interpreter's: a single step, another mode, or IF while an
+    /// interrupt waits for that.
+    pub const SYSRET_STOPS: usize = 0x8d8;
 
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8c0;
+    pub const RUNTIME: usize = 0x8e0;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
