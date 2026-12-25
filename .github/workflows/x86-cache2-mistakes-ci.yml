@@ -30,4 +30,5 @@ jobs:
           lscpu | grep 'Model name'
           cargo test --locked --release -p simee-emu-x86soft --test coherence -- --nocapture --test-threads=1 copies
           cargo test --locked --release -p simee-emu-x86soft --lib -- --nocapture two_pages
-      - run: scripts/x86-coherence-mistakes.sh $(cd crates/emu-x86soft/tests/mistakes && ls copy-*.patch | sed 's/\.patch$//')
+      - if: ${{ !cancelled() }}
+        run: scripts/x86-coherence-mistakes.sh $(cd crates/emu-x86soft/tests/mistakes && ls copy-*.patch | sed 's/\.patch$//')
