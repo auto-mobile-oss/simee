@@ -120,6 +120,9 @@ impl Area {
         match self.never {}
     }
 
+    pub fn miss_log(&self) -> String {
+        match self.never {}
+    }
     pub fn misses(&self) -> u64 {
         match self.never {}
     }

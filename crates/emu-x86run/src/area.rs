@@ -276,6 +276,10 @@ pub struct Area {
     /// What [`Area::learn_calls`] last went by.
     calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
+    pub(crate) log: std::collections::HashMap<String, u64>,
+    pub(crate) sites: std::collections::HashMap<u32, u64>,
+    pub(crate) at: std::collections::HashMap<(u64, &'static str), u64>,
+    pub(crate) pairs: std::collections::HashMap<(u64, u64), u64>,
     /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
     pub(crate) code: u64,
 }
@@ -331,12 +335,19 @@ impl Area {
             resume: None,
             calls: None,
             here: Box::new(here),
+            log: Default::default(),
+            sites: Default::default(),
+            at: Default::default(),
+            pairs: Default::default(),
             code: 0,
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
         unsafe { area.base().add(area::STATE).cast::<CpuState>().write(CpuState::reset(true)) };
         for (at, stub) in enter::stubs() {
             area.put(at, stub as u64);
+        }
+        if std::env::var_os("EMU_X86_COUNT").is_some() {
+            area.put(area::stub::MISS, enter::miss_seen() as u64);
         }
         area.put(own::SECOND, area.second.ptr() as u64);
         area.put32(own::X87_TRACKED, tracks_x87.into());
@@ -968,6 +979,14 @@ impl Area {
     }
 
     /// How often a TLB check of translated code failed.
+    pub fn miss_log(&self) -> String {
+        fn top<K: std::fmt::Debug>(all: &std::collections::HashMap<K, u64>, n: usize) -> String {
+            let mut v: Vec<_> = all.iter().collect();
+            v.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+            v.iter().take(n).map(|(k, n)| format!("{n:>12} {k:x?}\n")).collect()
+        }
+        format!("MISSES\n{}SITES\n{}PAIRS\n{}", top(&self.log, 40), top(&self.at, 60), top(&self.pairs, 60))
+    }
     pub fn misses(&self) -> u64 {
         self.get(own::MISSES)
     }

@@ -59,6 +59,7 @@ impl Count {
                 let _ = writeln!(text, "{:>14} {}", area.tally(what), what.name());
             }
             let _ = writeln!(text, "{:>14} first TLB's misses", area.misses());
+            text.push_str(&area.miss_log());
         }
         let mut left: Vec<_> = self.left.iter().collect();
         left.sort_by_key(|(how, n)| (std::cmp::Reverse(**n), **how));

@@ -35,6 +35,7 @@ unsafe extern "C" {
     fn simee_x86run_enter();
     fn simee_x86run_reenter();
     static simee_x86run_miss: u8;
+    static simee_x86run_miss_seen: u8;
     static simee_x86run_poll: u8;
     static simee_x86run_interpret: u8;
     static simee_x86run_exit: u8;
@@ -60,6 +61,10 @@ pub(crate) fn stubs() -> [(usize, usize); 7] {
     ]
 }
 
+pub(crate) fn miss_seen() -> usize {
+    (&raw const simee_x86run_miss_seen).addr()
+}
+
 /// What a block calls before it uses the x87 registers, when the CPU has the guest's and when not.
 fn x87_stub(here: bool) -> usize {
     if here { (&raw const simee_x86run_x87_here).addr() } else { (&raw const simee_x86run_x87).addr() }
@@ -79,7 +84,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret",
+    ".irp name,enter,reenter,miss,miss_seen,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     ".endr",
@@ -141,6 +146,15 @@ std::arch::global_asm!(
     "jmp simee_x86run_enter",
     // Called by a block whose TLB check failed. r10: the address, r11d: area::access. Finds the page in the
     // second table, copies it to the first and returns the offset in the page in r10 and the host's page in r11.
+    "simee_x86run_miss_seen:",
+    "mov gs:[{SAVE}], rax",
+    "lahf",
+    "seto al",
+    "mov gs:[{FLAGS}], ax",
+    "mov gs:[{SAVE} + 8], rcx",
+    "mov gs:[{SAVE} + 16], rdx",
+    "mov dword ptr gs:[{REASON}], 12",
+    "jmp 82f",
     ".p2align 6",
     "simee_x86run_miss:",
     "mov gs:[{SAVE}], rax",
@@ -634,6 +648,12 @@ impl Area {
                     at = self.get(own::SITE) as usize;
                 }
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
+                12 => {
+                    self.note_miss(code, blocks);
+                    self.push_return(self.get(own::SITE));
+                    at = stubs()[0].1;
+                    enter = simee_x86run_reenter;
+                }
                 reason::MISS if self.filled(code, blocks, &mut last) => {
                     self.obey(memory);
                     self.push_return(self.get(own::SITE));
@@ -642,6 +662,40 @@ impl Area {
                 }
                 why => return self.left(code, blocks, why),
             }
+        }
+    }
+
+    fn note_miss(&mut self, code: &CodeMemory, blocks: &dyn Blocks) {
+        let (va, word) = (self.get(own::R10), self.get(own::R11) as u32);
+        let index = (va >> 12) as usize % 512 * 32;
+        let user = va >> 63 == 0;
+        let table = if user { area::USER_TLB } else { area::KERNEL_TLB };
+        let tag = self.get(table + index);
+        let kept = word & area::ACCESS_KEPT != 0;
+        let write = word & area::ACCESS_WRITE != 0;
+        let page = va & !0xfff;
+        let class = if (va & 0xfff) + u64::from(word & 0xffff) > 4096 {
+            "crosses"
+        } else if tag == page {
+            if write && self.get(table + index + 8) != page { "no write tag" } else { "is there" }
+        } else if tag <= 1 || tag == u64::MAX {
+            "empty"
+        } else {
+            "another page"
+        };
+        let host = code.offset(self.get(own::SITE) as usize - 1).unwrap_or(0);
+        let pc = match self.sites.get(&host) {
+            Some(pc) => *pc,
+            None => {
+                let pc = blocks.point(host).map_or(0, |(k, p)| k.pc + u64::from(p.guest));
+                self.sites.insert(host, pc);
+                pc
+            }
+        };
+        *self.log.entry(format!("class {class}, kept {kept}, write {write}, user {user}")).or_default() += 1;
+        *self.at.entry((pc, class)).or_default() += 1;
+        if self.pairs.len() < 2_000_000 {
+            *self.pairs.entry((page, if class == "another page" { tag } else { 0 })).or_default() += 1;
         }
     }
 
