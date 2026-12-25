@@ -1186,7 +1186,7 @@ fn guest(mode: Mode, made: &Made) -> Guest {
     let setup = made.setup;
     let size = Size { cpus: setup.cpus, ram: RAM_SIZE, code_cache: setup.code_cache };
     let mut g = smp(mode, size, |a| code(a, setup.cpus));
-    g.patience = Duration::from_secs(60);
+    g.patience = Duration::from_secs(number("SIMEE_X86_PATIENCE").unwrap_or(60));
     for space in 0..SPACES {
         g.word(upper(space, 0), upper(space, 1) | 7);
         g.word(upper(space, 1), LARGE | 7);
@@ -1451,6 +1451,9 @@ impl Made {
                     Kind::Cross => unreachable!("it goes on in the next page"),
                 };
                 let spot = (to.unwrap_or(OVER), returns);
+                if all.len() > 1000 && all.len().is_power_of_two() {
+                    let _ = writeln!(std::io::stderr(), "DIAG {} places, fuel {fuel}, {} deep", all.len(), spot.1.len());
+                }
                 if !all.contains(&spot) {
                     all.push(spot);
                 }
@@ -1557,8 +1560,16 @@ fn whatever_others_invalidate_no_stale_block_runs() {
             let _ = writeln!(std::io::stderr(), "invalidate_smp: seed {seed}, {mode:?}");
             let run = |sums: &mut Sums| {
                 let g = guest(mode, &made);
+                let begin = std::time::Instant::now();
                 let (ran, late) = g.run_or_stop(|| ());
-                (made.compare(&g, &ran.ends, late, sums), g)
+                let took = begin.elapsed();
+                let _ = writeln!(std::io::stderr(), "DIAG seed {seed} {mode:?}: ran {took:?}, late {late}");
+                let what = made.compare(&g, &ran.ends, late, sums);
+                let _ = writeln!(std::io::stderr(), "DIAG checked {:?}", begin.elapsed() - took);
+                if late {
+                    let _ = writeln!(std::io::stderr(), "DIAG hang {what:?}");
+                }
+                (what, g)
             };
             let (what, g) = run(&mut sums);
             for cpu in 0..made.setup.cpus {
