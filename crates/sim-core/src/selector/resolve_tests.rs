@@ -737,6 +737,8 @@ fn an_ios_secure_field_is_found_by_id_by_label_and_tapped() {
     let root = f.windows[0].root.as_mut().expect("root");
     root.children[1].native.clear();
     let field = &mut root.children[0];
+    // A frame's keys are unique in a window, and a tap finds its node by key.
+    field.key = "password".into();
     field.role = sim_a11y::Role::TextField;
     field.identifier = Some("login.password".into());
     field.label = Some("Password".into());
@@ -1155,7 +1157,7 @@ fn an_id_or_a_container_in_the_keyboard_still_finds_its_keys() {
 fn ios_typing(children: Vec<Value>, key: &str) -> ObserveFrame {
     let mut v = serde_json::to_value(ios_frame(children)).expect("json");
     let b = json!({"x": 0, "y": 500, "width": 400, "height": 300});
-    let root = ios_node("group", "", [0, 500, 400, 300], &[], vec![ios_node("key", key, [0, 500, 100, 50], &["click"], vec![])]);
+    let root = ios_node("group", "", [0, 500, 400, 300], &[], vec![ios_node("button", key, [0, 500, 100, 50], &["click"], vec![])]);
     let keys = json!({"id": 2, "kind": "keyboard", "bounds": b, "display": 0, "layer": 9, "active": false, "focused": false,
                       "pip": false, "hash": "k", "root": root});
     v["windows"].as_array_mut().expect("windows").insert(0, keys);
