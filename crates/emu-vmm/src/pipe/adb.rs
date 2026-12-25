@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -22,6 +22,11 @@ use crate::notify::Waker;
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService, WorkerEvent};
 
 pub const ADBD_VSOCK_PORT: u32 = 5555;
+/// How long a client waits between two vsock offers while a guest boots ([`FAST_FOR`] from its first
+/// refusal): adb has the device this long after adbd listens, at most (#3933).
+const RETRY_FAST: Duration = Duration::from_millis(25);
+const FAST_FOR: Duration = Duration::from_secs(30);
+/// The wait after that: a guest that has no adbd on vsock isn't asked 40 times a second for ever.
 const RETRY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
@@ -80,7 +85,7 @@ impl Matchmaker {
 struct Route {
     vsock: Option<Sender<WorkerEvent>>,
     mm: Arc<Mutex<Matchmaker>>,
-    /// How long a refused vsock offer waits before the next one (see [`RETRY`]).
+    /// How long a refused vsock offer waits before the next one, after the quick first ones (see [`RETRY`]).
     retry: Duration,
 }
 
@@ -334,40 +339,58 @@ fn still_open(s: &TcpStream) -> bool {
 /// usually before that adbd is up, and the device would stay `offline` otherwise. A guest whose
 /// vsock device never starts never answers the offer at all, so the `accept` can't wait for it.
 fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmaker>>, port: u16, retry_after: Duration) {
-    let (mine, retry, v, mm2) = (p.clone(), p, vsock.clone(), mm.clone());
-    let make: super::MakeHandler = Box::new(move |ctx| {
-        if !mine.claim() {
-            // A legacy pipe took the client first: this connection gets nothing and closes.
-            return Box::new(TcpForward::default()) as Box<dyn PipeHandler>;
-        }
-        mm2.lock().unwrap_or_else(|e| e.into_inner()).forget(&mine);
-        Box::new(TcpForward::start(&mine.stream, ctx)) as Box<dyn PipeHandler>
-    });
-    let refused = Box::new(move || {
-        let _ = std::thread::Builder::new().name("adb-retry".into()).spawn(move || {
-            std::thread::sleep(retry_after);
-            if retry.claimed.load(Ordering::SeqCst) {
+    let spawned = std::thread::Builder::new().name("adb-retry".into()).spawn(move || {
+        let mut first_refusal = None;
+        // Until a connection is made (its `refused` is dropped unsent) or the worker is gone.
+        while offer(&p, &vsock, &mm) {
+            let since = first_refusal.get_or_insert_with(Instant::now).elapsed();
+            std::thread::sleep(if since < FAST_FOR { retry_after.min(RETRY_FAST) } else { retry_after });
+            if p.claimed.load(Ordering::SeqCst) {
                 return;
             }
-            if !still_open(&retry.stream) {
-                mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&retry);
+            if !still_open(&p.stream) {
+                mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&p);
                 // The adb server gave up on this attempt before adbd came up; ask it to
                 // reconnect so the device shows up as soon as adbd listens.
                 AdbService::announce_port(port);
                 return;
             }
             let waiting = mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front();
-            match (waiting, retry.stream.try_clone()) {
-                (Some(ctx), Ok(stream)) if retry.claim() => {
-                    mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&retry);
+            match (waiting, p.stream.try_clone()) {
+                (Some(ctx), Ok(stream)) if p.claim() => {
+                    mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&p);
                     ctx.send(HostMsg::Attach(stream));
+                    return;
                 }
-                (Some(ctx), _) => mm.lock().unwrap_or_else(|e| e.into_inner()).guests.push_front(ctx),
-                (None, _) => connect_vsock(retry, v, mm, port, retry_after),
+                (Some(ctx), _) => {
+                    mm.lock().unwrap_or_else(|e| e.into_inner()).guests.push_front(ctx);
+                    return;
+                }
+                (None, _) => {}
             }
-        });
+        }
     });
-    let _ = vsock.send(WorkerEvent::Connect { guest_port: ADBD_VSOCK_PORT, make, refused });
+    if let Err(e) = spawned {
+        eprintln!("emu: adb: no thread to connect a client to adbd: {e}");
+    }
+}
+
+/// One vsock offer of `p` to adbd; waits for its answer. True when the guest refused it.
+fn offer(p: &Pending, vsock: &Sender<WorkerEvent>, mm: &Arc<Mutex<Matchmaker>>) -> bool {
+    let (mine, mm) = (p.clone(), mm.clone());
+    let make: super::MakeHandler = Box::new(move |ctx| {
+        if !mine.claim() {
+            // A legacy pipe took the client first: this connection gets nothing and closes.
+            return Box::new(TcpForward::default()) as Box<dyn PipeHandler>;
+        }
+        mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&mine);
+        Box::new(TcpForward::start(&mine.stream, ctx)) as Box<dyn PipeHandler>
+    });
+    let (said, answer) = std::sync::mpsc::channel();
+    let refused = Box::new(move || {
+        let _ = said.send(());
+    });
+    vsock.send(WorkerEvent::Connect { guest_port: ADBD_VSOCK_PORT, make, refused }).is_ok() && answer.recv().is_ok()
 }
 
 /// Host end of a forwarded stream: TCP bytes → guest, guest bytes → TCP.
@@ -901,6 +924,20 @@ mod tests {
         assert!(matches!(data(&from_host), HostMsg::Close), "the client leaving closes the pipe");
         assert!(!h.host_msg(HostMsg::Close, &mut Vec::new()));
         h.closed();
+    }
+
+    /// #3933: a guest that is still booting is asked every [`RETRY_FAST`], not every [`RETRY`].
+    #[test]
+    fn a_booting_guest_is_asked_again_quickly() {
+        let (vsock, events) = channel();
+        let svc = AdbService::bind(0, vsock).expect("bind");
+        let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
+        let started = Instant::now();
+        for _ in 0..20 {
+            let WorkerEvent::Connect { refused, .. } = next(&events) else { panic!("expected a connect") };
+            refused();
+        }
+        assert!(started.elapsed() < RETRY * 10, "20 refusals took {:?}", started.elapsed());
     }
 
     #[test]

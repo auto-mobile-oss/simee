@@ -282,6 +282,7 @@ pub fn boot(
         inst.console_port,
         console::ConsoleInfo {
             avd_name: avd.name.clone(),
+            instance_id: inst.instance_id.clone(),
             stop: stop.clone(),
             display: inst.display.clone(),
             inputs: inst.inputs.clone(),
@@ -323,8 +324,19 @@ pub fn boot(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
+    let grpc_lines = match board {
+        Board::Native => crate::start_grpc(&inst, opts),
+        Board::Qemu(..) => {
+            // No sound device there, so audio calls would hang or record nothing.
+            let asked = crate::grpc::wanted(opts.grpc, std::env::var(crate::grpc::GRPC_VAR).ok().as_deref());
+            if !matches!(asked, Ok(None)) {
+                eprintln!("emu: gRPC not started: the QEMU board doesn't have it; {BOARD_VAR}=native does");
+            }
+            String::new()
+        }
+    };
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), "");
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);

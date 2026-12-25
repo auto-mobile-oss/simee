@@ -1107,14 +1107,19 @@ enum ShapeStep {
 /// proxy, on a booted device or not. The preflight comes first, so a shaper the runtime can't load
 /// is refused before the profile, proxy or injection changes. It runs only on a booted device:
 /// programs run only there, and a shut-down device given "boot" is booted with the shaper.
-fn shape_steps(inject_mode: &str, proxy: bool, booted: bool) -> Vec<ShapeStep> {
+/// `back`: a device that was offline no longer is. Its apps connect as soon as the profile says so
+/// (#5005), so the proxy, which offline points at a closed port, is set first.
+fn shape_steps(inject_mode: &str, proxy: bool, booted: bool, back: bool) -> Vec<ShapeStep> {
     let inject = inject_mode != "none";
     let mut steps = Vec::with_capacity(4);
     if inject && booted {
         steps.push(ShapeStep::Preflight);
     }
+    if proxy && back {
+        steps.push(ShapeStep::Proxy);
+    }
     steps.push(ShapeStep::WriteProfile);
-    if proxy {
+    if proxy && !back {
         steps.push(ShapeStep::Proxy);
     }
     if inject {
@@ -6984,7 +6989,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let mut profile = crate::params::app_shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let before = sim_netshape::read_profile(&udid);
+            let was_offline = before.offline;
+            let mut profile = crate::params::app_shape_profile(p, before)?;
             if let Some(app) = &profile.bundle_id
                 && d.installed_apps().is_ok_and(|apps| !apps.contains(app))
             {
@@ -7032,34 +7039,55 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 sim_netshape::reset_hits(&udid)?;
                 profile.fail = fail.map(|what| sim_netshape::ProfileFail { what, since_ms: unix_ms() });
             }
-            let (mut path, mut port) = (std::path::PathBuf::new(), None);
-            for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
+            let (mut path, mut port) = (sim_netshape::profile_path(&udid), None);
+            let back = was_offline && !profile.offline;
+            let mut proxy_failed = None;
+            for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted, back) {
                 match step {
                     ShapeStep::Preflight => shaper_loads(&d, &shaper_env(&d)?)?,
-                    ShapeStep::WriteProfile => path = sim_netshape::write_profile(&udid, &profile)?,
+                    ShapeStep::WriteProfile => {
+                        path = sim_netshape::write_profile(&udid, &profile)?;
+                        // Best effort: unposted, a running app keeps the path it had and its calls fail all the same.
+                        if profile.offline && d.state() == DeviceState::Booted {
+                            let _ = d.post_notification(sim_netshape::NETWORK_CHANGED);
+                        }
+                    }
                     ShapeStep::Proxy => {
-                        let started = with_proxies(|m| -> Result<u16, String> {
-                            if let Some(px) = m.get(&udid) {
-                                return Ok(px.port);
+                        let set = || -> Result<u16, String> {
+                            let started = with_proxies(|m| -> Result<u16, String> {
+                                if let Some(px) = m.get(&udid) {
+                                    return Ok(px.port);
+                                }
+                                let px = sim_netshape::proxy::Proxy::start(path.clone()).map_err(err)?;
+                                let port = px.port;
+                                m.insert(udid.clone(), px);
+                                Ok(port)
+                            })?;
+                            // Offline points the device at a closed port: clients then fail exactly as
+                            // with no network ("could not connect to the server"), not a proxy error.
+                            let target = if profile.offline { closed_port()? } else { started };
+                            device_proxy(&d, &["set", "127.0.0.1", &target.to_string()])?;
+                            Ok(started)
+                        };
+                        match set() {
+                            Ok(started) => {
+                                // Shaping owns it now: turning inspection off leaves it running.
+                                crate::inspect::set_owned(&udid, false);
+                                port = Some(started);
                             }
-                            let px = sim_netshape::proxy::Proxy::start(path.clone()).map_err(err)?;
-                            let port = px.port;
-                            m.insert(udid.clone(), px);
-                            Ok(port)
-                        })?;
-                        // Offline points the device at a closed port: clients then fail exactly as
-                        // with no network ("could not connect to the server"), not a proxy error.
-                        let target = if profile.offline { closed_port()? } else { started };
-                        device_proxy(&d, &["set", "127.0.0.1", &target.to_string()])?;
-                        // Shaping owns it now: turning inspection off leaves it running.
-                        crate::inspect::set_owned(&udid, false);
-                        port = Some(started);
+                            // The profile isn't written yet: without it the device would stay offline.
+                            Err(e) if back => proxy_failed = Some(e),
+                            Err(e) => return Err(e),
+                        }
                     }
                     // Every process has the shaper already, and launchd doesn't take it a second time.
                     ShapeStep::Inject if boot_injected(&d) => {}
                     ShapeStep::Inject if inject_mode == "boot" => boot_inject(&d)?,
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
+            }
+            if let Some(e) = proxy_failed {
+                return Err(format!("the profile is set, but not the device proxy: {e}"));
             }
             // The answer is the device's, read after the change: `inject: false` leaves what was there.
             let now = injection_of(&d, inject_mode == "none");
@@ -7145,8 +7173,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             } else {
                 Ok(())
             };
-            sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?;
+            // The proxy first: apps connect again as soon as the profile is no longer offline (#5005).
             let proxy = device_proxy(&d, &["clear"]);
+            sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?;
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
             crate::inspect::set_owned(&udid, false);
@@ -9072,15 +9101,18 @@ mod tests {
     fn network_shape_preflights_first_and_only_on_a_booted_device() {
         use ShapeStep::{Inject, Preflight, Proxy, WriteProfile};
         // A shut-down device given inject "boot" is booted with the shaper: nothing runs in it first.
-        assert_eq!(shape_steps("boot", false, false), [WriteProfile, Inject]);
-        assert_eq!(shape_steps("boot", true, false), [WriteProfile, Proxy, Inject]);
+        assert_eq!(shape_steps("boot", false, false, false), [WriteProfile, Inject]);
+        assert_eq!(shape_steps("boot", true, false, false), [WriteProfile, Proxy, Inject]);
         // On a booted device a shaper that won't load is refused before anything changes.
-        assert_eq!(shape_steps("boot", true, true), [Preflight, WriteProfile, Proxy, Inject]);
-        assert_eq!(shape_steps("launchd", true, true), [Preflight, WriteProfile, Proxy, Inject]);
-        assert_eq!(shape_steps("launchd", false, true), [Preflight, WriteProfile, Inject]);
+        assert_eq!(shape_steps("boot", true, true, false), [Preflight, WriteProfile, Proxy, Inject]);
+        assert_eq!(shape_steps("launchd", true, true, false), [Preflight, WriteProfile, Proxy, Inject]);
+        assert_eq!(shape_steps("launchd", false, true, false), [Preflight, WriteProfile, Inject]);
         // Without injection nothing is preflighted.
-        assert_eq!(shape_steps("none", true, true), [WriteProfile, Proxy]);
-        assert_eq!(shape_steps("none", false, false), [WriteProfile]);
+        assert_eq!(shape_steps("none", true, true, false), [WriteProfile, Proxy]);
+        assert_eq!(shape_steps("none", false, false, false), [WriteProfile]);
+        // Back online, the proxy no longer points at a closed port when apps are told.
+        assert_eq!(shape_steps("launchd", true, true, true), [Preflight, Proxy, WriteProfile, Inject]);
+        assert_eq!(shape_steps("none", false, true, true), [WriteProfile]);
     }
 
     #[test]

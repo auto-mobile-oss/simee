@@ -44,6 +44,10 @@ RESOURCES = [
     ("libcore/ojluni/src/main/resources", None),
 ]
 ICU_DATA = "external/icu/icu4c/source/stubdata"
+# The time zone module's files, laid out as its APEX is (system/timezone/output_data/Android.bp).
+# libcore and ICU read versioned/<the module's format version>, tz_version's first number.
+TZ_DATA = "system/timezone/output_data"
+TZ_FILES = ("iana/tzdata", "android/tzlookup.xml", "android/telephonylookup.xml", "version/tz_version")
 
 
 def flags_java(tree, gen):
@@ -141,7 +145,17 @@ def main():
     for f in os.listdir(os.path.join(tree, ICU_DATA)):
         if f.startswith("icudt") and f.endswith(".dat"):
             shutil.copyfile(os.path.join(tree, ICU_DATA, f), os.path.join(icu, f))
-    for d in ("art", "tzdata", "system", "data"):
+    tz = os.path.join(tree, TZ_DATA)
+    with open(os.path.join(tz, "version/tz_version")) as f:
+        version = int(f.read().split(".")[0])
+    zones = os.path.join(out, "root", "tzdata", "etc", "tz", "versioned", str(version))
+    os.makedirs(os.path.join(zones, "icu"), exist_ok=True)
+    for f in TZ_FILES:
+        shutil.copyfile(os.path.join(tz, f), os.path.join(zones, os.path.basename(f)))
+    for f in os.listdir(os.path.join(tz, "icu_overlay")):
+        if f.endswith(".res"):
+            shutil.copyfile(os.path.join(tz, "icu_overlay", f), os.path.join(zones, "icu", f))
+    for d in ("art", "system", "data"):
         os.makedirs(os.path.join(out, "root", d), exist_ok=True)
     print(jar)
 

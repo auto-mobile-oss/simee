@@ -531,7 +531,7 @@ fn launch_intent(
             adb.terminate(package)?;
         }
         send(adb, &intent)?;
-        let pid = adb.wait_pid(package)?;
+        let pid = adb.wait_pid(&component)?;
         if wait {
             adb.wait_foreground(package, adb.deadlines.start)?;
         }
@@ -5921,6 +5921,11 @@ mod tests {
         assert_eq!(r["system_alerts"]["before"]["reads"], 1);
         assert!(adb.calls().iter().any(|c| c.starts_with("shell input touchscreen swipe 1 2 3 4")), "{:?}", adb.calls());
         let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "wait_settled": true})).expect_err("swipe takes no wait");
+        assert!(e.contains("wait_settled"), "{e}");
+        // A button takes the policy alone (#4785).
+        let r = run(&mut s, "button", json!({"button": "back", "backend": "stock", "system_alerts": "report"})).expect("button");
+        assert_eq!((r["backend_used"].as_str(), &r["system_alerts"]["after"]["reads"]), (Some("stock"), &json!(1)), "{r}");
+        let e = run(&mut s, "button", json!({"button": "back", "wait_settled": true})).expect_err("button takes no wait");
         assert!(e.contains("wait_settled"), "{e}");
 
         // A tap that changed nothing is repeated once.

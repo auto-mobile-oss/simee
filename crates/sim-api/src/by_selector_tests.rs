@@ -61,8 +61,12 @@ impl Io for Fake {
         if self.screens.len() > 1 { Ok(self.screens.pop_front().unwrap_or_default()) } else { Ok(self.screens[0].clone()) }
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        let mut answer = if method == "tap" { json!({"backend_used": "native"}) } else { Value::Null };
+        if let Some(mode) = call.get("system_alerts") {
+            answer["system_alerts"] = json!({"mode": mode});
+        }
         self.sent.push((method.to_owned(), call));
-        Ok(if method == "tap" { json!({"backend_used": "native"}) } else { Value::Null })
+        Ok(answer)
     }
     fn now_ms(&mut self) -> u64 {
         self.now
@@ -155,6 +159,17 @@ fn type_focuses_the_field_first_and_types_nothing_without_the_focus() {
     let mut f = Fake::showing([field(false)]);
     let e = f.call("type", ask).expect_err("no focus");
     assert!(e.contains("nothing was typed") && f.sent.len() == 1, "{e}");
+}
+
+#[test]
+fn the_tap_that_focuses_a_field_answers_alerts_as_the_typing_does() {
+    let mut f = Fake::showing([field(false), field(true)]);
+    let r = f.call("type", json!({"device": "d", "text": "hi", "selector": {"text": "Name"}, "system_alerts": "deny"})).expect("typed");
+    assert_eq!(
+        f.sent.iter().map(|(m, p)| (m.as_str(), &p["system_alerts"])).collect::<Vec<_>>(),
+        [("tap", &json!("deny")), ("type", &json!("deny"))]
+    );
+    assert_eq!((&r["system_alerts"], &r["focus_system_alerts"]), (&json!({"mode": "deny"}), &json!({"mode": "deny"})));
 }
 
 #[test]
