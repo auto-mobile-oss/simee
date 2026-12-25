@@ -92,7 +92,7 @@ fn what_a_plan_cannot_hold_is_said() {
     let mut r = recorded(
         PlanPlatform::Android,
         &[
-            ("tap", json!({"selector": {"text": "Wi-Fi"}, "ensure_checked": true})),
+            ("tap", json!({"selector": {"text": "Wi-Fi"}, "some_option": true})),
             ("tap", json!({"x": 1, "y": 1, "display": "car"})),
             ("swipe", json!({"edge": "left"})),
             ("scroll", json!({"x": 1, "y": 1, "dy": 300})),
@@ -106,7 +106,7 @@ fn what_a_plan_cannot_hold_is_said() {
     r.note("tap", json!({"x": 1, "y": 1}).as_object().unwrap(), None);
     let w = r.warnings();
     let why = [
-        "step 2 (tap) was recorded without `ensure_checked`",
+        "step 2 (tap) was recorded without `some_option`",
         "main display, not `car`",
         "swipe from an edge",
         "by `direction`",
@@ -158,4 +158,11 @@ fn tap_at_and_swipe_at_say_what_they_lack() {
         let e = map(step).unwrap_err().to_string();
         assert!(e.contains(why), "{step}: {e}");
     }
+}
+
+#[test]
+fn a_toggle_set_to_a_state_is_replayed_to_that_state() {
+    let r = recorded(PlanPlatform::Ios, &[("tap", json!({"selector": {"text": "Wi-Fi"}, "ensure_checked": false}))]);
+    assert!(r.warnings().is_empty(), "{:?}", r.warnings());
+    assert!(matches!(&replayed(&r)[1].2, Some(Resolve::Element { checked: Some(false), .. })));
 }

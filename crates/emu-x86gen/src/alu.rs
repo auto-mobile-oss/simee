@@ -1117,8 +1117,14 @@ impl Gen<'_> {
 
     /// The host's counter and the guest's offset, in EDX and EAX with zeros above (SDM 2B, RDTSC).
     fn counter(&mut self, d: &Decoded, aux: bool) {
-        self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
-        self.asm.bytes(if aux { &[0x0f, 0x01, 0xf9] } else { &[0x0f, 0x31] });
+        if d.flags_wanted {
+            self.flags.put_away(d.shape.implicit, &mut self.asm, self.counts);
+        } else {
+            // The ones before it may be nowhere by now.
+            self.flags = Flags { host: false, saved: false, source: None };
+        }
+        // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
+        self.asm.bytes(if aux { &[0x0f, 0xae, 0xe8, 0x0f, 0x31] } else { &[0x0f, 0x31] });
         // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
         self.asm.bytes(&[0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0]);
         self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);

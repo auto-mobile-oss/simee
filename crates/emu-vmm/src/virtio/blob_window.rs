@@ -11,9 +11,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use emu_hvf::{GuestRam, HostMemory, RamRange};
+use emu_hvf::{GuestRam, HostRange};
 
 use super::gpu::ShmWindow;
 
@@ -66,12 +66,9 @@ fn check_size(fd: BorrowedFd<'_>, len: u64) -> Result<(), String> {
     }
 }
 
-/// Maps host memory, which it may keep, at a guest address.
-type MapHost = dyn Fn(Arc<dyn HostMemory>, u64) -> Result<(), String> + Send + Sync;
-
-/// How the VM maps host memory at a guest address, and unmaps an address and length.
+/// How the VM maps a host range at a guest address, and unmaps an address and length.
 pub struct Slots {
-    pub map: Box<MapHost>,
+    pub map: Box<dyn Fn(HostRange, u64) -> Result<(), String> + Send + Sync>,
     pub unmap: Box<dyn Fn(u64, usize) -> Result<(), String> + Send + Sync>,
 }
 
@@ -82,7 +79,7 @@ pub struct BlobWindow {
     slots: Slots,
     fds: BlobFds,
     /// What the VM's slots point at, by offset.
-    mapped: Mutex<HashMap<u64, Arc<GuestRam>>>,
+    mapped: Mutex<HashMap<u64, GuestRam>>,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -100,12 +97,11 @@ impl ShmWindow for BlobWindow {
         false
     }
 
-    fn map(&self, id: u32, _host: Option<Arc<dyn HostMemory>>, offset: u64, len: usize) -> Result<(), String> {
+    fn map(&self, id: u32, _host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String> {
         let at = self.base + offset;
         let memory = self.fds.map(id, len, |fd| GuestRam::map_shared(at, len as u64, fd, 0).map_err(|e| e.to_string()))?;
-        let memory = Arc::new(memory);
-        let host = RamRange::new(memory.clone(), at, len).ok_or("no host mapping")?;
-        (self.slots.map)(Arc::new(host), at)?;
+        let host = memory.host_range(at, len).ok_or("no host mapping")?;
+        (self.slots.map)(host, at)?;
         held(&self.mapped).insert(offset, memory);
         Ok(())
     }
@@ -143,6 +139,7 @@ impl Drop for BlobWindow {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use super::*;

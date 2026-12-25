@@ -176,6 +176,16 @@ fn a_single_step_traps_after_an_instruction_that_began_with_tf() {
     // syscall goes by what FMASK left.
     assert_eq!(traps(&[0x0f, 0x05], nothing), None);
     assert_eq!(traps(&[0x0f, 0x05], &|s, _| s.msr.sfmask = 0), Some((0xffff_8000_0000_1000, BS)));
+    // sysretq by what R11 has: the trap comes before the user's first instruction, unlike popfq's.
+    for before in [0, rflags::TF] {
+        for (loaded, trap) in [(0, None), (rflags::TF, Some((CODE + 0x100, BS)))] {
+            let prepare = |s: &mut CpuState, _: &mut Ram| {
+                s.rflags = s.rflags & !rflags::TF | before;
+                (s.gpr[1], s.gpr[11]) = (CODE + 0x100, loaded);
+            };
+            assert_eq!(traps(&[0x48, 0x0f, 0x07], &prepare), trap, "{before:x} {loaded:x}");
+        }
+    }
 }
 
 #[test]

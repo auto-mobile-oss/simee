@@ -154,12 +154,13 @@ impl Rig {
     pub fn block(&mut self, key: Key, code: &[u8], points: Vec<Point>) -> Block {
         let entry = self.next;
         self.next += (code.len() as u32).next_multiple_of(16);
-        self.code.write(entry, code);
+        let mut blocks = self.blocks.0.lock().expect("the blocks");
+        let id = BlockId(blocks.len() as u32);
+        self.code.write_block(id, entry, code);
         self.written.resize(entry as usize, 0xcc);
         self.written.extend(code);
-        let mut blocks = self.blocks.0.lock().expect("the blocks");
         blocks.push(Entered { start: entry, len: code.len() as u32, key, points });
-        Block { id: BlockId(blocks.len() as u32 - 1), entry }
+        Block { id, entry }
     }
 
     /// How much code there is.

@@ -2503,6 +2503,69 @@
       "title": "rotate"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Turn tools on or off in your tools/list, by name or by toolset (core, lifecycle, apps, input, observe, settings, debug, files, prefs, network, audio, stream, camera, host, perf, record, all). `blocked`: what the operator doesn't allow.",
+      "inputSchema": {
+        "properties": {
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "toolsets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "name": "set_tool_enabled",
+      "outputSchema": {
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blocked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "toolsets": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "added",
+          "removed",
+          "toolsets"
+        ],
+        "type": "object"
+      },
+      "title": "set_tool_enabled"
+    },
+    {
       "_meta": {
         "ui": {
           "resourceUri": "ui://simee/device"

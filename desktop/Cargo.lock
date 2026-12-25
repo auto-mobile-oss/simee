@@ -4818,10 +4818,15 @@ name = "simee-emu-blockmath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-erofsmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-ext4"
 version = "0.5.1"
 dependencies = [
  "simee-emu-blockmath",
+ "simee-emu-erofsmath",
 ]
 
 [[package]]
