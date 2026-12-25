@@ -92,10 +92,14 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         Int3 => return moved(software(s, env, insn, vector::BP)),
         Into if s.rflags & rflags::OF != 0 => return moved(software(s, env, insn, vector::OF)),
         Into => Ok(()),
-        // #DB without DR6 or a check of the gate's DPL (SDM 2A, INT1).
+        // #DB without a check of the gate's DPL (SDM 2A, INT1). No breakpoint was met, and DR6 says so, as on Xeons.
         Int1 => {
             let entry = Entry { ext: 1, software: false, ..Entry::software(s, vector::DB, insn.len() as u8) };
-            return moved(enter_handler(s, env, &entry));
+            let ran = enter_handler(s, env, &entry);
+            if ran.is_ok() {
+                s.dr[6] &= !0xf;
+            }
+            return moved(ran);
         }
         _ => return None,
     };
