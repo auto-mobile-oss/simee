@@ -464,6 +464,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "invert"
         | "magnification"
         | "extra_dim"
+        | "talkback"
         | "voiceover" => Bool,
         "headless" => Bool,
         "scope" if method == "observe" => Obj,
