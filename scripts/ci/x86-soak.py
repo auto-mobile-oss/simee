@@ -50,8 +50,11 @@ COMPLETED = b"emu: boot completed in"
 PORT = 5554
 APP = "dev.simee.soak"
 KEPT = "/data/local/tmp/soak.kept"
+SLEEPERS = "/data/local/tmp/sleepers"
 # Screens that don't turn: a television, a car, a watch, a headset, a desktop.
 FIXED = re.compile(r"tv|automotive|wear|xr|desktop")
+# What a renderer with the fix for that deadlock says, once a process: work/seqno-wait-cycle of auto-mobile-oss/gfxstream.
+EARLY = re.compile(r"Process=(.*?) sent seqno=\d+ while an earlier command is held")
 SILENT = 300  # Seconds without an answer that make a device hung.
 MIB = 1 << 20
 RAM_KIB = 512 << 10
@@ -65,9 +68,42 @@ class Gone(Exception):
     """This device is lost: emu exited, or Android doesn't answer. The next step needs a new boot."""
 
 
+class Wrong(Exception):
+    """This arm isn't the arm it was asked to be: nothing that it does counts."""
+
+
+def on_kvm(pid, proc=Path("/proc")):
+    """Whether this process or one that it started has KVM open: `/dev/kvm`, or a VM or vCPU made with it."""
+    kinds = ("/dev/kvm", "anon_inode:kvm-vm", "anon_inode:kvm-vcpu")
+    look, seen = [str(pid)], set()
+    while look:
+        one = look.pop()
+        if one in seen:
+            continue
+        seen.add(one)
+        for fd in (proc / one / "fd").glob("*"):
+            try:
+                if os.readlink(fd).startswith(kinds):
+                    return True
+            except OSError:
+                pass  # Closed since.
+        for children in (proc / one / "task").glob("*/children"):
+            try:
+                look += children.read_text().split()
+            except OSError:
+                pass
+    return False
+
+
+def parts(arm):
+    """`kvm@10all+1cpu+ref2` is (kvm, 10, True): what follows a plus, the planner has seen to."""
+    kind, _, percent = arm.partition("+")[0].partition("@")
+    return kind, int(percent.removesuffix("all") or 0), percent.endswith("all")
+
+
 def slowness(arm):
-    kind, _, percent = arm.partition("@")
-    return 100 / int(percent.removesuffix("all")) if percent else SLOWER.get(kind, 1)
+    kind, percent, _ = parts(arm)
+    return 100 / percent if percent else SLOWER.get(kind, 1)
 
 
 def quota(percent):
@@ -176,8 +212,7 @@ class Soak:
         self.out = Path(args.out)
         self.avd = f"x86-soak-{os.getpid()}"
         self.slow = slowness(args.arm)
-        percent = args.arm.partition("@")[2]
-        self.percent, self.whole = int(percent.removesuffix("all") or 0), percent.endswith("all")
+        self.kind, self.percent, self.whole = parts(args.arm)
         # With `--tries`, the boot isn't what is asked about: the brake comes after it.
         self.braking = not args.tries
         self.fixed = bool(FIXED.search(args.image.partition(":")[2]))
@@ -197,6 +232,7 @@ class Soak:
         self.asked = 0
         self.seen = {}
         self.planted, self.logcat_by = False, None
+        self.hangs = 0
         self.lock = threading.Lock()
         self.over = threading.Event()
 
@@ -213,9 +249,9 @@ class Soak:
     def now(self):
         return time.monotonic() - self.zero
 
-    def note(self, what, ok, took=0.0, note=""):
-        event = {"t": round(self.now(), 1), "boot": self.boot, "round": self.round, "what": what, "ok": ok}
-        event |= {"took": round(took, 1), "note": " ".join(str(note).split())[:400]}
+    def note(self, what, ok, took=0.0, note="", **more):
+        event = {"t": round(self.now(), 1), "boot": self.boot, "round": self.round, "what": what, "ok": ok, "asked": self.asked}
+        event |= {"took": round(took, 1), "note": " ".join(str(note).split())[:400], **more}
         with self.lock, (self.out / "events.jsonl").open("a") as f:
             f.write(json.dumps(event) + "\n")
         verdict = {True: "ok", False: "FAILED", None: "none"}[ok]
@@ -361,8 +397,12 @@ class Soak:
         a = self.args
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
-        cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if a.arm == "qemu" else [])
-        ours = ARMS[a.arm.partition("@")[0]]
+        cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if self.kind == "qemu" else [])
+        ours = dict(ARMS[self.kind])
+        if fork := re.search(r"\+(fork\d)", a.arm):
+            ours["SIMEE_RENDERER"] = str(Path("bin", fork[1], "lib64").resolve())
+            # emu takes a renderer named this way for a stranger's, and would draw with SwiftShader.
+            cmd += ["-gpu", "lavapipe"]
         env = {**os.environ, **ours}
         print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
@@ -376,6 +416,17 @@ class Soak:
             cut = time.monotonic() >= self.work_end and self.booted > 0
             self.note("boot", None if cut else False, took, f"{'cut off by the end' if cut else 'not completed'} after {took:.0f} s")
             raise Gone("no boot")
+        held, wanted = on_kvm(self.emu.pid), self.kind == "kvm"
+        self.note("cpu", held == wanted, 0, f"emu {'has' if held else 'has not'} opened KVM, on the arm {a.arm}")
+        if held != wanted:
+            raise Wrong(f"the arm {a.arm} {'runs' if held else 'does not run'} on KVM")
+        # A build of the renderer that emu passed over would be compared with itself.
+        if "SIMEE_RENDERER" in ours:
+            log = self.path("log").read_text(errors="replace")
+            for sign, what in ((ours["SIMEE_RENDERER"], "renderer"), ("using Lavapipe ICD", "Vulkan driver")):
+                if sign not in log:
+                    self.note("cpu", False, 0, f"emu didn't take the {what} of the arm {a.arm}")
+                    raise Wrong(f"the arm {a.arm} runs with another {what}")
         self.booted += 1
         self.boot_took = took
         self.note("boot", True, took)
@@ -482,7 +533,7 @@ class Soak:
             if self.emu.poll() is None:
                 self.emu.kill()
             self.emu.wait()
-            if self.args.arm == "qemu":
+            if self.kind == "qemu":
                 # Its QEMU ends after it, and holds the disks until then.
                 time.sleep(5)
         if self.logcat_by is not None:
@@ -613,6 +664,8 @@ class Soak:
             self.note(what, None, 0, "the app isn't installed")
             return None
         kept = []
+        said = Follow(self.path("log"))
+        said.more()
 
         def do():
             came = self.ask(what, limit)
@@ -622,36 +675,52 @@ class Soak:
         ok = self.step(what, limit, do)
         if what == "webview" and ok is not None:
             note = kept[0][1] if kept else ""
-            if ok:
-                self.note("frames", not note.startswith(STALLED), 0, note)
+            shot = self.shot() if self.args.tries and ok and not note.startswith(STALLED) else None
+            # Whom the renderer helped out of the deadlock while this page was drawn.
+            early = EARLY.findall(said.more().decode(errors="replace"))
+            self.note("frames" if ok else "page", None if not ok else not note.startswith(STALLED), 0, note, early=early, shot=shot)
             if not ok or note.startswith(STALLED):
                 self.stuck()
-                self.nudge()
         return ok
+
+    def shot(self):
+        """A picture of the page after its last frame: the same for every page, with a status bar that stands still."""
+        time.sleep(min(self.slow, 3))
+        to = self.path(f"page-{self.asked}.png")
+        self.until = min(time.monotonic() + 30 * self.slow, self.end)
+        try:
+            with to.open("wb") as out:
+                self.adb("exec-out", "screencap -p 2>/dev/null", to=out)
+        except Late as e:
+            print(f"no picture of page {self.asked}: {e}", flush=True)
+        return to.name if to.stat().st_size else None
+
+    def still_bar(self):
+        """SystemUI's demo mode: a clock that stands, and no notifications."""
+        demo = "am broadcast -a com.android.systemui.demo -e command"
+        ways = ("enter", "clock -e hhmm 1200", "battery -e level 100 -e plugged false", "network -e wifi hide -e mobile hide", "notifications -e visible false")
+        self.shell("settings put global sysui_demo_allowed 1; " + "; ".join(f"{demo} {w} > /dev/null" for w in ways), 60 * self.slow)
 
     def beats(self):
         said = re.findall(r"simee-soak-beat: #(\d+) (.*)", self.shell("logcat -d -s simee-soak-beat"))
         return next((what for number, what in reversed(said) if int(number) == self.asked), "no beat")
 
-    def nudge(self):
-        """Whether a page that hangs goes on once something else makes its window draw."""
-        self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
-        try:
-            before = self.beats()
-            self.shell("input tap 200 400")
-            time.sleep(min(5 * self.slow, 20))
-            print(f"a tap on the page that hangs: {before} before, {self.beats()} after", flush=True)
-        except Late as e:
-            print(f"nudge: {e}", flush=True)
-
     def tries(self, n):
         """The app's page and nothing else, over and over, each from a new installation, as a round has it."""
         self.start()
+        if self.args.sleepers and self.is_root:
+            self.adb("push", self.args.sleepers, SLEEPERS, seconds=60)
+            self.shell(f"chmod 755 {SLEEPERS}")
+        try:
+            self.still_bar()
+        except Late as e:
+            print(f"the status bar goes on: {e}", flush=True)
         self.braking, seen = True, False
         for self.round in range(1, n + 1):
             if time.monotonic() >= self.work_end:
                 break
-            if self.install() and self.app("webview", 90) and not seen:
+            # In seconds, on whatever arm: a page answers in about ten, or never.
+            if self.install() and self.app("webview", self.args.wait / self.slow) and not seen:
                 # The same look at a page that is done, to compare with.
                 self.stuck("done")
                 seen = True
@@ -659,18 +728,124 @@ class Soak:
             self.rounds += 1
             self.write_run()
 
+    def those(self):
+        """The processes that a page needs, by what they are: WebView's GPU thread is one of the app's own."""
+        found = {}
+        for line in self.shell("ps -A -o PID,ARGS").splitlines():
+            pid, _, args = line.strip().partition(" ")
+            for what, name in (("page", "webview:sandboxed_process"), ("app", APP), ("surfaceflinger", "surfaceflinger"), ("composer", "graphics.composer")):
+                if pid.isdigit() and name in args.split(" ")[0]:
+                    found[what] = pid
+        return found
+
     def stuck(self, why="stuck"):
-        """Where every thread of the app and of its page's process is, while they still hang."""
-        # WebView has its GPU thread in the app's own process.
-        names = f"{APP} webview:sandboxed_process surfaceflinger graphics.composer"
-        script = "top -H -b -n 2 -d 3 -m 25;"
-        script += f"for n in {names}; do for p in $(pgrep -f $n); do echo \"== $n $p\"; debuggerd -b $p; done; done"
-        self.until = min(time.monotonic() + 60 * min(self.slow, 3), self.end - 20)
+        """What a page that hangs waits for, what sets it free, and where each thread is.
+
+        First what disturbs nothing (sleepers.c). Then one thing after another that could wake a sleeper, the mildest first, until
+        the page goes on. Stopping a process, or tracing it, has the kernel start its threads' system calls again: whoever slept on
+        something that had come true already finds out. Whose restart helps is who had missed it.
+        """
+        self.until = min(time.monotonic() + (240 if self.is_root else 360), self.end - 20)
+        path, those = self.path(f"{why}-{self.asked}"), {}
+
+        def add(title, command, seconds=60):
+            with path.open("ab") as to:
+                to.write(f"==== {title}, at {self.now():.1f} s\n".encode())
+                to.flush()
+                self.adb("shell", command, to=to, seconds=seconds)
+
         try:
-            with self.path(f"{why}-{self.asked}").open("wb") as to:
-                self.adb("shell", script, to=to, seconds=60 * min(self.slow, 3))
+            those = self.those()
+            print(f"{why} {self.asked}: {those}", flush=True)
+            if why == "stuck" and not self.is_root:
+                self.anr_stacks(path)
+                return
+            if self.hangs >= self.args.looks:
+                # Enough to know the hang again.
+                self.hangs += why == "stuck"
+                if "app" in those:
+                    add("stacks of the app", f"debuggerd -b {those['app']}")
+                self.host_stacks(self.path(f"{why}-{self.asked}.host"))
+                return
+            counts = "cat /proc/interrupts; cat /proc/softirqs; cat /proc/timer_list"
+            if self.is_root and self.args.sleepers:
+                add("interrupts and timers, before", counts)
+                add("sleepers", f"{SLEEPERS} 5 {' '.join(those.values())}")
+                add("interrupts and timers, 5 s after", counts)
+                add("binder", "cat /dev/binderfs/binder_logs/transactions")
+            add("busy threads", "top -H -b -n 2 -d 3 -m 25")
+            # Before anything touches the page: a tap that has no answer in time has Android kill the app.
+            for what, pid in those.items():
+                add(f"stacks of the {what}", f"debuggerd -b {pid}")
+            self.host_stacks(self.path(f"{why}-{self.asked}.host"))
+            if why == "stuck":
+                for line in path.read_text(errors="replace").splitlines():
+                    if line.startswith("SUSPECT"):
+                        print(f"  {line}", flush=True)
+                self.free(those)
         except Late as e:
-            print(f"stuck: {e}", flush=True)
+            print(f"{why}: {e}", flush=True)
+
+    def anr_stacks(self, to):
+        """Where a user's build lets no shell trace an app: Android writes its stacks down once a tap has had no answer in time."""
+        entries = "dumpsys dropbox --print data_app_anr"
+        head = re.compile(r"(?m)^(?=\d{4}-\d\d-\d\d \d\d:\d\d:\d\d data_app_anr )")
+        before = len(head.findall(self.shell(entries)))
+        self.shell("input tap 200 400")
+        # 5 s, stretched ten times on a slow CPU, and then as long again to write them.
+        until = min(time.monotonic() + 200, self.until)
+        while time.monotonic() < until:
+            time.sleep(5)
+            said = head.split(self.shell(entries))
+            if len(said) - 1 > before and f"Process: {APP}" in said[-1]:
+                to.write_text(said[-1])
+                return
+        print(f"stuck {self.asked}: Android didn't write down where the app is", flush=True)
+
+    def host_stacks(self, to):
+        """Where emu's own threads are, the renderer's among them. It stops emu for some seconds, so it comes last."""
+        cmd = ["sudo", "-n", "gdb", "-p", str(self.emu.pid), "-batch", "-nx", "-ex", "set pagination off", "-ex", "info sharedlibrary"]
+        try:
+            with to.open("wb") as out:
+                subprocess.run([*cmd, "-ex", "thread apply all bt 16"], stdin=subprocess.DEVNULL, stdout=out, stderr=out, timeout=150)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"no stacks of emu: {e}", flush=True)
+        self.still_runs("a look at emu's threads")
+
+    def free(self, those):
+        """Which of the things that can wake a sleeper has the page go on."""
+
+        def answered():
+            return bool(answer(self.shell("logcat -d -s simee-soak"), self.asked))
+
+        def state():
+            beat = self.beats()
+            frames = re.search(r"frame (\d+)", beat)
+            return int(frames[1]) if frames else -1, beat
+
+        whom = [(w, p) for w, p in those.items()]
+        ways = [("nothing, 5 s more", "sleep 1"), ("a tap", "input tap 200 400")]
+        ways += [(f"SIGCONT to the {w}", f"kill -CONT {p}") for w, p in whom]
+        stop = [(f"a stop and go of the {w}", f"kill -STOP {p}; sleep 0.3; kill -CONT {p}") for w, p in whom]
+        trace = [(f"debuggerd on the {w}", f"debuggerd -b {p} > /dev/null") for w, p in whom]
+        self.hangs += 1
+        ways += stop + trace if self.hangs % 2 else trace + stop
+        done, (frames, beat) = answered(), state()
+        out = {"boot": self.boot, "try": self.asked, "answered": done, "before": beat, "freed": None}
+        for way, command in ways:
+            self.shell(command)
+            time.sleep(4)
+            now, beat = state()
+            if now > frames or answered() != done:
+                out |= {"freed": way, "after": beat}
+                break
+            # Its script had stopped as well, and goes on.
+            if beat != out["before"] and out["before"] == "no beat":
+                out |= {"freed": way, "after": beat}
+                break
+        print(f"  freed by: {out['freed']}; {out['before']} before, {beat} at the end", flush=True)
+        with (self.out / "hangs.jsonl").open("a") as f:
+            f.write(json.dumps(out) + "\n")
 
     def rotate(self):
         if self.fixed or not self.installed:
@@ -941,10 +1116,13 @@ def main():
     much.add_argument("--minutes", type=int)
     much.add_argument("--boots", type=int)
     much.add_argument("--tries", type=int, help="of the app's page alone, on one boot")
+    parse.add_argument("--wait", type=int, default=90, help="seconds that a page of --tries may take")
+    parse.add_argument("--looks", type=int, default=100, help="of the pages that hang on a boot, how many are looked into; of the others, only where the app and emu are")
+    parse.add_argument("--sleepers", help="sleepers.c, built: looks at a page of --tries that hangs")
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
     parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
     args = parse.parse_args()
-    if not re.fullmatch(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?", args.arm):
+    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref[2-9])?(\+fork[1-9])?", args.arm):
         parse.error("--arm: soft, interpreter, check, qemu, kvm, kvm@<percent> or kvm@<percent>all")
     if (args.minutes or args.boots or args.tries or 0) < 1:
         parse.error("--minutes, --boots or --tries: at least 1")
@@ -962,7 +1140,10 @@ def main():
     soak.write_run()
     good = False
     try:
-        good = soak.run()
+        try:
+            good = soak.run()
+        except Wrong as e:
+            print(f"stopped: {e}", flush=True)
         soak.over.set()
         soak.write_run(round(time.time()))
     finally:

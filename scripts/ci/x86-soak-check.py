@@ -15,11 +15,14 @@ no slow CPU does to it.
 """
 
 import gzip
+import hashlib
+import importlib.util
 import json
 import math
 import re
 import statistics
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -95,6 +98,21 @@ def once(events):
         elif isinstance(e.boot, int) and isinstance(twin.boot, int):
             twin.boot = min(twin.boot, e.boot)
     return sorted(out, key=lambda e: e.at)
+
+
+def vulkan_order(text):
+    """Whether `debuggerd -b` of an app, or Android's report that it doesn't respond, shows the deadlock of the guest's Vulkan driver with gfxstream's order of commands.
+
+    One thread submits and waits for the host's answer with the driver's lock held. Another has the number that the host
+    waits for, and waits for that lock before it sends. Both have to be there, in one process.
+    """
+    for process in re.split(r"(?m)^(?:==== stacks of |-----  ?pid )", text):
+        threads = re.split(r'(?m)^"[^"\n]*" ', process)[1:]
+        submits = any("::on_vkQueueSubmit" in t and "VkEncoder::vkQueueWaitIdle" in t and "AddressSpaceStream::" in t for t in threads)
+        holds = any("recursive_mutex::lock" in t and "DestroyMapping::mapHandles_" in t and "VkEncoder::vk" in t for t in threads)
+        if submits and holds:
+            return True
+    return False
 
 
 # --- Logs -------------------------------------------------------------------------------------------------------------
@@ -359,11 +377,12 @@ def table(rows):
 # --- A soak -----------------------------------------------------------------------------------------------------------
 
 STEPS = ("launch", "rotate", "install", "uninstall", "webview", "frames", "sound", "camera", "files")
-WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete"}
+WHATS = {"boot": "boot", "reboot": "reboot", "stop": "stop", "shell": "answers", "emu": "answers", "plant": "complete", "cpu": "cpu", "page": "webview"}
 WHATS |= {s: s for s in STEPS}
 # The rules in the table's order, and what each means.
 RULES = {
     "complete": "every job ran to its end and left its logs",
+    "cpu": "each arm runs on its own CPU: KVM is open on kvm, and on no other",
     "boot": "emu reaches `sys.boot_completed`",
     "reboot": "`adb reboot` does too",
     "stop": "emu ends on SIGINT",
@@ -372,6 +391,7 @@ RULES = {
     **{s: f"step: {s}" for s in STEPS},
     "webview": "step: webview, whose page works out the right answers",
     "frames": "that page gets its frames",
+    "vulkan-order": "no page waits for good on the guest's Vulkan driver and gfxstream's order of commands, KVM's either",
     "native-crash": "no process ends by a fatal signal",
     "java-crash": "no app or service ends by an exception",
     "anr": "none that doesn't respond",
@@ -393,6 +413,8 @@ RULES = {
 ORDER = list(RULES)
 # Known from other runs to be the image's own, whether or not this run's control shows it.
 KNOWN = {"bootanimation-mutex": "QEMU has, in other runs"}
+# Known to be nobody's CPU: told apart, by its stacks alone, on every arm. A page that hangs otherwise fails.
+APART = ("vulkan-order",)
 STRETCH = 10
 # API 37.2's /vendor/build.prop sets this, over emu's own. Its soak keeps it, so what runs out of time there is told apart.
 IMAGES_OWN_STRETCH = 3
@@ -404,7 +426,7 @@ LEAST_NOTES, LEAST_SECONDS = 20, 3000
 
 
 def is_control(arm):
-    return arm.partition("@")[0] in ("kvm", "qemu")
+    return re.split("[@+]", arm)[0] in ("kvm", "qemu")
 
 
 def excuses(arm):
@@ -468,11 +490,32 @@ def shard(path):
         elif e["ok"] is False:
             note = str(e["note"] or "failed")
             s.events.append(Event(rule, e["what"], plain(note), note, f"{e['t']:.0f} s", e["boot"]))
+    ordered(path, s)
     samples(path, s)
     logs(path, s)
+    # The app that hangs so doesn't respond either.
+    hung = [e for e in s.events if e.rule == "vulkan-order"]
+    for e in s.events:
+        if e.rule == "anr" and base(e.who) == APP and any(h.boot == e.boot and 0 <= e.at - h.at < 600 for h in hung):
+            e.rule, e.line = "vulkan-order", f"{e.line}; after that page"
     for e in s.events:
         e.arm, e.shard = s.arm, label(path)
     return s
+
+
+def ordered(path, s):
+    """Takes the pages that the known deadlock stopped out of the steps that failed."""
+    for step in [e for e in s.steps if e["what"] in ("webview", "frames") and e["ok"] is False and e.get("asked")]:
+        try:
+            stacks = read(path / f"boot-{step['boot']}.stuck-{step['asked']}")
+        except OSError:
+            continue
+        if vulkan_order(stacks):
+            step["ok"] = None
+            s.events = [e for e in s.events if (e.who, e.boot, e.when) != (step["what"], step["boot"], f"{step['t']:.0f} s")]
+            line = f"{step['note'] or 'no answer'}: one thread in vkQueueWaitIdle within a submit, another at the driver's lock"
+            at = seconds(time.strftime("%m-%d %H:%M:%S", time.gmtime((s.run.get("began") or 0) + step["t"])))
+            s.events.append(Event("vulkan-order", APP, "deadlock", line, f"{step['t']:.0f} s", step["boot"], at=at))
 
 
 def samples(path, s):
@@ -594,6 +637,15 @@ def oftener(mine, theirs):
     return ways / math.comb(n + m, a + b) < 0.01
 
 
+def denser(mine, theirs):
+    """Whether there are more events an hour than the control's explain: chance gives such a difference in under 1 of 100 runs."""
+    (a, x), (b, y) = mine, theirs
+    if not a or not x or not y:
+        return False
+    p = x / (x + y)
+    return sum(math.comb(a + b, i) * p**i * (1 - p) ** (a + b - i) for i in range(a, a + b + 1)) < 0.01
+
+
 def hides(tried, seen_by=0.05):
     """The rate up to which failures can stay unseen in so many tries, with 95% certainty."""
     return 1 - seen_by ** (1 / tried)
@@ -628,6 +680,55 @@ def power(arms, tries, hours, boots):
             out += ["", f"{cell(arm)}, {hours[arm]:.1f} hours and {boots[arm]} boots: a crash, ANR or kernel warning that isn't listed can still come {most:.1f} times an hour"
                     + (f", or in {hides(boots[arm]):.0%} of boots." if boots[arm] else ".")]
     return out
+
+
+def page_ends(paths, shards):
+    """Per arm, how the pages of `tries` ended, whether the renderer's fix stepped in, and whether they look alike in the end."""
+    ends, shots = {}, []
+    for path, s in zip(paths, shards, strict=True):
+        of = ends.setdefault(s.arm, Counter())
+        for e in (e for e in s.steps if "early" in e):
+            mine = any(APP in name for name in e["early"])
+            of["others"] += sum(APP not in name for name in e["early"])
+            if not (e["what"] == "frames" and e["ok"]):
+                known = any(k.why == "deadlock" and k.when == f"{t['t']:.0f} s" for t in s.steps if t.get("asked") == e["asked"] for k in s.events)
+                of["hung" if known else "hung otherwise"] += 1
+                of["hung, warned"] += mine
+                continue
+            of["saved" if mine else "alone"] += 1
+            if e.get("shot"):
+                shots.append((s.arm, mine, path / e["shot"]))
+    if not any(ends.values()):
+        return []
+    sums = {p: hashlib.sha256(p.read_bytes()).hexdigest() for _, _, p in shots if p.is_file()}
+    usual = Counter(sums[p] for _, mine, p in shots if p in sums and not mine)
+    like = next((p for p in sums if usual and sums[p] == usual.most_common(1)[0][0]), None)
+    spec = importlib.util.spec_from_file_location("png_drawn", Path(__file__).with_name("png-drawn.py"))
+    png = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(png)
+    # Each different picture once: unpacking one takes seconds.
+    apart = {}
+
+    def pictures(arm, saved):
+        those = [p for a, mine, p in shots if (a, mine) == (arm, saved) and p in sums]
+        if not those or like is None:
+            return "none"
+        for p in those:
+            if sums[p] not in apart:
+                try:
+                    apart[sums[p]] = 0.0 if sums[p] == sums[like] else png.differing(like.read_bytes(), p.read_bytes())
+                except Exception as e:  # Whatever a broken picture does to the reader.
+                    print(f"{p}: {type(e).__name__}: {e}", file=sys.stderr)
+                    apart[sums[p]] = 1.0
+        same, most = sum(sums[p] == sums[like] for p in those), max(apart[sums[p]] for p in those)
+        return f"{same} of {len(those)} the same" + (f", the others by up to {100 * most:.2f}% of pixels" if same < len(those) else "")
+
+    head = ["arm", "hung: the known deadlock", "hung otherwise", "hung after the fix's warning", "finished with its warning", "finished without", "pictures of those with", "pictures of those without", "warnings about other processes"]
+    rows = [head]
+    for arm, n in ends.items():
+        if n:
+            rows.append([cell(arm), *(str(n[k]) for k in ("hung", "hung otherwise", "hung, warned", "saved", "alone")), pictures(arm, True), pictures(arm, False), str(n["others"])])
+    return ["", "### How the pages ended", "", *table(rows), "", f"Pictures are compared with the most frequent one of the pages that finished on their own ({like.parent.name}/{like.name})." if like else "No pictures."]
 
 
 def soak(paths, runs):
@@ -677,9 +778,9 @@ def soak(paths, runs):
         return oks.count(False), len(oks)
 
     def fails(e):
-        if e.rule == "complete" or is_control(e.arm):
-            return e.rule == "complete"
-        if apart(e):
+        if e.rule in ("complete", "cpu") or is_control(e.arm):
+            return e.rule in ("complete", "cpu")
+        if apart(e) or e.rule in APART:
             return False
         same_too = {k.arm for k in twins(e) if excuses(k.arm)}
         return e.rule not in KNOWN and all(oftener(tries(e.rule, e.arm), tries(e.rule, a)) for a in same_too)
@@ -718,7 +819,7 @@ def soak(paths, runs):
             if any(map(fails, mine)):
                 said += " **FAIL**"
             elif mine and not is_control(arm):
-                said += ", told apart below" if any(map(apart, mine)) else ", the image's own"
+                said += ", told apart below" if rule in APART or any(map(apart, mine)) else ", the image's own"
             elif not mine and said not in ("too short to tell", "not tried") and not said.startswith("can't"):
                 said += " ok"
             row.append(said)
@@ -755,6 +856,19 @@ def soak(paths, runs):
                 hours = sum(uptime(s) for s in own if s.arm == arm)
                 kinds = ", ".join(f"{n} {r} of {cell(w)}" for (r, w), n in Counter((e.rule, base(e.who)) for e in mine).items())
                 out.append(f"- {cell(arm)}, {hours:.1f} hours: {kinds or 'none'}")
+        qemu = [s for s in own if s.arm == "qemu"]
+        for arm in arms:
+            (a, x), (b, y) = [(sum(apart(e) and e.arm == w for e in events), sum(uptime(s) for s in own if s.arm == w)) for w in (arm, "qemu")]
+            if qemu and not is_control(arm) and denser((a, x), (b, y)):
+                out += ["", f"**{cell(arm)} runs out of time clearly more often than QEMU**: {a} in {x:.1f} hours, QEMU {b} in {y:.1f}."]
+    out += page_ends(paths, shards)
+    if any(e.rule in APART for e in events):
+        rates = []
+        for arm in arms:
+            pages = sum(e["what"] == "webview" for s in of[arm] for e in s.steps)
+            hung = sum(e.arm == arm and e.why == "deadlock" for e in events)
+            rates += [f"{cell(arm)} {hung} of {pages} pages"] if pages else []
+        out += ["", f"The deadlock of the guest's Vulkan driver with gfxstream's order of commands, known by its stacks, fails nothing: {', '.join(rates)}."]
     out += power(arms, tries, {a: sum(map(uptime, of[a])) for a in arms}, {a: sum(e["what"] in ("boot", "reboot") and bool(e["ok"]) for s in of[a] for e in s.steps) for a in arms})
     if unsure:
         out += ["", f"Neither passed nor failed, for want of something to go by: {cell(', '.join(unsure))}."]
@@ -777,7 +891,7 @@ def soak(paths, runs):
             if too == "no" and (others := sorted({base(k.who) for k in control if (k.rule, k.why) == (e.rule, e.why)})):
                 too = f"no, but for the same reason in {cell(', '.join(others))}"
             where = " ".join(str(x) for x in (e.shard, "" if e.boot in ("-", None) else f"boot {e.boot}", e.when) if x)
-            rows.append(["**FAIL**" if fails(e) else "apart" if apart(e) else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
+            rows.append(["**FAIL**" if fails(e) else "apart" if apart(e) or e.rule in APART else "seen", e.rule, cell(e.arm), f"{len(g)}{among(e.rule, e.arm)}", cell(where), code(e.line), too])
         out += ["", "### What went wrong", "", *table(rows)]
     if notes := [n for s in shards for n in s.notes]:
         out += ["", *(f"- {cell(n)}" for n in notes[:20])]
@@ -926,7 +1040,7 @@ def main(args):
         try:
             runs = json.loads(args[2])
             if args[0] == "soak":
-                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}", "arm": p["arm"], "image": r.get("image")} for r in runs for p in r["parts"]]
+                runs = [{"name": f"{r['name']}/{p['arm'].replace('@', '-')}" + (f".{p['turn']}" if p.get("turn", 1) > 1 else ""), "arm": p["arm"], "image": r.get("image")} for r in runs for p in r["parts"]]
             assert all(r["name"] and (r.get("arm") or r["images"]) for r in runs)
         except (ValueError, KeyError, TypeError, AssertionError):
             print("--runs: not the plan's jobs", file=sys.stderr)

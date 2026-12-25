@@ -12,6 +12,10 @@ Settings, a line each:
   arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
                            interpreter), `qemu`, the patched one without KVM, the control that is as slow, and `kvm@12`,
                            KVM with 12% of a CPU for each vCPU: harsher than the translator, for the guest's kernel stalls
+                           `+1cpu` after one gives its guest so many CPUs, and `+ref2` takes the emu of the second of `refs`
+  renderers:               runs of auto-mobile-oss/gfxstream that built its library: `kvm+fork1` draws with the first one's
+                           in place of the renderer that emu pins
+  refs:                    further branches or commits to build, for arms with `+ref2`, `+ref3` and so on
   cores: 1                 the guest's CPUs
   memory: 4096             its RAM in MiB; with `qemu`, 2048: API 36 had no display there in the one run with 4096
   jobs: 3                  how many run at once: these runners are shared with every pull request
@@ -19,8 +23,13 @@ Settings, a line each:
 For a soak:
   minutes: 20              or `boots: 200`: how much each arm does in all
   controls: 100            percent of that for each of KVM and QEMU
-                           or `tries: 30`: the app's WebView page alone, so often on each arm, 15 a job, on one boot each;
+                           or `tries: 30`: the app's WebView page alone, so often on each arm, `each: 15` a job, on one boot
+                           each, with `wait: 90` seconds for a page; what a page that hangs waits for is looked into,
+                           for the first `looks: 100` of an arm on a boot; `turns: 2` has the arms in turn, twice, each half the tries;
+                           `slow: 30` gives the arms without KVM that percent of the tries;
                            `kvm@10` brakes the vCPUs then, after the boot, and `kvm@10all` all of emu to as much in all
+                           or `rounds: 8`: what another emu or renderer costs (`arms: kvm kvm+fork1`), boots, swipes and pages of every
+                           arm in every round, one job (scripts/ci/x86-soak-cost.py)
   shard: 240               minutes that one job may take, which runs every arm on its one host; more than that in all is
                            several jobs, each on a host of its own
   image: 36:default        <api>:<tag>; several take turns, a job each, and one that is there twice gets twice as many
@@ -49,6 +58,14 @@ DEFAULTS = {
     "minutes": "",
     "boots": "",
     "tries": "",
+    "rounds": "",
+    "each": "15",
+    "wait": "90",
+    "refs": "",
+    "renderers": "",
+    "slow": "100",
+    "turns": "1",
+    "looks": "100",
     "crash": "0",
     "shard": "240",
     "controls": "100",
@@ -63,7 +80,7 @@ DEFAULTS = {
     " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
     " 34:default,34:google_apis,34:android-wear,33:android-automotive",
 }
-ARM = re.compile(r"soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?")
+ARM = re.compile(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref([2-9]))?(\+fork([1-9]))?")
 IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
 # A boot of the translator and its stop, with room: no shard may end by the runner's clock.
 BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
@@ -88,14 +105,32 @@ def settings(message):
         sys.exit("what: soak or images")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", found["ref"]) or ".." in found["ref"]:
         sys.exit(f"not a branch or commit: {found['ref']!r}")
+    refs = found["refs"].split()
+    if len(refs) > 8 or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", r) and ".." not in r for r in refs):
+        sys.exit("refs: branches or whole commits, eight at most")
+    if any((m := ARM.fullmatch(a)) and m[6] and int(m[6]) > len(refs) + 1 for a in found["arms"].split()):
+        sys.exit("arms: a +ref that isn't in refs")
+    if not re.fullmatch(r"(\d{6,15}( |$)){0,9}", " ".join(found["renderers"].split())):
+        sys.exit("renderers: ids of runs, nine at most")
+    if any((m := ARM.fullmatch(a)) and m[8] and int(m[8]) > len(found["renderers"].split()) for a in found["arms"].split()):
+        sys.exit("arms: a +fork that isn't in renderers")
     if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
         sys.exit("arms: soft, interpreter, check, qemu, kvm or kvm@<percent>")
-    if found["what"] == "images" and "@" in found["arms"]:
-        sys.exit("kvm@<percent> is for a soak")
-    if sum(bool(found[u]) for u in ("minutes", "boots", "tries")) > 1:
-        sys.exit("one of minutes, boots and tries")
+    if found["what"] == "images" and re.search("[@+]", found["arms"]):
+        sys.exit("kvm@<percent>, +1cpu, +ref2 and +fork1 are for a soak")
+    if sum(bool(found[u]) for u in ("minutes", "boots", "tries", "rounds")) > 1:
+        sys.exit("one of minutes, boots, tries and rounds")
+    if found["rounds"]:
+        number("rounds", 1, 50)
+        if re.search(r"@|cpu", found["arms"]):
+            sys.exit("rounds: for whole arms, +ref2 and +fork1")
     if found["tries"]:
         number("tries", 1, 300)
+        number("each", 1, 100)
+        number("wait", 10, 900)
+        number("turns", 1, 10)
+        number("slow", 1, 100)
+        number("looks", 0, 100)
     elif not found["boots"]:
         found["minutes"] = found["minutes"] or "20"
         number("minutes", 5, 6000)
@@ -137,11 +172,19 @@ def runs(found):
     unit = "boots" if found["boots"] else "minutes"
     weight = sum(p * (BOOT_MINUTES["kvm" if a == "kvm" else "slow"] if found["boots"] else 1) for a, p in part.items())
     images, out = found["image"].split(), []
+    if found["rounds"]:
+        shape = {k: found[k] for k in ("cores", "memory", "rounds")}
+        return [{"name": "host-1", "arms": arms, "image": images[0], **shape}]
     if found["tries"]:
         # As long as each may take for all of them to end within a job.
-        most = 320 // len(arms)
-        for n, much in enumerate(shares(found["tries"], 15), 1):
-            parts = [{"arm": a, "tries": much, "most": most} for a in arms]
+        most = 320 // (len(arms) * found["turns"])
+        for n, much in enumerate(shares(found["tries"], found["each"]), 1):
+            rest = {"most": most, "wait": found["wait"], "looks": found["looks"]}
+            parts = []
+            for turn, now in enumerate(shares(much, -(-much // found["turns"])), 1):
+                # There and back: what a host is like later is every arm's.
+                for a in arms if turn % 2 else arms[::-1]:
+                    parts.append({"arm": a, "tries": now if a.startswith("kvm") else -(-now * found["slow"] // 100), "turn": turn, **rest})
             shape = {"cores": found["cores"], "memory": found["memory"], "stop": found["stop"], "crash": False}
             out.append({"name": f"host-{n}", "shard": n, "parts": parts, "image": images[(n - 1) % len(images)], **shape})
         return out
@@ -170,14 +213,21 @@ def commands(run):
         specs = [f"{image}:{run['cores']}x{run['memory']}" for image in run["images"]]
         env = {"ARMS": " ".join(run["arms"]), "BOOT_LIMIT": str(run["limit"])}
         return [["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs]], env
+    if "rounds" in run:
+        args = [x for key in ("image", "cores", "memory", "rounds") for x in (f"--{key}", str(run[key]))]
+        cost = [sys.executable, "-I", "scripts/ci/x86-soak-cost.py", "run", "--emu", "bin/emu", "--app", "bin/soak.apk"]
+        return [[*cost, "--out", "out", "--arms", " ".join(run["arms"]), *args]], {}
     out = []
     for part in run["parts"]:
         much = next([f"--{unit}", str(part[unit])] for unit in ("minutes", "boots", "tries") if unit in part)
-        much += ["--most", str(part["most"])] if "most" in part else []
+        much += ["--most", str(part["most"]), "--wait", str(part["wait"]), "--looks", str(part["looks"]), "--sleepers", "bin/sleepers"] if "most" in part else []
+        shape, cpus, ref = {k: str(run[k]) for k in ("image", "cores", "memory", "shard")}, *ARM.fullmatch(part["arm"]).group(4, 6)
+        if cpus:
+            shape["cores"] = cpus[1]
         much += ["--crash"] if run.get("crash") and part["arm"] == "soft" else []
-        args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}", *much]
-        args += [x for key in ("image", "cores", "memory", "shard") for x in (f"--{key}", str(run[key]))]
-        out.append([sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", *args])
+        args = ["--arm", part["arm"], "--out", f"out/{part['arm'].replace('@', '-')}" + (f".{part['turn']}" if part.get("turn", 1) > 1 else ""), *much]
+        args += [x for key, value in shape.items() for x in (f"--{key}", value)]
+        out.append([sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", f"bin/ref{ref}/emu" if ref else "bin/emu", "--app", "bin/soak.apk", *args])
     # Its own verdict is the job's: what `stop` counts.
     out.append(["bash", "-c", f'mkdir -p logs && ln -sfn ../out logs/logs-{run["name"]} && python3 -I scripts/ci/x86-soak-check.py soak --runs "[$RUN]" logs/* | tee -a "$GITHUB_STEP_SUMMARY"; exit "${{PIPESTATUS[0]}}"'])
     return out, {}
