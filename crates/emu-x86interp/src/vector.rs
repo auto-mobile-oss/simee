@@ -162,12 +162,17 @@ fn moves<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Excep
     let to = match to {
         Operand::Mem(m) => {
             let value = if matches!(insn.op(), Op::Movhps | Op::Movhpd) { value >> 64 } else { value };
-            // The x87 is MMX's by the time the store faults, on the CPUs compared with.
+            let stored =
+                operand(s, insn, &m, true).and_then(|at| write_linear(s, env, at, by(s), &value.to_le_bytes()[..usize::from(m.size)]));
             if matches!(from, Operand::Reg(r) if r.is_mm()) {
+                // TOP is 0 by the time the store faults, and the tags are as they were, on the Intel CPU compared with.
+                let tags = s.fpu.0[FTW];
                 enter_mmx(&mut s.fpu);
+                if stored.is_err() {
+                    s.fpu.0[FTW] = tags;
+                }
             }
-            let at = operand(s, insn, &m, true)?;
-            return write_linear(s, env, at, by(s), &value.to_le_bytes()[..usize::from(m.size)]);
+            return stored;
         }
         Operand::Reg(r) => r,
         other => unreachable!("{other:?} in a move"),
@@ -307,14 +312,16 @@ fn fx<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exceptio
     if s.cr0 & (cr0::EM | cr0::TS) != 0 {
         return Err(Exception::no_fpu());
     }
-    let (n, offset) = address(s, &memory(insn));
+    let m = memory(insn);
+    let (n, offset) = address(s, &m);
     let saves = matches!(insn.op(), Op::Fxsave | Op::Fxsave64);
-    let at = linear(s, n, offset, 512, saves)?;
-    if at & 15 != 0 {
+    let base = if s.is_64bit() && n < seg::FS { 0 } else { s.seg[n].base };
+    if base.wrapping_add(offset) & 15 != 0 {
         return Err(Exception::protection(0));
     }
     // All 512 bytes have to be there, and a CPU looks at the last one first.
-    last_byte(s, env, at, 512, saves)?;
+    last_byte(s, env, &m, saves)?;
+    let at = linear(s, n, offset, 512, saves)?;
     // With REX.W the pointers are 64 bits; without, 32 and a selector.
     let wide = matches!(insn.op(), Op::Fxsave64 | Op::Fxrstor64);
     let len = if s.is_64bit() { END } else { XMM8 };
@@ -447,17 +454,27 @@ fn init(fpu: &mut Fpu) {
 fn block<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<u64, Exception> {
     let (n, offset) = address(s, m);
     let size = usize::from(m.size);
-    let at = linear(s, n, offset, size, write)?;
+    let at = match linear(s, n, offset, size, write) {
+        Ok(at) => at,
+        // One that wraps has its last byte looked at first.
+        Err(e) => return last_byte(s, env, m, write).and(Err(e)),
+    };
     if misaligned(s, at, if is_small(size) { 2 } else { 4 }) {
         return Err(Exception::alignment());
     }
-    last_byte(s, env, at, size, write)?;
+    if at >> 12 != at.wrapping_add(size as u64 - 1) >> 12 {
+        last_byte(s, env, m, write)?;
+    }
     Ok(at)
 }
 
-/// The fault of the last byte, which the CPUs compared with raise before one of the first.
-fn last_byte<E: Env>(s: &CpuState, env: &mut E, at: u64, size: usize, write: bool) -> Result<(), Exception> {
-    let last = at.wrapping_add(size as u64 - 1) & wrap(s);
+/// What is wrong with the last byte of an operand of the x87's whole state. The Intel CPU compared with raises it before
+/// anything about the bytes before it: always for `fxsave` and `fxrstor`, for the others where the operand is on two
+/// pages. The byte's offset wraps at the address size.
+fn last_byte<E: Env>(s: &CpuState, env: &mut E, m: &Mem, write: bool) -> Result<(), Exception> {
+    let (n, offset) = address(s, m);
+    let mask = u64::MAX >> (64 - 8 * u32::from(m.addr_size));
+    let last = linear(s, n, offset.wrapping_add(u64::from(m.size) - 1) & mask, 1, write)?;
     if write { probe_linear(s, env, last, 1) } else { read_linear(s, env, last, by(s), &mut [0]) }
 }
 
