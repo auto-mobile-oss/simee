@@ -106,6 +106,52 @@ fn a_page_fault_is_fixed_and_the_instruction_runs_again() {
     assert_eq!(ran.said, [2, MISSING as u32 + 0x123, 0x456c, MISSING as u32 | 0x63]);
 }
 
+/// SDM volume 2B, "POPF/POPFD/POPFQ", in 64-bit mode at privilege level 0: every flag but VM, VIF and VIP comes from the stack, RF is
+/// cleared, and the bits without a name stay.
+#[test]
+fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instruction() {
+    const TF: u32 = 1 << 8;
+    const LOADED: u32 = 0x24_7ed5;
+    let values: Vec<u32> = (0..32).map(|bit| 1 << bit).chain([0, LOADED, u32::MAX]).map(|v| v & !TF).collect();
+    let ran = run(|a| {
+        for v in &values {
+            a.mov(eax, *v)?;
+            a.push(rax)?;
+            a.popfq()?;
+            a.pushfq()?;
+            a.pop(rbx)?;
+            a.push(0)?;
+            a.popfq()?;
+            say(a, ebx)?;
+        }
+        let (mut handler, mut after) = (a.create_label(), a.create_label());
+        gate(a, 1, handler, 0)?;
+        a.push(TF as i32)?;
+        a.popfq()?;
+        a.mov(ebx, 0x1234)?;
+        a.set_label(&mut after)?;
+        a.mov(ebx, 0x5678)?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rcx)?;
+        a.push(rdx)?;
+        a.mov(rax, qword_ptr(rsp + 24))?;
+        a.lea(rcx, qword_ptr(after))?;
+        a.sub(rax, rcx)?;
+        say(a, eax)?;
+        say(a, ebx)?;
+        a.and(qword_ptr(rsp + 40), !(TF as i32))?;
+        a.pop(rdx)?;
+        a.pop(rcx)?;
+        a.pop(rax)?;
+        a.iretq()
+    });
+    let expect = values.iter().map(|v| v & LOADED | 2).chain([0, 0x1234, 0x5678]);
+    assert_eq!(ran.said, expect.collect::<Vec<u32>>());
+}
+
 #[test]
 fn a_periodic_timer_ends_every_halt() {
     let begin = Instant::now();
