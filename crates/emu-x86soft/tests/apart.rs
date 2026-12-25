@@ -75,11 +75,13 @@ fn least(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> i64 {
         }
         a.shl(rdx, 32)?;
         a.or(rax, rdx)?;
-        a.mov(qword_ptr(last), rax)?;
-        a.sub(rax, rbx)?;
-        a.cmp(rax, qword_ptr(least))?;
+        // Not from rax: that has a form of its own, which is the interpreter's and would be most of the time from read to read.
+        a.mov(rdi, rax)?;
+        a.mov(qword_ptr(last), rdi)?;
+        a.sub(rdi, rbx)?;
+        a.cmp(rdi, qword_ptr(least))?;
         a.jge(more)?;
-        a.mov(qword_ptr(least), rax)?;
+        a.mov(qword_ptr(least), rdi)?;
         a.set_label(&mut more)?;
         a.lea(ecx, dword_ptr(r15 + 1))?;
         a.xor(edx, edx)?;
