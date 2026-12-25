@@ -145,6 +145,7 @@ pub(crate) fn global(s: &mut Session, udid: &str, p: &Value) -> Result<Value, St
     match ios_act::global(action, home_button) {
         Some(Global::Home) => {
             input(s, "button", &json!({"device": udid, "button": "home"}))?;
+            super::settle_one_shot_home(udid);
         }
         // Home twice closes an App Switcher that is already up.
         Some(Global::HomeTwice) if switcher_up(s, udid, form) => showing = Some(true),

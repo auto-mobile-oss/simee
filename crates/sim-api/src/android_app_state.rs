@@ -108,11 +108,12 @@ impl Lifecycle for Guest<'_> {
             app::Signaled::NotPermitted(text) | app::Signaled::Failed(text) => {
                 // With no `su`, nothing has looked at the pid since the first try: the app may have
                 // exited by itself (#4973). The shell user still can't signal it, only look.
-                let (ok, out) = self.adb.shell_output(&line, self.adb.deadlines.query)?;
-                match app::android_signal_outcome(ok, &out) {
-                    app::Signaled::Sent => Ok(()),
-                    app::Signaled::Reused => Err(app::reused(self.package, pid)),
-                    app::Signaled::NotPermitted(_) | app::Signaled::Failed(_) => Err(format!(
+                // A look that fails says nothing: the first reason stands.
+                let look = self.adb.shell_output(&line, self.adb.deadlines.query).ok();
+                match look.map(|(ok, out)| app::android_signal_outcome(ok, &out)) {
+                    Some(app::Signaled::Sent) => Ok(()),
+                    Some(app::Signaled::Reused) => Err(app::reused(self.package, pid)),
+                    Some(app::Signaled::NotPermitted(_) | app::Signaled::Failed(_)) | None => Err(format!(
                         "{what}: {shell}; as root (`su 0`): {}; an image without su (google_apis_playstore) can crash only a debuggable app",
                         if text.is_empty() { "no output" } else { &text }
                     )),

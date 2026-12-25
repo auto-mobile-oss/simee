@@ -1232,10 +1232,19 @@ fn home_settle_left(pressed: Option<Instant>, now: Instant) -> Duration {
     pressed.map_or(Duration::ZERO, |at| HOME_SETTLE.saturating_sub(now.saturating_duration_since(at)))
 }
 
-/// Waits until SpringBoard has acted on this process's last home press on `udid`.
+/// Waits until SpringBoard has acted on this process's last home press on `udid`. The press stays
+/// on record, so calls at the same time all wait.
 fn settle_home_press(udid: &str) {
-    let pressed = HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(udid);
+    let pressed = HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(udid).copied();
     std::thread::sleep(home_settle_left(pressed, Instant::now()));
+}
+
+/// The wait after a call that pressed Home, in a process that ends with it: the next call's won't
+/// know of the press. Not part of the press, or the two of `recents` would be too far apart.
+fn settle_one_shot_home(udid: &str) {
+    if !crate::holds_across_calls() {
+        settle_home_press(udid);
+    }
 }
 
 /// Whether pressing `button` for `hold` locks an unlocked device.
@@ -3341,10 +3350,6 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             }
             if button == Button::Home && result.is_ok() {
                 HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(udid.to_owned(), Instant::now());
-                // The next call's process won't know of this press.
-                if !crate::holds_across_calls() {
-                    settle_home_press(udid);
-                }
             }
             null(result.map(|_| ()))
         }
@@ -6358,6 +6363,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
         ),
+        "button" => {
+            let out = input(s, method, p)?;
+            settle_one_shot_home(&s.udid(p)?);
+            Ok(out)
+        }
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
             crate::params::refuse_android_rotate_params(p)?;
@@ -7837,7 +7847,9 @@ mod tests {
         super::HOME_PRESSES.lock().expect("presses").insert(udid.to_owned(), now);
         super::settle_home_press(udid);
         assert!(now.elapsed() >= super::HOME_SETTLE);
-        assert!(super::HOME_PRESSES.lock().expect("presses").get(udid).is_none(), "waited for once");
+        let again = Instant::now();
+        super::settle_home_press(udid);
+        assert!(again.elapsed() < super::HOME_SETTLE, "waited for once");
     }
 
     /// A `UISwitch` ignores a touch that begins and ends within one display frame.

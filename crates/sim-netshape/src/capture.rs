@@ -210,16 +210,7 @@ impl BodyBuf {
         let mut truncated = self.total > kept.len() as u64;
         // A body the budget cut decodes to no more than it kept.
         let out_limit = if self.starved { kept.len().max(1) } else { self.limit };
-        // Brotli's window comes out of the budget while it decodes; a body with no room for it
-        // stays as received. The other decoders' windows are 32 KiB.
-        let (roomy, window) = match (encoding.as_deref(), &self.budget) {
-            (Some("br"), Some(b)) => match brotli_window(&kept) {
-                Some(n) if HeaderHold::take_all(b, n) => (true, n),
-                _ => (false, 0),
-            },
-            _ => (true, 0),
-        };
-        let (bytes, decoded) = match encoding.as_deref().filter(|_| roomy) {
+        let (bytes, decoded) = match encoding.as_deref() {
             Some(e @ ("gzip" | "x-gzip" | "deflate" | "br")) => match inflate(&kept, e, out_limit) {
                 Some((plain, cut)) => {
                     truncated |= cut;
@@ -229,9 +220,6 @@ impl BodyBuf {
             },
             _ => (kept, None),
         };
-        if let Some(b) = &self.budget {
-            b.give(window);
-        }
         let (encoding, data) = match String::from_utf8(bytes) {
             Ok(text) => ("utf8".to_owned(), text),
             Err(e) => {
@@ -304,20 +292,9 @@ impl HeaderHold {
     }
 }
 
-/// The window a Brotli stream's first bytes ask for (RFC 7932, section 9.1), in bytes: what its
-/// decoder may allocate whatever the body's size, up to 16 MiB. `None` for the large-window
-/// extension, which `Content-Encoding: br` doesn't allow.
-fn brotli_window(data: &[u8]) -> Option<usize> {
-    let first = data.first().copied().unwrap_or(0);
-    let bits = match (first & 1, first >> 1 & 7, first >> 4 & 7) {
-        (0, ..) => 16,
-        (_, 0, 0) => 17,
-        (_, 0, 1) => return None,
-        (_, 0, n) => 8 + n,
-        (_, n, _) => 17 + n,
-    };
-    Some(1 << bits)
-}
+/// Held while a Brotli body is decoded. Its decoder may allocate a window of up to 16 MiB whatever
+/// the body's size, outside the proxy's budget: one at a time, all bodies together take one.
+static BROTLI: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Undoes gzip, deflate (zlib, or raw as some servers send it) or Brotli on what was kept, to at most
 /// `limit` bytes: the bytes and whether the limit (or a body cut short) stopped it. `None` when
@@ -344,7 +321,10 @@ fn inflate(data: &[u8], encoding: &str, limit: usize) -> Option<(Vec<u8>, bool)>
     }
     match encoding {
         "deflate" => run(flate2::read::ZlibDecoder::new(data), limit).or_else(|| run(flate2::read::DeflateDecoder::new(data), limit)),
-        "br" => run(brotli_decompressor::Decompressor::new(data, 4096), limit),
+        "br" => {
+            let _alone = BROTLI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            run(brotli_decompressor::Decompressor::new(data, 4096), limit)
+        }
         _ => run(flate2::read::MultiGzDecoder::new(data), limit),
     }
 }
@@ -1014,25 +994,25 @@ mod tests {
         assert_eq!((body.data.as_str(), body.decoded), ("plain", None));
     }
 
-    /// A small body can ask for a 16 MiB window: it counts against the proxy's budget (#4973).
+    /// A Brotli body is decoded one at a time, for its window (#4973), and costs the log nothing
+    /// more than its own bytes.
     #[test]
-    fn a_brotli_window_comes_out_of_the_budget() {
-        for (first, bits) in [(0x0b, 22), (0x00, 16), (0x01, 17), (0x03, 18), (0x0f, 24), (0x21, 10), (0x71, 15)] {
-            assert_eq!(brotli_window(&[first]), Some(1 << bits), "{first:#x}");
-        }
-        assert_eq!(brotli_window(&[0x11]), None, "large window");
+    fn a_brotli_body_decodes_alone_and_within_a_full_budget() {
         let json = br#"{"ok":true,"items":[1,2,3]}"#;
         let packed = [&[0x0b, 0x0d, 0x80][..], json, &[0x03]].concat();
-        let read = |budget: &Arc<Budget>| {
-            let mut b = BodyBuf::budgeted(1024, Some(Arc::clone(budget)));
+        let budget = Budget::new(256);
+        let read = move || {
+            let mut b = BodyBuf::budgeted(1024, Some(Arc::clone(&budget)));
             b.push(&packed);
             b.finish(&[("content-encoding".into(), "br".into())]).expect("body")
         };
-        let roomy = Budget::new(8 << 20);
-        assert_eq!((read(&roomy).data.as_bytes(), roomy.used()), (&json[..], 0), "decoded, and all given back");
-        let tight = Budget::new(1 << 20);
-        let body = read(&tight);
-        assert_eq!((body.decoded, body.size, tight.used()), (None, packed.len() as u64, 0), "kept as received");
+        let held = BROTLI.lock().expect("nobody decodes");
+        let other = std::thread::spawn(read);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!other.is_finished(), "waits for the one being decoded");
+        drop(held);
+        let body = other.join().expect("read");
+        assert_eq!((body.data.as_bytes(), body.truncated), (&json[..], false), "a 4 MiB window, 256 bytes of budget");
     }
 
     #[test]

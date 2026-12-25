@@ -160,6 +160,10 @@ fn a_launch_right_after_a_home_press_shows_the_app() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
     assert_eq!(f["bundle_id"], "com.apple.Preferences", "{f}");
+    // The wait after a press is not between the two that open the App Switcher.
+    let r: serde_json::Value = serde_json::from_str(&ok(&["global-action", &udid, "recents"])).expect("json");
+    assert_eq!(r["showing"], true, "{r}");
+    ok(&["button", &udid, "home"]);
 }
 
 /// Refuses the system prompt over the screen, if there is one: once Maps may use the location
