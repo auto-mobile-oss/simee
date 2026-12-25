@@ -140,6 +140,7 @@ pub mod host_art;
 pub mod host_config;
 pub mod host_service;
 pub mod host_test;
+pub mod ips_feed;
 pub mod living_world;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
