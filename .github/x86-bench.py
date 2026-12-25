@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -270,6 +271,35 @@ def hardware(text):
     return found
 
 
+MONITOR = Path("/tmp/bench-qemu.sock")
+
+
+def with_monitor():
+    """A script beside the installed QEMU that starts it with a monitor: `EMU_QEMU` for the reference. `None` before it is installed."""
+    real = next((q for q in (Path(os.environ["ANDROID_HOME"]) / "simee/qemu").rglob("qemu-system-x86_64") if q.is_file()), None)
+    if not real:
+        return None
+    script = real.with_name("bench-qemu")
+    script.write_text(f'#!/bin/sh\ncase " $* " in *" -smp "*) set -- "$@" -monitor unix:{MONITOR},server,nowait;; esac\nexec {real} "$@"\n')
+    script.chmod(0o755)
+    return script
+
+
+def jit():
+    """What QEMU's monitor says about its translations and TLBs: the numbers of `info jit`."""
+    said = b""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(str(MONITOR))
+        s.sendall(b"info jit\n")
+        while said.count(b"(qemu)") < 2:
+            got = s.recv(65536)
+            if not got:
+                break
+            said += got
+    return dict(re.findall(r"(?m)^([A-Za-z][\w /-]*?)\s+(\d+)", said.decode(errors="replace").replace("\r", "")))
+
+
 def vcpus(n):
     if n[-1] == "h":
         return f"{vcpus(n[:-1])}, large pages forced on for the host"
@@ -293,7 +323,7 @@ def guest_counts(said):
 class Bench:
     def __init__(self):
         self.anrs, self.odd, self.stretched, self.spent = {}, {}, {}, {}
-        self.idle, self.why, self.guest, self.hardware = {}, {}, {}, {}
+        self.idle, self.why, self.guest, self.hardware, self.jit = {}, {}, {}, {}, {}
         self.set = settings("\n".join(f"{k}: {v}" for k, v in json.loads(os.environ["SETTINGS"]).items()))
         cores = self.set["cores"].split()
         self.builds = json.loads(os.environ["ARMS"])
@@ -310,6 +340,8 @@ class Bench:
         if arm not in self.arms:
             what, cores = REFERENCE.fullmatch(arm).groups()
             env, more = ({"EMU_X86_BOARD": "qemu"}, ["-accel", "off"]) if what == "qemu" else (native, [])
+            if what == "qemu" and (script := with_monitor()):
+                env["EMU_QEMU"] = str(script)
             return f"bins/{self.builds[0]['name']}/timed", env, ["-cores", cores or "1", *more]
         build, cores = self.arms[arm]
         env = native if self.set["cpu"] == "kvm" else {**native, "EMU_X86_CPU": "soft"}
@@ -359,6 +391,12 @@ class Bench:
             said = subprocess.run(["sudo", "cat", str(counts)], capture_output=True, text=True).stdout
             self.hardware[name] = hardware(said)
             print(f"{name}: hardware {self.hardware[name] or said[:600]}", flush=True)
+        if "EMU_QEMU" in env and Path(env["EMU_QEMU"]).name == "bench-qemu" and until in took:
+            try:
+                self.jit[name] = jit()
+            except OSError as e:
+                print(f"{name}: no monitor: {e}", flush=True)
+            print(f"{name}: info jit {self.jit.get(name)}", flush=True)
         if until == "completed" and until in took:
             ask = [f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "-s", "emulator-5554", "shell"]
             try:
@@ -538,6 +576,8 @@ class Bench:
             row(f"the guest's own count at completed: {title}", lambda a, key=key: " ".join(str(self.guest.get(f"{a}-{n}", {}).get(key, "?")) for n in rounds))
         for what in dict.fromkeys(k for a in order for n in rounds for k in self.hardware.get(f"{a}-{n}", {})):
             row(f"the host's CPUs, 10^9 of {what}, each", lambda a, what=what: " ".join(self.hardware.get(f"{a}-{n}", {}).get(what, "-") for n in rounds))
+        for what in dict.fromkeys(k for a in order for n in rounds for k in self.jit.get(f"{a}-{n}", {})):
+            row(f"QEMU's info jit: {what}, each", lambda a, what=what: " ".join(self.jit.get(f"{a}-{n}", {}).get(what, "-") for n in rounds))
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.why.get(f"{a}-{n}", {})):
             row(f"all vCPUs, why: {what}, s (times), each", lambda a, what=what: " ".join(self.why.get(f"{a}-{n}", {}).get(what, "-") for n in rounds), names)
         for what in dict.fromkeys(k for a in names for n in rounds for k in self.spent.get(f"{a}-{n}", {})):
