@@ -373,6 +373,12 @@ Android 16 branch. So both platforms come from one build: simee's own host ART, 
 AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
 QEMU fork is.
 
+Since 2026-12-25 the sources, simee's changes to them, the build scripts and the releases are in their
+own repository, [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (owner decision), so that
+each release has its complete source beside it, as the GPL 2.0 of libcore's OpenJDK code asks. The
+build's notes are in its [build/README.md](https://github.com/auto-mobile-oss/host-art/blob/main/build/README.md).
+Paths named `patches/` or `scripts/host-art/build` below and in older issues are from before the move.
+
 **What the source says** (ART at `android-16.0.0_r4`, read 2026-12-19) **[verified]**:
 
 - Soong disables every ART module on Darwin (`build/Android.bp`: `darwin: { enabled: false }`).
@@ -388,7 +394,7 @@ QEMU fork is.
   (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
   AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
   the stack, so this state machine needs an Apple variant in stage 1, not later
-  (`patches/art.darwin-stack-args.patch`; until it, `Bitmap.getPixels` left its array untouched).
+  (done; until it, `Bitmap.getPixels` left its array untouched).
 
 **Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
 `libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and

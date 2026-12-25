@@ -58,7 +58,7 @@ impl IosCrash {
 }
 
 /// The report's JSON: the text after the header line, else the whole text.
-fn body(text: &str) -> Option<Value> {
+pub(crate) fn body(text: &str) -> Option<Value> {
     let rest = text.split_once('\n').map(|(_, r)| r);
     rest.and_then(|r| serde_json::from_str(r).ok()).or_else(|| serde_json::from_str(text).ok())
 }
