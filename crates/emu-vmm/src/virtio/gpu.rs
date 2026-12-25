@@ -1496,7 +1496,7 @@ mod tests {
     #[test]
     fn leftovers_wait_for_the_next_activation_and_are_released_once() {
         let mut left = Leftovers::default();
-        left.keep(Release { unmap: vec![(3, 0x2_0000_0000, 0x4000)], resources: vec![1, 3], contexts: vec![2] });
+        left.keep(Release { unmap: vec![], resources: vec![1, 3], contexts: vec![2] });
         // A second reset before any activation (a driver reset, then the machine's): kept too,
         // each id once.
         left.keep(Release { unmap: vec![], resources: vec![3, 5], contexts: vec![4, 2] });
