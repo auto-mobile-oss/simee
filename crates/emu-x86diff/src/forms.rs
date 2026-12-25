@@ -292,8 +292,8 @@ pub fn no_answer(insn: &Insn) -> Option<&'static str> {
 /// What the interpreter says after the form of an instruction it leaves to the host's CPU.
 pub const NEEDS_A_HOST: &str = " needs a host CPU";
 
-/// What it says when the page tables are where there is no memory.
-pub const NO_TABLES: &str = "page tables outside the guest's memory";
+/// What it says when the page tables, or a page they map, are where it has no memory.
+pub const NO_TABLES: &str = "tables outside the guest's memory";
 
 /// Whether an engine is known not to run a case with these `insns`, by its own words. Anything else that has no answer
 /// fails a run: it would compare nothing.
@@ -302,8 +302,9 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     // AMD's CPUs refuse SYSENTER in long mode, and KVM then emulates it, but not for a guest told it has Intel's.
     let sysenter = has(&[Op::Sysenter]) && why.contains("couldn't emulate");
     // Once a case has turned paging off or taken other tables it runs what is at that address in physical memory, or
-    // outside it, and a fault there finds no IDT.
-    let moves = |i: &Insn| i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
+    // outside it, and a fault there finds no IDT. It finds none after an LGDT or LIDT of anything else either.
+    let loads = |i: &Insn| matches!(i.op(), Op::Lgdt | Op::Lidt);
+    let moves = |i: &Insn| loads(i) || i.op() == Op::Mov && i.operands().any(|o| matches!(o, emu_x86dec::Operand::Reg(r) if r.is_cr()));
     let outside = ["couldn't emulate", "MmioRead", "MmioWrite", "an exit while delivering an event", NO_TABLES];
     // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
     let named = why.strip_suffix(NEEDS_A_HOST);
@@ -371,6 +372,8 @@ mod tests {
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), why) && !cannot_run(&insns(&[0x0f, 0x23, 0xc0]), why));
         let no_idt = "KVM internal error 3: an exit while delivering an event";
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xc0]), no_idt) && !cannot_run(&insns(&[0x90]), no_idt));
+        // lidt [rax], and sidt [rax]
+        assert!(cannot_run(&insns(&[0x0f, 0x01, 0x18]), no_idt) && !cannot_run(&insns(&[0x0f, 0x01, 0x08]), no_idt));
         // jmp 1; then hlt, and an instruction for the host's CPU that isn't in the case.
         let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("{form}{NEEDS_A_HOST}"));
         assert!(stray(&[0xeb, 1, 0xf4], "Addps_xmm_xmmm128") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));

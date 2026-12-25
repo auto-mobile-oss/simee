@@ -78,6 +78,8 @@ pub struct Failure {
     pub differences: Vec<Difference>,
     pub first: Outcome,
     pub second: Outcome,
+    /// What it shrank to came out alike the last time, and this is what the case did the first time.
+    pub once: bool,
 }
 
 impl Failure {
@@ -102,6 +104,9 @@ impl fmt::Display for Failure {
         }
         writeln!(f, "  first:  {}", self.first)?;
         writeln!(f, "  second: {}", self.second)?;
+        if self.once {
+            writeln!(f, "  it didn't happen again")?;
+        }
         if self.original != self.case {
             writeln!(f, "  shrunk from {}", self.original)?;
         }
@@ -380,7 +385,7 @@ fn one_form(
             if report.failures.len() >= plan.failures {
                 break;
             }
-            report.failures.push(failure(form, mode, seed, case, &differences, a, b, skip, plan.cut));
+            report.failures.push(failure(form, mode, seed, case, &differences, [x, y], a, b, skip, plan.cut));
         }
         let parts = [made - started, between - made, ran - between, ran.elapsed()];
         report.spent.iter_mut().zip(parts).for_each(|(all, part)| *all += part);
@@ -400,6 +405,7 @@ fn failure(
     seed: u64,
     original: &Case,
     differences: &[Difference],
+    seen: [&Outcome; 2],
     a: &mut dyn Engine,
     b: &mut dyn Engine,
     skip: &Skip,
@@ -431,8 +437,13 @@ fn failure(
     // Without a prefix an instruction may leave more undefined (BSWAP of 16 bits), which the rest of the case would use.
     let small = shrink(&start, |case| !undefined::is_used(&case.instructions()) && ask(case).is_some_and(|now| now == what));
     let (first, second) = both(&small);
-    let differences = compare(&small, &first, &second);
-    Failure { form, mode, seed, original: original.clone(), case: small, differences, first, second }
+    let again = compare(&small, &first, &second);
+    let original = original.clone();
+    if again.is_empty() {
+        let ([first, second], case) = (seen.map(Outcome::clone), original.clone());
+        return Failure { form, mode, seed, original, case, differences: differences.to_vec(), first, second, once: true };
+    }
+    Failure { form, mode, seed, original, case: small, differences: again, first, second, once: false }
 }
 
 /// Nothing is skipped.
@@ -533,6 +544,32 @@ mod tests {
         let report = run(&plan("Add_rm32_r32"), &emulates, &model, &all).expect("both engines");
         assert!(report.failures.is_empty() && report.compared == 0 && !report.passed(), "{report}");
         assert!(report.emulated_differs.values().sum::<u64>() > 0 && report.never.len() == 1, "{report}");
+    }
+
+    /// Wrong about RAX in the first case it gets, and never again.
+    struct Once(Interpreter, bool);
+
+    impl Engine for Once {
+        fn name(&self) -> String {
+            "one that errs once".into()
+        }
+
+        fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
+            let mut out = self.0.run(cases);
+            if !std::mem::replace(&mut self.1, true) {
+                out[0].gpr[0] ^= 1;
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn a_difference_that_happens_once_is_shown_as_it_was() {
+        let errs = || Ok(Box::new(Once(Interpreter::new(40), false)) as Box<dyn Engine>);
+        let report = run(&plan("Nopd"), &errs, &model, &all).expect("both engines");
+        let [failure] = &report.failures[..] else { panic!("{report}") };
+        assert!(failure.once && failure.case == failure.original && failure.differences[0].what == "rax", "{failure}");
+        assert!(!report.passed());
     }
 
     /// Answers a few cases and then no more.
