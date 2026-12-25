@@ -707,6 +707,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = opts.load(env, name)?;
+    instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut plan = instance::BootPlan::new(&avd, opts, renderer);
@@ -733,7 +734,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     for path in &missing {
         eprintln!("emu: missing {}", path.display());
     }
-    if let Some(line) = instance::dry_run_timeouts(opts)? {
+    if let Some(line) = instance::dry_run_timeouts(opts)?.filter(|_| plan.unmodified.is_none()) {
         println!("{line}");
     }
     let unsupported = instance::unsupported(&avd).filter(|_| !instance::allow_old_images());
