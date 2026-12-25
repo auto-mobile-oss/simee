@@ -172,7 +172,8 @@ Three kinds of operand, chosen when the block is translated:
 write to a clean page walks and sets the bit, as the manuals require.
 
 MMIO never gets an entry. The interpreter runs the instruction and calls the bus on the vCPU's thread; there is no
-"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB.
+"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, but has no write
+tags before piece 13: the cache keeps marks only for the pages of RAM, so each store there is the interpreter's.
 
 ### Processes, kernel and user
 
@@ -768,11 +769,12 @@ pub fn host_model(physical_bits: u8) -> CpuModel;
 pub struct Machine { /* private */ }
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error>;
-    /// Before `run`: where the boot CPU starts. The others wait for a startup IPI.
-    pub fn set_boot_state(&self, state: CpuState);
+    /// Where the boot CPU starts. The others wait for a startup IPI. An error once it runs.
+    pub fn set_boot_state(&self, state: CpuState) -> Result<(), Error>;
     /// Runs one vCPU on the calling thread until `stop` or a triple fault.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error>;
-    pub fn interrupt(&self, message: Message);
+    /// Whether a vCPU takes it: an I/O APIC sets Remote IRR only then.
+    pub fn interrupt(&self, message: Message) -> bool;
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
