@@ -1584,8 +1584,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
-        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\""),
+    (
+        "open_url",
+        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, set?",
+        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
+    ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
