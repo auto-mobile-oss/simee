@@ -831,23 +831,24 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 
 ## 10. Choosing between KVM and the translator
 
-Described for the owner of `crates/emu-vmm`; nothing there changes with this design.
-
-- `hv/` picks a backend when emu is built. On x86_64 Linux it would have two, so its `Hypervisor` becomes an enum,
-  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine already calls. The machine,
-  the board and `Cpus` don't change.
+- `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
+  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
+  the board and `Cpus` are the same on both.
+- Until `-accel` chooses, the environment does: `EMU_X86_CPU=soft` is the translator, `interpreter` is its interpreter alone,
+  and `kvm` is the default. Neither falls back to the other. `Hypervisor::new` alone reads it.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |
 |---|---|
-| `new(cpus)`, `map_ram` | collect the configuration; `Machine::new` at `start_vcpus` |
-| `guest_phys_bits` | the CPU model's, 39 at least |
+| `new(cpus)`, `map_ram` | `Machine::new` at the first `map_ram`, since `injector` is asked for before `start_vcpus`; `map_host` for the goldfish address space, mapped after it |
+| `guest_phys_bits` | the CPU model's: 40, for the graphics window above RAM |
 | `interrupt_controller` | `in_hypervisor: true`: the local APIC is the backend's |
 | `injector` | `Machine::interrupt`; `route` does nothing, since EOIs come back for every level-triggered vector |
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
-| `map_raw`, `unmap_raw` | `map_host`, `unmap_host` |
+| `map_raw`, `unmap_raw` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob stays the renderer's until its `BlobMapping` is dropped |
+| `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
 **One addition the seam needs**: devices have to report what they wrote to RAM. `virtio::queue::add_used` is the place for
