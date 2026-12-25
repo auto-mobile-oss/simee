@@ -1705,7 +1705,6 @@ net_traffic() {
 }
 case "$2" in
     "cmd package compile -m speed -f com.example.app") echo Success; touch "$d/compiled";;
-    "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run -f com.example.app "*|"cmd jobscheduler run -f -n "*" com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
