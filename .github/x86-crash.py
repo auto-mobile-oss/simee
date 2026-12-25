@@ -23,6 +23,9 @@ ARMS = {
     "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
     "kvm": NATIVE,
     "qemu": {"EMU_X86_BOARD": "qemu"},
+    # Android's timeouts as the image has them on QEMU, and ten times as long, QEMU's default, on soft.
+    "qemuplain": {"EMU_X86_BOARD": "qemu", "EMU_TIMEOUT_MULTIPLIER": "1"},
+    "softpatient": NATIVE | {"EMU_X86_CPU": "soft", "EMU_TIMEOUT_MULTIPLIER": "10"},
 }
 COMPLETED = b"emu: boot completed in"
 SLOW = Path("/sys/fs/cgroup/slow")
@@ -85,7 +88,7 @@ def boot(name, arm, after, then=None):
     kind, _, percent = arm.partition("@")
     log, logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
     cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "1", "-no-audio", "-verbose", "-show-kernel"]
-    cmd += ["-logcat-output", str(logcat)] + (["-accel", "off"] if kind == "qemu" else [])
+    cmd += ["-logcat-output", str(logcat)] + (["-accel", "off"] if kind.startswith("qemu") else [])
     began = time.monotonic()
     with log.open("wb") as to:
         emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, **ARMS[kind]})
@@ -105,6 +108,7 @@ def boot(name, arm, after, then=None):
             then(emu.pid, kind, logcat)
         with (OUT / f"{name}.dropbox").open("wb") as to:
             adb("shell", "dumpsys dropbox --print | head -c 4000000", to=to, seconds=120)
+        print("  ro.hw_timeout_multiplier=" + str(adb("shell", "getprop ro.hw_timeout_multiplier")).strip(), flush=True)
         for what in ("tombstones", "anr"):
             adb("pull", f"/data/{what}", str(OUT / f"{name}.{what}"), seconds=120)
         adb("shell", "sync")
