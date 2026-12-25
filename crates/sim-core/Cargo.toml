@@ -73,6 +73,8 @@ emu-proto = { workspace = true, features = ["testing"] }
 # `environment`'s metering tests count the allocations a frame makes (none); installs the test
 # binaries' global allocator.
 allocation-counter.workspace = true
+# `screenshot/jpeg.rs`: a banded JPEG decodes to the pixels an unbanded one does.
+zune-jpeg.workspace = true
 # `broker/conformance.rs`: random action sequences of docs/specs/BrokerLease.tla.
 proptest.workspace = true
 

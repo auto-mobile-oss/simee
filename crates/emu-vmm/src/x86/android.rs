@@ -37,7 +37,7 @@ use crate::virtio::pci::VirtioPci;
 /// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
 /// ([`start_renderer`](crate::start_renderer)) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
-    run_on(crate::hv::x86::cpu()?, cfg, stop)
+    run_on(Cpu::Kvm, cfg, stop)
 }
 
 /// [`run`], with the guest's CPU chosen by the caller.
@@ -132,6 +132,10 @@ fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Resu
     let refused = graphics::dma_refusals();
     if verbose && refused > 0 {
         eprintln!("emu: the renderer asked {refused} times for guest RAM to use directly, and got empty memory");
+    }
+    let no_block = graphics::dma_without_block();
+    if verbose && no_block > 0 {
+        eprintln!("emu: the renderer looked up {no_block} places in the address space area that no buffer had (any more)");
     }
     drop(area);
     teardown_step(Some(RETURNING_STEP), verbose);
