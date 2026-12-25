@@ -16,10 +16,12 @@ pub(crate) fn mutant(n: u32) -> bool {
     *MUTANT == n
 }
 '''
-# 1, 2: a page's jumps are dropped from the first way, or the second, alone
-r(A,'if (va ^ page) & PAGE_MASK == 0 {\n                    self.put_in(view, jumps + set','if (va ^ page) & PAGE_MASK == 0 && !(crate::mutant(1) && way == 1) && !(crate::mutant(2) && way == 0) {\n                    self.put_in(view, jumps + set')
-# 3: half of the page's sets
-r(A,'for line in 0..area::JUMP_SETS_IN_PAGE as u64 {','for line in 0..area::JUMP_SETS_IN_PAGE as u64 / if crate::mutant(3) { 2 } else { 1 } {')
+# 1, 2: a page's jumps are dropped from the first way, or the second, alone, 3: from half of its sets
+r(A,"""                for [va, _] in set.iter_mut().filter(|[va, _]| goes(*va)) {
+                    *va = empty""","""                for (_, [va, _]) in set.iter_mut().enumerate().filter(|(way, [va, _])| {
+                    goes(*va) && !(crate::mutant(1) && *way == 1) && !(crate::mutant(2) && *way == 0) && !(crate::mutant(3) && n >= 16)
+                }) {
+                    *va = empty""")
 # 4: a cleared jump cache keeps its second ways
 r(A,'''        self.zero(view, jumps, area::JUMPS * 16);
 ''','''        if crate::mutant(4) {

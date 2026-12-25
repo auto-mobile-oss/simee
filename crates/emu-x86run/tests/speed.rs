@@ -214,7 +214,7 @@ fn speed_of_the_jump_cache() {
         "981:", "call qword ptr gs:[{INTERPRET}]"; S = area::stub::INDIRECT, INTERPRET = area::stub::INTERPRET),
     );
     // In one set, however many there are.
-    let (a, b) = (0x6000u64, 0x1000_6000u64);
+    let (a, b) = (0x6000u64, 0x1_6010u64);
     assert_eq!(area::jump_offset(a), area::jump_offset(b));
     rig.area.registers_mut().gpr[1] = a;
     assert_eq!(rig.run(start), Left::NoBlock { from: None });

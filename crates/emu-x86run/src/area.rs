@@ -1039,11 +1039,22 @@ impl Area {
             return;
         }
         let (view, _, jumps) = self.code_tables(table);
-        for line in 0..area::JUMP_SETS_IN_PAGE as u64 {
-            let set = area::jump_offset(page + 16 * line);
-            for (way, [va, _]) in self.jump_set(view, jumps + set).into_iter().enumerate() {
-                if (va ^ page) & PAGE_MASK == 0 {
-                    self.put_in(view, jumps + set + 16 * way, empty_jump(set));
+        // Its sets are side by side. Looked at in groups, without an early way out, the compiler can compare several at a time.
+        const LEN: usize = area::JUMP_SETS_IN_PAGE * 16 * area::JUMP_WAYS;
+        const _: () = assert!((area::JUMPS * 16).is_multiple_of(LEN));
+        let first = area::jump_offset(page) & !(LEN - 1);
+        // SAFETY: a part of a jump cache, by the assertion above, in a view of the area that only this thread uses, and nothing else in
+        // here refers to it.
+        let sets: &mut [[[u64; 2]; area::JUMP_WAYS]; area::JUMP_SETS_IN_PAGE] =
+            unsafe { &mut *self.pages.view(view).add(jumps + first).cast() };
+        let goes = |va: u64| (va ^ page) & PAGE_MASK == 0;
+        for (n, group) in sets.chunks_exact_mut(8).enumerate() {
+            if !group.iter().flatten().fold(false, |found, [va, _]| found | goes(*va)) {
+                continue;
+            }
+            for (i, set) in group.iter_mut().enumerate() {
+                for [va, _] in set.iter_mut().filter(|[va, _]| goes(*va)) {
+                    *va = empty_jump(first + (8 * n + i) * 16 * area::JUMP_WAYS);
                 }
             }
         }

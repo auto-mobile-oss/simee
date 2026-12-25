@@ -903,16 +903,14 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
             }
         }
     }
-    // Each mode has its own, and the kernel's two share a table.
+    // The last mode's are there, and another's aren't taken for them.
     let pc = pcs[1];
     assert_eq!(go(&mut rig, jumps[2].1, pc), Some(14));
-    assert_eq!(go(&mut rig, jumps[1].1, pc), Some(8));
+    assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[0].1, pc), Some(2));
-    // The first and the third have one set, whose two ways the last mode's took from the other's.
-    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), Some(13));
+    // The first's page has had another number since.
+    assert_eq!(go(&mut rig, jumps[2].1, pcs[0]), None);
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
-    assert_eq!(go(&mut rig, jumps[1].1, pcs[0]), None);
-    assert_eq!(go(&mut rig, jumps[1].1, pcs[2]), None);
 
     // Another process has its own user part, and shares the kernel's.
     rig.area.select(7);
@@ -924,7 +922,6 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
     // An invalidation takes the page's jumps, both kinds of code's, and no other page's.
     rig.area.flush(Flush::Page { va: pc + 0x20, pcid: 0 });
     assert_eq!(go(&mut rig, jumps[0].1, pc), None);
-    assert_eq!(go(&mut rig, jumps[1].1, pc), None);
     assert_eq!(go(&mut rig, jumps[2].1, pc), None);
     assert_eq!(go(&mut rig, jumps[2].1, pcs[2]), Some(15));
     assert_eq!(go(&mut rig, jumps[2].1, pcs[5]), Some(18));

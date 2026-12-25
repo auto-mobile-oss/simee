@@ -221,7 +221,7 @@ fn both_ways_of_a_jump_caches_set_go_when_they_have_to() {
     let mut rig = Rig::new();
     let end = rig.simple(KERNEL, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let global = |mode: CodeMode| mode.cpl() != 3;
-    for (mode, base) in [(USER, 0x40_0000), (USER, 0), (KERNEL, 0xffff_ffff_8100_0000), (KERNEL, 0xffff_ffff_8000_0000)] {
+    for (mode, base) in [(USER, 0x40_0000), (USER, 0), (KERNEL, 0xffff_ffff_8100_7fc0), (KERNEL, 0xffff_ffff_8000_0800)] {
         let jump = jump_to_rcx(&mut rig, mode);
         assert!(matches!(rig.run(jump), Left::NoBlock { .. } | Left::Interpret));
         // One set, and three places in the table of page numbers.
@@ -323,6 +323,44 @@ fn a_jump_goes_to_the_block_that_was_set_last() {
     assert_eq!([found(&mut rig, 0), found(&mut rig, 1)], [Some(1), None]);
     rig.area.flush(Flush::Page { va: pcs[0], pcid: 0 });
     assert_eq!([found(&mut rig, 0), found(&mut rig, 1)], [None, None]);
+}
+
+/// Kernel code between `stac` and `clac` has blocks of its own for the same addresses, in the same table.
+#[test]
+fn a_jump_finds_its_own_modes_block_in_either_way() {
+    let mut rig = Rig::new();
+    let jumps = [KERNEL, KERNEL_BOTH].map(|mode| (mode, jump_to_rcx(&mut rig, mode)));
+    let blocks = [1u32, 2, 3].map(|n| {
+        let mut code = code!("mov eax, 0x77777777", "call qword ptr gs:[{S}]"; S = area::stub::INTERPRET).to_vec();
+        put_word(&mut code, n);
+        rig.simple(KERNEL, &code)
+    });
+    // Of one set.
+    let pcs = [0xffff_ffff_8100_0040u64, 0xffff_ffff_8101_0050];
+    assert_eq!(area::jump_offset(pcs[0]), area::jump_offset(pcs[1]));
+    assert_eq!(rig.run(jumps[0].1), Left::NoBlock { from: None });
+    let learn = |rig: &mut Rig, which: usize, mode: CodeMode, block: Block| {
+        let pc = pcs[which];
+        rig.area.set_page(&key(pc, mode), KERNEL_PAGE.entry(pc, (pc >> 12) & 0xfff, 0).0, PageId(which as u32 + 1));
+        rig.area.set_jump(&key(pc, mode), block);
+    };
+    let found = |rig: &mut Rig| {
+        pcs.map(|pc| {
+            jumps.map(|(_, jump)| {
+                rig.area.state().gpr[1] = pc;
+                (rig.run(jump) == Left::Interpret).then(|| rig.area.registers().gpr[0])
+            })
+        })
+    };
+    learn(&mut rig, 0, KERNEL, blocks[0]);
+    assert_eq!(found(&mut rig), [[Some(1), None], [None, None]]);
+    learn(&mut rig, 0, KERNEL_BOTH, blocks[1]);
+    assert_eq!(found(&mut rig), [[Some(1), Some(2)], [None, None]]);
+    // The older one goes, and the one in the second way is no other mode's.
+    learn(&mut rig, 1, KERNEL, blocks[2]);
+    assert_eq!(found(&mut rig), [[None, Some(2)], [Some(3), None]]);
+    rig.area.flush(Flush::Page { va: pcs[0], pcid: 0 });
+    assert_eq!(found(&mut rig), [[None, None], [Some(3), None]]);
 }
 
 /// The rig's blocks, with `fill` for their misses.
