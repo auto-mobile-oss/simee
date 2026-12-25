@@ -367,14 +367,15 @@ class Soak:
         said = ""
         for channel in ("stable", "stable", "canary"):
             cmd = [self.emu_bin, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", self.avd]
-            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)]
+            # Where KVM is usable emu fetches QEMU only for who says that the guest won't run on it.
+            cmd += ["-no-golden", "-cores", str(a.cores), "-memory", str(a.memory)] + (["-accel", "off"] if self.kind == "qemu" else [])
             got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
             said = got.stdout.decode(errors="replace")
             (self.out / "provision.log").write_text(said)
-            if got.returncode == 0:
+            if got.returncode == 0 and (self.kind != "qemu" or re.search(r"^(have|installed) QEMU ", said, re.M)):
                 return True
             time.sleep(5)
-        self.note("boot", False, 0, f"provision: {last_line(said)}")
+        self.note("boot", False, 0, f"provision: {last_line(said) if got.returncode else 'no QEMU was installed'}")
         return False
 
     def wait_completed(self, limit):
