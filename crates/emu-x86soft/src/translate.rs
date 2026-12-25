@@ -951,6 +951,45 @@ mod tests {
         assert_eq!(cpu.regs.get().gpr[0], 0);
     }
 
+    /// One page at two addresses, with another one after it at each. The block that begins there is copied, and not the one that goes on.
+    #[test]
+    fn a_block_across_two_pages_is_not_copied_to_where_another_page_comes_next() {
+        const FIRST: u64 = 0x8_0000;
+        const JUMP: u64 = 0xf00;
+        const LOOP: u64 = 0xffd;
+        const END: u64 = LOOP + 11;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        let word = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
+        // Above 6 GiB, as a block with a low address isn't copied: a directory and a table for each.
+        let places = [(8 << 30, 0x1_0000, 0x8_1000), (16 << 30, 0x1_2000, 0x8_5000)];
+        for (at, tables, next) in places {
+            word(0x2000 + (at >> 30) * 8, tables | 7);
+            word(tables, (tables + 0x1000) | 7);
+            word(tables + 0x1000, FIRST | 7);
+            word(tables + 0x1008, next | 7);
+        }
+        // jmp to: add rax, 0x01020304, whose constant's last three bytes are in the next page; dec rcx; jnz back to it; hlt
+        let code = [0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5, 0xf4];
+        assert!(r.inner.memory.write(FIRST + JUMP, &[0xe9, (LOOP - JUMP - 5) as u8, 0, 0, 0]));
+        assert!(r.inner.memory.write(FIRST + LOOP, &code));
+        assert!(r.inner.memory.write(0x8_5000, &code[3..]) && r.inner.memory.write(0x8_5000, &[5]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let translator = r.inner.code().expect("a translator");
+        for ((at, ..), each, copied) in [(places[0], 0x0102_0304, 0), (places[1], 0x0102_0504, 1), (places[0], 0x0102_0304, 1)] {
+            for _ in 0..20 {
+                let s = cpu.regs.get_mut();
+                (s.rip, s.gpr[0], s.gpr[1]) = (at + JUMP, 0, 50);
+                while cpu.regs.get().rip != at + END {
+                    assert!(cpu.translated(translator).is_ok());
+                }
+                assert_eq!(cpu.regs.get().gpr[0], 50 * each, "at {at:#x}");
+            }
+            assert_eq!(cpu.bus.counters.copied, copied, "at {at:#x}");
+        }
+    }
+
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.
     #[test]
     fn code_in_mapped_host_memory_is_interpreted_and_the_page_gets_write_tags() {
