@@ -111,7 +111,7 @@ impl Tlb {
         None
     }
 
-    #[cfg(test)]
+    /// Whatever the access: for tests and reports.
     pub fn find(&mut self, va: u64, pcid: u16) -> Option<Page> {
         self.leaf(va, pcid).map(|(leaf, size)| leaf.page(size))
     }
