@@ -1358,7 +1358,7 @@ its Network page (docs/desktop.md "Settings window").
   the boot as unlocked (`verifiedbootstate orange`). Nothing on disk changes, neither the SDK's
   image nor the stock emulator's files. Taking the declaration back makes the next boot the
   image's own. The CA is trusted from the guest's next boot. `network_inspect` plans the patch
-  before it declares anything, and refuses an image that can't take it (software mode's x86_64
+  before it declares anything, and refuses an image that can't take it (x86_64
   images, a filesystem with no room), naming `trust: "manual"`. Checked on an API 36
   `google_apis_playstore` AVD (user build, no root): after `on` and a guest reboot, a stock app's
   `HttpsURLConnection` request to `https://example.com/` is decrypted (`inspect: "decrypted"`,
@@ -1801,8 +1801,9 @@ loaded host, so not in [benchmarks.md](benchmarks.md)): emu fell from about 4.1 
 core over 120 s, and `adb shell echo ok` answered 29-62 ms after the resume. It frees no memory.
 
 - **What it needs.** A device booted by simee's emu on Hypervisor.framework. The stock emulator has
-  no `clock` command and is refused; on KVM and in software mode emu answers `KO` (its clock is
-  unbound, #2571) and nothing is frozen.
+  no `clock` command and is refused; on arm64 KVM and in software mode emu answers `KO` (its clock is
+  unbound, #2571) and nothing is frozen. simee's own x86 board on KVM has the clock (#4824, Linux 5.16
+  or newer), but `park` hasn't been tried there.
 - **The record.** `<simee state>/parked/android/<avd>.json`: emu's PID, the park time, and the
   clock's `lead_ns` right after the freeze, and the guest's wall clock minus the host's
   (`wall_skew_ms`, read with `date +%s.%N` against the host's milliseconds, when adb answered;
