@@ -87,6 +87,19 @@ pub struct Removed {
     gone: Vec<Range<u32>>,
 }
 
+/// How many blocks [`Cache::retire`] takes out, or pages it looks at, before it lets go of the lock.
+const SLICE: usize = 32;
+
+/// How far a [`Cache::retire`] is.
+#[derive(Debug, Default)]
+struct Retiring {
+    /// How many blocks it may still take out, and how many it has.
+    left: usize,
+    blocks: usize,
+    /// The pages of RAM they came from, whose marks haven't been seen to.
+    frames: Vec<u64>,
+}
+
 /// Which blocks exist, where, and what links to what. Holds no code and touches none: [`Host`] does. Every
 /// method may be called from any thread.
 ///
@@ -273,9 +286,8 @@ impl Cache {
         // Refuses every translator that marked the page before now, whose bytes may be the old ones.
         books.change(frame);
         let gone = books.remove_lines(&self.table, frame, lines, host);
-        if !gone.is_empty() {
-            self.make_forget(host);
-        }
+        // Also when a slice of `retire` took this page's blocks out, and there is nothing left for this store to find.
+        self.forget_removed(&mut books, host);
         // Only now: a vCPU that stores to these lines and finds no mark goes on at once, and may run them.
         self.unmark(&mut books, frame, !lines);
         Removed { gone }
@@ -289,17 +301,27 @@ impl Cache {
         self.removals.fetch_add(1, Release);
     }
 
+    /// Before any mark is taken away: who then finds the page without marks has been told to forget its blocks.
+    fn forget_removed(&self, books: &mut Books, host: &dyn Host) {
+        if books.unforgotten {
+            self.make_forget(host);
+            books.unforgotten = false;
+        }
+    }
+
     /// Another number after each time that blocks were forgotten. While it is the one from before a [`Cache::find`], a vCPU that ran
     /// that block and went on from there is in a block that [`Cache::still_has`], as far as somebody who got a write tag has to know.
     pub fn removals(&self) -> u64 {
         self.removals.load(Acquire)
     }
 
-    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away.
+    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. After
+    /// [`Cache::forget_removed`].
     ///
     /// A mark may stay on a line whose blocks are gone while the page has others. It keeps nothing from the page that they don't,
     /// and the first store to the line takes it away.
     fn unmark(&self, books: &mut Books, frame: u64, lines: u64) {
+        debug_assert!(!books.unforgotten, "a vCPU may go on to a block of {frame:#x} that nobody watches any more");
         let used = books.has_blocks(frame);
         if !used {
             books.changes += 1;
@@ -339,22 +361,43 @@ impl Cache {
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
+    ///
+    /// Others get the lock after every [`SLICE`] blocks. The vCPUs are told once, when all are out. Until then the blocks' pages keep their
+    /// marks, and a store to one of them tells the vCPUs itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        let mut books = self.books();
-        if books.is_crowded() { self.clear_out(&mut books, most, false, host) } else { 0 }
+        let mut r = Retiring { left: most, ..Retiring::default() };
+        while !self.retire_slice(&mut r, SLICE, host) {}
+        r.blocks
     }
 
-    fn clear_out(&self, books: &mut Books, most: usize, stopped: bool, host: &dyn Host) -> usize {
-        let (blocks, frames) = books.clear_out(&self.table, most, stopped, host);
-        if blocks > 0 || stopped {
-            self.make_forget(host);
+    /// One hold of the lock: takes up to `slice` blocks out, or the marks of so many pages. True when all is done.
+    fn retire_slice(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
+        let mut books = self.books();
+        if r.left > 0 {
+            // Asked each time: an eviction in between has done the rest.
+            let slice = slice.min(r.left);
+            let blocks = if books.is_crowded() { books.clear_out(&self.table, slice, false, host, &mut r.frames) } else { 0 };
+            r.blocks += blocks;
+            r.left = if blocks < slice { 0 } else { r.left - blocks };
+            if r.left == 0 && !r.frames.is_empty() {
+                self.forget_removed(&mut books, host);
+            }
+        } else {
+            let frames = r.frames.split_off(r.frames.len().saturating_sub(slice));
+            self.unwatch(&mut books, &frames, host);
         }
-        for frame in frames {
-            if !books.has_blocks(frame) {
+        r.left == 0 && r.frames.is_empty()
+    }
+
+    /// Blocks of these pages were removed. Takes the marks of those that have none left.
+    fn unwatch(&self, books: &mut Books, frames: &[u64], host: &dyn Host) {
+        self.forget_removed(books, host);
+        for &frame in frames {
+            // It is here twice when two slices found a block of it, and somebody may have taken its marks since.
+            if books.frames.contains_key(&frame) && !books.has_blocks(frame) {
                 self.unmark(books, frame, 0);
             }
         }
-        blocks
     }
 
     /// How many evictions there have been, for an [`Cache::evict`] that no [`Refused::Full`] asks for.
@@ -372,7 +415,11 @@ impl Cache {
         if books.evictions != seen.0 {
             return Removed { gone: Vec::new() };
         }
-        self.clear_out(&mut books, usize::MAX, true, host);
+        let mut frames = Vec::new();
+        books.clear_out(&self.table, usize::MAX, true, host, &mut frames);
+        // Whoever enters next forgets its tables, though none of these blocks may have been found any more.
+        books.unforgotten = true;
+        self.unwatch(&mut books, &frames, host);
         let start = books.empty_oldest() * books.regions.region_size();
         Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
     }

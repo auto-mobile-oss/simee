@@ -157,6 +157,9 @@ pub struct Books {
     cleared: usize,
     /// The region the last block went in.
     current: usize,
+    /// Blocks were removed, and the vCPUs haven't been told to forget them: a jump cache may still lead to one. No page loses a mark
+    /// meanwhile, so a store to their bytes comes to the cache.
+    pub unforgotten: bool,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -225,6 +228,7 @@ impl Books {
             sweeps: 0,
             cleared: 0,
             current: 0,
+            unforgotten: false,
         }
     }
 
@@ -419,6 +423,7 @@ impl Books {
         }
         let block = self.block(b);
         (block.alive, block.incoming) = (false, NONE);
+        self.unforgotten = true;
         r.entry..r.entry + r.len
     }
 
@@ -454,13 +459,12 @@ impl Books {
         self.region.iter().all(|r| !r.blocks.is_empty()) && used(&self.region[self.current]) - self.current as u32 * size >= size / 2
     }
 
-    /// Takes the next `most` blocks of the oldest region out of every list. How many, and the pages of RAM they
-    /// came from. When everyone is `stopped`, the region's own code isn't patched: nobody runs it again.
-    pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host) -> (usize, Vec<u64>) {
+    /// Takes the next `most` blocks of the oldest region out of every list. How many; the pages of RAM they
+    /// came from go to `frames`. When everyone is `stopped`, the region's own code isn't patched: nobody runs it again.
+    pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host, frames: &mut Vec<u64>) -> usize {
         let r = self.regions.oldest() as usize;
         let going = stopped.then_some(r);
         self.sweeps = self.sweeps.wrapping_add(1);
-        let mut frames = Vec::new();
         let from = self.cleared;
         self.cleared = self.region[r].blocks.len().min(from.saturating_add(most));
         for i in from..self.cleared {
@@ -485,7 +489,7 @@ impl Books {
                 }
             }
         }
-        (self.cleared - from, frames)
+        self.cleared - from
     }
 
     /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
@@ -563,7 +567,7 @@ mod tests {
                 assert_eq!(b.id_at(host), real, "offset {host} in round {round}");
             }
             assert_eq!([b.id_at(b.regions.region_size()), b.id_at(!0)], [None; 2]);
-            b.clear_out(&table, usize::MAX, true, &Nobody);
+            b.clear_out(&table, usize::MAX, true, &Nobody, &mut Vec::new());
             b.empty_oldest();
         }
     }
