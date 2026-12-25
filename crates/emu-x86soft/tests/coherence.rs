@@ -242,6 +242,7 @@ coherence! {
     first_translation, long_first_translation, 20_000, first_translations;
     device, long_device, 2_000, devices;
     alias, long_alias, 1_000, aliases;
+    copies, long_copies, 1_000, copied;
     protect, long_protect, 500, protects;
     cow, long_cow, 300, cows;
     huge, long_huge, 100, huges;
@@ -2007,6 +2008,74 @@ fn aliases(rounds: u32) {
         g.word(DIRECTORY + 24, (FRAME & !(CHUNK - 1)) | 0x83);
         g.word(WHAT, SMALL);
         drive("alias", &how, g, rounds * 8, alone);
+    }
+}
+
+/// A page of code at two addresses that are high enough for its blocks to be copied from one to the other, as a library's in two processes.
+/// The function says which address it runs at. The other one is an instruction that ends in the next page, and each address has another page
+/// there: it isn't the same instruction, and it changes without a store to the page that it begins in.
+fn copied(rounds: u32) {
+    const HIGH: [u64; 2] = [8 << 30, 16 << 30];
+    const EDGE: u64 = PAGE - 3;
+    for how in ways(&[1, 2, 4]) {
+        let g = guest(&how, None, None, |a, c| {
+            let whole = |a: &mut CodeAssembler, i: usize| {
+                a.mov(rdi, HIGH[i] + FUNCTION)?;
+                a.lea(ebp, dword_ptr(r12 + (HIGH[i] >> 30) as i32))?;
+                ask(a, c, act::CALL)
+            };
+            let across = |a: &mut CodeAssembler, i: usize| {
+                a.mov(rdi, HIGH[i] + EDGE)?;
+                a.mov(ebp, r12d)?;
+                if i == 1 {
+                    a.not(ebp)?;
+                }
+                a.shl(ebp, 16)?;
+                ask(a, c, act::CALL)
+            };
+            let ends = |a: &mut CodeAssembler| {
+                a.mov(word_ptr(frame(1)), r12w)?;
+                a.mov(eax, r12d)?;
+                a.not(eax)?;
+                a.mov(word_ptr(frame(2)), ax)?;
+                // Those are other addresses than the code's (SDM 10.1.3).
+                cpuid(a)
+            };
+            a.xor(r12d, r12d)?;
+            repeat(a, rounds, |a| {
+                next(a)?;
+                a.mov(dword_ptr(frame(0) + FUNCTION + 1), r12d)?;
+                ends(a)?;
+                // The newest block of this place is one of the old bytes.
+                whole(a, 1)?;
+                whole(a, 0)?;
+                across(a, 0)?;
+                round(a)?;
+                // Now it is the second one's turn, with other bytes than when the first one's was translated.
+                next(a)?;
+                ends(a)?;
+                across(a, 1)?;
+                across(a, 0)?;
+                round(a)
+            })
+        });
+        // mov eax, n; lea rcx, [rip]; shr rcx, 30; add eax, ecx; ret
+        let function = [0xb8, 0, 0, 0, 0, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0x48, 0xc1, 0xe9, 30, 0x01, 0xc8, 0xc3];
+        g.ram.write(frame(0) + FUNCTION, &function).expect("in RAM");
+        // mov eax, n << 16; ret
+        g.ram.write(frame(0) + EDGE, &[0xb8, 0, 0]).expect("in RAM");
+        for n in [1, 2] {
+            g.ram.write(frame(n), &[0, 0, 0xc3]).expect("in RAM");
+        }
+        for (high, directory, next) in [(HIGH[0], DIRECTORY, 1), (HIGH[1], LIST, 2)] {
+            g.word(ROOT + PAGE + 8 * (high >> 30), directory | 7);
+            g.word(directory, (directory + PAGE) | 7);
+            g.word(directory + PAGE, frame(0) | 7);
+            g.word(directory + PAGE + 8, frame(next) | 7);
+        }
+        let g = drive("copies", &how, g, rounds * 2, alone);
+        let copied: u64 = (0..how.cpus).map(|cpu| g.machine.counters(cpu).copied).sum();
+        assert!(how.name() == "interpreted" || copied > 0, "{how:?}");
     }
 }
 

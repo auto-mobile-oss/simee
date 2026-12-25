@@ -1,0 +1,13 @@
+Found by: coherence copies
+
+--- a/crates/emu-x86gen/src/moved.rs
++++ b/crates/emu-x86gen/src/moved.rs
+@@ -137,7 +137,7 @@
+         let spot = spot?;
+         let field = code.get_mut(spot.at as usize..)?;
+         match spot.what {
+-            What::Address => change(field, |v| u64::from_le_bytes(v).wrapping_add(by).to_le_bytes())?,
++            What::Address => change(field, |v| u64::from_le_bytes(v).to_le_bytes())?,
+             What::Opposite => change(field, |v| u64::from_le_bytes(v).wrapping_sub(by).to_le_bytes())?,
+             What::Low => change(field, |v| u32::from_le_bytes(v).wrapping_add(by as u32).to_le_bytes())?,
+             What::Entry => change(field, |v| in_table(u32::from_le_bytes(v), (by >> INDEX_SHIFT) as u32, MASK).to_le_bytes())?,
