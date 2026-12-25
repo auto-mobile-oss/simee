@@ -328,7 +328,7 @@ fn registers(turns: u64) -> [u64; 16] {
 fn turn(guest: &mut Guest, gpr: &[u64; 16]) {
     let s = guest.area.registers_mut();
     (s.gpr, s.rip) = (*gpr, CODE);
-    assert_eq!(guest.run(), Left::Interpret);
+    assert_eq!((guest.run(), guest.area.registers().rip), (Left::Interpret, guest.image.stop));
 }
 
 /// The same code translated and as it is.
@@ -403,12 +403,13 @@ fn speed_of_links() {
         image.put(at, &[0xff, 0xe6]);
     };
     arms.extend(both("an indirect jump, 8 targets", &chain(8, LEA, |n| CODE + n * 64, indirect), TURNS, 8));
-    let many = |n: u64| CODE + (n * 7 % 512 / 64 << 12) + n * 7 % 64 * 64 + if n == 512 { 0x8000 } else { 0 };
+    let many = |n: u64| CODE + n * 7 % 512 / 64 * 4096 + n * 7 % 64 * 64 + if n == 512 { 0x8000 } else { 0 };
     arms.extend(both("an indirect jump, 512 targets", &chain(512, LEA, many, indirect), TURNS / 50, 512));
     // Nine addresses, the loop's end among them, that have one entry between them.
     let slot = area::jump_offset(CODE + 0x800);
     let same = |n: u64| {
-        let page = CODE + 0x1000 * n;
+        // An entry's number has the address's bits 15 to 4 in it.
+        let page = CODE + 0x1_0000 * n;
         let at = (page..page + 0xf00).find(|a| area::jump_offset(*a) == slot);
         if n == 0 { CODE } else { at.expect("a place in each page") }
     };
@@ -601,6 +602,9 @@ fn speed_of_other_ways_to_the_next_block() {
         let mut rig = Rig::new();
         initial_x87(&mut rig);
         let block = rig.simple(USER, code);
+        // The first run forgets the pages of other code.
+        let first = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+        assert_eq!(rig.run(first), Left::Interpret);
         rig.area.set_page(&key(PC, USER), USER_PAGE.entry(PC, 6, 0).0, PageId(7));
         let run = move || {
             let s = rig.area.registers_mut();

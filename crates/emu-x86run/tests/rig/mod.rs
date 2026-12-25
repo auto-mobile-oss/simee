@@ -353,7 +353,7 @@ pub struct Guest {
     memory: Memory,
     cache: Cache,
     grace: Grace,
-    image: Image,
+    pub image: Image,
 }
 
 /// The cache's way to the code and the one vCPU.
@@ -434,15 +434,18 @@ impl Guest {
         self.ram.discard(DATA_FRAME, DATA_LEN).expect("in RAM");
     }
 
-    /// Translates the block at `key`.
-    fn make(&self, key: &Key) {
+    /// Translates the block at `key`. False when the instruction there is the interpreter's.
+    fn make(&self, key: &Key) -> bool {
         let host = Host(&self.code, self.area.remote());
         let source = self.cache.watch(key.frame, !0).clear(&self.cache, &self.grace, Some(0), &host).wait(&self.cache, &host);
         let bytes = &self.image.bytes[(key.pc - CODE) as usize..];
         let bytes = &bytes[..bytes.len().min(4096 - (key.pc & 4095) as usize)];
         let (cpu, page, mut unit) = (HostCpu { tsc: true, ..HostCpu::default() }, self.cache.page(key), Unit::default());
-        generate(cpu, &Model::ANDROID, key, page.map(|id| id.0), bytes, &mut unit).expect("a block");
-        self.cache.publish(&source, key, page, &unit, &host).expect("room for it");
+        let made = generate(cpu, &Model::ANDROID, key, page.map(|id| id.0), bytes, &mut unit).is_ok();
+        if made {
+            self.cache.publish(&source, key, page, &unit, &host).expect("room for it");
+        }
+        made
     }
 
     /// Runs from RIP on, until something comes up that isn't about finding blocks or pages. RIP is then where to go on.
@@ -455,7 +458,9 @@ impl Guest {
             let Some(block) = self.cache.find(&inside, &key) else {
                 // A block is made outside, as the wait for others asks.
                 drop(inside);
-                self.make(&key);
+                if !self.make(&key) {
+                    return Left::Interpret;
+                }
                 inside = self.grace.enter(0).expect("nobody stops it");
                 continue;
             };
