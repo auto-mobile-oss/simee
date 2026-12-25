@@ -40,6 +40,8 @@ pub const EXIT: u32 = 0xf4;
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
+/// Four bytes written there are the number of one of [`Ports::writes`], which a device then makes.
+pub const DEVICE: u32 = 0x70;
 
 struct Hosts;
 
@@ -60,6 +62,8 @@ pub struct Ports {
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
     pub told: AtomicU8,
+    /// Where a device writes what, and the memory it does that to.
+    pub writes: OnceLock<(Arc<GuestRam>, Vec<(u64, Vec<u8>)>)>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
@@ -94,6 +98,16 @@ impl Board for Ports {
         match u32::from(port) {
             SAY => self.said.lock().expect("no panic").push(from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b))),
             EXIT => self.machine().stop(),
+            DEVICE => {
+                let number = from.iter().rev().fold(0, |all, b| all << 8 | usize::from(*b));
+                // A guest that went astray may ask for anything.
+                if let Some((ram, writes)) = self.writes.get()
+                    && let Some((at, bytes)) = writes.get(number)
+                {
+                    ram.write(*at, bytes).expect("in RAM");
+                    self.machine().ram_written(*at, bytes.len() as u64);
+                }
+            }
             _ => {}
         }
     }
@@ -140,9 +154,14 @@ impl Guest {
 
     /// The same with a counter of the test's.
     pub fn with_clock(engine: Engine, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+        Guest::with(engine, code, clock, 8 << 20, |_| ())
+    }
+
+    /// The same with `code_cache` bytes for translated code, and with what `change` does to the registers it starts with.
+    pub fn with(engine: Engine, code: &[u8], clock: Arc<dyn Clock>, code_cache: u32, change: impl FnOnce(&mut CpuState)) -> Guest {
         let ram = Arc::new(GuestRam::new(0, RAM).expect("RAM"));
         let model = host_model(40);
-        let config = Config { cpus: 1, ram: ram.clone(), model, engine, code_cache: 8 << 20, clock };
+        let config = Config { cpus: 1, ram: ram.clone(), model, engine, code_cache, clock };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
@@ -180,8 +199,14 @@ impl Guest {
         s.cr3 = ROOT;
         s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
         s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
+        change(&mut s);
         g.machine.set_boot_state(s).expect("before it runs");
         g
+    }
+
+    /// The same with the host's counter.
+    pub fn with_cache(engine: Engine, code: &[u8], code_cache: u32, change: impl FnOnce(&mut CpuState)) -> Guest {
+        Guest::with(engine, code, Arc::new(Hosts), code_cache, change)
     }
 
     pub fn word(&self, at: u64, value: u64) {
@@ -201,10 +226,17 @@ impl Guest {
 
     /// The same, with something else going on.
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
+        let (ran, late) = self.run_for(Duration::from_secs(60), other);
+        assert!(!late, "the guest hangs: {ran:x?}");
+        ran
+    }
+
+    /// The same for a test that says itself what a guest did that had to be stopped after `limit`: whether this one had.
+    pub fn run_for(&self, limit: Duration, other: impl FnOnce() + Send) -> (Ran, bool) {
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let (end, late) = std::thread::scope(|scope| {
             let watchdog = scope.spawn(move || {
-                let late = wait.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                let late = wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
                 if late {
                     self.machine.stop();
                 }
@@ -216,8 +248,7 @@ impl Guest {
             (end, watchdog.join().expect("the watchdog"))
         });
         let ran = Ran { end, said: self.ports.said.lock().expect("no panic").clone(), counters: self.machine.counters(0) };
-        assert!(!late, "the guest hangs: {ran:x?}");
-        ran
+        (ran, late)
     }
 }
 
