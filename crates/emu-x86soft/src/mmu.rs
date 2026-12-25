@@ -402,8 +402,13 @@ impl<'a> Bus<'a> {
     }
 
     /// [`Bus::page`] for the TLB of translated code, which has asked its own tables: the interpreter's TLB is left alone where a shortcut will do.
+    ///
+    /// But not while blocks are checked. A page may be used until its `invlpg`, also when another vCPU has changed its entry in memory by
+    /// then (SDM 5.10.4.4). If generated code alone knew the page, only the interpreter would find that change.
     pub fn page_for_area(&mut self, s: &CpuState, va: u64, access: Access) -> Option<Page> {
-        if s.cr0 & cr0::PG != 0
+        let checked = self.code.is_some_and(|c| c.translator.check != 0);
+        if !checked
+            && s.cr0 & cr0::PG != 0
             && let Some(page) = self.shortcuts.find(self.memory, &self.paging(s), va, access)
         {
             self.counters.tlb_misses += 1;

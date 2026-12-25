@@ -573,10 +573,11 @@ mod tests {
 
     use emu_hvf::{GuestRam, RamRange};
     use emu_x86cpu::{Segment, efer, seg};
-    use emu_x86walk::By;
+    use emu_x86interp::{Env, Flush};
+    use emu_x86walk::{ACCESSED, By, PRESENT, USER, WRITABLE};
 
     use super::*;
-    use crate::mmu::tests::{Rig, kernel};
+    use crate::mmu::tests::{Rig, TABLE, kernel};
 
     /// The interpreter reads other bytes than the block was made from, as if that were wrong.
     #[test]
@@ -604,6 +605,59 @@ mod tests {
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu)));
         let said = again.expect_err("nobody else ran");
         assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("register 0: 2 interpreted, 1 generated")), "{said:?}");
+    }
+
+    /// Another vCPU has changed the page's entry in memory, and its `invlpg` here is still to come: both may use the page until then. When
+    /// only generated code goes on after that, it is a mistake.
+    #[test]
+    fn a_checked_block_may_use_a_page_until_its_invlpg() {
+        const AT: u64 = 0x8_0000;
+        const DATA: u64 = 0x9_1000;
+        let mut r = Rig::new(1);
+        r.inner.translator =
+            Some(Translator { check: u32::MAX, ..Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator") });
+        // mov eax, [rsi]; ret
+        assert!(r.inner.memory.write(AT, &[0x8b, 0x06, 0xc3]));
+        assert!(r.inner.memory.write(DATA, &[7]));
+        let entry_at = TABLE + (DATA >> 12) * 8;
+        // Accessed before, so that no walk has to set the bit.
+        assert!(r.inner.memory.write(entry_at, &(DATA | PRESENT | WRITABLE | USER | ACCESSED).to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let run = |cpu: &mut Vcpu<'_>, from: u64| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[4], s.gpr[6]) = (AT, 1, 0x9_0800, from);
+            assert!(cpu.translated(code).is_ok());
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0])
+        };
+        // The first misses are the interpreter's.
+        for _ in 0..4 {
+            run(&mut cpu, 0x9_2000);
+        }
+        assert_eq!(run(&mut cpu, 0x9_2000), (0, 0));
+        cpu.regs.get_mut().rip = AT;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
+        // As generated code finds the page when the interpreter, just before it, found none.
+        let inside = cpu.bus.inside.take().expect("it went in");
+        {
+            let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
+            let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
+            assert!(matches!(found.fill(area, block, DATA, Access { kind: Operation::Read, by: By::Supervisor }, None), Filled::Entry));
+        }
+        cpu.bus.inside = Some(inside);
+        assert!(r.inner.memory.write(entry_at, &[0; 8]));
+        assert_eq!(run(&mut cpu, DATA), (0, 7));
+
+        // An `invlpg` that generated code's TLB never hears of.
+        let s = cpu.regs.get_mut().clone();
+        Env::flush(&mut cpu.bus, &s, Flush::Page { va: DATA, pcid: 0 });
+        cpu.bus.flushes.clear();
+        let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut cpu, DATA)));
+        let said = missed.expect_err("a page that was dropped is used");
+        assert!(said.downcast_ref::<String>().is_some_and(|s| s.contains("went where the interpreter didn't")), "{said:?}");
     }
 
     /// `xor` leaves AF open (SDM volume 2, XOR), and `syscall` has it in R11.
