@@ -394,13 +394,13 @@ pub fn templates(toolsets: &Toolsets) -> Value {
                          saw) for what is new, and with `seq` for one request's bodies. When the proxy restarts its numbers start again: \
                          after an update, if the proxy's `proxy_id` is not the one you last saw (a restart, even one that has \
                          logged more requests than you hold), read `network_flows` from 0."},
-        {"uriTemplate": "simee://devices/{device}/network/errors", "name": "network_errors", "title": "Failed requests", "mimeType": "application/json",
+        {"uriTemplate": "simee://devices/{device}/network/errors", "name": "network-errors", "title": "Failed requests", "mimeType": "application/json",
          "description": "The device's logged requests that weren't answered, or were with a 4xx or 5xx (`network_flows` with `status: \
                          failed`). A subscription says when another one was logged."},
-        {"uriTemplate": "simee://devices/{device}/network/slow", "name": "network_slow", "title": "Slow requests", "mimeType": "application/json",
+        {"uriTemplate": "simee://devices/{device}/network/slow", "name": "network-slow", "title": "Slow requests", "mimeType": "application/json",
          "description": "The device's logged requests that took 2 s or more (`network_flows` with `min_ms: 2000`). A subscription says \
                          when another one was logged."},
-        {"uriTemplate": "simee://devices/{device}/network/stats", "name": "network_stats", "title": "Request statistics", "mimeType": "application/json",
+        {"uriTemplate": "simee://devices/{device}/network/stats", "name": "network-stats", "title": "Request statistics", "mimeType": "application/json",
          "description": "The device's logged requests summed by host and endpoint: counts, error rate, median and 95th percentile times \
                          (the `network_stats` method). A subscription says when a request was logged."},
         {"uriTemplate": "simee://devices/{device}/apps", "name": "apps", "title": "Installed apps", "mimeType": "application/json",
@@ -1055,6 +1055,9 @@ mod tests {
                 "screenshot",
                 "logs",
                 "network",
+                "network-errors",
+                "network-slow",
+                "network-stats",
                 "apps",
                 "app",
                 "tree",
@@ -1293,7 +1296,7 @@ mod tests {
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427), nor the tree and app details.
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
-        assert_eq!(names(&Toolsets::all()).len(), 15);
+        assert_eq!(names(&Toolsets::all()).len(), 18);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());

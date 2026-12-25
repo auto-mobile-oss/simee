@@ -101,13 +101,13 @@ mic_source
 motion_trace
 network_breakpoints
 network_flows
-network_stats
 network_har
 network_inspect
 network_mock
 network_release
 network_replay
 network_shape
+network_stats
 notification_policy
 notification_post
 notifications
