@@ -670,7 +670,7 @@ fn system_operands(case: &mut Case, insn: &Insn, rng: &mut Rng) -> bool {
         && let (Some(Operand::Reg(kind)), Some(m)) = (insn.operand(0), insn.mem())
     {
         case.gpr[kind.full_register().number()] = rng.below(5);
-        let bytes = [rng.pick(&[0, 1, 0x1000]).to_le_bytes(), rng.pick(&kernel).to_le_bytes()].concat();
+        let bytes = [rng.pick(&[0u64, 1, 0x1000]).to_le_bytes(), rng.pick(&kernel).to_le_bytes()].concat();
         put(case, linear(case, &m), &bytes);
         return true;
     }
