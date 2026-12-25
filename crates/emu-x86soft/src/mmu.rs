@@ -497,10 +497,8 @@ impl Env for Bus<'_> {
                 }
                 return Ok(());
             }
-            if new.is_none() && size <= 8 {
-                return Ok(());
-            }
-            // 16 bytes weren't loaded in one step, so an answer that stores nothing is checked too.
+            // One that stores nothing is a full barrier as well (SDM 9.2.3.9), and 16 bytes weren't loaded in one step: so
+            // it stores what is there, as a CPU does (SDM 2A, CMPXCHG).
             let mut done = None;
             let mut exchange = || done = self.memory.compare_exchange(at, size, old, new.unwrap_or(old));
             if new.is_some() {
