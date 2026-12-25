@@ -450,7 +450,7 @@ impl Shape {
                 (self.kind, self.implicit) = (Kind::Counter { aux }, bit(RAX) | bit(RDX) | if aux { bit(RCX) } else { 0 });
             }
             Op::Stac | Op::Clac => self.kind = Kind::Access(insn.op() == Op::Stac),
-            Op::Syscall | Op::Sysretq => self.flow(insn, raw)?,
+            Op::Syscall | Op::Sysretq | Op::Iretq => self.flow(insn, raw)?,
             Op::Bsf | Op::Bsr => (self.reg_is, self.rm_is) = (update(size), read(size)),
             Op::Popcnt => {
                 self.opcode.rep = 0xf3;
@@ -556,7 +556,7 @@ impl Shape {
 
     /// Only for CPL 0.
     pub fn privileged(&self) -> bool {
-        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Access(_) | Kind::Flow(Flow::Sysret))
+        matches!(self.kind, Kind::SwapGs | Kind::Hold | Kind::Release | Kind::Access(_) | Kind::Flow(Flow::Sysret | Flow::Iret))
     }
 
     /// Nothing can come between it and the instruction before it: it neither faults nor leaves.

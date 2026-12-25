@@ -244,6 +244,11 @@ With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead. So do
 `cld` and `std`: they change DF in the area's RFLAGS, which the string stub and the interpreter read. The host's own DF stays 0.
 
+An `iretq` of CPL 0 goes through a stub. It reads the frame and the descriptors of CS and SS through the kernel's TLB every time, and
+has the interpreter run the instruction unless they are the flat ones that `syscall` and `sysretq` load, or a null SS for a return to
+the kernel. So nobody can tell that the interpreter wasn't there: a changed table, a segment register that has to be emptied, NT, an NMI's
+handler, TF, AC and an interrupt that waits for IF are all its business. RF, which a page fault's frame has, goes off with the jump.
+
 **An instruction for the interpreter** leaves by a stub that takes its address, so no point is looked up, and what follows it is
 entered by the jump cache when that has it.
 
