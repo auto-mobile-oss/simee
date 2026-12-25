@@ -74,6 +74,8 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut info = InstructionInfoFactory::new();
     let mut allowed: Option<Allowed> = None;
     let mut limit = 0;
+    // The groups' addresses in the area, each good until the next call.
+    let mut put_by: BTreeMap<usize, Allowed> = BTreeMap::new();
     // What the address in r10 was found to be a multiple of.
     let mut aligned = 1;
     // The accesses that came with a way out of line, by where it comes back.
@@ -137,6 +139,7 @@ pub fn check(unit: &Unit, key: &Key) {
                     rule!(p.is_some_and(|p| p.guest <= unit.source_len), "no point for the call at {:#x}", i.ip());
                 }
                 allowed = None;
+                put_by.clear();
                 continue;
             }
             FlowControl::IndirectBranch => {
@@ -151,6 +154,7 @@ pub fn check(unit: &Unit, key: &Key) {
             // What the check found is gone once a callee ran.
             FlowControl::Call => {
                 allowed = None;
+                put_by.clear();
                 continue;
             }
             FlowControl::Exception | FlowControl::Interrupt => rule!(false, "a trap at {:#x}", i.ip()),
@@ -184,10 +188,10 @@ pub fn check(unit: &Unit, key: &Key) {
             let ok = match allowed {
                 None => false,
                 Some(a) if a.page => (!writes(m.access()) || a.write) && at as u64 + size <= 4096,
-                Some(a) => (!writes(m.access()) || a.write) && at == 0 && size <= a.size,
+                Some(a) => (!writes(m.access()) || a.write) && at as u64 + size <= a.size,
             };
             let locked = i.has_lock_prefix() || i.mnemonic() == Mnemonic::Xchg;
-            let whole = if allowed.is_some_and(|a| a.page) { at as u64 % 64 + size <= 64 } else { size == 16 || aligned >= size };
+            let whole = if allowed.is_some_and(|a| a.page) { at as u64 % 64 + size <= 64 } else { size == 16 || at == 0 && aligned >= size };
             rule!(!locked || whole, "a lock that may cross a line at {:#x}", i.ip());
             rule!(ok, "an access of {size} the check didn't allow at {:#x}: {allowed:?}", i.ip());
         }
@@ -197,6 +201,17 @@ pub fn check(unit: &Unit, key: &Key) {
             if full == Register::R10 {
                 allowed = None;
             }
+        }
+
+        // A group's address, kept in the area and brought back.
+        let slot = area_word(i).filter(|w| (area::SPILL + 8..area::SPILL + 8 * area::SPILL_WORDS).contains(w));
+        match (i.mnemonic(), slot) {
+            (Mnemonic::Mov, Some(w)) if i.op1_register() == Register::R10 => {
+                rule!(allowed.is_some(), "an address kept that nothing checked at {:#x}", i.ip());
+                put_by.extend(allowed.map(|a| (w, a)));
+            }
+            (Mnemonic::Mov, Some(w)) if i.op0_register() == Register::R10 => allowed = put_by.get(&w).copied(),
+            _ => {}
         }
 
         // The steps of a check.

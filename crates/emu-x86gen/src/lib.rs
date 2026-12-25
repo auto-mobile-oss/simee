@@ -4,7 +4,7 @@
 //! it builds and is tested on every host.
 //!
 //! [`generate`] translates 64-bit code: integer, SSE, MMX and x87 instructions. A block ends before an instruction it
-//! doesn't know, through [`area::stub::LEAVE`]. Not built yet: one check for several accesses (`group.rs`).
+//! doesn't know, through [`area::stub::LEAVE`]. One check does for several accesses at known distances (`group.rs`).
 //!
 //! # The contract with the runtime
 //!
@@ -246,6 +246,8 @@ pub struct HostCpu {
     pub tsc: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
+    /// A check for every access, none for several.
+    pub single: bool,
 }
 
 /// A block's host code, before it has an address.
@@ -332,17 +334,20 @@ pub fn generate_counting(
         cold: Vec::with_capacity(16),
         lab: None,
         table_checks: 0,
+        plan: if host.single { group::Plan::default() } else { group::Plan::new(&block) },
     };
     let before = *g.counts;
     g.lab_block(&block);
     g.tally_block(&block);
     let mut ended = false;
     for (i, d) in block.iter().enumerate() {
+        g.plan.begin(i as u16);
         if let Kind::Flow(flow) = d.shape.kind {
             g.branch(d, flow);
             ended = true;
         } else {
             g.instruction(d, block.get(i + 1));
+            g.end_instruction(d);
             if d.shape.kind != Kind::Release {
                 g.let_go();
             }
@@ -361,6 +366,7 @@ pub fn generate_counting(
     g.lab_done(&before);
     g.mode = key.mode;
     let outer = page.map(|number| g.outer(number));
+    g.copies(&block);
     g.finish();
     out.outer = outer;
     Ok(())
@@ -427,6 +433,8 @@ struct Gen<'a> {
     lab: Option<lab::Record>,
     /// Checks in the table so far.
     table_checks: u32,
+    /// Which checks do for several accesses.
+    plan: group::Plan,
 }
 
 impl Gen<'_> {

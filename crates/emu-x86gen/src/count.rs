@@ -59,6 +59,9 @@ tallies! {
     InStack = "checks in the table that the kept entry covers",
     InStackFrame = "of those, off rbp",
     Frame = "checks in the table off rbp",
+    Group = "checks of a whole group",
+    Member = "accesses that a group's check did for",
+    Copy = "regions gone through with a check for each access",
 }
 
 impl Gen<'_> {

@@ -124,6 +124,15 @@ impl Place {
         })
     }
 
+    /// `by` bytes lower, for an address whose displacement takes that.
+    pub fn below(self, by: i32) -> Option<Place> {
+        Some(match self {
+            Place::Stack(disp) => Place::Stack(disp.checked_sub(by)?),
+            Place::Other(s) => Place::Other(Sum { disp: s.disp.checked_sub(by)?, ..s }),
+            _ => self,
+        })
+    }
+
     /// Puts the address in [`SCRATCH`]. Leaves the flags but for [`Place::Bit`], and changes [`SCRATCH2`].
     pub fn address(self, asm: &mut Asm) {
         match self {
@@ -226,7 +235,18 @@ pub(crate) struct Miss {
 impl Gen<'_> {
     /// Checks an access and returns its operand on the host. Before anything of the instruction has
     /// changed the guest's state. Changes both scratch registers and the host's flags.
+    ///
+    /// For an access whose group has been checked there is nothing to do, and one that is its group's first checks all of it
+    /// ([`crate::group`]).
     pub fn check(&mut self, place: Place, access: Access) -> Rm {
+        let role = self.plan.role();
+        if let Some(operand) = role.and_then(|r| self.member(r)) {
+            // What the group's first access could reach, this one can.
+            self.kept = false;
+            return operand;
+        }
+        let (place, access) = role.map_or((place, access), |r| self.whole(r, place));
+        self.plan.used_r10();
         self.kept = matches!(place, Place::Stack(_));
         self.tally(
             match place {
@@ -324,9 +344,15 @@ impl Gen<'_> {
             }
         };
         let miss = Miss { at, done: self.asm.here(), place, access };
-        self.out_of_line(Cold::Miss(miss));
+        if !self.to_copy(at) {
+            self.out_of_line(Cold::Miss(miss));
+        }
         if self.kept {
             self.flags.recorded(&mut self.asm, self.counts);
+        }
+        if let Some(r) = role {
+            self.checked(r);
+            return Rm::at(SCRATCH, r.off);
         }
         operand
     }

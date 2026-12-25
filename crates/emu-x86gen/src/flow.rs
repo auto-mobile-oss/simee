@@ -112,7 +112,10 @@ impl Gen<'_> {
 
     /// Emits what was put off to the block's end.
     pub fn finish(&mut self) {
-        for i in 0..self.cold.len() {
+        let mut next = 0;
+        while next < self.cold.len() {
+            let i = next;
+            next += 1;
             let OutOfLine { path, guest, flags, mode } = self.cold[i];
             (self.guest, self.flags, self.mode) = (guest, flags, mode);
             match path {
@@ -237,6 +240,7 @@ impl Gen<'_> {
                     self.poll(true);
                 }
                 self.push_return(next);
+                self.end_region(0);
                 self.let_go();
                 self.exit(Go::Call, target);
                 self.returned(next);
@@ -245,6 +249,10 @@ impl Gen<'_> {
                 self.tally(Tally::Return, 1);
                 self.poll(true);
                 let from = self.check(Place::Stack(0), READ);
+                // The region's copy comes here too, and what it has checked can fault.
+                self.kept = true;
+                self.flags.recorded(&mut self.asm, self.counts);
+                self.end_region(if let Rm::Mem(m) = from { m.disp } else { 0 });
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
                 self.canonical();
@@ -316,6 +324,23 @@ impl Gen<'_> {
                 self.canonical();
                 self.jump(area::stub::SYSRET);
             }
+        }
+    }
+
+    /// What a region's copy has of a branch: up to where [`Gen::end_region`] is in it.
+    pub fn copy_branch(&mut self, d: &Decoded, flow: Flow) {
+        match flow {
+            Flow::Call(target) => {
+                if self.polls(target) {
+                    self.poll(true);
+                }
+                self.push_return(d.insn.next_pc());
+            }
+            Flow::Return(_) => {
+                self.poll(true);
+                self.check(Place::Stack(0), READ);
+            }
+            _ => unreachable!("a branch without a check in a region"),
         }
     }
 

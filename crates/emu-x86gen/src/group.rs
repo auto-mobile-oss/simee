@@ -4,14 +4,28 @@
 //! A register's value is a *root*, something nobody changes, and a distance from it. At the block's start each register
 //! is a root of its own; a load or a sum that isn't by a constant makes a new one.
 
+//!
+//! In a block's own code a group's first access checks the range of all of it, and the others are made at a distance from what
+//! that found, without a check. That holds until the next call of a stub. So the instructions from a group's first to its
+//! last are a *region*, and nothing in a region's own code calls one: where a check or a poll there would, it goes to a *copy* of the
+//! region out of line, which begins that instruction again, has a check for each access and any calls it needs, and comes back
+//! behind the region.
+//!
+//! - A range that isn't in one page, isn't in the TLB, or can't be written yet though only a later access writes, is such a
+//!   way to the copy. There the accesses are checked one after the other, so a fault is raised where the guest makes it.
+//! - Nothing of an instruction has changed the guest's state at its checks, so it can begin again.
+//! - The host makes the accesses in the guest's order either way.
 
+use emu_x86cpu::CodeMode;
 use emu_x86dec::Op;
 
 use crate::alu::{Kind, NONE, Use as How};
+use crate::emit::{Address, Rm};
+use crate::flags::{Flags, save};
 use crate::flow::Flow;
 use crate::mem::{Access, Place};
-use crate::regs::{RBP, RSP};
-use crate::Decoded;
+use crate::regs::{Home, RBP, RSP, SCRATCH, home};
+use crate::{Decoded, Gen, Tally, area};
 
 /// The root of constants.
 const CONSTANT: u16 = u16::MAX;
@@ -224,7 +238,11 @@ pub(crate) fn used(block: &[Decoded]) -> (Vec<Used>, Values) {
     for (at, d) in block.iter().enumerate() {
         values.begin(at as u16, d);
         for (place, access) in places(d) {
-            let (which, root, off, from) = values.address(place);
+            let (which, mut root, off, from) = values.address(place);
+            // A check of the whole range is up to that much lower.
+            if place.below(REACH as i32).is_none() {
+                root = None;
+            }
             all.push(Used { at: at as u16, which, root, off, size: access.size, write: access.write, locked: access.locked, from, clean });
             clean = true;
         }
@@ -273,3 +291,280 @@ pub(crate) fn groups(all: &[Used], limit: i64, early: bool, mixed: bool) -> Vec<
     found
 }
 
+/// The most bytes that one check does for.
+const REACH: i64 = 512;
+/// The words of [`area::SPILL`] for groups' addresses: from the second on, and the last is the lab's.
+const SLOTS: usize = area::SPILL_WORDS - 2;
+
+/// What an access is to its group.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Role {
+    group: u8,
+    /// It checks for all.
+    lead: bool,
+    /// How far it is above the group's first byte.
+    pub off: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Shared {
+    /// From the first byte to the last.
+    span: u16,
+    write: bool,
+    /// The word that keeps the address, for a member that finds something else in r10.
+    slot: Option<u8>,
+}
+
+/// Instructions between which no stub is called, both ends included.
+#[derive(Clone, Copy, Debug)]
+struct Region {
+    first: u16,
+    last: u16,
+    /// Where the copy comes back, with the flags as they are there, and how far r10 is from the last access then.
+    back: Option<(u32, Flags, i32)>,
+    mode: CodeMode,
+}
+
+/// A way to a copy: the displacement of its jump, the instruction it begins with, and the flags there.
+#[derive(Clone, Copy, Debug)]
+struct Way {
+    at: u32,
+    to: u16,
+    flags: Flags,
+}
+
+/// A block's groups, and where the generator is in it.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    shared: Vec<Shared>,
+    /// By instruction and number of its access.
+    roles: Vec<(u16, u8, Role)>,
+    regions: Vec<Region>,
+    ways: Vec<Way>,
+    /// The instruction being translated, its next access, and the next of `roles`.
+    at: u16,
+    nth: u8,
+    next: usize,
+    /// The group whose first byte's address is in r10.
+    holds: Option<u8>,
+    /// It is a region's copy that is being made.
+    pub copying: bool,
+}
+
+/// Whether r10 may be another after an instruction that has no check of its own.
+fn disturbs(d: &Decoded) -> bool {
+    let s = &d.shape;
+    let away = |r: u8| matches!(home(r), Home::Area(_));
+    match s.kind {
+        Kind::Nop | Kind::Fixed => false,
+        Kind::Modrm | Kind::Constant(_) | Kind::Push(_) | Kind::Pop => {
+            s.memory.is_none() && s.rm_is.how != How::None && away(s.rm) && !matches!(s.kind, Kind::Push(_) | Kind::Pop)
+        }
+        Kind::Leave => false,
+        Kind::Lea => {
+            away(s.reg)
+                || match s.memory {
+                    Some((Place::Other(sum), _)) => sum.segment.is_some() || sum.base.is_some_and(away) || sum.index.is_some_and(|(r, _)| away(r)),
+                    _ => s.reg_is.size == 2,
+                }
+        }
+        _ => true,
+    }
+}
+
+impl Plan {
+    pub fn new(block: &[Decoded]) -> Plan {
+        let mut plan = Plan::default();
+        if block.iter().flat_map(places).nth(1).is_none() {
+            return plan;
+        }
+        let (mut all, _) = used(block);
+        for u in &mut all {
+            let kind = block[usize::from(u.at)].shape.kind;
+            // The ones that take the host's flags for granted after a check, and the calls whose target is in memory.
+            // `pushfq` has used r10 by then.
+            if matches!(kind, Kind::LoadMxcsr | Kind::PushFlags | Kind::Flow(Flow::Indirect { .. })) || u.which == Which::Fixed {
+                u.root = None;
+            }
+        }
+        let nth = |n: usize| all[..n].iter().rev().take_while(|u| u.at == all[n].at).count() as u8;
+        for g in groups(&all, REACH, true, true) {
+            if g.members.len() < 2 || plan.shared.len() == usize::from(u8::MAX) {
+                continue;
+            }
+            let member = |m: u16| &all[usize::from(m)];
+            // Something between one of them and the next changes r10: another check, or an instruction's own use.
+            let interrupted = g.members.windows(2).any(|m| {
+                m[1] != m[0] + 1 || (member(m[0]).at..member(m[1]).at).any(|i| disturbs(&block[usize::from(i)]))
+            });
+            let slot = plan.shared.iter().filter(|s| s.slot.is_some()).count();
+            if interrupted && slot == SLOTS {
+                continue;
+            }
+            let number = plan.shared.len() as u8;
+            plan.shared.push(Shared { span: (g.hi - g.lo) as u16, write: g.write, slot: interrupted.then_some(slot as u8 + 1) });
+            for (k, &m) in g.members.iter().enumerate() {
+                let role = Role { group: number, lead: k == 0, off: (member(m).off - g.lo) as i32 };
+                plan.roles.push((member(m).at, nth(m.into()), role));
+            }
+            let (first, last) = (member(g.members[0]).at, member(g.members[g.members.len() - 1]).at);
+            plan.regions.push(Region { first, last, back: None, mode: CodeMode(0) });
+        }
+        plan.roles.sort_unstable_by_key(|r| (r.0, r.1));
+        plan.regions.sort_unstable_by_key(|r| r.first);
+        // Ones that have an instruction in common are one.
+        plan.regions.dedup_by(|b, a| {
+            let one = b.first <= a.last;
+            if one {
+                a.last = a.last.max(b.last);
+            }
+            one
+        });
+        plan
+    }
+
+    /// The instruction numbered `at` comes next.
+    pub fn begin(&mut self, at: u16) {
+        (self.at, self.nth) = (at, 0);
+    }
+
+    /// The next check's, if it has one.
+    pub fn role(&mut self) -> Option<Role> {
+        let key = (self.at, self.nth);
+        self.nth += 1;
+        if self.copying {
+            return None;
+        }
+        let r = self.roles.get(self.next).filter(|r| (r.0, r.1) == key)?.2;
+        self.next += 1;
+        Some(r)
+    }
+
+    fn region(&self) -> Option<usize> {
+        if self.copying {
+            return None;
+        }
+        self.regions.iter().position(|r| (r.first..=r.last).contains(&self.at))
+    }
+
+    /// r10 is something else now.
+    pub fn used_r10(&mut self) {
+        self.holds = None;
+    }
+}
+
+impl Gen<'_> {
+    /// In a region a jump that would go out of line to call a stub, with its displacement at `at`, goes to the copy instead.
+    pub fn to_copy(&mut self, at: u32) -> bool {
+        let inside = self.plan.region().is_some();
+        if inside {
+            let way = Way { at, to: self.plan.at, flags: self.flags };
+            self.plan.ways.push(way);
+        }
+        inside
+    }
+
+    /// A member's operand, when it needs no check. Leaves the flags.
+    pub fn member(&mut self, role: Role) -> Option<Rm> {
+        if role.lead {
+            return None;
+        }
+        self.tally(Tally::Member, 1);
+        if self.plan.holds != Some(role.group) {
+            let slot = self.plan.shared[usize::from(role.group)].slot;
+            debug_assert!(slot.is_some(), "a group's address that nobody kept");
+            self.asm.load(SCRATCH, Rm::area(area::SPILL + 8 * usize::from(slot.unwrap_or(0))), 8);
+            self.plan.holds = Some(role.group);
+        }
+        Some(Rm::at(SCRATCH, role.off))
+    }
+
+    /// The place and the access to check for a whole group.
+    pub fn whole(&self, role: Role, place: Place) -> (Place, Access) {
+        let s = self.plan.shared[usize::from(role.group)];
+        (place.below(role.off).unwrap_or(place), Access { write: s.write, size: s.span, locked: false })
+    }
+
+    /// The check of a whole group has put its address in r10.
+    pub fn checked(&mut self, role: Role) {
+        self.tally(Tally::Group, 1);
+        self.plan.holds = Some(role.group);
+        if let Some(slot) = self.plan.shared[usize::from(role.group)].slot {
+            self.asm.store(Rm::area(area::SPILL + 8 * usize::from(slot)), SCRATCH);
+        }
+    }
+
+    /// The instruction is done.
+    pub fn end_instruction(&mut self, d: &Decoded) {
+        if self.plan.shared.is_empty() || self.plan.copying {
+            return;
+        }
+        if disturbs(d) {
+            self.plan.holds = None;
+        }
+        self.end_region(0);
+    }
+
+    /// Where the copy of a region comes back, if the instruction being translated is its last. r10 is `off` below the address of the
+    /// access that comes next, or free.
+    pub fn end_region(&mut self, off: i32) {
+        if let Some(n) = self.plan.region()
+            && self.plan.regions[n].last == self.plan.at
+            && self.plan.regions[n].back.is_none()
+        {
+            self.plan.regions[n].back = Some((self.asm.here(), self.flags, off));
+            // The same in all of it: no region has a `stac` or `clac`.
+            self.plan.regions[n].mode = self.mode;
+        }
+    }
+
+    /// Emits the regions' copies.
+    pub fn copies(&mut self, block: &[Decoded]) {
+        if self.plan.regions.is_empty() {
+            return;
+        }
+        self.plan.copying = true;
+        let ways = std::mem::take(&mut self.plan.ways);
+        let mode = self.mode;
+        for n in 0..self.plan.regions.len() {
+            let Region { first, last, back, mode } = self.plan.regions[n];
+            let mut starts = vec![0; usize::from(last - first) + 1];
+            self.mode = mode;
+            self.guest = block[..usize::from(first)].iter().map(|d| d.insn.len() as u16).sum();
+            self.flags = Flags::HOST;
+            crate::flags::given(&self.asm);
+            for i in first..=last {
+                let d = &block[usize::from(i)];
+                self.plan.begin(i);
+                if ways.iter().any(|w| w.to == i) {
+                    self.bring_back();
+                    self.flags = Flags::HOST;
+                    starts[usize::from(i - first)] = self.asm.here();
+                }
+                if let Kind::Flow(flow) = d.shape.kind {
+                    self.copy_branch(d, flow);
+                } else {
+                    self.instruction(d, block.get(usize::from(i) + 1));
+                }
+                self.guest += d.insn.len() as u16;
+            }
+            let Some((on, flags, off)) = back else { unreachable!("a region that didn't end") };
+            if off != 0 {
+                self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: None, disp: -off }, 8);
+            }
+            self.bring_back();
+            if flags.saved && !self.flags.saved {
+                save(&mut self.asm);
+            }
+            self.asm.jmp_back(on);
+            for w in ways.iter().filter(|w| (first..=last).contains(&w.to)) {
+                self.asm.land(w.at);
+                self.flags = w.flags;
+                self.bring_back();
+                self.tally(Tally::Copy, 1);
+                self.asm.jmp_back(starts[usize::from(w.to - first)]);
+            }
+        }
+        (self.plan.copying, self.mode) = (false, mode);
+    }
+}

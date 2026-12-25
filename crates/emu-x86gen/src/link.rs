@@ -102,7 +102,9 @@ impl Gen<'_> {
             self.asm.alu_imm(Alu::Cmp, request, 0, 4);
             let at = self.asm.jcc(NE);
             let on = self.asm.here();
-            self.out_of_line(Cold::Poll { at, on, spared: false });
+            if !self.to_copy(at) {
+                self.out_of_line(Cold::Poll { at, on, spared: false });
+            }
         }
     }
 
