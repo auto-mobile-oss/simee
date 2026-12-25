@@ -592,10 +592,9 @@ mod tests {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
-            if matches!(*m, "wait_for" | "set_ui_state" | "notification") || (*m, *platform) == ("notifications", Platform::Ios) {
-                continue;
-            }
-            if matches!(*m, "wait_for" | "set_ui_state" | "share_sheet") {
+            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet")
+                || (*m, *platform) == ("notifications", Platform::Ios)
+            {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
