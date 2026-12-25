@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - run: |
-          lscpu; uname -r
+          lscpu | grep 'Model name'; uname -r; [ -e /sys/bus/event_source/devices/cpu ] || { echo '::error::no counters here'; exit 1; }
           sudo apt-get install -yq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" > /dev/null
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           ls /sys/bus/event_source/devices; ls /sys/bus/event_source/devices/cpu/{events,caps} || true
