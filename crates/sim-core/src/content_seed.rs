@@ -300,7 +300,7 @@ impl Plan {
     }
 
     /// The first text a `content insert` command can't carry, by where it is. A message's is no trouble:
-    /// see [`sms_text_script`].
+    /// see [`Plan::sms_text_script`].
     pub fn colon(&self) -> Option<String> {
         let contacts = self.contacts.iter().enumerate().flat_map(|(i, c)| {
             let texts = std::iter::once(&c.name).chain(&c.phones).chain(&c.emails);
