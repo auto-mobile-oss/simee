@@ -76,6 +76,8 @@ struct Opts {
     drop_first_abstract: bool,
     /// Opens a live logcat, then says nothing more, the host's close included.
     hang_logcat: bool,
+    /// Takes one write to a guest socket or a kept shell and never acknowledges it: a guest that hung there.
+    hang_write: bool,
 }
 
 #[derive(Default)]
@@ -222,6 +224,11 @@ impl Dev {
             if s.dev.opts.hang_logcat && service.starts_with("exec:'logcat'") {
                 // A guest that stopped (paused, or hung): it neither answers nor hangs up.
                 std::thread::sleep(Duration::from_secs(60));
+                return Ok(());
+            } else if s.dev.opts.hang_write && (service == "exec:sh" || service.starts_with("localabstract:")) {
+                assert_eq!(s.dev.recv()?.command, wire::A_WRTE);
+                // Still connected; the host is the one to hang up.
+                while s.dev.recv().is_ok() {}
                 return Ok(());
             } else if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
                 s.shell_v2(cmd)?;
@@ -899,6 +906,46 @@ fn stopping_a_logcat_ends_its_reader_when_the_guest_hangs() {
         assert!(stopped.elapsed() < Duration::from_secs(5), "the reader outlives the logcat");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Whether every thread of a tunnel ends within `limit`: which of [in, out] did.
+fn ended(threads: &[std::thread::JoinHandle<()>; 2], limit: Duration) -> [bool; 2] {
+    let until = Instant::now() + limit;
+    loop {
+        let now = threads.each_ref().map(std::thread::JoinHandle::is_finished);
+        if now == [true, true] || Instant::now() >= until {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A guest that hangs with a write unacknowledged keeps the tunnel's threads only for the time a
+/// write may take, though the caller left bytes behind when it dropped its end (#5061).
+#[test]
+fn a_tunnel_whose_guest_hangs_on_a_write_ends() {
+    let adbd = FakeAdbd::start(Opts { hang_write: true, ..Opts::default() });
+    let taken = Duration::from_millis(500);
+    let (mut stream, threads) = adbd.client().tunnel_threads("exec:sh", LIMIT, taken).expect("tunnel").expect("listening");
+    stream.write_all(b"true").expect("the write the guest hangs on");
+    std::thread::sleep(Duration::from_millis(100));
+    stream.write_all(b"\necho end\n").expect("the write that waits for it");
+    assert_eq!(ended(&threads, Duration::from_millis(100)), [false, false], "a slow guest keeps its tunnel");
+    drop(stream);
+    assert_eq!(ended(&threads, Duration::from_secs(5)), [true, true], "[in, out] outlive the caller");
+}
+
+/// Both threads end when the guest closes first, though the caller still holds its end (#5061).
+#[test]
+fn a_tunnel_the_guest_closed_ends_while_the_caller_keeps_its_end() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let (mut stream, threads) = adbd.client().tunnel_threads("localabstract:echo", LIMIT, LIMIT).expect("tunnel").expect("listening");
+    stream.write_all(b"hi\n").expect("write");
+    let mut back = String::new();
+    stream.read_to_string(&mut back).expect("the guest's close ends the read");
+    assert_eq!(back, "HI\n");
+    assert_eq!(ended(&threads, Duration::from_secs(5)), [true, true], "[in, out] outlive the guest's close");
+    drop(stream);
 }
 
 #[test]
