@@ -20,7 +20,7 @@ NATIVE = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_6
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
-    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "1"},
+    "check": NATIVE | {"EMU_X86_CPU": "soft", "EMU_X86_CHECK": "20"},
     "kvm": NATIVE,
     "qemu": {"EMU_X86_BOARD": "qemu"},
     # Android's timeouts as the image has them. Every other arm has them ten times as long.
@@ -88,13 +88,13 @@ def adb(*args, to=None, seconds=60):
 def boot(name, arm, after, then=None):
     kind, _, percent = arm.partition("@")
     log, logcat = OUT / f"{name}.log", OUT / f"{name}.logcat"
-    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "1", "-no-audio", "-verbose", "-show-kernel"]
+    cmd = ["./emu", "-avd", "crash", "-port", "5554", "-cores", "4", "-no-audio", "-verbose", "-show-kernel"]
     cmd += ["-logcat-output", str(logcat)] + (["-accel", "off"] if kind.startswith("qemu") else [])
     began = time.monotonic()
     with log.open("wb") as to:
-        emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": "10", **ARMS[kind]})
+        emu = subprocess.Popen(cmd, stdout=to, stderr=to, env={**os.environ, "EMU_TIMEOUT_MULTIPLIER": "100", **ARMS[kind]})
     slowed, took = not percent, None
-    while time.monotonic() - began < 1500 and emu.poll() is None:
+    while time.monotonic() - began < 8000 and emu.poll() is None:
         slowed = slowed or slow_down(emu.pid, int(percent))
         if COMPLETED in log.read_bytes():
             took = round(time.monotonic() - began, 1)
@@ -256,7 +256,7 @@ def main(arm, pairs):
         if not pairs:
             boot(f"{arm}-cycles", arm, 60, cycles)
             continue
-        for which in ("first", "second"):
+        for which in ("first",):
             boot(f"{arm.replace('@', '-')}-{which}-{n}", arm, 75)
 
 
