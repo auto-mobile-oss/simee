@@ -464,7 +464,10 @@ mod tests {
         let got = run_native(&agent, |g| post_run(g, &req)).expect("posted");
         assert_eq!(got["notification"]["picture"], true, "{got}");
         let args = agent.asked.borrow()[0]["args"].to_string();
-        assert!(args.contains("\"bigpicture\",\"--picture\",\"file:///data/local/tmp/simee-notification-") && args.contains(".png\""), "{args}");
+        assert!(
+            args.contains("\"bigpicture\",\"--picture\",\"file:///data/local/tmp/simee-notification-") && args.contains(".png\""),
+            "{args}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -640,7 +643,12 @@ fn with_picture(adb: &Adb, req: &PostRequest, post: impl FnOnce() -> Result<Valu
 /// `com.android.shell` package), then the notification read back from the dump by its tag. `cmd`
 /// exits 0 on failure, so a post that isn't listed afterward is the error.
 pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, String> {
-    let post = Command::Post { tag: req.tag.clone(), title: req.title.clone(), text: req.text.clone(), picture: req.picture.as_ref().map(|(_, on)| on.clone()) };
+    let post = Command::Post {
+        tag: req.tag.clone(),
+        title: req.title.clone(),
+        text: req.text.clone(),
+        picture: req.picture.as_ref().map(|(_, on)| on.clone()),
+    };
     run(g, &post, np::refusal)?;
     // The service files the post a moment after `cmd` returns: read the dump until it lists this
     // one, not the one it replaced under the same tag (#4183).

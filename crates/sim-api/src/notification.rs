@@ -31,6 +31,9 @@ const STEP_MS: u64 = 3_000;
 const POLL_MS: u64 = 150;
 /// How many times a tray is scrolled, or a group in it opened, for one row.
 const MAX_MOVES: usize = 20;
+/// How many times iOS is asked for Notification Center: a banner, which stays about 5 s, takes the
+/// swipe for itself.
+const OPENS: usize = 4;
 /// The most rows one iOS `clear_all` swipes away.
 const MAX_CLEARED: usize = 100;
 const REPLY: &str = "Reply";
@@ -285,12 +288,18 @@ impl<'a> Tray<'a> {
         if self.open()? {
             return work(self);
         }
-        if self.stock {
-            self.statusbar("expand-notifications")?;
-        } else {
-            self.send("global_action", json!({"action": "notifications"}))?;
+        let mut opened = None;
+        for _ in 0..if self.platform == Platform::Ios { OPENS } else { 1 } {
+            if self.stock {
+                self.statusbar("expand-notifications")?;
+            } else {
+                self.send("global_action", json!({"action": "notifications"}))?;
+            }
+            opened = self.until(STEP_MS, |t| Ok(t.open()?.then_some(())))?;
+            if opened.is_some() {
+                break;
+            }
         }
-        let opened = self.until(STEP_MS, |t| Ok(t.open()?.then_some(())))?;
         opened.ok_or("the notifications were asked for, but the screen doesn't show them")?;
         let done = work(self);
         if let Err(e) = self.close() {
@@ -573,7 +582,12 @@ impl<'a> Tray<'a> {
 
     /// Opens the stack `row` tops: a tap on it opens the stack, not the notification.
     fn unstack(&mut self, row: &TrayRow) -> Result<TrayRow, String> {
-        self.act(row.window, &row.key, "click", json!({}))?;
+        if let Err(e) = self.act(row.window, &row.key, "click", json!({})) {
+            // The list was still being laid out when the row was read: the same row has another key now.
+            let again = tray::tray_rows(&self.read()?).into_iter().find(|r| r.stacked && r.reads_as(row) && r.key != row.key);
+            let again = again.ok_or(e)?;
+            self.act(again.window, &again.key, "click", json!({}))?;
+        }
         let alone = |r: &TrayRow| !r.stacked && r.title == row.title && r.text == row.text;
         let single = self.until(STEP_MS, |t| Ok(tray::tray_rows(&t.read()?).into_iter().find(alone)))?;
         single.ok_or_else(|| format!("the stack of {} didn't open", name(row.title.as_deref(), row.text.as_deref())))
@@ -611,7 +625,8 @@ impl<'a> Tray<'a> {
             shown = buttons.iter().filter_map(|(_, n)| n.label.clone()).collect();
             Ok(buttons.into_iter().find(|(_, n)| tray::reads(n, label)).map(|(w, n)| (w, n.key.clone(), n.label.clone())))
         })?;
-        let (window, key, said) = hit.ok_or_else(|| format!("the notification has no button `{label}`; it shows {}", list_or_none(&shown)))?;
+        let (window, key, said) =
+            hit.ok_or_else(|| format!("the notification has no button `{label}`; it shows {}", list_or_none(&shown)))?;
         self.act(window, &key, "click", json!({}))?;
         Ok(said.unwrap_or_else(|| label.to_owned()))
     }
@@ -635,7 +650,9 @@ impl<'a> Tray<'a> {
             }
             Ok(None)
         })?;
-        gone.ok_or_else(|| format!("{} was swiped away, but Notification Center still shows it", name(row.title.as_deref(), row.text.as_deref())))
+        gone.ok_or_else(|| {
+            format!("{} was swiped away, but Notification Center still shows it", name(row.title.as_deref(), row.text.as_deref()))
+        })
     }
 
     fn clear_ios(&mut self, wanted: &Wanted) -> Result<Vec<TrayRow>, String> {

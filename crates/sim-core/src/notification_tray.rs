@@ -64,7 +64,8 @@ impl Wanted {
     fn takes(&self, n: Item<'_>, whole: bool) -> bool {
         let is = |want: &Option<String>, has: Option<&str>| want.as_deref().is_none_or(|w| has.is_some_and(|h| same(w, h)));
         let part = |w: &str, has: Option<&str>| has.is_some_and(|h| plain(h).contains(&plain(w)));
-        let reads = |want: &Option<String>, has: Option<&str>| if whole { is(want, has) } else { want.as_deref().is_none_or(|w| part(w, has)) };
+        let reads =
+            |want: &Option<String>, has: Option<&str>| if whole { is(want, has) } else { want.as_deref().is_none_or(|w| part(w, has)) };
         self.key.as_deref().is_none_or(|k| n.key == Some(k))
             && self.of_app(n)
             && reads(&self.title, n.title)

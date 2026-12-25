@@ -7710,7 +7710,10 @@ mod tests {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         let reply = parse(&["notification", "Pixel", "reply", "--title", "Ada", "--reply", "At noon"]);
         assert!(matches!(reply, Ok(Cmd::Notification { ref action, title: Some(_), reply: Some(_), key: None, .. }) if action == "reply"));
-        assert!(matches!(parse(&["notification-post", "Pixel", "hi", "--picture", "a.png"]), Ok(Cmd::NotificationPost { picture: Some(_), .. })));
+        assert!(matches!(
+            parse(&["notification-post", "Pixel", "hi", "--picture", "a.png"]),
+            Ok(Cmd::NotificationPost { picture: Some(_), .. })
+        ));
     }
 
     #[test]

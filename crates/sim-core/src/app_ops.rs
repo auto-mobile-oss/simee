@@ -253,7 +253,8 @@ impl Command {
             Command::DumpNotification => "dumpsys notification --noredact".to_owned(),
             Command::Sdk => "getprop ro.build.version.sdk".to_owned(),
             Command::Post { tag, title, text, picture } => {
-                let picture = picture.as_deref().map_or_else(String::new, |p| format!("-S bigpicture --picture {} ", crate::intent::quote(&file(p))));
+                let picture =
+                    picture.as_deref().map_or_else(String::new, |p| format!("-S bigpicture --picture {} ", crate::intent::quote(&file(p))));
                 let title = title.as_deref().map_or_else(String::new, |t| format!("-t {} ", crate::intent::quote(t)));
                 format!("cmd notification post {picture}{title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
             }

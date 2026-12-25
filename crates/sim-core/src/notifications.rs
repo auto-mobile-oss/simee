@@ -265,7 +265,9 @@ Current Notification Manager state:
 
     #[test]
     fn a_picture_is_told_by_its_bytes() {
-        for (head, ext) in [(&b"\x89PNG\r\n"[..], "png"), (b"\xff\xd8\xff\xe0", "jpg"), (b"GIF89a", "gif"), (b"RIFF\0\0\0\0WEBPVP8", "webp")] {
+        for (head, ext) in
+            [(&b"\x89PNG\r\n"[..], "png"), (b"\xff\xd8\xff\xe0", "jpg"), (b"GIF89a", "gif"), (b"RIFF\0\0\0\0WEBPVP8", "webp")]
+        {
             assert_eq!(picture_ext(head), Ok(ext));
         }
         assert!(picture_ext(b"%PDF").is_err() && picture_ext(b"").is_err());

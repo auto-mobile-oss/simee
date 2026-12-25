@@ -19,7 +19,9 @@ fn frame(platform: &str, app: &str, focused: bool, children: Vec<Value>) -> Obse
 
 /// A shade as Android 15 to 17 draw it: a lone row, and a closed group of two.
 fn shade(focused: bool) -> ObserveFrame {
-    let row = |label: &str, y, actions: &[&str], children| n("com.android.systemui:id/expandableNotificationRow", label, [0, y, 400, 90], actions, children);
+    let row = |label: &str, y, actions: &[&str], children| {
+        n("com.android.systemui:id/expandableNotificationRow", label, [0, y, 400, 90], actions, children)
+    };
     let text = |id: &str, t: &str| n(id, t, [10, 10, 100, 20], &[], vec![]);
     let child = |t: &str, b: &str| {
         let parts = vec![text("com.android.systemui:id/notification_title", t), text("com.android.systemui:id/notification_text", b)];
@@ -30,7 +32,13 @@ fn shade(focused: bool) -> ObserveFrame {
         text("android:id/big_text", "All 12 tests passed on the first try"),
         n("android:id/action0", "Open log", [10, 60, 80, 20], &["click"], vec![]),
     ];
-    let children = n("com.android.systemui:id/notification_children_container", "", [0, 310, 400, 90], &[], vec![child("Ada", "Lunch?"), child("Bob", "Lunch?")]);
+    let children = n(
+        "com.android.systemui:id/notification_children_container",
+        "",
+        [0, 310, 400, 90],
+        &[],
+        vec![child("Ada", "Lunch?"), child("Bob", "Lunch?")],
+    );
     let group = vec![n("android:id/expand_button", "Expand", [360, 300, 40, 40], &["click"], vec![]), children];
     let rows = vec![row("", 100, &["click", "dismiss"], lone), row("", 300, &[], group)];
     frame("android", SYSTEM_UI, focused, vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 400, 800], &[], rows)])
@@ -77,7 +85,10 @@ fn a_whole_title_wins_over_a_part() {
 
 fn cell(y: i32, head: &str, title: &str, body: &str, extra: Vec<Value>) -> Value {
     let label = [head, title, body].join(", ");
-    let mut parts = vec![n("NotificationTitle", title, [80, y, 100, 20], &[], vec![]), n("TextContent.Primary", body, [80, y + 20, 100, 20], &[], vec![])];
+    let mut parts = vec![
+        n("NotificationTitle", title, [80, y, 100, 20], &[], vec![]),
+        n("TextContent.Primary", body, [80, y + 20, 100, 20], &[], vec![]),
+    ];
     parts.extend(extra);
     n("ListCell", &label, [10, y, 380, 70], &["click"], parts)
 }
@@ -115,7 +126,9 @@ fn notification_centers_cells_are_read_by_their_labels() {
 /// AutoMobile's iOS 26 capture.
 #[test]
 fn a_captured_notification_center_reads() {
-    let f = crate::ios_cover_sheet::tests::capture(include_str!("../testdata/ios-cover-sheet/ios26-notification-center-notifications-hierarchy.json"));
+    let f = crate::ios_cover_sheet::tests::capture(include_str!(
+        "../testdata/ios-cover-sheet/ios26-notification-center-notifications-hierarchy.json"
+    ));
     let rows: Vec<_> = tray_rows(&f).iter().map(TrayRow::to_json).collect();
     assert_eq!(rows, [json!({"app": "MESSAGES", "title": "Lane 16148", "text": "Capture notification", "time": "now", "stacked": false})]);
 }

@@ -45,6 +45,10 @@ struct Phone {
     drawn: Option<(&'static str, String)>,
     /// A swipe or a dismissal that changes nothing.
     stuck: bool,
+    /// Until when a banner takes the swipe that opens Notification Center.
+    banner: u64,
+    /// The cells' keys have changed since the first read of them.
+    moved: bool,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -75,7 +79,10 @@ impl Phone {
     fn shade_row(&self, note: &Note) -> Value {
         let (title, text, clearable, buttons) = note;
         let y = self.row_y(title);
-        let mut parts = vec![n("android:id/title", title, [10, y, 100, 20], &[], vec![]), n("android:id/text", text, [10, y + 20, 100, 20], &[], vec![])];
+        let mut parts = vec![
+            n("android:id/title", title, [10, y, 100, 20], &[], vec![]),
+            n("android:id/text", text, [10, y + 20, 100, 20], &[], vec![]),
+        ];
         let held = self.held.as_deref() == Some(title);
         if held {
             parts.extend(buttons.iter().map(|b| n("android:id/action0", b, [10, y + 50, 60, 20], &["click"], vec![])));
@@ -93,13 +100,15 @@ impl Phone {
     fn cell(&self, note: &Note, y: i32, stacked: bool) -> Value {
         let (title, text, ..) = note;
         let head = if stacked { "CHAT, Grouped, now" } else { "CHAT, now" };
-        let mut parts =
-            vec![n("NotificationTitle", title, [80, y, 100, 20], &[], vec![]), n("TextContent.Primary", text, [80, y + 20, 100, 20], &[], vec![])];
+        let mut parts = vec![
+            n("NotificationTitle", title, [80, y, 100, 20], &[], vec![]),
+            n("TextContent.Primary", text, [80, y + 20, 100, 20], &[], vec![]),
+        ];
         if let Some((button, _)) = self.drawn.as_ref().filter(|(_, t)| t == title) {
             parts.push(n("swipe-action-button-identifier", button, [10, y, 80, 90], &["click"], vec![]));
         }
         let mut cell = n("ListCell", &format!("{head}, {title}, {text}"), [10, y, 380, 90], &["click"], parts);
-        cell["key"] = json!(format!("cell/{title}"));
+        cell["key"] = json!(if self.moved { "cell".to_owned() } else { format!("cell/{title}") });
         cell
     }
 
@@ -113,7 +122,8 @@ impl Phone {
         let titles: Vec<&'static str> = self.notes.iter().map(|n| n.0).collect();
         // The row an Android key's height names, or an iOS cell's key.
         let y: i32 = key.rsplit('/').next().and_then(|y| y.parse().ok()).unwrap_or(0);
-        let title = titles.iter().find(|t| key == format!("cell/{t}") || (key.contains("Row") && self.row_y(t) == y)).map(|t| (*t).to_owned());
+        let title =
+            titles.iter().find(|t| key == format!("cell/{t}") || (key.contains("Row") && self.row_y(t) == y)).map(|t| (*t).to_owned());
         match (action, key) {
             ("set_text", _) => self.typed = args["text"].as_str().map(str::to_owned),
             ("click", k) if k.contains("Reply") => self.field = true,
@@ -140,7 +150,8 @@ impl Io for Phone {
         let source = if self.stock { "uiautomator" } else { "test" };
         if !self.ios {
             let app = plain("list", "list", "", [0, 0, 400, 800], json!({"actions": ["scroll_forward"]}));
-            let mut windows = vec![json!({"id": 1, "kind": "app", "app": "a.b", "display": 0, "layer": 0, "focused": !self.open, "active": !self.open,
+            let mut windows =
+                vec![json!({"id": 1, "kind": "app", "app": "a.b", "display": 0, "layer": 0, "focused": !self.open, "active": !self.open,
                 "pip": false, "hash": "", "bounds": {"x": 0, "y": 0, "width": 400, "height": 800}, "root": app})];
             if self.open {
                 let (inside, lone): (Vec<_>, Vec<_>) = self.notes.iter().partition(|n| self.grouped.contains(&n.0) && !self.expanded);
@@ -148,13 +159,22 @@ impl Io for Phone {
                 if !inside.is_empty() {
                     let button = n("android:id/expand_button", "Expand", [360, 600, 40, 40], &["click"], vec![]);
                     let children = inside.into_iter().map(|n| self.shade_row(n));
-                    rows.push(n("com.android.systemui:id/expandableNotificationRow", "", [0, 600, 400, 90], &[], [button].into_iter().chain(children).collect()));
+                    rows.push(n(
+                        "com.android.systemui:id/expandableNotificationRow",
+                        "",
+                        [0, 600, 400, 90],
+                        &[],
+                        [button].into_iter().chain(children).collect(),
+                    ));
                 }
                 if self.field {
                     rows.push(field("com.android.systemui:id/remote_input_text"));
                     rows.push(n("com.android.systemui:id/remote_input_send", "", [300, 700, 40, 40], &["click"], vec![]));
                 }
-                windows.insert(0, window(SHADE, vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 400, 800], &[], rows)]));
+                windows.insert(
+                    0,
+                    window(SHADE, vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 400, 800], &[], rows)]),
+                );
             }
             return Ok(frame("android", source, windows));
         }
@@ -176,7 +196,8 @@ impl Io for Phone {
                 cells.push(f);
                 cells.push(n("", "Send", [300, 700, 40, 40], &["click"], vec![]));
             }
-            let mut sheet = n("SBCoverSheetWindow", "", [0, 0, 400, 800], &[], vec![n("combined-list-view", "", [0, 0, 400, 800], &[], cells)]);
+            let mut sheet =
+                n("SBCoverSheetWindow", "", [0, 0, 400, 800], &[], vec![n("combined-list-view", "", [0, 0, 400, 800], &[], cells)]);
             sheet["native"] = json!({"class": "UIWindow"});
             inside.push(sheet);
         }
@@ -199,10 +220,18 @@ impl Io for Phone {
                 if !self.grouped.is_empty() {
                     list.push(json!({"key": "0|a.chat|g", "bundle_id": "a.chat", "title": "2 new", "text": null, "clearable": true, "group_summary": true, "actions": []}));
                 }
-                return Ok(json!({"count": list.len(), "notifications": list, "backend_used": if self.stock { "stock" } else { "native" }}));
+                return Ok(
+                    json!({"count": list.len(), "notifications": list, "backend_used": if self.stock { "stock" } else { "native" }}),
+                );
             }
-            "apps" => return Ok(json!({"apps": [{"bundle_id": "a.chat", "label": "Chat"}, {"bundle_id": "a.chat.beta", "label": "Beta"}]})),
-            "global_action" if call["action"] == "notifications" => self.open = true,
+            "apps" => {
+                return Ok(json!({"apps": [{"bundle_id": "a.chat", "label": "Chat"}, {"bundle_id": "a.chat.beta", "label": "Beta"}]}));
+            }
+            "global_action" if call["action"] == "notifications" => self.open = self.now >= self.banner,
+            "act" if self.moved => {
+                self.moved = false;
+                return Err("stale: window 5 has no node `cell` now".into());
+            }
             "exec" if call["args"][1] == "expand-notifications" => self.open = true,
             "global_action" | "exec" | "button" => self.open = false,
             "act" => self.act(call["key"].as_str().unwrap_or_default(), call["action"].as_str().unwrap_or_default(), &call["args"]),
@@ -332,12 +361,25 @@ fn ios_lists_notification_center_and_puts_it_away() {
 }
 
 #[test]
+fn ios_asks_again_when_a_banner_took_the_swipe() {
+    let mut f = Phone { banner: 5_000, ..iphone(&TWO) };
+    assert_eq!(list_ios(&mut f, &json!({"device": "d"})).expect("rows")["count"], 2);
+    assert_eq!(f.methods()[..3], ["global_action", "global_action", "global_action"]);
+    let e = list_ios(&mut Phone { banner: u64::MAX, ..iphone(&TWO) }, &json!({"device": "d"})).expect_err("never opens");
+    assert!(e.contains("the screen doesn't show them"), "{e}");
+}
+
+#[test]
 fn ios_taps_through_a_stack_and_the_open_button() {
     let mut f = Phone { grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
     let r = f.call(json!({"action": "tap", "title": "Bob", "timeout_ms": 100})).expect("opened");
     assert_eq!((&r["notification"]["text"], f.open), (&json!("Ship it"), false));
     // Open, the stack, the row, its Open button; the app is in front, so no Home.
     assert_eq!(f.methods(), ["global_action", "act", "act", "act"]);
+    // A row whose key changed under the first tap is read again.
+    let mut f = Phone { grouped: vec!["Ada", "Bob"], moved: true, ..iphone(&TWO) };
+    f.call(json!({"action": "tap", "title": "Ada"})).expect("opened");
+    assert_eq!(f.methods(), ["global_action", "act", "act", "act", "act"]);
     let e = Phone { stuck: true, ..iphone(&TWO) }.call(json!({"action": "find", "key": "k"})).expect_err("no keys");
     assert!(e.contains("`key` is Android's"), "{e}");
 }
