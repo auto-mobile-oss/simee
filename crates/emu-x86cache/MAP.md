@@ -11,6 +11,7 @@ The bookkeeping of simee's own CPU translator (#4827, docs/design/x86-translator
 - `index.rs` (which block's code is where, its points and its page's number, for each chunk: read without a lock by who is in it, filled in without one by the chunk's vCPU)
 - `lib.rs` (what is exported, and a vCPU's loop in short)
 - `lines.rs` (which lines of RAM hold code, and which pages may have write tags; read without a lock)
+- `once.rs` (which lines each vCPU may be storing to without a write tag, beside code in the same page)
 - `speed.rs` (measurements, ignored)
 - `stress.rs` (what translating costs with 1 to 16 vCPUs at once, ignored)
 - `table.rs` (the hash table lookups read without a lock)

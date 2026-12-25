@@ -463,7 +463,7 @@ pub struct ReadsTest(pub Focus);
 impl ReadsTest {
     fn base(&self) -> BlocksTest {
         // One page loses its last block sooner than two.
-        BlocksTest { first: self.0 == Focus::TagInside }
+        BlocksTest { first: self.0 == Focus::TagInside, once: false }
     }
 }
 

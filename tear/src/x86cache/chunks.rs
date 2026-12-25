@@ -195,7 +195,7 @@ impl Test for ChunksTest {
 
     fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
         let m = w.app::<Machine>("machine");
-        let mut c = BlocksTest { first: false }.offers(m, None);
+        let mut c = BlocksTest { first: false, once: false }.offers(m, None);
         let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
