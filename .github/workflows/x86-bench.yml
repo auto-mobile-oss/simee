@@ -1,12 +1,12 @@
 name: x86 bench
 
-# Boots API 36 on simee's own x86-64 CPU, one vCPU, from two or more branches or commits: each built here, all booted on
-# one runner in alternated rounds, beside patched QEMU without KVM as the fixed reference. It prints one table.
+# Boots API 36 on simee's own x86-64 CPU, with one vCPU or several, from one or more branches or commits: each built here, all
+# booted on one runner in alternated rounds, beside patched QEMU without KVM as the fixed reference. It prints one table.
 #
 # To start it, from any checkout or worktree of this repository:
 #
 #   git fetch origin
-#   git show origin/work/x86-seam:.github/x86-bench-start.sh > /tmp/x86-bench-start.sh
+#   git show origin/work/x86-bench-smp:.github/x86-bench-start.sh > /tmp/x86-bench-start.sh
 #   bash /tmp/x86-bench-start.sh links "refs: work/4830-seam work/x86-links"
 #
 # `links` is any name of your own; a second start under the same name cancels the first. Settings, one an argument:
@@ -14,8 +14,9 @@ name: x86 bench
 #   refs: A B ...            what to compare, up to six; the first is the one to compare with
 #   rounds: 3                timed boots of each
 #   until: zygote            or `completed`, about four times as long
-#   references: qemu qemu4   patched QEMU with one and four vCPUs; also `kvm`, or `none`
-#   counts: yes              `no` leaves out the profile and the counted boot
+#   cores: 1                 the vCPUs of what is compared; several numbers, as in `cores: 1 4`, are each an arm of their own
+#   references: qemu qemu4   patched QEMU with one and four vCPUs; also `kvm` and `kvm4`, or `none`
+#   counts: yes              `profile` leaves out the counted boot, `no` the profile too
 #   with: work/4830-seam     merged into a ref that has no `hv/soft_x86.rs`; a conflict fails the build
 #   cpu: soft                `kvm` boots the refs as they are with KVM
 #
@@ -30,7 +31,7 @@ name: x86 bench
 # This lane's branch only, never for main.
 on:
   push:
-    branches: ['x86-bench/**']
+    branches: ['x86-bench/**', '!x86-bench/boots*']
 
 permissions:
   contents: read
