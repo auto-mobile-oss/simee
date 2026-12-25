@@ -227,11 +227,12 @@ fn every_form_runs() {
         // Only the registers it names, but for the ones that aren't named.
         let named = |o: Operand, n: usize| matches!(o, Operand::Reg(r) if r.is_gpr() && r.number() == n);
         for n in 0..16 {
-            let implicit = n == 0 && insn.op() == Op::Fnstsw || n == 1 && matches!(insn.op(), Op::Pcmpestri | Op::Pcmpistri);
+            let implicit =
+                n == 0 && insn.op() == Op::Fnstsw || n == 1 && matches!(insn.op(), Op::Pcmpestri | Op::Pcmpestri64 | Op::Pcmpistri);
             if !implicit && !insn.operand(0).is_some_and(|o| named(o, n)) {
                 assert_eq!(s.gpr[n], expect.gpr[n], "{bytes:02x?} register {n}");
             }
-            let implicit = n == 0 && matches!(insn.op(), Op::Pcmpestrm | Op::Pcmpistrm);
+            let implicit = n == 0 && matches!(insn.op(), Op::Pcmpestrm | Op::Pcmpestrm64 | Op::Pcmpistrm);
             if !implicit && !matches!(insn.operand(0), Some(Operand::Reg(r)) if r.is_xmm() && r.number() == n) {
                 assert_eq!(xmm(&s, n), xmm(&expect, n), "{bytes:02x?} xmm{n}");
             }

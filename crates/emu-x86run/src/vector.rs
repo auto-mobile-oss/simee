@@ -268,7 +268,9 @@ impl Stub {
             _ => false,
         };
         let x87 = matches!(self.bytes[0], 0xd8..=0xdf);
-        let simd = own.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_xmm() || r.is_mm()));
+        // cvtsd2si eax, [rdi] has neither.
+        let simd = own.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_xmm() || r.is_mm()))
+            || matches!(own.op(), Op::Cvtss2si | Op::Cvttss2si | Op::Cvtsd2si | Op::Cvttsd2si);
         (x87 || simd)
             && own.form() == insn.form()
             && own.len() == self.len
