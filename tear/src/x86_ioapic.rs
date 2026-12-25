@@ -86,6 +86,7 @@ impl Hypervisor {
 }
 
 impl Inject for Hypervisor {
+    /// Always yes, like KVM's. `x86-ioapic-refused` has a CPU that says no.
     fn inject(&self, irq: Interrupt) -> bool {
         let mut w = self.wire();
         w.sent.push(irq.vector);

@@ -92,6 +92,8 @@ pub(crate) struct Trace {
     writes: Vec<(u64, u8)>,
     /// Why it ends before the block may.
     cut: Option<Short>,
+    /// Generated code doesn't stop there.
+    goes_on: bool,
 }
 
 struct At {
@@ -135,7 +137,7 @@ impl Trace {
         let mut images = vec![s.fpu.clone()];
         let mut states = vec![At::new(&s, 0, 0, 0)];
         let mut path = Vec::new();
-        let (mut open, mut repeats, mut short) = (0, 0, None);
+        let (mut open, mut repeats, mut short, mut goes_on) = (0, 0, None, false);
         while states.len() <= MOST {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
@@ -143,8 +145,9 @@ impl Trace {
             let before = aside.writes.len();
             // Each reads another time, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
-            // What it pushes is neither right nor wrong: AF after a shift, say.
-            aside.cut |= insn.op() == Op::Pushfq && open & rflags::ARITHMETIC != 0;
+            // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
+            aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
+            goes_on = aside.cut && insn.op() != Op::Hlt;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 aside.writes.truncate(before);
@@ -170,7 +173,7 @@ impl Trace {
         // Generated code may be further in a long `rep` than this.
         let at = if aside.window { Short::Window } else { Short::Reach };
         let cut = short.or(aside.cut.then_some(at)).or((states.len() > MOST).then_some(Short::Long));
-        Trace { states, path, images, writes: aside.writes, cut }
+        Trace { states, path, images, writes: aside.writes, cut, goes_on: goes_on || aside.window }
     }
 
     /// Whether generated code that stopped with `s` has done the same.
@@ -186,9 +189,9 @@ impl Trace {
                 None => return Verdict::Same,
             }
         }
-        // It went on from where the trace ends, and may have come back to an instruction that is in it.
-        if self.cut == Some(Short::Window) {
-            return Verdict::Partly(Short::Window);
+        // It went on from where the trace ends, and may have come back to an instruction that is in it: a loop that waits for the clock.
+        if let (true, Some(why)) = (self.goes_on, self.cut) {
+            return Verdict::Partly(why);
         }
         // In the middle of a `rep` each has stopped where it liked.
         let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
@@ -255,7 +258,7 @@ impl Aside<'_, '_> {
                 self.cut = true;
                 return Err(NOTHING);
             }
-            if !self.bus.memory.is_ram(place, part.len() as u64) {
+            if !self.bus.memory.is_ram(place) {
                 (self.cut, self.window) = (true, true);
                 return Err(NOTHING);
             }

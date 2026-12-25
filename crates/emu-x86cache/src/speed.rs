@@ -10,6 +10,7 @@ use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Moves, Point, Spot, Unit, What};
 
 use super::tests::Mixer;
 use super::*;
+use crate::books::pack;
 
 /// Code goes nowhere: what is measured is the bookkeeping.
 struct Nowhere;
@@ -93,8 +94,8 @@ fn speed_lookup() {
     }
 }
 
-/// How long [`Cache::copy`] takes, and with that how long it holds the lock: all but the packing of the key is under it. In order, as
-/// code is found again in another process, and at random, where nothing is in the CPU's caches.
+/// How long [`Cache::copy`]'s two steps take: the second is what it holds the lock for. In order, as code is found again in another
+/// process, and at random, where nothing is in the CPU's caches.
 #[test]
 #[ignore = "a measurement"]
 fn speed_copies() {
@@ -141,13 +142,19 @@ fn speed_copies() {
         if random {
             keys.sort_by_cached_key(|_| x.below(u64::MAX));
         }
-        let (mut each, mut copied) = (Vec::new(), 0);
+        let (mut finds, mut holds, mut copied) = (Vec::new(), Vec::new(), 0);
         for k in &keys {
+            let k = pack(k).expect("a key");
             let began = Instant::now();
-            copied += u64::from(matches!(cache.copy(&inside, k, &memory), Copied::Block(_)));
-            each.push(began.elapsed());
+            let sibling = cache.find_sibling(&inside, k, &memory);
+            finds.push(began.elapsed());
+            let Some(sibling) = sibling else { continue };
+            let began = Instant::now();
+            copied += u64::from(matches!(cache.copy_sibling(&inside, sibling, k, &memory, true), Copied::Block(_)));
+            holds.push(began.elapsed());
         }
-        show(&format!("a copy {what}, {copied} of {N} done"), &mut each);
+        show(&format!("finding and reading {what}"), &mut finds);
+        show(&format!("a copy {what} under the lock, {copied} of {N} done"), &mut holds);
         // The hints have no room for all of them.
         assert!(copied > N * 99 / 100, "{copied}");
     }

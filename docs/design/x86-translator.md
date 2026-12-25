@@ -267,12 +267,14 @@ entered by the jump cache when that has it.
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
-  32 at a time, after every 16th new block, once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
+  8 at a time, after every 4th new block, once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
   the cache full at the same time, the first evicts, and the others find that somebody has.
 - **One lock, held briefly.** Who changes something takes it. Many short holds in a row keep the others out as long as one long hold does, for who
   unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
   forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
-  them finds that its page is owed an order, and gives it.
+  them finds that its page is owed an order, gives it, and waits for who is in translated code, though it removes nothing itself
+  (`Removed::has_told`). Shorter holds yet didn't help: 2 blocks after every new one, or in the hold that adds it, made a boot with 4 vCPUs
+  no faster than 8 after every 4th.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
   last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
@@ -281,7 +283,8 @@ entered by the jump cache when that has it.
   the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
   generated where an encoding would have another length. The result is byte for byte what the generator makes. Nothing is waited for and no guest
   byte is read, since a living block is up to date: its lines are marked as long as it lives, and a store takes the lock and removes it first.
-  So all of it is one step under the lock; a model in Tear plants the version in two.
+  The block is found and its code read without the lock, as its region isn't emptied while the vCPU is inside; under the lock the vCPU looks
+  whether it still lives, moves the code and publishes it. A model in Tear lets others in between, and plants a version that doesn't look.
 - **One block for all addresses is for later.** It would address its page relative to a register, and save a boot more than copies do, but cost
   each run of a user block 0.2 to 1.8 cycles (small mixes, Xeon 8573C and EPYC 7763). Derived from counts of blocks and runs on a Xeon 6975P-C and
   times per block on an EPYC 9V74 and 7763, not booted:
@@ -347,9 +350,16 @@ smaller one, so the block isn't from before it.
 x86 guests don't say when they write code. Each RAM page has a word of 64 bits, one for each 64-byte line that some
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
-- **Before either**, the store counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
+- **Before either**, a store that the interpreter makes counts itself in for its page, and out again when it has looked at the bits a second time. No block is published from
   the page meanwhile: its bytes may have been read before the store, which others can see before that second look.
-- **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
+- **No bit under the write**: store, and go on. Data beside code costs a slow store, never an invalidation. The block makes the store
+  itself (`Cache::allow_store`): the vCPU writes down which lines it is about to store to, reads the bits, and goes back into its block
+  with the page's address and no TLB entry. This is the protocol of a write tag, below, for some lines and one store: a
+  translator that sets a bit reads what the vCPUs have written down, and waits as it does for a tag. `rep movs` and `rep stos` look
+  their pages up in the TLB, so there they are the interpreter's, a page at a time. Measured: 145 ns (Xeon 8573C, where a miss with a
+  walk takes 100) and 117 (Xeon 6975P-C, 82), against 415 ns through the interpreter (EPYC 9V74, where that miss takes 74). The goal was 60 ns, which takes a look at the
+  bits in the miss stub. It is gone: a boot to `completed` has 86,000 such stores, with one vCPU or four, 12 ms of 78 s, and the stub's
+  look would save 7 of them.
   A bit can outlive its line's blocks while the page has others: only the page's last one takes all bits away. The first store
   to the line then finds nothing to remove, and clears it.
 - **A bit under it**: remove every link into the blocks from that line, order every vCPU to forget its jump cache and
@@ -362,14 +372,18 @@ block was translated from. A page with any bit set gets no write tag, so writes 
 have passed its check with the old write tag. So, before the translator reads the first byte of a page:
 
 1. set the page's bits;
-2. clear every vCPU's write tags for that page, in both tables and the stack entry (skipped if none was ever given out since the last clear);
-3. wait until every other vCPU has polled, or is outside translated code;
+2. clear every vCPU's write tags for that page, in both tables and the stack entry (skipped if none was ever given out since the last clear),
+   and read which lines the vCPUs have named for a store beside code;
+3. wait until every other vCPU has polled, or is outside translated code (skipped if there was no tag to clear and no vCPU has named one of
+   these lines);
 4. read the bytes.
 
-After 3, any store that saw the old tag has landed, because a vCPU uses a write tag only in translated code, and checks it again
-after each poll. Its other stores are slow ones. A second translator of the page does the same while the first still waits: a bit
+After 3, any store that saw the old tag, or no bit for its line, has landed: a vCPU makes both kinds only in translated code, and checks again
+after each poll. The others are the interpreter's. A second translator of the page does the same while the first still waits: a bit
 that is already set doesn't mean that step 3 is over. Once it was, and only a line is new, there are no tags to
-clear: the translator sets the bit and then reads, and a slow store stores and then reads the bits again, with a fence between in
+clear, but a store beside code may be on its way to that very line, whose bit it didn't find. So the translator looks at the named lines
+after every step 1, and if a vCPU has named one of these it does step 3 though there are no tags. The interpreter's
+stores need no wait: the translator sets the bit and then reads, and a slow store stores and then reads the bits again, with a fence between in
 both, so one of them sees the other. A line written between 4 and publishing the block refuses the block.
 
 **Devices write RAM too**, without a TLB: a page that held code can be
@@ -378,8 +392,19 @@ that a transfer finished. `GuestRam::on_write` calls it (section 10). The device
 page's bits second, so `ram_written` starts with a fence, as a slow store has one, and then tests the bits: nearly every call
 is a ring entry on a page without code.
 
-ART's JIT writes code, publishes a pointer, and other threads jump through it. Both orders are safe: code that was
-never run has no translation, and code that was run is watched.
+**What the manuals ask.** Intel wants a jump or a serializing instruction before a CPU runs what it stored itself, and a serializing one
+when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
+any address, and allows a store inside an aligned 8 bytes under a CPU that runs them (APM volume 2, 7.6.1). A page's bits are by physical
+address, and a store that removed blocks returns when nobody is in one, which is more than either asks. It doesn't wait for who is still in a
+block that was retired, and that the vCPUs were told to forget, before the store. No guest that serializes can
+tell whether the store waited: its serializing instruction ends the block. One that only watches for a flag can.
+
+**What Android does.** ART's JIT writes code through a second mapping of the same memory, then publishes a pointer, and other threads jump through it.
+Both orders are safe: code that was never run has no translation, and code that was run is watched. Methods begin at 16 bytes and
+the allocator keeps its sizes between them, so a new method is mostly stores beside code, and sometimes to a line of its
+neighbor's. The kernel changes running code behind an `int3`, through a mapping of its own. A page that is used again is the one case where one write
+of the guest's can take 64 removals, a line at a time; a `rep stos` takes one. It is rare: a boot removes 30,000 blocks in 6,800
+stores, about 4.5 µs each with the block's next translation, so 30 ms.
 
 ## 5. vCPUs, time and idle
 
@@ -409,8 +434,6 @@ never run has no translation, and code that was run is watched.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
-  The board's timers (HPET, PIT, PM timer, RTC) count the same counter. On `CLOCK_MONOTONIC`, which the host's time daemon
-  slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -695,9 +718,10 @@ pub struct Block { pub id: BlockId, pub entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch { pub at: u32, pub to: u32 }
-/// The code's memory and the vCPUs' tables. `write`, `read`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
+/// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Without the lock, beside `patch`.
     fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
     /// Every CPU that runs code. Without the lock.
@@ -945,7 +969,7 @@ comparison. Where the lab has an arm, the target is that arm plus about 20%, for
 | 10 | Machine on one vCPU (#4830, #4835) | `crates/emu-x86soft/src/{lib,vcpu,mmu,irq,time}.rs` | 2, 4, 6, 8, lapic | the interpreter alone reaches the boot probe's line on a bus stub; then with generated code | miss with a walk 60 ns; null system call 150 ns (QEMU: 571 to 674) |
 | 11 | Links, returns, groups, counters (#4837) | `crates/emu-x86gen/src/{link,group}.rs`, `crates/emu-x86run/src/link.rs`, `crates/emu-x86soft/src/link.rs` | 5, 6, 10 | finding blocks under 5% of vCPU time in a boot; longest poll gap measured | block exit 1.8 cycles; a return within 10% of the lab's `ret` arm |
 | 12 | Several vCPUs (#4840) | `crates/emu-x86soft/src/{smp,mailbox,idle}.rs`, `tear/src/x86smp.rs` | 10, 6 | litmus tests, `mmstress`, the Tear models | IPI to a running vCPU 1 µs; idle 0.05 cores |
-| 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 60 ns |
+| 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 150 ns (60 isn't worth another check in the miss stub: section 4) |
 | 14 | Behind the seam (#4830) | `crates/emu-vmm/src/hv/soft_x86.rs` and the choice in section 10, by that crate's owner | 10 | the stub test on every host; the boot probe in `linux-x86-boot.yml` without KVM | zygote before uemulator's 12.4 s |
 | 15 | Android (#4841) | bench and soak scripts | 9 to 14 | 200 boots, 8 hours, the image matrix, both kinds of link | below |
 
@@ -971,18 +995,19 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 
 ## 10. Choosing between KVM and the translator
 
-Described for the owner of `crates/emu-vmm`; nothing there changes with this design.
-
-- `hv/` picks a backend when emu is built. On x86_64 Linux it would have two, so its `Hypervisor` becomes an enum,
-  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine already calls. The machine,
-  the board and `Cpus` don't change.
+- `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
+  `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
+  the board and `Cpus` are the same on both.
+- `emu` runs its guests on KVM or in QEMU and can't choose the translator yet: `Hypervisor::new` is KVM. A caller that wants
+  the translator names it, `x86::android::run_on` or `x86::machine::start_with`. The `x86_boot` example takes the name from
+  `EMU_X86_CPU`: `soft` is the translator, `interpreter` its interpreter alone, and `kvm` the default. Neither falls back to the other.
 - `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |
 |---|---|
-| `new(cpus)`, `map_ram` | collect the configuration; `Machine::new` at `start_vcpus` |
-| `guest_phys_bits` | the CPU model's, 39 at least |
+| `new(cpus)`, `map_ram` | `Machine::new` at the first `map_ram`, since `injector` is asked for before `start_vcpus`; `map_host` for the goldfish address space, mapped after it |
+| `guest_phys_bits` | the CPU model's: 40, for the graphics window above RAM |
 | `interrupt_controller` | `in_hypervisor: true`: the local APIC is the backend's |
 | `injector` | `Machine::interrupt`; `route` does nothing, since EOIs come back for every level-triggered vector |
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
@@ -1000,10 +1025,9 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
   GPU device reports all of that memory (`GuestRam::wrote_host`) before it answers.
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
   and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
-  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is interpreted
-  (`Vcpu::make`), and a vCPU's stores there have write tags like any page's without code. An address in the main RAM gets one to empty memory
-  elsewhere while a translator runs (`graphics::dma_pointer`; the renderer doesn't check for a null pointer), and `-verbose` says how often that
-  happened: never, in first and second boots of API 36 to `sys.boot_completed`.
+  device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is to be interpreted; `emu-x86soft` still
+  translates it, though no API 36 boot runs any. An address in the main RAM gets one to empty memory elsewhere while a
+  translator runs (`graphics::dma_pointer`; the renderer doesn't check for a null pointer), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
 - **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.

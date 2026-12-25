@@ -621,6 +621,32 @@ fn what_others_do_to_mapped_memory_is_no_mistake_of_a_block() {
     }
 }
 
+/// The trace ends at the clock, and generated code reads it and comes back: a kernel measures its clock in such a loop.
+#[test]
+fn a_loop_around_the_clock_is_checked_in_part() {
+    use crate::check::{Short, Trace, Verdict};
+    use emu_x86run::Left;
+
+    // rdtsc, or a load from a device, which the interpreter makes; dec esi; jmp to the first
+    let clock: &[u8] = &[0x0f, 0x31];
+    let device: &[u8] = &[0x67, 0x8b, 0x14, 0x25, 0, 0, 0, 0xd0];
+    for (first, goes_on) in [(clock, true), (device, false)] {
+        let (r, mut s) = (Rig::new(1), kernel());
+        let mut b = r.bus(0);
+        assert!(b.memory.write(0x8000, &[first, &[0xff, 0xce, 0xeb, 0u8.wrapping_sub(first.len() as u8 + 4)]].concat()));
+        (s.rip, s.gpr[6]) = (0x8000, 9);
+        let trace = Trace::new(&s, &mut b);
+        assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same);
+        (s.gpr[0], s.gpr[6]) = (0x1234, 8);
+        let verdict = trace.compare(&s, &r.inner.memory, &Left::Interpret);
+        if goes_on {
+            assert_eq!(verdict, Verdict::Partly(Short::Reach));
+        } else {
+            assert!(matches!(verdict, Verdict::Wrong(_)), "it can't have gone past the device");
+        }
+    }
+}
+
 /// The interpreter follows a `rep stos` for a few pages only, and generated code is done with it: that counts as checked in part.
 #[test]
 fn a_long_rep_is_checked_in_part_and_says_so() {

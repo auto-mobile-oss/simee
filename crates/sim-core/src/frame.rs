@@ -67,33 +67,12 @@ pub fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
 /// [`encode_png`] for RGBA rows held elsewhere (a capture shared with the display stream), with no
 /// copy into a [`Frame`] first.
 ///
-/// `Fastest` is fdeflate with the `Up` filter alone. `Fast` also filters each row five ways and
-/// keeps the smallest, which on a 1206x2622 home screen costs 1.3x the time for a file half the
+/// [`sim_png`] compresses strips of the picture on up to four threads, with fdeflate and the `Up`
+/// filter alone, as the `png` crate's `Fastest` does on one. `Fast` also filters each row five ways
+/// and keeps the smallest, which on a 1206x2622 home screen costs 1.3x the time for a file half the
 /// size (`examples/frame_bench.rs`); a screenshot goes to a local file or a socket, so time wins.
 pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    // One pass drops alpha and ANDs the alpha bytes together (0xff only if all are); a frame with
-    // real alpha throws the RGB copy away, which is rare.
-    // A zeroed Vec this size comes straight from the allocator's zeroed pages: no fill pass.
-    let mut rgb = vec![0u8; rgba.len() / 4 * 3];
-    let mut alpha = 0xffu8;
-    for (d, p) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
-        *d = [p[0], p[1], p[2]];
-        alpha &= p[3];
-    }
-    let (color, data) = if alpha == 0xff { (png::ColorType::Rgb, rgb.as_slice()) } else { (png::ColorType::Rgba, rgba) };
-    deflate(width, height, color, data)
-}
-
-/// Compresses 8-bit `data` of `color` into a PNG with the fastest settings.
-fn deflate(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Result<Vec<u8>, String> {
-    // Fastest output is about half its input; sized for that, and the Vec grows if it is not.
-    let mut out = Vec::with_capacity(data.len() / 2 + 1024);
-    let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(color);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fastest);
-    encoder.write_header().and_then(|mut w| w.write_image_data(data)).map_err(|e| e.to_string())?;
-    Ok(out)
+    sim_png::encode(width, height, sim_png::Pixels::Rgba(rgba)).map_err(|e| e.to_string())
 }
 
 /// An opaque frame as tightly packed RGB, converted from a BGRA surface in the one pass that
@@ -114,7 +93,7 @@ pub struct RgbFrame {
 pub struct PngStages {
     /// The BGRA to RGB pass (from [`RgbFrame::convert`]).
     pub convert: Duration,
-    /// Filtering, deflate and the write into the output buffer (the `png` crate does them as one).
+    /// Filtering, deflate and joining the strips (`sim_png` does them as one).
     pub deflate: Duration,
 }
 
@@ -144,7 +123,7 @@ impl RgbFrame {
     /// The PNG [`encode_rgba`] writes for the same opaque pixels, with the stage timings.
     pub fn encode_png(&self) -> Result<(Vec<u8>, PngStages), String> {
         let start = Instant::now();
-        let png = deflate(self.width, self.height, png::ColorType::Rgb, &self.rgb)?;
+        let png = sim_png::encode(self.width, self.height, sim_png::Pixels::Rgb(&self.rgb)).map_err(|e| e.to_string())?;
         Ok((png, PngStages { convert: self.convert, deflate: start.elapsed() }))
     }
 }
@@ -159,8 +138,11 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Decodes an 8-bit RGB or RGBA PNG (what [`encode_png`] writes) into a [`Frame`], opaque where the
-/// PNG has no alpha.
+/// PNG has no alpha. One [`encode_png`] wrote is read on several threads.
 pub fn decode_png(png: &[u8]) -> Result<Frame, String> {
+    if let Some(sim_png::Decoded { width, height, rgba }) = sim_png::decode(png) {
+        return Ok(Frame { width, height, rgba });
+    }
     let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0; reader.output_buffer_size().ok_or("the PNG is too large to decode")?];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;

@@ -3,15 +3,23 @@
 //!
 //! A table of hints of a fixed size, so nobody has to take a block out when it goes. Who asks looks at the block a hint names, and sees
 //! whether it is alive and from that place. A hint that was pushed out only costs a translation.
+//!
+//! They are read without the lock, so a set can be seen while it changes, with a hint twice or not at all. A hint says nothing about
+//! whether its block can be seen: [`crate::index::Index::get`] does.
 
-use crate::books::{At, NONE};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
+
+use crate::books::At;
 use crate::table::Packed;
 
 /// Hints that share a hash: a cache line of two such sets.
 const WAYS: usize = 4;
 
-/// Which block, and some bits of its place's hash.
-type Set = [(At, u32); WAYS];
+/// Which block, in the upper half, and some bits of its place's hash.
+type Set = [AtomicU64; WAYS];
+
+const EMPTY: u64 = !0;
 
 #[derive(Debug)]
 pub struct Siblings(Box<[Set]>);
@@ -24,7 +32,7 @@ fn hash(key: Packed) -> u64 {
 impl Siblings {
     /// Room for about `blocks`.
     pub fn new(blocks: usize) -> Siblings {
-        Siblings(vec![[(NONE, 0); WAYS]; (blocks / WAYS).next_power_of_two()].into())
+        Siblings((0..(blocks / WAYS).next_power_of_two()).map(|_| [const { AtomicU64::new(EMPTY) }; WAYS]).collect())
     }
 
     fn set(&self, h: u64) -> usize {
@@ -35,16 +43,21 @@ impl Siblings {
     /// The blocks that may be from the key's place, the newest first.
     pub fn of(&self, key: Packed) -> impl Iterator<Item = At> {
         let h = hash(key);
-        self.0[self.set(h)].into_iter().filter(move |&(at, bits)| at != NONE && bits == h as u32).map(|(at, _)| at)
+        let hints = self.0[self.set(h)].iter().map(|hint| hint.load(Relaxed));
+        hints.filter(move |&hint| hint != EMPTY && hint as u32 == h as u32).map(|hint| At::from_bits((hint >> 32) as u32))
     }
 
-    /// `at` is the newest block of the key's place. It takes the place of the one before, or of the set's oldest.
-    pub fn add(&mut self, key: Packed, at: At) {
+    /// `at` is the newest block of the key's place. It takes the place of the one before, or of the set's oldest. For who has the lock.
+    pub fn add(&self, key: Packed, at: At) {
         let h = hash(key);
-        let i = self.set(h);
-        let set = &mut self.0[i];
-        let out = set.iter().position(|&(_, bits)| bits == h as u32).unwrap_or(WAYS - 1);
-        set[..=out].rotate_right(1);
-        set[0] = (at, h as u32);
+        let mut goes = u64::from(at.to_bits()) << 32 | u64::from(h as u32);
+        for hint in &self.0[self.set(h)] {
+            let was = hint.load(Relaxed);
+            hint.store(goes, Relaxed);
+            if was as u32 == h as u32 {
+                break;
+            }
+            goes = was;
+        }
     }
 }

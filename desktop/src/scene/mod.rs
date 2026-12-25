@@ -12,10 +12,8 @@
 //! (`Frame::surface_texture` imports a `NativeSurface`'s texture, but only for the iOS IOSurface;
 //! the backdrop copy serves every device alike, so it stays the one path.)
 //!
-//! Both of Rune's backends draw it: its native Metal backend (macOS's default) has depth
-//! attachments and MSAA resolves since anomalyco/rune#2563 (simee#193), and wgpu's
-//! (`SIMEE_GPU_BACKEND=wgpu`) always had them. With the view off the window draws exactly as
-//! without it.
+//! Rune's own backends draw it (native Metal on macOS, DX12 on Windows, Vulkan on Linux) through
+//! `rune::wgpu`, Rune's GPU API. With the view off the window draws exactly as without it.
 //!
 //! The user moves the camera (#155, [`View`]): a drag beside the drawn screen orbits, ⇧-drag or a
 //! two-finger trackpad drag pans, a mouse wheel, ⌘-scroll or a pinch zooms. A drag that starts on
@@ -1558,7 +1556,14 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let dir = std::env::temp_dir();
-        let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let avd = sim_android::Avd {
+            name: "pixel_9".into(),
+            dir: dir.clone(),
+            config: Arc::new(config),
+            sysdir: dir,
+            sdk_root: None,
+            features: Default::default(),
+        };
         let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
         let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
         let held = sim_android::Device { info: off.clone(), avd: Some(avd), load_error: None, running: None };

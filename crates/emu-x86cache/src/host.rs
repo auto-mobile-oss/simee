@@ -11,7 +11,7 @@ pub struct Patch {
 
 /// The memory that holds the code, and the vCPUs' tables. The cache only says what to do to them.
 ///
-/// `write`, `read`, `patch` and `forget` are called with the cache's lock held, which is what keeps them in
+/// `write`, `patch` and `forget` are called with the cache's lock held, which is what keeps them in
 /// order: a link stored after the cache forgot its target would lead into freed code. They don't call the
 /// cache or wait for a vCPU.
 ///
@@ -25,7 +25,7 @@ pub trait Host {
     /// Stores a new block's code at offset `at`, where no thread can be, and then takes note that the code of every block up to `id`
     /// is stored: a vCPU looks at that before it serializes, to know what it has done so for.
     fn write(&self, id: BlockId, at: u32, code: &[u8]);
-    /// The code at offset `at`, of a block that is there, with the patches made to it.
+    /// The code at offset `at`, of a block that is there. Called without the lock: a field that is patched meanwhile is as before or after.
     fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
     /// Returns when no thread can run what was there before the last `write` or `patch`: each that is in translated code has executed a

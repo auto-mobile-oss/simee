@@ -3291,7 +3291,6 @@ name = "simee-android"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
- "png",
  "rsa",
  "rustix",
  "serde_json",
@@ -3474,6 +3473,7 @@ version = "0.5.1"
 dependencies = [
  "block2",
  "font8x8",
+ "jpeg-encoder",
  "libc",
  "objc2",
  "objc2-foundation",
@@ -3516,9 +3516,11 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-png",
  "simee-trace",
  "toml_edit",
  "unicode-segmentation",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3789,7 +3791,6 @@ dependencies = [
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
  "simee-emu-x86cpu",
- "simee-emu-x86run",
  "simee-emu-x86soft",
  "simee-emu-x86walk",
  "simee-hostclock",
@@ -3990,6 +3991,15 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+]
+
+[[package]]
+name = "simee-png"
+version = "0.5.1"
+dependencies = [
+ "crc32fast",
+ "fdeflate",
+ "png",
 ]
 
 [[package]]
