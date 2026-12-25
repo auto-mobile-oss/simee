@@ -207,6 +207,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "plan_status",
     "plan_runs",
     "plan_cancel",
+    "record_calls",
     // Pools hold simulators and emulators only; the pool runner names no physical device (#3435).
     "pools",
     "pool_run",
@@ -584,6 +585,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "plan_status",
     "plan_runs",
     "plan_cancel",
+    "record_calls",
     "sdk_capabilities",
     "sdk_request",
     "pools",
