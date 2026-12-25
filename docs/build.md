@@ -393,11 +393,28 @@ one commit old). Two causes:
 The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
 save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
 what it replaced. The entries add up to 7.6 GB (2026-12-24, after a run), and about 2.2 GB more while a run on main
-saves, just under the 10 GB cap: a new entry of more than a few hundred MB needs room made for it. Two that didn't
+saves: a new entry of more than a few hundred MB needs room made for it (below, "The Lean proofs' entry"). Two that didn't
 earn theirs went that day: a second copy of the Windows desktop's build (1.2 GB, `demo-render.yml`), and the Lean
 proofs' packages (2.9 GB), which `verify.yml`'s nightly run saved every night and never found the next (5 of 5
 runs, 2026-12-20 to 2026-12-24). The nightly now downloads everything, which is what it is there to check, pull
 requests only restore that entry, and only a push to main that touches the proofs saves it.
+
+**The Lean proofs' entry (2026-12-25, #1977).** That entry put the repository at 10.54 GB, and the same
+evening it, the Linux desktop's and macOS's were gone. A desktop job without its entry takes 941 to 1,248 s on Linux
+(305 to 584 s with it) and about 2,100 to 2,240 s on Windows (731 to 1,146 s). The proofs' entry held all of
+Mathlib's prebuilt files, though Aeneas's library imports a sixth of them, and Charon's nightly compiler:
+
+| in the entry | before | after |
+|---|---|---|
+| Mathlib's prebuilt files | 9,117 | 1,504 (`scripts/verify.sh` asks for the imported modules) |
+| Charon's nightly compiler | 458 MB | none (rustup installs it in about 20 s) |
+| whole entry | 2,870 MB | about 720 MB (compressed with `zstd -3` in run 51697003220) |
+
+This does not get the repository under the cap. The other entries, one of each, add up to 9.7 GB (2026-12-25 01:50Z; the
+three desktop entries are 3.7 GB of it), and main's jobs save about 2.4 GB of new ones beside the old before
+`cache-usage` prunes, so GitHub still evicts. `cache-prune-early` shortens that overlap: it prunes once before `linux`
+saves the largest, when the shorter jobs have saved theirs (1.4 GB).
+
 `mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
 desktop's crates never replaces one that has them.
 

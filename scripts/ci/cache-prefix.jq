@@ -8,6 +8,7 @@
 #   chrome-<OS>-<arch>-<version>                                   -> chrome-<OS>-<arch>
 #   windows-sysimg-android-<api>-<tag>-<abi>-v<N>                  -> windows-sysimg-<tag>-<abi>
 #   qemu-<version>-<arch>-<OS>-v<N>                                -> qemu-<arch>-<OS>
+#   verify-lean-<OS>-<hash of the pins>                            -> verify-lean-<OS>
 def prefix:
   if test("^v0-rust-.+-[0-9a-f]+-[0-9a-f]+$") then sub("-[0-9a-f]+-[0-9a-f]+$"; "")
   elif test("^toolchain-.+-[0-9a-f]{16,}(-again)?$") then sub("-[0-9a-f]{16,}(-again)?$"; "")
@@ -19,4 +20,5 @@ def prefix:
     "windows-sysimg-" + capture("^windows-sysimg-android-[0-9]+-(?<ta>.+)-v[0-9]+$").ta
   elif test("^qemu-[0-9.]+-.+-v[0-9]+$") then
     "qemu-" + capture("^qemu-[0-9.]+-(?<a>.+)-v[0-9]+$").a
+  elif test("^verify-lean-[^-]+-[0-9a-f]+$") then sub("-[0-9a-f]+$"; "")
   else null end;
