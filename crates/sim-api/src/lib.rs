@@ -43,6 +43,7 @@ mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
+mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;

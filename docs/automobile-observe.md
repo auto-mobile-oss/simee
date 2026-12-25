@@ -75,8 +75,9 @@ a direction for later.
   `cert_install` writes the system store as root instead, so on simee devices the admin isn't needed
   for certificates. Two related features don't use the admin: keystore reset goes through a content
   provider the app under test ships (`<package>.automobile.keystore`, `storage/KeystoreReset.kt`), and
-  attestation generates a key in CtrlProxy's own keystore (`storage/KeystoreAttestation.kt`). Both need
-  an app process; whether the shell-uid reader could attest a key has not been tried.
+  attestation generates a key in CtrlProxy's own keystore (`storage/KeystoreAttestation.kt`). simee's
+  `keystore` (#2517) resets with no provider (`keystore_cli_v2` as the app's uid) and asks CtrlProxy
+  for the attestation; whether the shell-uid reader could attest a key has not been tried.
 - **The AutoMobile SDK's broadcast channel.** The SDK in the app under test sends event batches and ANRs
   as broadcasts to CtrlProxy (`dev.jasonpearson.automobile.sdk.EVENT_BATCH`, `...sdk.ANR`;
   `SdkBatchReceivers.kt`). With no CtrlProxy installed, nothing receives them. Direction: move the

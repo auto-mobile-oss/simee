@@ -216,7 +216,7 @@ pub fn remove(adb: &Adb) -> Result<Removed, String> {
 }
 
 /// A host port nothing listens on now.
-fn free_port() -> Result<u16, String> {
+pub fn free_port() -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("no free host port: {e}"))?;
     listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
 }

@@ -35,6 +35,7 @@ pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod install;
+pub mod keystore;
 pub mod listing;
 pub mod logcat;
 pub mod malloc_debug;

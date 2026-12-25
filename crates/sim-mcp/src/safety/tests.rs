@@ -231,6 +231,13 @@ fn a_confirmation_names_the_app_given_as_package() {
     assert_eq!(delete, "delete the preference `k` in `s` of `com.example` on `ci-2`");
     let batch = what_it_does("prefs_batch", &json!({"package": "com.example", "store": "s"}), &target, None, &[]);
     assert_eq!(batch, "delete preference keys of `com.example` in `s` on `ci-2`");
+    let reset = json!({"device": "ci-2", "action": "reset", "package": "com.example", "alias": "session"});
+    assert_eq!(destructive_args("keystore", &reset), Some(Destructive::Deletes));
+    assert_eq!(destructive_args("keystore", &json!({"device": "ci-2", "action": "list", "bundle_id": "com.example"})), None);
+    let one = what_it_does("keystore", &reset, &target, None, &[]);
+    assert_eq!(one, "delete the key `session` in the keystore of `com.example` on `ci-2`: data encrypted with it can't be read again");
+    let all = what_it_does("keystore", &json!({"action": "reset", "bundle_id": "com.example", "all": true}), &target, None, &[]);
+    assert!(all.starts_with("delete every key in the keystore of `com.example`"), "{all}");
     assert_eq!(what_it_does("uninstall", &json!({}), &target, None, &[]), "uninstall `?` from `ci-2`, with its data");
 }
 
