@@ -54,6 +54,16 @@ pub fn check(unit: &Unit, key: &Key) {
         rule!(same || exit.kind == ExitKind::OtherPage, "exit {n} leaves the page");
     }
 
+    // No loop without a poll: every way on without one goes up in the page. Not the one behind a returned call: the
+    // callee's `ret` polled.
+    let polls = all.iter().any(|i| area_word(i) == Some(area::REQUEST));
+    for (n, exit) in unit.exits.iter().enumerate() {
+        let before = all.iter().take_while(|i| i.next_ip() < u64::from(exit.at) + 4).filter(|i| i.mnemonic() != Mnemonic::Nop).last();
+        let returned = before.and_then(area_word) == Some(area::SPILL);
+        let up = exit.target > key.pc && exit.target & !4095 == key.pc & !4095;
+        rule!(polls || returned || up, "exit {n} needs a poll");
+    }
+
     // Points, in order.
     rule!(unit.points.is_sorted_by_key(|p| p.host), "points out of order");
     let point = |at: u64| unit.points.iter().rev().find(|p| u64::from(p.host) <= at);
@@ -61,6 +71,8 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut info = InstructionInfoFactory::new();
     let mut allowed: Option<Allowed> = None;
     let mut limit = 0;
+    // What the address in r10 was found to be a multiple of.
+    let mut aligned = 1;
     // The accesses that came with a way out of line, by where it comes back.
     let mut back: BTreeMap<u64, Allowed> = BTreeMap::new();
     let own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
@@ -131,6 +143,9 @@ pub fn check(unit: &Unit, key: &Key) {
                 Some(a) if a.page => (!writes(m.access()) || a.write) && at as u64 + size <= 4096,
                 Some(a) => (!writes(m.access()) || a.write) && at == 0 && size <= a.size,
             };
+            let locked = i.has_lock_prefix() || i.mnemonic() == Mnemonic::Xchg;
+            let whole = if allowed.is_some_and(|a| a.page) { at as u64 % 64 + size <= 64 } else { size == 16 || aligned >= size };
+            rule!(!locked || whole, "a lock that may cross a line at {:#x}", i.ip());
             rule!(ok, "an access of {size} the check didn't allow at {:#x}: {allowed:?}", i.ip());
         }
         for r in used.used_registers().iter().filter(|r| writes(r.access())) {
@@ -144,6 +159,11 @@ pub fn check(unit: &Unit, key: &Key) {
         // The steps of a check.
         let r10 = i.op_count() == 2 && i.op0_register() == Register::R10;
         let word = area_word(i);
+        if i.mnemonic() == Mnemonic::Test && i.op0_register() == Register::R10L {
+            aligned = i.immediate(1) + 1;
+        } else if matches!(i.mnemonic(), Mnemonic::Lea | Mnemonic::Mov) && i.op0_register() == Register::R10 {
+            aligned = 1;
+        }
         let entry = word.map(|w| w & 31);
         let kept = word.is_some_and(|w| area::STACK_ENTRY.contains(&(w & !31)));
         match i.mnemonic() {

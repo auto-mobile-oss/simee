@@ -23,7 +23,7 @@ use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Mem, Reg};
 use emu_x86math::{ENTRY, INDEX_SHIFT, PAGE, page_tag, tlb_offset};
 
-use crate::emit::{Address, Alu, Asm, NE, Rm};
+use crate::emit::{A, Address, Alu, Asm, NE, Rm};
 use crate::flow::Cold;
 use crate::regs::{Home, RBP, RSP, SCRATCH, SCRATCH2, STACK, home};
 use crate::{Gen, area};
@@ -42,7 +42,13 @@ pub(crate) struct Access {
     pub write: bool,
     /// 1 to 16 bytes.
     pub size: u16,
+    /// In one step with the write. Across two cache lines that stops every CPU of the host, and Linux slows the
+    /// thread down for it or ends the process (split_lock_detect): the interpreter does those.
+    pub locked: bool,
 }
+
+/// Bytes in a cache line.
+const LINE: u16 = 64;
 
 /// A linear address, as the generator tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,10 +104,11 @@ impl Place {
         Some(Place::Other(Sum { base, index, disp: m.disp as i32, segment, narrow }))
     }
 
-    /// Whether an access of `size` bytes can be checked at all: one at a fixed place that crosses a page
-    /// can't pass.
-    pub fn fits(self, size: u16) -> bool {
-        if let Place::Fixed(va) = self { va % PAGE + u64::from(size) <= PAGE } else { true }
+    /// Whether an access can be checked at all: one at a fixed place that crosses a page can't pass, nor a
+    /// locked one that crosses a line.
+    pub fn fits(self, access: Access) -> bool {
+        let within = if access.locked { LINE.into() } else { PAGE };
+        if let Place::Fixed(va) = self { va % within + u64::from(access.size) <= within } else { true }
     }
 
     /// Puts the address in [`SCRATCH`]. Leaves the flags, and changes [`SCRATCH2`].
@@ -193,6 +200,7 @@ impl Gen<'_> {
             Place::Stack(_) => {
                 self.counts.stack += 1;
                 place.address(&mut self.asm);
+                self.in_a_line(access);
                 let entry = area::STACK_ENTRY[usize::from(self.key.mode.cpl() == 3)] as u32;
                 // xor r10, gs:[entry]; cmp r10, limit; ja; add r10, gs:[entry + HOST_PAGE]
                 self.asm.template(
@@ -211,6 +219,7 @@ impl Gen<'_> {
             Place::Other(_) => {
                 self.counts.table += 1;
                 place.address(&mut self.asm);
+                self.in_a_line(access);
                 let table = self.table();
                 // mov r11, r10; shr r11, INDEX_SHIFT; and r11d, MASK; xor r10, gs:[r11 + tag]; cmp r10, limit; ja;
                 // add r10, gs:[r11 + page]
@@ -271,6 +280,30 @@ impl Gen<'_> {
             self.flags.recorded(&mut self.asm, self.counts);
         }
         operand
+    }
+
+    /// Leaves a locked access at the address in [`SCRATCH`] to the interpreter if it crosses into another cache line. One
+    /// at a multiple of its size doesn't, and nearly all are: only the others are looked at closely. The
+    /// host's flags are lost. 16 bytes need no look: `cmpxchg16b` faults unless they are aligned.
+    fn in_a_line(&mut self, access: Access) {
+        if access.locked && matches!(access.size, 2 | 4 | 8) {
+            // test r10b, size - 1
+            self.asm.bytes(&[0x41, 0xf6, 0xc2, access.size as u8 - 1]);
+            let at = self.asm.jcc(NE);
+            self.out_of_line(Cold::Line { at, on: self.asm.here(), size: access.size as u8 });
+        }
+    }
+
+    /// The closer look. Changes [`SCRATCH2`].
+    pub fn misaligned(&mut self, on: u32, size: u8) {
+        self.asm.mov(SCRATCH2, SCRATCH);
+        // and r11d, 63; cmp r11d, 64 - size; ja
+        self.asm.bytes(&[0x41, 0x83, 0xe3, LINE as u8 - 1]);
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH2), i32::from(LINE) - i32::from(size), 4);
+        let crosses = self.asm.jcc(A);
+        self.asm.jmp_back(on);
+        self.asm.land(crosses);
+        self.interpret();
     }
 
     /// Right before the host instruction that makes the access: through the kept entry it can fault.

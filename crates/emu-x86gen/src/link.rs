@@ -57,7 +57,7 @@ impl Gen<'_> {
         self.asm.modrm(Opcode::sized(0xff, 4), 4, Rm::area(stub), Bytes::None, &[]);
     }
 
-    /// Whether going to `target` takes a poll: backward in the page, or out of it.
+    /// Whether a branch to `target` takes a poll: backward in the page, itself included, or out of it.
     pub fn polls(&self, target: u64) -> bool {
         page_tag(target) != page_tag(self.key.pc) || target <= self.key.pc.wrapping_add(self.guest.into())
     }

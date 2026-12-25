@@ -45,6 +45,11 @@ pub trait Env {
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
     /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
     /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
+    ///
+    /// **A locked one that crosses a 64-byte cache line must not become a locked instruction of the host.** That would be a
+    /// split lock, which stops every CPU, and for which Linux slows the thread down or ends the process
+    /// (split_lock_detect). Stop the other vCPUs instead (`emu_x86cache::Grace::exclusive`), then read and write as if
+    /// it weren't locked. Generated code leaves all of these to the interpreter.
     fn update(
         &mut self,
         s: &CpuState,

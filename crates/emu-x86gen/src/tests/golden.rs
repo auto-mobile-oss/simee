@@ -275,3 +275,40 @@ fn a_shift_by_cl_needs_the_flags_before_it() {
     let (unit, _) = block(&user(), &[0x39, 0xf7, 0xd1, 0xe0, 0x74, 0x10]).expect("a block");
     assert!(!listing(&unit.code).contains(&"39f7".into()));
 }
+
+/// Only an address that isn't a multiple of the size is looked at again, and only a known one that crosses a line has
+/// no block.
+#[test]
+fn a_locked_access_stays_in_a_cache_line() {
+    // lock add [rdi], rax: test r10b, 7; jne to: mov r11, r10; and r11d, 63; cmp r11d, 56; ja
+    let (unit, _) = block(&user(), &[0xf0, 0x48, 0x01, 0x07]).expect("a block");
+    let code = listing(&unit.code);
+    let test = code.iter().position(|i| i == "41f6c207").expect("the look");
+    assert!(code[test + 1].starts_with("0f85"), "{code:#?}");
+    let near = code.iter().position(|i| i == "4183e33f").expect("the closer look");
+    assert_eq!((&*code[near - 1], &*code[near + 1]), ("4d89d3", "4183fb38"), "{code:#?}");
+    // xchg [rsp + 8], eax, off the kept entry; lock add [rdi], al; add [rdi], rax
+    let looks = |source: &[u8]| listing(&block(&user(), source).expect("a block").0.code).iter().any(|i| i.starts_with("41f6c2"));
+    assert!(looks(&[0x87, 0x44, 0x24, 8]));
+    assert!(!looks(&[0xf0, 0x00, 0x07]) && !looks(&[0x48, 0x01, 0x07]));
+    // lock add [address], eax: up to a line's end, and across it. Without the lock it may.
+    let at = |lock: &[u8], address: u32| block(&user(), &[lock, &[0x01, 0x04, 0x25], &address.to_le_bytes()].concat()).is_some();
+    assert!(at(&[0xf0], 0x103c) && !at(&[0xf0], 0x103d) && at(&[], 0x103d) && !at(&[], 0x1ffd));
+}
+
+/// Whether a block asks for the vCPU's requests.
+#[test]
+fn a_poll_comes_before_a_way_back_or_out_of_the_page() {
+    let polls = |pc: u64, source: &[u8]| {
+        let key = Key { pc, ..user() };
+        let (unit, _) = block(&key, source).expect("a block");
+        listing(&unit.code).iter().any(|i| i.contains("2500080000"))
+    };
+    let pc = 0x7f12_3456_7100;
+    // 64 times `inc eax`, and one more: the limit, not a branch, ends the block.
+    let long = [0xff, 0xc0].repeat(65);
+    assert!(!polls(pc, &long));
+    assert!(polls(pc & !4095 | (4096 - 128), &long[..128]));
+    // jmp to itself, to the next instruction, back to the block's start
+    assert!(polls(pc, &[0xeb, 0xfe]) && !polls(pc, &[0xeb, 0]) && polls(pc, &[0xff, 0xc0, 0xeb, 0xfc]));
+}
