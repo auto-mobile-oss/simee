@@ -15,6 +15,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 use crate::android_settings::{self as android, Argv, FontSize};
+use crate::ctrlproxy::android::{SERVICES_KEY, join_services, parse_services};
 use crate::platform::Platform;
 
 /// `settings put secure font_weight_adjustment`: API 31 added bold text.
@@ -40,6 +41,15 @@ const IOS_VOICEOVER: &str = "com.apple.VoiceOverTouch";
 const VOICEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 const VOICEOVER_POLLS: u32 = 40;
 
+/// Android's screen reader (#673): Google's package, and how its service's class ends in every build
+/// of it, a vendor's included.
+const TALKBACK: &str = "com.google.android.marvin.talkback";
+const TALKBACK_CLASS: &str = ".TalkBackService";
+/// The permission TalkBack asks for the first time it starts (API 33+).
+const TALKBACK_ASKS: &str = "android.permission.POST_NOTIFICATIONS";
+/// How many [`VOICEOVER_POLL`]s its prompt is waited for: AutoMobile's 4 s.
+const PROMPT_POLLS: u32 = 16;
+
 /// One accommodation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -53,10 +63,11 @@ pub enum Field {
     Magnification,
     ExtraDim,
     VoiceOver,
+    TalkBack,
 }
 
 /// Every field, in the order an answer lists them.
-pub const FIELDS: [Field; 10] = [
+pub const FIELDS: [Field; 11] = [
     Field::TextSize,
     Field::BoldText,
     Field::IncreaseContrast,
@@ -67,6 +78,7 @@ pub const FIELDS: [Field; 10] = [
     Field::Magnification,
     Field::ExtraDim,
     Field::VoiceOver,
+    Field::TalkBack,
 ];
 
 /// The color filters Android's daltonizer has: `accessibility_display_daltonizer`'s values.
@@ -86,6 +98,7 @@ impl Field {
             Field::Magnification => "magnification",
             Field::ExtraDim => "extra_dim",
             Field::VoiceOver => "voiceover",
+            Field::TalkBack => "talkback",
         }
     }
 }
@@ -171,7 +184,12 @@ fn android_support(field: Field, api: u32) -> Support {
         Field::Magnification => Support::yes(None, "the on/off setting; its rendering is not checked"),
         Field::ExtraDim if api < EXTRA_DIM_API => Support::no("extra dim (reduce_bright_colors_activated) needs API 31"),
         Field::ExtraDim => Support::yes(Some(false), NOT_IN_CAPTURES),
-        Field::VoiceOver => Support::no("VoiceOver is iOS's screen reader; Android's is TalkBack, an app `settings` turns on"),
+        Field::VoiceOver => Support::no("VoiceOver is iOS's screen reader; Android's is `talkback`"),
+        Field::TalkBack => Support::yes(
+            Some(true),
+            "TalkBack's service in enabled_accessibility_services; on while the system has bound it and explores by touch. The first \
+             time it asks to send notifications over the app, which `blocking_prompt` names",
+        ),
     }
 }
 
@@ -194,6 +212,7 @@ fn ios_support(field: Field) -> Support {
             "VoiceOverTouchEnabled in com.apple.Accessibility and the VoiceOver service, which must run (or have ended) for it to \
              read so; the first time, iOS shows a \"VoiceOver Gestures\" sheet that stays until OK is pressed",
         ),
+        Field::TalkBack => Support::no("TalkBack is Android's screen reader; iOS's is `voiceover`"),
     }
 }
 
@@ -366,8 +385,76 @@ fn android_read(sh: &mut impl Exec, field: Field) -> Result<Value, String> {
         Field::Invert => json!(setting(&sh.read(&get("secure", "accessibility_display_inversion_enabled"))?) == Some("1")),
         Field::Magnification => json!(setting(&sh.read(&get("secure", "accessibility_display_magnification_enabled"))?) == Some("1")),
         Field::ExtraDim => json!(setting(&sh.read(&get("secure", "reduce_bright_colors_activated"))?) == Some("1")),
+        Field::TalkBack => {
+            let on = talkback_services(sh)?.iter().any(|s| s.ends_with(TALKBACK_CLASS));
+            json!(on && talkback_runs(&sh.read(&words(&["dumpsys", "accessibility"]))?))
+        }
         Field::ReduceTransparency | Field::VoiceOver => Value::Null,
     })
+}
+
+fn talkback_services(sh: &mut impl Exec) -> Result<Vec<String>, String> {
+    Ok(parse_services(&sh.read(&get("secure", SERVICES_KEY))?))
+}
+
+/// Whether `dumpsys accessibility` says touches explore the screen for a service it has bound: a
+/// setting alone is not TalkBack on (a service that crashes at its start leaves the setting).
+fn talkback_runs(dump: &str) -> bool {
+    dump.contains("touchExplorationEnabled=true")
+        && dump.lines().filter_map(|l| l.split_once("Bound services:")).any(|(_, bound)| bound.contains("Service["))
+}
+
+/// The commands that turn TalkBack on or off, every other accessibility service left as it is.
+fn talkback_set(sh: &mut impl Exec, on: bool) -> Result<Vec<Argv>, String> {
+    let mut services = talkback_services(sh)?;
+    let mut cmds = Vec::new();
+    if on {
+        let listed = |out: String| out.lines().any(|l| l.trim() == format!("package:{TALKBACK}"));
+        if !listed(sh.read(&words(&["pm", "list", "packages", "-e", TALKBACK]))?) {
+            if !listed(sh.read(&words(&["pm", "list", "packages", "-d", TALKBACK]))?) {
+                return Err(format!("TalkBack isn't installed: this system image has no {TALKBACK} (a Google APIs or Play image does)"));
+            }
+            // A slim profile turns the package off.
+            cmds.push(words(&["pm", "enable", "--user", "current", TALKBACK]));
+        }
+        if !services.iter().any(|s| s.ends_with(TALKBACK_CLASS)) {
+            services.push(format!("{TALKBACK}/{TALKBACK}{TALKBACK_CLASS}"));
+        }
+        cmds.push(put("secure", SERVICES_KEY, &join_services(&services)));
+        cmds.push(put("secure", "accessibility_enabled", "1"));
+        return Ok(cmds);
+    }
+    services.retain(|s| !s.ends_with(TALKBACK_CLASS));
+    if services.is_empty() {
+        cmds.push(delete("secure", SERVICES_KEY));
+        cmds.push(put("secure", "accessibility_enabled", "0"));
+    } else {
+        cmds.push(put("secure", SERVICES_KEY, &join_services(&services)));
+    }
+    Ok(cmds)
+}
+
+/// The permission prompt over the app once TalkBack is on, waited for only while TalkBack still has
+/// its permission to ask for. Nothing is tapped: which answer is right is the caller's.
+fn talkback_prompt(sh: &mut impl Exec, api: u32) -> Result<Option<Value>, String> {
+    if api < 33 {
+        return Ok(None);
+    }
+    let package = sh.read(&words(&["dumpsys", "package", TALKBACK]))?;
+    let settled = |l: &str| l.contains("granted=true") || l.contains("USER_FIXED") || l.contains("POLICY_FIXED");
+    if package.lines().any(|l| l.contains(TALKBACK_ASKS) && settled(l)) {
+        return Ok(None);
+    }
+    for poll in 0..PROMPT_POLLS {
+        if poll > 0 {
+            sh.wait(VOICEOVER_POLL);
+        }
+        let top = crate::foreground::resumed(&sh.read(&words(&["dumpsys", "activity", "activities"]))?, 0);
+        if let Some(top) = top.filter(|t| t.activity.ends_with("GrantPermissionsActivity")) {
+            return Ok(Some(json!({"package": top.package, "activity": top.activity})));
+        }
+    }
+    Ok(None)
 }
 
 fn ios_defaults(verb: &str, key: &str, value: Option<&str>) -> Argv {
@@ -431,12 +518,12 @@ fn read_field(sh: &mut impl Exec, platform: Platform, field: Field) -> Result<Va
     }
 }
 
-/// `field` as it reads once it is `wanted`, or as it still reads when it doesn't get there: only
-/// VoiceOver, a process that starts and ends, takes time.
+/// `field` as it reads once it is `wanted`, or as it still reads when it doesn't get there: only a
+/// screen reader, a process that starts and ends, takes time.
 fn settled(sh: &mut impl Exec, platform: Platform, field: Field, wanted: &Value) -> Result<Value, String> {
     let mut now = read_field(sh, platform, field)?;
     for _ in 0..VOICEOVER_POLLS {
-        if field != Field::VoiceOver || now == *wanted {
+        if !matches!(field, Field::VoiceOver | Field::TalkBack) || now == *wanted {
             break;
         }
         sh.wait(VOICEOVER_POLL);
@@ -499,8 +586,18 @@ pub fn check(platform: Platform, api: u32, req: &Request) -> Result<(), String> 
 pub fn apply(sh: &mut impl Exec, platform: Platform, api: u32, req: &Request) -> Result<Value, String> {
     check(platform, api, req)?;
     let mut ran = Vec::new();
+    let mut prompt = None;
     for (field, want) in &req.changes {
-        for cmd in set_commands(platform, *field, *want, api) {
+        let cmds = match (field, want) {
+            // Already as asked: nothing is written, as in AutoMobile.
+            (Field::TalkBack, Want::Flag(true)) if read_field(sh, platform, *field)? == json!(true) => Vec::new(),
+            // One still starting reads false too, so the setting says whether it is off.
+            (Field::TalkBack, Want::Flag(false)) if !talkback_services(sh)?.iter().any(|s| s.ends_with(TALKBACK_CLASS)) => Vec::new(),
+            (Field::TalkBack, Want::Flag(on)) => talkback_set(sh, *on)?,
+            _ => set_commands(platform, *field, *want, api),
+        };
+        let changed = !cmds.is_empty();
+        for cmd in cmds {
             sh.run(&cmd)?;
             ran.push(cmd.join(" "));
         }
@@ -509,24 +606,36 @@ pub fn apply(sh: &mut impl Exec, platform: Platform, api: u32, req: &Request) ->
         if now != wanted {
             return Err(format!("{} reads {now} after setting {wanted}", field.name()));
         }
+        if changed && (*field, *want) == (Field::TalkBack, Want::Flag(true)) {
+            prompt = talkback_prompt(sh, api)?;
+        }
     }
-    answer(sh, platform, api, ran)
+    let mut out = answer(sh, platform, api, ran)?;
+    if let Some(prompt) = prompt {
+        out["blocking_prompt"] = prompt;
+    }
+    Ok(out)
 }
 
 /// Puts every field back to its default and checks each reads as one.
 pub fn reset(sh: &mut impl Exec, platform: Platform, api: u32) -> Result<Value, String> {
     let mut ran = Vec::new();
     let cmds = match platform {
-        Platform::Android => android_reset(api),
+        Platform::Android => {
+            let mut cmds = android_reset(api);
+            if talkback_services(sh)?.iter().any(|s| s.ends_with(TALKBACK_CLASS)) {
+                cmds.extend(talkback_set(sh, false)?);
+            }
+            cmds
+        }
         Platform::Ios => [Field::VoiceOver, Field::Invert, Field::ReduceMotion].into_iter().flat_map(|f| ios_set(f, false)).collect(),
     };
     for cmd in cmds {
         sh.run(&cmd)?;
         ran.push(cmd.join(" "));
     }
-    if platform == Platform::Ios {
-        settled(sh, platform, Field::VoiceOver, &json!(false))?;
-    }
+    let reader = if platform == Platform::Ios { Field::VoiceOver } else { Field::TalkBack };
+    settled(sh, platform, reader, &json!(false))?;
     let out = answer(sh, platform, api, ran)?;
     for field in FIELDS {
         if let Some(now) = out["fields"][field.name()].get("value")
@@ -578,6 +687,33 @@ mod tests {
                     "Deleted 1 rows\n".into()
                 }
                 ["settings", "get", ns, key] => self.store.get(&format!("{ns}/{key}")).cloned().unwrap_or_else(|| "null".into()),
+                ["pm", "list", "packages", which, TALKBACK] => {
+                    let disabled = self.store.contains_key("disabled");
+                    let there = !self.store.contains_key("absent") && disabled == (*which == "-d");
+                    // A name that only starts like it is another package.
+                    format!("package:{TALKBACK}overlay\n{}", if there { format!("package:{TALKBACK}\n") } else { String::new() })
+                }
+                ["pm", "enable", ..] => {
+                    self.store.remove("disabled");
+                    "Package new state: enabled\n".into()
+                }
+                ["dumpsys", "accessibility"] => {
+                    let on = self.store.get(&format!("secure/{SERVICES_KEY}")).is_some_and(|s| s.contains(TALKBACK_CLASS));
+                    let on = if self.lag > 0 { !on } else { on };
+                    self.lag = self.lag.saturating_sub(1);
+                    let on = on && !self.store.contains_key("crashes");
+                    format!(
+                        "  attributes:{{id=0, touchExplorationEnabled={on}}}\n  Bound services:{{{}}}\n",
+                        if on { "Service[label=TalkBack]" } else { "" }
+                    )
+                }
+                ["dumpsys", "package", TALKBACK] => {
+                    format!("  {TALKBACK_ASKS}: granted={}, flags=[ ]\n", self.store.contains_key("may_notify"))
+                }
+                ["dumpsys", "activity", "activities"] => {
+                    let top = self.store.get("top").map_or("dev.app/.Main", String::as_str);
+                    format!("Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{{1 u0 {top} t8}}\n")
+                }
                 ["defaults", "write", _, key, "-bool", v] => {
                     if !self.inert {
                         self.store.insert((*key).to_owned(), if *v == "true" { "1" } else { "0" }.into());
@@ -786,7 +922,58 @@ mod tests {
         let e = apply(&mut inert, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect_err("inert");
         assert_eq!(e, "voiceover reads false after setting true");
         let e = apply(&mut g, Platform::Android, 36, &req(json!({"voiceover": true}))).expect_err("android");
-        assert!(e.contains("TalkBack"), "{e}");
+        assert!(e.contains("`talkback`"), "{e}");
+    }
+
+    #[test]
+    fn talkback_goes_on_beside_other_services_names_its_prompt_and_comes_off() {
+        const OTHER: &str = "dev.other/dev.other.Reader";
+        const OURS: &str = "com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService";
+        let key = format!("secure/{SERVICES_KEY}");
+        let mut g = Fake { lag: 3, ..Fake::default() };
+        g.store.insert(key.clone(), OTHER.into());
+        g.store.insert("disabled".into(), String::new());
+        g.store.insert(
+            "top".into(),
+            "com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity".into(),
+        );
+        let on = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect("on");
+        assert_eq!(value(&on, "talkback"), true);
+        assert_eq!(on["blocking_prompt"]["package"], "com.google.android.permissioncontroller");
+        assert_eq!(
+            g.log,
+            [
+                format!("pm enable --user current {TALKBACK}"),
+                format!("settings put secure {SERVICES_KEY} {OTHER}:{OURS}"),
+                "settings put secure accessibility_enabled 1".into(),
+            ]
+        );
+        // Again: nothing to write, and no prompt to wait for.
+        g.log.clear();
+        let again = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect("again");
+        assert!(g.log.is_empty() && again.get("blocking_prompt").is_none(), "{:?} {again}", g.log);
+        g.lag = 2;
+        assert_eq!(value(&apply(&mut g, Platform::Android, 36, &req(json!({"talkback": false}))).expect("off"), "talkback"), false);
+        assert_eq!(g.store.get(&key).map(String::as_str), Some(OTHER));
+
+        // Alone, off is as the device came; a reset turns it off too; its permission given, nothing is waited for.
+        let mut g = Fake::default();
+        g.store.insert("may_notify".into(), String::new());
+        let on = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect("on");
+        assert!(on.get("blocking_prompt").is_none(), "{on}");
+        assert_eq!(value(&reset(&mut g, Platform::Android, 36).expect("reset"), "talkback"), false);
+        assert_eq!((g.store.get(&key), g.store.get("secure/accessibility_enabled").map(String::as_str)), (None, Some("0")));
+
+        // A service that dies at its start is not on, and an image without it says so.
+        let mut g = Fake::default();
+        g.store.insert("crashes".into(), String::new());
+        let e = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect_err("crashes");
+        assert_eq!(e, "talkback reads false after setting true");
+        let mut g = Fake::default();
+        g.store.insert("absent".into(), String::new());
+        let e = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect_err("absent");
+        assert!(e.contains("isn't installed") && g.log.is_empty(), "{e}");
+        assert!(apply(&mut g, Platform::Ios, 0, &req(json!({"talkback": true}))).expect_err("ios").contains("voiceover"));
     }
 
     #[test]

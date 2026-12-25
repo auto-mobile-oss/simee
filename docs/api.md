@@ -484,6 +484,33 @@ simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
 ```
 
+## An app's screens (`nav_graph`, `navigate_to`, `explore`)
+
+simee learns an app's screens from the accessibility tree, with no code in the app, on Android and iOS:
+
+```bash
+simee explore emulator-5554 com.example.app --max-interactions 30   # press through the app
+simee nav-graph emulator-5554                                       # what was found, as JSON
+simee navigate-to emulator-5554 "Notifications"                     # go to one of its screens
+simee explore emulator-5554 com.example.app --mode validate         # do the known ways still hold?
+```
+
+- **`explore` really presses.** A button that sends, buys or deletes does so: use a test account, or `--dry-run`
+  first, which lists what would be pressed. It leaves text fields and switches alone, accepts permission prompts,
+  goes back from a screen with nothing left, and starts the app again when a press leaves it.
+- **To learn from your own calls instead**, `nav_graph {action: "record"}` keeps where each `tap`, `swipe`,
+  `button`, `key`, `open_url` and `launch` sent to the device led, until `stop`. Each takes two or three screen reads longer.
+- **A screen's id is a name simee read off it**: its title, its selected tab or its activity. It is a guess, in
+  the device's language, not the app's own route. Two screens with one title on one activity count as one.
+- **A tap is kept as a selector** (`{"text": "Sound"}`), so the graph of one device works on another of another
+  size. Typed text and what follows a link's `?` aren't written down; such a transition is listed with
+  `replayable: false`.
+- **`navigate_to` reads where each step ended.** One that ended elsewhere gets a failure in the graph and the way is
+  planned again from there. Besides recorded calls it may go back the way a tap came, or start the app again.
+
+Graphs are kept per platform and app under `<state dir>/nav/screens/`. An Apple TV or Android TV app, which moves by
+focus, isn't explored: use `focus_navigate`.
+
 ## Filling in a form (`set_ui_state`)
 
 One call sets a form's fields, switches and pickers (#4776): AutoMobile's `setUIState`. What already has its value is left alone, and
@@ -881,7 +908,8 @@ The mappings live in `crates/sim-core/src/accessibility.rs`.
 | `invert` | `secure accessibility_display_inversion_enabled` | `defaults write com.apple.Accessibility InvertColorsEnabled -bool`: the framebuffer inverts at once |
 | `magnification` | `secure accessibility_display_magnification_enabled` | unavailable |
 | `extra_dim` | `secure reduce_bright_colors_activated` (API 31+) | none |
-| `voiceover` | none: Android's screen reader is TalkBack | `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; reads `true` while that service runs (#4753) |
+| `voiceover` | none: `talkback` | `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; reads `true` while that service runs (#4753) |
+| `talkback` | TalkBack's service added to (or taken out of) `secure enabled_accessibility_services`, the others left as they are, and `accessibility_enabled`; `pm enable` first where a slim profile disabled it. Reads `true` while `dumpsys accessibility` has it bound and touch exploration on (#673) | none: `voiceover` |
 
 `rendered_in_captures` says whether the change shows in a captured frame. On the emulator the
 system applies `invert`, `color_filter` and `extra_dim` (SurfaceFlinger holds the color matrix), but
@@ -894,9 +922,16 @@ and Settings' Motion switch follows while open (iOS 27.2, #473). `reduce_motion`
 `rendered_in_captures` is `null`: a still frame looks the same, a transition doesn't.
 Turning `voiceover` on for the first time shows iOS's "VoiceOver Gestures" sheet, which stays, VoiceOver on or
 off, until OK is pressed; with VoiceOver on a tap selects and a double tap presses.
+Turning `talkback` on for the first time (API 33+) raises Android's "Allow Android Accessibility Suite to send you
+notifications?" over the app. The answer names it as `blocking_prompt: {package, activity}` when it comes within 4 s, and
+nothing is tapped: it stays, TalkBack on or off, until `tap {selector}` or `act` presses one of its buttons.
+With either reader on, drive it as its user does: `swipe` right or left moves the reader's focus to the next or previous
+element, a `tap` moves it to what is under the finger, and two quick taps press what has it. `observe`'s `a11y_focus` is the
+element TalkBack is on, and `act` works on a node whatever the reader does: `accessibility_focus` moves TalkBack there, `click`
+presses. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the
-Android settings above (API-gated ones only where the API has them) and writes
+Android settings above (API-gated ones only where the API has them), takes TalkBack out of the services and writes
 `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` false on iOS, posting the last two's
 notifications.
 
