@@ -117,6 +117,7 @@
 //!   check has compared they are no longer the guest's.
 //! - [`FlagsAt::Saved`] means [`area::SAVED_FLAGS`], in the form `lahf` and `seto al` give:
 //!   AH as `lahf` leaves it, AL 0 or 1. `add al, 0x7f` and `sahf` bring them back.
+//! - [`FlagsAt::Added`] is an `add`. Subtracting a constant isn't adding its opposite: CF and AF differ.
 //! - A `Reg` in a record is numbered as the guest's: 4 is guest rsp, whichever host register has it.
 //!
 //! ## Polls
@@ -157,8 +158,13 @@
 //!   r10d its own mode**, since the callee may have changed the mode; then it goes on through an
 //!   exit of its own. Otherwise it jumps to `INDIRECT` with r10 and r11 as they came. At
 //!   the stack's end the runtime has put an address that does so.
-//! - An exit to another page compares that page's number, [`area::page_offset`] in the table for its CPL,
-//!   with the constant it was given. **0 is no page's number.** One that differs goes to `INDIRECT`.
+//! - **Another page's number is checked by the block that is entered**, not before the jump: a constant there
+//!   couldn't be patched as one with the displacement. An exit to another page is linked to the target's
+//!   outer entry (`Unit::outer`, from branch `work/x86-cache`), which compares [`area::page_offset`] in the
+//!   table for its CPL with its own page's number, keeps the guest's flags, and goes on to the block's start.
+//!   When they differ it jumps to `INDIRECT` with its own address and mode. **0 is no page's number.**
+//! - The exit behind a returned call is one to another page (`ExitKind::OtherPage`) even when it isn't: the
+//!   callee may have changed what is mapped here.
 
 mod alu;
 mod emit;
