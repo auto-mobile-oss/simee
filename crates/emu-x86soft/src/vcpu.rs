@@ -186,6 +186,9 @@ impl<'a> Vcpu<'a> {
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
             profile += &self.ahead.checks.report();
         }
+        for line in profile.lines() {
+            eprintln!("count: vcpu{} {line}", self.cpu);
+        }
         *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = profile;
         end
     }
