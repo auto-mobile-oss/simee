@@ -208,10 +208,11 @@ fn scale(src: &Raster<'_>, dst: &mut [u8], (ow, oh): (usize, usize), columns: &m
     }
 }
 
-/// BT.709 limited-range luma of one pixel.
+/// BT.709 limited-range luma of one pixel. The sum is at most 56,228, so 16 bits hold it and the
+/// compiler fits twice the pixels in a vector.
 #[inline(always)]
-fn luma(r: i32, g: i32, b: i32) -> u8 {
-    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
+fn luma(r: u8, g: u8, b: u8) -> u8 {
+    ((47 * u16::from(r) + 157 * u16::from(g) + 16 * u16::from(b) + 128) >> 8) as u8 + 16
 }
 
 /// BT.709 limited-range (U, V) of the sum of four pixels.
@@ -231,34 +232,27 @@ fn to_planes(src: &Raster<'_>, out: &mut I420) {
     }
 }
 
-/// Two source rows at a time: four lumas and one chroma pair per 2x2 block.
+/// Two source rows at a time: a pass for the lumas, then one for the chroma samples. Both in one
+/// loop is a shape the compiler can't vectorize (#5155).
 fn rows<const BGRA: bool>(src: &Raster<'_>, out: &mut I420) {
     let (w, h) = (out.width, out.height);
-    let pick = |p: &[u8; 4]| {
-        if BGRA { (i32::from(p[2]), i32::from(p[1]), i32::from(p[0])) } else { (i32::from(p[0]), i32::from(p[1]), i32::from(p[2])) }
-    };
+    // Where red, green and blue sit in a pixel.
+    let (r, g, b) = if BGRA { (2, 1, 0) } else { (0, 1, 2) };
     let (cw, ch) = (w / 2, h / 2);
     let luma_rows = out.y.chunks_exact_mut(2 * w);
     let u_rows = out.u.chunks_exact_mut(cw);
     let v_rows = out.v.chunks_exact_mut(cw);
     for (cy, ((luma_pair, u_row), v_row)) in luma_rows.zip(u_rows).zip(v_rows).enumerate().take(ch) {
-        let (top, bottom) = luma_pair.split_at_mut(w);
         let (r0, r1) = (&src.row(2 * cy)[..w * 4], &src.row(2 * cy + 1)[..w * 4]);
+        for (lumas, row) in luma_pair.chunks_exact_mut(w).zip([r0, r1]) {
+            for (l, p) in lumas.iter_mut().zip(row.as_chunks::<4>().0) {
+                *l = luma(p[r], p[g], p[b]);
+            }
+        }
         let blocks = r0.as_chunks::<8>().0.iter().zip(r1.as_chunks::<8>().0);
-        let lumas = top.as_chunks_mut::<2>().0.iter_mut().zip(bottom.as_chunks_mut::<2>().0.iter_mut());
-        for (((p, q), (l0, l1)), (u, v)) in blocks.zip(lumas).zip(u_row.iter_mut().zip(v_row.iter_mut())) {
-            let px = [
-                pick(&[p[0], p[1], p[2], p[3]]),
-                pick(&[p[4], p[5], p[6], p[7]]),
-                pick(&[q[0], q[1], q[2], q[3]]),
-                pick(&[q[4], q[5], q[6], q[7]]),
-            ];
-            l0[0] = luma(px[0].0, px[0].1, px[0].2);
-            l0[1] = luma(px[1].0, px[1].1, px[1].2);
-            l1[0] = luma(px[2].0, px[2].1, px[2].2);
-            l1[1] = luma(px[3].0, px[3].1, px[3].2);
-            let (r, g, b) = px.iter().fold((0, 0, 0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2));
-            (*u, *v) = chroma(r, g, b);
+        for ((p, q), (u, v)) in blocks.zip(u_row.iter_mut().zip(v_row.iter_mut())) {
+            let sum = |c: usize| i32::from(p[c]) + i32::from(p[c + 4]) + i32::from(q[c]) + i32::from(q[c + 4]);
+            (*u, *v) = chroma(sum(r), sum(g), sum(b));
         }
     }
 }
@@ -320,6 +314,31 @@ mod tests {
         let mixed = [row.clone(), row].concat();
         let p = c.convert(&raster(&mixed, 2, 2, PixelOrder::Bgra), (2, 2)).expect("convert");
         assert_eq!((p.u(), p.v()), (&[128][..], &[128][..]));
+    }
+
+    #[test]
+    fn every_sample_follows_its_own_pixels() {
+        // Noise, cropped by a pixel and with padded rows, against each sample worked out alone.
+        let (w, h, stride) = (131usize, 23usize, 131 * 4 + 12);
+        let data: Vec<u8> = (0..stride * h).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+        for order in [PixelOrder::Bgra, PixelOrder::Rgba] {
+            let at = |x: usize, y: usize| {
+                let p = &data[y * stride + x * 4..][..3];
+                let (r, b) = if order == PixelOrder::Bgra { (p[2], p[0]) } else { (p[0], p[2]) };
+                [i32::from(r), i32::from(p[1]), i32::from(b)]
+            };
+            let mut c = Converter::new();
+            let p = c.convert(&Raster { data: &data, width: w as u32, height: h as u32, stride, order }, (130, 22)).expect("convert");
+            for (i, &l) in p.y().iter().enumerate() {
+                let [r, g, b] = at(i % 130, i / 130);
+                assert_eq!(i32::from(l), ((47 * r + 157 * g + 16 * b + 128) >> 8) + 16, "luma {i} {order:?}");
+            }
+            for (i, uv) in p.u().iter().zip(p.v()).enumerate() {
+                let (x, y) = (i % 65 * 2, i / 65 * 2);
+                let [r, g, b] = [0, 1, 2].map(|k| at(x, y)[k] + at(x + 1, y)[k] + at(x, y + 1)[k] + at(x + 1, y + 1)[k]);
+                assert_eq!((*uv.0, *uv.1), chroma(r, g, b), "chroma {i} {order:?}");
+            }
+        }
     }
 
     #[test]

@@ -42,8 +42,49 @@ fn one(rgba: &[u8], width: u16, height: u16, quality: u8, interval: Option<u16>)
     let mut encoder = jpeg_encoder::Encoder::new(&mut out, quality);
     // Written in the header. A band is one interval long, so it has no marker inside.
     encoder.set_restart_interval(interval.unwrap_or(0));
-    encoder.encode(rgba, width, height, jpeg_encoder::ColorType::Rgba).map_err(|e| e.to_string())?;
+    encoder.encode_image(Rgba { rgba, width, height }).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// The picture as `jpeg-encoder` reads it. Its own reader converts and pushes one pixel at a time;
+/// a pass over a whole row is a shape the compiler turns into vector code.
+struct Rgba<'a> {
+    rgba: &'a [u8],
+    width: u16,
+    height: u16,
+}
+
+impl jpeg_encoder::ImageBuffer for Rgba<'_> {
+    fn get_jpeg_color_type(&self) -> jpeg_encoder::JpegColorType {
+        jpeg_encoder::JpegColorType::Ycbcr
+    }
+
+    fn width(&self) -> u16 {
+        self.width
+    }
+
+    fn height(&self) -> u16 {
+        self.height
+    }
+
+    fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
+        let w = usize::from(self.width);
+        let row = self.rgba[usize::from(y) * w * 4..][..w * 4].as_chunks::<4>().0;
+        let [luma, cb, cr, _] = buffers;
+        // Rows are added after those already there.
+        let at = luma.len();
+        for plane in [&mut *luma, &mut *cb, &mut *cr] {
+            plane.resize(at + w, 0);
+        }
+        let planes = luma[at..].iter_mut().zip(&mut cb[at..]).zip(&mut cr[at..]);
+        for (p, ((luma, cb), cr)) in row.iter().zip(planes) {
+            // `jpeg_encoder::rgb_to_ycbcr`'s sums, 65,536 to a level.
+            let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+            *luma = ((19595 * r + 38470 * g + 7471 * b + 0x7fff) >> 16) as u8;
+            *cb = ((32768 * b - 11059 * r - 21709 * g + (128 << 16) + 0x7fff) >> 16) as u8;
+            *cr = ((32768 * r - 27439 * g - 5329 * b + (128 << 16) + 0x7fff) >> 16) as u8;
+        }
+    }
 }
 
 /// The bands as one picture `height` rows high: the first one's header with that height, then every
@@ -128,6 +169,34 @@ mod tests {
                 let plain = one(&rgba, width, height, quality, None).expect("plain");
                 assert!(decode(&banded) == decode(&plain), "{w}x{h} q{quality}");
                 assert!(banded.len() < plain.len() + 200, "{} against {}", banded.len(), plain.len());
+            }
+        }
+    }
+
+    #[test]
+    fn the_file_is_the_one_the_encoders_own_reader_makes() {
+        for (w, h) in [(1u16, 1u16), (17, 9), (333, 185)] {
+            let rgba = picture(w.into(), h.into());
+            for quality in [20, 80, 90, 100] {
+                let mut plain = Vec::new();
+                let encoder = jpeg_encoder::Encoder::new(&mut plain, quality);
+                encoder.encode(&rgba, w, h, jpeg_encoder::ColorType::Rgba).expect("plain");
+                assert!(one(&rgba, w, h, quality, None) == Ok(plain), "{w}x{h} q{quality}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_color_converts_as_the_encoder_converts_it() {
+        use jpeg_encoder::ImageBuffer as _;
+        // Every 5th level of red, green and blue, 0 and 255 among them, as one row.
+        let levels = || (0..=255u8).step_by(5);
+        let rgba: Vec<u8> = levels().flat_map(|r| levels().flat_map(move |g| levels().flat_map(move |b| [r, g, b, 9]))).collect();
+        for (i, row) in rgba.chunks(52 * 52 * 4).enumerate() {
+            let mut planes: [Vec<u8>; 4] = Default::default();
+            Rgba { rgba: row, width: 52 * 52, height: 1 }.fill_buffers(0, &mut planes);
+            for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!((planes[0][x], planes[1][x], planes[2][x]), jpeg_encoder::rgb_to_ycbcr(p[0], p[1], p[2]), "row {i}: {p:?}");
             }
         }
     }
