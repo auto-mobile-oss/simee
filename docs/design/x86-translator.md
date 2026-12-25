@@ -231,7 +231,8 @@ With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At an estimated 200 bytes a block, 256 MiB holds 1.3 million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
-  cleared, and it is reused. No flush of everything.
+  cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
+  a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`).
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
   many blocks run once is unknown. More than half running once, with translation over 5% of boot, would change it.
 - Slow paths sit apart from hot code: five bytes for each check, and the return address says which one it was.
@@ -242,8 +243,9 @@ x86 guests don't say when they write code. Each RAM page has a word of 64 bits, 
 block was translated from. A page with any bit set gets no write tag, so writes to it take the slow path:
 
 - **No bit under the write**: store, and go on. Data beside code costs a slow store (estimated 20 to 50 ns), never an invalidation.
-- **A bit under it**: remove every link into the blocks from that line, serialize, then store. A block that wrote its own bytes
-  ends after that instruction.
+- **A bit under it**: remove every link into the blocks from that line, serialize, have every vCPU forget its jump cache and
+  return stack before it next uses them, clear the bit, then store. In that order: a vCPU that finds no bit goes on at once, and
+  must not find the old block in its own tables. A block that wrote its own bytes ends after that instruction.
 
 **The race that matters** is a vCPU storing to a page while another translates from it for the first time. The store may
 have passed its check with the old write tag. So, before the translator reads the first byte of a page:
@@ -565,6 +567,8 @@ impl Cache {
     /// Every store that isn't made through a write tag. Forgets the blocks translated from those bytes.
     pub fn store<T>(&self, at: u64, len: u64, host: &dyn Host, write: impl FnOnce() -> T) -> (T, Removed);
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed;
+    /// Forgets up to `most` blocks of the region that goes next, so that `evict` stops everyone for less time.
+    pub fn retire(&self, most: usize, host: &dyn Host) -> usize;
     pub fn evict(&self, stopped: &Exclusive<'_>, host: &dyn Host) -> Removed;
     /// The guest instruction and flags at a host offset.
     pub fn point(&self, inside: &Inside<'_>, host: u32) -> Option<(Key, Point)>;
