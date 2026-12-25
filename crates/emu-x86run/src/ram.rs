@@ -126,8 +126,19 @@ impl Memory {
                 (4, 0) => into.copy_from_slice(&AtomicU32::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
                 (8, 0) => into.copy_from_slice(&AtomicU64::from_ptr(from.cast()).load(Ordering::Acquire).to_ne_bytes()),
                 _ => {
-                    for (i, b) in into.iter_mut().enumerate() {
-                        *b = AtomicU8::from_ptr(from.add(i)).load(Ordering::Acquire);
+                    // Bytes up to a multiple of 8, words, and bytes.
+                    let (head, rest) = into.split_at_mut(from.align_offset(8).min(into.len()));
+                    let after = from.add(head.len());
+                    let (words, tail) = rest.as_chunks_mut::<8>();
+                    let bytes = |to: &mut [u8], from: *mut u8| {
+                        for (i, b) in to.iter_mut().enumerate() {
+                            *b = AtomicU8::from_ptr(from.add(i)).load(Ordering::Acquire);
+                        }
+                    };
+                    bytes(head, from);
+                    bytes(tail, after.add(8 * words.len()));
+                    for (i, w) in words.iter_mut().enumerate() {
+                        *w = AtomicU64::from_ptr(after.add(8 * i).cast()).load(Ordering::Acquire).to_ne_bytes();
                     }
                 }
             }
@@ -274,9 +285,9 @@ mod tests {
     #[test]
     fn copies_stay_inside_and_swaps_are_exact() {
         let m = memory();
-        let bytes: Vec<u8> = (0..16).collect();
+        let bytes: Vec<u8> = (0..32).collect();
         for at in 0..9u64 {
-            for len in 0..9usize {
+            for len in 0..33usize {
                 assert!(m.write(0x100 + at, &bytes[..len]));
                 let mut back = vec![0xff; len];
                 assert!(m.read(0x100 + at, &mut back));
