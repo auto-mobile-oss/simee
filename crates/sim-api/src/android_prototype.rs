@@ -488,8 +488,9 @@ fn lost(e: &CtrlError) -> String {
 }
 
 /// One request on the device's CtrlProxy connection, for another module's method.
-pub(crate) fn ask(android: &Android, d: &Device, state: &mut State, request: Request) -> Result<Map<String, Value>, String> {
-    exchange(state, &d.info.udid, || connect(android, d), request)
+pub(crate) fn ask(android: &Android, d: &Device, request: Request) -> Result<Map<String, Value>, String> {
+    let shared = device_state(&d.info.udid);
+    exchange(&mut lock(&shared), &d.info.udid, || connect(android, d), request)
         .map(|r| r.body)
         .map_err(|e| e.strip_prefix("prototype: ").unwrap_or(&e).to_owned())
 }

@@ -13,7 +13,8 @@ pub(crate) const IME: &str = "dev.jasonpearson.automobile.ctrlproxy/.ime.CtrlPro
 /// The profile catalog versions this client reads.
 const CATALOG: [u32; 1] = [1];
 
-pub(crate) const STOCK_UNSUPPORTED: &str = "keyboard_profiles has no stock path: the profiles are CtrlProxy's input method's, and adb has no command for them";
+pub(crate) const STOCK_UNSUPPORTED: &str =
+    "keyboard_profiles has no stock path: the profiles are CtrlProxy's input method's, and adb has no command for them";
 
 /// How `type` commits, and the keyboard it imitates meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq)]

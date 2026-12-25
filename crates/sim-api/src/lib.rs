@@ -116,10 +116,10 @@ pub mod frames;
 mod gym_check;
 mod highlight;
 mod host_test;
-mod ime_typing;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
+mod ime_typing;
 mod inspect;
 mod install_check;
 mod install_guard;

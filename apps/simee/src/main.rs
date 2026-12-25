@@ -4384,7 +4384,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
             let mut params = json!({"device": device, "text": text});
-            put(&mut params, [("selector", json!(on)), ("search_ms", json!(search_ms)), ("mode", json!(mode)), ("keyboard_profile", json!(keyboard_profile))]);
+            put(
+                &mut params,
+                [
+                    ("selector", json!(on)),
+                    ("search_ms", json!(search_ms)),
+                    ("mode", json!(mode)),
+                    ("keyboard_profile", json!(keyboard_profile)),
+                ],
+            );
             let said = text_out::summary("type", &params);
             call("type", params)?;
             if let Some(said) = said {

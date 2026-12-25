@@ -222,7 +222,9 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             return_speed: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
-        ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None, mode: None, keyboard_profile: None },
+        ["type", device, text] => {
+            Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None, mode: None, keyboard_profile: None }
+        }
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
@@ -291,7 +293,9 @@ mod tests {
                 )
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
-            Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => format!("type {device} {text} {on:?} {search_ms:?} {mode:?} {keyboard_profile:?}"),
+            Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
+                format!("type {device} {text} {on:?} {search_ms:?} {mode:?} {keyboard_profile:?}")
+            }
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }

@@ -14,7 +14,14 @@ struct Phone {
 
 impl Phone {
     fn new() -> Phone {
-        Phone { current: Some(LATIN.into()), enabled: vec![LATIN.into()], profile: "gboard".into(), field: "old".into(), fails: None, did: vec![] }
+        Phone {
+            current: Some(LATIN.into()),
+            enabled: vec![LATIN.into()],
+            profile: "gboard".into(),
+            field: "old".into(),
+            fails: None,
+            did: vec![],
+        }
     }
     fn note(&mut self, what: String) -> Result<(), String> {
         let bad = self.fails.is_some_and(|f| what.starts_with(f));
@@ -51,9 +58,14 @@ impl Keyboard for Phone {
             }
             "request_commit_text" => {
                 assert!(self.current.as_deref().is_some_and(is_ours), "typed through another keyboard");
-                let (text, delivery) = (f["text"].as_str().expect("text").to_owned(), f["delivery"].as_str().unwrap_or("commit").to_owned());
+                let (text, delivery) =
+                    (f["text"].as_str().expect("text").to_owned(), f["delivery"].as_str().unwrap_or("commit").to_owned());
                 self.note(format!("{delivery} {text} as {}", self.profile))?;
-                if delivery == "clearField" { self.field.clear() } else { self.field.push_str(&text) }
+                if delivery == "clearField" {
+                    self.field.clear()
+                } else {
+                    self.field.push_str(&text)
+                }
                 json!({})
             }
             other => return Err(format!("unexpected {other}")),
@@ -78,8 +90,16 @@ fn text_is_committed_and_the_users_keyboard_comes_back() {
     assert_eq!(v, json!({"mode": "ime", "keyboard_profile": "samsung"}));
     assert_eq!((d.field.as_str(), d.current.as_deref(), d.profile.as_str()), ("héllo 日本 👍", Some(LATIN), "gboard"));
     assert_eq!(d.enabled, [LATIN]);
-    let mut want = vec![format!("enable {IME}"), format!("set {IME}"), "profile samsung".into(), "clearField  as samsung".into(),
-        "commit héllo 日本 👍 as samsung".into(), "profile gboard".into(), format!("set {LATIN}"), format!("disable {IME}")];
+    let mut want = vec![
+        format!("enable {IME}"),
+        format!("set {IME}"),
+        "profile samsung".into(),
+        "clearField  as samsung".into(),
+        "commit héllo 日本 👍 as samsung".into(),
+        "profile gboard".into(),
+        format!("set {LATIN}"),
+        format!("disable {IME}"),
+    ];
     assert_eq!(d.did, want);
 
     let mut d = Phone { current: Some(IME.into()), enabled: vec![LATIN.into(), IME.into()], ..Phone::new() };
@@ -125,7 +145,11 @@ fn a_request_that_cannot_be_typed_is_refused() {
 fn profiles_are_listed_and_one_is_set() {
     let mut d = Phone::new();
     let v = profiles(&mut d, None).expect("lists");
-    assert_eq!((v["active"].as_str(), v["profiles"][0]["name"].as_str(), v["profiles"][0]["behavior"]["compose_words"].as_bool()), (Some("gboard"), Some("Gboard"), Some(true)), "{v}");
+    assert_eq!(
+        (v["active"].as_str(), v["profiles"][0]["name"].as_str(), v["profiles"][0]["behavior"]["compose_words"].as_bool()),
+        (Some("gboard"), Some("Gboard"), Some(true)),
+        "{v}"
+    );
     let v = profiles(&mut d, Some("direct")).expect("sets");
     assert_eq!((v["active"].as_str(), v["previous"].as_str()), (Some("direct"), Some("gboard")), "{v}");
 }
