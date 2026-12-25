@@ -8,8 +8,8 @@ use emu_x86cpu::{CpuState, Exception, rflags, seg};
 use emu_x86dec::{Form, Insn, Op, Operand};
 
 use crate::access::{
-    RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, Stack, address, finish, get, load, low, mask, read, segment, set, set_low, sign_extend,
-    size_of, store,
+    RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, Stack, address, finish, first, get, load, low, mask, pair, read, segment, set, set_low,
+    sign_extend, size_of, store,
 };
 use crate::{Env, Ran};
 
@@ -20,11 +20,11 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         Op::Pop => return pop(s, env, insn),
         Op::Lea => lea(s, insn),
         Op::Movzx | Op::Movnti => {
-            let (to, from) = two(insn);
+            let (to, from) = pair(insn);
             load(s, env, &from).and_then(|value| store(s, env, &to, value))
         }
         Op::Movsx | Op::Movsxd => {
-            let (to, from) = two(insn);
+            let (to, from) = pair(insn);
             load(s, env, &from).and_then(|value| store(s, env, &to, sign_extend(value, size_of(&from))))
         }
         // CET's endbr32 and endbr64 decode as these: the guest isn't offered CET.
@@ -33,7 +33,7 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 | Op::Prefetchw => Ok(()),
         // Checked as a load of one byte is (SDM 2A, CLFLUSH).
         Op::Clflush => {
-            let mem = one(insn);
+            let mem = first(insn);
             load_byte(s, env, &mem)
         }
         Op::Lfence | Op::Mfence | Op::Sfence => {
@@ -47,7 +47,7 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
         Op::Cdq => spread(s, 4),
         Op::Cqo => spread(s, 8),
         Op::Bswap => {
-            if let Operand::Reg(r) = one(insn) {
+            if let Operand::Reg(r) = first(insn) {
                 let value = get(s, r);
                 match r.size() {
                     4 => set(s, r, (value as u32).swap_bytes().into()),
@@ -58,7 +58,7 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
             }
             Ok(())
         }
-        Op::Xlatb => load(s, env, &one(insn)).map(|value| set_low(s, RAX, 1, value)),
+        Op::Xlatb => load(s, env, &first(insn)).map(|value| set_low(s, RAX, 1, value)),
         Op::Pusha => push_all(s, env, 2),
         Op::Pushad => push_all(s, env, 4),
         Op::Popa => pop_all(s, env, 2),
@@ -76,18 +76,8 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
     finish(s, insn, ran)
 }
 
-/// The first operand of an instruction that has one.
-fn one(insn: &Insn) -> Operand {
-    insn.operand(0).unwrap_or_else(|| unreachable!("{:?} has an operand", insn.form()))
-}
-
-/// The first two operands of an instruction that has them: destination and source.
-fn two(insn: &Insn) -> (Operand, Operand) {
-    insn.operand(0).zip(insn.operand(1)).unwrap_or_else(|| unreachable!("{:?} has two operands", insn.form()))
-}
-
 fn mov<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
-    let (to, from) = two(insn);
+    let (to, from) = pair(insn);
     if matches!(to, Operand::Reg(r) if !r.is_gpr()) {
         return None;
     }
@@ -100,7 +90,7 @@ fn mov<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
 }
 
 fn lea(s: &mut CpuState, insn: &Insn) -> Result<(), Exception> {
-    if let (Operand::Reg(to), Operand::Mem(mem)) = two(insn) {
+    if let (Operand::Reg(to), Operand::Mem(mem)) = pair(insn) {
         let (_, offset) = address(s, &mem);
         set(s, to, offset);
     }
@@ -130,7 +120,7 @@ fn spread(s: &mut CpuState, size: usize) -> Result<(), Exception> {
 }
 
 fn push<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let operand = one(insn);
+    let operand = first(insn);
     let mut stack = Stack::of(s);
     match operand {
         Operand::Reg(r) if let Some(n) = segment(r) => {
@@ -163,7 +153,7 @@ fn push<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Except
 }
 
 fn pop<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
-    let to = one(insn);
+    let to = first(insn);
     if matches!(to, Operand::Reg(r) if !r.is_gpr()) {
         return None;
     }
@@ -238,7 +228,7 @@ fn pop_flags<E: Env>(s: &mut CpuState, env: &mut E, size: usize) -> Result<(), E
 
 /// ENTER (SDM 2A; APM 3, whose text says that RBP is written by operand size and RSP by the stack's).
 fn enter<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (Operand::Imm(room), Operand::Imm(level)) = two(insn) else { unreachable!("ENTER takes two immediates") };
+    let (Operand::Imm(room), Operand::Imm(level)) = pair(insn) else { unreachable!("ENTER takes two immediates") };
     let level = level & 31;
     let size = match insn.form() {
         Form::Enterw_imm16_imm8 => 2,

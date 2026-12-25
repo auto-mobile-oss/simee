@@ -5,7 +5,9 @@
 use emu_x86cpu::{CpuState, Exception, rflags, vector};
 use emu_x86dec::{Form, Insn, Op, Operand};
 
-use crate::access::{RCX, Stack, address, finish, load, low, mask, modify, near, next_rip, read, set_low, sign_extend, size_of, store};
+use crate::access::{
+    RCX, Stack, address, finish, first, load, low, mask, modify, near, next_rip, read, set_low, sign_extend, size_of, store,
+};
 use crate::{Env, Ran, Step};
 
 use rflags::{CF, OF, PF, SF, ZF};
@@ -66,10 +68,6 @@ fn holds(op: Op, flags: u64) -> bool {
         Jg | Setg | Cmovg => !less && !on(ZF),
         _ => unreachable!("{op:?} has no condition"),
     }
-}
-
-fn first(insn: &Insn) -> Operand {
-    insn.operand(0).unwrap_or_else(|| unreachable!("{:?} has an operand", insn.form()))
 }
 
 fn go(s: &mut CpuState, to: u64) -> Step {

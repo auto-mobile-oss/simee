@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, seg};
 use emu_x86dec::{Insn, Mode, Model, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use simee_emu_x86interp::{By, Env, Flush, Step, step};
 
 /// 64 KiB of memory, checked and nothing else: what is left is the interpreter's own time.
 struct Flat(Vec<u8>);

@@ -240,6 +240,16 @@ pub(crate) fn update<E: Env>(
     }
 }
 
+/// The first operand, of an instruction that has one.
+pub(crate) fn first(insn: &Insn) -> Operand {
+    insn.operand(0).unwrap_or_else(|| unreachable!("{:?} has an operand", insn.form()))
+}
+
+/// The first two operands, of an instruction that has them: the destination comes first.
+pub(crate) fn pair(insn: &Insn) -> (Operand, Operand) {
+    insn.operand(0).zip(insn.operand(1)).unwrap_or_else(|| unreachable!("{:?} has two operands", insn.form()))
+}
+
 /// An operand's size in bytes. An immediate is as wide as the instruction made it.
 pub(crate) fn size_of(operand: &Operand) -> usize {
     match operand {

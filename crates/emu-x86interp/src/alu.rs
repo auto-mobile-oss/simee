@@ -7,7 +7,7 @@ use emu_x86cpu::{CpuState, Exception, rflags};
 use emu_x86dec::{Insn, Op, Operand};
 
 use crate::access::{
-    RAX, RDX, address, finish, get, load, low, mask, modify, read, set, set_low, sign_bit, sign_extend, size_of, store, update,
+    RAX, RDX, address, finish, first, get, load, low, mask, modify, pair, read, set, set_low, sign_bit, sign_extend, size_of, store, update,
 };
 use crate::{Env, Ran};
 
@@ -114,15 +114,6 @@ fn compute(op: Op, a: u64, b: u64, size: usize, old: u64) -> Outcome {
     }
 }
 
-/// The operands of an instruction with two or more.
-fn operands(insn: &Insn) -> (Operand, Operand) {
-    insn.operand(0).zip(insn.operand(1)).unwrap_or_else(|| unreachable!("{:?} has two operands", insn.form()))
-}
-
-fn first(insn: &Insn) -> Operand {
-    insn.operand(0).unwrap_or_else(|| unreachable!("{:?} has an operand", insn.form()))
-}
-
 /// Replaces `to` with what `f` makes of it and the flags; `None` changes neither.
 fn replace<E: Env>(
     s: &mut CpuState,
@@ -142,14 +133,14 @@ fn replace<E: Env>(
 }
 
 fn two_operands<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, from) = operands(insn);
+    let (to, from) = pair(insn);
     let (op, size) = (insn.op(), size_of(&to));
     let b = load(s, env, &from)?;
     replace(s, env, &to, insn.lock(), |a, old| Some(compute(op, a, b, size, old)))
 }
 
 fn compare<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (left, right) = operands(insn);
+    let (left, right) = pair(insn);
     // One of them at most is memory.
     let (a, b) = (load(s, env, &left)?, load(s, env, &right)?);
     let (_, flags) = compute(insn.op(), a, b, size_of(&left), s.rflags);
@@ -178,7 +169,7 @@ pub(crate) const fn masked_count(count: u64, size: usize) -> u32 {
 }
 
 fn shift_or_rotate<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, by) = operands(insn);
+    let (to, by) = pair(insn);
     let (op, size) = (insn.op(), size_of(&to));
     let count = masked_count(load(s, env, &by)?, size);
     replace(s, env, &to, insn.lock(), |a, old| (count != 0).then(|| shift(op, a, count, size, old)))
@@ -239,7 +230,7 @@ const fn rotate_left(value: u128, count: u32, bits: u32) -> u128 {
 
 /// SHLD and SHRD. A 16-bit operand with a count above 16 has an undefined result: it is left alone.
 fn double_shift<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, from) = operands(insn);
+    let (to, from) = pair(insn);
     let by = insn.operand(2).unwrap_or(Operand::Imm(0));
     let size = size_of(&to);
     let bits = size as u32 * 8;
@@ -296,7 +287,7 @@ fn set_product(s: &mut CpuState, size: usize, lower: u64, upper: u64) {
 
 /// IMUL with two or three operands: the product cut to the operand size.
 fn multiply<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, left) = operands(insn);
+    let (to, left) = pair(insn);
     let right = insn.operand(2).unwrap_or(to);
     let (a, b) = (load(s, env, &left)?, load(s, env, &right)?);
     let (product, more) = signed_product(a, b, size_of(&to));
@@ -340,7 +331,7 @@ fn divide<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exce
 /// BT, BTS, BTR and BTC. A register's bit number reaches outside a memory operand, either way; an
 /// immediate's doesn't (SDM 2A, BT, and 3.1.1.9, `Bit(BitBase, BitOffset)`).
 fn bit_test<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, by) = operands(insn);
+    let (to, by) = pair(insn);
     let size = size_of(&to);
     let bits = size as u64 * 8;
     let number = load(s, env, &by)?;
@@ -383,7 +374,7 @@ fn bit_test<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
 
 /// BSF and BSR. The destination is undefined for a source of 0: it is left alone, which is what APM 3 says it is.
 fn bit_scan<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, from) = operands(insn);
+    let (to, from) = pair(insn);
     let value = load(s, env, &from)?;
     if value != 0 {
         let found = if insn.op() == Op::Bsf { value.trailing_zeros() } else { 63 - value.leading_zeros() };
@@ -393,7 +384,7 @@ fn bit_scan<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
 }
 
 fn popcnt<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, from) = operands(insn);
+    let (to, from) = pair(insn);
     let value = load(s, env, &from)?;
     store(s, env, &to, value.count_ones().into())?;
     put(s, ARITHMETIC, when(ZF, value == 0))
@@ -417,7 +408,7 @@ const CRC: [u32; 256] = {
 };
 
 fn crc32<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, from) = operands(insn);
+    let (to, from) = pair(insn);
     let value = load(s, env, &from)?;
     if let Operand::Reg(r) = to {
         let bytes = &value.to_le_bytes()[..size_of(&from)];

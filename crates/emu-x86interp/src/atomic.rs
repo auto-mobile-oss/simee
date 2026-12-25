@@ -6,7 +6,7 @@
 use emu_x86cpu::{CpuState, Exception, rflags};
 use emu_x86dec::{Insn, Op, Operand};
 
-use crate::access::{RAX, RBX, RCX, RDX, address, finish, linear, load, low, mask, modify, set_low, size_of, store, update};
+use crate::access::{RAX, RBX, RCX, RDX, address, finish, linear, load, low, mask, modify, pair, set_low, size_of, store, update};
 use crate::{Env, Ran, alu};
 
 pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
@@ -20,14 +20,10 @@ pub(crate) fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Ran {
     finish(s, insn, ran)
 }
 
-fn operands(insn: &Insn) -> (Operand, Operand) {
-    insn.operand(0).zip(insn.operand(1)).unwrap_or_else(|| unreachable!("{:?} has two operands", insn.form()))
-}
-
 /// Memory is swapped atomically with or without the prefix (SDM 11.1.2.1).
 fn exchange<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
     // The one that may be memory comes first, whichever way round the form names them.
-    let (a, b) = operands(insn);
+    let (a, b) = pair(insn);
     let (memory, register) = if matches!(b, Operand::Mem(_)) { (b, a) } else { (a, b) };
     let new = load(s, env, &register)?;
     let mut old = 0;
@@ -40,7 +36,7 @@ fn exchange<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Ex
 
 /// The register gets the old value first, so that `xadd rax, rax` leaves the sum (SDM 2B, XADD).
 fn exchange_add<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, register) = operands(insn);
+    let (to, register) = pair(insn);
     let size = size_of(&to);
     let more = load(s, env, &register)?;
     let (mut old, mut sum) = (0, (0, 0));
@@ -65,7 +61,7 @@ fn exchange_add<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<()
 /// writes back what it read; here nothing is written, which only a device could tell, but the access
 /// faults as a write.
 fn compare_exchange<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<(), Exception> {
-    let (to, from) = operands(insn);
+    let (to, from) = pair(insn);
     let size = size_of(&to);
     let expected = low(s, RAX, size);
     let new = load(s, env, &from)?;
