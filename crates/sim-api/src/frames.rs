@@ -554,7 +554,7 @@ mod tests {
     /// so its charts stayed empty there (#4022).
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_pass_reads_the_processs_device_set() {
+    fn a_pass_reads_the_device_set_of_its_process() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen = asked.clone();
         let mut s = Session {
