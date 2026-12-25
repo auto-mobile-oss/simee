@@ -61,8 +61,14 @@ for machine in "$@"; do
   esac
   pid=$!
   until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
-    kill -0 "$pid" 2>/dev/null || { tail -50 "$dir/host.log"; fail "$name exited before the boot completed"; }
-    [ $(($(date +%s%3N) - start)) -lt 240000 ] || { tail -50 "$dir/host.log"; fail "$name: no boot in 240 s"; }
+    kill -0 "$pid" 2>/dev/null || {
+      tail -50 "$dir/host.log"
+      fail "$name exited before the boot completed"
+    }
+    [ $(($(date +%s%3N) - start)) -lt 240000 ] || {
+      tail -50 "$dir/host.log"
+      fail "$name: no boot in 240 s"
+    }
     sleep 0.5
   done
   echo "boot completed after $(($(date +%s%3N) - start)) ms"
@@ -80,7 +86,10 @@ for machine in "$@"; do
   clocks >>"$dir/drift"
   awk 'NR == 1 { h = $1; u = $2; w = $3 } END { printf "over %.1f s the guest'"'"'s uptime gained %d ms and its wall clock %d ms (read within %d ms)\n", ($1 - h) / 1000, $2 - u - ($1 - h), $3 - w - ($1 - h), $4 }' "$dir/drift" | tee "$dir/drift.txt"
   kill -INT "$pid"
-  for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+  for _ in $(seq 1 100); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
+  done
   kill -KILL "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   pid=

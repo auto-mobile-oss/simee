@@ -26,7 +26,7 @@ KERNEL_TROUBLE = re.compile(r"\b(error|errors|fail|failed|warning|bug|unable|tim
 # Android's own userspace, which logs to the kernel's buffer too.
 USERSPACE = re.compile(
     r"^(init|ueventd|servicemanager|hwservicemanager|vndservicemanager|selinux|SELinux|libprocessgroup|audit|type=|\w*BpfLoad"
-    r"|binder|apexd|vold|logd|lmkd|healthd|linkerconfig|btf|capability|netd|bpfloader|storaged|update_verifier)"
+    r"|binder|apexd|vold|logd|lmkd|healthd|linkerconfig|btf|capability|netd|bpfloader|update_verifier)"
 )
 
 
