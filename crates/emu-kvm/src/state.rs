@@ -14,7 +14,7 @@ use crate::{Error, Result, Segment, Table, Vcpu, kvm_err};
 /// Everything an instruction can read or change in a vCPU, but for the local APIC and the extended
 /// (AVX and later) registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AllRegisters {
+pub struct Registers {
     /// In encoding order: rax rcx rdx rbx rsp rbp rsi rdi r8 to r15.
     pub gpr: [u64; 16],
     pub rip: u64,
@@ -39,7 +39,7 @@ pub struct AllRegisters {
     pub msrs: [u64; MSRS.len()],
 }
 
-/// The MSRs in [`AllRegisters`]: STAR, LSTAR, CSTAR, FMASK, KERNEL_GS_BASE, SYSENTER_CS, SYSENTER_ESP,
+/// The MSRs in [`Registers`]: STAR, LSTAR, CSTAR, FMASK, KERNEL_GS_BASE, SYSENTER_CS, SYSENTER_ESP,
 /// SYSENTER_EIP and PAT.
 pub const MSRS: [u32; 9] = [0xc000_0081, 0xc000_0082, 0xc000_0083, 0xc000_0084, 0xc000_0102, 0x174, 0x175, 0x176, 0x277];
 
@@ -180,7 +180,8 @@ impl Vcpu {
         self.fd.set_cpuid2(&list).map_err(kvm_err("KVM_SET_CPUID2"))
     }
 
-    pub fn all_registers(&self) -> Result<AllRegisters> {
+    /// Every register, whatever the vCPU is doing: for one that runs a test, not a guest's own.
+    pub fn all_registers(&self) -> Result<Registers> {
         let r = self.fd.get_regs().map_err(kvm_err("KVM_GET_REGS"))?;
         let s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
         let d = self.fd.get_debug_regs().map_err(kvm_err("KVM_GET_DEBUGREGS"))?;
@@ -192,7 +193,7 @@ impl Vcpu {
         }
         let mut msrs = [0; MSRS.len()];
         msrs.iter_mut().zip(list.as_slice()).for_each(|(to, from)| *to = from.data);
-        Ok(AllRegisters {
+        Ok(Registers {
             gpr: [r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15],
             rip: r.rip,
             rflags: r.rflags,
@@ -218,7 +219,7 @@ impl Vcpu {
     ///
     /// After an exit that KVM completes on the next run (a port or device access), call
     /// [`Vcpu::complete`] first: the completion would otherwise land in the new state.
-    pub fn set_all_registers(&self, r: &AllRegisters) -> Result<()> {
+    pub fn set_registers(&self, r: &Registers) -> Result<()> {
         let mut s = self.fd.get_sregs().map_err(kvm_err("KVM_GET_SREGS"))?;
         [s.es, s.cs, s.ss, s.ds, s.fs, s.gs] = r.seg.map(to_kvm);
         (s.ldt, s.tr) = (to_kvm(r.ldt), to_kvm(r.tr));

@@ -402,22 +402,25 @@ fn a_tag_set_late_is_not_forgotten() {
     assert!(!tag.load(Relaxed), "a store through it would go unseen");
 }
 
-/// The page's marks go while a translation still waits, and a vCPU gets a tag again.
+/// The page's marks go while a translation waits, a vCPU gets a tag again, and a second translation waits for that. The
+/// end of the first one's wait says nothing about the new tag.
 #[test]
-fn a_tag_set_during_a_wait_is_not_forgotten() {
+fn a_wait_from_before_a_new_tag_does_not_settle_the_page() {
     let r = Rig::new(1 << 16);
     let tag = &r.m.tags[1][1];
+    let translate = |lines| r.cache.watch(0x1000, lines).clear(&r.cache, &r.grace, None, &r.m).done(&r.cache);
     assert!(r.cache.allow_writes(0x1000, || ()));
     let inside = r.grace.enter(1).expect("nobody stops it");
-    let Err(first) = r.cache.watch(0x1000, 1).clear(&r.cache, &r.grace, Some(0), &r.m).done(&r.cache) else {
-        panic!("vCPU 1 may have a store on its way")
-    };
+    let Err(first) = translate(1) else { panic!("vCPU 1 may have a store on its way") };
     let _ = r.cache.store(0x1000, 1, &r.m, || ());
+    inside.point();
     assert!(r.cache.allow_writes(0x1000, || tag.store(true, Relaxed)), "nothing there is code");
-    drop(inside);
+    let Err(second) = translate(2) else { panic!("vCPU 1 may have a store on its way, with its new tag") };
+    assert!(!tag.load(Relaxed));
     assert!(first.done(&r.cache).is_ok());
-    let _source = r.source(0x1000, 1);
-    assert!(!tag.load(Relaxed), "a store through it would go unseen");
+    assert!(translate(4).is_err(), "the store may still be on its way");
+    inside.point();
+    assert!(second.done(&r.cache).is_ok() && translate(8).is_ok());
 }
 
 /// Runs `a(i)` and `b(i)` at the same moment on two threads, for each round `i`. What they return beside the answer is
