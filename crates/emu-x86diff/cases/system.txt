@@ -84,6 +84,13 @@
 # the same for lldt and ltr of one in the gdt from 32-bit code
 32 kernel code=0f00d190 rcx=a8
 32 kernel code=0f00d190 rcx=0
+# iretq and retfq to 32-bit code, with something in the offset's upper half
+64 user code=48cf rsp=5000 mem=5000:80110000010000002300000000000000020200000000000000580000000000002b00000000000000
+64 user code=48cb rsp=5000 mem=5000:80110000010000002300000000000000
+# iretq with every flag, which once hung
+64 user code=4fcf rsp=4227 mem=4227:8a100000000000003300000000000000160a000000000000f98f0000000000002b00000000000000 mem=4238:811f3dd66a00
+# iretq at the end of a page: whether it reads more than a selector
+64 user code=48cf rsp=6fde mem=6fde:80110000000000003300000000000000020200000000000000580000000000002b00
 # selectors past the edge of a table whose limit is ffff: lar, lsl
 64 kernel code=0f02c190 rcx=a8
 64 kernel code=0f02c190 rcx=b8
