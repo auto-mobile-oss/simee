@@ -57,6 +57,10 @@ pub struct ObserveArgs {
     /// Only containers, named nodes and controls, with fewer fields.
     #[arg(long)]
     pub overview: bool,
+    /// Also this many of the likeliest actions on the screen (1 to 50), best first, each with the
+    /// method and parameters that do it.
+    #[arg(long)]
+    pub suggest: Option<u32>,
 }
 
 fn focus_arg(s: &str) -> Result<Value, String> {
@@ -304,6 +308,9 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
         if let Some(part) = part {
             params["scope"][key] = part;
         }
+    }
+    if let Some(n) = a.suggest {
+        params["suggest"] = json!(n);
     }
     let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
@@ -719,6 +726,9 @@ mod tests {
             s.calls.pop().expect("a call").1["scope"],
             json!({"focus": true, "region": {"x": 0, "y": 10, "width": 20, "height": 30}, "overview": true})
         );
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--suggest", "5"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "suggest": 5}));
         let mut s = Script::new(vec![Ok(whole(1))]);
         s.run(&["observe", "UDID", "--automation", "assert"]).expect("observe");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}));

@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb, procs::ExecLimits};
-use sim_core::fault::{self, Argv, Fault, Flag, Kind, PackageRecord, Profile, Record, Target};
+use sim_core::fault::{self, Argv, Fault, Flag, Kind, PackageRecord, Record, Target};
+use sim_core::kill_profile::{self, Profile};
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -45,19 +46,32 @@ impl Shell for Adb {
     }
 }
 
+/// Where a device's record of what simee changed is.
+pub(crate) fn record_path(d: &Device) -> Option<PathBuf> {
+    d.state_dir().map(|dir| dir.join(RECORD_FILE))
+}
+
 /// Dispatches `fault` and `fault_state`.
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
-    let record = d.state_dir().map(|dir| dir.join(RECORD_FILE));
+    let record = record_path(d);
     // Parameters are checked before adb is looked for: a bad call says so on a stopped device too.
     let plan = match method {
         "fault" => Some(parse(p)?),
         "fault_state" => None,
         other => return Err(format!("`{other}` isn't a fault method")),
     };
+    let profiles = opt_bool(p, "profiles")?.unwrap_or(false);
     let adb = d.adb(android)?;
     match plan {
         Some(plan) => apply(&adb, record.as_deref(), &plan),
-        None => state(&adb, record.as_deref()),
+        None => {
+            let mut out = state(&adb, record.as_deref())?;
+            if profiles {
+                out["profiles"] = crate::kill_profile::catalog();
+                out["not_reproduced"] = json!(kill_profile::NOT_REPRODUCED);
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -215,10 +229,10 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
         }
         Kind::KillProfile => {
             let id = need_str(p, "profile").map_err(|_| {
-                let ids: Vec<&str> = fault::PROFILES.iter().map(|p| p.id).collect();
+                let ids: Vec<&str> = kill_profile::PROFILES.iter().map(|p| p.id).collect();
                 format!("`fault` kill_profile needs `profile` ({})", ids.join(", "))
             })?;
-            Plan::Profile { profile: fault::profile(id)?, package: package()?, on }
+            Plan::Profile { profile: kill_profile::profile(id)?, package: package()?, on }
         }
         Kind::TrimMemory | Kind::Kill | Kind::Reset if !on => {
             return Err(format!("`fault` {name} acts once: there is nothing to turn off (`reset` clears every fault)"));
@@ -243,7 +257,7 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
 }
 
 /// Runs one command; output that exited non-zero or reads as a refusal is an error naming it.
-fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {
+pub(crate) fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {
     let line = argv.join(" ");
     let (out, code) = sh.run(argv)?;
     ran.push(line.clone());
@@ -271,7 +285,7 @@ fn run_all(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), 
 
 /// The record, or an empty one; one that can't be read is an error, never taken for empty (a
 /// write would lose the buckets to put back).
-fn read_record(path: Option<&Path>) -> Result<Record, String> {
+pub(crate) fn read_record(path: Option<&Path>) -> Result<Record, String> {
     let Some(path) = path else { return Ok(Record::default()) };
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} can't be read: {e}; remove it to start over", path.display())),
@@ -281,7 +295,7 @@ fn read_record(path: Option<&Path>) -> Result<Record, String> {
 }
 
 /// Writes the record whole (a temporary file renamed over it); an empty one removes the file.
-fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
+pub(crate) fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
     let Some(path) = path else {
         return match record.is_empty() {
             true => Ok(()),
@@ -308,7 +322,7 @@ fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
 }
 
 /// What the device has now, for the apps in `record`.
-fn read_state(sh: &impl Shell, record: &Record) -> Result<fault::State, String> {
+pub(crate) fn read_state(sh: &impl Shell, record: &Record) -> Result<fault::State, String> {
     let script = fault::state_script(record);
     let (out, _) = sh.run(&["sh".to_owned(), "-c".to_owned(), script])?;
     Ok(fault::parse_state(&out, record))
@@ -322,7 +336,7 @@ pub(crate) fn state(sh: &impl Shell, record: Option<&Path>) -> Result<Value, Str
 
 /// The lock one device's record is read, changed and written under: two `fault` calls on one
 /// device at once take turns, so neither writes over the other's entry.
-fn record_lock(path: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn record_lock(path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: Mutex<Option<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     locks.get_or_insert_with(Default::default).entry(path.to_owned()).or_default().clone()
@@ -331,7 +345,7 @@ fn record_lock(path: &Path) -> Arc<Mutex<()>> {
 /// `fault`: the plan's commands, then the state they left.
 pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) -> Result<Value, String> {
     if let Plan::Profile { profile, package, on } = plan {
-        return apply_profile(sh, record_path, profile, package, *on);
+        return crate::kill_profile::run_profile(sh, record_path, profile, package, *on);
     }
     let lock = record_path.map(record_lock);
     let _held = lock.as_ref().map(|l| l.lock().unwrap_or_else(PoisonError::into_inner));
@@ -537,7 +551,7 @@ fn restored(sh: &impl Shell, system: fault::System) -> Result<bool, String> {
     Ok(match system {
         fault::System::Selinux => fault::parse_selinux(&sh.run(&fault::getenforce())?.0).as_deref() == Some("enforcing"),
         fault::System::ReadonlyData => fault::parse_data_readonly(&sh.run(&fault::data_mount())?.0) == Some(false),
-        fault::System::MemoryPressure => false,
+        fault::System::MemoryPressure | fault::System::Unplugged | fault::System::ScreenOff => false,
     })
 }
 
@@ -695,44 +709,6 @@ fn confirm_flag(
     }
 }
 
-/// `fault {kind: kill_profile}`: each step of the profile as its own call (each takes the record
-/// lock in turn), stopping at the first that fails.
-fn apply_profile(sh: &impl Shell, record_path: Option<&Path>, profile: &Profile, package: &str, on: bool) -> Result<Value, String> {
-    let mut ran = Vec::new();
-    let mut steps = Vec::new();
-    let mut results = Vec::new();
-    for step in profile.steps_for(on) {
-        let plan = match step.kind {
-            Kind::Doze => Plan::Doze(on),
-            Kind::StandbyBucket => {
-                let bucket = step.value.filter(|_| on).map(fault::bucket).transpose()?;
-                Plan::StandbyBucket { package: package.to_owned(), bucket }
-            }
-            Kind::Hibernate => Plan::Hibernate { package: package.to_owned(), on },
-            Kind::Kill => Plan::Kill { package: package.to_owned() },
-            other => return Err(format!("profile `{}` names `{}`, which a profile can't run", profile.id, other.name())),
-        };
-        let done = apply(sh, record_path, &plan).map_err(|e| format!("kill profile `{}`, step {}: {e}", profile.id, step.kind.name()))?;
-        if plan_is_bucket(&plan) {
-            let keep = |k: &str| done.get(k).filter(|v| !v.is_null()).map(|v| (k.to_owned(), v.clone()));
-            results.push(json!(["bucket", "requested", "note"].into_iter().filter_map(keep).collect::<serde_json::Map<_, _>>()));
-        } else {
-            results.push(json!({}));
-        }
-        ran.extend(done["commands"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)));
-        steps.push(step.kind.name());
-    }
-    let record = read_record(record_path)?;
-    let state = serde_json::to_value(read_state(sh, &record)?).map_err(|e| e.to_string())?;
-    Ok(
-        json!({"kind": "kill_profile", "profile": profile.id, "on": on, "steps": steps, "results": results, "commands": ran, "state": state}),
-    )
-}
-
-fn plan_is_bucket(plan: &Plan) -> bool {
-    matches!(plan, Plan::StandbyBucket { bucket: Some(_), .. })
-}
-
 /// `am kill` ends only background processes and exits 0 for a foreground one: an app still running
 /// after it (given a moment to die) is an error that says why, not a success that did nothing.
 fn survivor(sh: &impl Shell, package: &str, ran: &mut Vec<String>) -> Result<(), String> {
@@ -850,6 +826,9 @@ mod tests {
     fn quiet(line: &str) -> (String, i32) {
         if line.starts_with("sh -c") {
             return ("@simee:doze\n  mForceIdle=false\n@simee:low_power\n0\n".into(), 0);
+        }
+        if line.starts_with("dumpsys package ") {
+            return ("  Package [com.example.app] (1):\n".into(), 0);
         }
         (String::new(), 0)
     }
@@ -1304,7 +1283,7 @@ esac"#;
                 ),
                 0,
             ),
-            _ => (String::new(), 0),
+            l => quiet(l),
         })
     }
 
@@ -1543,7 +1522,7 @@ esac"#;
         let out = apply(&sh, Some(&path), &hib).expect("on");
         assert_eq!(
             (out["kind"].clone(), out["profile"].clone(), out["steps"].clone()),
-            (json!("kill_profile"), json!("samsung-auto-disable"), json!(["hibernate"]))
+            (json!("kill_profile"), json!("samsung-auto-disable"), json!(["permissions_revoke", "hibernate"]))
         );
         assert!(read_record(Some(&path)).expect("record").packages[0].hibernated);
         let off = parse(&json!({"kind": "kill_profile", "profile": "samsung-auto-disable", "bundle_id": "com.example.app", "on": false}))

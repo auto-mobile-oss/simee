@@ -5,7 +5,7 @@
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
 #![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,6 +47,8 @@ pub struct ConsoleInfo {
     pub audio_tee: Option<Arc<emu_vmm::audio::tee::Tee>>,
     /// What the guest's microphone hears (`audio mic`, #2520).
     pub mic: Arc<emu_vmm::audio::mic::Mic>,
+    /// The simulated BLE peripheral in the guest's radio range (`ble`, #2524).
+    pub ble: Arc<emu_vmm::bt::ble::Ble>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
     /// The virtio-balloon's handle (`-balloon`), for `memory`.
@@ -870,6 +872,7 @@ const HELP: &[(&str, &str)] = &[
         "audio",
         "capture what the guest plays: capture start|stop|status, tee start|stop|status; feed its microphone: mic off|silence|tone|file|status (simee)",
     ),
+    ("ble", "a simulated BLE peripheral in the guest's radio range: start|set|status|stop (simee)"),
     ("ping", "check if the emulator is alive"),
     ("sensor", "manage emulator sensors"),
     ("screenshot", "take a screenshot of the display"),
@@ -1132,7 +1135,7 @@ impl Slots {
             let at =
                 held.iter().position(|h| !h.authed.load(Ordering::Acquire) && now.saturating_duration_since(h.since) >= limits.grace)?;
             // Its thread ends on the closed socket; its own release then finds nothing to remove.
-            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+            emu_vmm::end_connection(&held.remove(at).sock);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let authed = Arc::new(AtomicBool::new(false));
@@ -1318,6 +1321,11 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "clock" => clock(&info.clock, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
+        // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
+        "ble" => match sim_core::ble_console::Command::parse(&words[1..]).and_then(|c| info.ble.run(c)) {
+            Ok(status) => format!("{}\r\nOK", status.line()),
+            Err(e) => format!("KO: {e}"),
+        },
         "memory" => memory(
             info.balloon.as_deref(),
             info.guest_ram_bytes,
@@ -1527,9 +1535,14 @@ fn not_dispatched(name: &str) -> String {
 /// directory (`emu_hvf::host::DirWatch`: kqueue on macOS, inotify on Linux) and writes it back when it is gone, so an idle
 /// device costs no wakeups for it (#2722). Where there is no watch (Windows, or a directory that can't be watched), the
 /// thread checks every [`ADVERTISEMENT_REFRESH`] instead.
+///
+/// On Linux other tools look somewhere else (`emu_avd::linux_discovery_dir`), so there the same
+/// file is in both places.
 pub struct Advertisement {
     path: PathBuf,
     keeper: Option<Keeper>,
+    /// The same advertisement where Linux's tools look; it goes when this one does.
+    _for_tools: Option<Box<Advertisement>>,
 }
 
 /// The refresh thread and what stops it: dropping the sender ends a polling wait, dropping the
@@ -1565,7 +1578,16 @@ impl Advertisement {
         extra: &str,
     ) -> Option<Advertisement> {
         let who = Ports { console: console_port, adb: adb_port, id };
-        Self::write_with(&emu_avd::running_dir()?, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH)
+        let write = |dir: &std::path::Path| Self::write_with(dir, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH);
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "one place is enough there"))]
+        let mut ours = write(&emu_avd::running_dir()?)?;
+        #[cfg(target_os = "linux")]
+        {
+            let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+            let dir = emu_avd::linux_discovery_dir(&var, &emu_avd::run_user_dir());
+            ours._for_tools = dir.and_then(|dir| write(&dir)).map(Box::new);
+        }
+        Some(ours)
     }
 
     /// [`Advertisement::write`] into `dir` with adb at the console port + 1 and no `-id`, restored
@@ -1619,7 +1641,7 @@ impl Advertisement {
                 .ok()
                 .map(|handle| Keeper { stop: (tx, watch_stop), handle })
         };
-        Some(Advertisement { path, keeper })
+        Some(Advertisement { path, keeper, _for_tools: None })
     }
 }
 
@@ -1732,6 +1754,7 @@ mod tests {
             audio: Arc::default(),
             audio_tee: None,
             mic: Arc::new(emu_vmm::audio::mic::Mic::new(Arc::default())),
+            ble: Arc::default(),
             fold,
             balloon: None,
             guest_ram_bytes: 2 << 30,
@@ -2008,6 +2031,37 @@ mod tests {
         assert!(slots.held().is_empty());
     }
 
+    /// An evicted session's thread ends though its client stays connected and says nothing (#5045).
+    #[test]
+    fn an_evicted_sessions_thread_ends_while_its_silent_client_stays() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-evicted-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let token_file = dir.join(".emulator_console_auth_token");
+        token_at(&token_file).expect("token");
+        let limits = Limits { unauthed: 1, sessions: 64, grace: Duration::ZERO };
+        let slots = Arc::new(Slots::default());
+        let connected = std::thread::spawn(move || greeted(port));
+        let (served, _) = listener.accept().expect("accept");
+        let slot = slots.take(&served, limits, Instant::now()).expect("free");
+        let thread = std::thread::spawn(move || drop(session(served, &console(FormFactor::Phone), Some(&token_file), &slot)));
+        let (_silent, greeting) = connected.join().expect("client");
+        assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
+        // Greeted: let its thread get to the read.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "the session waits for its client");
+        let _second = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let (newer, _) = listener.accept().expect("accept");
+        let evicted = Instant::now();
+        let _slot = slots.take(&newer, limits, evicted).expect("evicts the silent one");
+        while !thread.is_finished() {
+            assert!(evicted.elapsed() < Duration::from_secs(5), "the evicted session still holds its thread");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the
     /// largest clipboard the guest can hold.
     #[test]
@@ -2129,6 +2183,21 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1000.0 / f64::from(n)
             );
         }
+    }
+
+    #[test]
+    fn ble_answers_its_status_and_says_what_a_start_needs() {
+        use sim_core::ble_peripheral::{Peripheral, Service};
+        let info = console(FormFactor::Phone);
+        let off = run(&info, "ble status");
+        assert!(off.starts_with(r#"{"state":"off","#) && off.ends_with("}\r\nOK"), "{off}");
+        assert!(run(&info, "ble").starts_with("KO: usage: ble start"));
+        // The built-in controller: no radio a peripheral could be in.
+        let services = vec![Service { uuid: "180F".into(), characteristics: vec![] }];
+        let start = sim_core::ble_console::Command::Start(Peripheral { name: "a b".into(), services, ..Default::default() });
+        let refused = run(&info, &format!("ble {}", start.words().expect("words")));
+        assert!(refused.starts_with("KO: ") && refused.contains("-bt-netsim"), "{refused}");
+        assert_eq!(run(&info, "ble stop"), off);
     }
 
     #[test]

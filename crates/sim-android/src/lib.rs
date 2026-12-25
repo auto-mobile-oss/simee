@@ -13,6 +13,7 @@ pub mod a11y;
 pub mod adb;
 pub mod apps;
 pub mod audio;
+mod ble;
 pub mod certs;
 mod clock;
 /// The clock hook, for tests of crates above this one (`clock::jump_when`).
@@ -35,6 +36,7 @@ pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod install;
+pub mod keystore;
 pub mod listing;
 pub mod logcat;
 pub mod malloc_debug;
@@ -43,6 +45,7 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod perfetto;
 pub mod physical;
 pub mod procs;
 pub mod profile;
@@ -212,6 +215,16 @@ fn reap_when_done(mut child: std::process::Child) {
 
 /// How often a shutdown checks whether the emulator has gone.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
+
+/// Ends a connection from any thread: shuts the socket and wakes whoever is blocked reading it, through
+/// this clone or another. On unix `shutdown` does both; on Windows it leaves a blocked read waiting
+/// until the peer closes (#5045).
+pub(crate) fn end_connection(sock: &std::net::TcpStream) {
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+    // Fails when nothing was waiting. After the shutdown, so a read that starts now ends at once.
+    #[cfg(windows)]
+    let _ = sim_winpipe::cancel_socket_io(std::os::windows::io::AsSocket::as_socket(sock));
+}
 
 /// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
 fn ctrl_break(pid: u32) -> bool {
@@ -602,7 +615,7 @@ impl Android {
             Selection::None => {
                 physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
             }
-            Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
+            Selection::Ambiguous => Err(sim_core::device::ambiguous(&infos, query, "a UDID")),
         }
     }
 

@@ -117,6 +117,29 @@ below it were left out. The answer adds `scope`: `applied`, `nodes_before`, `nod
 keys stay the reader's, so `act` takes them; a window's `hash` is still the whole window's. On the command line:
 `simee observe <device> --focus app --region content --overview`.
 
+## Suggested actions
+
+`observe`'s `suggest: N` (#4785, 1 to 50; AutoMobile's `identifyInteractions`) adds `suggestions`: the N likeliest things to do on
+the main display, best first.
+
+```json
+{"type": "toggle", "label": "Use location", "confidence": 0.85, "method": "tap",
+ "params": {"selector": {"elementId": "android:id/switch_widget"}, "ensure_checked": false}, "window": 30, "key": "..."}
+```
+
+- `method` with `params` and the device does it. Each selector is looked up in the frame before it is suggested, by the
+  rules the call uses, so it reaches the element and nothing covers it. A text field's selector is `type`'s too.
+- `type` is `input`, `toggle` (`ensure_checked` is the state it isn't in), `scroll`, `navigation` (a tab, a link, or a word
+  such as `next` or `settings` in the text or id) or `action`. The words are English, as AutoMobile's are.
+- `confidence` is AutoMobile's score: 0.4, plus 0.2 for clickable, 0.15 for scrollable, 0.15 for a text, 0.1 for an id and 0.05
+  for a description, with a floor per type. It ranks; it is not a probability. Equal scores keep reading order.
+- Left out: disabled controls, controls with no text, description or id, the keyboard and the system bars, and everything
+  under a dialog.
+- `label` is the text, or the id where there is none; null for a list with neither.
+
+The suggestions come from the whole frame, so a `scope` can cut the tree beside them:
+`simee observe <device> --suggest 5 --overview`. AutoMobile's predictions from its navigation graph have no counterpart here.
+
 ## Actions
 
 `act`, `global_action` and `hit_test` (#2115) go through the device's reader and the connection

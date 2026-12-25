@@ -288,6 +288,7 @@ mod tests {
     use super::*;
     use crate::bus::MmioDevice;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::mmio::{F_VERSION_1, MmioTransport};
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -457,6 +458,15 @@ mod tests {
         assert_eq!(r(0x103, 4), [0x12, 0x34, 0x56, 1], "any offset and length");
         assert_eq!(r(0x106, 4), [1, 0, 0, 0], "zero past the status");
         assert_eq!(r(0x110, 2), [0, 0]);
+    }
+
+    #[test]
+    fn a_received_frame_is_reported_before_its_used_entry() {
+        let mut g = guest();
+        g.post_rx(0x800);
+        let reports = Reports::watch(&g.mem, &[g.rx.used_idx_at()]);
+        Wire::deliver(&g.wire, &frame(1));
+        reports.completed(1, &[Guest::rx_buf(0) + HDR as u64]);
     }
 
     #[test]

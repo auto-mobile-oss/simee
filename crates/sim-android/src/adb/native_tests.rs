@@ -74,6 +74,8 @@ struct Opts {
     /// Hangs up the whole connection after taking the first guest-socket request, as adbd does
     /// when a write to its transport fails (#4276); later ones are answered.
     drop_first_abstract: bool,
+    /// Opens a live logcat, then says nothing more, the host's close included.
+    hang_logcat: bool,
 }
 
 #[derive(Default)]
@@ -217,7 +219,11 @@ impl Dev {
             }
             self.send(Message::new(wire::A_OKAY, local, remote, Vec::new()))?;
             let mut s = Svc { dev: &mut self, local, remote, inbox: Vec::new(), host_closed: false };
-            if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
+            if s.dev.opts.hang_logcat && service.starts_with("exec:'logcat'") {
+                // A guest that stopped (paused, or hung): it neither answers nor hangs up.
+                std::thread::sleep(Duration::from_secs(60));
+                return Ok(());
+            } else if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
                 s.shell_v2(cmd)?;
             } else if let Some(cmd) = service.strip_prefix("shell:") {
                 let (out, _, _) = s.dev.run(cmd);
@@ -243,7 +249,8 @@ impl Dev {
                 s.sync()?;
             } else if service == "localabstract:simee-ui" {
                 // The UI server: every request frame is answered with a `pong`, until the host closes.
-                while s.need(s.inbox.len() + 1)? {
+                // A request may come before the ack of the last answer: `write` then took it already (#5022).
+                while !s.inbox.is_empty() || s.need(1)? {
                     s.inbox.clear();
                     s.write(&sim_a11y::wire::encode_frame(br#"{"t":"pong","up":7}"#)?)?;
                 }
@@ -876,6 +883,24 @@ fn a_live_logcat_and_a_kept_shell_need_no_adb_binary() {
     assert_eq!(services, ["exec:'logcat' '-v' 'threadtime' '-T' '500' '*:I'", "exec:sh"]);
 }
 
+/// Stopping a live logcat ends its reader at once, whether or not the guest answers the close (#5045).
+#[test]
+fn stopping_a_logcat_ends_its_reader_when_the_guest_hangs() {
+    let adbd = FakeAdbd::start(Opts { hang_logcat: true, ..Opts::default() });
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let crate::logcat::LogcatStream { mut reader, handle } = adb.logcat_stream().expect("logcat");
+    let reading = std::thread::spawn(move || reader.read_to_end(&mut Vec::new()).map_err(|e| e.to_string()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!reading.is_finished(), "the logcat runs until it is stopped");
+    handle.stop();
+    let stopped = Instant::now();
+    while !reading.is_finished() {
+        assert!(stopped.elapsed() < Duration::from_secs(5), "the reader outlives the logcat");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_tunnel_carries_both_ways_ends_with_the_guest_and_is_none_when_nobody_listens() {
     let adbd = FakeAdbd::start(Opts { max_payload: wire::MAX_PAYLOAD_V1, ..Opts::default() });
@@ -916,7 +941,7 @@ fn commands_and_guest_sockets_offer_small_payloads_and_files_large_ones() {
 fn a_connection_dropped_after_the_agent_took_the_request_is_retried_only_when_repeatable() {
     use crate::settings_agent::exchange;
     let read = sim_core::app_ops::Command::DumpNotification.agent_request();
-    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into() }.agent_request();
+    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None }.agent_request();
     for (request, repeatable) in [(read, true), (post, false)] {
         assert_eq!(sim_core::settings_provider::agent_repeatable(&request), repeatable, "{request}");
         let adbd = FakeAdbd::start(Opts { drop_first_abstract: true, ..Opts::default() });

@@ -16,6 +16,7 @@
 //! netsim group (`-bt-netsim`, or a `bt-netsim` link) the `bluetooth` port is bridged to a
 //! netsimd instead ([`netsim`]), and devices in the group see and pair with each other.
 
+pub mod ble;
 pub mod controller;
 pub mod h4;
 pub mod hci;

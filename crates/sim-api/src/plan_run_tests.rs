@@ -1121,7 +1121,8 @@ fn the_calls_settings_reach_the_steps_they_belong_to() {
     let swipe = &calls_of(&f, "swipe")[0];
     assert!(swipe.get("retry_if_no_change").is_none() && swipe.get("wait_settled").is_none(), "{swipe}");
     assert_eq!(swipe["system_alerts"], "allow_once", "the alert policy goes around every acting step");
-    assert!(calls_of(&f, "button")[0].get("system_alerts").is_none());
+    let button = &calls_of(&f, "button")[0];
+    assert!(button["system_alerts"] == "allow_once" && button.get("wait_settled").is_none(), "{button}");
 }
 
 #[test]

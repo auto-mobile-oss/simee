@@ -4,8 +4,9 @@
 //! console (`frames stats`, [`sim_android::Device::frame_rollup`]), stamped as the guest posts;
 //! on iOS this process's own, fed by the framebuffer's frame callback. An iOS monitor starts on
 //! the first `frames` call for a device (the call then waits a second for frames to count) and
-//! runs while the device stays booted: a parked thread that looks at the device every 2 s, and a
-//! callback that records each frame. Neither reads pixels or runs anything in the device.
+//! runs while the device stays booted and something reads it (`ios::IDLE`, two minutes): a parked thread that
+//! looks at the device every 2 s, and a callback that records each frame. Neither reads pixels or
+//! runs anything in the device.
 //!
 //! **`frame_stats`** (Tier B) runs only when called: Android's `dumpsys gfxinfo` for the
 //! foreground app or `bundle_id`, kept for [`STATS_TTL`] so readers polling faster share one
@@ -213,6 +214,9 @@ fn record_into(
 ) -> usize {
     let sink = &WithLoad(load, sink);
     let mut written = 0;
+    // The samplers' sessions take no call that names a set, so they read the process's own
+    // (`SIMEE_SET` in the desktop, `SIMEE_IOS_DEVICE_SET`), as a call naming none does.
+    s.ios.use_set(crate::default_device_set());
     let backend = s.android.backend().clone();
     for info in backend
         .devices()
@@ -233,7 +237,7 @@ pub mod ios {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use sim_trace::frames::{DEFAULT_VSYNC_HZ, FrameMonitor, Rollup, now_ns};
 
@@ -243,10 +247,32 @@ pub mod ios {
     const CHECK: Duration = Duration::from_secs(2);
     /// How long a call that started a monitor waits for frames to count.
     pub const WARM_UP: Duration = Duration::from_secs(1);
+    /// How long a monitor nobody reads keeps running (#4022): a hidden Performance pane's stops by
+    /// itself, and one a sampler (a pass at most every 10 s) or a polling client reads goes on.
+    pub const IDLE: Duration = Duration::from_secs(120);
 
     struct Watch {
         monitor: Arc<Mutex<FrameMonitor>>,
         alive: Arc<AtomicBool>,
+        used: Used,
+    }
+
+    /// When a monitor was last read, shared with its thread.
+    #[derive(Clone)]
+    struct Used(Arc<Mutex<Instant>>);
+
+    impl Used {
+        fn new(now: Instant) -> Used {
+            Used(Arc::new(Mutex::new(now)))
+        }
+
+        fn touch(&self, now: Instant) {
+            *lock(&self.0) = now;
+        }
+
+        fn idle(&self, now: Instant) -> bool {
+            now.saturating_duration_since(*lock(&self.0)) >= IDLE
+        }
     }
 
     fn watches() -> &'static Mutex<HashMap<String, Watch>> {
@@ -327,21 +353,24 @@ pub mod ios {
     pub fn running(udid: &str, window_s: f64) -> Option<Rollup> {
         let w = lock(watches());
         let watch = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed))?;
+        watch.used.touch(Instant::now());
         Some(lock(&watch.monitor).rollup(now_ns(), window_s))
     }
 
     fn monitor(udid: &str, open: crate::ios::Opener, set: Option<String>) -> Result<(Arc<Mutex<FrameMonitor>>, bool), String> {
         if let Some(watch) = lock(watches()).get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
+            watch.used.touch(Instant::now());
             return Ok((watch.monitor.clone(), false));
         }
         // Register outside the shared lock (it waits up to 10 s): other devices' calls go on.
         let monitor = Arc::new(Mutex::new(FrameMonitor::new(DEFAULT_VSYNC_HZ, now_ns())));
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = std::sync::mpsc::channel();
-        let (m, a, id) = (monitor.clone(), alive.clone(), udid.to_owned());
+        let used = Used::new(Instant::now());
+        let (m, a, u, id) = (monitor.clone(), alive.clone(), used.clone(), udid.to_owned());
         std::thread::Builder::new()
             .name(format!("frames-{udid}"))
-            .spawn(move || watch(&id, &m, &a, &*open, set.as_deref(), &tx))
+            .spawn(move || watch(&id, &m, (&a, &u), &*open, set.as_deref(), &tx))
             .map_err(|e| format!("frame monitor thread: {e}"))?;
         // The thread says whether the callback registered.
         match rx.recv_timeout(Duration::from_secs(10)) {
@@ -353,18 +382,19 @@ pub mod ios {
         if let Some(watch) = w.get(udid).filter(|w| w.alive.load(Ordering::Relaxed)) {
             // A concurrent call registered first: keep its monitor and stop ours.
             alive.store(false, Ordering::Relaxed);
+            watch.used.touch(Instant::now());
             return Ok((watch.monitor.clone(), false));
         }
-        w.insert(udid.to_owned(), Watch { monitor: monitor.clone(), alive });
+        w.insert(udid.to_owned(), Watch { monitor: monitor.clone(), alive, used });
         Ok((monitor, true))
     }
 
     /// The monitor's thread: registers the frame callback, then holds it while the device stays
-    /// booted. The service's objects stay on this thread.
+    /// booted and something reads it ([`IDLE`]). The service's objects stay on this thread.
     fn watch(
         udid: &str,
         monitor: &Arc<Mutex<FrameMonitor>>,
-        alive: &AtomicBool,
+        (alive, used): (&AtomicBool, &Used),
         open: &(dyn Fn(Option<&str>) -> Result<sim_coresim::Context, String> + Send + Sync),
         set: Option<&str>,
         ready: &std::sync::mpsc::Sender<Result<(), String>>,
@@ -391,10 +421,29 @@ pub mod ios {
                 return;
             }
         };
-        while alive.load(Ordering::Relaxed) && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted {
+        while alive.load(Ordering::Relaxed)
+            && !used.idle(Instant::now())
+            && sim_coresim::autoreleasepool(|| device.state()) == sim_core::device::DeviceState::Booted
+        {
             std::thread::sleep(CHECK);
         }
         alive.store(false, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_monitor_goes_idle_once_nothing_reads_it() {
+            let t = Instant::now();
+            let used = Used::new(t);
+            let thread = used.clone();
+            assert!(!thread.idle(t + IDLE - Duration::from_millis(1)));
+            assert!(thread.idle(t + IDLE));
+            used.touch(t + IDLE);
+            assert!(!thread.idle(t + IDLE + Duration::from_secs(10)), "a read keeps it for another IDLE");
+        }
     }
 }
 
@@ -499,6 +548,25 @@ mod tests {
         assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, None, &sink) >= 1);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 10"), "a pass reads its whole interval");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The Performance pane's sampler listed the default set whatever set the window was limited to,
+    /// so its charts stayed empty there (#4022).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pass_reads_the_device_set_of_its_process() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let mut s = Session {
+            ios: crate::ios::Session::with_opener(Arc::new(move |set| {
+                lock(&seen).push(set.map(str::to_owned));
+                Err("no simulator service in this test".to_owned())
+            })),
+            ..Session::default()
+        };
+        s.ios.use_set(Ok(Some("/nonexistent/another-calls-set".into())));
+        record_into(&mut s, 1, 1.0, None, Some(&["no-such-device".to_owned()]), &Recorded::default());
+        assert_eq!(*lock(&asked), [crate::default_device_set().expect("set")]);
     }
 
     #[test]

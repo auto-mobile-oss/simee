@@ -146,9 +146,29 @@ static void compile_rule(rule_t *r) {
     r->bits = bits < 0 || bits > len * 8 ? len * 8 : bits;
 }
 
+/// Whether this process is the app `id`, or an extension of it (whose own id starts with the
+/// app's). launchd names it: `UIKitApplication:<id>[...]`, or an extension's id.
+static int is_app(const char *id) {
+    static const char ui[] = "UIKitApplication:";
+    const char *own = getenv("XPC_SERVICE_NAME");
+    if (!own) return 0;
+    int app = !strncmp(own, ui, sizeof ui - 1);
+    if (app) own += sizeof ui - 1;
+    size_t n = strlen(id);
+    return !strncmp(own, id, n) && (app ? own[n] == '[' || !own[n] : own[n] == '.');
+}
+
 static void parse_line(parser_t *ps, char *line) {
     char key[64];
     long value;
+    // `app <bundle id> <line>`: a line for that app's processes alone.
+    if (!strncmp(line, "app ", 4)) {
+        char *id = line + 4, *rest = strchr(id, ' ');
+        if (!rest) return;
+        *rest = 0;
+        if (!is_app(id)) return;
+        line = rest + 1;
+    }
     if (!strncmp(line, "rule ", 5)) {
         if (ps->nrules >= MAX_RULES) return;
         rule_t *r = &ps->rules[ps->nrules];
@@ -1432,8 +1452,9 @@ static int32_t my_DNSServiceGetAddrInfoEx(DNSServiceRef *ref, uint32_t flags, ui
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfoEx, DNSServiceGetAddrInfoEx)
 
 // ---- Path status: while the whole profile is offline, the device has no network path ----
-// NWPathMonitor, URLSession's connectivity checks and SCNetworkReachability then report
-// "offline" (-1009) the way airplane mode does, instead of only failing connections.
+// Code that calls nw_path_get_status or SCNetworkReachabilityGetFlags then reads "offline", as in
+// airplane mode. Network.framework's own checks don't call them: Swift's NWPathMonitor still says
+// satisfied and URLSession fails with -1004 or -1003, not -1009 (#5005).
 typedef void *nw_path_t;
 extern int nw_path_get_status(nw_path_t);
 static int my_nw_path_get_status(nw_path_t path) {

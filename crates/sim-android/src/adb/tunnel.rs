@@ -41,7 +41,7 @@ impl Shared {
     fn end(&self) {
         let mut side = self.lock();
         side.stream.closed = true;
-        let _ = side.tcp.shutdown(Shutdown::Both);
+        crate::end_connection(&side.tcp);
         self.moved.notify_all();
     }
 }

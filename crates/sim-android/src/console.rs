@@ -89,6 +89,8 @@ fn send_with_timeout(port: u16, commands: &[String], token: Option<&str>, timeou
             // The console went quiet or hung up: the guest may have acted on the command already,
             // so say so and let the caller decide whether a retry is safe.
             Err(Failure::Transport(why)) => {
+                // Its start: a command can carry a clipboard or a description a megabyte long.
+                let c: String = c.chars().take(64).collect();
                 return Err(format!("console {port} stopped answering `{c}` ({why}); the command may have run"));
             }
         }

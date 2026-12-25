@@ -3,7 +3,14 @@ use super::*;
 
 /// Puts a recording under way on `device`, as `begin` does once it found the device.
 fn begin(device: &str) {
-    let live = Live { recorder: Recorder::new(None, PlanPlatform::Android), began: Instant::now(), started_ms: 7 };
+    let live = Live {
+        recorder: Recorder::new(None, PlanPlatform::Android),
+        follow: None,
+        calling: 0,
+        called: None,
+        began: Instant::now(),
+        started_ms: 7,
+    };
     let mut t = table();
     t.insert(device.into(), live);
     LIVE.store(t.len(), Ordering::Release);
@@ -18,11 +25,12 @@ fn end(device: &str) -> Live {
 
 #[test]
 fn an_action_is_named_and_a_name_goes_with_two_of_them() {
-    assert_eq!(parse(&json!({"action": "begin", "name": " login "})), Ok(("begin", Some("login"))));
-    assert_eq!(parse(&json!({"action": "end", "name": " "})), Ok(("end", None)));
+    assert_eq!(parse(&json!({"action": "begin", "name": " login "})), Ok(("begin", Some("login"), false)));
+    assert_eq!(parse(&json!({"action": "end", "name": " "})), Ok(("end", None, false)));
     for (p, why) in [
         (json!({}), "missing `action`"),
         (json!({"action": "stop"}), "not `stop`"),
+        (json!({"action": "end", "touches": true}), "goes with `begin`"),
         (json!({"action": "status", "name": "a"}), "`begin` or `end`"),
     ] {
         assert!(parse(&p).unwrap_err().contains(why), "{p}");
@@ -75,6 +83,6 @@ fn a_call_that_failed_or_ran_inside_another_is_no_step() {
 #[test]
 fn a_process_that_ends_with_the_call_is_refused() {
     crate::pin_holds_on_thread(false);
-    let e = call(&mut Session::default(), &json!({"device": "a", "action": "begin"})).unwrap_err();
+    let e = outlives_the_call().unwrap_err();
     assert!(e.contains("simee serve"), "{e}");
 }

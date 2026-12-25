@@ -1,31 +1,254 @@
-//! The code cache's memory. Written by piece 4.
+//! The code cache's memory: written through one mapping, run through another.
+
+use std::io;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use emu_x86cache::Patch;
+use emu_x86math::{REGIONS, Regions};
 
-use crate::{Error, NotBuilt, not_built};
+use crate::Error;
+use crate::area::Pages;
+use crate::ram::new_stamp;
+use crate::sys::{Mapping, PAGE, membarrier, memfd};
 
-/// The code cache's memory: written through one mapping, run through another.
+/// The code cache's memory: written through one mapping, run through another. No page is ever both.
 #[derive(Debug)]
 pub struct CodeMemory {
-    never: NotBuilt,
+    writable: Mapping,
+    runnable: Mapping,
+    regions: Regions,
+    /// How often each region was begun: code that was in it before is gone.
+    begun: [AtomicU32; REGIONS as usize],
+    barrier: Barrier,
+    /// Another number for each. Its address could be a dropped one's.
+    stamp: u64,
+}
+
+/// How [`CodeMemory::serialize`] reaches the threads that run code.
+#[derive(Debug)]
+enum Barrier {
+    /// `membarrier(2)`, `MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE`.
+    SyncCore,
+    /// Without it (Linux before 4.16, or a sandbox that refuses the call) the vCPUs are asked.
+    Ask(Asked),
+}
+
+#[derive(Debug, Default)]
+struct Asked {
+    /// How many times it was called.
+    wanted: AtomicU32,
+    vcpus: Mutex<Vec<Weak<Pages>>>,
+}
+
+fn sync_core() -> bool {
+    static REGISTERED: OnceLock<bool> = OnceLock::new();
+    *REGISTERED.get_or_init(|| membarrier(libc::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE))
 }
 
 impl CodeMemory {
-    /// Not built yet: [`Error::Unavailable`].
-    pub fn new(_bytes: u32) -> Result<CodeMemory, Error> {
-        not_built()
+    /// Room for `bytes` of code, 64 KiB at least, committed as it is written.
+    pub fn new(bytes: u32) -> Result<CodeMemory, Error> {
+        Self::with(bytes, sync_core())
     }
 
-    pub fn write(&self, _at: u32, _code: &[u8]) {
-        match self.never {}
+    /// [`CodeMemory::new`] as it is on a host without `membarrier`, for the tests.
+    #[doc(hidden)]
+    pub fn new_without_membarrier(bytes: u32) -> Result<CodeMemory, Error> {
+        Self::with(bytes, false)
     }
 
-    pub fn patch(&self, _p: Patch) {
-        match self.never {}
+    fn with(bytes: u32, sync_core: bool) -> Result<CodeMemory, Error> {
+        let too_small = || Error::Os("a code cache under 64 KiB", io::ErrorKind::InvalidInput.into());
+        let regions = Regions::new(bytes).ok_or_else(too_small)?;
+        let len = (bytes as usize).next_multiple_of(PAGE);
+        // MFD_EXEC says that the file is for code, which `vm.memfd_noexec=1` asks for. Kernels before 6.3
+        // don't know the flag and refuse it.
+        let file = match memfd(c"simee-code", libc::MFD_EXEC, len) {
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => memfd(c"simee-code", 0, len),
+            r => r,
+        }
+        .map_err(refused)?;
+        let mut writable = Mapping::reserve(len)?;
+        writable
+            .place(0, &file, 0, len, libc::PROT_READ | libc::PROT_WRITE)
+            .map_err(|e| Error::Os("mapping the code cache to write it", e))?;
+        let mut runnable = Mapping::reserve(len)?;
+        runnable.place(0, &file, 0, len, libc::PROT_READ | libc::PROT_EXEC).map_err(refused)?;
+        let barrier = if sync_core { Barrier::SyncCore } else { Barrier::Ask(Asked::default()) };
+        Ok(CodeMemory { writable, runnable, regions, begun: Default::default(), barrier, stamp: new_stamp() })
     }
 
-    /// Returns when no thread can still run what was patched before.
+    /// Stores a block's code at `at`, where no thread can be.
+    ///
+    /// Nothing checks what the bytes do, and [`Area::run`](crate::Area::run) runs them: the caller promises that they are code
+    /// that keeps `emu_x86gen`'s contract. That promise would make this an `unsafe fn`, had the crates that call it not forbidden
+    /// all `unsafe` code; whoever writes here takes it on.
+    pub fn write(&self, at: u32, code: &[u8]) {
+        let start = at as usize;
+        assert!(code.len() <= self.writable.len() && start <= self.writable.len() - code.len(), "code outside the cache");
+        if at.is_multiple_of(self.regions.region_size()) {
+            // The first block of a region: whatever was there is gone.
+            self.begun[self.region(at)].fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: inside the mapping, which nothing reads while the caller, who placed the block, writes it.
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.writable.ptr().add(start), code.len()) };
+    }
+
+    /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
+    /// cache for a block that was written here is the caller's promise, as in [`CodeMemory::write`].
+    ///
+    /// One store of 4 aligned bytes, which a CPU fetches whole: a thread takes the old way or the new.
+    /// Release, so that it finds the target's code, stored before, when it takes the new one.
+    pub fn patch(&self, p: Patch) {
+        assert!((p.to as usize) < self.writable.len() && (p.at as usize) < self.writable.len() - 3, "a patch outside the cache");
+        let displacement = emu_x86math::patch(p.at.into(), p.to.into()).expect("a displacement that isn't aligned");
+        // SAFETY: 4 bytes inside the mapping, aligned as `emu_x86math::patch` checked. Every other write to
+        // them is this store, or `write` before the block was published.
+        unsafe { AtomicI32::from_ptr(self.writable.ptr().add(p.at as usize).cast()).store(displacement, Ordering::Release) };
+    }
+
+    /// Returns when no thread can still run what was patched before: every CPU that is running translated code has
+    /// executed a serializing instruction since (SDM volume 3A, 11.1.3, "Handling Self- and Cross-Modifying Code").
     pub fn serialize(&self) {
-        match self.never {}
+        match &self.barrier {
+            Barrier::SyncCore => {
+                assert!(membarrier(libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE), "membarrier: {}", io::Error::last_os_error());
+            }
+            Barrier::Ask(asked) => asked.serialize(self.stamp),
+        }
+    }
+
+    /// The address of the code at offset `at`.
+    pub(crate) fn address(&self, at: u32) -> usize {
+        assert!((at as usize) < self.runnable.len(), "a block outside the cache");
+        self.runnable.ptr() as usize + at as usize
+    }
+
+    /// The offset of a host address that is in translated code.
+    pub(crate) fn offset(&self, address: usize) -> Option<u32> {
+        let offset = address.checked_sub(self.runnable.ptr() as usize)?;
+        (offset < self.runnable.len()).then_some(offset as u32)
+    }
+
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    pub(crate) fn range(&self) -> std::ops::Range<usize> {
+        let start = self.runnable.ptr() as usize;
+        start..start + self.runnable.len()
+    }
+
+    fn region(&self, at: u32) -> usize {
+        self.regions.region_of(at).min(REGIONS - 1) as usize
+    }
+
+    /// Changes when the region that holds `at` is filled again.
+    pub(crate) fn begun(&self, at: u32) -> u32 {
+        self.begun[self.region(at)].load(Ordering::SeqCst)
+    }
+
+    /// `pages`' vCPU, which is outside, is about to run code from here for the first time since it ran another's.
+    pub(crate) fn add_vcpu(&self, pages: &Arc<Pages>) {
+        if let Barrier::Ask(asked) = &self.barrier {
+            let mut vcpus = asked.vcpus.lock().unwrap_or_else(PoisonError::into_inner);
+            vcpus.retain(|v| v.strong_count() > 0 && !std::ptr::eq(v.as_ptr(), Arc::as_ptr(pages)));
+            vcpus.push(Arc::downgrade(pages));
+            // What it has done for another code memory says nothing here: older than any `wanted` to come, and not the current one.
+            pages.serialized.store(asked.wanted.load(Ordering::SeqCst).wrapping_sub(1), Ordering::SeqCst);
+        }
+    }
+
+    /// The vCPU goes into translated code.
+    pub(crate) fn entering(&self, pages: &Pages) {
+        if let Barrier::Ask(asked) = &self.barrier {
+            // Dekker's pattern with `Asked::serialize`, all of it SeqCst: either it sees `running` here, and
+            // waits for the vCPU, or this sees its `wanted`.
+            pages.running.store(self.stamp, Ordering::SeqCst);
+            let wanted = asked.wanted.load(Ordering::SeqCst);
+            if pages.serialized.load(Ordering::Relaxed) != wanted {
+                // CPUID is a serializing instruction (SDM volume 3A, 11.3).
+                std::hint::black_box(std::arch::x86_64::__cpuid(0));
+                pages.serialized.store(wanted, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The vCPU came out.
+    pub(crate) fn left(&self, pages: &Pages) {
+        if let Barrier::Ask(_) = &self.barrier {
+            pages.running.store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Asked {
+    /// A vCPU outside the translated code of `code` runs CPUID before it goes in again; one inside is made to come out. It
+    /// polls at least every 4,096 guest instructions, and needs no lock to get from there to `left`.
+    fn serialize(&self, code: u64) {
+        let wanted = self.wanted.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let vcpus: Vec<_> = self.vcpus.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
+        for v in vcpus {
+            let inside =
+                || v.running.load(Ordering::SeqCst) == code && (v.serialized.load(Ordering::SeqCst).wrapping_sub(wanted) as i32) < 0;
+            if inside() {
+                v.come_out();
+                while inside() {
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+}
+
+fn refused(e: io::Error) -> Error {
+    match e.raw_os_error() {
+        Some(libc::EACCES | libc::EPERM) => Error::Unavailable(format!(
+            "this host doesn't let a program run code from a memfd ({e}), which simee's own x86-64 CPU needs. \
+             `sysctl vm.memfd_noexec` is probably 2: set it to 0 or 1. A security policy can forbid it too."
+        )),
+        _ => Error::Os("making memory for translated code", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_error_names_the_setting() {
+        let e = refused(io::Error::from_raw_os_error(libc::EACCES)).to_string();
+        assert!(e.contains("vm.memfd_noexec"), "{e}");
+        assert!(matches!(refused(io::Error::from_raw_os_error(libc::ENOMEM)), Error::Os(..)));
+    }
+
+    #[test]
+    fn no_page_is_both_writable_and_executable() {
+        let code = CodeMemory::new(1 << 20).expect("code memory");
+        let maps = std::fs::read_to_string("/proc/self/maps").expect("maps");
+        let of = |ptr: *mut u8| maps.lines().find(|l| l.starts_with(&format!("{:x}-", ptr as usize))).expect("mapped").to_string();
+        assert!(of(code.writable.ptr()).contains(" rw-s "));
+        assert!(of(code.runnable.ptr()).contains(" r-xs "));
+        assert!(!maps.lines().any(|l| l.contains("simee-code") && l.contains("rwx")));
+    }
+
+    #[test]
+    fn a_patch_is_one_displacement_seen_through_the_other_mapping() {
+        let code = CodeMemory::new(1 << 20).expect("code memory");
+        code.write(0x100, &[0xcc; 16]);
+        code.patch(Patch { at: 0x104, to: 0x40 });
+        // SAFETY: reads 16 bytes of the runnable mapping, which nothing writes any more.
+        let seen = unsafe { std::slice::from_raw_parts(code.address(0x100) as *const u8, 16) };
+        let expect = (0x40i32 - 0x108).to_le_bytes();
+        assert_eq!(seen[..4], [0xcc; 4]);
+        assert_eq!(seen[4..8], expect);
+        assert_eq!(seen[8..], [0xcc; 8]);
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the cache")]
+    fn code_past_the_end_is_refused() {
+        CodeMemory::new(1 << 16).expect("code memory").write((1 << 16) - 4, &[0; 8]);
     }
 }
