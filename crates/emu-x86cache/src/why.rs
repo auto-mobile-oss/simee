@@ -3,11 +3,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
-const NONE: OnceLock<&'static str> = OnceLock::new();
-const ZERO: AtomicU64 = AtomicU64::new(0);
-static NAMES: [OnceLock<&'static str>; 32] = [NONE; 32];
-static NS: [AtomicU64; 32] = [ZERO; 32];
-static TIMES: [AtomicU64; 32] = [ZERO; 32];
+static NAMES: [OnceLock<&'static str>; 32] = [const { OnceLock::new() }; 32];
+static NS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+static TIMES: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
 
 pub fn now() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
