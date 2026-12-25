@@ -332,6 +332,7 @@ mod tests {
                 self.packages.borrow().iter().filter(|(_, n)| keep(**n)).map(|(p, _)| format!("package:{p}\n")).collect::<String>()
             };
             let out = match argv[..] {
+                ["cmd", "activity", "get-current-user"] => "0\n".to_owned(),
                 ["cmd", "package", "list", "packages", "-s", ..] => list(&|_| true),
                 ["cmd", "package", "list", "packages", "-d", ..] => list(&|n| n > 1),
                 ["cmd", "package", "dump", p] => {

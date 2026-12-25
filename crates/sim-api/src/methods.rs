@@ -668,7 +668,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "device_resources",
-        "device, resources?, restore?, backend?(auto|native|stock)",
+        "device, resources?, restore?, backend?(auto|native|stock); iOS: set?",
         "Turn groups of a booted device's background work on or off, to quiet it or to test an app without them, and read them back. \
          resources: {name: true|false}, each group on its own: iOS launchd jobs (widgets, live_activities, wallpaper_rendering, \
          siri_and_app_intents, search_indexing, health_services, ...), Android optional system apps and settings (animations, \
