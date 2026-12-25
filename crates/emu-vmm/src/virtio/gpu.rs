@@ -76,8 +76,8 @@ mod cmd {
 }
 
 /// Where the guest sees host-visible blobs: virtio shared memory region 1, a window of `size`
-/// bytes the device maps blobs into at offsets the guest picks. Emu's own machine maps a blob's
-/// host pages into the VM at the region's guest-physical address (`HvWindow`); a vhost-user
+/// bytes the device maps blobs into at offsets the guest picks. Emu's own machines map a blob into
+/// the VM at the region's guest-physical address (`super::blob_window`); a vhost-user
 /// frontend owns the region itself and is sent the blob's fd to map (`SHMEM_MAP`).
 pub trait ShmWindow: Send + Sync {
     /// Whether [`ShmWindow::map`] needs the blob's host mapping (`stream_renderer_resource_map`).
@@ -103,32 +103,6 @@ pub trait ShmWindow: Send + Sync {
     }
     /// Blob `id` is gone: anything kept to map it again can go.
     fn forget(&self, _id: u32) {}
-}
-
-/// The host-visible region of emu's own machine: blobs mapped into the VM at `base + offset`.
-#[cfg(boots)]
-pub struct HvWindow {
-    pub base: u64,
-    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before; under KVM the host
-    /// kernel's page size (4, 16 or 64 KiB).
-    pub page: u32,
-}
-
-#[cfg(boots)]
-impl ShmWindow for HvWindow {
-    fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
-        let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset)
-            .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
-    }
-
-    fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
-        crate::hv::unmap_raw(self.base + offset, len).map_err(|e| e.to_string())
-    }
-
-    fn page(&self) -> u32 {
-        self.page
-    }
 }
 
 pub struct GpuConfig {

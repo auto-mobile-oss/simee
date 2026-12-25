@@ -31,6 +31,9 @@ const PAGES: u64 = 5;
 /// The number of the program's first page in this process. The next has the next one.
 const NUMBER: u32 = 7;
 
+/// A `fill` below this gives memory whose bytes are all its last one, but for a few, so that comparisons go on for long.
+const ALIKE: u64 = 1 << 20;
+
 const CODE: u64 = 0x40_1000;
 const LOW: Place = Place { code: CODE, data: 0x7f12_3456_0000 };
 /// Far from the data and near it, which an operand relative to RIP needs; and where addresses are more than 31 bits,
@@ -233,6 +236,10 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
         if let Err(e) = step(&mut s, world, insn) {
             return Ok((End { state: failed(insn, s, before), fault: Some(e) }, undefined));
         }
+        // A repeated string instruction that isn't done has written none yet.
+        if s.rip == before.rip {
+            continue;
+        }
         // A shift by nothing defines nothing.
         let wrote = if may == 0 && s.rflags == before.rflags { 0 } else { f.written | f.cleared | f.set };
         undefined = undefined & !wrote | may;
@@ -325,6 +332,8 @@ struct Seen {
     known: u64,
     /// Repeated string instructions that faulted after generated code had done a part of them.
     parts: u64,
+    /// Times the interpreter ran a repeated string instruction or went on with one, without a fault.
+    strings_interpreted: u64,
 }
 
 /// The CPU with generated code.
@@ -461,7 +470,8 @@ impl Cpu {
             }
             let waits = random.one_in(8);
             self.area.hold_interrupt(waits);
-            // As a machine does too: the next instruction turns it off.
+            // As a machine does too: the next instruction turns it off, and the interpreter leaves it on in the middle of a repeated string
+            // instruction.
             self.area.state().rflags &= !rflags::RF;
             let calls = self.area.returns_left();
             let off = !self.area.registers().rflags & (rflags::TF | if waits { rflags::IF } else { 0 });
@@ -495,6 +505,12 @@ impl Cpu {
                 Left::Interpret if !program.insns.contains_key(&self.area.registers().rip) => {}
                 // What a machine does with these: the interpreter runs the instruction, and faults if it does.
                 Left::Miss { .. } | Left::Interpret | Left::Exception(_) => {
+                    // A machine looks before it goes in again. Nothing polls between string instructions, and each is the interpreter's
+                    // for as long as there is a request.
+                    if self.area.has_requests() {
+                        self.area.take_requests();
+                        self.seen.requests += 1;
+                    }
                     if let Some(e) = self.interpret(program, Some(left)) {
                         return e;
                     }
@@ -515,7 +531,9 @@ impl Cpu {
                 self.seen.faults += 1;
                 // The first instruction, whose count is still the program's.
                 self.seen.parts += u64::from(
-                    before.rip == program.order[0] && count != self.count && matches!(insn.opcode().1[0], 0xa4 | 0xa5 | 0xaa | 0xab),
+                    before.rip == program.order[0]
+                        && count != self.count
+                        && matches!(insn.opcode().1[0], 0xa4..=0xa7 | 0xaa | 0xab | 0xae | 0xaf),
                 );
                 if let Some(Left::Exception(own)) = left {
                     assert_eq!(own, e, "{insn:?}");
@@ -526,6 +544,7 @@ impl Cpu {
             Ok(_) => {
                 let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
                 assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
+                self.seen.strings_interpreted += u64::from(insn.rep() || insn.repne());
                 self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq | Op::Iretq));
                 *self.area.state() = s;
                 None
@@ -782,6 +801,13 @@ fn compare(
             _ => r.next(),
         };
         memory.extend(v.to_le_bytes());
+    }
+    if fill < ALIKE {
+        memory.fill(fill as u8);
+        for _ in 0..r.below(12) {
+            let at = r.below(memory.len() as u64) as usize;
+            memory[at] ^= 1 << r.below(8);
+        }
     }
     for (at, bytes) in &other.given {
         memory[*at as usize..][..bytes.len()].copy_from_slice(bytes);
@@ -1238,14 +1264,25 @@ fn flags_saved_and_restored_around_cli_and_sti() {
     println!("{:?}", cpu.seen);
 }
 
-/// `rep movs` and `rep stos`: over the ends of pages, onto themselves, from and to pages that aren't there or may not be written, up and
+/// `rep movs`, `rep stos`, `repe cmps` and `repne scas`: over the ends of pages, onto themselves, from and to pages that aren't there or may not be written, up and
 /// down, as `cld` and `std` say. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
 #[test]
 fn string_and_bit_instructions_do_what_the_interpreter_does() {
-    let all: [&[u8]; 19] = [
+    let all: [&[u8]; 28] = [
         // cld; std
         &[0xfc],
         &[0xfd],
+        // repe cmps and repne scas of each size
+        &[0xf3, 0xa6],
+        &[0xf3, 0x66, 0xa7],
+        &[0xf3, 0xa7],
+        &[0xf3, 0x48, 0xa7],
+        &[0xf2, 0xae],
+        &[0xf2, 0x66, 0xaf],
+        &[0xf2, 0xaf],
+        &[0xf2, 0x48, 0xaf],
+        // setp al, for flags in a register
+        &[0x0f, 0x9a, 0xc0],
         &[0xf3, 0xa4],
         &[0xf3, 0x66, 0xa5],
         &[0xf3, 0xa5],
@@ -1292,6 +1329,83 @@ fn string_and_bit_instructions_do_what_the_interpreter_does() {
     }
     println!("{:?}", cpu.seen);
     assert!(cpu.seen.faults > 5000 && cpu.seen.misses > 10_000 && cpu.seen.parts > 500, "{:?}", cpu.seen);
+    // Most are the generated code's from beginning to end.
+    assert!(cpu.seen.strings_interpreted < 20_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
+}
+
+/// `repe cmps` and `repne scas` over memory that is nearly all alike: to the count's end, to the first difference, and over the ends of pages
+/// into ones that aren't there. The flags before them are in the CPU, in registers or lost, and after them something reads all of them.
+#[test]
+fn repeated_comparisons_do_what_the_interpreter_does() {
+    let compares: [&[u8]; 8] = [
+        &[0xf3, 0xa6],
+        &[0xf3, 0x66, 0xa7],
+        &[0xf3, 0xa7],
+        &[0xf3, 0x48, 0xa7],
+        &[0xf2, 0xae],
+        &[0xf2, 0x66, 0xaf],
+        &[0xf2, 0xaf],
+        &[0xf2, 0x48, 0xaf],
+    ];
+    // shl rdx, 3; cmp rax, rcx; sub rbx, rcx; sub rcx, rsi; sub rbx, rbp and mov rdx, [rdx]; stc
+    let sets: [&[&[u8]]; 6] = [
+        &[&[0x48, 0xc1, 0xe2, 3]],
+        &[&[0x48, 0x39, 0xc8]],
+        &[&[0x48, 0x29, 0xcb]],
+        &[&[0x48, 0x29, 0xf1]],
+        &[&[0x48, 0x29, 0xeb], &[0x48, 0x8b, 0x12]],
+        &[&[0xf9]],
+    ];
+    // pushfq; adc ebx, ebx; seta bl; setp bl; jecxz over inc ebx
+    let reads: [&[&[u8]]; 5] =
+        [&[&[0x9c]], &[&[0x11, 0xdb]], &[&[0x0f, 0x97, 0xc3]], &[&[0x0f, 0x9a, 0xc3]], &[&[0x67, 0xe3, 2], &[0xff, 0xc3]]];
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(11);
+    for n in 0..40_000 {
+        let place = PLACES[r.below(PLACES.len() as u64) as usize];
+        let mut s = state(&mut r, place);
+        let fill = r.below(ALIKE);
+        s.gpr[1] = [0, r.below(9), r.below(600), r.below(9000), r.next()][r.below(5) as usize];
+        s.gpr[4] = place.data + 0x1800;
+        for n in [2, 6, 7] {
+            // Mostly in the first two pages, often near an end.
+            let page = place.data + 4096 * [0, 0, 0, 1, 1, 3, r.below(PAGES)][r.below(7) as usize];
+            s.gpr[n] = page + [r.below(4096), 4096 - r.below(40), 8 * r.below(512)][r.below(3) as usize];
+        }
+        // What a scan looks for: not what is everywhere, or what is.
+        s.gpr[0] = if r.one_in(4) { u64::from(fill as u8) * 0x0101_0101_0101_0101 } else { u64::from(fill as u8 ^ 1 << r.below(8)) };
+        if r.one_in(10) {
+            s.rflags |= rflags::DF;
+        }
+        let own = compares[n % 8];
+        let set = if r.one_in(4) { &[][..] } else { sets[r.below(6) as usize] };
+        let read = reads[r.below(5) as usize];
+        let parts: Vec<Vec<u8>> = set.iter().chain([&own]).chain(read).map(|p| p.to_vec()).collect();
+        compare(&mut cpu, &mut other, place, &parts, &s, fill, &mut r);
+    }
+    println!("{:?}", cpu.seen);
+    assert!(cpu.seen.faults > 2000 && cpu.seen.misses > 20_000 && cpu.seen.parts > 100, "{:?}", cpu.seen);
+    assert!(cpu.seen.strings_interpreted < 15_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
+}
+
+/// `jrcxz` and `jecxz`, which changes no flags and looks at half of the register.
+#[test]
+fn jumps_by_a_count_do_what_the_interpreter_does() {
+    let (mut cpu, mut other) = (Cpu::new(), World::new());
+    let mut r = Random(12);
+    for jump in [&[0xe3, 2][..], &[0x67, 0xe3, 2]] {
+        for count in [0, 1, 1 << 31, 1 << 32, 1 << 63, u64::MAX, u64::MAX << 32] {
+            for place in PLACES.repeat(8) {
+                let mut s = state(&mut r, place);
+                s.gpr[1] = count;
+                // sub eax, ebx; the jump, over inc edx; adc edx, edx
+                let parts = [&[0x29, 0xd8][..], jump, &[0xff, 0xc2], &[0x11, 0xd2]].map(<[u8]>::to_vec);
+                let before = cpu.seen.interpreted;
+                compare(&mut cpu, &mut other, place, &parts, &s, r.next(), &mut Random(r.0));
+                assert_eq!(cpu.seen.interpreted, before);
+            }
+        }
+    }
 }
 
 /// Flags that a point has no name for, whose host copy a load's check lost, and then a bit whose address changes the host's: a fault there

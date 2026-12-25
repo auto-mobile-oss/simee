@@ -224,5 +224,36 @@ android_stop "$slow" 5700
 check "android_stop: an emulator whose command was never seen still gets the console kill" "$(grep -qx -- '-s emulator-5700 emu kill' "$fake_log" && echo ok)"
 check "and is gone" "$(no_if alive "$slow")"
 
+# --- The renderer emu ran ---
+
+ran="$work/renderer.log"
+echo "emu: running Google's gfxstream renderer from /sdk/emulator/lib64 (r37.3.10), because simee's own didn't load: x" >"$ran"
+check "emu_not_simees_renderer: Google's in place of simee's that failed" "$([ "$(emu_not_simees_renderer "$ran")" = "$(cat "$ran")" ] && echo ok)"
+echo "emu: gfxstream renderer from /sdk/emulator/lib64 (r37.3.10; passed over: the gfxstream fork release is preferred but not installed (emu -provision-renderer))" >"$ran"
+check "emu_not_simees_renderer: Google's because simee's isn't installed" "$(yes_if emu_not_simees_renderer "$ran" | tail -1)"
+printf '%s\n' "emu: gfxstream renderer from /sdk/simee/renderer-fork/simee-1/lib64 (simee's gfxstream release simee-1)" \
+  "emu: gfxstream renderer from /sdk/emulator/lib64 (r37.3.10)" "emu: boot completed in 9.1s" >"$ran"
+check "emu_not_simees_renderer: not simee's own, nor Google's asked for by name" "$(no_if emu_not_simees_renderer "$ran")"
+
+# A whole android_boot: a fake emu prints its line and waits; the fake adb says the device is booted.
+printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) echo 1 ;; esac\n' >"$BENCH_ADB"
+BENCH_EMU="$work/emu"
+BENCH_SDK="$work"
+# shellcheck disable=SC2016 # the fake's variable expands when it runs
+printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE"\ncat "%s"\nexec sleep 30\n' "$work/says" >"$BENCH_EMU"
+chmod +x "$BENCH_EMU"
+BENCH_TRACK_WAIT=2
+boot_once() ( # its status, in a subshell: bench_die exits
+  BENCH_PIDS=()
+  trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
+  SIMEE_RENDERER_SOURCE=fork BOOT_TIMEOUT=20 android_boot emu avd 5700 "$work/boot.log" 2>"$work/boot.err"
+)
+echo "emu: boot completed in 9.1s" >"$work/says"
+check "android_boot: a boot on simee's renderer counts" "$(yes_if boot_once)"
+check "and emu gets SIMEE_RENDERER_SOURCE" "$(grep -qx source=fork "$work/boot.log" && echo ok)"
+echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
+boot_once
+check "android_boot: one on Google's in its place ends the run" "$([ $? = 2 ] && grep -q "didn't run simee's renderer" "$work/boot.err" && echo ok)"
+
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 exit "$([ "$fails" = 0 ] && echo 0 || echo 1)"
