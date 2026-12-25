@@ -2,7 +2,7 @@
 //! A port of AutoMobile's `androidShareSheet.ts` and `iosShareSheet.ts`, against its captures of
 //! the Android chooser (API 30, 34, 37 collapsed and expanded) and iOS 26 and 27's
 //! `UIActivityViewController` (`ondevice/test/fixtures/shareSheet/`). Reading only: tapping a
-//! target and dismissing the sheet are a method's.
+//! target and dismissing the sheet are `share_sheet`'s (#4100).
 //!
 //! - Android: the chooser is `android:id/chooser_header` over `android:id/resolver_list` in a window
 //!   of `android` (API 30) or `com.android.intentresolver`. A VIEW resolver has a resolver list
@@ -22,6 +22,7 @@ use crate::a11y::wire::{Node, ObserveFrame, Window};
 
 const INTENT_RESOLVER: &str = "com.android.intentresolver";
 const SUGGESTED_APPS: &str = "com.android.intentresolver:id/suggested_apps_container";
+const ACTIVITY_LIST: &str = "com.android.intentresolver:id/chooser_dialog_content";
 const ACTION_IDS: [&str; 3] =
     ["android:id/chooser_copy_button", "com.android.intentresolver:id/copy", "com.android.intentresolver:id/reselection_action"];
 /// Windows whose package never names the app a row stands for.
@@ -76,6 +77,63 @@ pub struct ShareTarget {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suggested: bool,
     pub bounds: Bounds,
+    /// The node a reader's action takes: its window and key.
+    #[serde(skip)]
+    pub node: (i64, String),
+    /// Whether the row's middle is on the screen (iOS lists a table's other rows too).
+    #[serde(skip)]
+    pub off_screen: bool,
+}
+
+impl ShareTarget {
+    /// The point to tap.
+    pub fn center(&self) -> (i64, i64) {
+        center(self.bounds)
+    }
+
+    /// Whether `other`, read on another page of the list, is this target: by the list's own indexes
+    /// when both have them, else by everything the row says.
+    pub fn is(&self, other: &ShareTarget) -> bool {
+        match (self.position, other.position) {
+            (Some(a), Some(b)) => a == b && self.suggested == other.suggested,
+            _ => self.says_the_same(other) && self.kind == other.kind && self.app_id == other.app_id,
+        }
+    }
+
+    fn says_the_same(&self, other: &ShareTarget) -> bool {
+        self.label == other.label && self.title == other.title
+    }
+}
+
+/// What names a target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum By {
+    /// Its label or its title, exactly.
+    Label(String),
+    /// Its app's package (Android).
+    App(String),
+    /// Its app's package, and the name that app goes by, for rows that name no package.
+    AppNamed(String, String),
+}
+
+impl By {
+    pub fn matches(&self, t: &ShareTarget) -> bool {
+        match self {
+            By::Label(l) => t.label == *l || t.title == *l,
+            By::App(a) => t.app_id.as_deref() == Some(a),
+            By::AppNamed(a, title) => t.app_id.as_ref().map_or(t.title == *title, |id| id == a),
+        }
+    }
+}
+
+/// `rows` without the suggested ones a row of the full list repeats: one target shown twice.
+pub fn without_repeats(rows: Vec<ShareTarget>) -> Vec<ShareTarget> {
+    let listed: Vec<ShareTarget> = rows.iter().filter(|t| !t.suggested).cloned().collect();
+    rows.into_iter().filter(|t| !t.suggested || !listed.iter().any(|l| l.says_the_same(t))).collect()
+}
+
+fn center(b: Bounds) -> (i64, i64) {
+    (i64::from(b.x) + i64::from(b.width) / 2, i64::from(b.y) + i64::from(b.height) / 2)
 }
 
 /// A share sheet in a frame.
@@ -86,6 +144,21 @@ pub struct Sheet {
     pub targets: Vec<ShareTarget>,
     /// Whether the sheet is collapsed and offers `expand` (Android).
     pub collapsed: bool,
+    /// What a drag opens the sheet by (Android's header), and its list.
+    #[serde(skip)]
+    pub handle: Option<Bounds>,
+    #[serde(skip)]
+    pub list: Option<Bounds>,
+    /// Where a tap closes the sheet (iOS: the part of the dimmed region the sheet leaves free).
+    #[serde(skip)]
+    pub outside: Option<(i64, i64)>,
+}
+
+impl Sheet {
+    /// The visible targets `by` names, one that is shown twice once.
+    pub fn matching(&self, by: &By) -> Vec<ShareTarget> {
+        without_repeats(self.targets.iter().filter(|t| by.matches(t)).cloned().collect())
+    }
 }
 
 /// The targets of the share sheet in `frame`, if one is open.
@@ -99,6 +172,14 @@ pub fn detect_sheet(frame: &ObserveFrame) -> Option<Sheet> {
         "ios" => ios_sheet(w),
         _ => android_sheet(w),
     })
+}
+
+/// What Android asks after a target with more than one activity (Gmail's Chat and Gmail) is tapped:
+/// the names in the small list the chooser opens over the sheet. Empty when it asks nothing.
+pub fn activity_choices(frame: &ObserveFrame) -> Vec<String> {
+    let roots = frame.windows.iter().filter(|w| w.app.as_deref() == Some(INTENT_RESOLVER)).filter_map(|w| w.root.as_ref());
+    let Some(asks) = roots.flat_map(Node::walk).find(|n| id(n) == Some(ACTIVITY_LIST)) else { return Vec::new() };
+    asks.walk().into_iter().filter(|n| id(n) == Some("android:id/text")).filter_map(|n| n.label.clone()).collect()
 }
 
 // ---- Node accessors -----------------------------------------------------------------------------
@@ -169,21 +250,26 @@ fn android_sheet(window: &Window) -> Option<Sheet> {
         }
     }
     // A VIEW resolver has a resolver list too, with its button bar where the chooser has the header.
-    let (_, list) = header.zip(list).filter(|_| !button_bar)?;
+    let (header, list) = header.zip(list).filter(|_| !button_bar)?;
     list.bounds?;
     let mut targets = Vec::new();
-    let scope = Scope { host, list, in_list: false, depth_in_list: 0, action_row: false, suggested: false, position: None };
+    let scope =
+        Scope { window: window.id, host, list, in_list: false, depth_in_list: 0, action_row: false, suggested: false, position: None };
     collect_android(root, &scope, &mut targets);
     Some(Sheet {
         kind: if host == INTENT_RESOLVER { SheetKind::AndroidIntentresolver } else { SheetKind::AndroidLegacy },
         targets,
         collapsed: expandable,
+        handle: header.bounds,
+        list: list.bounds,
+        outside: None,
     })
 }
 
 /// What a node inherits from the nodes above it.
 #[derive(Clone, Copy)]
 struct Scope<'a> {
+    window: i64,
     host: &'a str,
     list: &'a Node,
     in_list: bool,
@@ -210,7 +296,7 @@ fn collect_android(n: &Node, up: &Scope, out: &mut Vec<ShareTarget>) {
     };
     if clickable(n) {
         let is_action = scope.action_row || id(n).is_some_and(|i| ACTION_IDS.contains(&i));
-        let row = if is_action { action_row(n) } else { target_row(n, &scope) };
+        let row = if is_action { action_row(n, scope.window) } else { target_row(n, &scope) };
         if let Some(mut row) = row {
             if !is_action {
                 row.suggested = scope.suggested;
@@ -230,7 +316,7 @@ fn collect_android(n: &Node, up: &Scope, out: &mut Vec<ShareTarget>) {
     }
 }
 
-fn action_row(n: &Node) -> Option<ShareTarget> {
+fn action_row(n: &Node, window: i64) -> Option<ShareTarget> {
     let label = node_label(n)?;
     Some(ShareTarget {
         title: label.clone(),
@@ -240,6 +326,8 @@ fn action_row(n: &Node) -> Option<ShareTarget> {
         position: None,
         suggested: false,
         bounds: tappable_bounds(n)?,
+        node: (window, n.key.clone()),
+        off_screen: false,
     })
 }
 
@@ -275,6 +363,8 @@ fn target_row(n: &Node, scope: &Scope) -> Option<ShareTarget> {
         position: None,
         suggested: false,
         bounds,
+        node: (scope.window, n.key.clone()),
+        off_screen: false,
     })
 }
 
@@ -301,23 +391,46 @@ fn is_package_name(s: &str) -> bool {
 
 fn ios_sheet(window: &Window) -> Option<Sheet> {
     let root = window.root.as_ref()?;
-    let container = root
-        .walk()
-        .into_iter()
-        .rfind(|n| id(n) == Some("ShareSheet.RemoteContainerView"))
-        .filter(|n| n.bounds.is_some_and(|b| b.area() > 0))?;
-    let targets = container.walk().into_iter().filter_map(ios_row).collect();
-    Some(Sheet { kind: SheetKind::IosActivityViewController, targets, collapsed: false })
+    let nodes = root.walk();
+    let container = nodes.iter().rfind(|n| id(n) == Some("ShareSheet.RemoteContainerView"))?;
+    let sheet = container.bounds.filter(|b| b.area() > 0)?;
+    let targets = container.walk().into_iter().filter_map(|n| ios_row(n, window)).collect();
+    let region = nodes.iter().rfind(|n| id(n) == Some("PopoverDismissRegion")).and_then(|n| n.bounds);
+    Some(Sheet {
+        kind: SheetKind::IosActivityViewController,
+        targets,
+        collapsed: false,
+        handle: None,
+        list: None,
+        outside: region.and_then(|r| outside(r, sheet)),
+    })
 }
 
-fn ios_row(n: &Node) -> Option<ShareTarget> {
+/// A point of `region` that `sheet` doesn't cover: the region can span the screen under the sheet.
+fn outside(region: Bounds, sheet: Bounds) -> Option<(i64, i64)> {
+    let edges = |b: Bounds| {
+        let (x, y) = (i64::from(b.x), i64::from(b.y));
+        (x, y, x + i64::from(b.width), y + i64::from(b.height))
+    };
+    let (l, t, r, b) = edges(region);
+    let (sl, st, sr, sb) = edges(sheet);
+    let covered = |(x, y): (i64, i64)| (sl..=sr).contains(&x) && (st..=sb).contains(&y);
+    [(l, t, r, b), (l, t, r, b.min(st)), (l, t.max(sb), r, b), (l, t, r.min(sl), b), (l.max(sr), t, r, b)]
+        .into_iter()
+        .filter(|(l, t, r, b)| r > l && b > t)
+        .map(|(l, t, r, b)| (l + (r - l) / 2, t + (b - t) / 2))
+        .find(|p| !covered(*p))
+}
+
+fn ios_row(n: &Node, window: &Window) -> Option<ShareTarget> {
     let cell = id(n).filter(|i| matches!(*i, "shareCell" | "actionGroupCell"))?;
-    if native_str(n, "class") != Some("UITableViewCell") || !clickable(n) {
+    // A table's cell, or in iOS 27.2 a collection's (`UIShareGroupActivityCell`).
+    if !native_str(n, "class").is_some_and(|c| c.ends_with("Cell")) || !clickable(n) {
         return None;
     }
     // UIKit puts the target's title first and the publisher second, both with one id; iOS 27's
     // app cells are leaves whose own text is the title.
-    let title_label = n.children.iter().find(|c| native_str(c, "class") == Some("UILabel") && id(c) == Some("cellTitleLabel"));
+    let title_label = n.walk().into_iter().find(|c| native_str(c, "class") == Some("UILabel") && id(c) == Some("cellTitleLabel"));
     let title = trimmed(title_label.unwrap_or(n).label.as_deref())?;
     let bounds = n.bounds.filter(|b| b.area() > 0)?;
     Some(ShareTarget {
@@ -328,7 +441,14 @@ fn ios_row(n: &Node) -> Option<ShareTarget> {
         position: None,
         suggested: false,
         bounds,
+        node: (window.id, n.key.clone()),
+        off_screen: !holds(window.bounds, center(bounds)) || n.native.get("visible") == Some(&serde_json::Value::Bool(false)),
     })
+}
+
+fn holds(b: Bounds, (x, y): (i64, i64)) -> bool {
+    let (left, top) = (i64::from(b.x), i64::from(b.y));
+    (left..left + i64::from(b.width)).contains(&x) && (top..top + i64::from(b.height)).contains(&y)
 }
 
 #[cfg(test)]

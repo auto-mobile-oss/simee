@@ -165,6 +165,28 @@ Each in-device process is a separate tap source. Enumerate the device's processe
 Watch that property for new clients, and update `kAudioTapPropertyDescription`, which is settable,
 to add them. `CATapDescription.bundleIDs` (macOS 26) cannot tell two devices apart.
 
+**Volume 0 silences an unmuted tap [verified 2026-12-24, iOS 27.2, macOS 26.6.2].** With
+`sim_volume` 0 a playing app's unmuted tap read only zeros and a muted one its full peak (0.020), in
+three alternating runs each; with `sim_volume` 100 both read the peak. So the "before `sim_volume`"
+result above holds for a muted tap.
+
+**Two taps on the same processes run at once [verified 2026-12-24, same host].** One process started a
+second tap and aggregate on a playing app's process while the first ran, muted and unmuted. Every
+create and start call returned 0, both tapped the full peak for the whole overlap, neither had a hole
+over 40 ms, and the second tap's first buffer arrived 30 ms after its start. This is what lets the
+helper keep the old tap until the rebuilt one takes over (#4103). A tap whose apps play nothing gets
+no buffers at all.
+
+**Reading the permission (#4103).** No public call reads System Audio Recording. A developer
+[reports](https://dev.to/nickdelv/2000-buffers-of-nothing-3i8) that a tap without it is created and
+started with no error and delivers zeros, and that starting the tap's aggregate, not creating the
+tap, is what makes macOS ask. `CGPreflightScreenCaptureAccess()` reads the wider
+Screen & System Audio Recording without a prompt. On this host it said yes, the private
+`TCCAccessPreflight("kTCCServiceAudioCapture")` said "not asked", and taps heard audio: the wider
+grant is enough, and the private call alone would have reported a missing permission that isn't
+**[verified]**. simee therefore infers a missing permission from silence while the device plays. A
+Mac without either grant wasn't tested.
+
 TCC: tap creation made tccd checks attributed to the responsible app of the tapping process (here
 `com.anthropic.claude-code`). No prompt appeared and real samples arrived, so that app already had,
 or did not need, the "System Audio Recording" permission **[inferred]**.
