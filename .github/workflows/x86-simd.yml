@@ -4,7 +4,7 @@ name: x86 simd
 # ignored tests named `simd_speed`, three rounds, with what a boot asked of the tables (a run of `x86 simd trace`) to ask again.
 on:
   push:
-    branches: [work/x86-simd-table, work/x86-simd-area, work/x86-simd-mmu]
+    branches: [work/x86-simd, work/x86-simd-table, work/x86-simd-area, work/x86-simd-mmu]
 
 permissions:
   contents: read
@@ -21,6 +21,7 @@ env:
 
 jobs:
   bench:
+    if: github.ref_name != 'work/x86-simd'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -73,3 +74,68 @@ jobs:
           cargo clippy --locked -p "$CRATE" --all-targets --target aarch64-apple-darwin -- -D warnings
           python3 scripts/check-map.py
           scripts/repo-rules.sh
+  all:
+    if: github.ref_name == 'work/x86-simd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy rustfmt
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
+      - env:
+          EMU_X86DIFF_NEEDS_KVM: 1
+        run: |
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo test --locked --no-fail-fast "${p[@]}" --all-targets
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --all --check
+          rustup target add aarch64-apple-darwin
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo clippy --locked "${p[@]}" --all-targets -- -D warnings
+          cargo clippy --locked "${p[@]}" --all-targets --target aarch64-apple-darwin -- -D warnings
+          python3 scripts/check-map.py
+          scripts/repo-rules.sh
+  tear:
+    if: github.ref_name == 'work/x86-simd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy
+      - id: rev
+        run: echo "rev=$(sed -n 's/^tear-host = .*rev = "\([0-9a-f]*\)".*/\1/p' tear/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - id: cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/tear
+          key: tear-cli-${{ runner.os }}-${{ steps.rev.outputs.rev }}
+      - if: steps.cli.outputs.cache-hit != 'true'
+        run: scripts/tear.sh install
+      - run: |
+          for t in x86-blocks x86-first-translation x86-grace; do
+            scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
+          done
+          exit "${rc:-0}"
+      - if: ${{ !cancelled() }}
+        run: |
+          for t in x86-blocks x86-first-translation x86-grace; do
+            scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
+          done
+          exit "${rc:-0}"
+      - if: ${{ !cancelled() }}
+        # Only this branch's file: x86_timers.rs has findings from before it.
+        run: |
+          cargo clippy --locked --manifest-path tear/Cargo.toml 2>&1 | tee clippy.log
+          ! grep -A3 -E '^(warning|error)' clippy.log | grep 'src/x86cache.rs'
