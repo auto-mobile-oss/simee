@@ -112,7 +112,14 @@ impl Seen<'_> {
                 }
                 let pushes = || accesses(self.case, insn, real).into_iter().filter(|a| a.write);
                 if both && insn.op() == Op::Call && is_far(insn) && vector(ours) == Some(GP) {
-                    let stack = pushes().any(|a| a.faults(self.case, real).contains(&real.end));
+                    // From 64-bit code to other code the stack pointer has 32 bits, before anything is pushed.
+                    let low = |end: End| match end {
+                        End::Vector { vector: PF, code, address: Some(at) } => {
+                            End::Vector { vector: PF, code, address: Some(at & 0xffff_ffff) }
+                        }
+                        other => other,
+                    };
+                    let stack = pushes().any(|a| a.faults(self.case, real).into_iter().any(|end| real.end == end || real.end == low(end)));
                     return stack.then_some("whether a bad stack or a bad target of a far call comes first");
                 }
                 None
@@ -269,7 +276,7 @@ impl Seen<'_> {
     fn on_amd(&self) -> Option<&'static str> {
         let (case, real, ours) = (self.case, self.real, self.ours);
         let (a, b) = (vector(real), vector(ours));
-        let adds = |i: &Insn| i.op() == Op::Retf && matches!(i.operand(0), Some(Operand::Imm(n)) if n & 0xffff != 0);
+        let adds = |i: &Insn| matches!(i.op(), Op::Retf | Op::Iret | Op::Iretd);
         let carried = (real.gpr[4] ^ ours.gpr[4]) as u32 == 0x1_0000;
         if case.mode == Mode::Bits16 && self.insns.iter().any(adds) && self.only("rsp") && carried {
             return Some("what a far return adds to SP carries into the upper half of ESP");
@@ -314,7 +321,7 @@ impl Seen<'_> {
             }
             Op::Lar | Op::Lsl => self.reads_a_whole_descriptor(insn).then_some("LAR and LSL read 16 bytes of every system descriptor"),
             Op::Iret | Op::Iretd | Op::Iretq | Op::Retf => self.returns_otherwise(insn, before),
-            Op::Lmsw if real.rip == insn.pc() && a == Some(PF) => self.kvm_reads_lmsw(insn),
+            Op::Lmsw | Op::Smsw if real.rip == insn.pc() && a == Some(PF) => self.kvm_runs_msw(insn),
             Op::Mov | Op::Pop | Op::Lss
                 if (insn.op() == Op::Lss || register(insn, 0) == Some(Reg::SS)) && refused && self.differs_at(insn) =>
             {
@@ -346,19 +353,19 @@ impl Seen<'_> {
         self.real.system.as_ref().is_some_and(|s| (0..4).all(|n| s.dr[4] & 1 << n == 0 || past(s.dr[n])))
     }
 
-    /// KVM runs LMSW itself on AMD's CPUs: it fetches 15 bytes, and names a page fault in the second page of the operand
+    /// KVM runs LMSW, and SMSW at times, itself on AMD's CPUs: it fetches 15 bytes, and names a page fault in the second page of the operand
     /// with the first one's offset.
-    fn kvm_reads_lmsw(&self, insn: &Insn) -> Option<&'static str> {
+    fn kvm_runs_msw(&self, insn: &Insn) -> Option<&'static str> {
         const LOW: u64 = 0xfff;
         let End::Vector { code: Some(code), address: Some(at), .. } = self.real.end else { return None };
         if code & 0x10 != 0 {
-            return (at & LOW == 0 && (1..15).contains(&at.wrapping_sub(insn.pc()))).then_some("KVM fetches 15 bytes for an LMSW");
+            return (at & LOW == 0 && (1..15).contains(&at.wrapping_sub(insn.pc()))).then_some("KVM fetches 15 bytes for an LMSW or SMSW");
         }
         let from = accesses::linear(self.case, self.ours, accesses(self.case, insn, self.ours).first()?);
         if at == from && !emu_x86walk::is_canonical(from, false) && self.ours.rip == insn.pc() && self.ours.end != self.real.end {
-            return Some("KVM doesn't ask whether the address of LMSW's operand is canonical");
+            return Some("KVM doesn't ask whether the address of LMSW's or SMSW's operand is canonical");
         }
-        (from & LOW == LOW && at == from.wrapping_add(1) | LOW).then_some("where KVM says the second page of LMSW's operand is")
+        (from & LOW == LOW && at == from.wrapping_add(1) | LOW).then_some("where KVM says the second page of LMSW's or SMSW's operand is")
     }
 
     /// Whether the CPU went on from `insn`, or found something else wrong with it.
@@ -587,6 +594,29 @@ mod tests {
     }
 
     #[test]
+    fn a_far_call_may_push_before_it_looks_at_its_target() {
+        // call [59c0] to 53:b3c03e7f, past 64 KiB, from 64-bit code: the slot is below 4 GiB.
+        let call = "64 user code=ff1c25c0590000 rsp=0 mem=59c0:7f3ec0b35300";
+        assert!(any(call, ends(page(6, 0xffff_fffc))) && !any(call, ends(page(6, 0xffff_fff0))));
+        // call [rbx] through the gate, whose slots are 8 bytes whatever the prefix says: the first is written, and the byte above.
+        let gate = "64 kernel code=66ff1b rsp=4008 rbx=4c2c mem=4c2c:76119800";
+        let wrote = |at: u64| {
+            move |o: &mut Outcome| {
+                assert_eq!(o.end, page(2, 0x3ff8));
+                o.writes.push((at, vec![o.byte(&gate.parse().expect("a case"), at).expect("data") ^ 8]));
+            }
+        };
+        let pushed = |at: u64| {
+            let case: Case = gate.parse().expect("a case");
+            let ours = Interpreter::new(40).run_one(&case);
+            let mut real = ours.clone();
+            wrote(at)(&mut real);
+            crate::leeway::leeway(&case, &real, &ours, &compare(&case, &real, &ours)).is_some()
+        };
+        assert!(pushed(0x4000) && pushed(0x4007) && !pushed(0x4008));
+    }
+
+    #[test]
     fn an_iret_that_loads_ac_from_a_misaligned_frame_may_fault_on_it() {
         let frame = |rsp: &str, flags: &str| {
             format!(
@@ -632,6 +662,8 @@ mod tests {
         // retf 0ffffh in 16-bit code: a carry, and any other difference
         let carry = "16 kernel code=66caffff rsp=54c8 mem=54c8:4f10000008000000";
         assert!(amd(carry, |o| o.gpr[4] ^= 0x1_0000) && !amd(carry, |o| o.gpr[4] ^= 0x2_0000));
+        assert!(amd("16 user code=cf rsp=fffa mem=fffa:83113300560a", |o| o.gpr[4] ^= 0x1_0000));
+        assert!(!amd("16 user code=5a rsp=fffe", |o| o.gpr[4] ^= 0x1_0000), "pop dx");
     }
 
     #[test]
@@ -653,6 +685,8 @@ mod tests {
         let operand = "32 kernel code=0f0133 rbx=6fff";
         let at = |code: u32, address: u64| move |o: &mut Outcome| (o.end, o.rip) = (page(code, address), 0x1400);
         assert!(amd(operand, at(0, 0x7fff)) && !amd(operand, at(0, 0x7ffe)));
+        let smsw = "64 kernel code=0f0121 rcx=ff0000000000";
+        assert!(amd(smsw, at(2, 0xff00_0000_0000)) && !amd(smsw, at(2, 0x1000)));
         let wide = "64 kernel code=410f0132 r10=ff000000000000";
         assert!(amd(wide, at(0, 0xff_0000_0000_0000)) && !amd(wide, at(0, 0xff_0000_0000_1000)));
         let last = "32 kernel at=2ffb code=0f01f0";

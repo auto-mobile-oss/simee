@@ -85,7 +85,10 @@ fn pushed(case: &Case, insn: &Insn) -> u64 {
 pub fn is_pushed(case: &Case, insn: &Insn, now: &Outcome, at: u64) -> bool {
     let mask = stack_mask(case, now);
     let byte = |n: u64| Access { seg: Reg::SS, offset: now.gpr[4].wrapping_sub(n) & mask, size: 1, write: true };
-    (1..=pushed(case, insn)).any(|n| layout::home(linear(case, now, &byte(n))) == layout::home(at))
+    // Through a gate the operand size is the gate's.
+    let gate = if case.mode == Mode::Bits64 { 16 } else { 8 };
+    let far = insn.op() == Op::Call && crate::forms::is_far(insn);
+    (1..=pushed(case, insn).max(if far { gate } else { 0 })).any(|n| layout::home(linear(case, now, &byte(n))) == layout::home(at))
 }
 
 /// The number the access reads as `now` left memory; `None` where a byte isn't mapped.
