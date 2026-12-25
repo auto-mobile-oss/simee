@@ -1,11 +1,11 @@
 //! The host side of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 1, 2, 4 and
 //! 8): the memory that holds translated code, each vCPU's area, entering and leaving translated code,
 //! and the host faults that are the guest's. x86-64 Linux only; it builds on every host, and
-//! elsewhere [`CodeMemory::new`] and [`Area::new`] answer [`Error::Unavailable`].
+//! elsewhere [`CodeMemory::new`], [`Area::new`] and [`Vector::new`] answer [`Error::Unavailable`].
 //!
 //! All of the translator's `unsafe` is here. What it can't check is the code it is given: the bytes
 //! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made, and the patches what
-//! the cache asked for. `emu_x86gen`'s crate description is the contract between that code and this crate.
+//! the cache asked for ([`Vector`] checks its own). `emu_x86gen`'s crate description is the contract between that code and this crate.
 //!
 //! Who owns what, which is most of why this is sound:
 //!
@@ -33,6 +33,7 @@ mod ram;
 mod second;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sys;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod vector;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -40,8 +41,10 @@ pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub use elsewhere::{Area, CodeMemory, Remote};
+pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
 pub use ram::{HostPage, Memory};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use vector::{Vector, sha_aes};
 
 use emu_x86cache::BlockId;
 use emu_x86cpu::Exception;

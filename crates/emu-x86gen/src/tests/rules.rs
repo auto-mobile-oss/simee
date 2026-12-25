@@ -76,7 +76,7 @@ pub fn check(unit: &Unit, key: &Key) {
     // The accesses that came with a way out of line, by where it comes back.
     let mut back: BTreeMap<u64, Allowed> = BTreeMap::new();
     let own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
-    let mut ends = false;
+    let (mut ends, mut x87) = (false, false);
     for i in &all {
         ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return);
         if i.is_call_near() || i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
@@ -87,14 +87,17 @@ pub fn check(unit: &Unit, key: &Key) {
             FlowControl::IndirectCall => {
                 let stub = area_word(i).filter(|_| i.memory_base() == Register::None && i.memory_index() == Register::None);
                 rule!(
-                    stub.is_some_and(|s| [area::stub::MISS, area::stub::POLL, area::stub::INTERPRET, area::stub::EXIT].contains(&s)),
+                    stub.is_some_and(
+                        |s| [area::stub::MISS, area::stub::POLL, area::stub::INTERPRET, area::stub::EXIT, area::stub::X87].contains(&s)
+                    ),
                     "a call of something else at {:#x}",
                     i.ip()
                 );
                 if stub == Some(area::stub::EXIT) || stub == Some(area::stub::INTERPRET) {
                     ends = true;
                 }
-                if stub != Some(area::stub::EXIT) {
+                x87 |= stub == Some(area::stub::X87);
+                if ![Some(area::stub::EXIT), Some(area::stub::X87)].contains(&stub) {
                     let p = point(i.next_ip() - 1);
                     rule!(p.is_some_and(|p| p.guest <= unit.source_len), "no point for the call at {:#x}", i.ip());
                 }
@@ -123,6 +126,10 @@ pub fn check(unit: &Unit, key: &Key) {
         }
 
         let used = info.info(i);
+        // iced names no register for some of x87's.
+        let on_x87 = i.cpuid_features().iter().any(|f| format!("{f:?}").starts_with("FPU"))
+            || used.used_registers().iter().any(|r| r.register().is_mm() || r.register().is_st());
+        rule!(!on_x87 || x87, "x87 registers that may not be the guest's at {:#x}", i.ip());
         for m in used.used_memory().iter().filter(|m| m.access() != OpAccess::None && m.access() != OpAccess::NoMemAccess) {
             let at = m.displacement() as usize;
             if m.segment() == Register::GS {

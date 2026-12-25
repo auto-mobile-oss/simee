@@ -17,4 +17,4 @@ contract with the code that runs here.
 - `ram.rs` (`Memory` and `HostPage`, guest physical memory)
 - `second.rs` (the second TLB, 4 ways of 1,024 sets, which the miss stub probes)
 - `sys.rs` (mappings, `memfd_create`, `membarrier`)
-- `vector.rs` (stubs that run one SSE, MMX or x87 instruction for the interpreter: not built yet)
+- `vector.rs` (`Vector`: one SSE, MMX or x87 instruction for the interpreter, in a stub on the real CPU)

@@ -21,10 +21,10 @@ fn every(mut f: impl FnMut(&[u8])) {
     let prefixes: [&[u8]; 9] = [&[], &[0x66], &[0xf3], &[0xf2], &[0xf0], &[0x64], &[0x65], &[0x67], &[0xf0, 0x66]];
     for prefix in prefixes {
         for rex in [0, 0x40, 0x48, 0x4f, 0x45] {
-            for map in 0..3 {
+            for map in 0..4 {
                 for opcode in 0..=255u8 {
                     let special = matches!(opcode, 0x0f | 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
-                    if map == 0 && special || map == 2 && opcode < 0xf0 {
+                    if map == 0 && special {
                         continue;
                     }
                     let all = prefix.is_empty() && (rex == 0 || rex == 0x4f);
@@ -33,7 +33,7 @@ fn every(mut f: impl FnMut(&[u8])) {
                         if rex != 0 {
                             bytes.push(rex);
                         }
-                        bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38]][map]);
+                        bytes.extend_from_slice([&[][..], &[0x0f], &[0x0f, 0x38], &[0x0f, 0x3a]][map]);
                         // SIB with an index and base, then a displacement or a constant.
                         bytes.extend([opcode, modrm, 0x8c, 0x10, 2, 3, 4, 5, 6, 7, 8]);
                         bytes.truncate(15);
@@ -50,7 +50,7 @@ fn every_block_keeps_the_rules() {
     let mut blocks = 0;
     every(|bytes| {
         let key = user();
-        let Ok(insn) = decode(&Model::ANDROID, Mode::Bits64, bytes, key.pc) else { return };
+        let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, bytes, key.pc) else { return };
         let own = &bytes[..insn.len()];
         if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
             assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");
