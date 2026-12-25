@@ -18,8 +18,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: solid blocks, then prefetched fills and rounded edges, each on top of it
-  BUILDS: blocks=51810626677 fill=51813339996 edges=51815537514
+  # The first is what the others are compared with: the fork head with the opaque copy, then also masks, icons and solid blocks
+  BUILDS: base=51821194816 all=51813157364
   MODE: ""
   ROUNDS: "3"
 
