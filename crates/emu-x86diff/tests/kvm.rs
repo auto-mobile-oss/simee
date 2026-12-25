@@ -155,11 +155,16 @@ fn an_instruction_kvm_emulates_is_marked() {
         eprintln!("skipped: this kernel doesn't count what KVM emulates");
         return;
     }
-    // add; ud2; then outsb, which KVM reads the guest's memory for, alone and among others.
-    let cases = ["64 user code=4801c8", "64 user code=0f0b", "64 kernel code=6e rdx=60 rsi=4000"].map(|c| c.parse::<Case>().unwrap());
-    let marks = |outcomes: Vec<Outcome>| outcomes.iter().map(|o| o.emulated).collect::<Vec<_>>();
-    assert_eq!(marks(kvm.run(&cases)), [false, false, true]);
-    assert_eq!(marks(cases.iter().map(|c| kvm.alone(c).0).collect()), [false, false, true]);
+    // add; ud2; nop, then ud0, which KVM looks at on some hosts; then insb and outsb, which it does itself.
+    let user = ["64 user code=4801c8", "64 user code=0f0b", "64 user code=900fffc0"].map(|c| (c, false));
+    let kernel = ["64 kernel code=6c rdx=60 rdi=4000", "64 kernel code=6e rdx=60 rsi=4000"].map(|c| (c, true));
+    let all: Vec<(Case, bool)> = user.into_iter().chain(kernel).map(|(c, marked)| (c.parse().unwrap(), marked)).collect();
+    let cases: Vec<Case> = all.iter().map(|(c, _)| c.clone()).collect();
+    let together = kvm.run(&cases);
+    for ((case, marked), together) in all.iter().zip(together) {
+        let (alone, counters) = kvm.alone(case);
+        assert_eq!((alone.emulated, together.emulated), (*marked, *marked), "{case}: {counters:?}");
+    }
 }
 
 /// The real CPU, asked after every batch whether it still runs a plain case as at first.

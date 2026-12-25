@@ -285,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn the_alignment_check_comes_before_or_after_the_accesss_own_faults() {
+    fn an_alignment_check_comes_before_or_after_the_other_faults_of_its_access() {
         let checked = "64 user code=8b00 rax=7001 flags=40202";
         assert!(why(checked, fault(AC), page(4, 0x7001), same).is_some());
         assert!(why(checked, fault(AC), page(6, 0x7001), same).is_none());
