@@ -4514,12 +4514,15 @@ mod tests {
         assert_eq!(out["surface"]["applied"], true, "{out}");
         let e = watch(&mut s, "wear", json!({"surface": "watch_face", "id": "com.other.face"})).expect_err("ignored");
         assert!(e.contains("still shows com.example.face"), "{e}");
+        let on_current = json!({"surface": "complication", "id": "com.p/com.p.C", "slot": 11, "type": "short_text"});
+        assert_eq!(watch(&mut s, "wear", on_current).expect("the current face")["surface"]["applied"], true);
         let e = watch(&mut s, "wear", json!({"surface": "complication", "action": "remove", "slot": 11})).expect_err("still there");
         assert!(e.contains("isn't empty"), "{e}");
         watch(&mut s, "wear", json!({"surface": "tile", "action": "remove", "id": "com.example.wear/.TileService"})).expect("remove tile");
         watch(&mut s, "wear", json!({"surface": "tile", "index": 1})).expect("show by place");
         let log = std::fs::read_to_string(tools.join("wear.log")).expect("wear.log");
         for want in [
+            "operation set-complication --ecn component 'com.p/com.p.C' --es watchFaceId 'com.example.face' --ei slot 11 --ei type 3",
             "unset-complication --ecn component 'com.p/com.p.C' --es watchFaceId 'com.example.face' --ei slot 11",
             "remove-tile --ecn component 'com.example.wear/.TileService'",
             "show-tile --ei index 1",

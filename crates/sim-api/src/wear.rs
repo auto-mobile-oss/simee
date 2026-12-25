@@ -93,6 +93,11 @@ pub(crate) fn settle_for_test(d: Duration) {
 
 fn act(adb: &sim_android::apps::Adb, act: &Act) -> Result<Value, String> {
     match act {
+        // The watch refuses a complication for no face at all.
+        Act::Change(Surface::Complication { component, kind, slot, face: None }) => {
+            let face = faces_now(adb)?.map(|now| Face::Package(now.active.package));
+            change(adb, &Surface::Complication { component: component.clone(), kind: *kind, slot: *slot, face })
+        }
         Act::Change(surface) => change(adb, surface),
         Act::ShowTile(index) => {
             let show = show_tile_command(*index);
