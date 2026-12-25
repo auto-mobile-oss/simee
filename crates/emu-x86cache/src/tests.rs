@@ -212,6 +212,21 @@ fn the_page_after_a_block_that_goes_on_there_keeps_its_number_as_long_as_the_blo
     assert_ne!(numbers().1, now.1);
 }
 
+/// The guest names pages until the next one more takes the numbers of those without blocks, and that is the page after the block's.
+#[test]
+fn neither_page_of_a_block_over_two_takes_the_others_number() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let beyond = r.cache.page(&next).expect("a number");
+    let _ = r.evict();
+    let own = r.cache.page(&k).expect("a number");
+    for n in 1..1 << 16 {
+        r.cache.page(&Key { pc: VA - n * 4096, ..next });
+    }
+    r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), Some((&next, beyond)), &u, &r.m).expect("room");
+    assert_eq!((r.cache.page(&k), r.cache.page(&next)), (Some(own), Some(beyond)));
+}
+
 #[test]
 fn a_number_outlives_evictions_before_its_block_is_published() {
     let r = Rig::new(1 << 16);
