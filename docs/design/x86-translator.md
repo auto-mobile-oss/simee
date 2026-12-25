@@ -442,7 +442,8 @@ check would have refused, emu's own memory included. Architecturally the check h
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
 SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
-1.5% in use, so they stay out. 32-bit code runs with flat segments; others go to the interpreter.
+1.5% in use, so they stay out. 32-bit and 16-bit code is interpreted today: the generator takes
+64-bit code only.
 
 ## 7. The interpreter, the generator and the truth
 
