@@ -214,5 +214,6 @@ fn nothing_a_guest_runs_panics() {
             }
         }
     }
-    assert!(count > 100_000 && unsupported > 100, "{count} turns, {unsupported} unsupported");
+    // All that decodes is built, but for a task switch, and these bytes ask for none.
+    assert!(count > 100_000 && unsupported == 0, "{count} turns, {unsupported} unsupported");
 }
