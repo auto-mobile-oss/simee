@@ -315,6 +315,25 @@ fn eviction_empties_the_oldest_region_only() {
     assert_eq!(r.m.goes(12), before);
 }
 
+/// The store looked for marks before there were any, and what it wrote can be seen before it looks again. Whoever sees that may jump there.
+#[test]
+fn no_block_is_published_from_a_page_while_a_slow_store_to_it_is_under_way() {
+    let r = Rig::new(1 << 16);
+    let u = unit(16, 0, 5, &[]);
+    let (made, _) = r.cache.store(0x1ffc, 8, &r.m, || {
+        // Both pages: a store over the end of one is to the other as well.
+        let made = [key(1, 0xff8), key(2, 0)].map(|k| {
+            let source = r.source(k.frame, !0);
+            // Here the translator reads the old bytes, and then the store lands.
+            (r.publish_from(&source, &k, &u), r.find(&k))
+        });
+        assert!(r.publish(&key(3, 0), &u).is_ok(), "another page's");
+        made
+    });
+    assert_eq!(made, [(Err(Refused::Changed), None); 2]);
+    assert!([key(1, 0xff8), key(2, 0)].iter().all(|k| r.publish(k, &u).is_ok()), "it is over");
+}
+
 /// Marks go with a store to the line, or with the page's last block. In between they are more than there is code, never less.
 #[test]
 fn an_evicted_block_leaves_no_mark_that_outlives_its_page_or_a_store() {
@@ -335,6 +354,8 @@ fn an_evicted_block_leaves_no_mark_that_outlives_its_page_or_a_store() {
     let _ = r.evict();
     assert_eq!(r.cache.watched(0x2000), 0);
     assert!(r.cache.allow_writes(0x2000, || ()) && !r.cache.allow_writes(0x1000, || ()));
+    // Somebody else watches the page again. That must not make the old bytes good.
+    let _again = r.source(0x2000, 1);
     assert_eq!(r.publish_from(&in_2, &k(1), &unit(16, 0, 64, &[])), Err(Refused::Changed), "its marks are gone");
 
     let _ = r.evict();

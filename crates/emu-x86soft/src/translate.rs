@@ -408,7 +408,8 @@ impl Vcpu<'_> {
     /// as the renderer does, writes there without telling anyone, and so vCPUs' stores there needn't be watched either.
     fn make(&mut self, code: Code<'_>, key: &Key) -> Made {
         if !self.bus.memory.is_ram(key.frame) {
-            return Made::Never;
+            // Not `Never`, which is about the instruction: RAM may be at this address next.
+            return Made::NotNow;
         }
         let (cache, grace) = (&code.translator.cache, &code.inner.grace);
         let from = key.pc & (PAGE - 1);
@@ -511,32 +512,37 @@ mod tests {
         assert!(fill(other, 0x9_2000, Operation::Read));
     }
 
-    /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there need no watching.
+    /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.
     #[test]
-    fn code_in_mapped_host_memory_is_interpreted_and_stores_there_are_not_watched() {
+    fn code_in_mapped_host_memory_is_interpreted_and_the_page_gets_write_tags() {
         const WINDOW: u64 = 0xd000_0000;
+        const CODE: u64 = 0x8_0000;
         let mut r = Rig::new(1);
-        // As many pages as reach over the window, as RAM above it would have.
-        r.inner.translator = Some(Translator::new(1 << 20, 1 << 20, 1).expect("a translator"));
+        r.inner.translator = Some(Translator::new(1 << 20, 256, 1).expect("a translator"));
         let ram = Arc::new(GuestRam::new(0, 1 << 16).expect("RAM"));
         let owner = Arc::new(RamRange::new(ram, 0, 1 << 16).expect("in RAM"));
         r.inner.memory.map(owner, WINDOW).expect("nothing is there");
-        assert!(r.inner.memory.write(WINDOW, &[0x90, 0xc3]));
+        assert!([WINDOW, CODE].iter().all(|&at| r.inner.memory.write(at, &[0x90, 0xc3])));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
         cpu.bus.enter();
         let code = r.inner.code().expect("a translator");
         cpu.regs.get_mut().rip = WINDOW;
         let place = cpu.place().expect("mapped");
-        assert!(matches!(cpu.make(code, &place.key), Made::Never));
-        assert_eq!(code.translator.cache.watched(WINDOW), 0, "nobody began to translate it");
+        assert!(matches!(cpu.make(code, &place.key), Made::NotNow));
+        assert!(cpu.find(code, &place, true).is_err() && cpu.bus.counters.blocks == 0);
+        assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "in RAM a block could begin so");
+        cpu.regs.get_mut().rip = CODE;
+        let place = cpu.place().expect("mapped");
+        let block = cpu.find(code, &place, false).ok().expect("a block").entry;
 
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
         let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
         let access = Access { kind: Operation::Write, by: By::Supervisor };
-        // Its block is gone long since, for all the cache knows, and that doesn't matter for this store. The first walk sets bits.
-        let _ = found.fill(area, 0, WINDOW + 0x800, access);
-        assert!(found.fill(area, 0, WINDOW + 0x800, access));
-        assert_eq!(found.bus.borrow().counters.watched_writes, 0);
+        // The first walk sets bits in the table, which is RAM.
+        let _ = found.fill(area, block, WINDOW + 0x800, access);
+        assert_eq!(code.store(CODE, 1, || ()).gone().len(), 1);
+        assert!(found.fill(area, block, WINDOW + 0x800, access), "the block is gone, and wasn't made from this page");
+        assert!(!found.fill(area, block, CODE + 0x800, access), "as it may have been from this one");
     }
 }

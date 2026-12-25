@@ -472,6 +472,20 @@ mod tests {
     }
 
     #[test]
+    fn ram_is_neither_a_hole_nor_what_is_mapped_there() {
+        let m = memory();
+        // One in the hole, right behind the RAM below it, and one above all RAM.
+        m.map(host(4), 0x10000).expect("mapped");
+        m.map(host(4), 0x8000_0000).expect("mapped");
+        for frame in [0, 0xf000, 0xffff, 0x10_0000, 0x10_f000] {
+            assert!(m.is_ram(frame), "{frame:#x}");
+        }
+        for frame in [0x10000, 0x13fff, 0x14000, 0xf_f000, 0x11_0000, 0x8000_0000, u64::MAX] {
+            assert!(!m.is_ram(frame), "{frame:#x}");
+        }
+    }
+
+    #[test]
     fn a_page_names_guest_memory_or_nothing() {
         let m = memory();
         let first = m.page(0x3000).expect("RAM");
