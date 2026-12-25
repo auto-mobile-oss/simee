@@ -63,7 +63,7 @@ jobs:
         run: target/release/x86-diff run --with interpreter --groups integer --cases 200 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
       - name: System and segment instructions against the CPU
         if: ${{ !cancelled() }}
-        run: target/release/x86-diff run --with interpreter --groups system,segment --cases 150 --seconds 100 --failures 150 --seed "$GITHUB_RUN_NUMBER${{ matrix.n }}"
+        run: target/release/x86-diff run --with interpreter --groups system,segment --cases 150 --seconds 100 --failures 150 --seed "${GITHUB_RUN_NUMBER}${{ matrix.n }}"
       - name: Cases of several system instructions
         if: ${{ !cancelled() }}
         run: target/release/x86-diff cases crates/emu-x86diff/cases/system.txt

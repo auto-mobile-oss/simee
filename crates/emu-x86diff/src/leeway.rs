@@ -76,6 +76,10 @@ fn system(case: &Case, real: &Outcome, ours: &Outcome, differences: &[Difference
     {
         return Some("KVM does INS in software: many at a time, and halfway before a fault");
     }
+    let debug = insns.iter().any(|i| i.operands().any(|o| matches!(o, Operand::Reg(r) if r.is_dr())));
+    if debug && has(&|op| matches!(op, In | Out)) {
+        return Some("KVM does ports in software, without their breakpoints");
+    }
     if has(&|op| op == Hlt) && case.rflags & 1 << 8 != 0 {
         return Some("KVM stops at HLT before its single step");
     }
@@ -96,11 +100,17 @@ fn amd_system(case: &Case, insn: &Insn, first: &Outcome, second: &Outcome, diffe
     let (End::Vector { vector: a, .. }, End::Vector { vector: b, .. }) = (&first.end, &second.end) else { return None };
     let form = format!("{:?}", insn.form());
     let rf = |o: &Outcome| o.rflags & !(1 << 16);
-    if a == b && matches!(*a, DB | 8) && differences.iter().all(|d| d.what == "flags") && rf(first) == rf(second) {
-        return Some("RF in the frame of a trap halfway through a string instruction, and of a double fault");
+    if a == b && *a == DB && differences.iter().all(|d| d.what == "flags") && rf(first) == rf(second) {
+        return Some("RF in the frame of a trap halfway through a string instruction");
     }
     if form.ends_with("m1664") && matches!(insn.op(), Op::Lfs | Op::Lgs | Op::Lss | Op::Call | Op::Jmp) {
         return Some("REX.W doesn't widen a far pointer");
+    }
+    if matches!(insn.operand(0), Some(Operand::Reg(Reg::FS | Reg::GS))) && insn.op() == Op::Pop {
+        return Some("POP of a segment reads as many bytes as it moves the stack by");
+    }
+    if *a == DB && *b == DB && matches!(insn.operand(0), Some(Operand::Reg(Reg::SS))) {
+        return Some("a second load of SS holds a trap too");
     }
     if insn.op() == Op::Int1 && first.rip.wrapping_add(insn.len() as u64) == second.rip {
         return Some("KVM delivers INT1 as a fault");

@@ -42,6 +42,8 @@
 64 kernel code=0f23c00f23f98e10cd80 rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23f98e10cc rax=4000 rcx=70401 mem=4000:1000
 64 kernel code=0f23c00f23f98e108e109090 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e100f05 rax=4000 rcx=70401 mem=4000:1000
+64 kernel code=0f23c00f23f98e10f3aa90 rax=4000 rcx=70402 rdi=5000 mem=4000:1000
 # pop fs and pop gs beside a breakpoint: how much they read
 64 kernel code=0f23c00f23f90fa19090 rax=4802 rcx=30401 mem=4800:0000000000000000
 64 kernel code=0f23c00f23f90fa19090 rax=4804 rcx=30401 mem=4800:0000000000000000
