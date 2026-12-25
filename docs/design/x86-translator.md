@@ -342,14 +342,18 @@ block was translated from. A page with any bit set gets no write tag, so writes 
 have passed its check with the old write tag. So, before the translator reads the first byte of a page:
 
 1. set the page's bits;
-2. clear every vCPU's write tags for that page, in both tables and the stack entry (skipped if none was ever given out since the last clear);
-3. wait until every other vCPU has polled, or is outside translated code;
+2. clear every vCPU's write tags for that page, in both tables and the stack entry (skipped if none was ever given out since the last clear),
+   and read which lines the vCPUs have named for a store beside code;
+3. wait until every other vCPU has polled, or is outside translated code (skipped if there was no tag to clear and no vCPU has named one of
+   these lines);
 4. read the bytes.
 
-After 3, any store that saw the old tag has landed, because a vCPU uses a write tag only in translated code, and checks it again
-after each poll. Its other stores are slow ones. A second translator of the page does the same while the first still waits: a bit
+After 3, any store that saw the old tag, or no bit for its line, has landed: a vCPU makes both kinds only in translated code, and checks again
+after each poll. The others are the interpreter's. A second translator of the page does the same while the first still waits: a bit
 that is already set doesn't mean that step 3 is over. Once it was, and only a line is new, there are no tags to
-clear: the translator sets the bit and then reads, and a slow store stores and then reads the bits again, with a fence between in
+clear, but a store beside code may be on its way to that very line, whose bit it didn't find. So the translator looks at the named lines
+after every step 1, and if a vCPU has named one of these it does step 3 though there are no tags. The interpreter's
+stores need no wait: the translator sets the bit and then reads, and a slow store stores and then reads the bits again, with a fence between in
 both, so one of them sees the other. A line written between 4 and publishing the block refuses the block.
 
 **Devices write RAM too**, without a TLB: a page that held code can be
@@ -361,7 +365,8 @@ is a ring entry on a page without code.
 **What the manuals ask.** Intel wants a jump or a serializing instruction before a CPU runs what it stored itself, and a serializing one
 when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
 any address, and allows a store inside an aligned 8 bytes under a CPU that runs them (APM volume 2, 7.6.1). A page's bits are by physical
-address, and a store that removed blocks returns when nobody is in one, which is more than either asks. No guest that serializes can
+address, and a store that removed blocks returns when nobody is in one, which is more than either asks. It doesn't wait for who is still in a
+block that was retired before, of which it finds nothing. No guest that serializes can
 tell whether the store waited: its serializing instruction ends the block. One that only watches for a flag can.
 
 **What Android does.** ART's JIT writes code through a second mapping of the same memory, then publishes a pointer, and other threads jump through it.

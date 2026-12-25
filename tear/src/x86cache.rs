@@ -516,7 +516,7 @@ impl Machine {
             }
             _ if landing.is_some() => {}
             Act::Point { .. } if answer == Answer::Taken => {
-                self.cache.store_is_over(v);
+                self.cache.store_is_over(&inside);
                 match inside.point() {
                     Polled::GoOn => self.cpus[v].answer = Answer::Pointed,
                     Polled::Leave => {
@@ -538,7 +538,7 @@ impl Machine {
             _ if answer != Answer::Done => {}
             Act::Leave { .. } => {
                 self.memory.at[v].set(None);
-                self.cache.store_is_over(v);
+                self.cache.store_is_over(&inside);
                 drop(inside);
                 return Ok(());
             }
@@ -554,10 +554,16 @@ impl Machine {
                 }
             }
             Act::Allow { line, .. } => {
-                if self.cache.allow_store(&inside, v, key(line).frame + line as u64 % 2 * 64, 8) {
+                let allowed = self.cache.allow_store(&inside, key(line).frame + line as u64 % 2 * 64, 8);
+                // It may be storing to its own block, which nobody watches once it is forgotten.
+                let gone = |at| !self.cache.still_has(&inside, at);
+                if allowed && self.memory.at[v].get().is_some_and(gone) {
+                    self.cache.store_is_over(&inside);
+                    self.memory.at[v].set(None);
+                } else if allowed {
                     self.cpus[v].landing = Some(line);
                     if self.planted(EARLY) {
-                        self.cache.store_is_over(v);
+                        self.cache.store_is_over(&inside);
                     }
                 }
             }

@@ -159,7 +159,7 @@ impl Blocks for Found<'_, '_> {
         }
         let write = access.kind == Operation::Write;
         // A page of code, but maybe not its lines.
-        let once = watched && !writable && write && len.is_some_and(|len| self.code.allow_once(self.inside, bus.cpu, at, len));
+        let once = watched && !writable && write && len.is_some_and(|len| self.code.allow_once(self.inside, at, len));
         if !watched || !writable && (inserted || !once) {
             area.insert(va, entry, memory, writable);
         }
@@ -177,6 +177,7 @@ impl Blocks for Found<'_, '_> {
         }
         if once {
             bus.counters.beside_code += 1;
+            bus.counters.let_through += 1;
             return Filled::Once(memory);
         }
         let filled = writable || !write;
@@ -386,7 +387,7 @@ impl Vcpu<'_> {
         area.hold_interrupt(self.bus.irq.may_have());
         let found = Found { code, inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
         let left = run(area, &found);
-        code.translator.cache.store_is_over(self.bus.cpu);
+        code.translator.cache.store_is_over(inside);
         self.bus.counters.spent.leave(before);
         left
     }

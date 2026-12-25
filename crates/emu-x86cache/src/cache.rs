@@ -233,20 +233,20 @@ impl Cache {
         self.lines.allow_writes(frame, insert)
     }
 
-    /// Whether vCPU `cpu`, which is inside, may store to the `len` bytes at `at` as if it had a write tag, once: none of their lines
+    /// Whether the vCPU that is inside may store to the `len` bytes at `at` as if it had a write tag, once: none of their lines
     /// holds code, though others of the page may. False too for a store to two pages.
     ///
     /// The store is made before the vCPU's next [`Inside::point`], its next `allow_store` and [`Cache::store_is_over`]. As after a new
     /// tag, it may go on in its block only if [`Cache::still_has`] that.
     #[must_use = "false: the store is for `store`"]
-    pub fn allow_store(&self, _inside: &Inside<'_>, cpu: usize, at: u64, len: u64) -> bool {
+    pub fn allow_store(&self, inside: &Inside<'_>, at: u64, len: u64) -> bool {
         let frame = at & !0xfff;
-        len != 0 && page_piece(at, len) == len && self.once.allow(cpu, frame, line_mask(at, len), || self.lines.get(frame))
+        len != 0 && page_piece(at, len) == len && self.once.allow(inside.cpu(), frame, line_mask(at, len), || self.lines.get(frame))
     }
 
     /// Before the vCPU's next `point`, or its leaving. A translator would wait for it without need.
-    pub fn store_is_over(&self, cpu: usize) {
-        self.once.over(cpu);
+    pub fn store_is_over(&self, inside: &Inside<'_>) {
+        self.once.over(inside.cpu());
     }
 
     /// Finds room for `unit`, has `host` write it there and adds the block. The block that got there first

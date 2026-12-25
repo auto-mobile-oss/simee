@@ -819,6 +819,10 @@ impl Area {
                     // What the stub returns with. It has taken its return address off the stack already.
                     Filled::Once(page) => {
                         self.obey(memory);
+                        // Unmapped meanwhile. No entry of a table has it, so nothing else would tell.
+                        if page.stamp != memory.stamp() {
+                            return self.left(code, blocks, reason::MISS);
+                        }
                         self.put(own::R10, self.get(own::R10) & 0xfff);
                         self.put(own::R11, page.address as u64);
                         at = self.get(own::SITE) as usize;

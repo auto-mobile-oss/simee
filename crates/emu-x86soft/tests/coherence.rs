@@ -162,7 +162,7 @@ fn checked() -> bool {
 }
 
 /// Runs the guest, prints its line, and fails when it found something wrong.
-fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&Guest) + Send) {
+fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&Guest) + Send) -> Guest {
     let test = format!("{test}{}{}", if how.pcid { "-pcid" } else { "" }, if how.running { "-running" } else { "" });
     let patience = std::env::var("SIMEE_X86_PATIENCE").ok().and_then(|n| n.parse().ok());
     g.patience = Duration::from_secs(patience.unwrap_or(240));
@@ -177,6 +177,13 @@ fn drive(test: &str, how: &How, mut g: Guest, floor: u32, beside: impl FnOnce(&G
     assert_eq!(bad, 0, "{test} {how:?}: {}", first());
     assert!(ran.ends.iter().all(|e| *e == End::Stopped), "{test} {how:?}: {:?}", ran.ends);
     assert!(rounds >= u64::from(floor) && g.peek(CHECKS) > 0, "{test} {how:?}: {rounds} rounds, {} checks", g.peek(CHECKS));
+    g
+}
+
+/// Blocks have made stores beside code themselves, where the lead runs any.
+fn was_let_through(g: &Guest, how: &How) {
+    let stores: u64 = (0..how.cpus).map(|cpu| g.machine.counters(cpu).let_through).sum();
+    assert!(matches!(how.name(), "interpreted" | "mixed-interpreted-lead") || stores > 0, "{how:?}");
 }
 
 fn alone(_: &Guest) {}
@@ -1344,7 +1351,8 @@ fn stores_beside(rounds: u32) {
         });
         put(&g, frame(0), 0);
         g.word(PTES, frame(0) | 7);
-        drive("smc-beside", &how, g, rounds, alone);
+        let g = drive("smc-beside", &how, g, rounds, alone);
+        was_let_through(&g, &how);
     }
 }
 
@@ -1491,7 +1499,10 @@ fn forgotten(rounds: u32) {
         assert_eq!(code[(patch - ENTRY) as usize], 0xb8);
         g.ram.write(ENTRY, &code).expect("in RAM");
         g.ram.write(OTHER, &[0xc3]).expect("in RAM");
-        drive(if beside { "smc-forgotten-beside" } else { "smc-forgotten" }, &how, g, rounds, alone);
+        let g = drive(if beside { "smc-forgotten-beside" } else { "smc-forgotten" }, &how, g, rounds, alone);
+        if beside {
+            was_let_through(&g, &how);
+        }
     }
 }
 
@@ -1639,6 +1650,8 @@ fn first_translations(rounds: u32) {
             a.jne(end)?;
             a.jmp(wait)?;
             at(a, &mut go)?;
+            // For the other function's bytes, which were there before.
+            cpuid(a)?;
             page(a, r13d)?;
             a.lea(rax, qword_ptr(rdi + FUNCTION as i32))?;
             a.call(rax)?;
@@ -1705,7 +1718,10 @@ fn first_translations(rounds: u32) {
             g.word(PTES + 8 * n, frame(n) | 7);
             g.ram.write(frame(n) + OTHER, &[0xc3]).expect("in RAM");
         }
-        drive(if beside { "first-translation-beside" } else { "first-translation" }, &how, g, rounds, alone);
+        let g = drive(if beside { "first-translation-beside" } else { "first-translation" }, &how, g, rounds, alone);
+        if beside {
+            was_let_through(&g, &how);
+        }
     }
 }
 
@@ -2334,7 +2350,7 @@ fn switch_at_will(how: &How, rounds: u32) -> Guest {
 // ---- what the kernel must not touch: CR4.SMEP and CR4.SMAP
 
 /// How an access ends (SDM 5.6.1): with this error code, or -1.
-fn end_of(rights: u64, cr4: i32, access: i32) -> i32 {
+fn end_of(rights: u64, guard: i32, access: i32) -> i32 {
     let (what, by_user, ac) = (access & 3, access & BY_USER != 0, access & WITH_AC != 0);
     let allowed = match what {
         STORE => rights & 2 != 0,
@@ -2344,8 +2360,8 @@ fn end_of(rights: u64, cr4: i32, access: i32) -> i32 {
     let its = match (by_user, rights & 4 != 0) {
         (true, user) => user,
         (false, false) => true,
-        (false, true) if what == FETCH => cr4 & SMEP == 0,
-        (false, true) => ac || cr4 & SMAP == 0,
+        (false, true) if what == FETCH => guard & SMEP == 0,
+        (false, true) => ac || guard & SMAP == 0,
     };
     if rights & 1 != 0 && allowed && its {
         return -1;
@@ -2368,15 +2384,15 @@ fn guards(rounds: u32) {
                     set_word(a, PTES, if rights == 0 { 0 } else { frame(n as u64 % 2) | rights })?;
                     shoot(a, c, VA, Flush::Invlpg)?;
                     a.mov(dword_ptr(USER), (rights >> 2 & 1) as i32)?;
-                    for (m, cr4) in GUARDS.into_iter().enumerate() {
-                        a.mov(edi, cr4)?;
+                    for (m, bits) in GUARDS.into_iter().enumerate() {
+                        a.mov(edi, bits)?;
                         ask(a, c, act::GUARD)?;
                         for by in [0, WITH_AC, BY_USER] {
                             for what in [STORE, FETCH, READ] {
                                 // Each comes first somewhere.
                                 let what = (what + m as i32 + n as i32) % 3;
                                 let to = VA + [128, FUNCTION, 0][what as usize];
-                                ask_must(a, c, what | by, to, end_of(rights, cr4, what | by))?;
+                                ask_must(a, c, what | by, to, end_of(rights, bits, what | by))?;
                             }
                         }
                         if rights & (1 | NO_EXECUTE) == 1 {
@@ -2492,9 +2508,8 @@ mod compat {
             a.int(i32::from(BACK_32))
         });
         let own = assemble(32, COMPAT + OWN, |a| {
-            let mut patched = a.create_label();
-            a.mov(dword_ptr(patched + 1), ebp)?;
-            a.set_label(&mut patched)?;
+            // The store has six bytes, and the operand follows one.
+            a.mov(dword_ptr(COMPAT + OWN + 6 + 1), ebp)?;
             a.mov(edx, 0)?;
             a.mov(ebx, edx)?;
             a.int(i32::from(BACK_32))
