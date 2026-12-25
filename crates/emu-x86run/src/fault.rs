@@ -138,7 +138,7 @@ pub(crate) fn guarded(here: &Here, run: impl FnOnce()) {
 extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     // SAFETY: the kernel passes a ucontext_t to a handler with SA_SIGINFO, for this handler to change.
     let regs = unsafe { &mut (*context.cast::<libc::ucontext_t>()).uc_mcontext.gregs };
-    if !claim(signal, regs) {
+    if !claim(signal, regs) && !crate::vector::claim(signal, regs) {
         pass_on(signal, info, context);
     }
 }
