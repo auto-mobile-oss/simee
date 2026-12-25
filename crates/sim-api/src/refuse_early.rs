@@ -321,10 +321,11 @@ pub(crate) fn push_request(p: &Value) -> Result<(&Value, &str), String> {
     Ok((payload, need_str(p, "bundle_id")?))
 }
 
-/// iOS `content_size`'s category: the table's index for the size asked.
-pub(crate) fn content_size_request(p: &Value) -> Result<i64, String> {
-    let size = p.get("size").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `size`")?;
-    sim_core::debug::content_size(&size).ok_or_else(|| sim_core::debug::unknown_content_size(&size))
+/// iOS `content_size`'s category: the table's index for the size asked, `None` for a read.
+pub(crate) fn content_size_request(p: &Value) -> Result<Option<i64>, String> {
+    let Some(size) = p.get("size").filter(|v| !v.is_null()) else { return Ok(None) };
+    let size = size.as_str().map_or_else(|| size.to_string(), str::to_owned);
+    sim_core::debug::content_size(&size).map(Some).ok_or_else(|| sim_core::debug::unknown_content_size(&size))
 }
 
 /// iOS `ca_debug`'s option id and switch.

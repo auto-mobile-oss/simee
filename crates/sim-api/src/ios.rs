@@ -6597,9 +6597,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
-            let category = content_size_request(p)?;
-            s.device(p)?.set_content_size(category).map_err(err)?;
-            Ok(json!({"size": debug::CONTENT_SIZES[category as usize], "backend_used": "native"}))
+            let asked = content_size_request(p)?;
+            let d = s.device(p)?;
+            // No size: a read of the one in force.
+            let category = match asked {
+                Some(category) => d.set_content_size(category).map(|()| Some(category)),
+                None => d.content_size(),
+            };
+            let size = category.map_err(err)?.and_then(|i| debug::CONTENT_SIZES.get(usize::try_from(i).ok()?));
+            Ok(json!({"size": size, "backend_used": "native"}))
         }
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
