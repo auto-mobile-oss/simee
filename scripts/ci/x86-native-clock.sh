@@ -141,14 +141,15 @@ done
 check "a timer an hour ahead fired" "$fired" 1 1
 
 # How many the kernel's log holds now. The lines are kept: a later step's messages push them out of that log.
-# RCU's own are counted apart, over all the steps. A step is 256 jumps some 14 ms apart (5.6 minutes
-# each for a day), so what a CPU is in the middle of can look minutes old.
+# A step is 256 jumps some 14 ms apart (5.6 minutes each for a day), so what a CPU is in the middle of can look
+# minutes old. RCU's messages about that are shown and don't fail the check: they come to a guest that is told
+# of the jumps too (41 of 120 steps, 2026-12-25). Soft lockups tell the two apart: 14 or more after each day's step
+# in a guest that isn't told, none in 100 such steps in one that is.
 faults='soft lockup|hard lockup|clocksource.*(unstable|skew)|hung_task|backwards'
 complaints() {
   adb shell dmesg >"$out/dmesg-now.txt"
   grep -iE 'rcu.*stall' "$out/dmesg-now.txt" | grep -vxFf "$out/rcu.txt" >"$out/rcu-now.txt" || true
   cat "$out/rcu-now.txt" >>"$out/rcu.txt"
-  ! grep -qv rcu_tasks "$out/rcu-now.txt" || echo step >>"$out/rcu-steps.txt"
   grep -iE "$faults" "$out/dmesg-now.txt" >"$out/complaints-now.txt" || true
   if [ -s "$out/complaints-now.txt" ]; then
     tee -a "$out/complaints.txt" <"$out/complaints-now.txt" >&2
@@ -157,7 +158,6 @@ complaints() {
   grep -c . "$out/complaints-now.txt" || true
 }
 : >"$out/rcu.txt"
-: >"$out/rcu-steps.txt"
 check "complaints from the guest's kernel after an hour's step" "$(complaints)" 0 0
 # Jumps longer than the kernel's lockup detectors wait: they are told the host stopped them.
 # Five times: a CPU caught in its timer interrupt, about to arm its next timer, is a matter of luck.
@@ -204,10 +204,6 @@ done <"$out/clocks.txt"
 check "complaints from the guest's kernel" "$(complaints)" 0 0
 cp "$out/dmesg-now.txt" "$out/dmesg.txt"
 tee -a "$out/report.txt" <"$out/rcu.txt"
-# RCU's tasks detector has no way to hear that the host stopped the guest, so its lines aren't counted. The
-# CPU detector has one, and still misses it now and then (10 steps in 240, 2026-12-25, up to 2 in a run). More
-# than half of these six steps says the guest isn't told.
-check "steps in which RCU saw a CPU stall" "$(grep -c . "$out/rcu-steps.txt" || true)" 0 3
 
 console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
 from=$(host_ms)
