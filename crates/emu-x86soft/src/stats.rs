@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use emu_x86dec::Form;
 
-pub const WHY: [&str; 5] = ["no block begins with it", "left: interpret", "left: miss", "block not now", "no translation"];
+pub const WHY: [&str; 5] =
+    ["no block begins with it", "left: interpret", "left: miss", "block not now", "held back: after sti, or a single step"];
 pub static NOW: AtomicUsize = AtomicUsize::new(4);
 static FORMS: [[AtomicU64; 6000]; 5] = [const { [const { AtomicU64::new(0) }; 6000] }; 5];
 pub const COUNTS: [&str; 12] = [
@@ -31,7 +32,20 @@ pub fn count(n: usize) {
 pub fn ran(form: Form) {
     one(&FORMS[NOW.load(Relaxed)][form as usize]);
 }
+static PLACES: std::sync::Mutex<Option<std::collections::HashMap<(u64, u32), u32>>> = std::sync::Mutex::new(None);
+/// A block was made for the code at physical address `at`.
+pub fn made(at: u64, mode: u32) {
+    *PLACES.lock().expect("places").get_or_insert_default().entry((at, mode)).or_default() += 1;
+}
 pub fn print(when: &str) {
+    if let Some(places) = &*PLACES.lock().expect("places") {
+        let blocks: u64 = places.values().map(|n| u64::from(*n)).sum();
+        eprintln!(
+            "seam {when}: {blocks} blocks made for {} places in RAM; the most for one {}",
+            places.len(),
+            places.values().max().unwrap_or(&0)
+        );
+    }
     let mut all = Vec::new();
     for (why, forms) in FORMS.iter().enumerate() {
         let sum: u64 = forms.iter().map(|c| c.load(Relaxed)).sum();

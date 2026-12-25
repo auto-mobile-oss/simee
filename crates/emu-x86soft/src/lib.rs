@@ -210,7 +210,7 @@ impl Machine {
         }
         let inner = Arc::new(inner);
         std::thread::spawn(|| {
-            for n in 1.. {
+            for n in 1..1000 {
                 std::thread::sleep(std::time::Duration::from_secs(30));
                 stats::print(&format!("{} s", n * 30));
             }

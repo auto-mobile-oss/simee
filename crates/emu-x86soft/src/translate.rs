@@ -209,6 +209,7 @@ impl Vcpu<'_> {
     pub(crate) fn translated(&mut self, code: Code<'_>) -> Result<(), Shutdown> {
         self.pass_on();
         if !suits(self.regs.get()) {
+            why(4);
             return self.interpret();
         }
         // Its bytes are compared each time.
@@ -391,6 +392,7 @@ impl Vcpu<'_> {
                 }
             }
             bus.counters.blocks += 1;
+            crate::stats::made(key.frame + from, key.mode.0.into());
             ahead.made += 1;
             if ahead.made.is_multiple_of(RETIRE_EVERY) {
                 cache.retire(RETIRE, &code);

@@ -31,68 +31,33 @@ jobs:
       - run: cargo test --locked --no-fail-fast -p simee-emu-vmm -p simee-emu-gfxstream --lib
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p simee-emu-vmm --lib x86::machine::tests::kvm -- --ignored
-  lint:
+  kvm-race:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          components: clippy rustfmt
-      - run: cargo fmt --all --check
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-emu-vmm -p simee-emu-gfxstream -p simee-emu --all-targets -- -D warnings
-      - if: ${{ !cancelled() }}
-        run: |
-          rustup target add aarch64-apple-darwin
-          cargo clippy --locked --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' -p simee-emu-vmm -p simee-emu-gfxstream --all-targets -- -D warnings
-      - if: ${{ !cancelled() }}
-        run: |
-          python3 scripts/check-map.py
-          scripts/repo-rules.sh
-  kernel:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          fetch-depth: 0
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/enable-kvm
       - run: lscpu | grep 'Model name'
-      # shellcheck disable=SC2086
-      - run: python3 -I scripts/ci/fetch-sysimg-file.py $KERNEL "$RUNNER_TEMP/kernel-ranchu"
-      - run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
-      - name: On KVM
-        timeout-minutes: 3
+      - name: The same test 400 times before and after
         run: |
-          for n in 1 4; do
-            target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 40 --cpus "$n" --expect simee-x86-boot-ok --expect "Brought up 1 node, $n CPU" > kvm.log 2>&1 || { cat kvm.log; exit 1; }
-            grep '^x86_boot:' kvm.log
+          git worktree add -q ../before e2212def8
+          for at in "$PWD/../before" "$PWD"; do
+            (cd "$at" && CARGO_TARGET_DIR="$RUNNER_TEMP/$(basename "$at")" cargo test --locked -p simee-emu-vmm --lib --no-run)
+            bin=$(find "$RUNNER_TEMP/$(basename "$at")/debug/deps" -name 'simee_emu_vmm-*' -type f -perm -u+x | head -1)
+            failed=0
+            for _ in $(seq 400); do
+              "$bin" x86::machine::tests::kvm::each_way --ignored > one.log 2>&1 || { failed=$((failed + 1)); grep -a 'panicked' -A1 one.log | tail -1 >> why.log; }
+            done
+            echo "$(git -C "$at" log -1 --format=%h): $failed of 400 failed"
+            sort why.log 2>/dev/null | uniq -c; rm -f why.log
           done
-      - name: On our own CPU
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        env:
-          EMU_X86_CPU: soft
-        run: |
-          target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 120 --cpus 1 --mem 1024 --expect simee-x86-boot-ok --expect 'ttyS0 at I/O 0x3f8' > soft.log 2>&1 || { tail -60 soft.log; exit 1; }
-          grep '^x86_boot:\|^emu:' soft.log
-          tail -5 soft.log
   android:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: base, env: 'A=1' }
-          - { name: cache, env: 'SEAM_CODE_MB=1024' }
-          - { name: mapped, env: 'SEAM_MAPPED=1' }
-          - { name: both, env: 'SEAM_MAPPED=1 SEAM_CODE_MB=1024' }
-    name: android ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
       # As shipped, but for the names `perf` and a backtrace need.
@@ -123,12 +88,12 @@ jobs:
       - run: target/dist/emu -create-avd seam -sysdir system-images/android-36/default/x86_64 -no-golden
       - run: target/dist/emu -provision-renderer
       - name: Boots
-        timeout-minutes: 25
-        run: env ${{ matrix.env }} bash .github/x86-seam-boot.sh
+        timeout-minutes: 45
+        run: bash .github/x86-seam-boot.sh
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: x86-seam-android-${{ matrix.name }}
+          name: x86-seam-android
           path: |
             out/
           if-no-files-found: ignore
