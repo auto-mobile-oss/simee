@@ -37,8 +37,9 @@ impl Waker {
 }
 
 impl Inject for Waker {
-    fn inject(&self, _: Interrupt) {
+    fn inject(&self, _: Interrupt) -> bool {
         self.ring();
+        true
     }
 }
 
