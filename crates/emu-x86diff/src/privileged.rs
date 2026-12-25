@@ -118,6 +118,7 @@ impl Seen<'_> {
                 None
             })
             .or_else(|| self.of_a_loaded_ac())
+            .or_else(|| self.of_the_time())
             .or_else(|| self.of_upper_halves())
     }
 
@@ -147,15 +148,16 @@ impl Seen<'_> {
         if insn.op() == Op::Hlt && real.end == End::Halt && real.rip == ours.rip {
             return Some("KVM stops at HLT before its single step");
         }
-        // It ended one instruction later: by that one's own fault or trap, or at the fill.
+        // It ended one instruction later: by that one's own fault, interrupt or trap, or at the fill.
         let on = real.rip.wrapping_sub(ours.rip);
-        let later = if on == 0 { vector(real) != Some(DB) } else { on <= 15 && matches!(vector(real), Some(DB | 3)) };
+        let interrupt = self.after(real).is_some_and(|i| i.op() == Op::Int && i.pc() == ours.rip);
+        let later = if on == 0 { vector(real) != Some(DB) } else { on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3))) };
         let string = matches!(insn.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd);
         let port = matches!(insn.op(), Op::In | Op::Out) || string;
         if later && port && self.met_a_breakpoint(ours) {
             return Some("KVM does ports in software, without their breakpoints");
         }
-        let exits = port || matches!(insn.op(), Op::Wbinvd | Op::Rdmsr | Op::Wrmsr);
+        let exits = port || loads(insn, Reg::CR0) || matches!(insn.op(), Op::Wbinvd | Op::Rdmsr | Op::Wrmsr);
         (later && exits && self.case.rflags & rflags::TF != 0).then_some("KVM does it in software, without the single step")
     }
 
@@ -238,6 +240,13 @@ impl Seen<'_> {
         let flags = accesses::value(self.case, at, &frame[2])?;
         let misaligned = !accesses::linear(self.case, at, &frame[2]).is_multiple_of(frame[2].size);
         (misaligned && frame[2].size > 2 && flags & rflags::AC != 0).then_some("whether the AC that an IRET loads holds for its own frame")
+    }
+
+    /// RDMSR of the time-stamp counter, the last of the case that touches its registers.
+    fn of_the_time(&self) -> Option<&'static str> {
+        let reads = self.insns.iter().any(|i| i.op() == Op::Rdmsr) && [self.real, self.ours].iter().all(|o| o.gpr[1] as u32 == 0x10);
+        let time = !self.differences.is_empty() && self.differences.iter().all(|d| matches!(d.what.as_str(), "rax" | "rdx"));
+        (reads && time).then_some("the time, from its MSR")
     }
 
     /// Bits 63:32 of a register are undefined after a change of mode (SDM 1 3.4.1.1).
@@ -412,9 +421,16 @@ impl Seen<'_> {
         if there && !case.kernel && selector.is_some_and(|cs| cs & 3 != 3 && real.end == protection(cs) && ldt(cs)) {
             return Some("a far return looks at the RPL of CS before its descriptor");
         }
-        let beyond = selector.zip(value(0)).is_some_and(|(cs, to)| to > crate::layout::segment(cs).limit.into());
-        let stack_end = value(frame.len() - 1).map(|ss| (ss & 0xfffc) as u32);
-        let later = matches!(ours.end, End::Vector { vector: GP | SS, code, .. } if code.is_some() && code == stack_end);
+        let beyond = selector.zip(value(0)).is_some_and(|(cs, to)| {
+            let code = crate::layout::segment(cs);
+            if code.attrs & 1 << 13 != 0 { !emu_x86walk::is_canonical(to, false) } else { to > code.limit.into() }
+        });
+        let stack = value(frame.len() - 1).map(|ss| ss as u16);
+        let later = stack.is_some_and(|ss| match ours.end {
+            End::Vector { vector: GP | SS, code: Some(code), .. } => code == u32::from(ss & !3),
+            End::Vector { vector: PF, address: Some(at), .. } => ss & 4 != 0 && at == u64::from(ss & !7),
+            _ => false,
+        });
         if there && ours.rip == insn.pc() && refused(real) && beyond && later {
             return Some("a far return looks at the offset before the outer stack's segment");
         }
@@ -533,6 +549,14 @@ mod tests {
         assert!(!any("64 kernel code=0f3290 rcx=c0000080 flags=302", |o| o.rip += 0x100));
         // rdmsr and an instruction that faults
         assert!(any("64 kernel code=0f320f0b rcx=c0000080 flags=302", ends(End::Vector { vector: UD, code: None, address: None })));
+        // wbinvd and an int 57h; mov cr0, rax with AM off; mov cr3, rax
+        let int = |o: &mut Outcome| (o.end, o.rip) = (End::Vector { vector: 0x57, code: None, address: None }, 0x1404);
+        assert!(any("64 kernel code=0f09cd57 flags=302", int) && !any("64 kernel code=0f099090 flags=302", int));
+        assert!(any("64 kernel code=0f22c0 rax=80010033 flags=302", ran(0x1403)));
+        assert!(!any("64 kernel code=0f22d8 rax=11000 flags=302", ran(0x1403)));
+        // rdmsr of the time, and of EFER
+        let time = |o: &mut Outcome| (o.gpr[0], o.gpr[2]) = (0x1234, 5);
+        assert!(any("64 kernel code=0f32 rcx=10", time) && !any("64 kernel code=0f32 rcx=c0000080", time));
         // hlt with TF
         assert!(any("64 kernel code=f490 flags=302", ends(End::Halt)));
         // out 80h, al under a breakpoint on the port, and with TF off and none
@@ -600,6 +624,11 @@ mod tests {
         // retfd in 16-bit code to an offset past 64 KiB and a stack that isn't there, and to one below
         let far = |offset: &str| format!("16 kernel code=66cb rsp=5f20 mem=5f20:{offset}0053000000f98f000083000000");
         assert!(amd(&far("030001"), ends(fault(GP))) && !amd(&far("030000"), ends(fault(GP))));
+        // iretq to an address that isn't canonical, or is, and a stack from an LDT that isn't there
+        let ldt = |upper: &str| {
+            format!("64 kernel code=48cf rsp=5000 mem=5000:80110000{upper}0800000000000000020200000000000000580000000000000700000000000000")
+        };
+        assert!(amd(&ldt("00008000"), ends(fault(GP))) && !amd(&ldt("00000000"), ends(fault(GP))));
         // retf 0ffffh in 16-bit code: a carry, and any other difference
         let carry = "16 kernel code=66caffff rsp=54c8 mem=54c8:4f10000008000000";
         assert!(amd(carry, |o| o.gpr[4] ^= 0x1_0000) && !amd(carry, |o| o.gpr[4] ^= 0x2_0000));
