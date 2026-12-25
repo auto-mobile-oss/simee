@@ -41,6 +41,7 @@ mod report_console;
 mod sdk_root;
 #[cfg(soft)]
 mod software;
+mod stock_console;
 #[cfg(hv_hvf)]
 mod vkprobe;
 
