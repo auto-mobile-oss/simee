@@ -81,7 +81,8 @@ for both is to match the stock tools exactly and then exceed them.
   targets). A change to such a crate runs `scripts/verify.sh --regen` and fixes the proofs it breaks.
 - Doctests are disabled; don't rely on them for coverage.
 - `desktop/` and `website/` are separate workspaces (Rune is a large git dependency). Bump the Rune
-  `rev` and every `[patch.crates-io]` entry together in both, and commit both `Cargo.lock` files.
+  `rev` (`rune` and `rune-kit`) together in both, and commit both `Cargo.lock` files. Rune needs no
+  `[patch.crates-io]` entries.
 
 ## Benchmarks and public docs
 
