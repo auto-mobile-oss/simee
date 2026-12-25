@@ -2121,6 +2121,18 @@ mod tests {
             }
         }
 
+        /// Waits for the answer to a `fold` that is out, for the next frame to take in. Frames here
+        /// are on the test's clock and answers on the host's: without this, a slow host answers the
+        /// first call after every frame has been drawn, and no other angle goes (#5149).
+        fn answered(rt: &Runtime<State>) {
+            let hinge = &rt.state.scene.hinge;
+            let start = Instant::now();
+            while hinge.throttle.in_flight() && !inbox(&hinge.inbox).replied {
+                assert!(start.elapsed() < Duration::from_secs(5), "the fold call was never answered");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// A foldable scene in 3D on the recording API, its angles going to `device`.
         fn foldable(scene: fn(&mut State), device: &str, android: bool) -> Runtime<State> {
             let mut s = crate::init();
@@ -2199,13 +2211,17 @@ mod tests {
                 x -= 4.0;
                 rt.pointer_move(x, y);
                 rt.frame(1.0 / 60.0);
+                answered(&rt);
             }
             let held = target(&rt);
             let mid = wait_calls(device, 3);
             assert!(mid.iter().all(|p| p["continuous"] == true && p["angle"].is_number() && p.get("posture").is_none()), "{mid:?}");
             assert!(mid.len() <= 1 + (31.0 / 60.0 / hinge::SEND_EVERY).ceil() as usize, "throttled: {} calls", mid.len());
             rt.pointer_up(x, y);
-            run(&mut rt, 1.0);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+                answered(&rt);
+            }
             assert!((target(&rt) - held).abs() < 1e-3, "rests where let go: {} vs {held}", target(&rt));
             let last = calls(device).last().and_then(|p| p["angle"].as_f64()).expect("an angle");
             assert!((last - f64::from(held)).abs() < 1e-3, "the last angle sent is where it rests: {last}");
