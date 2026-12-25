@@ -90,6 +90,8 @@ pub enum Target {
     PrototypeGuide,
     /// `simee://prototype/starters/{name}`: a starter spec (`name` is one of `prototype_guide::STARTERS`).
     PrototypeStarter(String),
+    /// `simee://prototype/icons?query=…`: the icon names that contain `query`.
+    PrototypeIcons(String),
     /// The device view's page.
     View,
 }
@@ -175,7 +177,7 @@ impl Target {
             Target::Prefs { .. } => "prefs_read",
             Target::SdkEvents { .. } => "sdk_events",
             Target::Db(_) => "db_query",
-            Target::PrototypeGuide | Target::PrototypeStarter(_) => "prototype",
+            Target::PrototypeGuide | Target::PrototypeStarter(_) | Target::PrototypeIcons(_) => "prototype",
             Target::View => tools::VIEW_TOOL,
         }
     }
@@ -193,6 +195,8 @@ impl Target {
             Target::DeviceLinks(d) => leaf(d, "links"),
             Target::PrototypeGuide => prototype_guide::GUIDE.into(),
             Target::PrototypeStarter(name) => format!("{}{name}", prototype_guide::STARTER_PREFIX),
+            Target::PrototypeIcons(query) if query.is_empty() => prototype_guide::ICONS.into(),
+            Target::PrototypeIcons(query) => format!("{}?query={}", prototype_guide::ICONS, encode(query)),
             Target::View => app::URI.into(),
             Target::Device(d) => leaf(d, ""),
             Target::Screen(d) => leaf(d, "screen"),
@@ -293,6 +297,13 @@ pub fn device_uri(device: &str, leaf: &str) -> String {
 pub fn parse(uri: &str) -> Option<Target> {
     if uri == app::URI {
         return Some(Target::View);
+    }
+    if let Some(rest) = uri.strip_prefix(prototype_guide::ICONS).or_else(|| uri.strip_prefix(prototype_guide::ICONS_ALIAS)) {
+        let query = match rest {
+            "" => String::new(),
+            _ => decode(rest.strip_prefix("?query=").filter(|q| !q.contains('&'))?)?,
+        };
+        return Some(Target::PrototypeIcons(query));
     }
     let (path, query) = match uri.strip_prefix(SCHEME)?.split_once('?') {
         Some((path, query)) => (path, Some(query)),
@@ -439,6 +450,10 @@ pub fn templates(toolsets: &Toolsets) -> Value {
                          out); `limit` rows (500 unless given). A subscription polls the database's change token once a second \
                          (a few `stat`s on the device, no query) and re-runs the query only when the app committed, announcing \
                          it when the query's rows differ (Android: a debuggable build)."},
+        {"uriTemplate": "simee://prototype/icons{?query}", "name": "prototype-icons", "title": "Prototype icon lookup",
+         "mimeType": "application/json",
+         "description": "The icon names a prototype spec can use that contain `query` in any case: at most 100, with how many there are \
+                         in all. Also read as `automobile:prototype/icons?query=…`, the name validation errors give."},
     ]);
     let served = |t: &Value| {
         let sample = t["uriTemplate"]
@@ -448,7 +463,8 @@ pub fn templates(toolsets: &Toolsets) -> Value {
             .replace("{bundle_id}", "b")
             .replace("{store}", "s")
             .replace("{path}", "p")
-            .replace("{?sql,limit}", "");
+            .replace("{?sql,limit}", "")
+            .replace("{?query}", "?query=home");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
     };
     Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().chain([crate::outputs::template()]).collect())
@@ -600,6 +616,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
             let starter = prototype_guide::STARTERS.iter().find(|s| s.name == name).ok_or_else(|| not_found(uri))?;
             json!({"uri": uri, "mimeType": "application/json", "text": starter.spec})
         }
+        Target::PrototypeIcons(query) => json_text(uri, &prototype_guide::icons(&query)),
         Target::Devices => json_text(uri, &call("devices", json!({}))?),
         Target::Runtimes => json_text(uri, &call("runtimes", json!({}))?),
         Target::DeviceTypes => json_text(uri, &call("device_types", json!({}))?),
@@ -1004,6 +1021,41 @@ mod tests {
         }
     }
 
+    /// #4964: an agent that follows the validator's unknown icon error finds the names.
+    #[test]
+    fn the_icon_lookup_an_unknown_icon_error_names_is_served() {
+        let (fake, all) = (Fake::with_devices(), Toolsets::all());
+        let spec = json!({"id": "p", "root": {"type": "icon", "name": "arrow_bck"}});
+        let error = format!("{:?}", sim_prototype::validate_value(&spec, &sim_prototype::ValidationOptions::default()));
+        let named = format!("{}?query=<substring>", prototype_guide::ICONS_ALIAS);
+        assert!(error.contains(&named), "{error}");
+        let look = |uri: &str| -> Value {
+            let c = read(&fake, &all, uri).expect(uri).remove(0);
+            assert_eq!((c["uri"].as_str(), c["mimeType"].as_str()), (Some(uri), Some("application/json")));
+            serde_json::from_str(c["text"].as_str().expect("text")).expect("JSON")
+        };
+        let found = look(&named.replace("<substring>", "ARROW_back"));
+        assert_eq!((found["query"].as_str(), found["truncated"].as_bool()), (Some("ARROW_back"), Some(false)));
+        assert!(found["names"].as_array().is_some_and(|n| n.contains(&json!("arrow_back"))), "{found}");
+        assert_eq!(look("simee://prototype/icons?query=arrow%5Fback")["names"], found["names"]);
+        let many = look("simee://prototype/icons?query=a");
+        assert_eq!((many["names"].as_array().map(Vec::len), many["truncated"].as_bool()), (Some(100), Some(true)));
+        assert!(many["total"].as_u64().is_some_and(|n| n > 100));
+        for none in ["simee://prototype/icons", "simee://prototype/icons?query=%20"] {
+            assert_eq!(look(none)["total"], 0, "{none}");
+        }
+        assert_eq!(spelling("automobile:prototype/icons?query=home").as_deref(), Some("simee://prototype/icons?query=home"));
+        for junk in [
+            "simee://prototype/icons/home",
+            "automobile:prototype/icons?q=home",
+            "simee://prototype/icons?query=a&query=b",
+            "automobile:prototype",
+        ] {
+            assert!(parse(junk).is_none(), "{junk}");
+        }
+        assert!(read(&fake, &Toolsets::default(), "automobile:prototype/icons?query=home").is_err(), "read through the `prototype` tool");
+    }
+
     #[test]
     fn the_list_has_the_fixed_resources_and_each_devices() {
         let fake = Fake::with_devices();
@@ -1067,6 +1119,7 @@ mod tests {
                 "prefs-store",
                 "sdk-events",
                 "db-query",
+                "prototype-icons",
                 "output"
             ]
         );
@@ -1079,7 +1132,8 @@ mod tests {
                 .replace("{bundle_id}", "b")
                 .replace("{store}", "s")
                 .replace("{path}", "p")
-                .replace("{?sql,limit}", "?sql=SELECT%201&limit=5");
+                .replace("{?sql,limit}", "?sql=SELECT%201&limit=5")
+                .replace("{?query}", "?query=home");
             assert!(parse(&uri).is_some() || crate::outputs::is(&uri), "{uri}");
         }
     }
