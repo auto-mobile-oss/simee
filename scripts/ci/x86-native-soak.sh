@@ -47,7 +47,8 @@ stop() { # stop <log>
   if kill -0 "$pid" 2>/dev/null; then fail "emu still runs 30 s after SIGINT"; fi
   wait "$pid" || rc=$?
   pid=
-  [ "$rc" = 0 ] || fail "emu exited $rc"
+  # 130: ended by SIGINT.
+  [ "$rc" = 0 ] || [ "$rc" = 130 ] || fail "emu exited $rc"
   ! grep -aE "$faults" "$1" || fail "the guest's kernel complained"
 }
 
