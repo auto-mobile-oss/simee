@@ -11,7 +11,7 @@ all of it is on without a flag except the limits on devices and tools, which you
 | Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `mem_artifact_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_setup`, `tooling_cleanup` and `reclaim` with `dry_run: false`, a `create` with `install: true` (it downloads a system image first), and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `keystore` reset, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `recording_events` or `recording_export` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
 | Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log`, `SIMEE_MCP_AUDIT_DIR` (the log's directory), `SIMEE_STATE_DIR` |
-| No limits on devices or tools | A client may touch any device and use the toolsets the server serves | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
+| No limits on devices or tools | A client may touch any device, use the toolsets the server serves and turn on others (`set_tool_enabled`, docs/mcp.md) | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
 
 The rules apply to MCP only. `simee call`, the socket API and the CLI are the user's own hands and
 are not held to a client's policy.
@@ -129,7 +129,7 @@ client of that name. A client's rules are the default's with its own fields on t
 | --- | --- |
 | `read_only` | Only tools that change nothing run, and only those are listed (the catalog's `Read` effect in `sim-api`; a tool nobody classified counts as changing something) |
 | `devices` | UDID or name patterns, where `*` matches any run of characters and `?` one; `@created` is the devices this client made. A device outside the list is left out of what the client lists and refused when named. A named device is looked up in the call's `set` (an iOS device has another UDID in each set). An empty list allows none |
-| `toolsets` | The toolsets this client may use, within what the server serves (`SIMEE_MCP_TOOLSETS`, plus `SIMEE_MCP_TOOLS`, less `SIMEE_MCP_DISABLED_TOOLS`; docs/mcp.md "Exact tools"): the client gets the tools that are in both, so a tool the server removed stays removed. Tools outside it aren't listed and are refused, naming the toolset |
+| `toolsets` | The toolsets this client may use, within what the server serves (`SIMEE_MCP_TOOLSETS`, plus `SIMEE_MCP_TOOLS`, less `SIMEE_MCP_DISABLED_TOOLS`; docs/mcp.md "Exact tools"): the client gets the tools that are in both, so a tool the server removed stays removed. It also bounds what the client turns on for itself with `set_tool_enabled`: without it, only the disabled tools do. Tools outside it aren't listed and are refused, naming the toolset |
 | `confirm` | More tools that need confirmation |
 | `admission` | `refuse` (default) or `ignore`, below |
 

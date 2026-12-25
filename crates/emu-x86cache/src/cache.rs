@@ -826,7 +826,9 @@ impl Removed {
         &self.gone
     }
 
-    /// Once this has waited, no vCPU is in one of the blocks, or gets into one.
+    /// Once this has waited, no vCPU is in one of the blocks, or gets into one, but for where a call in one comes back: a vCPU may have
+    /// put that address on its return stack just before it polled. The code there only compares the guest's address, and goes on through
+    /// an exit or the jump cache. Neither leads to a block that is gone. [`Cache::evict`] has the stack emptied before other code is there.
     pub fn start<'a>(&self, grace: &'a Grace, cpu: Option<usize>) -> Waiting<'a> {
         if self.gone.is_empty() { grace.nobody() } else { grace.start(cpu) }
     }

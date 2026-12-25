@@ -17,7 +17,8 @@
 //! No threads: a blocking call is taken apart into the steps it is made of, and the actions decide who
 //! takes the next one, so a replay is exact. Not covered: the memory orderings, and the condition variable a
 //! waiter sleeps on. `no_vcpu_enters_an_old_block` and `many_waiters_at_once` in the crate run those on
-//! real threads.
+//! real threads. Nor what a CPU fetched ahead and still has (the design's section 4.1): here every vCPU sees each change to the code
+//! at once, `serialize` does nothing, and a link that has to wait for it is made in the same action.
 //!
 //! `--plant-bug`: `patch-after-unlock` stores a link's displacement one action after the cache made the link, as a
 //! caller would who gets a list of patches. `watched-means-settled` doesn't wait for grace when the page
