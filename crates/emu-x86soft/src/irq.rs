@@ -28,14 +28,15 @@ fn takes(lapic: &Lapic, vector: u8) -> bool {
     lapic.is_enabled() && vector >= 16
 }
 
-/// Sends an interrupt to every vCPU that `target` names. `from` is the vCPU that sent an IPI. Whether one takes it.
+/// Sends an interrupt to every vCPU that `target` names. `from` is the vCPU that sent an IPI. Whether one takes it: if none does, nothing comes later either.
 pub(crate) fn send(cpus: &[Mail], from: Option<usize>, target: Target, mode: Delivery, vector: u8, level: bool) -> bool {
     let mut taken = false;
     // Which local APIC keeps it: `Lapic::accept`.
     let fixed = matches!(mode, Delivery::Fixed | Delivery::LowestPriority);
     let mut post = |mail: &Mail, lapic: &Lapic| {
-        // An I/O APIC sends one that isn't taken again: if this one stayed in the mail, there would be two.
-        if !(fixed && level) || lapic.is_enabled() {
+        // An APIC that is off takes none (SDM volume 3A, 13.4.7.2). In the mail it would wait until the guest turns the APIC on, and an
+        // I/O APIC, which hears that nobody took it, sends it again.
+        if !fixed || lapic.is_enabled() {
             mail.post(mode, vector, level);
         }
         taken |= !fixed || takes(lapic, vector);
@@ -262,6 +263,49 @@ mod tests {
         assert_eq!(who(&mail), [false; 3]);
     }
 
+    /// As many as there can be: 255 vCPUs, whose numbers need all eight bits of an APIC ID.
+    #[test]
+    fn each_of_255_vcpus_is_reached_by_its_own_number() {
+        const CPUS: u32 = 255;
+        let (mut irqs, mail): (Vec<_>, Vec<_>) = (0..CPUS).map(cpu).unzip();
+        let who = || (0..CPUS).filter(|&i| mail[i as usize].bell.take() != 0).collect::<Vec<_>>();
+        for id in 0..CPUS {
+            assert!(send_message(&mail, message(0x40, id as u8)));
+            assert_eq!(who(), [id]);
+        }
+        assert!(send_message(&mail, message(0x40, 0xff)));
+        assert_eq!(who().len(), 255, "everybody");
+        // In x2APIC mode the logical ID is made from the number: its cluster in bits 31:16, and a bit for each of the 16 in one
+        // (SDM 13.12.10.2).
+        for (irq, mail) in irqs.iter_mut().zip(&mail) {
+            assert!(irq.change().set_base(BASE_ADDRESS | BASE_ENABLE | BASE_X2APIC, 40).is_ok());
+            irq.publish(mail);
+        }
+        let ipi = |dest, logical| {
+            let taken = send(&mail, Some(0), Target::Apic { dest, logical }, Delivery::Fixed, 0x41, false);
+            let who = who();
+            assert_eq!(taken, !who.is_empty());
+            who
+        };
+        for id in 0..CPUS {
+            assert_eq!((ipi(id, false), ipi((id >> 4) << 16 | 1 << (id & 15), true)), (vec![id], vec![id]));
+        }
+        assert_eq!((ipi(0x1_0001, true), ipi(0xf_4000, true)), (vec![16], vec![254]));
+        assert_eq!(ipi(0x1_8003, true), [16, 17, 31]);
+        assert_eq!(ipi(0xf_ffff, true), (240..255).collect::<Vec<_>>());
+        // No such vCPU: 255, the last one of its cluster, a cluster more, and a number with more bits.
+        for (dest, logical) in [(255, false), (0xf_8000, true), (0x10_0001, true), (0x110, false)] {
+            assert_eq!(ipi(dest, logical), [], "{dest:x}");
+        }
+        // What the guest reads there says the same.
+        for id in [16, 254] {
+            let lapic = irqs[id as usize].change();
+            assert_eq!(lapic.msr_read(0x802, NOW).ok(), Some(id.into()));
+            let logical = lapic.msr_read(0x80d, NOW).ok();
+            assert_eq!(logical.map(|dest| ipi(dest as u32, true)), Some(vec![id]));
+        }
+    }
+
     #[test]
     fn the_guest_holds_interrupts_back() {
         let (mut irq, mail) = cpu(0);
@@ -298,6 +342,21 @@ mod tests {
             irq.collect(&mail);
             assert_eq!(irq.take(&s), Some(Event::Interrupt(0x61)));
             assert_eq!(irq.change().eoi().map(|e| (e.vector, e.broadcast)), Some((0x61, level)));
+        }
+    }
+
+    /// An I/O APIC that hears `false` sends it again, and its input may have gone down by then.
+    #[test]
+    fn an_interrupt_that_nobody_takes_does_not_come_when_the_apic_is_turned_on() {
+        for (delivery, level) in [(0, false), (0, true), (1, false), (1, true)] {
+            let (mut irq, mail) = cpu(0);
+            irq.change().mmio_write(0xf0, 0xff, NOW);
+            irq.publish(&mail);
+            assert!(!send_message(std::slice::from_ref(&mail), Message { level, delivery, ..message(0x61, 0) }));
+            irq.change().mmio_write(0xf0, 0x1ff, NOW);
+            irq.publish(&mail);
+            irq.collect(&mail);
+            assert_eq!((irq.take(&open()), irq.refused()), (None, vec![]), "{delivery} {level}");
         }
     }
 
@@ -341,6 +400,30 @@ mod tests {
         }
         assert_eq!(irq.take(&open()), Some(Event::Interrupt(0x41)));
         assert_eq!(irq.change().eoi().map(|e| (e.vector, e.broadcast)), Some((0x41, false)));
+    }
+
+    /// An INIT turns the APIC off by its spurious vector register, and forgets the logical ID (SDM 13.4.7.3). Senders have to learn that.
+    #[test]
+    fn after_an_init_senders_know_that_the_apic_takes_no_interrupts() {
+        let (mut irqs, mail): (Vec<_>, Vec<_>) = (0..2).map(cpu).unzip();
+        for (i, irq) in irqs.iter_mut().enumerate() {
+            irq.change().mmio_write(0xd0, 1 << (24 + i), NOW);
+            irq.publish(&mail[i]);
+        }
+        let logical = Message { logical: true, ..message(0x40, 0b10) };
+        assert!(send_message(&mail, message(0x40, 1)) && send_message(&mail, logical));
+        irqs[1].collect(&mail[1]);
+        send(&mail, Some(0), Target::Apic { dest: 1, logical: false }, Delivery::Init, 0, false);
+        assert!(irqs[1].collect(&mail[1]).has_init());
+        mail[1].bell.take();
+        assert!(!send_message(&mail, message(0x40, 1)), "an I/O APIC would wait for the end of this one");
+        assert!(!send_message(&mail, logical));
+        assert_eq!(mail[1].bell.take(), 0, "and nothing was left for it");
+        // Whichever vector it is, the other one gets it.
+        for vector in 0x40..0x44 {
+            assert!(send_message(&mail, Message { delivery: 1, ..message(vector, 0xff) }));
+            assert_eq!([0, 1].map(|i| mail[i].bell.take()), [request::MAIL, 0]);
+        }
     }
 
     #[test]

@@ -170,7 +170,7 @@ impl Remote {
 }
 
 impl Pages {
-    fn new() -> Result<Pages, Error> {
+    pub(crate) fn new() -> Result<Pages, Error> {
         let os = |e| Error::Os("mapping a vCPU's area", e);
         let own = area::LEN - area::USER;
         let file = memfd(c"simee-vcpu", 0, area::USER + VIEWS * own).map_err(os)?;

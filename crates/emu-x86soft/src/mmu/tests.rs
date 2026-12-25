@@ -516,7 +516,10 @@ fn the_apics_msrs_and_its_timer() {
     b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_X2APIC | BASE_BSP).expect("x2APIC mode");
     assert_eq!(b.msr_write(IA32_APIC_BASE, BASE_ADDRESS | BASE_ENABLE | BASE_BSP), Err(REFUSED), "not back in one step");
     b.msr_write(0x80f, 0x1ff).expect("on");
-    // An IPI to the other vCPU, and one to itself.
+    // An IPI to the other vCPU, whose APIC takes none until it is on, and one to itself.
+    b.msr_write(0x830, 1 << 32 | 0x4040).expect("sent");
+    assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, 0]);
+    r.bus(1).apic_write(APIC_SVR, &0x1ff_u32.to_le_bytes());
     b.msr_write(0x830, 1 << 32 | 0x4040).expect("sent");
     assert_eq!([0, 1].map(|i| r.inner.mail[i].bell.take()), [0, request::MAIL]);
     b.msr_write(0x83f, 0x41).expect("sent");

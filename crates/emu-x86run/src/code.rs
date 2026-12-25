@@ -214,6 +214,10 @@ impl CodeMemory {
     /// From here to the way out there is no system call, so the thread gets to another CPU only by an interrupt or a fault, and comes back from
     /// that by IRET, which serializes. (A kernel that uses FRED returns by ERETU, which orders no more than SYSRET does, SDM volume 3A,
     /// 8.4.2.4: on such a host it is an assumption that a CPU has nothing of the code from before a switch between threads.)
+    ///
+    /// A signal's handler does come back by a system call, and into translated code when the return stack was full. But SYSRET takes RIP from
+    /// RCX and RFLAGS from R11 (SDM volume 2B, "SYSRET"), which here are the guest's RCX and a scratch register: so a kernel that gives the
+    /// thread all its registers back does it by IRET. The other ways out of the handler lead to a stub that leaves.
     pub(crate) fn entering(&self, pages: &Pages, mark: &mut Mark) {
         let asks = matches!(self.barrier, Barrier::Ask(_));
         if asks {
@@ -244,8 +248,14 @@ impl CodeMemory {
         }
     }
 
-    /// The vCPU came out.
-    pub(crate) fn left(&self, pages: &Pages) {
+    /// The vCPU came out: called right after that, before a lock or a system call.
+    ///
+    /// On another CPU than it went in on, it serializes on its next way in wherever that is. An interrupt brought it here, and this CPU has
+    /// serialized for that; but the first one hasn't for what the vCPU has reached since, and the thread may come back to it by SYSRET.
+    pub(crate) fn left(&self, pages: &Pages, mark: &mut Mark) {
+        if sys::cpu_number() != mark.cpu {
+            mark.cpu = None;
+        }
         if let Barrier::Ask(_) = &self.barrier {
             pages.running.store(0, Ordering::SeqCst);
         }
@@ -312,6 +322,39 @@ mod tests {
         assert_eq!(seen[..4], [0xcc; 4]);
         assert_eq!(seen[4..8], expect);
         assert_eq!(seen[8..], [0xcc; 8]);
+    }
+
+    /// See `CodeMemory::left`. The thread is moved between the way in and the way out, as an interrupt can.
+    #[test]
+    fn a_vcpu_that_came_out_on_another_cpu_serializes_where_it_was_before_too() {
+        // SAFETY: a zeroed cpu_set_t is an empty one, and the calls get pointers to locals of its size.
+        let (allowed, go_to) = unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            assert_eq!(libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut set), 0);
+            let allowed: Vec<usize> = (0..libc::CPU_SETSIZE as usize).filter(|&n| libc::CPU_ISSET(n, &set)).collect();
+            let go_to = |n: usize| {
+                let mut one: libc::cpu_set_t = std::mem::zeroed();
+                libc::CPU_SET(n, &mut one);
+                assert_eq!(libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &one), 0);
+            };
+            (allowed, go_to)
+        };
+        let [a, b, ..] = allowed[..] else { return };
+        if sys::cpu_number().is_none() {
+            return;
+        }
+        let (code, pages, mut mark) = (CodeMemory::new(1 << 16).expect("code memory"), Pages::new().expect("pages"), Mark::new());
+        go_to(a);
+        code.entering(&pages, &mut mark);
+        assert_eq!((mark.cpu, mark.done.moved), (Some(a as u32), 0));
+        code.left(&pages, &mut mark);
+        code.entering(&pages, &mut mark);
+        assert_eq!(mark.done.moved, 0, "it stayed where it was");
+        go_to(b);
+        code.left(&pages, &mut mark);
+        go_to(a);
+        code.entering(&pages, &mut mark);
+        assert_eq!((mark.cpu, mark.done.moved), (Some(a as u32), 1));
     }
 
     #[test]

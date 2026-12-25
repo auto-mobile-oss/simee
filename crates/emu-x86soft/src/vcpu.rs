@@ -404,3 +404,57 @@ impl<'a> Vcpu<'a> {
         End::Shutdown(text)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use emu_lapic::Delivery;
+    use emu_x86interp::By;
+
+    use super::*;
+    use crate::mmu::tests::{Rig, kernel};
+
+    /// The way up from an INIT turns paging on, which empties the TLB as well. So this looks at the TLB before that.
+    #[test]
+    fn after_an_init_the_tlb_is_empty() {
+        const AT: u64 = 0x9_0000;
+        // 16 KiB on, by the page table that `Rig` has: present, writable, for users, and global.
+        const ENTRY: u64 = 0x4000 + (AT >> 12) * 8;
+        let r = Rig::new(2);
+        let put = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
+        for global in [0, 0x100] {
+            let mut cpu = Vcpu::new(&r.inner, 1, &r.devices, kernel());
+            cpu.bus.enter();
+            let word = |cpu: &mut Vcpu<'_>| {
+                let mut word = [0; 8];
+                cpu.bus.read(&kernel(), AT, By::Supervisor, &mut word).map(|()| u64::from_le_bytes(word))
+            };
+            put(AT, 1);
+            put(AT + 0x4000, 2);
+            put(ENTRY, AT | 7 | global);
+            assert_eq!(word(&mut cpu), Ok(1));
+            put(ENTRY, (AT + 0x4000) | 7 | global);
+            assert_eq!(word(&mut cpu), Ok(1), "from the TLB");
+            r.inner.mail[1].post(Delivery::Init, 0, false);
+            assert!(cpu.requests().is_none());
+            assert_eq!(cpu.regs.get().activity, Activity::WaitForSipi);
+            assert_eq!(word(&mut cpu), Ok(2), "from the page table");
+        }
+    }
+
+    /// The same for the TLB of translated code, which hears of it before the vCPU's next block.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn after_an_init_the_areas_tlb_is_to_be_emptied() {
+        use crate::translate::Translator;
+
+        let mut r = Rig::new(2);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 2).expect("a translator"));
+        let mut cpu = Vcpu::new(&r.inner, 1, &r.devices, kernel());
+        cpu.bus.enter();
+        cpu.request(request::MAIL);
+        assert_eq!(cpu.bus.flushes, []);
+        assert!(r.inner.mail[1].leave(Delivery::Init, 0, false));
+        cpu.request(request::MAIL);
+        assert_eq!(cpu.bus.flushes, [Flush::All]);
+    }
+}
