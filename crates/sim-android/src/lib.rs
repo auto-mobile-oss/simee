@@ -2141,7 +2141,7 @@ impl Device {
     /// The current screen at full resolution, from the emulator's renderer, decoded.
     pub fn screenshot(&self) -> Result<Frame, String> {
         let (_, _, png) = self.screenshot_png()?;
-        decode_png(&png)
+        sim_core::frame::decode_png(&png)
     }
 
     /// The current screen as the emulator encodes it: width, height and PNG bytes, with no
@@ -3503,21 +3503,6 @@ fn file_tail(path: &Path, n: usize) -> Vec<String> {
 /// touches stay in panel space, as they are upright).
 fn display_rotation(lines: &[String]) -> Rotation {
     lines.iter().find_map(|l| Rotation::from_degrees(l.strip_prefix("rotation: ")?.trim().parse().ok()?)).unwrap_or_default()
-}
-
-/// Decodes an 8-bit RGBA or RGB PNG (the emulator's `screenshot` writes RGBA; `encode_png` writes
-/// RGB for an opaque frame).
-fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0; reader.output_buffer_size().ok_or("PNG too large")?];
-    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    buf.truncate(info.buffer_size());
-    let rgba = match (info.color_type, info.bit_depth) {
-        (png::ColorType::Rgba, png::BitDepth::Eight) => buf,
-        (png::ColorType::Rgb, png::BitDepth::Eight) => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 0xff]).collect(),
-        (color, depth) => return Err(format!("unexpected screenshot format {color:?} {depth:?}")),
-    };
-    Ok(Frame { width: info.width, height: info.height, rgba })
 }
 
 /// emu's frame count over one console session ([`Device::frame_counter`]).
@@ -6290,13 +6275,6 @@ esac
             wait_for(&fake.console, 4),
             ["car set 0x11400400 0 drive", "car set 0x15600503 49 21.5", "car get 0x11400400 0", "car list"]
         );
-    }
-
-    #[test]
-    fn decodes_screenshots() {
-        let frame = Frame { width: 1, height: 2, rgba: vec![1, 2, 3, 255, 4, 5, 6, 255] };
-        assert_eq!(decode_png(&sim_core::frame::encode_png(&frame).expect("png")), Ok(frame));
-        assert!(decode_png(b"nope").is_err());
     }
 }
 
