@@ -423,6 +423,22 @@ mod tests {
         assert_eq!((t.find(key(1)), w.blocks), (Some(block(7)), 1));
     }
 
+    /// One address in several processes, or in several modes.
+    #[test]
+    fn blocks_at_one_address_in_one_bucket_are_told_apart_by_their_place() {
+        let (t, mut w) = (Table::new(1000), Writer::default());
+        let of = |place: u64| Packed { pc: 0x7f00_0000_0000, place };
+        let same: Vec<_> = (0..).map(of).filter(|k| Table::index(k.hash(), SEGMENT as u32) == 5).take(SLOTS + 2).collect();
+        for (i, key) in same[1..].iter().enumerate() {
+            t.insert(&mut w, *key, block(i as u32));
+        }
+        assert_eq!(w.spilled, 1);
+        assert_eq!(t.find(same[0]), None);
+        for (i, key) in same[1..].iter().enumerate() {
+            assert_eq!(t.find(*key), Some(block(i as u32)));
+        }
+    }
+
     /// Keys that belong to bucket `now` among 1024, and to `then` among 1025.
     fn keys(now: usize, then: usize) -> impl Iterator<Item = u64> {
         (0..).filter(move |&n| Table::index(key(n).hash(), 1024) == now && Table::index(key(n).hash(), 1025) == then)

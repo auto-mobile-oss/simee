@@ -83,6 +83,7 @@ on:
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
       - "crates/sim-plan/**"
+      - "crates/sim-png/**"
       - "crates/sim-prototype/**"
       - "crates/sim-body/**"
       - "crates/sim-recording/**"
