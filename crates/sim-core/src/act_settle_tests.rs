@@ -559,7 +559,7 @@ fn a_read_without_the_apps_elements_is_not_a_still_screen() {
     // The app's window came back with no root and the status bar with its own (#5111).
     let mut blank = screen(&["a"], "10:00");
     blank["windows"][0]["root"] = Value::Null;
-    assert_eq!(fingerprint_of(&blank), None, "nothing to compare a tap's effect with");
+    assert_eq!(crate::act_retry::fingerprint_of(&blank), None, "nothing to compare a tap's effect with");
     let rig = Rig::new();
     let out = rig.wait(Options { timeout_ms: 1000, ..opts() }, vec![blank.clone()], 5);
     assert!(!out.settled && out.fingerprint.is_none());
