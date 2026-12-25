@@ -80,6 +80,9 @@ On an x86_64 Linux host with a usable `/dev/kvm`, software mode runs the guest o
 cold and **16.6 s** warm, against the SDK emulator's 30.3 s and 19.2 s, with a 2.27 GB peak RSS
 against 3.00 GB cold ([benchmarks](docs/benchmarks.md#android-software-mode-on-kvm-githubs-x86_64-runner)).
 
+To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in memory only:
+[what changes and how to turn it off](docs/android.md#what-emu-changes-in-the-android-image).
+
 ### Android on Linux without KVM
 
 Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: QEMU's TCG runs the

@@ -18,7 +18,7 @@
 # the measured boot), for reference.
 #
 # Arms: emu, stock, or emu:K=V[,K=V] for an A/B arm of emu with EMU_* settings (android-bench.sh
-# passes only EMU_* through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
+# passes only EMU_* and SIMEE_RENDERER_SOURCE through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
 #
 # --api N picks system-images/android-N/TAG/ABI (--tag default, --abi the host's: x86_64 on an
 # x86_64 host, else arm64-v8a) in place of --image.
@@ -125,6 +125,7 @@ bench_boot() {
   state=$(field state "$line")
   local a
   a=$(label "$arm")
+  [ "$state" != wrong-renderer ] || bench_die "$arm didn't run simee's renderer (scripts/android-bench.sh says why above)"
   if [ "$state" != booted ]; then
     bench_sample "$a" "$phase: launch until sys.boot_completed, s" "${state:-failed}"
     return 1

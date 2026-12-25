@@ -22,7 +22,11 @@ fn limits() -> Limits {
 }
 
 fn timing() -> Timing {
-    Timing { watch: crate::watch::Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) }
+    Timing {
+        watch: crate::watch::Pace::uniform(Duration::from_millis(20)),
+        heartbeat: Duration::from_millis(40),
+        session: Duration::from_millis(20),
+    }
 }
 
 /// A scratch directory, removed on drop.

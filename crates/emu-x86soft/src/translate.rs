@@ -497,6 +497,7 @@ impl Vcpu<'_> {
         match made {
             Made::Block => {}
             Made::Never => {
+                self.bus.counters.refused += 1;
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
                 return Err(None);
             }
@@ -573,6 +574,7 @@ mod tests {
 
     use emu_hvf::{GuestRam, RamRange};
     use emu_x86cpu::{Segment, efer, seg};
+    use emu_x86interp::{Env, Flush};
     use emu_x86walk::By;
 
     use super::*;
@@ -808,5 +810,47 @@ mod tests {
             "the block is gone, and wasn't made from this page"
         );
         assert!(matches!(found.fill(area, block, CODE + 0x800, access, None), Filled::No), "as it may have been from this one");
+    }
+
+    /// Each run of one was another try at a block, and the interpreter decoded it anew: a boot has 1.4 million runs of the same one.
+    #[test]
+    fn an_instruction_that_goes_on_in_the_next_page_is_known_until_its_bytes_change() {
+        const AT: u64 = 0x8_0ffe;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // mov eax, imm32
+        assert!(r.inner.memory.write(AT, &[0xb8, 1, 2, 3, 4]));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        cpu.regs.get_mut().rip = AT;
+        let place = cpu.place().expect("mapped");
+        assert!(matches!(cpu.find(code, &place, true), Err(None)), "no block, and nothing known of it");
+        for last in [4, 5] {
+            // In the second page alone.
+            assert!(r.inner.memory.write(AT + 4, &[last]));
+            cpu.regs.get_mut().rip = AT;
+            if last == 4 {
+                let Err(Some(plain)) = cpu.find(code, &place, true) else { panic!("it is known") };
+                cpu.plain(plain).expect("it runs");
+            } else {
+                assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none(), "other bytes");
+                cpu.instruction().expect("it runs");
+            }
+            let s = cpu.regs.get();
+            assert_eq!((s.gpr[0], s.rip), (u64::from(last) << 24 | 0x03_0201, AT + 5));
+        }
+        // Without the second page there is a page fault, and here no handler for it.
+        assert!(r.inner.memory.write(0x4000 + 0x81 * 8, &[0; 8]));
+        cpu.regs.get_mut().rip = AT;
+        cpu.bus.flush(cpu.regs.get(), Flush::All);
+        assert!(cpu.decoded.refused(cpu.regs.get(), &mut cpu.bus).is_none());
+        assert!(cpu.instruction().is_err());
+        assert_eq!(cpu.regs.get().cr2, 0x8_1000);
+        // nop; ret
+        assert!(r.inner.memory.write(AT, &[0x90, 0xc3]));
+        cpu.regs.get_mut().rip = AT;
+        assert!(cpu.find(code, &place, true).is_ok(), "all in the first page");
+        assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
     }
 }

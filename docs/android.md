@@ -19,7 +19,7 @@ to use fewer resources.
 | Area | State |
 | --- | --- |
 | VM core | vCPUs, the framework's in-kernel GICv3, PSCI (SMP, power off and reset), arch timer, PL011 console, PL031 RTC |
-| Board | Stock memory map and virtio-mmio slots, so the unmodified fstab and first-stage init find `vda`–`vde` and their by-name paths |
+| Board | Stock memory map and virtio-mmio slots, so the image's own fstab and first-stage init find `vda`–`vde` and their by-name paths |
 | Storage | virtio-blk with indirect descriptors, event-idx, and discard/write-zeroes (hole punching). System and vendor are copy-on-write in memory; userdata, cache and metadata persist per AVD. Userdata is created by a native ext4 formatter (no `mkfs.ext4`) |
 | Boot | Full Android boot to `sys.boot_completed`: 9.5 s cold, 3.5 s warm (stock: 22.9 s and 17.1 s; [benchmarks](benchmarks.md)); first boot formats and encrypts `/data`. System images from API 29 on; emu refuses older ones up front with the reason (`EMU_ALLOW_OLD_IMAGES=1` boots them anyway, to work on them). API 29 and 30 draw with the GLES encoder over the goldfish `opengles` pipe: each pipe gets a render channel of its own in the renderer, as stock gives it ([performance notes](#performance-notes)); API 30 `google_apis` first-boots in 18.0 s (stock 17.0 s), and both idle at 2.1–2.9% of a host core (stock 3.7–5.4%; [benchmarks](benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu)); the board has no virtio-gpu for them (their kernels oops on it, and stock gives them none). They also get adb over `qemud:adb` (a client that connects first waits for adbd's `accept`), the reference RIL's `qemud:gsm` modem, and `logcat -Q`'s `logcat` stream from stock's `qemu.cmdline` and `qemu.logcat` properties. API 29 `default` warm-boots in 4.8 s (stock 6.4 s) and first-boots in 3.7 s (stock 4.8 s); its first boot runs the host GLES on SwiftShader, since ANGLE on Metal faults there ([performance notes](#performance-notes)); API 29 `default` and API 30 `google_apis` pass the AutoMobile harness (40 of 41 on API 30, 35 of 41 on API 29; device snapshots and video recording fail, and rotation and dark theme on API 29 fail on stock too; since the touch screen became stock's `virtio_input_multi_touch_1` (#69), AutoMobile's injected taps, multi-touch and pinch are canceled on API 30, 2026-11-26). API 31 and 32 draw over the same pipe with no virtio-gpu (bootconfig `gltransport=pipe`, as stock gives every image): the gralloc mapper inside their `media.swcodec` opens the GLES transport to read color buffers, and their SELinux policy denies `mediaswcodec` the render node (`avc: denied { read write } ... name="renderD128" scontext=u:r:mediaswcodec:s0 tcontext=u:object_r:gpu_device:s0`) but not the goldfish pipe, so over virtio-gpu `screenrecord`'s encoder crashed ([#64](https://github.com/auto-mobile-oss/simee/issues/64)). API 33 guests set up address-space graphics with the protocol before the renderer's; the GPU translates it (`virtio/legacy_asg.rs`, [#39](https://github.com/auto-mobile-oss/simee/issues/39)). API 31 to 33's GLES is the encoder on a renderer with GL, as stock runs them, since their ANGLE finds SurfaceFlinger no EGL config. Images without `AndroidbootProps2` (API 30 and older, kernels without bootconfig) get stock's legacy kernel command line (`qemu.*` names) instead of bootconfig |
 | adb | virtio-vsock with a host bridge on `console port + 1`, announced to the adb server. `adb shell`/`root`/`push` work, and the device shows up about 8 s after launch on a warm boot. The host's key (`~/.android/adbkey.pub`) is pre-authorized through bootconfig (`androidboot.qemu.adb.pubkey`) on API 31 and newer. API 29 and 30 user-build images (`google_apis_playstore`) can't take it: their adbd reads no key property (only `/adb_keys` on the verity-checked system partition and `/data/misc/adb/adb_keys`), and their `/data` is metadata-encrypted with `/data/misc` under an FBE policy init sets itself, so the host can't seed the file either ([#2278](https://github.com/auto-mobile-oss/simee/issues/2278)). So emu authorizes the key on their first boot (no user data yet: a new AVD, or `-wipe-data`): that boot is a debug boot (`-debug-boot`'s ramdisk), and once it completes emu runs `adb root`, pushes the key to `/data/misc/adb/adb_keys` (`chown system:shell`, `chmod 640`, `restorecon`) with the SDK's adb, sets `persist.sys.usb.config=adb` so init stores it, and reboots the guest, which boots normally in the same process (the image says `none`; on a plain first boot system_server turns adb on near the end and init stores `adb`, but the debug boot already has adb on, so without the setprop nothing is stored and the normal boot starts no adbd and stays `offline`, [#3554](https://github.com/auto-mobile-oss/simee/issues/3554); an AVD first-booted before the fix needs `-wipe-data`); `emu: boot completed` is printed for that second boot, so `-create-avd` builds its golden on these images too ([#2295](https://github.com/auto-mobile-oss/simee/issues/2295)). Until the key is read back from the device, `<avd>/simee/authorize-pending` marks the AVD, so a start after an interrupted first boot (emu killed in the debug boot or the push) debug-boots and authorizes again. adb's directory is `ANDROID_USER_HOME` when set, else `~/.android`. With no `~/.android/adbkey.pub`, emu takes the key from `adbkey`, or makes the pair in adb's format first, as adb does on first use. It needs the `google_apis` image of the same level (for the debug boot's SELinux policy) and the SDK's adb: without either, emu warns (with the `emu -provision <api> -tag google_apis -abi <abi>` line), boots unauthorized as before, and tries again on the next first boot. `-read-only` and `-debug-boot` boots skip it. `google_apis` (userdebug) images of those levels don't check keys |
@@ -74,6 +74,29 @@ ramdisk with the userdebug SELinux policy of the `google_apis` image of the same
 isn't installed; what it changes is measured in
 [device-links.md](design/device-links.md#play-store-phones-424)). What emu does with every other
 SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
+
+## What emu changes in the Android image
+
+emu never writes to the SDK's image files. A few things it changes in memory, for the running device only.
+
+**`/init`, to boot faster (#4826).** On x86_64 images of API 31 and later, emu changes two bytes of `/init`, the first program Android
+runs. As shipped, it waits twice, 1 s each time, for a link (`/dev/block/by-name/system`) that these images never make, then goes on
+without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks once, sleeps 50 ms and goes on the same way.
+
+- Only the copy that the boot unpacks into the guest's memory differs. `ramdisk.img` and the other files stay as they are, and
+  Android replaces this `/init` with the one from its system partition a moment later.
+- What is verified and mounted stays the same: the same signed vbmeta, the same dm-verity root digest.
+- The log says what happened: `emu: Android's /init is changed in memory: ...` or `... is as shipped, ...` and why.
+- An `/init` that doesn't look as emu expects (another build, a custom `-ramdisk`) boots as shipped.
+- arm64 images don't have the wait, and emu leaves theirs alone.
+
+To turn it off, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
+first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
+
+**The rest**, each where it is described: longer timeouts on an emulated CPU ([software mode](#software-mode-linux-without-kvm)), the
+GPU driver loaded earlier ([x86, kernel 6.12 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
+files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
+when you ask for them.
 
 ## SDK emulator flags (#3274)
 
@@ -284,6 +307,7 @@ What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in use
 | PSCI CPU_ON/OFF/SUSPEND | `emu` (`hv/hvf.rs`) | in the kernel (`KVM_ARM_VCPU_PSCI_0_2`); only SYSTEM_OFF/RESET return, as system events |
 | virtio QueueNotify | an MMIO exit to userspace per notify | an ioeventfd per queue: the store completes in the kernel, and a dispatcher thread passes it to the device |
 | MMIO decoding | from the data abort's syndrome | decoded by the kernel |
+| Graphics memory the guest maps | the renderer's own pages (`HvWindow`) | the buffer's descriptor, mapped by `emu` (`BlobWindow`): KVM follows the host's mapping, so the memory has to stay until the guest's mapping is gone ([#5056](https://github.com/auto-mobile-oss/simee/issues/5056)) |
 
 Interrupts use `KVM_IRQ_LINE` rather than irqfd because the board's SPIs are level-triggered
 (the DT says so, as stock's does). An irqfd raises an edge and needs a resample eventfd and an
@@ -916,13 +940,35 @@ newest two tags are kept; `Sdk::prune` removes older ones.
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else the fork's on Linux (its lavapipe is
 much faster than SwiftShader, #4160) and on arm64 Windows, and Google's prebuilt elsewhere. Google
 ships none for arm64 Linux or arm64 Windows, so there the overlay holds the backend alone. A preferred source that isn't installed
-falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
+falls back to the other, and `Choice::skipped` says so, unless `SIMEE_RENDERER_SOURCE` names it: then a boot is refused with the reason, and `-dry-run` fails with it (`-no-renderer` waives both). An invalid value is ignored: the host's default is used, and `Choice::skipped` names the value. Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
 The Windows archives carry `lib64/libgfxstream_backend.dll` (MinGW/clang, Itanium-mangled C++
 exports without a leading underscore, `uint64_t` as `unsigned long long`), the name
 `emu-gfxstream` opens on Windows; `emu_sdk::renderer::file_arch` reads the PE machine of x86_64
 and arm64 DLLs. `emu-gfxstream`'s `FrameBuffer` lookups use the same names on Windows as on
 macOS, read from the release's DLLs; they are untested on a Windows host (no Windows run yet).
+
+**Google's in its place when it doesn't run (#2102).** Where the fork is the default and Google's renderer is
+installed too, a boot checks the fork before it derives anything from it (`apps/emu/src/renderer_check.rs`). Today that is
+x86_64 Linux on the QEMU board. Two boots there keep the fork, and end with its error when it doesn't load: one on simee's
+own x86 board, where Google's renderer has never run, and one that asks for lavapipe by name (`-gpu lavapipe` or
+`hw.gpu.mode=lavapipe`), which with Google's would be Google's lavapipe (#4033).
+
+| What is wrong with the fork's library | What a boot does |
+|---|---|
+| Not installed, its file is missing, or it is built for another architecture | Google's loads (`emu_sdk::renderer::choose_pinned`) |
+| The download fails its size or SHA-256 | nothing is installed; `emu -provision` warns and Google's loads. An installed library isn't hashed again |
+| It doesn't load: damaged, blocked by macOS, a missing dependency or symbol | a child process (`emu -probe-load <lib64>`) finds out, and Google's loads when it passes the same check |
+| It loads but doesn't start on a Mac's GPU, or crashes there | the MoltenVK probe finds out, and Google's loads when its own probe passes |
+| It loads but doesn't start on lavapipe or SwiftShader (all of Linux; `-gpu lavapipe` on a Mac) | the boot fails with the renderer's error: no fallback |
+
+One line on stderr names the renderer that runs and why, and for one that doesn't load, how to install it again. When both
+renderers fail a check, the fork is kept: the host is at fault. It is also kept when its check gives no answer (the child
+can't be started, or is still running at its deadline), and the next boot asks again; a child killed by a signal is a failure. The checks run in children because a renderer has no teardown, so a second one is never loaded into a
+process that loaded a first. A pass is recorded per library and emu in `~/Library/Caches/simee`, so later boots
+start no child; a library that breaks without changing size, time or inode after that ends the boot with its load error.
+A renderer named by `-renderer`, `SIMEE_RENDERER` or `SIMEE_RENDERER_SOURCE` is never replaced. The CI boots on x86_64 Linux name the fork, and the benchmarks that boot through
+`scripts/bench/lib.sh` or `scripts/android-bench.sh` fail when emu says it runs Google's in its place, so neither passes on the wrong one.
 
 #### lavapipe in the overlay (#4158)
 
@@ -949,8 +995,8 @@ is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: by 
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
 Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
 install is a warning while another renderer can load, and an error when none can or `SIMEE_RENDERER_SOURCE` names one. A boot that loads the
-fork, or passed a source over (`SIMEE_RENDERER_SOURCE=fork` with no fork installed boots on
-Google's), says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
+fork, or passed a source over (the fork is the default and isn't installed, so Google's runs),
+says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
 the source selected (`prebuilt`, `fork` or `override`), the preference, what was passed over and
 the sources installed beside the pinned tag. The fork's `simee/exports.txt` is checked in as
 `crates/emu-gfxstream/exports.txt` and a test keeps it equal to the `stream_renderer_*` names

@@ -76,7 +76,7 @@ class SimeePlanBackendTest {
     val open = api.params("session_open").single()
     assertEquals("""{"platform":"android","apps":["/apps/a.apk"]}""".json(), open["requirements"])
     assertEquals(JsonPrimitive(600L), open["timeout_s"])
-    assertEquals("the lease outlasts the plan", JsonPrimitive(690L), open["ttl_s"])
+    assertEquals("heartbeats keep the session, not a time", setOf("requirements", "timeout_s"), open.keys)
     val run = api.params("plan_run").single()
     assertEquals(JsonPrimitive("pixel"), run["device"])
     assertEquals(JsonPrimitive("session:s1"), run["owner"])
@@ -196,7 +196,7 @@ class SimeePlanBackendTest {
     val runs = api.params("plan_run").map { it["run"] }
     assertEquals(2, runs.toSet().size)
     assertEquals(runs[0], api.params("plan_status").first()["run"])
-    assertEquals("the lease lasts for both runs", JsonPrimitive(1320L), api.params("session_open").single()["ttl_s"])
+    assertEquals("heartbeats keep the session, not a lease", null, api.params("session_open").single()["ttl_s"])
     // Without retries it asks once what became of the run, and says what broke.
     val once = server()
     val failed = backend(once).execute(plan, emptyMap(), AutoMobilePlanExecutionOptions())

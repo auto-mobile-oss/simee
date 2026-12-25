@@ -32,43 +32,43 @@ pub(crate) struct Raw {
     /// ModRM, or 0 where there is none.
     pub modrm: u8,
     /// The last 8 bytes, a constant's place.
-    tail: [u8; 8],
+    tail: u64,
 }
 
 impl Raw {
-    pub fn new(bytes: &[u8]) -> Raw {
+    pub fn new(insn: &Insn) -> Raw {
+        let word = insn.word();
+        let mut bytes = word;
         let mut opcode = Opcode { lock: false, osize: false, rep: 0, w: false, map: 0, byte: 0 };
-        let mut at = 0;
         loop {
-            match bytes[at] {
+            match bytes as u8 {
                 0x66 => opcode.osize = true,
                 b @ (0xf2 | 0xf3) => opcode.rep = b,
                 0xf0 => opcode.lock = true,
                 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 => {}
                 _ => break,
             }
-            at += 1;
+            bytes >>= 8;
         }
         let mut rex = 0;
-        if bytes[at] & 0xf0 == 0x40 {
-            rex = bytes[at];
-            at += 1;
+        if bytes as u8 & 0xf0 == 0x40 {
+            rex = bytes as u8;
+            bytes >>= 8;
         }
         opcode.w = rex & 8 != 0;
         // REX.W wins over 66 where that is the operand size, and it is in every map used here.
         opcode.osize &= !opcode.w;
-        if bytes[at] == 0x0f {
-            (opcode.map, at) = match bytes[at + 1] {
-                0x38 => (2, at + 2),
-                0x3a => (3, at + 2),
-                _ => (1, at + 1),
+        // An opcode and its ModRM byte.
+        let mut rest = bytes as u32;
+        if rest as u8 == 0x0f {
+            (opcode.map, rest) = match (rest >> 8) as u8 {
+                0x38 => (2, rest >> 16),
+                0x3a => (3, rest >> 16),
+                _ => (1, rest >> 8),
             };
         }
-        opcode.byte = bytes[at];
-        let mut tail = [0; 8];
-        let n = bytes.len().min(8);
-        tail[8 - n..].copy_from_slice(&bytes[bytes.len() - n..]);
-        Raw { opcode, rex, modrm: bytes.get(at + 1).copied().unwrap_or(0), tail }
+        opcode.byte = rest as u8;
+        Raw { opcode, rex, modrm: (rest >> 8) as u8, tail: (word << (128 - 8 * insn.len()) >> 64) as u64 }
     }
 
     /// The operand size without a byte-sized opcode: 2, 4 or 8.
@@ -95,17 +95,12 @@ impl Raw {
         self.modrm < 0xc0
     }
 
-    /// The constant that ends the instruction, `len` bytes of it.
-    fn imm(&self, len: u8) -> &[u8] {
-        &self.tail[8 - usize::from(len)..]
-    }
-
     /// The same, sign-extended.
     pub fn value(&self, len: u8) -> i64 {
         if len == 0 {
             return 0;
         }
-        i64::from_le_bytes(self.tail) >> (64 - 8 * u32::from(len))
+        self.tail as i64 >> (64 - 8 * u32::from(len))
     }
 }
 
@@ -641,7 +636,7 @@ pub(crate) fn known_effect(insn: &Insn, raw: &Raw, s: &Shape) -> Option<(Effect,
 /// says the same of an x87 compare whose exception isn't masked (SDM 2A, FCOMI). A Xeon 8573C and an EPYC 9V74 set them all
 /// the same, and this is right for either.
 pub(crate) fn effect_by_tables(insn: &Insn, raw: &Raw, s: &Shape) -> (Effect, bool) {
-    let shift = |mask: u8| if s.imm == 1 { raw.tail[7] & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
+    let shift = |mask: u8| if s.imm == 1 { (raw.tail >> 56) as u8 & mask != 0 } else { matches!(raw.opcode.byte, 0xd0 | 0xd1) };
     let maybe_none = match insn.op() {
         Op::Shl | Op::Sal | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shld | Op::Shrd => {
             !shift(if raw.opcode.w { 63 } else { 31 })
@@ -887,7 +882,7 @@ impl Gen<'_> {
             } else {
                 self.touch();
             }
-            self.asm.modrm(opcode, reg, rm, bytes, d.raw.imm(s.imm));
+            self.asm.modrm(opcode, reg, rm, bytes, &d.raw.value(s.imm).to_le_bytes()[..usize::from(s.imm)]);
             if let Some(r) = swapped {
                 self.asm.bytes(&[0x86, 0xe0 | r << 3 | r]);
             }

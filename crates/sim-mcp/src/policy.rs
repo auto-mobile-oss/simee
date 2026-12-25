@@ -61,6 +61,8 @@ pub struct ClientPolicy {
     pub tools_disabled: BTreeSet<String>,
     /// The device a call that names none goes to (a session-scoped token's session device).
     pub default_device: Option<String>,
+    /// The lease owner its calls on that device carry (the session's), when they name none.
+    pub owner: Option<String>,
 }
 
 impl Default for ClientPolicy {
@@ -73,6 +75,7 @@ impl Default for ClientPolicy {
             admission: AdmissionMode::Refuse,
             tools_disabled: BTreeSet::new(),
             default_device: None,
+            owner: None,
         }
     }
 }
