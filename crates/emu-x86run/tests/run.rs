@@ -1271,6 +1271,18 @@ fn a_block_finds_its_x87_registers_again_after_a_miss() {
     assert_eq!(rig.area.registers().fpu.0[160..416], xmm[..]);
     assert_eq!(rig.area.registers().fpu.0[4], 0x80, "one register in use");
     assert_eq!((x87().0, x87().2), (mine.0, mine.2));
+
+    // The same when the miss is filled on the spot.
+    let s = rig.area.state();
+    s.gpr[1] = VA + 0x1000;
+    s.fpu.0[..5].copy_from_slice(&[0x7f, 3, 0, 0, 0]);
+    let with = Some((78, rig.memory.page(78 << 12).expect("RAM")));
+    let blocks = Filling { rig: &rig.blocks, with, answer: true, asked: Mutex::default() };
+    assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, block), Left::Interpret);
+    assert_eq!(blocks.asked.into_inner().expect("no panic").len(), 1);
+    assert_eq!(st0(&rig), [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x40], "2.0");
+    assert_eq!((rig.area.registers().fpu.0[4], &rig.area.registers().fpu.0[160..416]), (0x80, &xmm[..]));
+    assert_eq!((x87().0, x87().2), (mine.0, mine.2));
 }
 
 #[test]
