@@ -1,0 +1,56 @@
+name: x86 links
+
+# This lane's branch only: the same guests on this commit, on the one before the lane and on that one with its fixes, by turns on one runner. Dropped before a pull request.
+on:
+  push:
+    branches: [work/x86-links]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-links-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  BEFORE: d34c4613debfc13414752f6d714eaa93600a11b0
+  # The same with its review's fixes, for what those cost.
+  FIXED: f620038e541e6cdeb6f68e382690b8673344c107
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - run: python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+      - name: Build all three
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
+          git worktree add --detach "$RUNNER_TEMP/fixed" "$FIXED"
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/after"
+          for side in before fixed after; do
+            dir=$RUNNER_TEMP/$side
+            # The same measurements everywhere.
+            if [ "$side" != after ]; then cp {,"$dir/"}crates/emu-x86soft/tests/speed.rs; fi
+            for test in speed kernel; do
+              bin=$(cd "$dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" cargo test --locked --profile dist -p simee-emu-x86soft --test "$test" --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep "/$test-")
+              cp "$bin" "$RUNNER_TEMP/$test-$side"
+            done
+          done
+      - name: Three rounds, by turns
+        run: |
+          export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu"
+          for round in 1 2 3; do
+            for side in before fixed after; do
+              "$RUNNER_TEMP/speed-$side" --ignored --nocapture --test-threads 1 | grep -o '^Translate.*\|\.\.\. Translate.*\|Translate: .*' | sed "s/^/$round $side /" | cut -c1-110
+              "$RUNNER_TEMP/kernel-$side" --ignored --nocapture --exact kernel_runs_its_first_program 2>&1 | grep -o '^Translate: .*' | sed "s/^/$round $side kernel /" | cut -c1-420
+            done
+          done

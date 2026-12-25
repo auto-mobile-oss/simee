@@ -1,6 +1,7 @@
 //! One vCPU's loop: requests, the timer, interrupts, `hlt`, and an instruction or a block at a time in between.
 
 use std::fmt::Write;
+use std::sync::PoisonError;
 
 use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeMode, CodeSize, CpuState, Event, rflags, seg};
@@ -8,6 +9,7 @@ use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{Env, Flush, Step, Stop, deliver, step, turn};
 use emu_x86walk::physical;
 
+use crate::count::{Count, Why};
 use crate::idle::Spin;
 use crate::irq::Irq;
 use crate::mailbox::request;
@@ -108,6 +110,7 @@ pub(crate) struct Vcpu<'a> {
     pub decoded: Decoded,
     pub ahead: Ahead,
     spin: Spin,
+    pub count: Option<Box<Count>>,
     /// The timer as `deadline` was worked out from it: what the APIC said, and the TSC's offset.
     timer: (Option<Wake>, u64),
     /// The counter's value when it is due.
@@ -136,6 +139,7 @@ impl<'a> Vcpu<'a> {
             decoded: Decoded::new(),
             ahead: Ahead::default(),
             spin: Spin::default(),
+            count: Count::new(),
             timer: (None, 0),
             deadline: NEVER,
             armed: NEVER,
@@ -151,6 +155,9 @@ impl<'a> Vcpu<'a> {
         };
         self.inner.alarm.set(self.cpu, NEVER);
         self.publish_counters();
+        if let Some(count) = &self.count {
+            *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = count.report(&self.regs);
+        }
         end
     }
 
@@ -302,6 +309,13 @@ impl<'a> Vcpu<'a> {
         self.forget_timer();
     }
 
+    /// Notes for [`Count`] why the next instruction is the interpreter's.
+    pub fn because(&mut self, why: Why) {
+        if let Some(count) = &mut self.count {
+            count.why = why;
+        }
+    }
+
     /// Runs the instruction at RIP, or enters the handler of the exception it raises.
     pub fn instruction(&mut self) -> Result<(), Stop> {
         let s = self.regs.get();
@@ -313,6 +327,9 @@ impl<'a> Vcpu<'a> {
             return self.plain(plain);
         }
         self.bus.counters.interpreted += 1;
+        if let Some(count) = &mut self.count {
+            count.interprets(None);
+        }
         turn(self.regs.get_mut(), &mut self.bus, self.inner.decodes).map(|_| ())
     }
 
@@ -320,6 +337,9 @@ impl<'a> Vcpu<'a> {
     pub fn plain(&mut self, Plain(n): Plain) -> Result<(), Stop> {
         let known = self.decoded.at[n].as_ref().expect("it was just found there");
         self.bus.counters.interpreted += 1;
+        if let Some(count) = &mut self.count {
+            count.interprets(Some(&known.insn));
+        }
         let s = self.regs.get_mut();
         if known.insn.op() == Op::Pause && self.spin.round(s.rip) {
             self.bus.counters.yields += 1;

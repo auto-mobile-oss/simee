@@ -3,7 +3,7 @@ name: x86 kernel
 # This lane's branch only: boots an SDK image's kernel on simee's own CPU. Dropped before a pull request.
 on:
   push:
-    branches: [work/x86-machine, work/x86-smp]
+    branches: [work/x86-machine, work/x86-links, work/x86-smp, work/x86-next]
 
 permissions:
   contents: read
@@ -31,6 +31,8 @@ jobs:
       - run: cargo test --locked --no-fail-fast -p simee-emu-x86soft
       - if: ${{ !cancelled() }}
         run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - if: ${{ !cancelled() }}
+        run: EMU_X86_COUNT=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
 
   kernel:
     strategy:
@@ -43,6 +45,8 @@ jobs:
             env: SIMEE_X86_ENGINE=interpret
           - name: both ways
             env: EMU_X86_CHECK=100
+          - name: counted
+            env: EMU_X86_COUNT=1
     name: kernel, ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25

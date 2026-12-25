@@ -6,6 +6,7 @@ A machine of software x86-64 CPUs (#4827, docs/design/x86-translator.md sections
 `link.rs` and `smc.rs` are empty, for the piece that owns each.
 
 - `check.rs` (`EMU_X86_CHECK=1`: each block interpreted too, and compared)
+- `count.rs` (`EMU_X86_COUNT=1`: how blocks end, and what is interpreted and why)
 - `idle.rs` (`Spin`: a vCPU that waits for another gives up its CPU)
 - `irq.rs` (a vCPU's local APIC and the interrupt it takes next, and sending to others)
 - `lib.rs` (`Machine` with its `Config`, the `Board` and `Clock` it is given, `Message`, `End` and `Counters`)

@@ -6,6 +6,7 @@
 //! starts from [`Machine::set_boot_state`], and the others wait for a startup IPI.
 
 mod check;
+mod count;
 mod idle;
 mod irq;
 mod link;
@@ -127,6 +128,8 @@ struct Inner {
     mail: Box<[Mail]>,
     ran: Box<[AtomicBool]>,
     counters: Box<[Mutex<Counters>]>,
+    /// What [`count`] made of each vCPU's run.
+    profiles: Box<[Mutex<String>]>,
     alarm: Alarm,
     /// Who is in the guest.
     grace: Grace,
@@ -171,6 +174,7 @@ impl Inner {
             mail: (0..cpus).map(|cpu| Mail::new(&Lapic::new(cpu as u32, cpu == 0))).collect(),
             ran: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
             counters: (0..cpus).map(|_| Mutex::default()).collect(),
+            profiles: (0..cpus).map(|_| Mutex::default()).collect(),
             alarm: Alarm::new(cpus),
             grace: Grace::new(cpus),
             boot: Mutex::new(Some(CpuState::reset(true))),
@@ -218,7 +222,8 @@ impl Machine {
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            let translator = Translator::new(code_cache, ram_pages, cpus)?;
+            let mut translator = Translator::new(code_cache, ram_pages, cpus)?;
+            translator.cpu.tsc = inner.source.is_hosts();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
@@ -312,6 +317,11 @@ impl Machine {
     /// As of the vCPU's last halt or request, or its end.
     pub fn counters(&self, cpu: usize) -> Counters {
         *self.inner.counters(cpu)
+    }
+
+    /// With `EMU_X86_COUNT=1` in the environment, once the vCPU has ended: how its blocks ended and what was interpreted.
+    pub fn profile(&self, cpu: usize) -> String {
+        self.inner.profiles[cpu].lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 

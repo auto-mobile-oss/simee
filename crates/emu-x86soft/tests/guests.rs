@@ -205,6 +205,50 @@ fn a_new_counter_moves_the_deadline() {
     assert!(begin.elapsed() >= Duration::from_millis(9), "it came after {:?}", begin.elapsed());
 }
 
+/// The value that was set and TSC_AUX, in halves of registers whose other halves are cleared, and no flag changes.
+#[test]
+fn the_counter_goes_on_from_what_was_set() {
+    let ran = run(|a| {
+        wrmsr(a, 0xc000_0103, 77)?;
+        wrmsr(a, 0x10, 0x5_ffff_0000)?;
+        for aux in [false, true] {
+            a.mov(rax, -1i64)?;
+            a.mov(rcx, rax)?;
+            a.mov(rdx, rax)?;
+            // CF is on, in the host's flags alone.
+            a.add(rbx, 0)?;
+            a.stc()?;
+            if aux {
+                a.rdtscp()?
+            } else {
+                a.rdtsc()?
+            }
+            a.setc(bl)?;
+            a.movzx(ebx, bl)?;
+            a.mov(rdi, rax)?;
+            a.mov(rbp, rdx)?;
+            // `say` uses RAX and RDX.
+            say(a, ebx)?;
+            a.mov(rax, rdi)?;
+            a.or(rax, rbp)?;
+            a.shr(rax, 32)?;
+            say(a, eax)?;
+            a.shl(rbp, 32)?;
+            a.or(rdi, rbp)?;
+            a.mov(rsi, 0x5_ffff_0000u64)?;
+            // Less than a minute has gone by, and more than nothing.
+            a.sub(rdi, rsi)?;
+            a.shr(rdi, 38)?;
+            say(a, edi)?;
+        }
+        say(a, ecx)?;
+        a.shr(rcx, 32)?;
+        say(a, ecx)?;
+        exit(a)
+    });
+    assert_eq!(ran.said, [1, 0, 0, 1, 0, 0, 77, 0]);
+}
+
 /// A counter that the timers' thread sees far ahead of the vCPU, which asks `behind` times before it is there too.
 struct Apart {
     behind: u64,

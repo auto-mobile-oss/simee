@@ -201,6 +201,9 @@ fn boot(engine: Engine, cpus: usize, expect: &[&str], patience: Duration) -> (Ve
         let instructions = counters.interpreted as f64;
         eprintln!("{engine:?}: {:.2} s, {counters:?}, {:.1} M interpreted/s", took.as_secs_f64(), instructions / took.as_secs_f64() / 1e6);
     }
+    for cpu in 0..cpus {
+        eprint!("{}", machine.profile(cpu));
+    }
     eprintln!("{engine:?}, {cpus} vCPUs: {:.2} s, then {idle:.3} cores idle", took.as_secs_f64());
     for end in &ends {
         if let End::Shutdown(why) = end {
