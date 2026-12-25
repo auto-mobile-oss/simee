@@ -222,7 +222,7 @@ const FOUND: &[Act] = &[
     Act::Run { v: 0 },
     Act::Call { v: 0 },
 ];
-/// vCPU 0 has called from block 0 and is outside. 1 begins an eviction.
+/// vCPU 0 has called from block 0 and is outside. 1 has taken all blocks out of its region, and can empty it.
 const CALLED: &[Act] = &[
     Act::Translate { v: 1, line: 2 },
     Act::Step { v: 1, gap: None },
@@ -234,6 +234,9 @@ const CALLED: &[Act] = &[
     Act::Step { v: 0, gap: None },
     Act::Leave { v: 0 },
     Act::Evict { v: 1 },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
 ];
 
 const PLANS: [Plan; 16] = [
