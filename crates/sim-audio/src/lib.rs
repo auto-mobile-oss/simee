@@ -370,9 +370,11 @@ mod tests {
         has("hostTime: inputTime.pointee.mHostTime, rate: rate)");
         // #3144: the mark is written once, before the new tap starts, so no reader takes the time
         // until its first buffer for quiet.
-        assert!(at("if first { capture.mark(at: noticed, flags: flagRebuilding) }") < at("let fresh = start(Array(now))"));
-        // #4103: the old tap stops only after the new one took over.
-        assert!(at("capture.switched.wait(timeout:") < at("            session.stop()\n            session = fresh"));
+        assert!(at("if first { capture.mark(at: noticed, flags: flagRebuilding) }") < at("var fresh = start(Array(now))"));
+        // #4103: the old tap stops only after the new one took over, else the new one does.
+        has(
+            "if handOver() {\n                session.stop()\n                session = made\n            } else {\n                made.stop()\n",
+        );
         // A debug line never lands in the binary stream.
         has("(stream ? FileHandle.standardError : FileHandle.standardOutput).write");
     }
