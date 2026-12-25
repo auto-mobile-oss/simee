@@ -1,11 +1,9 @@
-//! Software mode (#55): booting an x86_64 AVD on a Linux host. The guest's CPU runs in QEMU on
-//! stock's x86 board, on the host's KVM when `/dev/kvm` is usable and in QEMU's multi-threaded TCG
-//! otherwise (`-accel`, as stock's); emu serves everything else (`emu_vmm::soft`), and the console
-//! port, `display.sock` and adb work as on a Mac.
+//! Software mode (#55): booting an x86_64 AVD on a Linux host. Where `/dev/kvm` is usable the guest
+//! runs on simee's own x86 board, in this process (`emu_vmm::x86::android`, #4791). Without KVM (and
+//! with `-accel off`) its CPU runs in QEMU's multi-threaded TCG on stock's x86 board, and emu serves
+//! everything else (`emu_vmm::soft`). The console port, `display.sock` and adb work as on a Mac.
 //!
-//! `EMU_X86_BOARD=native` runs the guest on simee's own x86 board on KVM instead
-//! (`emu_vmm::x86::android`, #4804): no QEMU is looked for, and a host without KVM is refused, not
-//! moved to QEMU.
+//! `EMU_X86_BOARD=native` or `qemu` names the board; `qemu` on KVM is kept for one release (#4826).
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,39 +13,65 @@ use emu_vmm::soft::Accel;
 
 use crate::{args, console, display_server, instance};
 
-/// Picks the board: `native`, or `qemu` (the default until #4826).
+/// Names the board, `native` or `qemu`; unset, KVM decides.
 const BOARD_VAR: &str = "EMU_X86_BOARD";
 
-/// Whether [`BOARD_VAR`]'s value `var` asks for simee's own x86 board.
-fn native_board(var: Option<&str>) -> std::result::Result<bool, String> {
+/// What runs the guest: simee's own x86 board on KVM, or QEMU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Native,
+    Qemu,
+}
+
+/// The board that [`BOARD_VAR`]'s value `var` names, if it names one.
+fn named_board(var: Option<&str>) -> std::result::Result<Option<Kind>, String> {
     match var.map(str::trim) {
-        None | Some("" | "qemu") => Ok(false),
-        Some("native") => Ok(true),
+        None | Some("") => Ok(None),
+        Some("native") => Ok(Some(Kind::Native)),
+        Some("qemu") => Ok(Some(Kind::Qemu)),
         Some(other) => Err(format!("{BOARD_VAR}={other}: use native or qemu")),
     }
 }
 
-/// Why the native board can't boot with these options on this host, if it can't: never a reason to
-/// use QEMU instead.
-fn native_refusal(opts: &args::Opts, kvm: impl FnOnce() -> std::result::Result<(), String>) -> Option<String> {
-    if opts.accel == Some(false) {
-        return Some(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use QEMU's TCG"));
+/// The board for `-accel` (`accel`: None is auto) and the one named: simee's own wherever KVM is
+/// usable. One asked for by name never turns into the other, and `-accel on` never into TCG.
+fn pick_board(
+    named: Option<Kind>,
+    accel: Option<bool>,
+    kvm: impl FnOnce() -> std::result::Result<(), String>,
+) -> std::result::Result<Kind, String> {
+    match (named, accel) {
+        (Some(Kind::Native), Some(false)) => {
+            Err(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use QEMU's TCG"))
+        }
+        (Some(Kind::Native), _) => kvm().map(|()| Kind::Native).map_err(|why| format!("{BOARD_VAR}=native: {why}")),
+        (Some(Kind::Qemu), _) | (None, Some(false)) => Ok(Kind::Qemu),
+        (None, Some(true)) => kvm().map(|()| Kind::Native).map_err(|why| format!("-accel on: {why}")),
+        (None, None) => Ok(if kvm().is_ok() { Kind::Native } else { Kind::Qemu }),
     }
-    kvm().err().map(|why| format!("{BOARD_VAR}=native: {why}"))
 }
 
-/// What runs the guest.
+/// [`pick_board`] for this host and environment.
+fn board_kind(accel: Option<bool>) -> std::result::Result<Kind, String> {
+    pick_board(named_board(std::env::var(BOARD_VAR).ok().as_deref())?, accel, kvm_device)
+}
+
+/// Whether guests here run in QEMU, so that provisioning has to fetch one.
+pub fn needs_qemu(accel: Option<bool>) -> bool {
+    board_kind(accel) != Ok(Kind::Native)
+}
+
+/// What runs the guest, ready to start.
 enum Board {
     Qemu(std::path::PathBuf, Accel),
     Native,
 }
 
 fn board(opts: &args::Opts) -> Result<Board> {
-    if native_board(std::env::var(BOARD_VAR).ok().as_deref()).map_err(anyhow::Error::msg)? {
-        if let Some(why) = native_refusal(opts, kvm_device) {
-            anyhow::bail!(why);
+    if board_kind(opts.accel).map_err(anyhow::Error::msg)? == Kind::Native {
+        if opts.verbose {
+            eprintln!("emu: guest CPU on KVM, on simee's own x86 board");
         }
-        eprintln!("emu: guest CPU on KVM, on simee's own x86 board ({BOARD_VAR}=native)");
         return Ok(Board::Native);
     }
     let qemu = find_qemu().context(NEED_QEMU)?;
@@ -93,7 +117,7 @@ fn run_native(inst: &instance::Instance, opts: &args::Opts, launched: std::time:
 }
 
 /// What to tell someone without a usable QEMU.
-const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or fetch a prebuilt, patched one with `emu -provision 36` (SHA-256 checked, installed beside the SDK; needs glibc 2.35 or newer), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
+const NEED_QEMU: &str = "without a usable /dev/kvm the guest's CPU runs in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or fetch a prebuilt, patched one with `emu -provision 36` (SHA-256 checked, installed beside the SDK; needs glibc 2.35 or newer), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
 
 /// The QEMU to run: `EMU_QEMU`, else the one on `PATH` when it is new enough, else the prebuilt
 /// one `emu -provision` installed under the SDK (`emu_sdk::qemu`), else whatever is on `PATH`
@@ -131,12 +155,12 @@ fn choose_qemu(
     }
 }
 
-/// `-accel-check` in software mode: usable when a new enough QEMU is there, with what runs the
-/// guest, as stock prints its accelerator.
+/// `-accel-check` on x86_64 Linux: usable when KVM is, or a new enough QEMU is there, with what
+/// runs the guest, as stock prints its accelerator.
 pub fn accel_check() -> (bool, String) {
-    match native_board(std::env::var(BOARD_VAR).ok().as_deref()) {
-        Ok(true) => return native_line(kvm_device()),
-        Ok(false) => {}
+    match board_kind(None) {
+        Ok(Kind::Native) => return (true, NATIVE_USABLE.into()),
+        Ok(Kind::Qemu) => {}
         Err(why) => return (false, why),
     }
     let qemu = find_qemu()
@@ -149,13 +173,8 @@ pub fn accel_check() -> (bool, String) {
     accel_line(qemu, kvm)
 }
 
-/// [`accel_check`]'s verdict for the native board.
-fn native_line(kvm: std::result::Result<(), String>) -> (bool, String) {
-    match kvm {
-        Ok(()) => (true, format!("KVM is usable; simee's own x86 board runs the guest, without QEMU ({BOARD_VAR}=native)")),
-        Err(why) => (false, format!("{BOARD_VAR}=native: {why}")),
-    }
-}
+/// [`accel_check`]'s line for the native board.
+const NATIVE_USABLE: &str = "KVM is usable; simee's own x86 board runs the guest, without QEMU";
 
 /// Whether this process can run guests on KVM: `/dev/kvm` opens, has what QEMU needs, and makes
 /// a VM (which fails with EBUSY while another hypervisor holds VT-x on kernels before 6.12). The
@@ -392,22 +411,27 @@ mod tests {
     }
 
     #[test]
-    fn the_native_board_is_asked_for_by_name_and_never_falls_back() {
-        for (var, native) in [(None, false), (Some(""), false), (Some("qemu"), false), (Some(" native "), true)] {
-            assert_eq!(native_board(var), Ok(native), "{var:?}");
+    fn kvm_picks_the_board_unless_one_is_named_and_a_named_one_never_falls_back() {
+        use Kind::{Native, Qemu};
+        for (var, named) in [(None, None), (Some(""), None), (Some("qemu"), Some(Qemu)), (Some(" native "), Some(Native))] {
+            assert_eq!(named_board(var), Ok(named), "{var:?}");
         }
-        assert_eq!(native_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native or qemu".into()));
-        let ok = || Ok(());
-        let opts = |words: &str| args::parse(words.split_whitespace().map(String::from)).expect("opts");
-        for words in ["-avd a", "-avd a -no-renderer", "-avd a -accel on"] {
-            assert_eq!(native_refusal(&opts(words), ok), None, "{words}");
+        assert_eq!(named_board(Some("kvm")), Err("EMU_X86_BOARD=kvm: use native or qemu".into()));
+        let pick = |named, accel, kvm: bool| pick_board(named, accel, || if kvm { Ok(()) } else { Err("no /dev/kvm".into()) });
+        for (named, accel, with_kvm, without) in [
+            (None, None, Ok(Native), Ok(Qemu)),
+            (None, Some(true), Ok(Native), Err("-accel on: no /dev/kvm")),
+            (None, Some(false), Ok(Qemu), Ok(Qemu)),
+            (Some(Qemu), None, Ok(Qemu), Ok(Qemu)),
+            (Some(Qemu), Some(false), Ok(Qemu), Ok(Qemu)),
+            (Some(Native), None, Ok(Native), Err("EMU_X86_BOARD=native: no /dev/kvm")),
+            (Some(Native), Some(true), Ok(Native), Err("EMU_X86_BOARD=native: no /dev/kvm")),
+        ] {
+            assert_eq!(pick(named, accel, true), with_kvm.map_err(str::to_owned), "{named:?} {accel:?} with KVM");
+            assert_eq!(pick(named, accel, false), without.map_err(str::to_owned), "{named:?} {accel:?} without");
         }
-        let why = native_refusal(&opts("-avd a -accel off"), ok).expect("no KVM asked");
+        let why = pick(Some(Native), Some(false), true).expect_err("no KVM asked");
         assert!(why.contains("drop -accel off"), "{why}");
-        let why = native_refusal(&opts("-avd a"), || Err("/dev/kvm doesn't exist".into()));
-        assert_eq!(why.as_deref(), Some("EMU_X86_BOARD=native: /dev/kvm doesn't exist"));
-        assert_eq!(native_line(Err("/dev/kvm doesn't exist".into())), (false, "EMU_X86_BOARD=native: /dev/kvm doesn't exist".into()));
-        assert!(native_line(Ok(())).0);
     }
 
     #[test]

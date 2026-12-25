@@ -173,10 +173,14 @@ Windows build of `emu` yet.
 
 ## Linux: Android in software mode
 
-On Linux, `emu` runs x86_64 Android images: in QEMU on KVM where `/dev/kvm` is usable, in QEMU's
-software translation (TCG) where it isn't. **Booting needs no KVM**: a cloud VM or CI machine with
-no `/dev/kvm` and no GPU works, only slowly (below). arm64 AVDs are refused in software mode, and
-`emu -provision` picks `x86_64` on its own there. This needs **QEMU 11.1 or newer** as
+On Linux, `emu` runs x86_64 Android images. Where `/dev/kvm` is usable it runs them itself, on its
+own x86 board, and **needs no QEMU**: `emu -provision` doesn't fetch one, and the rest of this
+section is about hosts without KVM. (For one release `EMU_X86_BOARD=qemu` still runs the guest in
+QEMU on KVM.) `emu -accel-check` says which it will be. arm64 AVDs are refused on x86_64, and
+`emu -provision` picks `x86_64` on its own there.
+
+**Booting needs no KVM**: a cloud VM or CI machine with no `/dev/kvm` and no GPU works, only slowly
+(below), in QEMU's software translation (TCG). This needs **QEMU 11.1 or newer** as
 `qemu-system-x86_64`. Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
 guest), so build one with the script in the simee source tree: it downloads the pinned release
 (SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`

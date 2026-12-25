@@ -215,13 +215,17 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     Ok(())
 }
 
-/// Software mode's QEMU (#4397): a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
+/// Software mode's QEMU (#4397), where KVM doesn't run the guests: a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
 /// otherwise the pinned prebuilt release of auto-mobile-oss/qemu is fetched, SHA-256 checked, and
 /// installed under the SDK. Where the pin has no archive for this host, a note says to build one:
 /// provisioning the image goes on.
 #[cfg(soft)]
 fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
     use emu_sdk::qemu;
+    if !crate::software::needs_qemu(opts.accel) {
+        println!("no QEMU needed: KVM is usable, so guests run on simee's own board");
+        return Ok(());
+    }
     if let Some(q) = crate::software::find_qemu()
         && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)
     {

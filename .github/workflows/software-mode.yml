@@ -280,6 +280,7 @@ jobs:
         env:
           FULL: ${{ github.event_name != 'pull_request' }}
           ACCEL: ${{ matrix.accel }}
+          EMU_X86_BOARD: qemu # Where KVM works emu would use its own board: linux-x86-boot.yml tests that.
         run: |
           # Exits 0 when the PNG is 720x1280, over $2 bytes and not one solid color.
           cat > "$RUNNER_TEMP/drawn.py" <<'EOF'
