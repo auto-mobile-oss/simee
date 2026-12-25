@@ -405,9 +405,9 @@ impl IovStore {
         }
     }
 
-    /// The memory attached to `res`, which a transfer from it writes.
+    /// The guest memory `res` has, attached or as a blob: what a transfer from it may write.
     fn attached(&self, res: u32) -> Vec<HostRange> {
-        let ranges = self.attached.get(&res).into_iter().flatten();
+        let ranges = self.attached.get(&res).into_iter().chain(self.blobs.get(&res)).flatten();
         // SAFETY: each entry was made from a `HostRange`, and means the same memory.
         ranges.map(|v| unsafe { HostRange::from_raw(v.base.cast(), v.len) }).collect()
     }
@@ -793,7 +793,7 @@ impl Renderer {
         drop(self.iov_store().detach(id));
     }
 
-    /// The memory attached to resource `id`: what [`Renderer::transfer_read`] without a `dst` may have written.
+    /// The guest memory of resource `id`, attached or as a blob: what [`Renderer::transfer_read`] without a `dst` may have written.
     pub fn attached(&self, id: u32) -> Vec<HostRange> {
         self.iov_store().attached(id)
     }
@@ -2397,6 +2397,8 @@ mod tests {
         assert_eq!(*reports.lock().expect("reports"), pieces, "the memory attached last, all of it and no more");
         s.detach(1);
         assert!(s.attached(1).is_empty() && s.attached(2).is_empty());
+        s.blob(3, backing(&mem, 2).0.into_boxed_slice());
+        assert_eq!(s.attached(3).len(), 2, "a blob in guest memory, which a renderer may write as well");
     }
 
     /// Building a 16K-entry backing list (a 64 MiB resource in 4 KiB pages): host ranges, then
