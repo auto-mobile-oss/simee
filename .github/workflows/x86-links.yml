@@ -50,3 +50,6 @@ jobs:
       - name: What a link to another page costs, before and after, and the timer test on both
         if: ${{ !cancelled() }}
         run: bash .github/x86-fall.sh
+      - name: The models of the cache, which make units of their own
+        if: ${{ !cancelled() }}
+        run: cargo check --manifest-path tear/Cargo.toml --tests
