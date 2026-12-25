@@ -85,6 +85,9 @@ impl Env for Guest {
     fn tsc(&mut self) -> u64 {
         unreachable!()
     }
+    fn set_tsc_offset(&mut self, _: u64) {
+        unreachable!()
+    }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }

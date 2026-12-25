@@ -74,7 +74,7 @@ impl Trace {
             // Each reads another time, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
-            if aside.cut || ran.is_err() {
+            if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
                 aside.writes.truncate(before);
                 break;
             }
@@ -229,6 +229,9 @@ impl Env for Aside<'_, '_> {
     }
     fn tsc(&mut self) -> u64 {
         self.cut(0)
+    }
+    fn set_tsc_offset(&mut self, _: u64) {
+        self.cut(());
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.bus.cpuid(leaf, subleaf)

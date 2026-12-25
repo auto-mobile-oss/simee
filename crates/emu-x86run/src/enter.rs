@@ -693,6 +693,53 @@ mod tests {
 
     use super::*;
 
+    /// The entry loads no x87 registers and asks nothing about them, whatever the guest's are and whichever way the way out puts
+    /// them in their initial state. A block that calls the stub has them, and only then does the way out store them.
+    #[test]
+    fn the_x87_registers_are_loaded_for_a_block_that_asks() {
+        // jmp qword ptr gs:[INDIRECT], and call qword ptr gs:[X87] before it
+        let through = |op: u8, stub: usize| {
+            let mut b = [0x65, 0xff, op, 0x25, 0, 0, 0, 0];
+            b[4..].copy_from_slice(&(stub as u32).to_le_bytes());
+            b
+        };
+        let leave = through(0x24, area::stub::INDIRECT);
+        let code = CodeMemory::new(1 << 16).expect("code memory");
+        code.write(0, &leave);
+        code.write(16, &[through(0x14, area::stub::X87), leave].concat());
+        for (area, xrstor) in [(Area::new(), sys::tracks_x87()), (Area::new_without_xrstor(), false)] {
+            let mut area = area.expect("an area");
+            assert_eq!(area.get32(own::X87_TRACKED), xrstor.into());
+            area.adopt_code(&code);
+            // As FNINIT leaves them, and with another precision and something in a register.
+            for (control, mantissa) in [([0x7f, 3], 0), ([0x7f, 2], 1 << 63)] {
+                let mut head = [0; X87_HEAD.end];
+                head[..2].copy_from_slice(&control);
+                let mut registers = [0; X87_REGISTERS.end - X87_REGISTERS.start];
+                registers[..8].copy_from_slice(&u64::to_le_bytes(mantissa));
+                let fpu = &mut area.registers_mut().fpu.0;
+                fpu[X87_HEAD].copy_from_slice(&head);
+                fpu[X87_REGISTERS].copy_from_slice(&registers);
+                for (at, asks) in [(0, false), (16, true)] {
+                    *area.x87_image() = [0xa5; 512];
+                    area.ready();
+                    area.put32(own::X87, 0);
+                    area.put(area::stub::X87, x87_stub(false) as u64);
+                    area.put(own::ENTER_AT, code.address(at) as u64);
+                    // SAFETY: as in `go`: `ready` ran, and the block only calls a stub that returns and jumps to one that leaves.
+                    unsafe { simee_x86run_enter() };
+                    assert_eq!((area.get32(own::REASON), area.used_x87()), (reason::INDIRECT, asks));
+                    let image = area.x87_image();
+                    if asks {
+                        assert_eq!((&image[..5], &image[X87_REGISTERS]), (&head[..5], &registers[..]));
+                    } else {
+                        assert_eq!(*image, [0xa5; 512], "nothing was stored");
+                    }
+                }
+            }
+        }
+    }
+
     /// How much of "in and out" is the stubs, in cycles of a chain of adds. The rest is `run` around them.
     #[test]
     #[ignore = "a measurement"]

@@ -185,6 +185,10 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 - **Dropping entries** follows `emu_x86walk::tlb::drops` for every slot, in both tables. An entry remembers the size of the guest page
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
+- **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
+  `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
+  a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
+  code mode, which picks the table and is worked out again after every interpreted instruction.
 - Kernel entries that aren't global are counted, and a CR3 write looks for them only when there are some.
 - **Shootdown between vCPUs is the guest's own**: it sends an IPI and each vCPU runs `invlpg`. Nothing is added.
 
@@ -500,25 +504,28 @@ pub trait Env {
     fn msr_write(&mut self, msr: u32, value: u64) -> Result<(), Exception>;
     fn cr8(&mut self) -> u8;
     fn set_cr8(&mut self, value: u8);
+    /// Comes with every load of CR0, CR3 and CR4, `Flush::Nothing` too: a change of CR0.WP or CR4.SMAP is that (section 2).
     fn flush(&mut self, s: &CpuState, what: Flush);
     fn tsc(&mut self) -> u64;
+    /// The guest wrote its counter: an armed TSC deadline comes at another time.
+    fn set_tsc_offset(&mut self, offset: u64);
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
     /// before and written after by the caller.
     fn vector(&mut self, s: &mut CpuState, insn: &Insn, memory: Option<&mut [u8]>) -> Result<(), Exception>;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved. */ Repeat, Halt }
-/// A fault while delivering a double fault.
+pub enum Step { Next, /** A string instruction with more to do; RIP hasn't moved. */ Repeat, Halt, /** Nothing ran: this CPU doesn't have it. */ Unsupported }
+/// Why a CPU can't go on: a fault while delivering a double fault, or a task switch or an instruction that isn't built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shutdown;
+pub enum Stop { Shutdown, Unsupported }
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
 /// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
-pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;
+pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Stop>;
 ```
 
 ```rust
