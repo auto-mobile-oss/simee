@@ -941,7 +941,7 @@ impl Area {
         let was = self.code_pages(table).without_jumps(slot);
         let (view, _, jumps) = self.code_tables(table);
         for set in was.sets() {
-            for way in 0..area::JUMP_WAYS {
+            for way in 0..1 {
                 let at = jumps + set + 16 * way;
                 if (self.jump_entry(view, at)[0] ^ was.page) & PAGE_MASK == 0 {
                     self.put_in(view, at, empty_jump(set));
