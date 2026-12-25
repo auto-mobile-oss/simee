@@ -819,7 +819,7 @@ macro_rules! ways {
             Way::new($what, "beside 40", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rdi, [rdi + rdx]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
             Way::new($what, "40 and rax", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rax, [rax + rdx]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
             Way::new($what, "40 and rcx", turn!("", [$($call),*], $go, [$($land),*], waits!("lea rcx, [rcx + rdx]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
-            Way::new($what, "40 and rsp", turn!("", [$($call),*], $go, [$($land),*], waits!("lea r13, [r13 + r9]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
+            Way::new($what, "40 and rsp", turn!("", [$($call),*], $go, [$($land),*], waits!("lea r13, [r9 + r13]"), [$($behind),*], [$($arrive),*], ["add rsi, rdx"], [$save, $($leave),*], [$($outer),*])),
             Way::new($what, "40 and flags", turn!("add rdi, rdx", [$($call),*], $go, [$($land,)* $again], concat!("adc rdi, 0\n", waits!("lea rdi, [rdi + rdx]")), [$($behind),*],
                 [$($arrive),*], ["lea rsi, [rsi + rdx]"], [$save, $($leave),*], [$($outer),*])),
         ]
@@ -1114,6 +1114,29 @@ fn speed_of_ways_to_return() {
             [piece!(is_next), piece!(is_mode), piece!(is_page)],
             [piece!(enter_free)],
             [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        both_saved!(
+            "saved both ways, then a jump",
+            [piece!(save), piece!(poll), piece!(down), piece!(store)],
+            [piece!(is_next), piece!(is_mode), piece!(is_page), piece!(to_start)],
+            [piece!(enter_free)],
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)]
+        ),
+        // Where the function and what is behind the call both want them in the host's: the function brings them back, and saves them
+        // for its own first push.
+        ways!(
+            "saved both ways, wanted at both ends",
+            [piece!(save), piece!(poll), piece!(down), piece!(store)],
+            "call 562f",
+            [piece!(is_next), piece!(is_mode), piece!(is_page), piece!(back_r11), piece!(to_start)],
+            "",
+            piece!(save),
+            [],
+            [piece!(enter_free), piece!(back_r11)],
+            piece!(save),
+            piece!(save),
+            [piece!(poll), piece!(up), piece!(load), piece!(canonical), piece!(leave)],
+            []
         ),
         both_saved!(
             "saved both ways, addresses of 64 bits",
