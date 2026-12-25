@@ -2,7 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-Android's runtime (ART) on a plain Linux host, no emulator and no KVM, safe Rust (the launcher behind `host_test`, #4486, docs/host-test.md; `emu-sdk` fetches the pinned runtime and `sim-api` joins the two; the command line and the result formats are `sim_core::host_art` and `sim_core::host_test`):
+Android's runtime (ART) on a plain Linux host or an Apple silicon Mac, no emulator and no KVM, safe Rust (the launcher behind `host_test`, #4486, docs/host-test.md; `emu-sdk` fetches the pinned runtime and `sim-api` joins the two; the command line and the result formats are `sim_core::host_art` and `sim_core::host_test`):
 
 - `framework.rs` (an API 35 system image's boot jars as a `sim_core::host_art::Framework`: `/system/framework` and each APEX's `javalib` read in process through `emu-ext4`, the boot classpath from the `bootclasspath.pb` files, each APEX named by its manifest, the `@CriticalNative` rewrite of `sim_core::dex_critical` on every jar, and layoutlib's native library, ICU data, keyboard layout and fonts; kept per image build and reused while complete)
 - `inputs.rs` (the input files of a run checked before a process starts: a dex file, or a jar or APK with `classes.dex`; a zip of class files is refused with the D8 command; and what they say of tests that can't run: the classes Robolectric runs, read from the dex through `sim_core::dex_classes`, and the ones D8 refused, which `test-dex.py` and Bazel's `HostArtDexer.kt` list in the jars)
