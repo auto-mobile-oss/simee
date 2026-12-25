@@ -401,6 +401,14 @@ impl Cpu {
             if !program.insns.contains_key(&rip) {
                 return End { state: self.area.state().clone(), fault: None };
             }
+            // As a machine does: the instruction behind an `sti` that the interpreter ran is the interpreter's too.
+            if self.area.registers().blocked.after_sti {
+                from = None;
+                if let Some(e) = self.interpret(program, None) {
+                    return e;
+                }
+                continue;
+            }
             // `stac` and `clac`, which the interpreter runs, change it.
             let mode = self.area.registers().code_mode();
             let key = Key { pc: rip, frame: rip & !4095, mode };
