@@ -241,6 +241,8 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         arch: std::env::consts::ARCH.to_owned(),
         android,
         apple,
+        audio: sim_camera::tcc::screen_capture_access()
+            .map(|screen_access| core::AudioPermission { screen_access, app: crate::audio_permission::app() }),
         disk,
         ports: [5554, 5555].into_iter().map(|port| core::Port { port, busy: busy(port) }).collect(),
     };

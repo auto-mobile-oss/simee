@@ -59,6 +59,7 @@ pub mod broker;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
+pub mod build_app;
 pub mod ca_image;
 pub mod ca_trust;
 pub mod car_handshake;
@@ -143,6 +144,7 @@ pub mod stock_store;
 pub mod entropy;
 pub mod error_detail;
 pub mod exe;
+pub mod explore;
 pub mod fault;
 pub mod ffmpeg;
 pub mod fingerprint_enroll;
@@ -273,6 +275,7 @@ pub mod safe_area;
 #[cfg(not(target_family = "wasm"))]
 pub mod scratch;
 pub mod screen_events;
+pub mod screen_graph;
 pub mod screen_lock;
 pub mod screen_spec;
 pub mod screenshot;

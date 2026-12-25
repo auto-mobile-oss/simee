@@ -1419,6 +1419,7 @@
     "platform-calendar-negative-start.json",
     "platform-calendar-notes-too-long.json",
     "platform-calendar-title-too-long.json",
+    "platform-callback-last-generated.json",
     "platform-camera-capture-duration-over-limit.json",
     "platform-camera-capture-duration-zero.json",
     "platform-camera-capture-undeclared-module.json",

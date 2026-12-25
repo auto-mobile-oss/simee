@@ -379,6 +379,7 @@ impl Segment<'_> {
                 return None;
             }
         };
+        let _relay = s.open_relay(&self.host, self.client, &upstream);
         let (limit, generation) = s.capture_limit();
         // Inspection on: each request is its own flow, until it goes off. Mock rules and
         // breakpoints (#708, #709) act on a request only while inspection watches it.

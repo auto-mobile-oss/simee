@@ -1,7 +1,7 @@
 name: Cache prune
 
 # Deletes the cache entries a newer save on main has replaced (scripts/ci/cache-prune.sh,
-# #1977: rust-cache, rustup, Chrome, the Windows system image and QEMU;
+# #1977: rust-cache, rustup, Chrome, the Windows system image, the Lean proofs and QEMU;
 # `Windows x86 boot` saves the system image) right after each run on main of a workflow that saves
 # one, so a key holds two entries for
 # minutes, not until CI's next `cache-usage` run. A push's CI run is skipped here: its
@@ -12,7 +12,7 @@ name: Cache prune
 # global, so a later run catches anything one of the skipped runs left. docs/development.md "CI cache".
 on:
   workflow_run:
-    workflows: [CI, Windows x86 boot, Software mode, Post-merge desktop Linux, Post-merge desktop Windows]
+    workflows: [CI, Windows x86 boot, Software mode, verify, Post-merge desktop Linux, Post-merge desktop Windows]
     types: [completed]
     branches: [main]
   workflow_dispatch:

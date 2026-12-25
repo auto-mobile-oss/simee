@@ -693,6 +693,7 @@ fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
 fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
     refuse_being_updated(d, bundle)?;
     let udid = d.udid();
+    settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, env, restart)
         .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
@@ -1216,6 +1217,35 @@ const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK_POLL: Duration = Duration::from_millis(50);
 /// A press at least this long asks for something else (Siri, the power-off slider).
 const LONG_PRESS: Duration = Duration::from_millis(400);
+
+/// How long after a home press a launch or an opened link waits. SpringBoard acts on a press while the home screen is
+/// in front (back to its first page) some time after it, and an app launched before then ends up
+/// behind it: lost 6 of 6 times up to 0.1 s after the press, 1 of 3 at 0.2 s, never from 0.35 s on
+/// (iOS 27.2, #4978). Over an app the press is not late, but telling costs as much as the wait.
+const HOME_SETTLE: Duration = Duration::from_millis(500);
+/// When each device's home button was last pressed by this process.
+static HOME_PRESSES: std::sync::Mutex<std::collections::BTreeMap<String, Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What is left at `now` of the wait after a home press at `pressed`.
+fn home_settle_left(pressed: Option<Instant>, now: Instant) -> Duration {
+    pressed.map_or(Duration::ZERO, |at| HOME_SETTLE.saturating_sub(now.saturating_duration_since(at)))
+}
+
+/// Waits until SpringBoard has acted on this process's last home press on `udid`. The press stays
+/// on record, so calls at the same time all wait.
+fn settle_home_press(udid: &str) {
+    let pressed = HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(udid).copied();
+    std::thread::sleep(home_settle_left(pressed, Instant::now()));
+}
+
+/// The wait after a call that pressed Home, in a process that ends with it: the next call's won't
+/// know of the press. Not part of the press, or the two of `recents` would be too far apart.
+fn settle_one_shot_home(udid: &str) {
+    if !crate::holds_across_calls() {
+        settle_home_press(udid);
+    }
+}
 
 /// Whether pressing `button` for `hold` locks an unlocked device.
 fn locks_screen(button: Button, hold: Option<Duration>) -> bool {
@@ -2437,6 +2467,7 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     }
     let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    settle_home_press(&d.udid());
     d.open_url(url).map_err(err)?;
     // Only `route: app` knows which app to wait for; `auto` answers `app: null` at once.
     let wait_for = if let Route::App(bundle) = route { Some(bundle) } else { None };
@@ -2584,6 +2615,10 @@ fn clear_app_data(d: &Device, app: &str, prefs: &mut crate::prefs::ios::Ios) -> 
         crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
     let name = container.file_name().ok_or("the container has no name")?.to_string_lossy();
     if d.state() == DeviceState::Booted {
+        // Asked before the app is stopped: a watch or a Vision Pro has no writer for its preferences.
+        sim_netshape::Sdk::for_runtime(&d.info().runtime_id).map_err(|_| {
+            format!("`{app}`'s UserDefaults can only be cleared on a booted iPhone, iPad or Apple TV: shut the device down first. Nothing was changed")
+        })?;
         sim_core::already::settle(d.terminate(app).map(|()| Value::Null).map_err(err), terminate_found_nothing)?;
         wait_app_gone(d, app)?;
         // The files' deletion alone leaves its UserDefaults in cfprefsd's memory.
@@ -3269,8 +3304,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let samples = pencil_samples(p)?;
             null(input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
-                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?.point);
-                sim_core::input_check::point_on_screen(first.x, first.y, size.width, size.height)?;
+                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?);
+                if first.phase == sim_core::gesture::Phase::Down {
+                    sim_core::input_check::point_on_screen(first.point.x, first.point.y, size.width, size.height)?;
+                }
                 paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
             }))
         }
@@ -3299,16 +3336,22 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
                 hid.button(button, Direction::Down).map_err(err)?;
                 sleep(hold);
-                hid.button(button, Direction::Up).map_err(err)
+                hid.button(button, Direction::Up).map_err(err)?;
+                Ok(hid.form_factor())
             });
             input.pressing = None;
-            if locks && result.is_ok() {
+            // A watch's side button opens Control Center: only these lock.
+            let lockable = matches!(result, Ok(Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)));
+            if locks && lockable {
                 let until = Instant::now() + LOCK_LIMIT;
                 while lock_state(input, udid) == Some(0) && Instant::now() < until {
                     sleep(LOCK_POLL);
                 }
             }
-            null(result)
+            if button == Button::Home && result.is_ok() {
+                HOME_PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(udid.to_owned(), Instant::now());
+            }
+            null(result.map(|_| ()))
         }
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121);
         // `clear` empties the focused field first with Cmd+A and Backspace (#2435).
@@ -4504,8 +4547,11 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
         let screen = screen.size();
-        // A drag may end past an edge; where it starts, or a click, is on the screen (#4858).
-        sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
+        // A drag may end past an edge; where it starts, or a click, is on the screen (#4858). A
+        // move or a release stops at the edge: a button held must always be let go.
+        if pressing {
+            sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
+        }
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -6317,6 +6363,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
             (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
         ),
+        "button" => {
+            let out = input(s, method, p)?;
+            settle_one_shot_home(&s.udid(p)?);
+            Ok(out)
+        }
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
             crate::params::refuse_android_rotate_params(p)?;
@@ -6597,9 +6648,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
-            let category = content_size_request(p)?;
-            s.device(p)?.set_content_size(category).map_err(err)?;
-            Ok(json!({"size": debug::CONTENT_SIZES[category as usize], "backend_used": "native"}))
+            let asked = content_size_request(p)?;
+            let d = s.device(p)?;
+            // No size: a read of the one in force.
+            let category = match asked {
+                Some(category) => d.set_content_size(category).map(|()| Some(category)),
+                None => d.content_size(),
+            };
+            let size = category.map_err(err)?.and_then(|i| debug::CONTENT_SIZES.get(usize::try_from(i).ok()?));
+            Ok(json!({"size": size, "backend_used": "native"}))
         }
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
@@ -7051,16 +7108,22 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let pid = launchd_sim(&udid)?;
             let path = str_param(p, "path").map(std::path::PathBuf::from);
             let mute = p.get("mute").and_then(Value::as_bool).unwrap_or(false);
-            let cap = sim_audio::Capture::start(pid, path.as_deref(), mute)?;
+            let mut cap = sim_audio::Capture::start(pid, path.as_deref(), mute)?;
+            let evidence = sim_audio::permission::Evidence::take(&mut cap.started);
             let id = format!("cap-{}", NEXT_CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             let started = cap.started.clone();
             with_captures(|m| m.insert(id.clone(), cap));
-            Ok(json!({"capture_id": id, "started": started}))
+            let mut out = json!({"capture_id": id, "started": started});
+            crate::audio_permission::report(&mut out, evidence);
+            Ok(out)
         }
         "audio_capture_stop" => {
             let id = need_str(p, "capture_id")?;
             let cap = with_captures(|m| m.remove(id)).ok_or_else(|| format!("no capture `{id}`"))?;
-            cap.stop()
+            let mut out = cap.stop()?;
+            let evidence = sim_audio::permission::Evidence::take(&mut out);
+            crate::audio_permission::report(&mut out, evidence);
+            Ok(out)
         }
         "audio_mute" => {
             let udid = s.device(p)?.info().udid;
@@ -7777,6 +7840,24 @@ mod tests {
         assert!(super::BUTTON_HOLD <= Duration::from_millis(20));
     }
 
+    /// A launch or a link right after a home press waits for what is left of the settle, once (#4978).
+    #[test]
+    fn a_launch_waits_out_a_home_press_and_nothing_else() {
+        let now = std::time::Instant::now();
+        let ago = |ms| now.checked_sub(Duration::from_millis(ms));
+        assert_eq!(super::home_settle_left(None, now), Duration::ZERO, "no press");
+        assert_eq!(super::home_settle_left(Some(now), now), super::HOME_SETTLE);
+        assert_eq!(super::home_settle_left(ago(100), now), super::HOME_SETTLE - Duration::from_millis(100));
+        assert_eq!(super::home_settle_left(ago(3000), now), Duration::ZERO, "long done");
+        let udid = "a-launch-waits-out-a-home-press";
+        super::HOME_PRESSES.lock().expect("presses").insert(udid.to_owned(), now);
+        super::settle_home_press(udid);
+        assert!(now.elapsed() >= super::HOME_SETTLE);
+        let again = Instant::now();
+        super::settle_home_press(udid);
+        assert!(again.elapsed() < super::HOME_SETTLE, "waited for once");
+    }
+
     /// A `UISwitch` ignores a touch that begins and ends within one display frame.
     #[test]
     fn a_tap_holds_for_two_display_frames() {
@@ -7939,6 +8020,14 @@ mod tests {
                 "wait_for" => {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
+                "navigate_to" => p["screen"] = json!("Home"),
+                "nav_graph" => p["action"] = json!("read"),
+                "explore" => p["mode"] = json!("hybrid"),
+                // It names a target or lists them all: this sweep lists.
+                "share_sheet" => {
+                    p["action"] = json!("list");
+                    p.as_object_mut().map(|o| (o.remove("label"), o.remove("bundle_id")));
                 }
                 "set_ui_state" => {
                     p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);

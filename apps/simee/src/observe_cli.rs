@@ -510,6 +510,33 @@ pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> 
     Ok(())
 }
 
+#[derive(clap::Args)]
+pub struct ShareSheetArgs {
+    device: String,
+    /// list, select or dismiss.
+    action: String,
+    /// select: the target's label or title, exactly.
+    #[arg(long)]
+    label: Option<String>,
+    /// select: the target's package (Android).
+    #[arg(long)]
+    bundle_id: Option<String>,
+    /// auto (default), native or stock.
+    #[arg(long)]
+    backend: Option<String>,
+}
+
+pub fn share_sheet(a: ShareSheetArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device, "action": a.action});
+    for (k, v) in [("label", a.label), ("bundle_id", a.bundle_id), ("backend", a.backend)] {
+        if let Some(v) = v {
+            params[k] = v.into();
+        }
+    }
+    writeln!(out, "{}", serde_json::to_string(&call("share_sheet", params)?)?)?;
+    Ok(())
+}
+
 pub fn system_alert_policy(a: SystemAlertPolicyArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device});
     if let Some(mode) = a.mode {
