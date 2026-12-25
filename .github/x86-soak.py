@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""The jobs of `.github/workflows/x86-soak.yml`, whose header says how to start it.
+
+  plan   the settings in $MESSAGE, checked, as job outputs
+  run    one job of the plan, $RUN, in the current directory: bin/ has emu, out/ gets the logs
+
+Settings, a line each:
+
+  what: soak               or `images`: one boot of each image
+  ref: work/4830-seam      the branch or commit emu is built from
+  arms: soft kvm           `soft` is the translator; also `interpreter`, `check` (every block compared with the
+                           interpreter) and `kvm@12`, KVM with 12% of a CPU for each vCPU, as slow as the translator
+  cores: 1                 the guest's CPUs
+  jobs: 6                  how many run at once
+
+For a soak:
+  minutes: 20              or `boots: 200`: how much each arm does in all
+  shard: 240               minutes that one job may take; more than that in all is several jobs
+  image: 36:default        <api>:<tag>
+
+For images:
+  images: 36:default ...   without it, every image that boots on KVM; images joined by a comma share a job
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+DEFAULTS = {
+    "what": "soak",
+    "ref": "work/4830-seam",
+    "arms": "soft kvm",
+    "cores": "1",
+    "jobs": "6",
+    "minutes": "",
+    "boots": "",
+    "shard": "240",
+    "image": "36:default",
+    # What scripts/ci/x86-image-boots.sh boots on KVM (x86-images.yml). The last job's images draw with the host's GL,
+    # which emu has none of on Linux (#2239): it turns them down before there is a CPU.
+    "images": "35:default 36:default 37.0:default 37.2:default 35:google_apis 36:google_apis 37.2:google_apis"
+    " 35:google_apis_playstore 36:google_apis_playstore 37.2:google_apis_playstore 37.2:google_apis_ps16k 36:google_atd"
+    " 36:android-tv 36:google-tv 36:android-wear-signed 37.2:android-wear-signed 35-ext15:android-automotive"
+    " 36.1:android-automotive 34:google-xr 37.0:android-desktop"
+    " 34:default,34:google_apis,34:android-wear,33:android-automotive",
+}
+ARM = re.compile(r"soft|interpreter|check|kvm(@[1-9]\d?)?")
+IMAGE = re.compile(r"\d+(\.\d+)?(-ext\d+)?:[a-z][a-z0-9_-]*")
+# A boot of the translator and its stop, with room: no shard may end by the runner's clock.
+BOOT_MINUTES = {"kvm": 1.5, "slow": 6}
+
+
+def settings(message):
+    found = dict(DEFAULTS)
+    for line in message.splitlines()[1:]:
+        key, colon, value = line.partition(":")
+        if not line.strip():
+            continue
+        if not colon or key.strip() not in DEFAULTS:
+            sys.exit(f"not a setting: {line!r}")
+        found[key.strip()] = value.strip()
+
+    def number(key, least, most):
+        if not found[key].isdigit() or not least <= int(found[key]) <= most:
+            sys.exit(f"{key}: {least} to {most}")
+        found[key] = int(found[key])
+
+    if found["what"] not in ("soak", "images"):
+        sys.exit("what: soak or images")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", found["ref"]) or ".." in found["ref"]:
+        sys.exit(f"not a branch or commit: {found['ref']!r}")
+    if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
+        sys.exit("arms: soft, interpreter, check, kvm or kvm@<percent>")
+    if found["minutes"] and found["boots"]:
+        sys.exit("minutes or boots, not both")
+    if not found["boots"]:
+        found["minutes"] = found["minutes"] or "20"
+        number("minutes", 5, 6000)
+    else:
+        number("boots", 1, 2000)
+    number("cores", 1, 8)
+    number("jobs", 1, 20)
+    number("shard", 10, 300)
+    for image in [found["image"], *found["images"].replace(",", " ").split()]:
+        if not IMAGE.fullmatch(image):
+            sys.exit(f"not an image: {image!r}")
+    return found
+
+
+def shares(whole, most):
+    """`whole` in as few parts of at most `most` as it takes, as even as they get."""
+    n = -(-whole // most)
+    return [whole // n + (i < whole % n) for i in range(n)]
+
+
+def runs(found):
+    arms = found["arms"].split()
+    if found["what"] == "images":
+        return [
+            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"]}
+            for images in found["images"].split()
+        ]
+    out = []
+    for arm in arms:
+        if found["boots"]:
+            each = BOOT_MINUTES["kvm" if arm == "kvm" else "slow"]
+            unit, parts = "boots", shares(found["boots"], max(int(found["shard"] / each), 1))
+        else:
+            unit, parts = "minutes", shares(found["minutes"], found["shard"])
+        for n, much in enumerate(parts, 1):
+            name = f"{arm.replace('@', '-')}-{n}"
+            out.append({"name": name, "arm": arm, "shard": n, unit: much, "image": found["image"], "cores": found["cores"]})
+    # An arm's first shards first: a run that is cancelled has compared something.
+    return sorted(out, key=lambda r: r["shard"])
+
+
+def plan():
+    found = settings(os.environ["MESSAGE"])
+    jobs = runs(found)
+    if len(jobs) > 256:
+        sys.exit(f"{len(jobs)} jobs: GitHub starts 256 at most")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        out.write(f"settings={json.dumps(found)}\nruns={json.dumps(jobs)}\njobs={found['jobs']}\n")
+    print(json.dumps({"settings": found, "runs": jobs}, indent=2))
+
+
+def command(run):
+    if "images" in run:
+        specs = [f"{image}:{run['cores']}x4096" for image in run["images"]]
+        env = {"ARMS": " ".join(run["arms"])}
+        return ["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs], env
+    much = ["--minutes", str(run["minutes"])] if "minutes" in run else ["--boots", str(run["boots"])]
+    args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--shard", str(run["shard"]), *much]
+    return [sys.executable, "-I", "scripts/ci/x86-soak.py", "--emu", "bin/emu", "--app", "bin/soak.apk", "--out", "out", *args], {}
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["plan"]:
+            plan()
+        case ["run"]:
+            # What it starts deletes system images and AVDs, which on anybody's own machine aren't its own.
+            if os.environ.get("GITHUB_ACTIONS") != "true":
+                sys.exit("only on a runner")
+            cmd, env = command(json.loads(os.environ["RUN"]))
+            print(*(f"{k}={v}" for k, v in env.items()), *cmd, flush=True)
+            sys.exit(subprocess.run(cmd, env={**os.environ, **env}).returncode)
+        case _:
+            sys.exit(__doc__)

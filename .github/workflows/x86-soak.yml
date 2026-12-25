@@ -1,0 +1,158 @@
+name: x86 soak
+
+# Android on simee's own x86-64 CPU translator for a long time, beside the same on KVM (#4841): a boot of every image emu
+# supports, or one image in use for hours. It never gates anything.
+#
+# To start it, from any checkout or worktree of this repository:
+#
+#   git fetch origin
+#   git show origin/work/x86-soak:.github/x86-soak-start.sh > /tmp/x86-soak-start.sh
+#   bash /tmp/x86-soak-start.sh try "what: soak" "minutes: 20"
+#   bash /tmp/x86-soak-start.sh all "what: images"
+#
+# `try` and `all` are names of your own; a second start under the same name cancels the first. `.github/x86-soak.py`
+# lists the settings, one an argument, with what each is without one. The verdict is the job `report`: its summary, or
+# `gh run view <run> -R auto-mobile-oss/simee --log | sed -n '/=== TABLE/,/=== END/p'`. Artifacts have every log.
+#
+# A hosted runner is taken back after six hours, so longer soaks are shards: each a device of its own, from a fresh disk.
+#
+# This lane's branch only, never for main as it is: there it would start by hand or by the week, as x86-images.yml does.
+on:
+  push:
+    branches: ['x86-soak/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-soak-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      settings: ${{ steps.plan.outputs.settings }}
+      runs: ${{ steps.plan.outputs.runs }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: python3 -I .github/x86-soak.py plan
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # As shipped, but a crash of emu's own has names.
+      CARGO_PROFILE_DIST_STRIP: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(needs.plan.outputs.settings).ref }}
+          path: src
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build emu
+        working-directory: src
+        run: |
+          mkdir ../bin
+          git log -1 --format='%H %s' | tee ../bin/emu.commit
+          cargo build --locked --profile dist -p simee-emu
+          cp target/dist/emu ../bin/emu
+      # The runner's own SDK has build-tools and a platform.
+      - name: Build the test app
+        if: fromJSON(needs.plan.outputs.settings).what == 'soak'
+        run: cp "$(scripts/ci/x86-soak-app/build.sh "$RUNNER_TEMP/app")" bin/soak.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin
+          path: bin/
+          retention-days: 7
+
+  run:
+    needs: [plan, build]
+    name: ${{ matrix.run.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.jobs) }}
+      matrix:
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
+    env:
+      # Accepts the Android SDK License for what `emu -provision` downloads.
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      RUN: ${{ toJSON(matrix.run) }}
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The translator uses no KVM, but EMU_X86_BOARD=native is refused on a host without it so far (apps/emu's software.rs).
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep 'Model name'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+          path: bin
+      - name: Packages
+        run: |
+          chmod +x bin/emu
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
+          bin/emu -provision-renderer
+      - name: Run
+        run: python3 -I .github/x86-soak.py run
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.run.name }}
+          path: out/
+          if-no-files-found: ignore
+
+  report:
+    needs: [plan, run]
+    if: ${{ !cancelled() && needs.run.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      WHAT: ${{ fromJSON(needs.plan.outputs.settings).what }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: logs-*
+          path: logs
+      - name: Check
+        run: |
+          code=0
+          python3 -I scripts/ci/x86-soak-check.py "$WHAT" logs/* > table.md || code=$?
+          echo '=== TABLE'; cat table.md; echo '=== END'
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
