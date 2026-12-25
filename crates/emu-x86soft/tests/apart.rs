@@ -12,6 +12,7 @@ use std::thread;
 use emu_x86run::Counter;
 use iced_x86::code_asm::*;
 use rig::*;
+use simee_emu_x86soft::Engine;
 
 /// Ways for a guest to read it after the loads before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 //! Host CPUs whose counters are apart by more than it takes to pass a word on: a guest that looks at its TSC on one vCPU and then on another
-//! would see it go back, and Linux gives a TSC up for one cycle of that. Virtual machines have been seen whose two threads of a core were
-//! 34 cycles apart, where a word takes 45.
+//! would see it go back, and Linux gives a TSC up for one cycle of that. Virtual machines on an EPYC 7763 have been seen where a word from one
+//! thread of a core was at the other 19 cycles before it was sent, and it takes 49.
 //!
 //! Two threads send each other the counter, for each pair of CPUs. What a word took by the two counters is their difference, how long it
 //! really took, and whatever kept a thread from looking. The last is never less than nothing, so the least of many is a limit that holds on
@@ -9,10 +9,11 @@
 /// A limit: a word from the first CPU was never at the second in fewer counts. They are numbers of the caller's.
 pub(crate) type Least = (usize, usize, i64);
 
-/// Below this many counts a pair is too close to going back: a short measurement's least is a little above the real one.
-const CLOSE: i64 = 16;
-/// What a CPU that is too close gets. A word between two threads of a core takes about 45, so there is as much on the way back.
-const ROOM: i64 = 24;
+/// Below this many counts a pair is too close to going back. A short measurement's least is a little above the real one, and an EPYC's
+/// counter goes by 25 at a time: one that is busy has been seen to say 18 where it was -6.
+const CLOSE: i64 = 32;
+/// What a CPU that is too close gets. A word between two threads of a core takes 45 or more, so there is as much on the way back.
+const ROOM: i64 = 40;
 /// More than this isn't a small difference. Moving a thread to another CPU takes longer, so within it a thread's own time never goes back
 /// either, whichever CPUs were measured.
 const MOST: i64 = 1000;
@@ -78,6 +79,10 @@ mod measure {
     const LONG: Duration = Duration::from_millis(15);
     const SHORTEST: Duration = Duration::from_micros(50);
     const LONGEST: Duration = Duration::from_millis(1);
+    /// So long at most again and again, while there are pairs of which nothing is known.
+    const PATIENCE: Duration = Duration::from_millis(45);
+    /// Counts that nobody was kept from looking for: a few times what a word takes between two sockets.
+    const PROMPT: i64 = 5000;
 
     /// The CPUs this thread may run on.
     pub(crate) fn cpus() -> Vec<usize> {
@@ -161,6 +166,23 @@ mod measure {
         if pairs.is_empty() {
             return Vec::new();
         }
+        let mut least = Vec::new();
+        let begin = Instant::now();
+        loop {
+            once(cpus, &pairs, shift, &mut least);
+            // There and back, where how far they are apart cancels out.
+            let known = |&(a, b): &(usize, usize)| {
+                let way = |from, to| least.iter().find(|l: &&Least| (l.0, l.1) == (from, to)).map_or(PROMPT, |l| l.2);
+                way(a, b).saturating_add(way(b, a)) < PROMPT
+            };
+            if begin.elapsed() >= PATIENCE || pairs.iter().all(known) {
+                break;
+            }
+        }
+        least
+    }
+
+    fn once(cpus: &[usize], pairs: &[(usize, usize)], shift: &(dyn Fn(usize) -> u64 + Sync), least: &mut Vec<Least>) {
         let turns: Vec<Turn> = (0..PASSES * pairs.len()).map(|_| Turn::default()).collect();
         let slot = (LONG / turns.len() as u32).clamp(SHORTEST, LONGEST);
         // By the clock, so neither has to wait for the other to know whose turn it is.
@@ -191,14 +213,12 @@ mod measure {
             let one = thread::Builder::new().name("x86 TSC".into()).spawn_scoped(scope, || side(true));
             [one, other].into_iter().flatten().filter_map(|t| t.join().ok()).flatten().collect::<Vec<Least>>()
         });
-        let mut least: Vec<Least> = Vec::new();
         for (from, to, counts) in found {
             match least.iter_mut().find(|l| (l.0, l.1) == (from, to)) {
                 Some(l) => l.2 = l.2.min(counts),
                 None => least.push((from, to, counts)),
             }
         }
-        least
     }
 
     /// How good the limits are after so short a time, on a host with nothing else to do and with more to do than it has CPUs.
@@ -210,7 +230,11 @@ mod measure {
         for busy in [0, cpus.len(), 3 * cpus.len()] {
             thread::scope(|scope| {
                 for _ in 0..busy {
-                    scope.spawn(|| while !stop.load(Ordering::Relaxed) {});
+                    scope.spawn(|| {
+                        while !stop.load(Ordering::Relaxed) {
+                            spin_loop()
+                        }
+                    });
                 }
                 for shift in [(|_| 0) as fn(usize) -> u64, |cpu| 700 * (cpu as u64 % 2)] {
                     for _ in 0..6 {
@@ -243,22 +267,22 @@ mod tests {
     #[test]
     fn a_host_whose_cpus_agree_is_left_alone() {
         assert_eq!(corrections(4, &host(&FOUR, &[0; 4])), Apart::No);
-        assert_eq!(corrections(4, &host(&FOUR, &[0, 13, 200, 220])), Apart::No, "apart by less than a word takes");
+        assert_eq!(corrections(4, &host(&FOUR, &[0, 13, 190, 200])), Apart::No, "apart by less than a word takes");
         assert_eq!(corrections(1, &[]), Apart::No);
     }
 
     #[test]
     fn a_cpu_that_is_behind_is_moved_by_no_more_than_it_needs() {
         // As a Xeon 8573C was, with 11 one way and 79 the other.
-        assert_eq!(corrections(4, &host(&FOUR, &[0, 13, 6, 40])), Apart::By(vec![0, 0, 13, 0]));
+        assert_eq!(corrections(4, &host(&FOUR, &[0, 13, 6, 40])), Apart::By(vec![8, 0, 29, 0]));
         // It goes back by 4.
-        assert_eq!(corrections(2, &[(0, 1, -4), (1, 0, 94)]), Apart::By(vec![0, 28]));
+        assert_eq!(corrections(2, &[(0, 1, -4), (1, 0, 94)]), Apart::By(vec![0, 44]));
     }
 
     #[test]
     fn moving_one_moves_those_that_would_be_behind_it() {
-        // 1 needs 60 more, which takes 2's room, which is 40 from it.
-        let least = [(0, 1, -36), (1, 0, 200), (1, 2, 40), (2, 1, 60)];
+        // 1 needs 60 more, which takes some of 2's room, which is 56 from it.
+        let least = [(0, 1, -20), (1, 0, 200), (1, 2, 56), (2, 1, 60)];
         assert_eq!(corrections(3, &least), Apart::By(vec![0, 60, 44]));
     }
 
@@ -290,8 +314,8 @@ mod tests {
 
     #[test]
     fn a_pair_that_is_very_close_gets_the_half_there_is() {
-        // 30 there and back, so 24 each way can't be had.
-        assert_eq!(corrections(2, &[(0, 1, 2), (1, 0, 28)]), Apart::By(vec![0, 10]));
+        // 50 there and back, so 40 each way can't be had.
+        assert_eq!(corrections(2, &[(0, 1, 2), (1, 0, 48)]), Apart::By(vec![0, 18]));
     }
 
     #[test]

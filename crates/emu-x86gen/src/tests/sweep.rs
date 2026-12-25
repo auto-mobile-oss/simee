@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use emu_x86dec::{Mode, Model, decode};
 
-use super::{block, kernel, user};
+use super::{block, block_on, kernel, user};
 use crate::alu::{Effect, Raw, Shape, effect_by_tables, known_effect};
 use crate::{CodeMode, HostCpu, Key, Unit, generate};
 

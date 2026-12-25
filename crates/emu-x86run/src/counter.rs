@@ -184,7 +184,7 @@ pub(crate) mod tsc {
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod tsc {
-    use crate::apart::Apart;
+    use crate::apart::{self, Apart};
 
     pub fn read() -> u64 {
         0
@@ -203,7 +203,7 @@ mod tsc {
     }
 
     pub fn measure(_: &(dyn Fn(usize) -> u32 + Sync)) -> (u64, Vec<usize>, Apart) {
-        (0, Vec::new(), Apart::No)
+        (0, Vec::new(), apart::corrections(0, &[]))
     }
 }
 
