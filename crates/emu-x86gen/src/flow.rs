@@ -90,13 +90,13 @@ pub(crate) enum Cold {
         size: u8,
     },
     /// [`area::stub::COMPARE`] came back before the end. `at` and `on` are as for a poll, and guest rcx is in [`area::SPILL`].
-    /// `again`: it has been called twice.
+    /// `tries`: how often it had done so before.
     Compare {
         at: u32,
         on: u32,
         moves: bool,
         size: u8,
-        again: bool,
+        tries: u8,
     },
     /// Asks for the exit's link.
     Landing(u16),
@@ -168,9 +168,9 @@ impl Gen<'_> {
                     self.asm.land(at);
                     self.string_again(on, moves, size);
                 }
-                Cold::Compare { at, on, moves, size, again } => {
+                Cold::Compare { at, on, moves, size, tries } => {
                     self.asm.land(at);
-                    self.compare_again(on, moves, size, again);
+                    self.compare_again(on, moves, size, tries);
                 }
                 Cold::Indirect(at) => {
                     self.asm.land(at);

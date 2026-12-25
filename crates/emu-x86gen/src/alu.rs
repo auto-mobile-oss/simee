@@ -1196,12 +1196,12 @@ impl Gen<'_> {
         self.flags.bring_back(&mut self.asm, self.counts);
         // Any other way to them is by registers that change.
         self.flags = Flags { host: true, saved: false, source: None };
-        self.compared(moves, size, false);
+        self.compared(moves, size, 0);
         self.after(d, None);
     }
 
     /// Calls [`area::stub::COMPARE`] with the guest's flags in the host's, where they are afterwards too.
-    fn compared(&mut self, moves: bool, size: u8, again: bool) {
+    fn compared(&mut self, moves: bool, size: u8, tries: u8) {
         self.asm.constant(SCRATCH, self.table() as u64);
         let word = area::access(self.mode, size.into(), false, false) | if moves { area::ACCESS_MOVES } else { 0 };
         self.asm.constant(SCRATCH2, word.into());
@@ -1215,16 +1215,16 @@ impl Gen<'_> {
         self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
         let at = self.asm.here() - 4;
         let on = self.asm.here();
-        self.out_of_line(Cold::Compare { at, on, moves, size, again });
+        self.out_of_line(Cold::Compare { at, on, moves, size, tries });
         self.asm.load(RCX, rcx, 8);
     }
 
-    /// It came back early, once or twice.
-    pub fn compare_again(&mut self, on: u32, moves: bool, size: u8, again: bool) {
+    /// It came back early, `tries` times before this one.
+    pub fn compare_again(&mut self, on: u32, moves: bool, size: u8, tries: u8) {
         given(&self.asm);
         let rcx = Rm::area(area::SPILL);
-        // The second page's miss may have driven out the first: that is the interpreter's then.
-        if again {
+        // Each page has been missed once, and one may have driven out the other.
+        if tries == 2 {
             self.asm.load(RCX, rcx, 8);
             self.interpret();
             return;
@@ -1241,7 +1241,7 @@ impl Gen<'_> {
         self.point();
         self.call(area::stub::MISS);
         self.flags.bring_back(&mut self.asm, &mut uncounted);
-        self.compared(moves, size, true);
+        self.compared(moves, size, tries + 1);
         self.asm.jmp_back(on);
         self.asm.land(refused);
         self.flags = flags;

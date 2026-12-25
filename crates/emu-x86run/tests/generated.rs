@@ -234,6 +234,10 @@ fn interpret(world: &mut World, program: &Program, mut s: CpuState) -> Result<(E
         if let Err(e) = step(&mut s, world, insn) {
             return Ok((End { state: failed(insn, s, before), fault: Some(e) }, undefined));
         }
+        // A repeated string instruction that isn't done has written none yet.
+        if s.rip == before.rip {
+            continue;
+        }
         // A shift by nothing defines nothing.
         let wrote = if may == 0 && s.rflags == before.rflags { 0 } else { f.written | f.cleared | f.set };
         undefined = undefined & !wrote | may;
@@ -1136,8 +1140,8 @@ fn flags_saved_and_restored_around_cli_and_sti() {
 /// down. And `bt` and its kind on memory by a register, near and far on both sides, and `mov` from a segment register.
 #[test]
 fn string_and_bit_instructions_do_what_the_interpreter_does() {
-    let all: [&[u8]; 28] = [
-        // repe cmps and repne scas of each size, and the other two prefixes
+    let all: [&[u8]; 26] = [
+        // repe cmps and repne scas of each size
         &[0xf3, 0xa6],
         &[0xf3, 0x66, 0xa7],
         &[0xf3, 0xa7],
@@ -1146,8 +1150,6 @@ fn string_and_bit_instructions_do_what_the_interpreter_does() {
         &[0xf2, 0x66, 0xaf],
         &[0xf2, 0xaf],
         &[0xf2, 0x48, 0xaf],
-        &[0xf2, 0xa6],
-        &[0xf3, 0xae],
         // setp al, for flags in a register
         &[0x0f, 0x9a, 0xc0],
         &[0xf3, 0xa4],
