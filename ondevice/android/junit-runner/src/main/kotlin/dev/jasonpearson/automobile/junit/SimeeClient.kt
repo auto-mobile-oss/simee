@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
+import java.nio.channels.ClosedByInterruptException
 import java.nio.channels.SocketChannel
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -22,9 +23,16 @@ import kotlinx.serialization.json.put
 /** simee answered a call with an error; [message] is the server's. */
 internal class SimeeApiException(message: String) : RuntimeException(message)
 
-/** No simee server answered, or the connection to it broke. */
-internal class SimeeUnavailableException(message: String, cause: Throwable? = null) :
-  RuntimeException(message, cause)
+/** No simee server answered, or the connection to it broke: after the request was [sent], or before. */
+internal open class SimeeUnavailableException(
+  message: String,
+  cause: Throwable? = null,
+  val sent: Boolean = false,
+) : RuntimeException(message, cause)
+
+/** The thread was interrupted during a call (a test past its `timeout`), and still is. */
+internal class SimeeInterruptedException(message: String, cause: Throwable? = null) :
+  SimeeUnavailableException(message, cause)
 
 /** A call ran past the time the caller gave it. */
 internal class SimeeTimeoutException(message: String) : RuntimeException(message)
@@ -42,6 +50,7 @@ internal class SimeeClient(val socketPath: String = SimeeSocketPath.resolve()) :
 
   override fun call(method: String, params: JsonObject, timeoutMs: Long): JsonElement {
     val timedOut = AtomicBoolean(false)
+    var sent = false
     try {
       SocketChannel.open(StandardProtocolFamily.UNIX).use { channel ->
         // A blocking channel has no read timeout: closing it from outside ends the read.
@@ -63,6 +72,7 @@ internal class SimeeClient(val socketPath: String = SimeeSocketPath.resolve()) :
           }
           val bytes = ByteBuffer.wrap("$request\n".encodeToByteArray())
           while (bytes.hasRemaining()) channel.write(bytes)
+          sent = true
           return parse(readLine(channel))
         } finally {
           deadline.cancel(false)
@@ -70,9 +80,13 @@ internal class SimeeClient(val socketPath: String = SimeeSocketPath.resolve()) :
       }
     } catch (e: IOException) {
       if (timedOut.get()) throw SimeeTimeoutException("`$method` didn't answer in $timeoutMs ms")
+      if (e is ClosedByInterruptException) {
+        throw SimeeInterruptedException("the thread was interrupted during `$method`", e)
+      }
       throw SimeeUnavailableException(
         "no simee server answered at $socketPath: ${e.message ?: e} (start one with `simee serve`)",
         e,
+        sent,
       )
     }
   }

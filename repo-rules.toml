@@ -63,7 +63,7 @@ at = [
 
 [[agree]]
 id = "rune-rev"
-why = "bump every Rune rev together, in desktop/ and website/ (and every [patch.crates-io] entry)"
+why = "bump every Rune rev together, in desktop/ and website/"
 at = [
   { file = "desktop/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
   { file = "website/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
