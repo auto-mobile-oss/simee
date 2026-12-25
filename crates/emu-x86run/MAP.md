@@ -17,6 +17,7 @@ contract with the code that runs here.
 - `lib.rs` (`Error`, `Left`, `Blocks`)
 - `link.rs` (what an unlinked exit asks for, and the stack of return addresses: not built yet)
 - `ram.rs` (`Memory` and `HostPage`, guest physical memory)
+- `random.rs` (`rdrand` and `rdseed`: one number from the host's instruction, or none, for the guest's)
 - `second.rs` (the second TLB, 4 ways of 1,024 sets, which the miss stub probes)
 - `sys.rs` (mappings, `memfd_create`, `membarrier`)
 - `vector.rs` (`Vector`: one SSE, MMX or x87 instruction for the interpreter, in a stub on the real CPU)

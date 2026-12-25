@@ -1,0 +1,13 @@
+Found by: coherence guard
+
+--- a/crates/emu-x86cpu/src/mode.rs
++++ b/crates/emu-x86cpu/src/mode.rs
+@@ -106,7 +106,7 @@ impl CpuState {
+             CodeSize::Bits64 => 2,
+         };
+         let flags = [
+-            (CodeMode::USER_PAGES, cpl < 3 && (ac || self.cr4 & cr4::SMAP == 0)),
++            (CodeMode::USER_PAGES, cpl < 3 && (ac || self.cr4 & cr4::SMAP < u64::MAX)),
+             (CodeMode::ALIGN, cpl == 3 && ac && self.cr0 & cr0::AM != 0),
+             (CodeMode::FLAT, self.is_flat()),
+             (CodeMode::TS, self.cr0 & cr0::TS != 0),

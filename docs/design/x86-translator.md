@@ -272,8 +272,17 @@ entered by the jump cache when that has it.
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done
-  a few hundred at a time once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
+  8 at a time, after every 4th new block, once the newest region is half full, while the vCPUs run (`Cache::retire`). Of the vCPUs that find
   the cache full at the same time, the first evicts, and the others find that somebody has.
+- **One lock, held briefly.** Who changes something takes it. Many short holds in a row keep the others out as long as one long hold does, for who
+  unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
+  forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
+  them finds that its page is owed an order, gives it, and waits for who is in translated code, though it removes nothing itself
+  (`Removed::has_told`). Shorter holds yet didn't help: 2 blocks after every new one, or in the hold that adds it, made a boot with 4 vCPUs
+  no faster than 8 after every 4th.
+- **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
+  page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
+  last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
   (SDM volume 3A, 11.1.3; APM volume 2, 7.6.1). Section 4.1 is how every way to new code has one.
 - **Translate at first execution.** Interpreting first would need to win back more than a translation costs, and how
@@ -371,7 +380,7 @@ is a ring entry on a page without code.
 when it stored through another linear address or another CPU stored (SDM volume 3A, 9.1.3 and 12.6). AMD needs nothing for a CPU's own stores, through
 any address, and allows a store inside an aligned 8 bytes under a CPU that runs them (APM volume 2, 7.6.1). A page's bits are by physical
 address, and a store that removed blocks returns when nobody is in one, which is more than either asks. It doesn't wait for who is still in a
-block that was retired before, of which it finds nothing. No guest that serializes can
+block that was retired, and that the vCPUs were told to forget, before the store. No guest that serializes can
 tell whether the store waited: its serializing instruction ends the block. One that only watches for a flag can.
 
 **What Android does.** ART's JIT writes code through a second mapping of the same memory, then publishes a pointer, and other threads jump through it.
@@ -437,6 +446,7 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
 | SHA and AES, where the host has both | a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)) |
+| RDRAND, RDSEED, each where the host has it | the kernel's random number generator is ready at once. Without them it waits for the timing of interrupts, and init waits for it |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
 | `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
 
@@ -451,7 +461,15 @@ check would have refused, emu's own memory included. Architecturally the check h
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
 SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
-1.5% in use, so they stay out. 32-bit code runs with flat segments; others go to the interpreter.
+1.5% in use, so they stay out. 32-bit and 16-bit code is interpreted today: the generator takes
+64-bit code only.
+
+**Random numbers are the host's and no other.** The interpreter runs the host's instruction once (`emu_x86run::rdrand`, `rdseed`) and gives the
+guest its number and its CF, or 0 and a clear CF when there was none: the guest tries again, as on any CPU. A host without the instruction
+doesn't offer it. All sizes take a 64-bit number and cut it, as RDSEED's other two forms return 0 for a random number on some Zen 5
+CPUs (AMD-SB-7055). Generated code leaves both to the interpreter, as they are rare: 1,264 RDRAND and 56 RDSEED in a boot of API 36 with
+4 vCPUs. On a hosted EPYC 9V45 (2026-12-25, second boots, 4 vCPUs, medians of 3 in turns) the kernel's generator is ready 2.48 s after
+launch without the two and 0.37 s with them, and init starts zygote at 13.64 and 12.09 s.
 
 ## 7. The interpreter, the generator and the truth
 
@@ -465,13 +483,16 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
   checked. On another host they are `Unsupported`, and their tests don't run.
 - **Three answers**: `emu-x86diff` makes a state and up to 8 instructions, and runs them in the interpreter, in generated
   code, and on the CPU through `emu-kvm`. It compares registers, memory, faults and the flags the manual defines, and
-  shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked
+  shrinks what differs. **A random number may differ too**: of RDRAND and RDSEED it compares everything but the number and CF, so the
+  other flags, how many bits were written, and what became of the rest of the register; and nothing in a case may use the two.
+  The CPU is right, except where KVM emulated the instruction instead of running it; those are marked
   and reported apart. A run also fails when an engine panics, when one gives no answer for a reason that isn't listed, and when
   it covers a form and compares no case of it.
 - `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
   and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
   build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
-  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. At the end it says how
+  Of one repeated string instruction it checks the first pages only, or a long one would take minutes. It stops before what no two
+  runs agree on, a clock or a random number. At the end it says how
   many runs it compared only in part, and why.
 - `EMU_X86_COUNT=1` has blocks count how they end and what they check, and the machine what it interprets and why:
   `Machine::profile`. "Counted" above means by this, in boots of API 36 to zygote on one vCPU with piece 14's branch merged in.
@@ -567,7 +588,7 @@ pub enum Event { Exception(Exception), /** `int n`, and the length of the instru
 pub struct CodeMode(pub u32);
 /// The CPUID answers and the instructions that go with them.
 #[derive(Clone, Debug)]
-pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64>, pub sha_aes: bool }
+pub struct CpuModel { pub leaves: &'static [Leaf], pub physical_bits: u8, pub tsc_hz: Option<u64>, pub sha_aes: bool, pub rdrand: bool, pub rdseed: bool }
 #[derive(Clone, Copy, Debug)]
 pub struct Leaf { pub leaf: u32, pub subleaf: Option<u32>, pub out: [u32; 4] }
 
@@ -581,6 +602,9 @@ impl CpuModel {
     pub fn android(physical_bits: u8, tsc_hz: Option<u64>) -> CpuModel;
     /// For a host that has both, which `emu_x86run::sha_aes` says. The decoder's model is then `Model::ANDROID_SHA_AES`.
     pub fn with_sha_aes(self) -> CpuModel;
+    /// Each for a host that has it: `emu_x86run::has_rdrand` and `has_rdseed`. The decoder's model then has the feature too.
+    pub fn with_rdrand(self) -> CpuModel;
+    pub fn with_rdseed(self) -> CpuModel;
     pub fn cpuid(&self, leaf: u32, subleaf: u32, cpu: u32, cpus: u32) -> [u32; 4];
 }
 ```
@@ -616,6 +640,8 @@ pub trait Env {
     fn tsc(&mut self) -> u64;
     /// The guest wrote its counter: an armed TSC deadline comes at another time.
     fn set_tsc_offset(&mut self, offset: u64);
+    /// One number of the host's RDRAND or RDSEED, or `None` when that has none now. Never from anywhere else.
+    fn random(&mut self, from: Random) -> Option<u64>;
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4];
     /// Runs one SSE, MMX or x87 instruction on `s.fpu` and `s.gpr`. `memory` is its operand, read
     /// before and written after by the caller.

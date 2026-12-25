@@ -1,0 +1,21 @@
+Found by: coherence compat
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -226,7 +226,6 @@ fn suits(s: &CpuState) -> bool {
+         && s.dr[7] & DR7_ENABLED == 0
+         && !s.blocked.after_sti
+         && !s.blocked.after_mov_ss
+-        && s.code_size() == CodeSize::Bits64
+ }
+ 
+ /// Where the block at RIP comes from.
+@@ -469,7 +468,7 @@ impl Vcpu<'_> {
+     /// The page RIP is in, as a fetch finds it. `None` where the fetch fails, or finds a device.
+     fn place(&mut self) -> Option<Place> {
+         let s = self.regs.get();
+-        let mode = s.code_mode();
++        let mode = CodeMode(s.code_mode().0 & !3 | 2);
+         if mode.has(CodeMode::ALIGN) {
+             return None;
+         }

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use emu_x86cpu::{CpuState, Event, Exception, Segment, Table, cr0, cr4, efer, seg};
 use emu_x86dec::{Insn, Mode, Model, decode};
-use simee_emu_x86interp::{By, Env, Flush, Step, deliver, step, turn};
+use simee_emu_x86interp::{By, Env, Flush, Random, Step, deliver, step, turn};
 
 /// 64 KiB of memory, checked and nothing else: what is left is the interpreter's own time.
 struct Flat(Vec<u8>);
@@ -65,6 +65,9 @@ impl Env for Flat {
         0
     }
     fn set_tsc_offset(&mut self, _: u64) {}
+    fn random(&mut self, _: Random) -> Option<u64> {
+        None
+    }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }

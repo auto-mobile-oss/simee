@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use emu_hvf::{GuestRam, RamRange};
-use emu_x86cpu::CpuState;
+use emu_x86cpu::{CpuModel, CpuState};
 use iced_x86::code_asm::*;
 use rig::*;
-use simee_emu_x86soft::{Clock, End, Engine, Message, tsc_hz};
+use simee_emu_x86soft::{Clock, End, Engine, Message, host_model, tsc_hz};
 
 #[test]
 fn the_way_from_a_reset_to_long_mode() {
@@ -1104,5 +1104,93 @@ fn a_pop_to_the_farthest_address_from_the_stack() {
             assert_eq!((ran.end, ran.said), (End::Stopped, vec![0x18_0000]), "{engine:?}");
             assert_eq!(g.peek(0x18_0000 + 8 + d as u64 - 0x8000_0000 + 0x20_0000), 0x1122_3344_5566_7788, "{engine:?}: {d:#x}");
         }
+    }
+}
+
+/// Each random number instruction that CPUID offers here gives other numbers each time, in every size, with CF alone set. Code
+/// before and after it is translated where that engine runs, and has its registers and flags from it.
+#[test]
+fn random_numbers_are_there_where_cpuid_says_so() {
+    let model = host_model(40);
+    for (offered, name, last) in [(model.rdrand, "rdrand", 0xf0u8), (model.rdseed, "rdseed", 0xf8)] {
+        if !offered {
+            eprintln!("this host has no {name}");
+            continue;
+        }
+        let ran = run(|a| {
+            // Of 32, 16 and 64 bits, into rbx. Until there is one: a loop, as programs have it.
+            for prefix in [&[][..], &[0x66], &[0x48]] {
+                for _ in 0..2 {
+                    a.mov(rbp, rbx)?;
+                    let mut again = a.create_label();
+                    a.set_label(&mut again)?;
+                    a.mov(rbx, -1i64)?;
+                    a.push(0x8d7)?;
+                    a.popfq()?;
+                    a.db(&[prefix, &[0x0f, 0xc7, last | 3]].concat())?;
+                    a.pushfq()?;
+                    a.pop(rcx)?;
+                    a.jnc(again)?;
+                }
+                a.and(ecx, 0x8d5)?;
+                say(a, ecx)?;
+                // Not the one before it.
+                a.xor(eax, eax)?;
+                a.cmp(rbx, rbp)?;
+                a.setne(al)?;
+                say(a, eax)?;
+                // What is above it: nothing after 32 bits, what was there after 16.
+                a.mov(rcx, rbx)?;
+                a.shr(rcx, if prefix == [0x66] { 16 } else { 32 })?;
+                if prefix != [0x48] {
+                    say(a, ecx)?;
+                }
+            }
+            exit(a)
+        });
+        // Two numbers of 16 bits are the same once in 65,536 runs, which is why nothing is said of those.
+        let [flags32, differs32, above32, flags16, _, above16, flags64, differs64] = ran.said[..] else { panic!("{name}: {ran:x?}") };
+        assert_eq!((flags32, flags16, flags64), (1, 1, 1), "{name}: CF, and no other");
+        assert_eq!((differs32, differs64), (1, 1), "{name}: the same number twice");
+        assert_eq!((above32, above16), (0, 0xffff_ffff), "{name}: the rest of the register");
+    }
+}
+
+/// A CPU without them says so in CPUID and raises #UD, whatever the host has.
+#[test]
+fn a_guest_without_random_numbers_gets_ud() {
+    let code = assemble(64, CODE, |a| {
+        let mut handler = a.create_label();
+        gate(a, 6, handler, 0)?;
+        a.mov(eax, 1)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ecx, 30)?;
+        a.and(ecx, 1)?;
+        say(a, ecx)?;
+        a.mov(eax, 7)?;
+        a.xor(ecx, ecx)?;
+        a.cpuid()?;
+        a.shr(ebx, 18)?;
+        a.and(ebx, 1)?;
+        say(a, ebx)?;
+        a.mov(ebx, 0x1234)?;
+        a.db(&[0x0f, 0xc7, 0xf3, 0x0f, 0xc7, 0xfb])?;
+        say(a, ebx)?;
+        exit(a)?;
+        a.set_label(&mut handler)?;
+        a.push(rax)?;
+        a.push(rdx)?;
+        a.mov(eax, 6)?;
+        say(a, eax)?;
+        a.pop(rdx)?;
+        a.pop(rax)?;
+        a.add(qword_ptr(rsp), 3)?;
+        a.iretq()
+    });
+    for engine in engines() {
+        let model = CpuModel::android(40, Some(tsc_hz()));
+        let ran = Guest::with_model(engine, Size::default(), &code, Arc::new(Hosts), model).run();
+        assert_eq!((ran.end, ran.said), (End::Stopped, vec![0, 0, 6, 6, 0x1234]), "{engine:?}");
     }
 }

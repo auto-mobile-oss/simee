@@ -174,6 +174,9 @@ impl Env for World {
     fn set_tsc_offset(&mut self, _: u64) {
         unreachable!()
     }
+    fn random(&mut self, _: emu_x86interp::Random) -> Option<u64> {
+        unreachable!()
+    }
     fn cpuid(&mut self, _: u32, _: u32) -> [u32; 4] {
         unreachable!()
     }
@@ -323,6 +326,8 @@ struct Seen {
     known: u64,
     /// Repeated string instructions that faulted after generated code had done a part of them.
     parts: u64,
+    /// Times the interpreter ran a repeated string instruction or went on with one, without a fault.
+    strings_interpreted: u64,
 }
 
 /// The CPU with generated code.
@@ -457,6 +462,10 @@ impl Cpu {
                 self.area.remote().request(1);
             }
             self.area.hold_interrupt(random.one_in(8));
+            // As a machine does: the interpreter leaves it on in the middle of a repeated string instruction.
+            if self.area.registers().rflags & rflags::RF != 0 {
+                self.area.registers_mut().rflags &= !rflags::RF;
+            }
             let calls = self.area.returns_left();
             let known = if random.one_in(2) { self.area.run_known(&self.code, &self.memory, &self.table) } else { None };
             self.seen.known += u64::from(known.is_some());
@@ -486,6 +495,12 @@ impl Cpu {
                 Left::Interpret if !program.insns.contains_key(&self.area.registers().rip) => {}
                 // What a machine does with these: the interpreter runs the instruction, and faults if it does.
                 Left::Miss { .. } | Left::Interpret | Left::Exception(_) => {
+                    // A machine looks before it goes in again. Nothing polls between string instructions, and each is the interpreter's
+                    // for as long as there is a request.
+                    if self.area.has_requests() {
+                        self.area.take_requests();
+                        self.seen.requests += 1;
+                    }
                     if let Some(e) = self.interpret(program, Some(left)) {
                         return e;
                     }
@@ -517,6 +532,7 @@ impl Cpu {
             Ok(_) => {
                 let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
                 assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
+                self.seen.strings_interpreted += u64::from(insn.rep() || insn.repne());
                 self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq));
                 *self.area.state() = s;
                 None
@@ -1173,6 +1189,8 @@ fn string_and_bit_instructions_do_what_the_interpreter_does() {
     }
     println!("{:?}", cpu.seen);
     assert!(cpu.seen.faults > 5000 && cpu.seen.misses > 10_000 && cpu.seen.parts > 500, "{:?}", cpu.seen);
+    // Most are the generated code's from beginning to end.
+    assert!(cpu.seen.strings_interpreted < 20_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
 }
 
 /// Flags that a point has no name for, whose host copy a load's check lost, and then a bit whose address changes the host's: a fault there
