@@ -217,7 +217,7 @@ impl Shape {
         let mut s = Shape::of_opcode(insn, raw)?;
         (s.flags, s.reads_flags) = effect(insn, raw, &s);
         // What isn't a string or a branch has no use for F2 and F3 but as part of the opcode, where they
-        // are kept. `pause` is one of those.
+        // are kept.
         if s.reg_is.how == Use::None && s.opcode.byte == raw.opcode.byte {
             s.reg = raw.modrm >> 3 & 7;
         }
@@ -320,13 +320,9 @@ impl Shape {
             0x8f if size != 2 && !raw.is_memory() => {
                 (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(8), bit(RSP));
             }
-            0x90 if raw.rex & 1 == 0 || insn.op() == Op::Pause => {
-                if insn.op() == Op::Pause {
-                    (self.kind, self.opcode.rep) = (Kind::Fixed, 0xf3);
-                } else {
-                    self.kind = Kind::Nop;
-                }
-            }
+            // `pause` ends the block: the machine counts them, for a vCPU that waits for one that has no CPU to run on.
+            0x90 if insn.op() == Op::Pause => return None,
+            0x90 if raw.rex & 1 == 0 => self.kind = Kind::Nop,
             // xchg with the accumulator, as 87.
             0x90..=0x97 => {
                 self.opcode.byte = 0x87;
