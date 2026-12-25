@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [soft]
-        cores: [4]
+        cores: [1]
     env:
       # Accepts the Android SDK License for what `emu -provision` downloads, as software-mode.yml does.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
