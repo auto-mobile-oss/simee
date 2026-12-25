@@ -1170,6 +1170,18 @@ enum Cmd {
         kind: String,
         #[arg(long, default_value_t = 5)]
         runs: u64,
+        /// Android: the activity to start, instead of the launcher's.
+        #[arg(long)]
+        activity: Option<String>,
+        /// Android: compile the app first: speed-profile, speed or verify.
+        #[arg(long)]
+        compilation: Option<String>,
+        /// Android: empty the page cache before each cold start (needs root).
+        #[arg(long)]
+        drop_caches: bool,
+        /// Android: also time each start until the app calls `reportFullyDrawn()`.
+        #[arg(long)]
+        fully_drawn: bool,
     },
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
     Apps {
@@ -4555,8 +4567,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::StartupTime { device, bundle_id, kind, runs } => {
-            let r = call("startup_time", json!({"device": device, "bundle_id": bundle_id, "kind": kind, "runs": runs}))?;
+        Cmd::StartupTime { device, bundle_id, kind, runs, activity, compilation, drop_caches, fully_drawn } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id, "kind": kind, "runs": runs});
+            put(&mut params, [("activity", json!(activity)), ("compilation", json!(compilation))]);
+            put(&mut params, [("drop_caches", json!(drop_caches.then_some(true))), ("fully_drawn", json!(fully_drawn.then_some(true)))]);
+            let r = call("startup_time", params)?;
             writeln!(
                 out,
                 "{} start of {bundle_id}: median {} ms, p90 {} ms over {} runs",
@@ -4564,7 +4579,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 tenths(&r["median_ms"]),
                 tenths(&r["p90_ms"]),
                 r["runs"]
-            )?
+            )?;
+            if let Some(full) = r.get("fully_drawn") {
+                let missing = full["missing"].as_u64().unwrap_or(0);
+                let some = |k: &str| if full[k].is_null() { "none".to_owned() } else { format!("{} ms", tenths(&full[k])) };
+                writeln!(out, "fully drawn: median {}, p90 {}, {missing} never reported", some("median_ms"), some("p90_ms"))?;
+            }
+            if let Some(c) = r["compiled"].as_str() {
+                writeln!(out, "compiled: {c}")?;
+            }
         }
         Cmd::AppInfo { device, bundle_id, backend } => {
             let mut params = json!({"device": device, "bundle_id": bundle_id});

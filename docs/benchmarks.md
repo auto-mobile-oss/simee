@@ -1709,7 +1709,10 @@ launch time:
   Cold is `am start -W -S` (the app is stopped first). Warm is Back, then a start: the activity is
   gone and the process lives. Hot is Home, then a start. Each key gets 0.7 s to settle before the
   timed start. `LaunchState` (`COLD`, `WARM`, `HOT`) is checked against the kind asked for, and a
-  start that was another kind is dropped, not averaged in.
+  start that was another kind is dropped, not averaged in. `fully_drawn: true` adds the time to the app's
+  `reportFullyDrawn()`, from ActivityManager's `Fully drawn` line, which only an app that calls it logs.
+  `compilation` runs `cmd package compile -m <filter> -f` first, and `drop_caches` writes
+  `/proc/sys/vm/drop_caches` as root after stopping the app: without it a repeated cold start reads the APK from memory.
 - **iOS: content ready, not the screen.** The time from the `launch` call to FrontBoard's
   `scene content state changed: ready` for the app's scene, which SpringBoard logs once the app
   has committed its first frame to it. An in-device `log stream` (ndjson) carries the line; its
