@@ -200,20 +200,21 @@ impl Hypervisor {
     }
 }
 
-/// Maps host memory the VMM doesn't own (a GPU renderer's allocation) at `ipa` of the running guest. Callable from any
-/// thread. simee's own CPU keeps `host` until [`unmap_raw`]; for KVM the caller unmaps it before that memory goes.
+/// Maps host memory that isn't the guest's RAM (a GPU blob's) at `ipa` of the running guest. Callable from any thread.
+/// simee's own CPU keeps `host` until [`unmap_memory`]; for KVM the caller unmaps it before that memory goes.
 #[cfg(hv_kvm_x86)]
-pub fn map_raw(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
+pub fn map_memory(host: Arc<dyn HostMemory>, ipa: u64) -> anyhow::Result<()> {
     match super::soft_x86::current() {
         Running::Yes(machine) => Ok(machine.map_host(host, ipa)?),
         Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
-        Running::Never => super::kvm_raw::map_raw(host, ipa),
+        // The words `scripts/ci/x86-native-graphics.sh` looks for.
+        Running::Never => super::kvm_raw::map_raw(host.range(), ipa).map_err(|e| anyhow::anyhow!("KVM memory slot: {e}")),
     }
 }
 
-/// Takes away what [`map_raw`] mapped. No vCPU reaches it once this returns.
+/// Takes away what [`map_memory`] mapped. No vCPU reaches it once this returns.
 #[cfg(hv_kvm_x86)]
-pub fn unmap_raw(ipa: u64, len: usize) -> anyhow::Result<()> {
+pub fn unmap_memory(ipa: u64, len: usize) -> anyhow::Result<()> {
     match super::soft_x86::current() {
         Running::Yes(machine) => Ok(machine.unmap_host(ipa, len as u64)?),
         // It let go of all of it.
