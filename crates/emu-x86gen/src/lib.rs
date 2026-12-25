@@ -248,6 +248,8 @@ pub struct HostCpu {
     pub count: bool,
     /// A check for every access, none for several.
     pub single: bool,
+    /// One check for several accesses only while its address stays in r10: none is kept in the area.
+    pub intact: bool,
     /// A check leaves the distance from the guest's page to the host's, and the access adds it to the guest's own operand.
     pub far: bool,
 }
@@ -337,7 +339,7 @@ pub fn generate_counting(
         lab: None,
         table_checks: 0,
         high: false,
-        plan: if host.single { group::Plan::default() } else { group::Plan::new(&block, host.far) },
+        plan: if host.single { group::Plan::default() } else { group::Plan::new(&block, host.far, host.intact) },
     };
     let before = *g.counts;
     g.lab_block(&block);

@@ -271,6 +271,21 @@ pub(crate) struct Group {
     pub members: Vec<u16>,
 }
 
+impl Group {
+    /// The group of some of its members.
+    fn part(&self, members: &[u16], all: &[Used]) -> Group {
+        let own = || members.iter().map(|m| &all[usize::from(*m)]);
+        Group {
+            which: own().next().map_or(self.which, |u| u.which),
+            root: self.root,
+            lo: own().map(|u| u.off).min().unwrap_or(self.lo),
+            hi: own().map(|u| u.off.wrapping_add(u.size.into())).max().unwrap_or(self.hi),
+            write: own().any(|u| u.write),
+            members: members.to_vec(),
+        }
+    }
+}
+
 /// `limit`: the most bytes from a range's first to its last. `early`: a write may join a read's check, which then asks for a
 /// page that may be written.
 /// `mixed`: an access in the frame off another register joins one off rsp, and the other way round.
@@ -384,7 +399,7 @@ fn disturbs(d: &Decoded) -> bool {
 }
 
 impl Plan {
-    pub fn new(block: &[Decoded], far: bool) -> Plan {
+    pub fn new(block: &[Decoded], far: bool, intact: bool) -> Plan {
         let mut plan = Plan::default();
         if block.iter().flat_map(places).nth(1).is_none() {
             return plan;
@@ -399,16 +414,19 @@ impl Plan {
             }
         }
         let nth = |n: usize| all[..n].iter().rev().take_while(|u| u.at == all[n].at).count() as u8;
-        for g in groups(&all, REACH, true, true) {
+        // Something between one of them and the next changes r10: another check, or an instruction's own use.
+        let between =
+            |a: u16, b: u16| b != a + 1 || (all[usize::from(a)].at..all[usize::from(b)].at).any(|i| disturbs(&block[usize::from(i)]));
+        let mut found = groups(&all, REACH, true, true);
+        if intact {
+            found = found.iter().flat_map(|g| g.members.chunk_by(|a, b| !between(*a, *b)).map(|m| g.part(m, &all))).collect();
+        }
+        for g in found {
             if g.members.len() < 2 || plan.shared.len() == usize::from(u8::MAX) {
                 continue;
             }
             let member = |m: u16| &all[usize::from(m)];
-            // Something between one of them and the next changes r10: another check, or an instruction's own use.
-            let interrupted = g
-                .members
-                .windows(2)
-                .any(|m| m[1] != m[0] + 1 || (member(m[0]).at..member(m[1]).at).any(|i| disturbs(&block[usize::from(i)])));
+            let interrupted = g.members.windows(2).any(|m| between(m[0], m[1]));
             let near = |m: &u16| {
                 let u = member(*m);
                 let d = &block[usize::from(u.at)];
@@ -577,9 +595,12 @@ impl Gen<'_> {
                 let index = self.host.far.then_some((STACK, 0));
                 self.asm.lea(SCRATCH, Address { base: Some(SCRATCH), index, disp: -off }, 8);
             }
-            self.bring_back();
-            if flags.saved && !self.flags.saved {
-                save(&mut self.asm);
+            // Unless nothing looks at them any more: what comes next in the block overwrites them.
+            if !self.flags.given_up() {
+                self.bring_back();
+                if flags.saved && !self.flags.saved {
+                    save(&mut self.asm);
+                }
             }
             self.asm.jmp_back(on);
             for w in ways.iter().filter(|w| (first..=last).contains(&w.to)) {

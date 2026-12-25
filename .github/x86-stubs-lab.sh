@@ -4,8 +4,12 @@ set -euo pipefail
 rustc -O --edition 2024 -o "$RUNNER_TEMP/checks" docs/research/x86-stubs-lab/checks.rs
 "$RUNNER_TEMP/checks"
 cargo test --locked -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft --no-fail-fast || failed=1
-for far in 0 1; do
-  EMU_X86_FAR=$far EMU_X86_PROGRAMS=20 cargo test --locked --profile dist -p simee-emu-x86run --test generated -- --nocapture || failed=1
+for groups in 0 1 2; do
+  for far in 0 1; do
+    echo "groups $groups, far $far"
+    EMU_X86_GROUPS=$groups EMU_X86_FAR=$far EMU_X86_PROGRAMS=10 \
+      cargo test --locked --profile dist -p simee-emu-x86run --test generated -- --nocapture || failed=1
+  done
 done
 EMU_X86_FAR=1 cargo test --locked -p simee-emu-x86soft --no-fail-fast || failed=1
 python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu \
@@ -15,9 +19,10 @@ kernel() {
     -p simee-emu-x86soft --test kernel -- --ignored --nocapture kernel_runs || failed=1
 }
 for _ in 1 2 3 4 5; do
-  for how in "EMU_X86_GROUPS=0 EMU_X86_FAR=0" "EMU_X86_GROUPS=1 EMU_X86_FAR=0" "EMU_X86_GROUPS=0 EMU_X86_FAR=1" "EMU_X86_GROUPS=1 EMU_X86_FAR=1"; do
-    # shellcheck disable=SC2086
-    echo "$how: $(kernel $how 2>&1 | grep -E ' s, Counters|panicked' || true)"
+  for groups in 0 1 2; do
+    for far in 0 1; do
+      echo "groups $groups, far $far: $(kernel "EMU_X86_GROUPS=$groups" "EMU_X86_FAR=$far" 2>&1 | grep -E ' s, Counters|panicked' || true)"
+    done
   done
 done
 kernel EMU_X86_COUNT=1

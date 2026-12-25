@@ -218,6 +218,11 @@ impl Flags {
         self.host && !self.saved && self.source.is_none()
     }
 
+    /// Whether they are nowhere: nobody looks before all of them are overwritten.
+    pub fn given_up(self) -> bool {
+        !self.host && !self.saved && self.source.is_none()
+    }
+
     /// For a point on the way out, when host flags are lost: `None` when they have to be recomputed first.
     pub fn record(self) -> Option<FlagsAt> {
         if self.host {
