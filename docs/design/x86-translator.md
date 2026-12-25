@@ -222,8 +222,9 @@ address share its code, as everything forked from zygote does. Virtual too, so R
 
 **An instruction that goes on in the next page** is a block of its own, of its first page. Nobody watches the second page for it or tells
 it of a new mapping there. It looks each time it runs: the next page has to have the number it had, in the area's table, and the
-instruction's bytes there, read from RAM, have to be the same. If not, the interpreter runs it this time. When those bytes have changed
-for good it stays the interpreter's until the block goes, with its first page or by eviction. Such instructions are few in the code and
+instruction's bytes there, read from RAM, have to be the same. If not, the interpreter runs it this time. The page keeps its number as
+long as the block is there, as a block's own page does. When those bytes have changed for good, the instruction stays the interpreter's
+until the block goes, with its first page or by eviction. Such instructions are few in the code and
 many in its time: a boot to completed ran 12 to 15 million (interpreted instructions with and without these blocks, 1 and 4 vCPUs).
 
 | Exit | How | Cycles, measured |
