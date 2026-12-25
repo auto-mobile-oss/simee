@@ -246,6 +246,14 @@ impl Asm<'_> {
         }
     }
 
+    /// Moves all of it up, by less than `to` bytes, to end at a multiple of that, and returns by how many. What is in front then is
+    /// never run: `int3`, which stops whoever gets there by mistake.
+    pub fn align_end(&mut self, to: u32) -> u32 {
+        let by = self.here().wrapping_neg() % to;
+        self.code.splice(..0, std::iter::repeat_n(0xcc, by as usize));
+        by
+    }
+
     /// Makes the 32-bit displacement at `at` lead here.
     pub fn land(&mut self, at: u32) {
         let d = displacement(at, self.here());

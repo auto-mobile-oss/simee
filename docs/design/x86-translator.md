@@ -222,7 +222,7 @@ instruction that crosses a page is interpreted; if the counters show hot ones, a
   blocks lose theirs, and get a new one when they are asked for again. An old number left in a vCPU's table equals no block's, so
   the vCPU looks the block up and learns the new one. The area has a table of the numbers current in this process, filled by a fetch walk and dropped
   with the TLB. A link from another page arrives at the target's outer entry, which compares one word with the target's own
-  number. If the process maps something else there, they differ. (Comparing before the jump would need the constant and
+  number and falls through to the block. If the process maps something else there, they differ. (Comparing before the jump would need the constant and
   the displacement patched as one: a vCPU between the two could pass with the old number and take the new jump.)
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
@@ -626,8 +626,10 @@ pub struct Unit {
     pub exits: Vec<Exit>,
     /// In order of `host`: from here on, a fault belongs to this guest instruction.
     pub points: Vec<Point>,
-    /// Where links from another page arrive: compares the number of the block's own page, then goes on to its start.
+    /// Where links from another page arrive: compares the number of the block's own page, then goes on to `start`, right behind.
     pub outer: Option<u32>,
+    /// Where all others do. 0 without an `outer`.
+    pub start: u32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit { /** Offset of the 32-bit displacement to patch, a multiple of 4. */ pub at: u32, pub kind: ExitKind, pub target: u64 }

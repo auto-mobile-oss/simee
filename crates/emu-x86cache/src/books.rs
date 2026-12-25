@@ -53,6 +53,8 @@ pub struct Record {
     pub len: u32,
     /// Where links from another page arrive.
     pub outer: Option<u32>,
+    /// And all others.
+    pub start: u32,
     /// Its first exit, and its first byte of points, in the region's arrays.
     exits_at: u32,
     points_at: u32,
@@ -92,6 +94,7 @@ pub struct New<'a> {
     pub len: u32,
     /// These are offsets in the cache too.
     pub outer: Option<u32>,
+    pub start: u32,
     pub exits: &'a [Exit],
     pub source_len: u16,
     /// As [`emu_x86math::encode_point`] writes them.
@@ -294,7 +297,7 @@ impl Books {
     /// Adds a block and returns its number. Nobody finds it before [`Books::publish`]. If it has an outer entry, its page has the
     /// number that is compared there ([`Books::keep_number`]).
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
-        let &New { key, entry, len, outer, exits, source_len, points } = new;
+        let &New { key, entry, len, outer, start, exits, source_len, points } = new;
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
         let r = self.regions.region_of(entry) as usize;
@@ -314,6 +317,7 @@ impl Books {
             entry,
             len,
             outer,
+            start,
             exits_at: region.exits.len() as u32,
             points_at: region.points.len() as u32,
             incoming: NONE,
@@ -368,7 +372,7 @@ impl Books {
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
-            ExitKind::SamePage if from.key.page() == to.key.page() => Some(to.entry),
+            ExitKind::SamePage if from.key.page() == to.key.page() => Some(to.start),
             // No exit changes the mode: the interpreter does that.
             ExitKind::OtherPage if from.key.mode() == to.key.mode() => to.outer,
             _ => None,
@@ -563,7 +567,7 @@ mod tests {
             for len in [1, 16, 17, 239, 256, 257, 1, 1024, 3, 600].into_iter().skip(round) {
                 let key = Packed { pc: n, place: 1 << 24 };
                 n += 64;
-                let id = b.add(&New { key, entry: at, len, outer: None, exits: &[], source_len: 1, points: &[] });
+                let id = b.add(&New { key, entry: at, len, outer: None, start: at, exits: &[], source_len: 1, points: &[] });
                 all.push((at, len, id));
                 at += len.next_multiple_of(16);
             }
@@ -593,7 +597,7 @@ mod tests {
     fn pages_without_blocks_cost_a_bounded_amount() {
         let mut b = Books::new(Regions::new(1 << 16).expect("room"));
         let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
-        let new = |n| New { key: key(n), entry: n as u32 * 16, len: 16, outer: Some(0), exits: &[], source_len: 1, points: &[] };
+        let new = |n| New { key: key(n), entry: n as u32 * 16, len: 16, outer: Some(0), start: 0, exits: &[], source_len: 1, points: &[] };
         let kept: Vec<_> = (0..100).map(|n| b.page(key(n)).expect("numbers left")).collect();
         for n in 0..100 {
             b.add(&new(n));

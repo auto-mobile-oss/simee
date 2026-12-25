@@ -161,7 +161,7 @@ fn unit(line: usize) -> Unit {
     code[EXIT as usize] = (STUB - EXIT - 4) as u8;
     let kind = if line.is_multiple_of(2) { ExitKind::SamePage } else { ExitKind::OtherPage };
     let exits = vec![Exit { at: EXIT, kind, target: key(next(line)).pc }];
-    Unit { code, source_len: 64, exits, points: Vec::new(), outer: Some(4) }
+    Unit { code, source_len: 64, exits, points: Vec::new(), outer: Some(4), start: 0 }
 }
 
 #[derive(Clone, Debug)]
@@ -644,7 +644,7 @@ impl Machine {
         for _ in 0..n {
             let k = Key { pc: 0x7e00_0000_0000 + self.filled * 64, frame: 0x3000 + self.filled / 64 * 4096, ..key(0) };
             let code = vec![0; REGION as usize];
-            let unit = Unit { code, source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None };
+            let unit = Unit { code, source_len: 64, exits: Vec::new(), points: Vec::new(), outer: None, start: 0 };
             let settling = self.cache.watch(k.frame, !0).clear(&self.cache, self.grace, None, &*self.memory);
             let Ok(source) = settling.done(&self.cache) else { return Err(fail("model", "nobody has a tag for this page")) };
             self.memory.publishing.set(None);

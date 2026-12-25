@@ -47,6 +47,26 @@ pub fn check(unit: &Unit, key: &Key) {
     }
     rule!(all.iter().all(|i| !i.is_invalid()), "an instruction that isn't one");
 
+    // The outer entry goes on to the block's start by falling through, whatever it leaves for on the way.
+    let start = u64::from(unit.start);
+    rule!(start % 16 == 0 && starts.contains_key(&start), "it starts at {start:#x}");
+    rule!(unit.outer.is_some() || start == 0, "something before a block that has no outer entry");
+    rule!(unit.points.iter().all(|p| p.host >= unit.start), "a point before the block's start");
+    // Up to the outer entry nothing is ever run.
+    let mut padding = 0;
+    if let Some(outer) = unit.outer {
+        padding = starts.get(&outer.into()).copied().unwrap_or(usize::MAX);
+        rule!(padding < 16 && all[..padding].iter().all(|i| i.mnemonic() == Mnemonic::Int3), "padding that isn't");
+        let mut at = padding;
+        while all[at].ip() < start {
+            let i = &all[at];
+            rule!(i.is_jcx_short() || i.flow_control() == FlowControl::Next, "the outer entry doesn't fall through at {:#x}", i.ip());
+            at = if i.is_jcx_short() { starts.get(&i.near_branch64()).copied().unwrap_or(0) } else { at + 1 };
+            rule!(at > padding, "the outer entry goes back at {:#x}", i.ip());
+        }
+        rule!(all[at].ip() == start, "the outer entry goes past the start");
+    }
+
     // Exits: a displacement that can be patched, and a landing that asks for the exit's link.
     for (n, exit) in unit.exits.iter().enumerate() {
         rule!(exit.at % 4 == 0, "exit {n} can't be patched");
@@ -111,7 +131,7 @@ pub fn check(unit: &Unit, key: &Key) {
         own.insert((area::STATE + offset::BLOCKED) & !7);
     }
     let (mut ends, mut x87) = (false, false);
-    for i in &all {
+    for i in &all[padding..] {
         ends = matches!(i.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return);
         if i.is_call_near() || i.is_jmp_short_or_near() || i.is_jcc_short_or_near() || i.is_jcx_short() {
             let to = i.near_branch64();
@@ -248,13 +268,13 @@ pub fn check_flags(unit: &Unit, trace: &Trace) {
     let all: Vec<Instruction> = Decoder::with_ip(64, &unit.code, 0, DecoderOptions::NONE).into_iter().collect();
     let six = RflagsBits::OF | RflagsBits::SF | RflagsBits::ZF | RflagsBits::AF | RflagsBits::PF | RflagsBits::CF;
     // Whether they are the guest's: on the way from the instruction before, `None` where that goes elsewhere, and by jumps from
-    // before. An exit's jumps lead to its landing here.
+    // before. An exit's jumps lead to its landing here. At both entries they are.
     let mut before = Some(true);
     let mut jumps: BTreeMap<u64, bool> = BTreeMap::new();
     let mut found: BTreeMap<u64, bool> = BTreeMap::new();
     for i in &all {
         let at = i.ip();
-        if trace.given.contains(&at) {
+        if trace.given.contains(&at) || unit.outer.is_some_and(|outer| at == u64::from(outer)) {
             before = Some(true);
         }
         let Some(guests) = [before, jumps.get(&at).copied()].into_iter().flatten().reduce(|a, b| a && b) else { continue };

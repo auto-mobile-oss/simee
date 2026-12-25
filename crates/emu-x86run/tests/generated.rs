@@ -282,7 +282,8 @@ fn amd() -> bool {
 }
 
 struct Entered {
-    start: u32,
+    /// Where its code is.
+    at: u32,
     key: Key,
     unit: Unit,
 }
@@ -294,13 +295,13 @@ struct Table(Mutex<Vec<Entered>>);
 impl Blocks for Table {
     fn point(&self, host: u32) -> Option<(Key, Point)> {
         let blocks = self.0.lock().expect("the blocks");
-        let b = blocks.iter().rfind(|b| b.start <= host)?;
-        Some((b.key, *b.unit.points.iter().rfind(|p| p.host <= host - b.start)?))
+        let b = blocks.iter().rfind(|b| b.at <= host)?;
+        Some((b.key, *b.unit.points.iter().rfind(|p| p.host <= host - b.at)?))
     }
 
     fn block(&self, host: u32) -> Option<BlockId> {
         let blocks = self.0.lock().expect("the blocks");
-        blocks.iter().rposition(|b| b.start <= host).map(|i| BlockId(i as u32))
+        blocks.iter().rposition(|b| b.at <= host).map(|i| BlockId(i as u32))
     }
 }
 
@@ -371,13 +372,14 @@ impl Cpu {
             (left, count) = (&left[insn.len()..], count + 1);
         }
         self.seen.full += u64::from(count == 64);
-        let start = self.next;
+        let at = self.next;
         self.next += (unit.code.len() as u32).next_multiple_of(16);
-        self.code.write(start, &unit.code);
+        self.code.write(at, &unit.code);
         let mut blocks = self.table.0.lock().expect("the blocks");
-        blocks.push(Entered { start, key, unit });
+        let entry = at + unit.start;
+        blocks.push(Entered { at, key, unit });
         self.seen.blocks += 1;
-        Some(Block { id: BlockId(blocks.len() as u32 - 1), entry: start })
+        Some(Block { id: BlockId(blocks.len() as u32 - 1), entry })
     }
 
     /// Points an exit at a block, as the cache would.
@@ -386,8 +388,8 @@ impl Cpu {
         let (a, b) = (&blocks[from.0 as usize], &blocks[to.id.0 as usize]);
         let e = a.unit.exits[usize::from(exit)];
         assert_eq!(e.target, b.key.pc);
-        let to = if e.kind == ExitKind::OtherPage { b.start + b.unit.outer.expect("an outer entry") } else { b.start };
-        self.code.patch(Patch { at: a.start + e.at, to });
+        let to = if e.kind == ExitKind::OtherPage { b.at + b.unit.outer.expect("an outer entry") } else { to.entry };
+        self.code.patch(Patch { at: a.at + e.at, to });
         self.seen.linked += 1;
     }
 
