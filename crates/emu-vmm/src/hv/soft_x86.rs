@@ -6,6 +6,8 @@
 //!   level-triggered interrupt comes back to the IOAPIC, routed or not.
 //! - **Port I/O and MMIO** are calls on the vCPU's thread ([`Board`]), onto the shared dispatch in [`crate::vcpu`].
 //! - **Doorbells** are looked up before the bus and rung on that thread ([`Hypervisor::serve_notifies`]).
+//! - **What devices write to RAM** reaches the machine through [`GuestRam::on_write`], for it to forget code made from
+//!   those bytes. RAM that another process writes (a vhost-user or vfio-user peer) can't be watched, and is refused.
 //! - **Time** is the host's TSC. The guest clock and the profiler stay unbound.
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -80,6 +82,13 @@ impl Hypervisor {
             code_cache: CODE_CACHE,
             clock: Arc::new(HostTime),
         })?;
+        // Weak: the machine has the RAM.
+        let told = Arc::downgrade(&machine);
+        ram.on_write(Box::new(move |at, len| {
+            if let Some(machine) = told.upgrade() {
+                machine.ram_written(at, len);
+            }
+        }))?;
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&machine);
         let _ = self.machine.set(machine);
         Ok(())
