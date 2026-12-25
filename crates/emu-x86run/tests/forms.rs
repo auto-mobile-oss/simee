@@ -75,6 +75,8 @@ struct Shared {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
     Today,
+    /// Today's with 64 bytes behind each block that nothing runs, about what the shared form is longer by: what size alone costs.
+    Padded,
     Shared(Shared),
 }
 
@@ -82,9 +84,10 @@ const fn shared(exit_stores: bool, slot: Slot) -> Shared {
     Shared { exit_stores, slot, page_check: false, entry_in_front: false, unchained: false }
 }
 
-const FORMS: [(&str, Form); 13] = [
+const FORMS: [(&str, Form); 14] = [
     ("today", Form::Today),
     ("today again", Form::Today),
+    ("today, 64 bytes more", Form::Padded),
     ("i number", Form::Shared(shared(true, Slot::Number))),
     ("i pext", Form::Shared(shared(true, Slot::Pext))),
     ("i rorx", Form::Shared(shared(true, Slot::Rorx))),
@@ -656,6 +659,9 @@ fn make(form: Form, unit: &Unit, key: &Key, number: u32, leas: &HashSet<u64>, ba
         land(&mut same, unit);
         assert!(same.code == unit.code, "taken apart and put together:\n{:02x?}\n{:02x?}", unit.code, same.code);
         let exits = unit.exits.iter().map(|e| e.at).collect();
+        if form == Form::Padded {
+            same.code.extend([0xcc; 64]);
+        }
         return Made { code: same.code, exits, points: unit.points.clone(), start: 0, outer: unit.outer.expect("one"), indirect: 0 };
     };
     let mut s = Sharing { unit, key, number, how, leas, base, out: Vec::new(), tails: Vec::new(), next_label: FREE };
@@ -1194,7 +1200,8 @@ impl Bench {
 }
 
 fn runs_here(form: Form) -> bool {
-    std::arch::is_x86_feature_detected!("bmi2") || matches!(form, Form::Today | Form::Shared(Shared { slot: Slot::Number, .. }))
+    std::arch::is_x86_feature_detected!("bmi2")
+        || matches!(form, Form::Today | Form::Padded | Form::Shared(Shared { slot: Slot::Number, .. }))
 }
 
 fn forms() -> impl Iterator<Item = (&'static str, Form)> {
@@ -1219,7 +1226,7 @@ fn every_form_computes_the_same() {
             assert_eq!((end.left, end.rip), (Left::Interpret, BASE + AWAY * n as u64 + p.end), "{}", p.name);
         }
         assert_eq!(expected[0].0.gpr[5], 0, "all turns");
-        for (name, form) in forms().skip(2) {
+        for (name, form) in forms().skip(3) {
             let placed = b.place(&p, form, BASE, None);
             for n in [0, 1, 0] {
                 let base = BASE + AWAY * n as u64;
@@ -1292,7 +1299,7 @@ fn every_form_keeps_all_flags() {
         let p = one(name);
         let mut b = Bench::new();
         let today = b.place(&p, Form::Today, BASE, None);
-        for (form_name, form) in forms().skip(2) {
+        for (form_name, form) in forms().skip(3) {
             let placed = b.place(&p, form, BASE, None);
             for flags in all_flags() {
                 let expected = b.whole(&p, &today, BASE, 1, flags);
@@ -1388,7 +1395,7 @@ fn what_is_not_there_is_asked_for_by_its_address() {
     let mut b = Bench::new();
     for (name, form) in forms().skip(1) {
         for away in [0, AWAY] {
-            if form == Form::Today && away != 0 {
+            if matches!(form, Form::Today | Form::Padded) && away != 0 {
                 continue;
             }
             let base = BASE + away;
