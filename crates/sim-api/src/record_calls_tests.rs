@@ -70,11 +70,12 @@ fn a_call_that_failed_or_ran_inside_another_is_no_step() {
     assert_eq!(DEPTH.get(), 1);
 }
 
-// A simulator is looked up first, which needs a Mac.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn a_process_that_ends_with_the_call_is_refused() {
     crate::pin_holds_on_thread(false);
-    let e = call(&mut Session::default(), &json!({"device": "a", "action": "begin"})).unwrap_err();
+    let e = outlives_the_call().unwrap_err();
     assert!(e.contains("simee serve"), "{e}");
+    crate::pin_holds_on_thread(true);
+    assert_eq!(outlives_the_call(), Ok(()));
 }
