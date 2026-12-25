@@ -1,0 +1,32 @@
+name: x86 cache2 mistakes ci
+
+# Temporary: whether the planted mistakes are still found with copies.
+on:
+  push:
+    branches: [x86-cache2-mistakes-ci]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-cache2-mistakes-ci
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  mistakes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          scripts/x86-coherence-mistakes.sh --check
+          scripts/x86-coherence-mistakes.sh

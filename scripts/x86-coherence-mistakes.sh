@@ -5,18 +5,39 @@
 #
 #   scripts/x86-coherence-mistakes.sh [NAME ...]          all of them without a name
 #   SHARD=1/3 scripts/x86-coherence-mistakes.sh           the second third
+#   scripts/x86-coherence-mistakes.sh --check [NAME ...]  only which patches don't apply, on any host, with uncommitted changes too
 #
 # Exit 1: a test passed with its mistake in, or a patch doesn't apply any more (the code moved: make the same mistake there anew).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=crates/emu-x86soft/tests/mistakes
-git diff --quiet || {
+check=
+if [[ ${1:-} == --check ]]; then
+  check=1
+  shift
+fi
+[[ -n $check ]] || git diff --quiet || {
   echo "commit your changes first: the patches are applied to the files here" >&2
   exit 2
 }
 names=("$@")
 if [[ $# == 0 ]]; then
   for patch in "$dir"/*.patch; do names+=("$(basename "$patch" .patch)"); done
+fi
+if [[ -n $check ]]; then
+  moved=0
+  for name in "${names[@]}"; do
+    said=$(git apply --check "$dir/$name.patch" 2>&1) || {
+      moved=$((moved + 1))
+      echo "$name: $(head -n 1 <<<"$said")"
+    }
+  done
+  echo "$moved of ${#names[@]} patches don't apply"
+  [[ $moved == 0 ]] || {
+    echo "The code under them has moved: make the same mistakes there anew in $dir (docs/development.md)."
+    exit 1
+  }
+  exit 0
 fi
 shard=${SHARD:-0/1}
 applied=
