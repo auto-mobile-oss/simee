@@ -15,7 +15,6 @@ use std::thread::JoinHandle;
 
 use anyhow::Context;
 use emu_hvf::GuestRam;
-pub use emu_hvf::HostRange;
 pub use emu_kvm::Error;
 use emu_kvm::{CoreReg, Exit, Kicks, SystemEvent, Vcpu, Vgic, Vm};
 
