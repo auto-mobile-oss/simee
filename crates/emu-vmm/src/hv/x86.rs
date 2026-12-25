@@ -13,9 +13,11 @@ pub use super::soft_x86::Engine;
 #[cfg(hv_kvm_x86)]
 use super::soft_x86::Running;
 use super::{ApicInfo, Eoi};
+use crate::clock::GuestClock;
 use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
 use crate::x86::inject::Inject;
+use crate::x86::pio::{ClockNanos, GuestNanos};
 
 /// Picks the guest's CPU on x86-64 Linux until `-accel` does (docs/design/x86-translator.md section 10): `kvm`, as without it,
 /// `soft` for simee's own CPU, or `interpreter` for that one without translated code. Read here alone.
@@ -136,6 +138,15 @@ impl Hypervisor {
         backend!(self, hv => hv.injector())
     }
 
+    /// What the board's timers count: host time as `clock` moves it, or the counter behind the guest's TSC where that is ours.
+    pub fn board_time(&self, clock: Arc<GuestClock>) -> Arc<dyn GuestNanos> {
+        match self {
+            #[cfg(any(hv_kvm_x86, test))]
+            Hypervisor::Soft(hv) => hv.board_time(),
+            _ => Arc::new(ClockNanos::new(clock)),
+        }
+    }
+
     /// Runs each vCPU on a thread of its own, the boot CPU from `state`, until the machine stops. `eoi` gets the
     /// vector of each level-triggered interrupt the guest ends.
     pub fn start_vcpus(&self, cpus: &Arc<Cpus>, state: &LongModeState, eoi: Eoi) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -147,7 +158,7 @@ impl Hypervisor {
 #[cfg(hv_kvm_x86)]
 impl Hypervisor {
     /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, and its commands say so.
-    pub fn use_clock(&self, clock: &Arc<crate::clock::GuestClock>) {
+    pub fn use_clock(&self, clock: &Arc<GuestClock>) {
         match self {
             Hypervisor::Kvm(hv) => hv.use_clock(clock),
             Hypervisor::Soft(_) => {}

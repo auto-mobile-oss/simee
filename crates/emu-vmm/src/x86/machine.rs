@@ -425,7 +425,7 @@ mod run {
     use crate::x86::acpi::AcpiConfig;
     use crate::x86::boot::ram_regions;
     use crate::x86::layout::HighWindow;
-    use crate::x86::pio::{ClockNanos, GuestNanos, PioBus};
+    use crate::x86::pio::PioBus;
 
     /// What to boot.
     pub struct X86Config {
@@ -566,7 +566,7 @@ mod run {
         cfg.clock.unbind();
         #[cfg(hv_kvm_x86)]
         hv.use_clock(&cfg.clock);
-        let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::new(cfg.clock));
+        let time = hv.board_time(cfg.clock);
         // Power-off and reset reach the vCPUs, which exist only once the buses are built.
         let stop_to: Arc<OnceLock<Weak<Cpus>>> = Arc::default();
         let power = {
@@ -868,6 +868,55 @@ mod tests {
                     None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
                 }
             }
+        }
+
+        /// The counter behind the guest's TSC, moved by hand.
+        #[derive(Default)]
+        struct Counter(std::sync::atomic::AtomicU64);
+
+        impl emu_x86soft::Clock for Counter {
+            fn now(&self) -> Option<u64> {
+                Some(self.0.load(Ordering::SeqCst))
+            }
+        }
+
+        /// Linux compares the two about twice a second, and does without the TSC once they disagree by a fraction of a
+        /// millisecond (#4830).
+        #[test]
+        fn a_guest_sees_its_hpet_and_its_tsc_go_at_one_rate() {
+            use crate::hv::soft_x86::{Engine, Hypervisor as Soft};
+            // mov eax, 0xfed00000; mov dword [rax + 0x10], 1: the HPET counts.
+            let enable = [0xb8, 0, 0, 0xd0, 0xfe, 0xc7, 0x40, 0x10, 1, 0, 0, 0];
+            // mov ebx, [rax + 0xf0]; rdtsc; mov ecx, eax. Then for EBX and for ECX, its four bytes to COM1's console:
+            // mov dx, 0x3f8; mov eax, reg; (out dx, al; shr eax, 8) x 4
+            let read = [0xb8, 0, 0, 0xd0, 0xfe, 0x8b, 0x98, 0xf0, 0, 0, 0, 0x0f, 0x31, 0x89, 0xc1, 0x66, 0xba, 0xf8, 0x03];
+            let say = |mov: [u8; 2]| [&mov[..], &[0xee, 0xc1, 0xe8, 8].repeat(4)].concat();
+            // Waits for a 1 in COM1's scratch register: in al, dx; cmp al, 1; jne to the in
+            let wait = [&in8(COM1 + 7)[..], &[0x3c, 1, 0x75, 0xfb]].concat();
+            let look = [&read[..], &say([0x89, 0xd8]), &say([0x89, 0xc8]), &out8(COM1, b'\n')].concat();
+            let code = [&enable[..], &look, &wait, &look, &[0xf4, 0xeb, 0xfd]].concat();
+
+            let counter = Arc::new(Counter::default());
+            let soft = Soft::with_clock(1, Engine::Interpret, counter.clone());
+            let (running, console) = boot(Hypervisor::Soft(Arc::new(soft)), &code);
+            let word = || {
+                let bytes = [(); 4].map(|()| console.recv_timeout(Duration::from_secs(10)).expect("a byte"));
+                u64::from(u32::from_le_bytes(bytes))
+            };
+            let look = || {
+                let read = (word(), word());
+                assert_eq!(console.recv_timeout(Duration::from_secs(10)), Ok(b'\n'));
+                read
+            };
+            let before = look();
+            let hz = emu_x86soft::tsc_hz();
+            counter.0.fetch_add(hz / 2, Ordering::SeqCst);
+            running.uart.write(COM1 + 7, &[1]);
+            let after = look();
+            assert_eq!(after.1 - before.1, hz / 2, "the TSC counted half a second");
+            let off = (after.0 - before.0).abs_diff(50_000_000);
+            assert!(off <= 1, "and the HPET {off} ticks of 10 ns more or less");
+            running.stop(StopReason::Requested);
         }
     }
 
