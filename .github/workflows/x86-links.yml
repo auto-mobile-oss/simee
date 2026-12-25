@@ -1,0 +1,52 @@
+name: x86 links
+
+# Temporary, for work/x86-links-ways alone.
+on:
+  push:
+    branches: [work/x86-links-ways]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-links-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 40
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: lscpu | grep -E 'Model name|L1d|L2|L3'
+      - name: Tests
+        env:
+          EMU_X86DIFF_NEEDS_KVM: 1
+        run: cargo test --locked --no-fail-fast -p simee-emu-x86gen -p simee-emu-x86run -p simee-emu-x86soft -p simee-emu-x86diff --all-targets
+      - name: Guests, checked
+        if: ${{ !cancelled() }}
+        run: EMU_X86_CHECK=1 cargo test --locked --no-fail-fast -p simee-emu-x86soft --test guests
+      - name: Speed, by turns
+        if: ${{ !cancelled() }}
+        env:
+          A: a5424aee9
+          B: d5f54cb94
+        run: bash .github/x86-ways-speed.sh
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --all --check
+          mapfile -t p < <(cd crates && for c in emu-x86*; do printf -- '-p\nsimee-%s\n' "$c"; done)
+          cargo clippy --locked "${p[@]}" -p simee-emu-vmm --all-targets -- -D warnings
+      - name: Deliberate mistakes
+        if: ${{ !cancelled() }}
+        run: bash .github/x86-ways-mutants.sh
