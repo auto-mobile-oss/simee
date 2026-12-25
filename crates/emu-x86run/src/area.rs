@@ -537,6 +537,13 @@ impl Area {
     }
 
     pub(crate) fn note(&mut self, what: u64, a: u64, b: u64) {
+        if self.trace.is_none() {
+            return;
+        }
+        // The stubs fill it to its end and leave only with the next record.
+        if self.get(own::TRACE) == self.get(own::TRACE_END) {
+            self.trace_full();
+        }
         let n = self.traced();
         let Some(trace) = &mut self.trace else { return };
         trace.buffer[n] = [a, b | what << 60];
