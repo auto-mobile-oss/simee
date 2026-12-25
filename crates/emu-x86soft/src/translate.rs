@@ -27,12 +27,18 @@ const SOURCE: usize = 1024;
 const RETIRE_EVERY: u64 = 250;
 const RETIRE: usize = 500;
 
+/// A vCPU's area until it runs, and how others reach it.
+struct Slot {
+    area: Mutex<Option<Box<Area>>>,
+    remote: Remote,
+}
+
 /// The blocks of all vCPUs.
 pub(crate) struct Translator {
     pub cache: Cache,
     code: CodeMemory,
-    /// By vCPU: its area until it runs, and how others reach that.
-    areas: Box<[(Mutex<Option<Box<Area>>>, Remote)]>,
+    /// By vCPU.
+    areas: Box<[Slot]>,
     cpu: HostCpu,
     /// `EMU_X86_CHECK=1`.
     pub check: bool,
@@ -43,17 +49,17 @@ impl Translator {
         let code = CodeMemory::new(bytes)?;
         let check = std::env::var_os("EMU_X86_CHECK").is_some_and(|v| v == "1");
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
-        let area = |_| Area::new().map(|a| (a.remote(), a)).map(|(remote, a)| (Mutex::new(Some(Box::new(a))), remote));
+        let area = |_| Area::new().map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator { cache, code, areas: (0..cpus).map(area).collect::<Result<_, _>>()?, cpu: HostCpu::default(), check })
     }
 
     pub fn area(&self, cpu: usize) -> Remote {
-        self.areas[cpu].1.clone()
+        self.areas[cpu].remote.clone()
     }
 
     /// The vCPU's area, once.
     pub fn take_area(&self, cpu: usize) -> Option<Box<Area>> {
-        self.areas[cpu].0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.areas[cpu].area.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
@@ -75,10 +81,10 @@ impl Host for Code<'_> {
         self.translator.code.serialize();
     }
     fn forget(&self, cpu: usize) {
-        self.translator.areas[cpu].1.forget();
+        self.translator.areas[cpu].remote.forget();
     }
     fn clear_write_tags(&self, cpu: usize, frame: u64) {
-        self.translator.areas[cpu].1.clear_write_tags(frame);
+        self.translator.areas[cpu].remote.clear_write_tags(frame);
     }
     fn poke(&self, cpu: usize) {
         self.inner.mail[cpu].bell.request(request::POKE);

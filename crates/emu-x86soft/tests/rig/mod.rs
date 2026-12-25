@@ -131,14 +131,14 @@ impl Guest {
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
         let g = Guest { ram, ports, machine };
         g.ram.write(CODE, code).expect("in RAM");
-        for (at, value) in [(ROOT, ROOT + 0x1000 | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
+        for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);
         }
         for i in 0..512 {
-            g.word(TABLE + 8 * i, i << 12 | 7);
-            g.word(DEVICES + 8 * i, 0xc000_0000 + (i << 21) | 0x83);
+            g.word(TABLE + 8 * i, (i << 12) | 7);
+            g.word(DEVICES + 8 * i, (0xc000_0000 + (i << 21)) | 0x83);
             if i > 0 {
-                g.word(LARGE + 8 * i, i << 21 | 0x87);
+                g.word(LARGE + 8 * i, (i << 21) | 0x87);
             }
         }
         let tss = 0x0000_8900_0000_0067 | TSS << 16;

@@ -406,7 +406,10 @@ impl Env for Bus<'_> {
                 (Some(Ok(())), _) => return Ok(()),
                 (Some(Err(now)), _) => old = now,
                 // A device, which takes its reads and writes as they come.
-                (None, Some(new)) => return Ok(self.store(at, &new.to_le_bytes()[..size])),
+                (None, Some(new)) => {
+                    self.store(at, &new.to_le_bytes()[..size]);
+                    return Ok(());
+                }
                 (None, None) => return Ok(()),
             }
         }
