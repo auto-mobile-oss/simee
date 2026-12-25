@@ -20,7 +20,7 @@ const HOST_ABI: Option<&str> = if cfg!(soft) {
     None
 };
 const DEFAULT_TAG: &str = "google_apis";
-/// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
+/// The images this host boots: x86_64 Linux runs x86_64 images only.
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
