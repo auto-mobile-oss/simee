@@ -4,6 +4,8 @@
 //! The interpreter runs through this alone, on every host. Translated code has a TLB of its own in its area; the vCPU's
 //! loop takes the entries for that from here ([`Bus::translate`]) and passes on what [`Bus::flushes`] collected.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
@@ -12,7 +14,8 @@ use emu_x86interp::{By, Env, Flush};
 use emu_x86run::{Memory, Vector, aligned_pieces};
 use emu_x86walk::tlb::{current_pcid, usable};
 use emu_x86walk::{
-    Access, Cpu, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, fault_code, offset_mask, physical, walk,
+    ACCESSED, Access, Cpu, Cursor, DIRTY, FAULT_PRESENT, FAULT_RESERVED, Operation, Outcome, Page, Paging, Size, Step, allows,
+    entry_address, fault_code, is_canonical, offset_mask, physical, root, step, walk,
 };
 
 use crate::irq::{self, Irq, Mail, request};
@@ -137,6 +140,85 @@ impl Tlb {
     }
 }
 
+/// How many tables of the last level a vCPU has at hand, 2 MiB of addresses each.
+const TABLES: usize = 64;
+
+/// A table of the last level and the way there, as CPUs keep them too (SDM 5.10.3): the walk's upper levels are read again only after a
+/// flush, or another CR3.
+#[derive(Clone, Copy)]
+struct Table<'a> {
+    /// The linear address by 2 MiB.
+    number: u64,
+    /// [`Shortcuts::epoch`] when it was found.
+    epoch: u64,
+    at: Cursor,
+    words: &'a [AtomicU64; 512],
+}
+
+struct Shortcuts<'a> {
+    tables: Box<[Option<Table<'a>>]>,
+    /// Another number after each flush. Any flush drops all: `invlpg` too has to drop those of the whole PCID (SDM 5.10.4.1).
+    epoch: u64,
+    /// CR3, and what else decides which entries are good ones.
+    registers: (u64, bool, bool),
+}
+
+impl<'a> Shortcuts<'a> {
+    fn new() -> Shortcuts<'a> {
+        Shortcuts { tables: vec![None; TABLES].into(), epoch: 0, registers: (0, false, false) }
+    }
+
+    fn forget(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// What `walk` would find, without a write to any table. `None` when it is for that to say: a fault, a bit to set, a large page, or
+    /// tables that aren't in RAM.
+    fn find(&mut self, memory: &'a Memory, paging: &Paging, va: u64, access: Access) -> Option<Page> {
+        let registers = (paging.cr3, paging.la57, paging.no_execute);
+        if self.registers != registers {
+            self.registers = registers;
+            self.forget();
+        }
+        let (number, epoch) = (va >> 21, self.epoch);
+        let slot = &mut self.tables[number as usize % TABLES];
+        let table = match *slot {
+            Some(t) if t.number == number && t.epoch == epoch => t,
+            _ => {
+                let (at, words) = descend(memory, paging, va)?;
+                *slot.insert(Table { number, epoch, at, words })
+            }
+        };
+        let entry = table.words[(va >> 12) as usize % 512].load(Ordering::Acquire);
+        let needed = if access.kind == Operation::Write { ACCESSED | DIRTY } else { ACCESSED };
+        match step(paging, table.at, entry) {
+            Step::Page(page) if entry & needed == needed && allows(paging, page, access) => Some(page),
+            // A fault may only come from what is in memory now (SDM 5.10.4.1, page faults), so the walk begins at the root.
+            _ => {
+                *slot = None;
+                None
+            }
+        }
+    }
+}
+
+/// The table of the last level for `va`, when every entry on the way has its accessed bit.
+fn descend<'a>(memory: &'a Memory, paging: &Paging, va: u64) -> Option<(Cursor, &'a [AtomicU64; 512])> {
+    if !is_canonical(va, paging.la57) {
+        return None;
+    }
+    let mut at = root(paging);
+    while at.level > 1 {
+        let words = memory.words(at.table)?;
+        let entry = words[entry_address(at.table, at.level, va) as usize / 8 % 512].load(Ordering::Acquire);
+        at = match step(paging, at, entry) {
+            Step::Table(next) if entry & ACCESSED != 0 => next,
+            _ => return None,
+        };
+    }
+    Some((at, memory.words(at.table)?))
+}
+
 /// Memory for a page walk. The accessed and dirty bits it sets may be in a page that holds code, like any other store.
 struct Tables<'a, 'b> {
     memory: &'a Memory,
@@ -200,6 +282,7 @@ pub(crate) struct Bus<'a> {
     /// [`Irq::page`], or [`NOWHERE`]. Only a write of IA32_APIC_BASE moves it.
     apic: u64,
     walks_as: Cpu,
+    shortcuts: Shortcuts<'a>,
     /// The page of the last fetch.
     here: Option<Here>,
     /// Blocks that a walk took away, and that nobody has waited for yet: [`Bus::settle`].
@@ -233,6 +316,7 @@ impl<'a> Bus<'a> {
             offset: 0,
             unsupported: None,
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
+            shortcuts: Shortcuts::new(),
             here: None,
             unsettled: Vec::new(),
             walk_stored: false,
@@ -276,6 +360,11 @@ impl<'a> Bus<'a> {
             return Ok(Some(page));
         }
         self.counters.tlb_misses += 1;
+        if let Some(page) = self.shortcuts.find(self.memory, &paging, va, access) {
+            self.counters.walks += 1;
+            self.tlb.insert(va, pcid, page);
+            return Ok(Some(page));
+        }
         loop {
             self.counters.walks += 1;
             let mut tables = Tables { memory: self.memory, code: self.code, unsettled: &mut self.unsettled, stored: &mut self.walk_stored };
@@ -296,6 +385,18 @@ impl<'a> Bus<'a> {
                 Outcome::Again => continue,
             };
         }
+    }
+
+    /// [`Bus::page`] for the TLB of translated code, which has asked its own tables: the interpreter's TLB is left alone where a shortcut will do.
+    pub fn page_for_area(&mut self, s: &CpuState, va: u64, access: Access) -> Option<Page> {
+        if s.cr0 & cr0::PG != 0
+            && let Some(page) = self.shortcuts.find(self.memory, &self.paging(s), va, access)
+        {
+            self.counters.tlb_misses += 1;
+            self.counters.walks += 1;
+            return Some(page);
+        }
+        self.page(s, va, access).ok()?
     }
 
     /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed. `None` for the
@@ -625,6 +726,7 @@ impl Env for Bus<'_> {
             self.unsupported = Some("paging outside long mode");
         }
         self.tlb.flush(what);
+        self.shortcuts.forget();
         self.here = None;
         if self.code.is_some() && what != Flush::Nothing {
             self.flushes.push(what);

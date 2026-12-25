@@ -4,7 +4,7 @@
 //! something to look at again. Whatever this can't do, or isn't sure of, the interpreter does: it raises the guest's
 //! faults itself, so an exception is worked out in one place.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -121,6 +121,8 @@ struct Found<'a, 'b> {
     code: Code<'a>,
     inside: &'a Inside<'a>,
     bus: RefCell<&'a mut Bus<'b>>,
+    /// `Cache::removals` when the block it is in was still found.
+    removals: Cell<u64>,
 }
 
 impl Blocks for Found<'_, '_> {
@@ -137,7 +139,7 @@ impl Blocks for Found<'_, '_> {
         let mut bus = self.bus.borrow_mut();
         bus.walk_stored = false;
         let s = area.registers();
-        let Ok(Some(page)) = bus.page(s, va, access) else { return false };
+        let Some(page) = bus.page_for_area(s, va, access) else { return false };
         // This very block may be one of them.
         if bus.has_unsettled() {
             return false;
@@ -157,8 +159,16 @@ impl Blocks for Found<'_, '_> {
         }
         // The access, or the walk, may write to this block's own bytes. The cache takes the block away for that, but nobody
         // watches them any more if another vCPU had it forgotten before.
-        if (writable || bus.walk_stored) && !self.code.translator.cache.still_has(self.inside, host) {
-            return false;
+        if writable || bus.walk_stored {
+            let cache = &self.code.translator.cache;
+            // Before the question: it is about that moment or a later one.
+            let now = cache.removals();
+            if now != self.removals.get() {
+                if !cache.still_has(self.inside, host) {
+                    return false;
+                }
+                self.removals.set(now);
+            }
         }
         let filled = writable || access.kind != Operation::Write;
         bus.counters.entries += u64::from(filled);
@@ -181,6 +191,8 @@ pub(crate) struct Ahead {
     checked: HashMap<u32, u32>,
     /// Whose view the area has.
     pcid: Option<u16>,
+    /// `Cache::removals` before the last block was looked up.
+    removals: u64,
 }
 
 /// Whether blocks do all that this state asks for. They know nothing of a single step, breakpoints, RF, or an instruction
@@ -275,7 +287,7 @@ impl Vcpu<'_> {
         // What comes from now on sets a bit in the request word.
         area.hold_interrupt(self.bus.irq.may_have());
         let inside = self.bus.inside.take().expect("the loop goes in");
-        let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus) };
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus), removals: Cell::new(self.ahead.removals) };
         let left = area.run(&code.translator.code, &code.inner.memory, &found, block);
         self.bus.inside = Some(inside);
         self.bus.settle();
@@ -340,6 +352,7 @@ impl Vcpu<'_> {
     fn find(&mut self, code: Code<'_>, place: &Place, ask: bool) -> Result<Block, Option<Plain>> {
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
+        self.ahead.removals = cache.removals();
         if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
             return Ok(block);
         }
@@ -355,6 +368,7 @@ impl Vcpu<'_> {
             Made::NotNow => return Err(None),
         }
         // It went out for that, and what others did meanwhile may have taken the block away again.
+        self.ahead.removals = cache.removals();
         self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)).ok_or(None)
     }
 
@@ -441,7 +455,7 @@ mod tests {
         });
         let inside = cpu.bus.inside.take().expect("it went in");
         let Registers::Area(area) = &mut cpu.regs else { unreachable!("a translator has areas") };
-        let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus) };
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut cpu.bus), removals: Cell::new(cpu.ahead.removals) };
         let mut fill = |block, va, kind| found.fill(area, block, va, Access { kind, by: By::Supervisor });
 
         assert!(fill(mine, MINE + 0x800, Operation::Read));

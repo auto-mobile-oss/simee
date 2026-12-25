@@ -139,6 +139,14 @@ impl Memory {
         Some(done)
     }
 
+    /// The page of RAM at `frame`, by its words, for tables that are read often. `None` for mapped host memory too, which may go away.
+    pub fn words(&self, frame: u64) -> Option<&[AtomicU64; 512]> {
+        let at = self.ram.host_range(frame & !(PAGE - 1), PAGE as usize)?.as_ptr();
+        // SAFETY: a page of guest RAM, which stays where it is as long as `self`. `GuestRam` begins on a host page, so it is aligned. Everybody
+        // else uses it atomically or through a guest, as in `read`.
+        Some(unsafe { &*at.cast::<[AtomicU64; 512]>() })
+    }
+
     /// The 16 bytes at `at`, for a fetch, the first in the low bits. `None` over the end of a page, where `read` is for it.
     pub fn read_16(&self, at: u64) -> Option<u128> {
         if at % PAGE > PAGE - 16 {

@@ -451,6 +451,9 @@ fn a_host_offset_leads_back_to_the_guest_instruction() {
     assert_eq!([at, at + 59, at + 60, at - 1].map(|host| r.cache.block_at(&inside, host)), [id, id, None, None]);
     // It was found and is gone; its neighbor isn't.
     let other = r.entry(&key(1, 0));
+    let before = r.cache.removals();
+    let _ = r.cache.written(0x7000, !0, &r.m);
+    assert_eq!(r.cache.removals(), before, "nothing was made from there");
     assert_eq!([at, at + 59, other, other + 60].map(|host| r.cache.still_has(&inside, host)), [false, false, true, false]);
 }
 
