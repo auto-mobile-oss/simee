@@ -21,6 +21,7 @@ success-output = "immediate"
 whep-browser = { max-threads = 1 }
 compute = { max-threads = "num-cpus" }
 whpx = { max-threads = 1 }
+vcpus = { max-threads = 1 }
 device = { max-threads = 1 }
 
 [[profile.default.overrides]]
@@ -34,6 +35,15 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'package(simee-emu-whpx)'
 test-group = 'whpx'
+
+# simee's own x86-64 CPU runs each vCPU of a test's guest on a thread of its own, and those of these tests wait for each other
+# all the time. On top of each other, or of a full host, each such wait takes milliseconds: on a runner with four CPUs twenty
+# of them ran past 120 s (#5187). So one of these at a time, and it takes a thread's place for each CPU. (`alone()` in
+# tests/rig is a lock in one process, which does the same under `cargo test`.)
+[[profile.default.overrides]]
+filter = 'package(simee-emu-x86soft) & (binary(coherence) | binary(litmus) | binary(mmstress) | binary(smp))'
+test-group = 'vcpus'
+threads-required = "num-cpus"
 
 # The device tests (e2e, e2e_android and parity_backend) launch, terminate and press home on one
 # device's front app, and share its keyboard, screen lock and radios (#2946, #3177). `FRONT_APP` and
