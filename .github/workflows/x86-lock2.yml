@@ -59,7 +59,7 @@ jobs:
   # Weaker memory ordering than x86's, and Tear, which doesn't mind the CPU.
   arm:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,10 +73,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           scripts/tear.sh install
-          for t in x86-blocks x86-first-translation x86-grace x86-smp; do
+          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh test --test "$t" --runs 5000 --seed 1 --time 4m || rc=1
           done
-          for t in x86-blocks x86-first-translation x86-grace x86-smp; do
+          for t in x86-blocks x86-first-translation x86-retire x86-tag-inside x86-host-offset x86-grace x86-smp; do
             scripts/tear.sh plant --test "$t" --runs 1000 --seed 1 || rc=1
           done
           exit "${rc:-0}"

@@ -267,7 +267,8 @@ impl Index {
         }
     }
 
-    pub fn count(&self, region: usize) -> usize {
+    #[cfg(test)]
+    fn count(&self, region: usize) -> usize {
         self.regions[region].count.load(Relaxed) as usize
     }
 
@@ -470,7 +471,7 @@ mod tests {
                         told.fetch_add(1, Release);
                     }
                     // Another round is another region's, as far as the reader can tell.
-                    while told.load(Acquire) % 512 != 0 {
+                    while !told.load(Acquire).is_multiple_of(512) {
                         std::hint::spin_loop();
                     }
                 }

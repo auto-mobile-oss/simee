@@ -120,8 +120,8 @@ pub struct Frame {
     first: At,
     /// The value of [`Books::changes`] when a line of it was last written, or unmarked.
     pub changed: u64,
-    /// The value of [`Books::sweeps`] when [`Books::clear_out`] last took a block of it.
-    swept: u32,
+    /// The value of [`Books::orders`] when a block of it was last removed.
+    removed: u64,
 }
 
 /// A page with a number.
@@ -154,14 +154,17 @@ pub struct Books {
     /// 0 when they ran out.
     next_page: u32,
     pub evictions: u32,
-    sweeps: u32,
     /// How many blocks of the oldest region [`Books::clear_out`] is through with.
     cleared: usize,
     /// The region the last block went in.
     current: usize,
-    /// Blocks were removed, and the vCPUs haven't been told to forget them: a jump cache may still lead to one. No page loses a mark
-    /// meanwhile, so a store to their bytes comes to the cache.
-    pub unforgotten: bool,
+    /// How often the vCPUs were told to forget what had been removed ([`Books::told`]), plus 1.
+    orders: u64,
+    /// How many blocks [`Books::clear_out`] is through with since then.
+    pub untold: usize,
+    /// The pages they came from, and those of earlier ones, whose marks haven't been seen to. A page is there twice at times.
+    waiting: Vec<u64>,
+    told: Vec<u64>,
 }
 
 /// A hash for keys made of 64-bit words. A guest that makes them collide slows only itself down.
@@ -223,10 +226,12 @@ impl Books {
             linkable: BlockId(0),
             next_page: 1,
             evictions: 0,
-            sweeps: 0,
             cleared: 0,
             current: 0,
-            unforgotten: false,
+            orders: 1,
+            untold: 0,
+            waiting: Vec::new(),
+            told: Vec::new(),
         }
     }
 
@@ -287,7 +292,7 @@ impl Books {
     /// Marks a page of RAM as one with marked lines.
     pub fn frame(&mut self, frame: u64) -> &mut Frame {
         let changed = self.changes;
-        self.frames.entry(frame).or_insert(Frame { first: NONE, changed, swept: 0 })
+        self.frames.entry(frame).or_insert(Frame { first: NONE, changed, removed: 0 })
     }
 
     /// Whether every region's arrays can take another block with `exits` exits. They always can, unless exits overlap.
@@ -410,6 +415,7 @@ impl Books {
             Some(p) => self.block(p).next = r.next,
             None => self.frame(key.frame()).first = r.next,
         }
+        self.frame(key.frame()).removed = self.orders;
         if let Some(n) = r.next.get() {
             self.block(n).prev = r.prev;
         }
@@ -418,7 +424,6 @@ impl Books {
         }
         self.block(b).incoming = NONE;
         self.index.bury(b.region(), b.index());
-        self.unforgotten = true;
         gone
     }
 
@@ -442,9 +447,32 @@ impl Books {
         self.frame(frame).changed = self.changes;
     }
 
+    /// Whether a block of the page was removed, and the vCPUs haven't been told to forget it: a jump cache may still lead to it. The page
+    /// keeps its marks meanwhile, so that a store to the block's bytes comes to the cache.
+    pub fn owes(&self, frame: u64) -> bool {
+        self.frames.get(&frame).is_some_and(|f| f.removed == self.orders)
+    }
+
+    /// The vCPUs have been told to forget all that was removed.
+    pub fn told(&mut self) {
+        self.orders += 1;
+        self.untold = 0;
+        self.told.append(&mut self.waiting);
+    }
+
+    /// Up to `most` pages that lost blocks to [`Books::clear_out`], all of which the vCPUs were told of.
+    pub fn take_told(&mut self, most: usize) -> Vec<u64> {
+        self.told.split_off(self.told.len().saturating_sub(most))
+    }
+
     /// Whether a living block was translated from the page.
     pub fn has_blocks(&self, frame: u64) -> bool {
         self.frames.get(&frame).is_some_and(|f| f.first != NONE)
+    }
+
+    /// Whether the oldest region has no block left that lookups find, by [`Books::clear_out`].
+    pub fn is_cleared(&self) -> bool {
+        self.cleared == self.region[self.regions.oldest() as usize].blocks.len()
     }
 
     /// Whether the oldest region is the next to go: all hold code, and the last half of the newest is left.
@@ -455,12 +483,11 @@ impl Books {
             && last(self.current).is_some_and(|b| b.entry() + b.len() - self.current as u32 * size >= size / 2)
     }
 
-    /// Takes the next `most` blocks of the oldest region out of every list. How many; the pages of RAM they
-    /// came from go to `frames`. When everyone is `stopped`, the region's own code isn't patched: nobody runs it again.
-    pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host, frames: &mut Vec<u64>) -> usize {
+    /// Takes the next `most` blocks of the oldest region out of every list. How many. When everyone is `stopped`, the region's own
+    /// code isn't patched: nobody runs it again.
+    pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host) -> usize {
         let r = self.regions.oldest() as usize;
         let going = stopped.then_some(r);
-        self.sweeps = self.sweeps.wrapping_add(1);
         let from = self.cleared;
         self.cleared = self.region[r].blocks.len().min(from.saturating_add(most));
         for i in from..self.cleared {
@@ -468,13 +495,10 @@ impl Books {
             let b = self.indexed(At::new(r, i));
             let (key, alive) = (b.packed(), b.is_alive());
             if alive {
-                self.remove(table, At::new(r, i), going, host);
-                let sweeps = self.sweeps;
-                let frame = self.frame(key.frame());
-                if frame.swept != sweeps {
-                    frame.swept = sweeps;
-                    frames.push(key.frame());
+                if !self.owes(key.frame()) {
+                    self.waiting.push(key.frame());
                 }
+                self.remove(table, At::new(r, i), going, host);
             }
             for e in 0..usize::from(exits) {
                 let e = At::new(r, exits_at as usize + e);
@@ -487,6 +511,7 @@ impl Books {
                 }
             }
         }
+        self.untold += self.cleared - from;
         self.cleared - from
     }
 

@@ -115,18 +115,8 @@ pub struct Removed {
     gone: Vec<Range<u32>>,
 }
 
-/// How many blocks [`Cache::retire`] takes out, or pages it looks at, before it lets go of the lock.
-const SLICE: usize = 32;
-
-/// How far a [`Cache::retire`] is.
-#[derive(Debug, Default)]
-pub struct Retiring {
-    /// How many blocks it may still take out, and how many it has.
-    left: usize,
-    blocks: usize,
-    /// The pages of RAM they came from, whose marks haven't been seen to.
-    frames: Vec<u64>,
-}
+/// How many blocks [`Cache::retire`] takes out before the vCPUs are told, who then forget all of their jump caches.
+const TELL: usize = 500;
 
 /// Which blocks exist, where, and what links to what. Holds no code and touches none: [`Host`] does. Every
 /// method may be called from any thread.
@@ -336,8 +326,10 @@ impl Cache {
         // Refuses every translator that marked the page before now, whose bytes may be the old ones.
         books.change(frame);
         let gone = books.remove_lines(&self.table, frame, lines, host);
-        // Also when a slice of `retire` took this page's blocks out, and there is nothing left for this store to find.
-        self.forget_removed(&mut books, host);
+        // Also when `retire` took this page's blocks out before, and there is nothing left for this store to find.
+        if books.owes(frame) {
+            self.tell(&mut books, host);
+        }
         // Only now: a vCPU that stores to these lines and finds no mark goes on at once, and may run them.
         self.unmark(&mut books, frame, !lines);
         Removed { gone }
@@ -351,12 +343,15 @@ impl Cache {
         self.removals.fetch_add(1, Release);
     }
 
-    /// Before any mark is taken away: who then finds the page without marks has been told to forget its blocks.
-    fn forget_removed(&self, books: &mut Books, host: &dyn Host) {
-        if books.unforgotten {
-            self.make_forget(host);
-            books.unforgotten = false;
-        }
+    /// Has the vCPUs forget every block that was removed until now.
+    fn tell(&self, books: &mut Books, host: &dyn Host) {
+        self.make_forget(host);
+        books.told();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell_now(&self, host: &dyn Host) {
+        self.tell(&mut self.books(), host);
     }
 
     /// Another number after each time that blocks were forgotten. While it is the one from before a [`Cache::find`], a vCPU that ran
@@ -365,13 +360,13 @@ impl Cache {
         self.removals.load(Acquire)
     }
 
-    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. After
-    /// [`Cache::forget_removed`].
+    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. Who then
+    /// finds the page without marks has been told to forget its blocks.
     ///
     /// A mark may stay on a line whose blocks are gone while the page has others. It keeps nothing from the page that they don't,
     /// and the first store to the line takes it away.
     fn unmark(&self, books: &mut Books, frame: u64, lines: u64) {
-        debug_assert!(!books.unforgotten, "a vCPU may go on to a block of {frame:#x} that nobody watches any more");
+        debug_assert!(!books.owes(frame), "a vCPU may go on to a block of {frame:#x} that nobody watches any more");
         let used = books.has_blocks(frame);
         if !used {
             books.changes += 1;
@@ -406,45 +401,38 @@ impl Cache {
 
     /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
     /// many. Nobody has to stop for it, and what it did [`Cache::evict`] needn't do while everyone is stopped.
-    /// Meant for whoever published a block: say 500 at every 250th.
+    /// Meant for whoever published a block: say 32 at every 16th. That is one short hold of the lock at a time. Many in a row would keep the
+    /// others out as one long one does: who unlocks and locks again gets there before who has to wake up first.
     ///
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
     ///
-    /// Others get the lock after every [`SLICE`] blocks. The vCPUs are told once, when all are out. Until then the blocks' pages keep their
-    /// marks, and a store to one of them tells the vCPUs itself.
+    /// The vCPUs are told once for [`TELL`] blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
+    /// itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        let mut r = Retiring::new(most);
-        while !self.retire_slice(&mut r, SLICE, host) {}
-        r.blocks
+        self.retire_and_tell(most, TELL, host)
     }
 
-    /// One hold of the lock: takes up to `slice` blocks out, or the marks of so many pages. True when all is done.
-    pub(crate) fn retire_slice(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
+    fn retire_and_tell(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
         let mut books = self.books();
-        if r.left > 0 {
-            // Asked each time: an eviction in between has done the rest.
-            let slice = slice.min(r.left);
-            let blocks = if books.is_crowded() { books.clear_out(&self.table, slice, false, host, &mut r.frames) } else { 0 };
-            r.blocks += blocks;
-            r.left = if blocks < slice { 0 } else { r.left - blocks };
-            if r.left == 0 && !r.frames.is_empty() {
-                self.forget_removed(&mut books, host);
-            }
-        } else {
-            let frames = r.frames.split_off(r.frames.len().saturating_sub(slice));
-            self.unwatch(&mut books, &frames, host);
+        // Those from before, so that this hold does only so much of each.
+        self.unwatch(&mut books, most);
+        if !books.is_crowded() {
+            return 0;
         }
-        r.left == 0 && r.frames.is_empty()
+        let blocks = books.clear_out(&self.table, most, false, host);
+        if books.untold >= tell || books.untold > 0 && books.is_cleared() {
+            self.tell(&mut books, host);
+        }
+        blocks
     }
 
-    /// Blocks of these pages were removed. Takes the marks of those that have none left.
-    fn unwatch(&self, books: &mut Books, frames: &[u64], host: &dyn Host) {
-        self.forget_removed(books, host);
-        for &frame in frames {
-            // It is here twice when two slices found a block of it, and somebody may have taken its marks since.
-            if books.frames.contains_key(&frame) && !books.has_blocks(frame) {
+    /// Sees to up to `most` pages whose blocks were retired: takes the marks of those that have none left.
+    fn unwatch(&self, books: &mut Books, most: usize) {
+        for frame in books.take_told(most) {
+            // Another block of it may have been retired since, and then it comes again.
+            if books.frames.contains_key(&frame) && !books.has_blocks(frame) && !books.owes(frame) {
                 self.unmark(books, frame, 0);
             }
         }
@@ -465,11 +453,10 @@ impl Cache {
         if books.evictions != seen.0 {
             return Removed { gone: Vec::new() };
         }
-        let mut frames = Vec::new();
-        books.clear_out(&self.table, usize::MAX, true, host, &mut frames);
+        books.clear_out(&self.table, usize::MAX, true, host);
         // Whoever enters next forgets its tables, though none of these blocks may have been found any more.
-        books.unforgotten = true;
-        self.unwatch(&mut books, &frames, host);
+        self.tell(&mut books, host);
+        self.unwatch(&mut books, usize::MAX);
         let start = books.empty_oldest() * books.regions.region_size();
         Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect() }
     }
@@ -508,27 +495,20 @@ impl Cache {
 /// What the Tear models take apart, and the bugs they plant.
 #[cfg(feature = "tear")]
 impl Cache {
-    /// One hold of the lock of a [`Cache::retire`], with slices of `slice` blocks or pages. True when all is done.
-    pub fn retire_step(&self, r: &mut Retiring, slice: usize, host: &dyn Host) -> bool {
-        self.retire_slice(r, slice, host)
+    /// [`Cache::retire`], but the vCPUs are told once for `tell` blocks.
+    pub fn retire_some(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
+        self.retire_and_tell(most, tell, host)
     }
 
-    /// The bug `slice-without-order`, after a slice: nobody knows any more that vCPUs haven't been told of its blocks.
-    pub fn lose_unforgotten(&self) {
-        self.books().unforgotten = false;
+    /// The bug `slice-without-order`, after a retirement: nobody knows any more that vCPUs haven't been told of its blocks.
+    pub fn lose_untold(&self) {
+        self.books().told();
     }
 
     /// The bug `alive-after-unmark`: blocks that are removed from here on stay alive for [`Cache::still_has`], until this is called again
     /// with false.
     pub fn bury_late(&self, late: bool) {
         self.index.bury_late(late);
-    }
-}
-
-impl Retiring {
-    /// To take out up to `most` blocks.
-    pub fn new(most: usize) -> Retiring {
-        Retiring { left: most, ..Retiring::default() }
     }
 }
 

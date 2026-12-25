@@ -36,7 +36,7 @@ pub mod reads;
 
 use emu_x86cache::{
     Block, BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused,
-    Retiring, Settling, Source, Waiting,
+    Settling, Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
@@ -146,10 +146,10 @@ pub enum Act {
     Retire {
         n: usize,
     },
-    /// vCPU `v` begins to do that a block at a time, and then a page at a time.
-    Slices {
+    /// vCPU `v` does that to one block, and the vCPUs are told of it if there are `tell` by now.
+    Slice {
         v: usize,
-        n: usize,
+        tell: usize,
     },
     /// The block it is in stores to `page`, misses, and gets a write tag if it can have one.
     Write {
@@ -284,6 +284,7 @@ impl Code for Memory {
             self.truth.look(true);
         }
         self.forget[cpu].set(true);
+        self.truth.untold.set(false);
     }
 
     fn clear_write_tags(&self, cpu: usize, frame: u64) {
@@ -306,8 +307,6 @@ enum Doing {
     Removing(Waiting<'static>, usize, u64),
     /// To evict. With the evictions there had been when it was refused a place, and the model's count of them then.
     Claiming(Claim<'static>, Option<(Evictions, u32)>),
-    /// Blocks go in slices.
-    Retiring(Retiring),
 }
 
 /// How far it is with its answer to a request.
@@ -483,7 +482,7 @@ impl Machine {
             | Act::Check { v, .. }
             | Act::Land { v }
             | Act::Evict { v }
-            | Act::Slices { v, .. }
+            | Act::Slice { v, .. }
             | Act::Write { v, .. }
             | Act::Walk { v, .. }
             | Act::Ask { v } => v,
@@ -532,8 +531,8 @@ impl Machine {
                 self.cpus[v].doing = Doing::Claiming(self.grace.start_claim(Some(v)), None);
                 Ok(())
             }
-            Act::Slices { n, .. } if outside => {
-                self.begin_retiring(v, n);
+            Act::Slice { tell, .. } if outside => {
+                self.retire_one(v, tell);
                 Ok(())
             }
             Act::Step { .. } => self.step(v),
@@ -668,7 +667,6 @@ impl Machine {
                     Err(claim) => Doing::Claiming(claim, full),
                 }
             }
-            Doing::Retiring(r) => self.retire_step(v, r),
             other => other,
         };
         Ok(())
@@ -769,7 +767,6 @@ impl Host for MachineHost {
             Doing::Generated(l, _, _, value) => format!("generated line {l} from store {value}"),
             Doing::Removing(_, l, value) => format!("waiting after store {value} to line {l}"),
             Doing::Claiming(..) => "claiming".to_string(),
-            Doing::Retiring(r) => format!("{r:?}"),
         };
         let blocks: Vec<_> = m.memory.images.borrow().iter().filter_map(|(e, i)| i.of.map(|of| (*e, of, i.goes))).collect();
         Some(json!({ "cpus": m.cpus.iter().map(doing).collect::<Vec<_>>(), "blocks": blocks, "ram": m.ram, "settled": m.settled }))
@@ -872,8 +869,7 @@ impl BlocksTest {
                         add(1 + 5 * first, Act::Check { v, line });
                     }
                 }
-                // What comes between two slices, and between a removal and its vCPU's next step, is what two of the tests are about.
-                Doing::Retiring(_) if focus == Some(reads::Focus::Retire) => add(2, Act::Step { v }),
+                // What comes between a retirement and its order, and between a removal and its vCPU's next step, is what two of the tests are about.
                 Doing::Removing(..) if focus == Some(reads::Focus::TagInside) => add(4, Act::Step { v }),
                 _ => add(12, Act::Step { v }),
             }
@@ -882,7 +878,7 @@ impl BlocksTest {
             add(blocks, Act::Fill { n });
         }
         for n in [1, 9] {
-            // Where slices are to do it, this leaves them nothing.
+            // Where `Slice` is to do it, this leaves it nothing.
             add(if focus == Some(reads::Focus::Retire) { 0 } else { blocks }, Act::Retire { n });
         }
         // The bugs of the two tests without a focus are about other steps, and more kinds of them only make the bugs rarer.
