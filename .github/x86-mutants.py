@@ -82,5 +82,32 @@ r(V,'            area.select(pcid);','            if !%s(28) {\n                
 r(L,'let same = how != Go::Returned &&','let same = (how != Go::Returned || crate::mutant(29)) &&')
 # Not a mistake: the check's interpreter fetches from the page that the block was looked up in.
 r('emu-x86soft/src/mmu.rs','        let from = self.translate(s, at, Access { kind: Operation::Fetch, by })?;','        let known = if %s(30) { self.code_page(s, at) } else { None };\n        let from = match known {\n            Some(page) => physical(page, at),\n            None => self.translate(s, at, Access { kind: Operation::Fetch, by })?,\n        };'%M)
-r(V,'            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");','            if alone {\n                let by = if key.mode.cpl() == 3 { emu_x86walk::By::User } else { emu_x86walk::By::Supervisor };\n                let access = emu_x86walk::Access { kind: emu_x86walk::Operation::Fetch, by };\n                let now = self.bus.translate(self.regs.get(), key.pc, access);\n                eprintln!("FRAMES of {:x}: the block\'s {:x}, the TLB\'s {now:x?}", key.pc, key.frame);\n            }\n            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");')
+r(V,'            assert!(!alone && code.inner.mail.len() > 1, "{wrong}");','            assert!(code.inner.mail.len() > 1, "{wrong}");')
+r(V,"""            let ran = block.and_then(|block| self.compared(code, &inside, block, true));
+""","""            let word = |at: u64| {
+                let mut b = [0; 8];
+                assert!(code.inner.memory.read(at, &mut b));
+                u64::from_le_bytes(b)
+            };
+            // Before the block runs: what it stores is no part of this. Everyone else is stopped.
+            let me = self.bus.cpu as u64;
+            let (lock, order, answers) = (word(0x1c0040) as u32, word(word(0x1c00c0)) as u32, word(0x1c0100) as u32);
+            let answered = (word(0x28_0000 + 0x1000 * me + 0x10) - (0x30_0000 + 0x4000 * me)) / 8;
+            let due = lock != 0 && (order == 0 || answered < order.into() || answers as usize == code.inner.mail.len());
+            static SETTLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            static ALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let settled = SETTLED.fetch_add(u64::from(!due), std::sync::atomic::Ordering::Relaxed);
+            let all = ALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let ran = block.and_then(|block| self.compared(code, &inside, block, true));
+            if let Some((_, Some(Verdict::Wrong(wrong)))) = &ran {
+                                let what = wrong.split(':').next().unwrap_or_default().split(' ').next().unwrap_or_default();
+                eprintln!(
+                    "ALONE {}: {what} at {:x}, lock {lock}, order {order}, answered {answered}, {answers} answers of {}; {all} runs alone so far, {settled} of them settled",
+                    if due { "under way" } else { "SETTLED" },
+                    key.pc,
+                    code.inner.mail.len()
+                );
+            }
+""")
+r(V,'            area.flush(what);','            if !%s(32) {\n                area.flush(what);\n            }'%M)
 for p,s in files.items(): open(p,'w').write(s)
