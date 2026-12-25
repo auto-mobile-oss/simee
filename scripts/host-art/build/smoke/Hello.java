@@ -45,6 +45,31 @@ public class Hello {
       System.gc();
     }
     System.out.println("large arrays " + (stale == 0 ? "ok" : "WRONG: " + stale + " bytes not zero"));
+    // The security providers: conscrypt's native code for the digest and the random numbers,
+    // Bouncy Castle for the key store Android defaults to.
+    String sha = String.format("%064x", new java.math.BigInteger(1, java.security.MessageDigest.getInstance("SHA-256").digest(text)));
+    java.security.KeyStore keys = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+    keys.load(null);
+    boolean random = !java.util.UUID.randomUUID().equals(java.util.UUID.randomUUID());
+    java.nio.file.Files.delete(java.nio.file.Files.createTempDirectory("smoke"));
+    System.out.println("security " + (sha.equals("c41293fa608bc1dd0134c73bbb4c97aaf2ef43b3c4ad582fd33423b646f6617f") && random && keys.size() == 0 ? "ok" : "WRONG: " + sha + " " + random));
+    // Flags and errno values go to the C library as numbers, which macOS has its own of (java.py).
+    java.nio.file.Path file = java.nio.file.Files.createTempDirectory("smoke").resolve("new");
+    java.nio.file.Files.newByteChannel(file, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE).close();
+    java.nio.file.Files.delete(file);
+    java.nio.file.Files.delete(file.getParent());
+    String read = "";
+    try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+        java.net.Socket client = new java.net.Socket("127.0.0.1", server.getLocalPort());
+        java.net.Socket peer = server.accept()) {
+      peer.getOutputStream().write(7);
+      client.setSoTimeout(100);
+      read += client.getInputStream().read();
+      client.getInputStream().read();
+    } catch (java.net.SocketTimeoutException e) {
+      read += " then a timeout";
+    }
+    System.out.println("files and sockets " + (read.equals("7 then a timeout") ? "ok" : "WRONG: " + read));
     // A thread's CPU time grows with work and not with sleep.
     long c0 = cpu();
     t0 = System.nanoTime();

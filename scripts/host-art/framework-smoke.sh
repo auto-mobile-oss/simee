@@ -6,7 +6,7 @@
 #
 # <host-art-dir>   an unpacked host ART (docs/research/host-art.md section 2), whose path must
 #                  contain /host/, or the out dir of scripts/host-art/build/build.sh (its own
-#                  core-all.jar, then the image's bouncycastle, apache-xml and conscrypt).
+#                  core-all.jar, then the image's apache-xml).
 # <framework-dir>  scripts/host-art/extract-framework.sh's output for the image.
 # <android.jar>    any jar with the image's API level's android.* classes, to compile the probe
 #                  (the SDK's platforms/android-36/android.jar, or Robolectric's android-all).
