@@ -1283,6 +1283,14 @@ impl Device {
         device_call!(self, "set location", setLocationWithLatitude: latitude, andLongitude: longitude)
     }
 
+    /// Takes the simulated location away (`simctl location clear`).
+    pub fn clear_location(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(clearSimulatedLocationWithError:))?;
+        // SAFETY: the method exists (checked) and takes NSError**, returning BOOL.
+        let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*self.obj, clearSimulatedLocationWithError: _] };
+        done.map_err(|e| rt::service_error("clear location", &e))
+    }
+
     /// Grants or revokes a privacy permission (`all`, `photos`, `camera`, ...) for an app.
     pub fn set_privacy(&self, service: &str, bundle_id: &str, granted: bool) -> Result<()> {
         device_call!(self, "set privacy", setPrivacyAccessForService: &*rt::nsstring(service), bundleID: &*rt::nsstring(bundle_id), granted: granted)
