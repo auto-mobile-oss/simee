@@ -160,6 +160,33 @@ static void test_reload_and_effective(void) {
     set_conf("");
 }
 
+/// Lines for one app reach its process and its extensions', and no other's (#4969).
+static void test_app(void) {
+    const char *conf = "app com.example.app offline=1\napp com.example.app rule 10.0.0.0/8 latency_ms=5\n"
+                       "app com.example.app fail dns fail.test 0 0 9\n";
+    const char *own[] = {"UIKitApplication:com.example.app[1234][rb-legacy]", "com.example.app.widget", "UIKitApplication:com.example.app"};
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
+        setenv("XPC_SERVICE_NAME", own[i], 1);
+        set_conf(conf);
+        CHECK(effective(0).offline == 1 && effective(1).latency_ms == 5 && atomic_load(&g_fail_kind) == FAIL_DNS);
+        set_conf("");
+    }
+    const char *others[] = {"UIKitApplication:com.example.app2[1][rb-legacy]", "UIKitApplication:com.example.app.beta[1][rb-legacy]",
+                            "UIKitApplication:com.example[1][rb-legacy]", "com.example.application", "com.apple.WebKit.Networking", "0", ""};
+    for (size_t i = 0; i < sizeof others / sizeof *others; i++) {
+        setenv("XPC_SERVICE_NAME", others[i], 1);
+        set_conf(conf);
+        CHECK(effective(0).offline == 0 && atomic_load(&g_nrules_hint) == 0 && atomic_load(&g_fail_kind) == FAIL_NONE);
+        set_conf("");
+    }
+    unsetenv("XPC_SERVICE_NAME");
+    set_conf(conf);
+    CHECK(effective(0).offline == 0);
+    set_conf("app com.example.app\napp\n"); // malformed
+    CHECK(effective(0).offline == 0);
+    set_conf("");
+}
+
 static void test_fail(void) {
     char hits[320];
     snprintf(hits, sizeof hits, "%s.hits", conf_path);
@@ -996,6 +1023,7 @@ int main(int argc, char **argv) {
         test_parse();
         test_reload_and_effective();
         test_fail();
+        test_app();
         test_match();
         test_fd_state();
         test_datagram_gate_and_cache();
