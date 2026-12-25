@@ -258,6 +258,8 @@ pub struct Unit {
     /// Where links from another page arrive, an offset in `code`: it compares the number of the block's own page
     /// with the vCPU's current one, and goes on to the block's start. `None`: only its own page links to it.
     pub outer: Option<u32>,
+    /// Where the block itself starts, an offset in `code`: behind the compare of `outer`, which goes on there without a jump.
+    pub start: u32,
 }
 
 /// A place the block goes on from, unlinked until the cache patches it.
@@ -337,6 +339,8 @@ pub fn generate_counting(
         found_only_host: true,
         worked_out: true,
     };
+    out.outer = page.map(|number| g.outer(number));
+    out.start = g.asm.here();
     g.tally_block(&block);
     g.tally_entry();
     let mut ended = false;
@@ -363,10 +367,7 @@ pub fn generate_counting(
         g.fall_through(key.pc.wrapping_add(g.guest.into()));
     }
     g.counts.hot += u64::from(g.asm.here());
-    g.mode = key.mode;
-    let outer = page.map(|number| g.outer(number));
     g.finish();
-    out.outer = outer;
     Ok(())
 }
 

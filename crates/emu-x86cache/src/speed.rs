@@ -37,7 +37,7 @@ fn unit(next: u64) -> Unit {
     let kind = if next.is_multiple_of(20) { ExitKind::OtherPage } else { ExitKind::SamePage };
     let exits = vec![Exit { at: 8, kind, target: key(next).pc }, Exit { at: 16, kind: ExitKind::Indirect, target: 0 }];
     let points = (0..10).map(|i| Point { host: i * 12, guest: i as u16 * 4, flags: FlagsAt::Host }).collect();
-    Unit { code, source_len: 40, exits, points, outer: Some(0) }
+    Unit { code, source_len: 40, exits, points, outer: Some(0), start: 0 }
 }
 
 fn per(what: &str, n: u64, started: Instant) {

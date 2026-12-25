@@ -199,7 +199,7 @@ impl Cache {
         let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
         let mut exits = exits(unit).ok_or(Refused::Broken)?;
         let points = points(unit).ok_or(Refused::Broken)?;
-        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
+        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len) && unit.start < len;
         if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
             return Err(Refused::Broken);
         }
@@ -228,7 +228,8 @@ impl Cache {
             e.stub += entry;
         }
         let outer = unit.outer.map(|o| entry + o);
-        let id = books.add(&New { key: packed, entry, len, outer, source_len: unit.source_len, exits: &exits, points: &points });
+        let start = entry + unit.start;
+        let id = books.add(&New { key: packed, entry, len, outer, start, source_len: unit.source_len, exits: &exits, points: &points });
         host.write(entry, &unit.code);
         // A CPU that ran the code that was here may still have some of it, fetched ahead. After new code is stored, and before a CPU
         // runs it, that CPU has to serialize (SDM volume 3A, "Handling Self- and Cross-Modifying Code"). `evict` did so too, but
@@ -237,7 +238,7 @@ impl Cache {
             host.serialize();
         }
         // Release: who finds the block finds its code.
-        books.publish(&self.table, packed, id, entry);
+        books.publish(&self.table, packed, id, start);
         Ok(id)
     }
 

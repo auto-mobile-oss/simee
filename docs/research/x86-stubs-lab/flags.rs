@@ -151,6 +151,7 @@ mod lab {
     dead!(dead_xmm, save_xmm!(), table!());
     dead!(dead_pushf, save_pushf!(), table!());
     dead!(dead_result, "mov gs:[0x810], rdx\n", table!());
+    dead!(dead_name, "mov dword ptr gs:[0x818], 12345\n", table!());
     dead!(dead_carry, "setc byte ptr gs:[0x808]\n", table!());
     dead!(dead_rows, "", rows!());
     dead!(dead_columns, "", columns!());
@@ -180,6 +181,7 @@ mod lab {
     live!(live_save, save!(), table!(), restore!());
     live!(live_bytes, save_bytes!(), table!(), restore!());
     live!(live_bytes_both, save_bytes!(), table!(), restore_bytes!());
+    live!(live_twice, concat!(save!(), restore!(), save!()), table!(), restore!());
     live!(live_xmm, save_xmm!(), table!(), restore_xmm!());
     live!(live_zero, "setz byte ptr gs:[0x808]\n", table!(), "cmp byte ptr gs:[0x808], 1\n");
     live!(live_again, "", table!(), "test rdx, rdx\n");
@@ -330,6 +332,7 @@ mod lab {
             ("save to xmm16, check", wide, dead_xmm),
             ("pushfq and pop, check", true, dead_pushf),
             ("store the result, check", true, dead_result),
+            ("store a constant, as a block could to say what gives its flags, check", true, dead_name),
             ("store CF alone, check", true, dead_carry),
             ("check without flags, pext, rows", bmi2, dead_rows),
             ("check without flags, pext, columns", bmi2, dead_columns),
@@ -349,6 +352,7 @@ mod lab {
             ("save now, check, sahf", true, live_save),
             ("save as two bytes, check, sahf", true, live_bytes),
             ("save as two bytes, check, back as two bytes", true, live_bytes_both),
+            ("save now, sahf at a block's end, save again in the next, check, sahf", true, live_twice),
             ("save to xmm16, check, sahf", wide, live_xmm),
             ("setz to memory, check, cmp", true, live_zero),
             ("check, test of the result", true, live_again),

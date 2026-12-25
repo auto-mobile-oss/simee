@@ -95,6 +95,8 @@ pub(crate) enum Cold {
     Away(u32, u64),
     /// Where the `call` whose displacement is at this offset goes, for an address in [`SCRATCH2`].
     Indirect(u32),
+    /// The outer entry found another page's number. `at` is as for a poll, and guest rcx is in [`SCRATCH2`].
+    Outer(u32),
 }
 
 /// A [`Cold`] path with what holds where it leaves the block's own code.
@@ -154,6 +156,10 @@ impl Gen<'_> {
                 Cold::String { at, on, moves, size } => {
                     self.asm.land(at);
                     self.string_again(on, moves, size);
+                }
+                Cold::Outer(at) => {
+                    self.asm.land(at);
+                    self.arrived_wrong();
                 }
                 Cold::Indirect(at) => {
                     self.asm.land(at);

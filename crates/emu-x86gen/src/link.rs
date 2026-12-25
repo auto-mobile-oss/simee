@@ -139,27 +139,42 @@ impl Gen<'_> {
         self.exit(Go::Returned, next);
     }
 
-    /// The entry for links from other pages: goes on to the block if its page, `number`, is the one this process
-    /// has here. Returns its offset.
+    /// The entry for links from other pages: goes on to the block, which comes right behind, if its page, `number`, is the one this
+    /// process has here. Returns its offset. The block starts at a multiple of 16.
     pub fn outer(&mut self, number: u32) -> u32 {
-        given(&self.asm);
+        let from = self.asm.here();
+        self.arrive(number);
+        let len = self.asm.here() - from;
+        self.asm.code.truncate(from as usize);
+        self.cold.clear();
+        for _ in 0..len.wrapping_neg() % 16 {
+            self.asm.bytes(&[0x90]);
+        }
         let at = self.asm.here();
+        self.arrive(number);
+        at
+    }
+
+    fn arrive(&mut self, number: u32) {
+        given(&self.asm);
         let table = if self.key.mode.cpl() == 3 { area::USER_PAGES } else { area::KERNEL_PAGES };
         self.tally(Tally::Outer, 1);
         self.tally_outer();
         self.asm.mov(SCRATCH2, RCX);
         self.asm.load(RCX, Rm::area(table + area::page_offset(self.key.pc)), 4);
         self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: number.wrapping_neg() as i32 }, 4);
-        self.asm.bytes(&[0xe3, 0]);
-        let same = self.asm.here() - 1;
+        // jrcxz past the jump
+        self.asm.bytes(&[0xe3, 5, 0xe9, 0, 0, 0, 0]);
+        self.out_of_line(Cold::Outer(self.asm.here() - 4));
+        self.asm.mov(RCX, SCRATCH2);
+    }
+
+    /// Another page is here now.
+    pub fn arrived_wrong(&mut self) {
         self.asm.mov(RCX, SCRATCH2);
         self.tally(Tally::OuterWrong, 1);
         self.asm.constant(SCRATCH2, self.key.pc);
         self.indirect();
-        self.asm.land_short(same);
-        self.asm.mov(RCX, SCRATCH2);
-        self.asm.jmp_back(0);
-        at
     }
 }
 

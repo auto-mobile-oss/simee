@@ -92,7 +92,7 @@ fn unit(words: u32, tag: u32, source_len: u16, exits: &[(ExitKind, u64)]) -> Uni
     let exits = exits.collect();
     let point = |host, guest| Point { host, guest, flags: FlagsAt::Host };
     let points = vec![point(0, 0), point(8, 3)];
-    Unit { code: code.into_iter().flat_map(u32::to_le_bytes).collect(), source_len, exits, points, outer: Some(4) }
+    Unit { code: code.into_iter().flat_map(u32::to_le_bytes).collect(), source_len, exits, points, outer: Some(4), start: 0 }
 }
 
 struct Rig {

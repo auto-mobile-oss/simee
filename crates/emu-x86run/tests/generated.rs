@@ -373,9 +373,10 @@ impl Cpu {
         self.next += (unit.code.len() as u32).next_multiple_of(16);
         self.code.write(start, &unit.code);
         let mut blocks = self.table.0.lock().expect("the blocks");
+        let entry = start + unit.start;
         blocks.push(Entered { start, key, unit });
         self.seen.blocks += 1;
-        Some(Block { id: BlockId(blocks.len() as u32 - 1), entry: start })
+        Some(Block { id: BlockId(blocks.len() as u32 - 1), entry })
     }
 
     /// Points an exit at a block, as the cache would.
@@ -384,7 +385,7 @@ impl Cpu {
         let (a, b) = (&blocks[from.0 as usize], &blocks[to.id.0 as usize]);
         let e = a.unit.exits[usize::from(exit)];
         assert_eq!(e.target, b.key.pc);
-        let to = if e.kind == ExitKind::OtherPage { b.start + b.unit.outer.expect("an outer entry") } else { b.start };
+        let to = if e.kind == ExitKind::OtherPage { b.start + b.unit.outer.expect("an outer entry") } else { b.start + b.unit.start };
         self.code.patch(Patch { at: a.start + e.at, to });
         self.seen.linked += 1;
     }
