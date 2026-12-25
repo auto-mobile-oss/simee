@@ -216,6 +216,16 @@ fn reap_when_done(mut child: std::process::Child) {
 /// How often a shutdown checks whether the emulator has gone.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
 
+/// Ends a connection from any thread: shuts the socket and wakes whoever is blocked reading it, through
+/// this clone or another. On unix `shutdown` does both; on Windows it leaves a blocked read waiting
+/// until the peer closes (#5045).
+pub(crate) fn end_connection(sock: &std::net::TcpStream) {
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+    // Fails when nothing was waiting. After the shutdown, so a read that starts now ends at once.
+    #[cfg(windows)]
+    let _ = sim_winpipe::cancel_socket_io(std::os::windows::io::AsSocket::as_socket(sock));
+}
+
 /// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
 fn ctrl_break(pid: u32) -> bool {
     #[cfg(windows)]

@@ -113,7 +113,8 @@
       "librustc_demangle_static",
       "heapprofd_client_api",
       "libstatssocket",
-      "libstatspull"
+      "libstatspull",
+      "libcrypto"
     ],
     "darwin": [
       "libunwindstack",
@@ -162,6 +163,15 @@
   "no_reexport": [
     "libicu"
   ],
+  "drop_whole_static": {
+    "libicu": {
+      "darwin": [
+        "libicuuc",
+        "libicui18n",
+        "libicuuc_stubdata"
+      ]
+    }
+  },
   "extra_cflags": {
     "libart-runtime": [
       "-include",
@@ -191,6 +201,16 @@
     ]
   },
   "extra_props": {
+    "libssl": {
+      "static_libs": [
+        "libcrypto_static"
+      ]
+    },
+    "libjavacrypto": {
+      "static_libs": [
+        "libcrypto_static"
+      ]
+    },
     "libart": {
       "shared_libs": [
         "libart-disassembler"

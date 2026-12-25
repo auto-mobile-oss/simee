@@ -1,4 +1,4 @@
-//! What an `act`, `tap` or `swipe` does around the gesture (#4465, #4471; iOS #4560), asked for by
+//! What an `act`, `tap`, `swipe` or other input does around the gesture (#4465, #4471; iOS #4560), asked for by
 //! optional parameters and left out of the call when none is given:
 //!
 //! - `wait_settled` (#4465, `act` and `tap`; AutoMobile settles after taps, not swipes): after the
@@ -22,7 +22,8 @@
 //!   its timeout (#4657). The result says `retry {judged, retried, error?}`. A node action is never
 //!   sent twice (it may have run) and a swipe is not idempotent, so `act` and `swipe` refuse it.
 //! - `system_alerts` (#4471): a mode (`off`, `report`, `allow`, `deny`, `allow_once`) for this call,
-//!   over the device's `system_alert_policy`, which applies without the parameter. The policy
+//!   over the device's `system_alert_policy`, which applies without the parameter. Every method of
+//!   [`METHODS`] takes it: `type`, `key`, `button` and the drags and pinches too (#4785). The policy
 //!   answers an alert showing before the gesture (so it reaches the app) and one the gesture raised
 //!   (after the wait), 3 at most each time, through `system_alert`'s own detection and press
 //!   (`sim_core::alert_policy`). The result says `system_alerts {mode, before, after}`.
@@ -64,7 +65,9 @@ use crate::observe::{Automation, HELD, Reader, code, coded};
 use crate::params::str_param;
 
 /// The methods that take the parameters.
-pub(crate) const METHODS: &[&str] = &["act", "tap", "swipe"];
+/// `system_alerts` is on all of them, as AutoMobile's gate is around every tool that touches the
+/// screen (#4785); the rest are on the ones each names, and a method's row says which it takes.
+pub(crate) const METHODS: &[&str] = &["act", "tap", "swipe", "type", "key", "button", "drag_and_drop", "drag_path", "pinch", "multi_touch"];
 /// The parameters.
 pub(crate) const PARAMS: [&str; 4] = ["wait_settled", "retry_if_no_change", "system_alerts", "frame"];
 

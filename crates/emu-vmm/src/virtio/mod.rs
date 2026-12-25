@@ -1,6 +1,8 @@
 //! virtio devices, served over the MMIO transport (arm64) or the PCI transport (x86).
 pub mod balloon;
 pub mod blk;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub mod blob_window;
 pub mod console;
 pub mod deferred;
 mod doorbell;

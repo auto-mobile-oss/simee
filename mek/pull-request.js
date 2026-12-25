@@ -1,27 +1,17 @@
 // What mek (tinkworks/mek) checks on a pull request to simee, beside ci.yml (tinkworks/mek#158).
-// simee hands mek one ci.yml job at a time (tinkworks/mek#161), and `ci-ok` stays the required check:
-// it takes `mek / lockRules` for the lock-rules job and `mek / ondevice-android` for the `ondevice-android` job
-// (scripts/ci/mek-check.sh, scripts/ci/job-scope.sh). The plan and repoRules
-// are still shadows, compared with ci.yml's.
+// `ci-ok` stays the required check, and nothing waits for this pipeline (the MEK_JOBS variable is unset).
 //
-// mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules
-// need no machine: they read the files from mek's git mirror of simee. `format` runs on a Fly machine
-// of mek's, with no network: a shadow of the `checks` job's three format steps, compared with them
-// while both run, that nothing waits for yet (tinkworks/mek#161). Each job's check goes up as soon as
-// it has its answer (tinkworks/mek#258), so lockRules' check, which ci-ok reads, never waits for a machine.
-// `bazel` is `ondevice-android` on a mek machine, with `report: "ondevice-android"` (tinkworks/mek#455): mek posts
-// `mek / ondevice-android` the moment it ends, and the ci.yml job takes that check (scripts/ci/job-scope.sh), running
-// itself only when mek posts none in time. The rest of
-// ci.yml's pull request jobs (checks, linux-lint, linux, linux-tls-off, wasm, mac-cross-lint) are shadows here
-// too, so the `MEK_JOBS` switch can hand any of them to mek; what mek can't run yet is listed in
-// docs/development.md "mek".
+// From January 2027 it runs ci.yml's Linux Rust jobs and nothing else on mek's machines, as shadows: a trial of
+// whether mek answers them sooner than ci.yml when each has a warm slot. The time of the `mek` check is then the
+// time of that set, so a job that isn't in it doesn't belong here while the trial runs. What was cut (the rest of
+// `checks`, `ondevice-android`, the Windows and KVM runs mek started on GitHub's runners) is in this file's history
+// and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
+// verdict would pass without it.
+//
+// mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules need no
+// machine: they read the files from mek's git mirror of simee.
 
-// `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files. Called first,
-// before the plan is awaited: a machine job's machine starts at its call, so it boots while the plan
-// and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
-const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
-
-const { rust, ondevice, desktop, windows, reach } = await plan({
+const { rust, desktop, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -51,7 +41,8 @@ const { rust, ondevice, desktop, windows, reach } = await plan({
       paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml"],
     },
     // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
-    // path naming windows outside docs, website and desktop). The `ci:windows` label is read below.
+    // path naming windows outside docs, website and desktop). No job here reads it or `ondevice`; they stay because
+    // a path no rule covers runs everything.
     windows: {
       paths: ["crates/sim-winpipe/**", "crates/emu-whpx/**", "**/*windows*", "**/*Windows*"],
     },
@@ -67,6 +58,7 @@ const { rust, ondevice, desktop, windows, reach } = await plan({
         "ondevice/**",
         "scripts/ondevice-bazel-pin.py",
         "scripts/ondevice-build.sh",
+        "scripts/ondevice-test-failures.py",
       ],
     },
   },
@@ -75,9 +67,9 @@ const { rust, ondevice, desktop, windows, reach } = await plan({
   reach: true,
 });
 
-// The rest of ci.yml's pull request jobs, as shadows each job's MEK_JOBS switch can hand over (#4478). Smart about
-// what they build: tests only for the crates the change reaches (reach.crates is every crate when the plan can't
-// tell), the wasm and feature builds only when a crate they cover is reached.
+// ci.yml's Linux Rust jobs, one mek job for each cargo command. Smart about what they build: tests only for the
+// crates the change reaches (reach.crates is every crate when the plan can't tell), the wasm and feature builds only
+// when a crate they cover is reached.
 const crates = reach.crates;
 const has = (name) => crates.includes(name);
 const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
@@ -91,23 +83,6 @@ const mac = {
   profile: "ci",
 };
 const jobs = [
-  // checks: the steps besides format, repo-rules and lock-rules (above).
-  // scripts/check-feature-unification.py's three commands build every registry dependency with one feature set.
-  features({
-    runs: [
-      { function: "lint" },
-      { function: "lint", features: [...codecs, ...emuCodecs] },
-      { function: "docs" },
-    ],
-  }),
-  // desktop/, website/ and tear/ lockfiles still match the root crates they link (`cargo metadata --locked`).
-  check({ locked: true, workspace: "desktop" }),
-  check({ locked: true, workspace: "website" }),
-  check({ locked: true, workspace: "tear" }),
-  // The Python client against its fake server (#4126), and `scripts/ci-scope.py check` as a test.
-  pythonTest({ paths: ["clients/python/tests", "scripts/pytests"] }),
-  // scripts/lint.sh --require shellcheck shfmt actionlint yamllint (typos and lychee wait on mek).
-  shellLint({ tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] }),
   // linux-lint
   lint({ when: rust, profile: "ci" }),
   docs({ when: rust, profile: "ci" }),
@@ -149,29 +124,6 @@ const jobs = [
   }),
   // windows-cross-lint: the workspace's clippy for Windows through cargo-xwin.
   lint({ when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
-  // kvm-arm64-smoke's clippy; its smoke boot needs KVM and runs on GitHub (below).
-  lint({ when: rust, target: "aarch64-unknown-linux-gnu", profile: "ci" }),
-  // checks: spelling and in-repository links, and every scripts/**/test-*.sh but those another workflow runs
-  // (scripts/script-tests-exceptions.txt).
-  textLint({ tools: ["typos", "lychee"] }),
-  shellTest({
-    paths: ["scripts/test-*.sh", "scripts/*/test-*.sh"],
-    exclude: [
-      "scripts/test-windows-matrix-summary.sh",
-      "scripts/test-x86-boot-stage.sh",
-      "scripts/bench/test-renderer-compare.sh",
-      "scripts/bench/test-linux-history.sh",
-    ],
-  }),
-  // What mek's machines can't run (no Windows, no /dev/kvm) runs on GitHub's runners, started by mek at the merge
-  // through scripts/ci-dispatch's workflows, with its conclusion in mek's verdict (owner's choice, 2026-12-19).
-  actions({
-    when: windows || (change.labels || []).includes("ci:windows"),
-    workflow: "ci-dispatch.yml",
-    inputs: { workflow: "ci", jobs: "windows,windows-openh264" },
-  }),
-  actions({ when: rust && has("simee-emu-vmm"), workflow: "ci-dispatch.yml", inputs: { workflow: "ci", jobs: "kvm-arm64-smoke" } }),
-  actions({ when: rust && has("simee-emu-kvm"), workflow: "mek-kvm.yml" }),
 ];
 
 await Promise.all([
@@ -182,33 +134,5 @@ await Promise.all([
     second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
-  formats[0],
-  formats[1],
   ...jobs,
-  // `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
-  // scripts/ondevice-build.sh --test android builds them. mek's fetch phase downloads the Bazel it
-  // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
-  // repository cache in its bucket by the module files' hash; the build then runs offline, reading
-  // grotz through mek job's proxy. It runs on one of simee's warm slots (its output base outgrows a
-  // clean machine's 8 GB disk) and waits for one when both are busy.
-  bazel({
-    report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to: `mek / ondevice-android`
-    when: ondevice,
-    command: "test",
-    configs: ["android", "ci"],
-    targets: [
-      "//ondevice/android:apks",
-      "//ondevice/android:dependency_boundaries",
-      "//bazel/android/testing:runner_test",
-      "//ondevice/android/auto-mobile-sdk:tests",
-      "//ondevice/android/control-proxy:tests",
-      "//ondevice/android/junit-runner:tests",
-      "//ondevice/android/protocol:tests",
-      "//ondevice/android/protoviewer:tests",
-      "//ondevice/android/prototype-app-shell:tests",
-      "//ondevice/android/prototype-compose:tests",
-      "//ondevice/android/prototype-saved:tests",
-      "//ondevice/android/test-plan-validation:tests",
-    ],
-  }),
 ]);

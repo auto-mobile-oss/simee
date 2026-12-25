@@ -105,6 +105,12 @@ pub struct ApiProfile {
     pub core_native_classes: &'static [&'static str],
     /// `-Dgraphics_native_classes`: the graphics classes, `android.graphics.Graphics` last.
     pub graphics_native_classes: &'static [&'static str],
+    /// The core classes whose `@CriticalNative` methods layoutlib writes with `JNIEnv*` and `jclass`,
+    /// as it does every graphics class's: called without them, their arguments arrive shifted (#5040).
+    /// The other core classes with such methods (`Parcel`, `Binder`, `SystemClock`) have none.
+    pub plain_jni_classes: &'static [&'static str],
+    /// The methods of those classes that are `@CriticalNative` off a device too.
+    pub real_critical: &'static [(&'static str, &'static str)],
 }
 
 /// The profile of an API level, or why host ART can't stand in for it.
@@ -209,6 +215,9 @@ static API_35: ApiProfile = ApiProfile {
         "android.util.PathParser",
         "android.graphics.Graphics",
     ],
+    // Whose functions in `core/jni` of android-15.0.0_r1 take `CRITICAL_JNI_PARAMS`.
+    plain_jni_classes: &["android.content.res.XmlBlock", "android.os.SystemProperties", "android.view.MotionEvent"],
+    real_critical: &[("android.view.MotionEvent", "nativeGetSurfaceRotation")],
 };
 
 /// The system image's framework as a test sees it: the boot jars of the image (device paths and
@@ -276,6 +285,12 @@ pub fn boot_classpath(runtime: &Path, framework: Option<&Framework>) -> (String,
     (files.join(":"), locations.join(":"))
 }
 
+/// Conscrypt's jar for desktop JVMs (Robolectric brings it) unpacks a library built for them and loads
+/// it, which ends ART with an abort as soon as OkHttp asks whether Conscrypt is there (#4720). With
+/// nowhere to unpack it, Conscrypt says it isn't available, and the runtime's own is used. The path has
+/// to exist and be no directory: for one it can't make, Conscrypt takes the temporary directory.
+const NO_JVM_CONSCRYPT: &str = "-Dorg.conscrypt.native.workdir=/dev/null";
+
 /// The process to start: `dalvikvm64` over the boot image with the boot classpath above, the app
 /// classpath, and the runner. With a framework the runner also gets `--native-lib`, `--props`
 /// and `--fonts` to load layoutlib's library, set the image's properties and the system fonts
@@ -290,6 +305,7 @@ pub fn launch(input: &Input<'_>) -> Launch {
         format!("-Xbootclasspath:{bcp}").into(),
         format!("-Xbootclasspath-locations:{locations}").into(),
         "-XjdwpProvider:none".into(),
+        NO_JVM_CONSCRYPT.into(),
     ];
     let mut runner: Vec<String> = Vec::new();
     if let Some(f) = input.framework {
@@ -457,6 +473,8 @@ mod tests {
                 layoutlib: "15.0.1",
                 core_native_classes: &["android.os.Parcel", "android.util.Log"],
                 graphics_native_classes: &["android.graphics.Graphics"],
+                plain_jni_classes: &[],
+                real_critical: &[],
             },
         }
     }
@@ -492,6 +510,7 @@ mod tests {
         assert!(bcp.ends_with("/rt/apex/com.android.conscrypt/javalib/conscrypt.jar"), "{bcp}");
         assert!(loc.starts_with("-Xbootclasspath-locations:out/host/linux-x86/apex/com.android.art/javalib/core-oj.jar:"), "{loc}");
         assert_eq!(bcp.matches(':').count(), 7, "seven jars: {bcp}");
+        assert!(l.args.iter().take_while(|a| *a != "-cp").any(|a| a == NO_JVM_CONSCRYPT), "a flag of the runtime's, before the class path");
         assert_eq!(loc.matches(':').count(), 7, "{loc}");
         assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/rt/apex/art_boot_images/javalib/boot.art"));
         assert!(arg(&l, "-Dcore_native_classes").is_none(), "no framework flags");

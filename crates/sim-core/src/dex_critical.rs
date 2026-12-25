@@ -63,6 +63,10 @@ impl Dex<'_> {
         self.string(self.u(self.u(68)? as usize + 4 * idx as usize)?)
     }
 
+    fn method_name(&self, idx: u32) -> Option<&[u8]> {
+        self.string(self.u(self.u(92)? as usize + 8 * idx as usize + 4)?)
+    }
+
     /// The (visibility, type descriptor) of each annotation of the set at `set_off`.
     fn set_types(&self, set_off: u32) -> Option<Vec<(u8, &[u8])>> {
         let set_off = set_off as usize;
@@ -92,9 +96,10 @@ fn adler32(data: &[u8]) -> u32 {
 }
 
 /// Points the `@CriticalNative` methods of the classes `prefixes` name at the dex's own
-/// `@FastNative` annotation set. A buffer that isn't a dex file, or has no such method, comes
+/// `@FastNative` annotation set, less the (class, method) pairs in `real`, whose natives take no
+/// `JNIEnv*` anywhere. A buffer that isn't a dex file, or has no such method, comes
 /// back with `dex: None`; a malformed one is refused.
-pub fn patch(data: &[u8], prefixes: &[&str]) -> Result<Patched, String> {
+pub fn patch(data: &[u8], prefixes: &[&str], real: &[(&str, &str)]) -> Result<Patched, String> {
     let nothing = Patched { dex: None, changed: 0, left: 0 };
     if !data.starts_with(b"dex\n") {
         return Ok(nothing);
@@ -129,7 +134,10 @@ pub fn patch(data: &[u8], prefixes: &[&str]) -> Result<Patched, String> {
                 fast_set = Some(set_off);
             }
             if wanted && types.len() == 1 && types[0] == (0, CRITICAL) {
-                targets.push(entry + 4);
+                let method = dex.method_name(dex.u(entry).ok_or_else(bad)?).ok_or_else(bad)?;
+                if !real.iter().any(|(c, m)| *c == name && m.as_bytes() == method) {
+                    targets.push(entry + 4);
+                }
             }
         }
     }
@@ -206,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_named_class_and_its_nested_classes_are_repointed_and_the_header_is_right_again() {
-        let p = patch(FIXTURE, &["android.graphics.Fixture"]).expect("patches");
+        let p = patch(FIXTURE, &["android.graphics.Fixture"], &[]).expect("patches");
         assert_eq!((p.changed, p.left), (3, 0), "two in the class and one in its nested class");
         let out = p.dex.expect("changed");
         assert_eq!(out.len(), FIXTURE.len());
@@ -223,11 +231,21 @@ mod tests {
     }
 
     #[test]
+    fn a_method_whose_native_is_critical_everywhere_stays_so() {
+        let real = &[("android.graphics.Fixture", "crit1"), ("android.graphics.Fixture", "innerCrit"), ("other.Thing", "crit2")];
+        let p = patch(FIXTURE, &["android.graphics.Fixture"], real).expect("patches");
+        assert_eq!((p.changed, p.left), (2, 0), "crit2 and the nested class's, named by neither pair");
+        let out = p.dex.expect("changed");
+        assert_eq!(count(&out, "Landroid/graphics/Fixture;", "CriticalNative;"), 1);
+        assert!(header_ok(&out));
+    }
+
+    #[test]
     fn a_prefix_is_a_class_not_a_string_prefix() {
         // `android.graphics.Fix` is not `android.graphics.Fixture`.
-        let p = patch(FIXTURE, &["android.graphics.Fix"]).expect("patches");
+        let p = patch(FIXTURE, &["android.graphics.Fix"], &[]).expect("patches");
         assert_eq!((p.changed, p.dex), (0, None));
-        let p = patch(FIXTURE, &["other.Thing"]).expect("patches");
+        let p = patch(FIXTURE, &["other.Thing"], &[]).expect("patches");
         assert_eq!(p.changed, 1);
     }
 
@@ -261,7 +279,7 @@ mod tests {
             }
         }
         data[fast_entry.expect("fast")..fast_entry.expect("fast") + 4].copy_from_slice(&crit_set.expect("crit").to_le_bytes());
-        let p = patch(&data, &["android.graphics.Fixture"]).expect("patches");
+        let p = patch(&data, &["android.graphics.Fixture"], &[]).expect("patches");
         assert_eq!(
             (p.dex, p.changed, p.left),
             (None, 0, 4),
@@ -271,11 +289,11 @@ mod tests {
 
     #[test]
     fn what_is_not_a_dex_is_left_alone_and_a_truncated_one_is_refused() {
-        assert_eq!(patch(b"PK\x03\x04", &["a"]).expect("not dex"), Patched { dex: None, changed: 0, left: 0 });
-        assert!(patch(&FIXTURE[..60], &["android.graphics.Fixture"]).is_err());
+        assert_eq!(patch(b"PK\x03\x04", &["a"], &[]).expect("not dex"), Patched { dex: None, changed: 0, left: 0 });
+        assert!(patch(&FIXTURE[..60], &["android.graphics.Fixture"], &[]).is_err());
         let mut lie = FIXTURE.to_vec();
         lie[96..100].copy_from_slice(&1_000_000u32.to_le_bytes());
-        assert!(patch(&lie, &["x"]).is_err(), "a class_defs_size past the file is refused, not panicked on");
+        assert!(patch(&lie, &["x"], &[]).is_err(), "a class_defs_size past the file is refused, not panicked on");
     }
 
     #[test]

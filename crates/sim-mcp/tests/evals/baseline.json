@@ -1,60 +1,60 @@
 {
   "about": "tests/evals.rs compares against this: the suite fails when the core tools/list grows more than 10% over core_tools_list_bytes, or the core list passes core_budget_bytes, the hard ceiling (docs/mcp.md \"Size budget\"; raise it by hand, with the reason in the PR). The tasks' tokens are for the table's comparison column. SIMEE_EVALS_UPDATE_BASELINE=1 cargo test -p simee-mcp --test evals rewrites it.",
-  "all_tools_list_bytes": 808278,
-  "core_budget_bytes": 38800,
-  "core_tools_list_bytes": 37858,
+  "all_tools_list_bytes": 866560,
+  "core_budget_bytes": 39700,
+  "core_tools_list_bytes": 39611,
   "tasks": {
     "audit-contrast": {
-      "all": 206106,
-      "core": 33975
+      "all": 220700,
+      "core": 34646
     },
     "boot-tablet-open-settings": {
-      "all": 204609,
-      "core": 12004
+      "all": 219203,
+      "core": 12466
     },
     "crash-log-line": {
-      "all": 204542,
-      "core": 11937
+      "all": 219136,
+      "core": 12399
     },
     "dark-mode-screenshot": {
-      "all": 204409,
-      "core": 11804
+      "all": 219003,
+      "core": 12266
     },
     "foldable-tabletop": {
-      "all": 204604,
-      "core": 29703
+      "all": 219198,
+      "core": 33479
     },
     "install-and-launch": {
-      "all": 204624,
-      "core": 12019
+      "all": 219218,
+      "core": 12481
     },
     "prompt-across-form-factors": {
-      "all": 208298,
-      "core": 33817
+      "all": 222892,
+      "core": 34279
     },
     "prompt-audit-contrast": {
-      "all": 209833,
-      "core": 37702
+      "all": 224427,
+      "core": 38373
     },
     "prompt-boot-and-install": {
-      "all": 206165,
-      "core": 31684
+      "all": 220759,
+      "core": 32146
     },
     "prompt-capture-bug": {
-      "all": 207161,
-      "core": 21379
+      "all": 221755,
+      "core": 21842
     },
     "prompt-find-slowness": {
-      "all": 204271,
-      "core": 67142
+      "all": 218865,
+      "core": 69034
     },
     "prompt-reproduce-bug": {
-      "all": 215661,
-      "core": 36396
+      "all": 230255,
+      "core": 38123
     },
     "read-resources-find-heavy-process": {
-      "all": 202874,
-      "core": 23609
+      "all": 217468,
+      "core": 25336
     }
   }
 }

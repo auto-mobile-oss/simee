@@ -886,7 +886,9 @@ fn a_read_only_client_can_look_and_nothing_else() {
     let listed = rig.response(id);
     let tools = listed["result"]["tools"].as_array().expect("tools");
     assert!(tools.iter().any(|t| t["name"] == "devices") && tools.iter().any(|t| t["name"] == "screenshot"));
-    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true), "only read-only tools are listed");
+    // `set_tool_enabled` changes no device; what it turns on is held to the same rule.
+    let others = tools.iter().filter(|t| t["name"] != "set_tool_enabled");
+    assert!(others.into_iter().all(|t| t["annotations"]["readOnlyHint"] == true), "only read-only tools are listed");
     assert!(!tools.iter().any(|t| t["name"] == "tap"));
 
     // Calling one anyway is refused, and says how to allow it.

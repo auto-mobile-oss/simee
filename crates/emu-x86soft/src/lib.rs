@@ -2,8 +2,7 @@
 //! each vCPU, their interrupts, clocks and halts, around the interpreter and the translated code. The
 //! board plugs in with [`Board`], and `emu-vmm` will use a [`Machine`] where it uses KVM.
 //!
-//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several vCPUs, device writes to translated code
-//! and mapping host memory while the guest runs come with later pieces.
+//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several come with a later piece.
 
 mod check;
 mod idle;
@@ -207,7 +206,7 @@ impl Machine {
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            let translator = Translator::new(code_cache, ram_pages, cpus)?;
+            let translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
@@ -262,6 +261,14 @@ impl Machine {
     pub fn ram_written(&self, at: u64, len: u64) {
         // The interpreter needs no word of it: it compares an instruction's bytes each time.
         let Some(code) = self.inner.code() else { return };
+        // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
+        if self.inner.memory.is_ram(at, len) {
+            let removed = code.store(at, len, || ());
+            if !removed.gone().is_empty() {
+                code.settle(&removed, None);
+            }
+            return;
+        }
         // The length may be the guest's.
         for (at, len) in self.inner.memory.overlap(at, len) {
             let removed = code.store(at, len, || ());

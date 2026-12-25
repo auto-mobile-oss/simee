@@ -36,7 +36,7 @@ const TASK: u16 = 0x30;
 pub const SAY: u32 = 0x3f8;
 /// Any write stops the machine.
 pub const EXIT: u32 = 0xf4;
-/// A read sends the message the test left in [`Port::answer`].
+/// A read sends the message the test left in [`Ports::answer`].
 pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
@@ -56,6 +56,8 @@ pub struct Ports {
     pub eois: Mutex<Vec<u8>>,
     pub answer: Mutex<Option<Message>>,
     pub mmio: Mutex<Vec<(u64, Vec<u8>)>>,
+    /// How many reads came to a device.
+    pub reads: AtomicU64,
     /// What the machine said of each message: whether somebody took it.
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
@@ -73,6 +75,7 @@ impl Ports {
 impl Board for Ports {
     fn mmio_read(&self, _: usize, at: u64, into: &mut [u8]) {
         into.copy_from_slice(&at.to_le_bytes()[..into.len()]);
+        self.reads.fetch_add(1, Ordering::SeqCst);
     }
     fn mmio_write(&self, _: usize, at: u64, from: &[u8]) {
         self.mmio.lock().expect("no panic").push((at, from.to_vec()));

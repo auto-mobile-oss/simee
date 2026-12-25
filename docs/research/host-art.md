@@ -335,7 +335,7 @@ Four things it takes, each handled by `framework-smoke.sh`:
 |---|---|
 | Framework classes | 45,830 of 46,196 initialize (99.2%), class pass 3.9 s |
 | Works | `Log`, `SystemClock`, `SystemProperties`, `Looper.prepare`, `Parcel` round trip, `Matrix`, `Path.computeBounds`, `Bitmap.createBitmap`/`setPixel`/`getPixel`, `Canvas.drawColor` into a bitmap (CPU Skia) |
-| Fails | `Paint.measureText` crashes (no fonts loaded: `/system/fonts` and `fonts.xml` aren't set up); `SQLiteDatabase` and 104 framework classes fail in `Build.<clinit>`: the lib derives `ro.product.cpu.abilist` as empty at load, before `build.prop` is set, and a `ro.` property can't be set twice |
+| Failed until 2026-12-24 (#4519) | `Paint.measureText` crashed and `SQLiteDatabase` and 104 framework classes failed in `Build.<clinit>`. `lib.sh` now gives `Typeface` layoutlib's own fonts and the lib the image's `build.prop` while it loads (above), so text measures and wraps and SQLite opens an in-memory database |
 | Still missing natives (44 reached) | `Binder`, `BinderProxy`, `BinderInternal`, `SurfaceControl`, `InputChannel`, `DisplayEventReceiver`, `HwBinder`, GLES/EGL, `AudioSystem`, and the per-module JNI libraries (`libmedia_jni`, `libframework-connectivity-jni`, …) |
 | A release APK | EasterEgg (Compose, R8-minified) from the same image: 2,639 of 2,648 classes initialize in 199 ms; the 9 failures are a missing main looper (2 coroutine dispatchers), `Build`, an AndroidX native library and 3 optional window-extension classes |
 
@@ -456,7 +456,8 @@ A process past the physical cores gained nothing there, so `host_test`'s `jobs` 
 
 - **What didn't run, and why.** 166 of `protocol`'s tests (20 classes) never ran: D8 refuses a
   class holding a method named for a backtick test with a comma in it. No test failed on the
-  runtime itself.
+  runtime itself. (Since #4694 such names are changed before D8 sees them, and those tests run:
+  [host-test.md](../host-test.md).)
 - **Faster where it is for.** A small test of the Android runtime starts and finishes in a
   process of 1.6 s with no daemon and no emulator; the same class through Gradle's warm task is
   6 s, and cold costs minutes more. For the CPU-bound `protocol` it depends on the machine: on the

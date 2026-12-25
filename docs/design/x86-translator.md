@@ -2,8 +2,8 @@
 
 Design for epic [#4827](https://github.com/auto-mobile-oss/simee/issues/4827): a CPU in Rust that runs an Android x86_64
 guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the board of
-[x86-machine-model.md](x86-machine-model.md). Built so far: the decoder, the page walk, the local APIC, the proved arithmetic, and the vCPU's types with every other crate's
-signatures. Nothing runs an instruction yet.
+[x86-machine-model.md](x86-machine-model.md). Built so far: pieces 1 to 10, a machine with one vCPU on which an Android kernel boots to its first program. `emu` doesn't use
+it yet.
 
 Each claim is one of:
 
@@ -711,7 +711,8 @@ impl Remote {
     pub fn clear_write_tags(&self, frame: u64);
 }
 impl Area {
-    pub fn new() -> Result<Area, Error>;
+    /// For blocks generated for this model. An error where the host lacks some of it.
+    pub fn new(offered: &Model) -> Result<Area, Error>;
     pub fn remote(&self) -> Remote;
     pub fn state(&mut self) -> &mut CpuState;
     /// Makes `pcid`'s view current.
@@ -732,7 +733,8 @@ pub struct HostPage(usize);
 /// Why generated code stopped. RIP is the instruction to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
-    /// No TLB entry allows this access, by the instruction at RIP.
+    /// No TLB entry allows this access, by the instruction at RIP. If the page tables don't either, the interpreter runs the
+    /// instruction: something else may be its first fault.
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it.
     NoBlock { from: Option<(BlockId, u16)> },
@@ -790,7 +792,7 @@ impl Machine {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
     pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
-    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64,
+    pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64, pub split_locks: u64,
 }
 ```
 
@@ -862,7 +864,7 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 | `injector` | `Machine::interrupt`; `route` does nothing, since EOIs come back for every level-triggered vector |
 | `start_vcpus` | a thread for each that calls `Machine::run` with a `Board` over `Cpus::{mmio,pio}_{read,write}` |
 | `serve_notifies` | a lookup of the address before the bus, ringing the bell on the vCPU's thread |
-| `map_raw`, `unmap_raw` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob stays the renderer's until its `BlobMapping` is dropped |
+| `map_memory`, `unmap_memory` | `map_host`, `unmap_host`, with an owner that keeps the memory: a blob's is `BlobWindow`'s own mapping of its descriptor, which goes once `unmap_host` has returned |
 | `use_clock`, `use_profiler` | nothing yet: the guest's time is the host's, and nobody samples its CPUs |
 | `ForceExit` | `Machine::stop`: every vCPU sees it at its next poll |
 
@@ -876,8 +878,8 @@ devices start. Without one, as on KVM, HVF and WHPX, a write costs one more bran
 - **The renderer's DMA pointers** (`graphics.rs`) can't be reported. The renderer asks for a guest address, without a length,
   and writes there from its own threads when it likes. So such memory must never hold translated code. The address space
   device's area is a `GuestRam` of its own, and the GPU window isn't RAM, so code there is to be interpreted; `emu-x86soft` still
-  translates it, though no API 36 boot runs any. An address in the main RAM gets no pointer while a translator runs
-  (`graphics::dma_pointer`), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
+  translates it, though no API 36 boot runs any. An address in the main RAM gets one to empty memory elsewhere while a
+  translator runs (`graphics::dma_pointer`; the renderer doesn't check for a null pointer), and `-verbose` says how often that happened: never, in first and second boots of API 36 to `sys.boot_completed`.
 - **Another process**, the peer of a vhost-user or vfio-user device, writes RAM without a word to emu. It can only do that to
   shared memory, where `on_write` is an error and `GuestRam::is_shared` says why: the translator refuses to start.
 - **The translator's own writes**, by the interpreter and the page walk, are the guest's. They take the slow store above.
