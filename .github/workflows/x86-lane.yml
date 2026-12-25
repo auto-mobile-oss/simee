@@ -108,7 +108,7 @@ jobs:
           python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
           bin() { awk -v n="$2" '$1 == n { print $2 }' "$RUNNER_TEMP/bins-$1"; }
           export SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" SIMEE_X86_CPUS=4
-          for round in 1 2 3 4 5 6 7 8; do
+          for round in $(seq 20); do
             for d in base simee; do
               "$(bin $d kernel)" --ignored --nocapture kernel_runs 2>&1 | grep -E '^Translate|FAILED|panicked' | sed "s/^/$d $round | /"
             done
