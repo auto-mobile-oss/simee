@@ -22,7 +22,8 @@
 // Going offline also ends the TCP streams that are already open (#4102). An idle app makes no call
 // that would notice, so one thread per process, started by its first remote connect and asleep while
 // no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep). The same
-// thread tells an app that was told it has no network path that it has one again (path_back, #5005).
+// thread tells an app that was told it has no network path that it has one again (path_back, #5005), so
+// it also looks, at the profile alone, for as long as such an app is offline.
 //
 // NETSHAPE_HOST_TEST builds the portable core into a host program (native/netshape_test.c): no
 // interposing and none of the Apple-only hooks.
@@ -1100,15 +1101,16 @@ static int sweep(void) {
 #define SAID_KEY "dev.simee.netshape.path-back"
 #define NETSHAPE_SAID() said_back(0)
 #define NETSHAPE_SAY() said_back(1)
-/// When a shaper last said the path is back, 0 when none did or that can't be told; with `say`, says
-/// it first. Only the watch thread calls it.
+/// When a shaper last said the path is back, 0 when none did or that can't be told. With `say`, says it,
+/// and returns 0 when that failed. Only the watch thread calls it.
 static int64_t said_back(int say) {
     static int token = -1;
     if (token == -1 && notify_register_check(SAID_KEY, &token) != NOTIFY_STATUS_OK) token = -1;
     uint64_t at = (uint64_t)now_ns();
     if (say) {
-        notify_post(NWI_KEY); // before the state, which tells the others not to
-        if (token != -1) notify_set_state(token, at);
+        if (notify_post(NWI_KEY) != NOTIFY_STATUS_OK) return 0;
+        if (token != -1) notify_set_state(token, at); // after the post: it tells the others not to
+        return 1;
     }
     return token != -1 && notify_get_state(token, &at) == NOTIFY_STATUS_OK ? (int64_t)at : 0;
 }
@@ -1117,7 +1119,7 @@ static int64_t said_back(int say) {
 static _Atomic int g_hears_nwi; // this process registered for NWI_KEY
 static _Atomic int g_told_off;  // a lookup was refused since the thread last posted NWI_KEY
 static _Atomic int64_t g_refused; // when a lookup was last refused (now_ns)
-static _Atomic int64_t g_back;  // when the thread last found the path back (now_ns)
+static _Atomic int64_t g_back;  // when the thread last looked whether the path is back (now_ns)
 
 /// Whether nothing at all is reachable: the profile is offline and no rule keeps a host online (an
 /// app that is told there is no path doesn't try that host either).
@@ -1135,15 +1137,16 @@ static int all_offline(void) {
 static int path_back(void) {
     static int posts; // the thread's own
     static int64_t since;
+    if (posts > 0 || atomic_load(&g_told_off)) atomic_store(&g_back, now_ns()); // dns_scope reads one or the other
     // Taken before the profile is read: a lookup refused from here on sets it again.
     if (atomic_exchange(&g_told_off, 0)) {
         if (all_offline()) atomic_store(&g_told_off, 1);
-        else posts = 2, since = atomic_load(&g_refused), atomic_store(&g_back, now_ns());
+        else posts = 2, since = atomic_load(&g_refused);
     }
-    if (posts > 0) {
+    // One that failed is tried again at the next tick.
+    if (posts > 0 && (NETSHAPE_SAID() > since || NETSHAPE_SAY())) {
         posts--;
-        if (NETSHAPE_SAID() <= since) NETSHAPE_SAY();
-        since = now_ns();
+        since = now_ns() + CHECK_NS / 2; // the second is for what the first came too early for
     }
     return posts > 0 || atomic_load(&g_told_off);
 }
@@ -1177,10 +1180,17 @@ static void *watch(void *arg) {
         while (!g_watch_more) pthread_cond_wait(&g_watch_wake, &g_watch_lock);
         g_watch_more = 0;
         pthread_mutex_unlock(&g_watch_lock);
+        int open = 1, back; // no sockets to look at while only the path is waited for
         do {
             sleep_ns(CHECK_NS);
             reload();
-        } while (sweep() | path_back());
+            pthread_mutex_lock(&g_watch_lock);
+            open |= g_watch_more;
+            g_watch_more = 0;
+            pthread_mutex_unlock(&g_watch_lock);
+            if (open) open = sweep() > 0;
+            back = path_back();
+        } while (open || back);
     }
     return arg;
 }
@@ -1192,6 +1202,9 @@ static void after_fork(void) {
     pthread_mutex_init(&g_names_lock, NULL);
     pthread_mutex_init(&g_watch_lock, NULL);
     pthread_cond_init(&g_watch_wake, NULL);
+    // The parent's registration for NWI_KEY isn't the child's.
+    atomic_store(&g_hears_nwi, 0);
+    atomic_store(&g_told_off, 0);
     for (int fd = 0; fd < MAX_FD; fd++)
         if (fd_get(fd) & FD_HELD) fd_release(fd);
 }
@@ -1228,6 +1241,20 @@ static void watch_open(int fd) {
     if ((fd_get(fd) & FD_SHAPED) && atomic_load_explicit(&g_ready, memory_order_acquire)) watch_wake();
 }
 
+/// Notes that this process is told there is no path. Returns 0 when nothing would tell it that the path
+/// is back: it must not be told then.
+static int tell_offline(void) {
+    atomic_store(&g_refused, now_ns());
+    atomic_store(&g_told_off, 1); // before the thread is woken, so it finds it
+    return watch_wake();
+}
+
+/// Whether to answer "offline" to code that asks for the state itself. A process that hears of changes
+/// may ask only then, so it is told of the next one; any other has to ask again anyway.
+static int answers_offline(void) {
+    return atomic_load_explicit(&g_ready, memory_order_acquire) && all_offline() && (!atomic_load(&g_hears_nwi) || tell_offline());
+}
+
 /// Whether the message `b` written to a routing socket is a lookup that finds no route now (errno set).
 static int route_refused(const void *b, size_t n) {
     // The start of an rt_msghdr (92 bytes; not in the simulator SDKs), which the destination follows.
@@ -1246,10 +1273,7 @@ static int route_refused(const void *b, size_t n) {
     memcpy(&dst, (const char *)b + HEADER, n - HEADER < sizeof dst ? n - HEADER : sizeof dst);
     if (!is_remote((const struct sockaddr *)&dst)) return 0;
     reload_now(); // this lookup may answer the one notice that the profile changed
-    if (!all_offline()) return 0;
-    atomic_store(&g_refused, now_ns());
-    atomic_store(&g_told_off, 1); // before the thread is woken, so it finds it
-    if (!watch_wake()) return 0;  // nothing would tell the app when the path is back
+    if (!all_offline() || !tell_offline()) return 0;
     errno = ESRCH;
     return 1;
 }
@@ -1598,7 +1622,7 @@ typedef void *nw_path_t;
 extern int nw_path_get_status(nw_path_t);
 static int my_nw_path_get_status(nw_path_t path) {
     int status = nw_path_get_status(path);
-    return effective(0).offline && status == 1 /* satisfied */ ? 2 /* unsatisfied */ : status;
+    return status == 1 /* satisfied */ && answers_offline() ? 2 /* unsatisfied */ : status;
 }
 DYLD_INTERPOSE(my_nw_path_get_status, nw_path_get_status)
 
@@ -1606,7 +1630,7 @@ typedef const void *SCNetworkReachabilityRef;
 extern unsigned char SCNetworkReachabilityGetFlags(SCNetworkReachabilityRef, uint32_t *);
 static unsigned char my_SCNetworkReachabilityGetFlags(SCNetworkReachabilityRef target, uint32_t *flags) {
     unsigned char ok = SCNetworkReachabilityGetFlags(target, flags);
-    if (ok && flags && effective(0).offline) *flags = 0;
+    if (ok && flags && *flags && answers_offline()) *flags = 0;
     return ok;
 }
 DYLD_INTERPOSE(my_SCNetworkReachabilityGetFlags, SCNetworkReachabilityGetFlags)

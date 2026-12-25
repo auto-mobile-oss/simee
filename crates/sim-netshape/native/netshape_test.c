@@ -14,7 +14,8 @@ static _Atomic unsigned long test_matches, test_sockopts;
 static int test_peername(int fd, void *sa, void *len);
 #define NETSHAPE_PEERNAME(fd, sa, len) test_peername(fd, sa, len)
 static _Atomic int test_posts; // how often the shaper said the network changed
-#define NETSHAPE_SAY() atomic_fetch_add(&test_posts, 1)
+static _Atomic int test_say_fails;   // how many posts fail first
+#define NETSHAPE_SAY() (atomic_fetch_sub(&test_say_fails, 1) > 0 ? 0 : (atomic_store(&test_say_fails, 0), atomic_fetch_add(&test_posts, 1), 1))
 static _Atomic long long test_said; // when another process last did
 #define NETSHAPE_SAID() atomic_load(&test_said)
 #include "netshape.c"
@@ -876,6 +877,31 @@ static void test_path(void) {
         told_back(posts, 2 - newer);
     }
     atomic_store(&test_said, 0);
+    // Posts that fail are made again.
+    swap_conf("offline=1\n");
+    CHECK(no_route("0.0.0.0", SILENT));
+    posts = atomic_load(&test_posts);
+    atomic_store(&test_say_fails, 2);
+    swap_conf("latency_ms=1\n");
+    told_back(posts, 2);
+    // Code that asks for the path's state: "offline" is followed by a post too, and with a host kept
+    // online it isn't the answer, as nothing would follow it.
+    swap_conf("offline=1\nrule 203.0.113.0/24 offline=0\n");
+    picked_up(1, 1);
+    CHECK(!answers_offline() && !atomic_load(&g_told_off));
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    posts = atomic_load(&test_posts);
+    CHECK(answers_offline() && atomic_load(&g_told_off));
+    swap_conf("latency_ms=1\n");
+    told_back(posts, 2);
+    CHECK(!answers_offline());
+    // A process that hears of no change has to ask again anyway.
+    swap_conf("offline=1\n");
+    picked_up(1, 0);
+    atomic_store(&g_hears_nwi, 0);
+    CHECK(answers_offline() && !atomic_load(&g_told_off));
+    atomic_store(&g_hears_nwi, 1);
     // Off and on faster than the thread looks: the refused lookup is still answered.
     swap_conf("offline=1\n");
     CHECK(no_route("0.0.0.0", SILENT));

@@ -46,7 +46,10 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
   notification and whose shaper thread runs, and that thread, not simee, posts it when the profile is
   no longer offline, whether it was rewritten or deleted, and after a process was suspended meanwhile.
   One post reaches every process of the device, so the shapers share the time of the last one, and a
-  process posts only when that is older than its own last refusal.
+  process posts only when that is older than its own last refusal. `nw_path_get_status` and
+  `SCNetworkReachabilityGetFlags` follow the same rule: they say offline only while everything is, and
+  in a process that listens for the post, one follows. simee sets or clears the device proxy, which
+  offline points at a closed port, before it writes a profile that is online again.
   simee posts it when it takes a device offline; every app's `NWPathMonitor` handler then runs again,
   also in apps the profile leaves alone, which are told the path they already had.
   A connection that starts its DNS lookup just as the path comes back can still use the old path,
@@ -58,7 +61,7 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
 - **Connections open when it goes offline (#4102):** a stream already open is shut down
   (`shutdown(SHUT_RDWR)`), and every hooked call on it then fails with `ECONNRESET`. An idle app
   makes no call that would notice, so one thread per process looks every 250 ms, only while the
-  process has a remote socket open; the kernel's shutdown is what wakes a blocked `recv`, `send`,
+  process has a remote socket open (or, at the profile alone, was told there is no network path); the kernel's shutdown is what wakes a blocked `recv`, `send`,
   `select`, `poll` or `kevent`. Each stream's peer is matched afresh against the rules in effect, by
   the name the stream itself gave (TLS SNI or HTTP `Host`), else the one its address had when it
   connected, so a rule for one of two hosts that share an address ends only its own streams. The
