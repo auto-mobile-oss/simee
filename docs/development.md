@@ -16,7 +16,8 @@
   on the aws-lc-rs provider, whose aws-lc-sys builds C (cmake or NASM on some targets). The Linux
   cross-clippy from macOS has no cross C compiler, so `scripts/check.sh` and `cargo xtask check` run
   it, the macOS one from Linux and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
-  Windows jobs build the default features. The macOS one from Linux also sets `simee_no_apple_sdk`
+  Windows jobs build the default features. The Linux and Windows ones also set `simee_no_cross_c`, which leaves out
+  the one test that needs aws-lc whatever the features (`sim-aap`'s fake phone), and the macOS one from Linux `simee_no_apple_sdk`
   ([Linting macOS code from Linux](#linting-macos-code-from-linux)).
 - On Linux the shared core, the API, the CLI and the desktop window build and test (CI runs them
   there); there are no devices to run, since both runtimes need macOS.
@@ -230,7 +231,7 @@ touches a Windows-only file or carries the `ci:windows` label (#4219).
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
-`cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+`cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 `cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
 which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
 cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
