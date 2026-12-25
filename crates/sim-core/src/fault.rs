@@ -441,7 +441,8 @@ pub fn get_bucket(package: &str) -> Result<Argv, String> {
 /// inactive needs the device on battery.
 pub fn replug(state: &State, record: &Record) -> Option<Argv> {
     let idle_app = record.packages.iter().any(|p| p.inactive);
-    (!record.unplugged && state.doze != Some(true) && state.battery_saver != Some(true) && !idle_app).then(|| argv(&["dumpsys", "battery", "reset"]))
+    (!record.unplugged && state.doze != Some(true) && state.battery_saver != Some(true) && !idle_app)
+        .then(|| argv(&["dumpsys", "battery", "reset"]))
 }
 
 /// A partition's size and free space, from `df`.
