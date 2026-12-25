@@ -3,11 +3,11 @@ name: hot shaders
 # One-off, not for merging: which generated shaders cost most in lavapipe, and trial builds against the pinned one.
 on:
   push:
-    branches: [bench/hot-shaders]
+    branches: ["bench/hot-shaders*"]
     paths: [.github/workflows/hot-shaders.yml]
 
 concurrency:
-  group: hot-shaders
+  group: hot-shaders-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -18,9 +18,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  BUILDS: solid=51693232815 both=51696632437
-  MODE: ""
-  ROUNDS: "3"
+  BUILDS: next=51705097550
+  MODE: --profile
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3, 4, 5]
+        replica: [0, 1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
