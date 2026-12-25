@@ -25,8 +25,8 @@ const RET: u8 = 0xc3;
 
 /// Runs SSE, MMX and x87 instructions for one vCPU: the body of `emu_x86interp::Env::vector`.
 ///
-/// It uses the thread's own x87 registers, so an [`Area`](crate::Area) that may have the guest's in them has to be asked for its
-/// state first ([`Area::state`](crate::Area::state)), which the interpreter's caller does anyway.
+/// It uses the thread's own x87 registers and leaves them as a program expects them, as an [`Area`](crate::Area) does between two
+/// runs, so the two can take turns.
 #[derive(Debug)]
 pub struct Vector {
     code: CodeMemory,

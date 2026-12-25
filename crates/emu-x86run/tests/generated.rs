@@ -4,12 +4,12 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, PageId, Patch};
 use emu_x86cpu::{CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
-use emu_x86dec::{Insn, Mode, Model, decode};
+use emu_x86dec::{Feature, Insn, Mode, Model, decode};
 use emu_x86gen::{ExitKind, HostCpu, Key, Point, Unit, generate};
 use emu_x86interp::{By, Env, Flush, step, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
@@ -237,6 +237,11 @@ fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
 /// What a guest is offered on this CPU.
 fn offered() -> Model {
     if sha_aes() { Model::ANDROID_SHA_AES } else { Model::ANDROID }
+}
+
+fn amd() -> bool {
+    static AMD: OnceLock<bool> = OnceLock::new();
+    *AMD.get_or_init(|| std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|info| info.contains("AuthenticAMD")))
 }
 
 struct Entered {
@@ -486,6 +491,10 @@ fn instruction(r: &mut Random) -> Vec<u8> {
         b.truncate(15);
         let Ok(insn) = decode(&offered(), Mode::Bits64, &b, CODE) else { continue };
         b.truncate(insn.len());
+        // An AMD CPU takes a misaligned operand, which Intel's and the interpreter refuse; `x86-diff` compares those.
+        if insn.mem().is_some() && insn.form().cpuid_features().contains(&Feature::SHA) && amd() {
+            continue;
+        }
         // What it reads there would be the program's own code, which isn't data here.
         if insn.mem().is_some_and(|m| m.rip_relative) {
             continue;

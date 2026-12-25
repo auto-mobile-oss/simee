@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
-use emu_hvf::{GuestRam, HostRange};
+use emu_hvf::{GuestRam, HostMemory};
 use emu_lapic::Lapic;
 use emu_x86cache::Grace;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
@@ -254,13 +254,15 @@ impl Machine {
         }
     }
 
-    pub fn map_host(&self, range: HostRange, at: u64) -> Result<(), Error> {
-        self.inner.memory.map(range, at)
+    /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
+    pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error> {
+        self.inner.memory.map(owner, at)
     }
 
     /// No vCPU reaches the range once this returns.
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error> {
-        self.inner.memory.unmap(at, len)?;
+        // A vCPU in translated code may use it until then.
+        let _owner = self.inner.memory.unmap(at, len)?;
         self.inner.grace.wait(None, &|cpu| self.inner.mail[cpu].bell.request(request::POKE));
         Ok(())
     }
