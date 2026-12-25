@@ -62,10 +62,7 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 /// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
-    if matches!(method, "wait_for" | "set_ui_state" | "notification" | "share_sheet") {
-        return true;
-    }
-    if matches!(method, "wait_for" | "set_ui_state" | "share_sheet") || crate::navigation::is_method(method) {
+    if matches!(method, "wait_for" | "set_ui_state" | "notification" | "share_sheet") || crate::navigation::is_method(method) {
         return true;
     }
     match platform {
