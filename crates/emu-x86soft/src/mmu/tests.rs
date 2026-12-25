@@ -621,6 +621,28 @@ fn what_others_do_to_mapped_memory_is_no_mistake_of_a_block() {
     }
 }
 
+/// Up to a page that isn't there, whose fault is the interpreter's to raise.
+#[test]
+fn a_rep_that_faults_half_way_is_checked_as_far_as_it_got() {
+    use crate::check::{Trace, Verdict};
+    use emu_x86run::Left;
+
+    // rep movsd
+    let (r, mut s) = (Rig::new(1), kernel());
+    r.word(TABLE + 0xb * 8, 0);
+    let mut b = r.bus(0);
+    assert!(b.memory.write(0x8000, &[0xf3, 0xa5]) && b.memory.write(0x900c, &[7; 0xff4]));
+    (s.rip, s.gpr[1], s.gpr[6], s.gpr[7]) = (0x8000, 0xd6a, 0x900c, 0xa00c);
+    let trace = Trace::new(&s, &mut b);
+    assert_eq!(r.peek(0xa010), 0, "nobody saw that");
+    assert!(b.memory.write(0xa00c, &[7; 0xff4]));
+    (s.gpr[1], s.gpr[6], s.gpr[7]) = (0xd6a - 0x3fd, 0xa000, 0xb000);
+    assert_eq!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Same);
+    s.gpr[7] += 4;
+    s.gpr[1] += 0xd6a;
+    assert!(matches!(trace.compare(&s, &r.inner.memory, &Left::Interpret), Verdict::Wrong(_)), "it can't count up");
+}
+
 /// The trace ends at the clock, and generated code reads it and comes back: a kernel measures its clock in such a loop.
 #[test]
 fn a_loop_around_the_clock_is_checked_in_part() {

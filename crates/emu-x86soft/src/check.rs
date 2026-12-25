@@ -142,7 +142,7 @@ impl Trace {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
             let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
-            let before = aside.writes.len();
+            let (before, count) = (aside.writes.len(), s.gpr[1]);
             // Each reads another time, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
@@ -150,7 +150,13 @@ impl Trace {
             goes_on = aside.cut && insn.op() != Op::Hlt;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
-                aside.writes.truncate(before);
+                // It ends at the element that can't be reached, with the ones before it done, and generated code too.
+                if (insn.rep() || insn.repne()) && s.gpr[1] != count {
+                    states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
+                    path.push(insn);
+                } else {
+                    aside.writes.truncate(before);
+                }
                 break;
             }
             let flags = insn.flags();
