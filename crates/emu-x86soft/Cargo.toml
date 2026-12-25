@@ -1,0 +1,24 @@
+[package]
+name = "simee-emu-x86soft"
+description = "A software x86-64 machine: vCPU threads, interrupts, time and idle around simee's own CPU translator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["x86", "emulator", "virtualization"]
+categories = ["emulators", "virtualization"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-hvf.workspace = true
+emu-x86cpu.workspace = true
+emu-x86run.workspace = true
+
+[lints]
+workspace = true

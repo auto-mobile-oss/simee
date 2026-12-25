@@ -87,7 +87,8 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   the step fails as for no match.
 - **Taps go to the clickable owner.** A tap lands on the center of the nearest clickable ancestor of
   the node found (or the node itself): Android's `clickable` or `checkable` flag, a `click` action,
-  and on iOS a button, link, switch, checkbox, radio or tab. Two labels of one row are one candidate.
+  and on iOS a button, link, switch, checkbox, radio or tab. A switch row's own text, which iOS lists as a
+  button of the same name inside the switch, is the switch. Two labels of one row are one candidate.
   On iOS, a label with no clickable owner that AutoMobile gives to a switch, checkbox, radio or slider
   (the text drawn right before one that has no label of its own, or sits in no labeled node; a text
   right after it is that control's trailing label and labels no later one) is tapped at that control
@@ -349,6 +350,14 @@ steps:
     text: Dismiss
     when: { contains: Welcome back }
 ```
+
+**`expectations:`** on a step are checked after its calls: `elementVisible` and `elementAbsent` with a
+`selector`, `textEquals` and `textContains` with the expected `text` and an optional `selector` that narrows it,
+each waiting up to `timeoutMs` (default 5000). A type outside these is recorded as not evaluated and the step goes on, as in
+AutoMobile. `waitFor` takes `absent: {<selector>}` to wait for an element to go.
+
+A `${name}` the run has no value for fails the step it is in, naming it, before anything is sent to
+the device.
 
 **`include:`** puts another plan's steps in place of the step. The path is relative to the including
 plan's directory, `params` fill the `${name}` placeholders of the included steps (a name it doesn't
