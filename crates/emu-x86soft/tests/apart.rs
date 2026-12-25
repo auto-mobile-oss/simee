@@ -35,21 +35,20 @@ fn cpus(list: &str) -> Vec<usize> {
     list.split(',').flat_map(|r| r.split_once('-').map_or_else(|| number(r)..=number(r), |(a, b)| number(a)..=number(b))).collect()
 }
 
-/// The first vCPU is `ahead` counts ahead. How often one of `cpus` read less than the one before it had, under a lock, in `rounds` reads each; and by how much at most.
+/// The first vCPU is `ahead` counts ahead, and `cpus` of them read in turns, `rounds` times each. How often one read less than the one before it
+/// had, and by how much at most.
+///
+/// Not under a lock: who gives it up takes it again before anybody else sees that, so hardly a read would follow another vCPU's.
 fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64, u64) {
-    let (lock, last, most, count) = (word(1), word(1) + 8, word(2), word(3));
+    let (turn, last, most, count) = (word(1), word(1) + 8, word(2), word(3));
     let g = smp(mode, Size::cpus(cpus), |a| {
-        let (mut again, mut held, mut good, mut less) = (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+        let (mut again, mut good, mut less) = (a.create_label(), a.create_label(), a.create_label());
         meet(a, word(0), cpus)?;
         a.mov(r14d, rounds)?;
-        a.jmp(again)?;
-        a.set_label(&mut held)?;
-        a.pause()?;
+        // No `pause`: the runtime's answer to it takes far longer than the two reads may be apart.
         a.set_label(&mut again)?;
-        a.xor(eax, eax)?;
-        a.mov(ecx, 1)?;
-        a.lock().cmpxchg(dword_ptr(lock), ecx)?;
-        a.jne(held)?;
+        a.cmp(dword_ptr(turn), r15d)?;
+        a.jne(again)?;
         a.mov(rbx, qword_ptr(last))?;
         // `rdtsc` has to leave it alone.
         a.mov(rcx, 0x1234_5678_9abc_def0u64)?;
@@ -68,7 +67,6 @@ fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64,
         a.mov(qword_ptr(last), rax)?;
         a.cmp(rax, rbx)?;
         a.jae(good)?;
-        // The lock is still held.
         a.inc(qword_ptr(count))?;
         a.sub(rbx, rax)?;
         a.cmp(rbx, qword_ptr(most))?;
@@ -77,7 +75,11 @@ fn behind(mode: Mode, cpus: usize, read: Read, rounds: u32, ahead: u64) -> (u64,
         a.set_label(&mut less)?;
         a.nop()?;
         a.set_label(&mut good)?;
-        a.mov(dword_ptr(lock), 0)?;
+        a.lea(ecx, dword_ptr(r15 + 1))?;
+        a.xor(edx, edx)?;
+        a.cmp(ecx, cpus as i32)?;
+        a.cmove(ecx, edx)?;
+        a.mov(dword_ptr(turn), ecx)?;
         a.dec(r14d)?;
         a.jnz(again)?;
         finish(a, cpus)
