@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** no: it drives the emulator console, which a physical device doesn't have
 - **MCP toolsets:** `input`
-- **Parameters:** `device, ticks | delta (Digital Crown units; iOS); iOS: set?`
+- **Parameters:** `device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?`
 
-Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown
+Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects

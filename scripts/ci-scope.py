@@ -1215,6 +1215,7 @@ LINT_ONLY = {"scripts/lint.sh"}
 # module file, the Android Maven pin script, the flags they share with the Rust pilot and the root
 # package (which serves ondevice's shared test data) are inputs too.
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice-bazel-pin\.py$|bazel/"
+                      r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
 CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"

@@ -1,0 +1,433 @@
+//! The real CPU, through `emu-kvm`.
+//!
+//! Cases go in batches: a slot of guest memory each, one VM entry for all, and the monitor
+//! (`monitor.rs`) runs them one after another. A case with an instruction that would change what the
+//! next one starts from ([`crate::forms::runs_alone`]) gets an entry of its own, with every register of the vCPU
+//! set before it.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use emu_hvf::GuestRam;
+use emu_kvm::{CounterFile, Counters, CpuidLeaf, Error, Exit, Kicks, Registers, Result, Running, Vm};
+use emu_x86cpu::{CpuModel, Fpu, rflags};
+use emu_x86dec::Mode;
+
+use crate::case::{Case, NAMES, msrs};
+use crate::engine::Engine;
+use crate::forms::runs_alone;
+use crate::layout::{self, HIGH, MONITOR, Ram};
+use crate::monitor::{CURRENT, DONE, DONE_PORT, LEFT};
+use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
+
+/// Cases for each VM entry.
+const SLOTS: u64 = 64;
+/// How long a case may run. Nothing a case does takes a hundredth of this, but for one that never ends. The host may
+/// not have run the vCPU at all in that time: a campaign asks again before it believes a hang.
+const LIMIT: Duration = Duration::from_millis(100);
+/// The same for a batch. One that only waited for the host's CPU loses nothing: its cases run again alone.
+const BATCH_LIMIT: Duration = Duration::from_millis(50);
+
+struct Memory(Arc<GuestRam>);
+
+impl Ram for Memory {
+    fn read(&self, at: u64, into: &mut [u8]) {
+        self.0.read(at, into).unwrap_or_else(|e| panic!("the image is inside guest memory: {e:?}"));
+    }
+
+    fn write(&mut self, at: u64, from: &[u8]) {
+        self.0.write(at, from).unwrap_or_else(|e| panic!("the image is inside guest memory: {e:?}"));
+    }
+}
+
+/// Interrupts a vCPU that runs too long.
+struct Watch {
+    kicks: Kicks,
+    /// When the entry under way began, in ms since `since`, plus 1; 0 when there is none.
+    began: AtomicU64,
+    /// How long it may take, in ms.
+    limit: AtomicU64,
+    since: Instant,
+    over: AtomicBool,
+}
+
+impl Watch {
+    /// The vCPU borrows it for as long as it lives, so it is never freed: a few bytes for each VM, of which a run has
+    /// one a thread.
+    fn start() -> Result<(&'static Watch, JoinHandle<()>)> {
+        let kicks = Kicks::new(1).map_err(|err| Error::Kvm { call: "installing the kick signal", err })?;
+        let watch: &'static Watch = Box::leak(Box::new(Watch {
+            kicks,
+            began: AtomicU64::new(0),
+            limit: AtomicU64::new(0),
+            since: Instant::now(),
+            over: AtomicBool::new(false),
+        }));
+        let thread = std::thread::spawn(move || {
+            while !watch.over.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(20));
+                if watch.late() {
+                    watch.kicks.kick_running();
+                }
+            }
+        });
+        Ok((watch, thread))
+    }
+
+    fn now(&self) -> u64 {
+        self.since.elapsed().as_millis() as u64 + 1
+    }
+
+    fn late(&self) -> bool {
+        let began = self.began.load(Ordering::Relaxed);
+        began != 0 && self.now().saturating_sub(began) > self.limit.load(Ordering::Relaxed)
+    }
+}
+
+pub struct Kvm {
+    vcpu: Running<'static>,
+    ram: Memory,
+    slots: Vec<Slot>,
+    /// The vCPU about to run the monitor.
+    ready: Registers,
+    counters: Option<CounterFile>,
+    /// How often KVM emulates for the monitor itself, in an entry: its port write, on some hosts.
+    own: u64,
+    /// Why the vCPU can't be used any more.
+    broken: Option<String>,
+    watch: &'static Watch,
+    watcher: Option<JoinHandle<()>>,
+    /// Dropped last: the vCPU uses its memory.
+    _vm: Vm,
+    pub physical_bits: u8,
+    /// VM entries made to run cases again one by one, because a batch didn't come back.
+    pub batches_lost: u64,
+}
+
+impl Drop for Kvm {
+    fn drop(&mut self) {
+        self.watch.over.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.watcher.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// How an entry ended.
+enum Left {
+    Done,
+    Halt,
+    Shutdown,
+    Hang,
+    Other(String),
+}
+
+/// The CPU model's answers as KVM takes them, so that `cpuid` says the same on every engine.
+fn cpuid(model: &CpuModel) -> Vec<CpuidLeaf> {
+    let mut all: Vec<(u32, u32, bool)> = model.leaves.iter().map(|l| (l.leaf, l.subleaf.unwrap_or(0), l.subleaf.is_some())).collect();
+    all.extend([(0xb, 0, true), (0xb, 1, true), (0x15, 0, false), (0x16, 0, false), (0x8000_0007, 0, false), (0x8000_0008, 0, false)]);
+    all.sort_unstable();
+    let leaf = |(leaf, subleaf, indexed)| {
+        let [eax, ebx, ecx, edx] = model.cpuid(leaf, subleaf, 0, 1);
+        CpuidLeaf { leaf, subleaf, indexed, eax, ebx, ecx, edx }
+    };
+    all.into_iter().map(leaf).collect()
+}
+
+fn to_kvm(s: emu_x86cpu::Segment) -> emu_kvm::Segment {
+    emu_kvm::Segment { selector: s.selector, base: s.base, limit: s.limit, attrs: s.attrs }
+}
+
+fn from_kvm(s: emu_kvm::Segment) -> emu_x86cpu::Segment {
+    emu_x86cpu::Segment { selector: s.selector, base: s.base, limit: s.limit, attrs: s.attrs }
+}
+
+/// The monitor's own state: 64-bit ring 0 at its first instruction, in slot 0's address space.
+fn ready() -> Registers {
+    let s = Case::new(Mode::Bits64, true).state(layout::slot(0));
+    let table = |t: emu_x86cpu::Table| emu_kvm::Table { base: t.base, limit: t.limit };
+    let m = msrs();
+    Registers {
+        gpr: [0; 16],
+        rip: MONITOR,
+        rflags: rflags::ONE,
+        seg: s.seg.map(to_kvm),
+        ldt: to_kvm(s.ldt),
+        tr: to_kvm(s.tr),
+        gdt: table(s.gdt),
+        idt: table(s.idt),
+        cr0: s.cr0,
+        cr2: 0,
+        cr3: s.cr3,
+        cr4: s.cr4,
+        cr8: 0,
+        efer: m.efer,
+        dr: [0, 0, 0, 0, s.dr[6], s.dr[7]],
+        fpu: s.fpu.0,
+        msrs: [m.star, m.lstar, m.cstar, m.sfmask, m.kernel_gs_base, m.sysenter_cs, m.sysenter_esp, m.sysenter_eip, m.pat],
+    }
+}
+
+impl Kvm {
+    pub fn new() -> Result<Kvm> {
+        let kvm = emu_kvm::open()?;
+        let physical_bits = emu_kvm::guest_phys_bits(&kvm.supported_cpuid()?);
+        let vm = kvm.create_vm(0)?;
+        let ram = Arc::new(GuestRam::new(0, layout::ram_len(SLOTS)).map_err(|_| Error::Invalid("no memory for the guest"))?);
+        vm.map_ram(&ram)?;
+        let mut ram = Memory(ram);
+        layout::build(&mut ram, SLOTS);
+        let mut vcpu = vm.create_vcpu(0)?;
+        vcpu.set_exact_cpuid(&cpuid(&CpuModel::android(physical_bits, None)))?;
+        // Memory types and fast strings as firmware leaves them.
+        vcpu.set_firmware_state()?;
+        let ready = ready();
+        vcpu.set_registers(&ready)?;
+        let counters = vcpu.counters()?;
+        let (watch, watcher) = Watch::start()?;
+        let vcpu = watch.kicks.register(0, vcpu);
+        let slots = (0..SLOTS).map(Slot::new).collect();
+        let watcher = Some(watcher);
+        let (own, broken) = (0, None);
+        let mut kvm = Kvm { vcpu, ram, slots, ready, counters, own, broken, watch, watcher, _vm: vm, physical_bits, batches_lost: 0 };
+        let nop = Case { code: vec![0x90], ..Case::new(Mode::Bits64, false) };
+        // The least of a few: the first entry is also the one that finds nothing mapped yet.
+        let runs: Vec<u64> = (0..3).map(|_| Ok(kvm.entry(&nop)?.1.map_or(0, |c| c.emulated))).collect::<Result<_>>()?;
+        kvm.own = runs.into_iter().min().unwrap_or(0);
+        Ok(kvm)
+    }
+
+    /// Whether the kernel says how many instructions KVM emulated. Without that none is marked.
+    pub fn counts(&self) -> bool {
+        self.counters.is_some()
+    }
+
+    fn count(&self) -> Result<Option<Counters>> {
+        self.counters.as_ref().map(CounterFile::read).transpose()
+    }
+
+    /// Runs the vCPU until the monitor is done or the guest left in another way.
+    fn enter(&mut self, limit: Duration, ports: &mut Vec<(u16, Vec<u8>)>) -> Left {
+        self.watch.limit.store(limit.as_millis() as u64, Ordering::Relaxed);
+        self.watch.began.store(self.watch.now(), Ordering::Relaxed);
+        let left = loop {
+            match self.vcpu.run() {
+                Ok(Exit::IoOut { port: DONE_PORT, data, .. }) if data == DONE.to_le_bytes() => break Left::Done,
+                Ok(Exit::IoOut { port, size, data }) => ports.extend(data.chunks_exact(size).map(|d| (port, d.to_vec()))),
+                Ok(Exit::IoIn { port, size, data }) => data.chunks_exact_mut(size).for_each(|d| port_value(port, d)),
+                Ok(Exit::Interrupted) if self.watch.late() => break Left::Hang,
+                Ok(Exit::Interrupted) => {}
+                Ok(Exit::Hlt) => break Left::Halt,
+                Ok(Exit::TripleFault) => break Left::Shutdown,
+                Ok(other) => break Left::Other(format!("{other:?}")),
+                Err(e) => break Left::Other(e.to_string()),
+            }
+        };
+        self.watch.began.store(0, Ordering::Relaxed);
+        left
+    }
+
+    /// Puts the vCPU back at the start of the monitor.
+    fn recover(&mut self) -> Result<()> {
+        // What it was in the middle of may end in one more exit, a shutdown's say, before there is nothing left. None of it
+        // matters: every register is set next.
+        let _ = (0..4).any(|_| self.vcpu.complete().is_ok());
+        self.vcpu.set_registers(&self.ready)
+    }
+
+    /// Writes the whole image again.
+    fn rebuild(&mut self) {
+        self.ram.write(0, &vec![0; layout::ram_len(SLOTS) as usize]);
+        layout::build(&mut self.ram, SLOTS);
+        self.slots = (0..SLOTS).map(Slot::new).collect();
+    }
+
+    /// Which slots the next entry runs: `count` from the first.
+    fn aim(&mut self, count: u64) {
+        self.ram.set_word(CURRENT - HIGH, HIGH + layout::slot(0));
+        self.ram.set_word(LEFT - HIGH, count);
+    }
+
+    fn batch(&mut self, cases: &[&Case]) -> Vec<Outcome> {
+        self.try_batch(cases).unwrap_or_else(|e| cases.iter().map(|_| self.lost(&e)).collect())
+    }
+
+    /// The answer when the vCPU itself failed: there will be no other.
+    fn lost(&mut self, e: &Error) -> Outcome {
+        self.broken = Some(e.to_string());
+        Outcome::only(End::Unsupported(e.to_string()))
+    }
+
+    fn try_batch(&mut self, cases: &[&Case]) -> Result<Vec<Outcome>> {
+        for (slot, case) in self.slots.iter_mut().zip(cases) {
+            slot.fill(&mut self.ram, case);
+            slot.load(&mut self.ram, case);
+        }
+        self.aim(cases.len() as u64);
+        let mut ports = Vec::new();
+        let before = self.count()?;
+        if matches!(self.enter(BATCH_LIMIT, &mut ports), Left::Done) && ports.is_empty() {
+            let emulated = before.zip(self.count()?).map_or(0, |(a, b)| b.emulated - a.emulated);
+            if emulated <= self.own {
+                let done = |(slot, case): (&Slot, &&Case)| Outcome { writes: slot.writes(&self.ram, case), ..slot.record(&self.ram) };
+                return Ok(self.slots.iter().zip(cases).map(done).collect());
+            }
+            // KVM ran an instruction of some case in software: alone each says whether it was its.
+        } else {
+            // One of them did what this module thinks it can't. Alone each has its answer.
+            self.batches_lost += 1;
+        }
+        self.recover()?;
+        cases.iter().map(|case| Ok(self.try_alone(case)?.0)).collect()
+    }
+
+    /// Runs `case` in an entry of its own, and says how often the vCPU left the guest for it and how many
+    /// instructions KVM emulated, where the kernel counts them.
+    pub fn alone(&mut self, case: &Case) -> (Outcome, Option<Counters>) {
+        self.try_alone(case).unwrap_or_else(|e| (self.lost(&e), None))
+    }
+
+    fn try_alone(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        let (mut outcome, counters) = self.settled(case)?;
+        let Some(emulated) = counters.map(|c| c.emulated).filter(|&n| n > self.own) else { return Ok((outcome, counters)) };
+        // KVM looks at an instruction the CPU found invalid, and gives the guest its fault: that is the CPU's answer still,
+        // unless what came before was emulated too.
+        let before = usize::try_from(outcome.rip.wrapping_sub(case.at)).ok().and_then(|n| case.code.get(..n));
+        let looked = match before {
+            Some(code) if outcome.is_undefined() && emulated == self.own + 1 => {
+                code.is_empty() || self.settled(&Case { code: code.to_vec(), ..case.clone() })?.1.is_some_and(|c| c.emulated <= self.own)
+            }
+            _ => false,
+        };
+        outcome.emulated = !looked;
+        Ok((outcome, counters))
+    }
+
+    /// One case in an entry of its own, and again if KVM emulated anything. On EPYCs an entry now and then counts one that
+    /// isn't the case's: what KVM does for an instruction of the case, it does each time.
+    fn settled(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        let once = self.entry(case)?;
+        if once.1.as_ref().is_some_and(|c| c.emulated > self.own) { self.entry(case) } else { Ok(once) }
+    }
+
+    /// One case in an entry of its own, and what KVM counted for it.
+    fn entry(&mut self, case: &Case) -> Result<(Outcome, Option<Counters>)> {
+        self.recover()?;
+        self.slots[0].fill(&mut self.ram, case);
+        self.slots[0].load(&mut self.ram, case);
+        self.aim(1);
+        let before = self.count()?;
+        let mut ports = Vec::new();
+        let left = self.enter(LIMIT, &mut ports);
+        let after = self.count()?;
+        // The monitor's own exit isn't the case's.
+        let own = u64::from(matches!(left, Left::Done));
+        let counters =
+            before.zip(after).map(|(a, b)| Counters { exits: (b.exits - a.exits).saturating_sub(own), emulated: b.emulated - a.emulated });
+        let mut outcome = match left {
+            Left::Done => Outcome { system: Some(self.system()?), ..self.slots[0].record(&self.ram) },
+            Left::Halt => self.halted()?,
+            Left::Shutdown => Outcome::only(End::Shutdown),
+            Left::Hang => Outcome::only(End::Hang),
+            Left::Other(why) => Outcome::only(End::Unsupported(why)),
+        };
+        if !matches!(outcome.end, End::Shutdown | End::Hang | End::Unsupported(_)) {
+            outcome.writes = self.slots[0].writes(&self.ram, case);
+            outcome.ports = ports;
+        }
+        self.recover()?;
+        if outcome.left_its_slot(self.slots[0].at) {
+            self.rebuild();
+        }
+        Ok((outcome, counters))
+    }
+
+    fn system(&self) -> Result<Box<System>> {
+        let r = self.vcpu.all_registers()?;
+        let table = |t: emu_kvm::Table| emu_x86cpu::Table { base: t.base, limit: t.limit };
+        Ok(Box::new(System {
+            cr0: r.cr0,
+            cr3: r.cr3,
+            cr4: r.cr4,
+            efer: r.efer,
+            gdt: table(r.gdt),
+            idt: table(r.idt),
+            ldt: from_kvm(r.ldt),
+            tr: from_kvm(r.tr),
+            dr: r.dr,
+            msrs: r.msrs,
+            cr8: r.cr8,
+            // `Registers` has them as es, cs, ss, ds, fs and gs.
+            data: [3, 0, 4, 5].map(|n| visible(from_kvm(r.seg[n]))),
+        }))
+    }
+
+    /// The state after `hlt`, which the monitor never saw.
+    fn halted(&self) -> Result<Outcome> {
+        let r = self.vcpu.all_registers()?;
+        Ok(Outcome {
+            gpr: r.gpr,
+            rip: r.rip,
+            rflags: r.rflags & rflags::DEFINED,
+            selectors: r.seg.map(|s| s.selector),
+            fs_base: r.seg[4].base,
+            gs_base: r.seg[5].base,
+            fpu: Fpu(r.fpu),
+            system: Some(self.system()?),
+            ..Outcome::only(End::Halt)
+        })
+    }
+
+    /// The registers, for a message.
+    pub fn describe(&self) -> String {
+        match self.vcpu.all_registers() {
+            Ok(r) => {
+                let gpr: Vec<String> = NAMES.iter().zip(r.gpr).map(|(n, v)| format!("{n}={v:x}")).collect();
+                format!("rip={:x} cs={:x} cr2={:x} {}", r.rip, r.seg[1].selector, r.cr2, gpr.join(" "))
+            }
+            Err(e) => e.to_string(),
+        }
+    }
+}
+
+/// The host CPU, as `/proc/cpuinfo` names it.
+pub fn host_cpu() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let name = info.lines().find_map(|l| l.strip_prefix("model name")).and_then(|l| l.split_once(':'));
+        name.map_or_else(|| "unknown".into(), |(_, n)| n.trim().into())
+    })
+}
+
+/// Whether the host CPU is AMD's.
+pub fn is_amd() -> bool {
+    host_cpu().contains("AMD")
+}
+
+impl Engine for Kvm {
+    fn name(&self) -> String {
+        format!("KVM on {}", host_cpu())
+    }
+
+    fn run(&mut self, cases: &[Case]) -> Vec<Outcome> {
+        let mut out = vec![None; cases.len()];
+        let (alone, together): (Vec<usize>, Vec<usize>) = (0..cases.len()).partition(|&n| cases[n].instructions().iter().any(runs_alone));
+        for part in together.chunks(SLOTS as usize) {
+            let batch: Vec<&Case> = part.iter().map(|&n| &cases[n]).collect();
+            for (&n, outcome) in part.iter().zip(self.batch(&batch)) {
+                out[n] = Some(outcome);
+            }
+        }
+        for n in alone {
+            out[n] = Some(self.alone(&cases[n]).0);
+        }
+        out.into_iter().map(|o| o.unwrap_or_else(|| Outcome::only(End::Unsupported("not run".into())))).collect()
+    }
+
+    fn broken(&self) -> Option<String> {
+        self.broken.clone()
+    }
+}

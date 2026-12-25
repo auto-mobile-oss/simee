@@ -623,7 +623,7 @@ mod tests {
         for c in &repeatable {
             assert!(agent_repeatable(&c.agent_request()), "{c:?}");
         }
-        let post = Command::Post { tag: "t".into(), title: None, text: "x".into() };
+        let post = Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None };
         assert!(!agent_repeatable(&post.agent_request()), "a second post is a second notification");
         for once in [
             serde_json::json!({"op": "intent", "action": "start"}),

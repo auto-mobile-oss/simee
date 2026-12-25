@@ -21,7 +21,8 @@
 //
 // Going offline also ends the TCP streams that are already open (#4102). An idle app makes no call
 // that would notice, so one thread per process, started by its first remote connect and asleep while
-// no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep).
+// no remote socket is open, looks every 250 ms and shuts the matching streams down (sweep). It also
+// matches the open sockets again after new rules, which can give a rule's index to another host (#4979).
 //
 // NETSHAPE_HOST_TEST builds the portable core into a host program (native/netshape_test.c): no
 // interposing and none of the Apple-only hooks.
@@ -146,9 +147,29 @@ static void compile_rule(rule_t *r) {
     r->bits = bits < 0 || bits > len * 8 ? len * 8 : bits;
 }
 
+/// Whether this process is the app `id`, or an extension of it (whose own id starts with the
+/// app's). launchd names it: `UIKitApplication:<id>[...]`, or an extension's id.
+static int is_app(const char *id) {
+    static const char ui[] = "UIKitApplication:";
+    const char *own = getenv("XPC_SERVICE_NAME");
+    if (!own) return 0;
+    int app = !strncmp(own, ui, sizeof ui - 1);
+    if (app) own += sizeof ui - 1;
+    size_t n = strlen(id);
+    return !strncmp(own, id, n) && (app ? own[n] == '[' || !own[n] : own[n] == '.');
+}
+
 static void parse_line(parser_t *ps, char *line) {
     char key[64];
     long value;
+    // `app <bundle id> <line>`: a line for that app's processes alone.
+    if (!strncmp(line, "app ", 4)) {
+        char *id = line + 4, *rest = strchr(id, ' ');
+        if (!rest) return;
+        *rest = 0;
+        if (!is_app(id)) return;
+        line = rest + 1;
+    }
     if (!strncmp(line, "rule ", 5)) {
         if (ps->nrules >= MAX_RULES) return;
         rule_t *r = &ps->rules[ps->nrules];
@@ -240,6 +261,8 @@ static int g_nrules;
 static _Atomic int g_nrules_hint; // g_nrules, readable without the lock (0: nothing to match)
 // Bumped whenever a match could come out differently (new rules, a newly learned name).
 static _Atomic unsigned g_match_gen;
+// Bumped with each new set of rules only: what a matched rule's index means changed.
+static _Atomic unsigned g_rules_gen;
 
 // What fails now, under g_lock, and its kind, readable without it (almost always none).
 static fail_t g_fail;
@@ -286,6 +309,7 @@ static void install(const parser_t *ps) {
     pthread_mutex_unlock(&g_lock);
     g_base = ps->base;
     publish(&g_base, g_rules, g_nrules);
+    atomic_fetch_add_explicit(&g_rules_gen, 1, memory_order_release);
     atomic_fetch_add_explicit(&g_match_gen, 1, memory_order_release);
 }
 
@@ -1004,11 +1028,11 @@ static void pace(int fd, ssize_t bytes, int sending) {
     if (rate > 0) bucket_wait(&g_free_at[sending != 0], bytes, rate);
 }
 
-// ---- Open sockets while offline (#4102) ----
+// ---- Open sockets while offline (#4102) and after new rules (#4979) ----
 
-/// Ends the stream on `fd` if its peer is offline now. The rules may have changed since it
-/// connected (and with them what its state's rule index means), so its peer is matched afresh; that
-/// also leaves alone a number closed and reused where we couldn't see it.
+/// Ends the stream on `fd` if its peer is offline now, else keeps the rule it matches now. The rules
+/// may have changed since it connected (and with them what its state's rule index means), so its peer
+/// is matched afresh; that also leaves alone a number closed and reused where we couldn't see it.
 static void check_open(int fd) {
     if (!fd_hold(fd)) return;
     uint32_t st = fd_get(fd);
@@ -1017,11 +1041,9 @@ static void check_open(int fd) {
     // Still connecting (ENOTCONN): looked at again on the next sweep.
     if (NETSHAPE_PEERNAME(fd, (struct sockaddr *)&peer, &len) == 0 && is_remote((struct sockaddr *)&peer)) {
         int rule = match_peer((struct sockaddr *)&peer, st & FD_NAMED ? g_stream_name[fd] : NULL);
-        int offline = effective(rule).offline;
-        if (st & FD_DGRAM) {
-            // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
-            if (offline != effective(fd_rule(st)).offline) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
-        } else if (offline) {
+        if (rule != fd_rule(st)) fd_update(fd, FD_RULE, (uint32_t)rule << FD_RULE_SHIFT);
+        // A connected datagram socket (HTTP/3) needs no ending: send_gate refuses its sends under the right rule.
+        if (!(st & FD_DGRAM) && effective(rule).offline) {
             fd_update(fd, 0, FD_CUT); // first, so a call the shutdown wakes sees it
 #ifdef SO_NOSIGPIPE
             int on = 1; // a write we don't hook, or one blocked now, mustn't kill the app
@@ -1033,18 +1055,23 @@ static void check_open(int fd) {
     fd_release(fd);
 }
 
-/// Checks every shaped socket while the profile or a rule is offline, not only when that changes: a
-/// socket may still have been connecting, or its host's name unknown. Returns how many there are.
+/// Checks every shaped socket after new rules, and while the profile or a rule is offline, not only
+/// when that changes: a socket may still have been connecting, or its host's name unknown. Returns
+/// how many there are.
 static int sweep(void) {
+    static unsigned swept; // the g_rules_gen of the last sweep, under g_reload_lock
     int offline = 0, shaped = 0;
     // No reload meanwhile: a rule's index must mean the same when it is matched and when it is read.
     pthread_mutex_lock(&g_reload_lock);
     for (int rule = atomic_load_explicit(&g_nrules_hint, memory_order_relaxed); rule >= 0; rule--) offline |= effective(rule).offline;
+    unsigned gen = atomic_load_explicit(&g_rules_gen, memory_order_acquire);
+    int check = offline || gen != swept;
+    swept = gen;
     for (int fd = 0; fd < MAX_FD; fd++) {
         uint32_t st = fd_get(fd);
         if (!(st & FD_SHAPED)) continue;
         shaped++;
-        if (offline && !(st & FD_CUT)) check_open(fd);
+        if (check && !(st & FD_CUT)) check_open(fd);
     }
     pthread_mutex_unlock(&g_reload_lock);
     return shaped;
@@ -1432,8 +1459,9 @@ static int32_t my_DNSServiceGetAddrInfoEx(DNSServiceRef *ref, uint32_t flags, ui
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfoEx, DNSServiceGetAddrInfoEx)
 
 // ---- Path status: while the whole profile is offline, the device has no network path ----
-// NWPathMonitor, URLSession's connectivity checks and SCNetworkReachability then report
-// "offline" (-1009) the way airplane mode does, instead of only failing connections.
+// Code that calls nw_path_get_status or SCNetworkReachabilityGetFlags then reads "offline", as in
+// airplane mode. Network.framework's own checks don't call them: Swift's NWPathMonitor still says
+// satisfied and URLSession fails with -1004 or -1003, not -1009 (#5005).
 typedef void *nw_path_t;
 extern int nw_path_get_status(nw_path_t);
 static int my_nw_path_get_status(nw_path_t path) {

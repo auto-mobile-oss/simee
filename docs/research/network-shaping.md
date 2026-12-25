@@ -34,9 +34,9 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
 
 - **Offline:** `connect`/`connectx` fail with `ENETUNREACH`; DNS lookups fail; datagram sends fail;
   `nw_path_get_status` reports *unsatisfied* and `SCNetworkReachabilityGetFlags` reports not
-  reachable, so app code using `NWPathMonitor` sees no network (verified). URLSession itself reports
-  -1003/-1004 rather than airplane mode's -1009, because its internal path evaluation doesn't go
-  through the exported getter.
+  reachable, to app code that calls either function. Swift's `NWPathMonitor` still says `satisfied`
+  (iOS 27.2, #5005) and URLSession reports -1003/-1004 rather than airplane mode's -1009: both
+  evaluate the path inside Network.framework, not through the exported getter.
 - **Connections open when it goes offline (#4102):** a stream already open is shut down
   (`shutdown(SHUT_RDWR)`), and every hooked call on it then fails with `ECONNRESET`. An idle app
   makes no call that would notice, so one thread per process looks every 250 ms, only while the

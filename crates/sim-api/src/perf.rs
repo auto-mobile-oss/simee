@@ -578,7 +578,7 @@ fn record_breach(
 }
 
 /// A manifest with its directory and artifact path, as the methods return it.
-fn record_json(store: &Store, m: &Manifest) -> Value {
+pub(crate) fn record_json(store: &Store, m: &Manifest) -> Value {
     let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
     if let (Ok(dir), Ok(artifact)) = (store.records().dir(&m.device, &m.id), store.records().artifact(m)) {
         v["dir"] = json!(dir);
@@ -797,7 +797,7 @@ pub(crate) fn call_with_load(
             let mut metrics: Vec<String> = rules.iter().map(|r| r.metric.clone()).collect();
             metrics.sort();
             metrics.dedup();
-            let series = read_series(store, device, &metrics, span, now)?;
+            let series = read_series(store, device, &budget::with_companions(metrics), span, now)?;
             let max_load = max_host_load(p)?;
             let (host_load, load_source) = window_host_load(store, device, span, now, load)?;
             let at =
@@ -871,13 +871,14 @@ pub(crate) fn call_with_load(
             if metrics.is_empty() {
                 metrics = store.metrics(device).map_err(err)?.into_keys().collect();
             }
-            let series = read_series(store, device, &metrics, span, now)?;
+            let series = read_series(store, device, &budget::with_companions(metrics.clone()), span, now)?;
             let replace = opt_bool(p, "replace")?;
             let mut run = Baseline::new(name, device, app, span, now, ttl_d);
             let max_load = max_host_load(p)?;
             run.host_load = window_host_load(store, device, span, now, load)?.0;
-            for (m, (points, raw)) in &series {
-                if let Some(mb) = MetricBaseline::of(&stats::Window::new(points, *raw), budget::metric_unit(m)) {
+            for (m, (_, raw)) in series.iter().filter(|(m, _)| *m != budget::STILL_METRIC) {
+                let (points, _) = budget::judged(&series, m);
+                if let Some(mb) = MetricBaseline::of(&stats::Window::new(&points, *raw), budget::metric_unit(m)) {
                     run.metrics.insert(m.clone(), mb);
                 }
             }

@@ -5,6 +5,8 @@
 //! `sim_core::system_alert`'s. No stock path: `simctl` neither reads nor presses an alert.
 //! `act_around.rs`'s policy answers alerts through [`read`] and [`press`].
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use sim_a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
@@ -67,6 +69,37 @@ pub(crate) fn call(s: &mut crate::Session, udid: &str, p: &Value, asked: Option<
         ),
         (|_| Err::<(), _>(coded(code::UNSUPPORTED, NO_STOCK)), |_, ()| Err(coded(code::UNSUPPORTED, NO_STOCK))),
     )
+}
+
+/// How long SpringBoard gets to ask "Open in ...?".
+const ASKS_WITHIN: Duration = Duration::from_secs(4);
+const EVERY: Duration = Duration::from_millis(250);
+
+/// Presses Open on SpringBoard's "Open in ...?" once it shows (`open_url`'s `accept_prompt`): the
+/// prompt's title, or `None` when none came. An error when it is still up after the press.
+pub(crate) fn accept_open_in(s: &mut crate::Session, udid: &str) -> Result<Option<String>, String> {
+    let start = Instant::now();
+    let mut pressed = None;
+    loop {
+        let alert = read(&mut *s.observe.ios, udid)?;
+        let ask = alert.as_ref().and_then(|a| Some((a, alerts::open_in_button(a)?)));
+        match (ask, &pressed) {
+            (Some((a, open)), None) => {
+                press(&mut s.ios, &mut *s.observe.ios, udid, open)?;
+                pressed = Some(a.title.clone().unwrap_or_default());
+            }
+            (None, Some(_)) => return Ok(pressed),
+            _ if start.elapsed() >= ASKS_WITHIN => {
+                return if pressed.is_some() {
+                    Err("the \"Open in\" prompt is still up after Open was pressed".to_owned())
+                } else {
+                    Ok(None)
+                };
+            }
+            _ => {}
+        }
+        std::thread::sleep(EVERY);
+    }
 }
 
 #[cfg(test)]

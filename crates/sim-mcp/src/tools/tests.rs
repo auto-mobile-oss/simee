@@ -228,6 +228,7 @@ fn every_destructive_method_is_annotated_destructive() {
         "kill",
         "clear_container",
         "reset_keychain",
+        "keystore",
         "shutdown",
         "uninstall",
         "terminate",
@@ -336,7 +337,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         }
     }
     // The schemas say something: a wrong shape doesn't fit.
-    assert!(misfit(&output_schema("drag_path", Era::Modern), &json!({"x": 1}), "drag_path").is_some());
+    assert!(misfit(&output_schema("touch", Era::Modern), &json!({"x": 1}), "touch").is_some());
     assert!(misfit(&output_schema("logs", Era::Modern), &json!({"x": 1}), "logs").is_some());
     assert!(misfit(&output_schema("logs", Era::Legacy), &json!({"result": "x"}), "logs").is_some());
 }

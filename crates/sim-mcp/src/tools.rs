@@ -67,6 +67,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
     "fault",
+    "manufacturer_profile",
     // The first call fetches the model (151 MB for tiny.en); then about a second of CPU per few seconds of audio, up
     // to 600 s of it (#2952).
     "audio_transcribe",
@@ -118,6 +119,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "add_media",
     // Android: an `adb push` per file, then up to 15 s for the media store to list them, as add_media.
     "add_files",
+    // A provider call per row, up to 400 records; stock starts a process in the guest for each.
+    "seed",
     "settle",
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).
@@ -144,6 +147,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "explore",
     // Up to two minutes of typing and scrolling (#4776).
     "set_ui_state",
+    "notification",
     // Looks through a long share sheet a swipe at a time (#4100).
     "share_sheet",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
@@ -169,6 +173,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "ui_updates",
     // A window of up to 8 s, then the trace's transfer over adb (about 25 to 30 MB a second of it).
     "method_trace",
+    // A trace lasts up to 300 s, starting `xctrace` takes tens of seconds, and saving up to 180 s (#668).
+    "trace",
+    "trace_start",
+    "trace_stop",
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",

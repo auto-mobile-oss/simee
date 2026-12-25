@@ -45,6 +45,9 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     if method == "set_ui_state" {
         return crate::ui_state::Request::parse(p).map(drop);
     }
+    if method == "notification" {
+        return crate::notification::Request::parse(p).map(drop);
+    }
     // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
     let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
     let edge = crate::swipe_edge::Edge::of(method, p)?.map(|e| e.on(platform, p, (100.0, 100.0)));
@@ -59,7 +62,7 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 /// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
-    if matches!(method, "wait_for" | "set_ui_state" | "share_sheet") || crate::navigation::is_method(method) {
+    if matches!(method, "wait_for" | "set_ui_state" | "notification" | "share_sheet") || crate::navigation::is_method(method) {
         return true;
     }
     match platform {
@@ -70,7 +73,10 @@ pub(crate) fn covered(platform: Platform, method: &str) -> bool {
 
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 const IOS: &[(&str, Early)] = &[
+    ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
+    ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
         crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
@@ -360,8 +366,18 @@ pub(crate) struct StatusBarValues {
 }
 
 /// What `status_bar` sets, on both platforms.
-pub(crate) const STATUS_BAR_KEYS: [&str; 9] =
-    ["time", "data_network", "wifi_mode", "wifi_bars", "cellular_mode", "cellular_bars", "operator", "battery_state", "battery_level"];
+pub(crate) const STATUS_BAR_KEYS: [&str; 10] = [
+    "time",
+    "data_network",
+    "wifi_mode",
+    "wifi_bars",
+    "cellular_mode",
+    "cellular_bars",
+    "operator",
+    "battery_state",
+    "battery_level",
+    "hide_notifications",
+];
 
 /// Whether `status_bar` is asked what it shows (`read: true`), which goes with no value to set.
 pub(crate) fn status_bar_read(p: &Value) -> Result<bool, String> {
@@ -422,6 +438,12 @@ pub(crate) fn status_bar_values(p: &Value, held: &StatusBarValues) -> Result<Sta
     let (wifi_bars, cellular_bars, battery_level) = (level("wifi_bars", 3)?, level("cellular_bars", 4)?, level("battery_level", 100)?);
     if let Some(time) = str_param(p, "time") {
         sim_core::input_check::status_time(time)?;
+    }
+    if p.get("hide_notifications").is_some_and(|v| !v.is_null()) {
+        return Err(
+            "`status_bar` takes `hide_notifications` for Android devices only (a simulator's status bar shows no notification icons)"
+                .into(),
+        );
     }
     let operator = str_param(p, "operator").map(str::to_owned);
     // Full bars are 3 for Wi-Fi and 4 for cellular, and a radio with no name given is "Carrier", as `simctl` has them.

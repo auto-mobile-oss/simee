@@ -103,6 +103,19 @@ const STOP_LIMIT: Duration = Duration::from_secs(5);
 /// under a megabyte).
 const TEXT_CAP: usize = 32 << 20;
 
+/// How `startup_time` starts an app, beyond which kind of start it times.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartupSetup<'a> {
+    /// The activity to start (`.Main`, a class or `package/class`), instead of the launcher's.
+    pub activity: Option<&'a str>,
+    /// ART's compiler filter to compile the app with first.
+    pub compilation: Option<&'a str>,
+    /// Drop the page cache, as root, before each start (cold only).
+    pub drop_caches: bool,
+    /// How long after each start to wait for the app's `reportFullyDrawn()`.
+    pub fully_drawn: Option<Duration>,
+}
+
 /// What `startup_time` measured.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Startup {
@@ -111,6 +124,11 @@ pub struct Startup {
     pub runs: Vec<u64>,
     /// The `LaunchState` of each start that was another kind, or that `am` gave no time for.
     pub discarded: Vec<String>,
+    /// The time to `reportFullyDrawn()` of each of `runs`, `None` where the app didn't call it in time.
+    pub fully_drawn: Vec<Option<u64>>,
+    /// The filter the app's code reads as compiled with after `compilation` was asked for: ART
+    /// compiles a debuggable app no further than `verify`.
+    pub compiled: Option<String>,
 }
 
 /// What `launch` started.
@@ -462,15 +480,24 @@ impl Adb {
     /// has stopped. A start whose `LaunchState` isn't the kind asked for (a warm start that found no
     /// process) or that has no `TotalTime` is left out and named in `discarded`; the app is started again before the next one, and the call
     /// gives up after twice as many starts as `runs`.
-    pub fn startup_time(&self, package: &str, kind: StartKind, runs: usize) -> Result<Startup, String> {
+    ///
+    /// `setup` can compile the app first, start another activity, drop the page cache before each cold start and
+    /// wait for each start's `Fully drawn` line.
+    pub fn startup_time(&self, package: &str, kind: StartKind, runs: usize, setup: StartupSetup<'_>) -> Result<Startup, String> {
         let package = package_name(package)?;
-        let activity = self.launcher_activity(package)?;
+        let root = if setup.drop_caches { Some(self.root_words()?) } else { None };
+        let activity = match setup.activity {
+            Some(a) if a.contains('/') => a.to_owned(),
+            Some(a) => format!("{package}/{a}"),
+            None => self.launcher_activity(package)?,
+        };
+        let compiled = setup.compilation.map(|filter| self.compile(package, filter)).transpose()?;
         let key = match kind {
             StartKind::Cold => None,
             StartKind::Warm => Some(KEYCODE_BACK),
             StartKind::Hot => Some(KEYCODE_HOME),
         };
-        let (mut timed, mut discarded, mut primed) = (Vec::new(), Vec::new(), false);
+        let (mut timed, mut discarded, mut primed, mut fully_drawn) = (Vec::new(), Vec::new(), false, Vec::new());
         for _ in 0..runs * 2 {
             if timed.len() == runs {
                 break;
@@ -485,13 +512,24 @@ impl Adb {
                 sleep(KEY_SETTLE);
                 self.await_stopped(package)?;
             }
+            if let Some(root) = root {
+                // Stopped first: the pages a running app maps stay in the cache.
+                self.shell(&format!("am force-stop {package}"), self.deadlines.query)?;
+                self.shell(&format!("{root}sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'"), self.deadlines.start)?;
+            }
+            let since = setup.fully_drawn.map(|_| self.epoch_ms()).transpose()?;
             let start = self.start_w(&activity, kind == StartKind::Cold)?;
             match (start.state.as_deref(), start.total_ms) {
                 (Some(state), Some(_)) if !kind.matches(state) => {
                     discarded.push(state.to_owned());
                     primed = false;
                 }
-                (_, Some(ms)) => timed.push(ms),
+                (_, Some(ms)) => {
+                    timed.push(ms);
+                    if let (Some(wait), Some(since)) = (setup.fully_drawn, since) {
+                        fully_drawn.push(self.await_fully_drawn(package, since, wait)?);
+                    }
+                }
                 (state, None) => {
                     discarded.push(format!("{} with no TotalTime", state.unwrap_or("a start")));
                     primed = false;
@@ -501,7 +539,51 @@ impl Adb {
         if timed.is_empty() {
             return Err(format!("none of the starts of {package} was a {} start (`LaunchState`: {})", kind.name(), discarded.join(", ")));
         }
-        Ok(Startup { activity, runs: timed, discarded })
+        Ok(Startup { activity, runs: timed, discarded, fully_drawn, compiled })
+    }
+
+    /// What runs a command as root here: nothing when adbd is root, else `su 0`.
+    fn root_words(&self) -> Result<&'static str, String> {
+        for prefix in ["", "su 0 "] {
+            let (ok, out) = self.run(&["shell", &format!("{prefix}id")], self.deadlines.query)?;
+            if ok && out.contains("uid=0(") {
+                return Ok(prefix);
+            }
+        }
+        Err("`drop_caches` needs a root shell (`adb root`, or `su`), and this device gives neither: use an image without Google Play"
+            .into())
+    }
+
+    /// Compiles `package` with `filter`, and the filter its code then reads as compiled with.
+    fn compile(&self, package: &str, filter: &str) -> Result<String, String> {
+        let out = self.shell(&format!("cmd package compile -m {filter} -f {package}"), self.deadlines.install)?;
+        if !out.lines().any(|l| l.trim() == "Success") {
+            return Err(format!("`cmd package compile -m {filter}` failed for {package}: {}", out.trim()));
+        }
+        let dump = self.shell(&format!("dumpsys package {package}"), self.deadlines.query)?;
+        Ok(sim_core::startup::compiled(&dump, package).unwrap_or_else(|| "unknown".into()))
+    }
+
+    /// The device's clock, which its log is stamped with, in milliseconds.
+    fn epoch_ms(&self) -> Result<u64, String> {
+        let out = self.shell("date +%s.%N", self.deadlines.query)?;
+        let seconds: f64 = out.trim().parse().map_err(|_| format!("`date +%s.%N` answered {:?}", out.trim()))?;
+        Ok((seconds * 1000.0) as u64)
+    }
+
+    /// The first `Fully drawn` time `package` logged since `since_ms`, waited for up to `wait`.
+    fn await_fully_drawn(&self, package: &str, since_ms: u64, wait: Duration) -> Result<Option<u64>, String> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let log = self.shell("logcat -d -v epoch -t 500 -s ActivityTaskManager:I ActivityManager:I", self.deadlines.query)?;
+            if let Some(report) = sim_core::fully_drawn::reports(&log, package, since_ms).first() {
+                return Ok(Some(report.ms));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            sleep(PID_POLL);
+        }
     }
 
     /// Waits until no activity of `package` is in front or on its way out, `STOP_LIMIT` at most.
@@ -515,7 +597,7 @@ impl Adb {
 
     /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
     /// passes that on: a failure with no output is "no process (yet)", not an error.
-    pub(crate) fn pid(&self, package: &str) -> Result<Option<u32>, String> {
+    pub fn pid(&self, package: &str) -> Result<Option<u32>, String> {
         let command = format!("pidof -s {package}");
         match self.run(&["shell", &command], self.deadlines.query)? {
             (true, text) => Ok(parse_pid(&text)),
@@ -679,10 +761,11 @@ impl Adb {
         sim_core::input::check_output(command, &out)
     }
 
-    /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
-    pub fn open_url(&self, url: &str) -> Result<(), String> {
+    /// Opens `url` in `package`, or with whatever handles it (`am start -a android.intent.action.VIEW -d`).
+    pub fn open_url(&self, url: &str, package: Option<&str>) -> Result<(), String> {
         let url = checked_url(url)?;
-        let started = self.shell(&format!("am start -a android.intent.action.VIEW -d {}", shell_quote(url)), self.deadlines.start)?;
+        let only = package.map(|p| format!(" -p {}", shell_quote(p))).unwrap_or_default();
+        let started = self.shell(&format!("am start -a android.intent.action.VIEW -d {}{only}", shell_quote(url)), self.deadlines.start)?;
         match am_error(&started) {
             Some(error) => Err(format!("opening {url}: {error}")),
             None => Ok(()),
@@ -1192,7 +1275,7 @@ mod tests {
     fn a_cold_start_is_timed_with_a_stopping_am_start() {
         let f = fixture("cold");
         f.calls.put("start.times", b"500\n400\n450\n");
-        let timed = f.adb.startup_time("com.example.app", StartKind::Cold, 3).expect("timed");
+        let timed = f.adb.startup_time("com.example.app", StartKind::Cold, 3, StartupSetup::default()).expect("timed");
         assert_eq!(timed.runs, [500, 400, 450]);
         assert_eq!(timed.activity, "com.example.app/.MainActivity");
         assert!(timed.discarded.is_empty());
@@ -1203,12 +1286,37 @@ mod tests {
     }
 
     #[test]
+    fn a_start_can_be_compiled_uncached_and_waited_for_until_it_is_fully_drawn() {
+        let f = fixture("setup");
+        f.calls.put("start.times", b"500\n400\n");
+        f.calls.put("fully.drawn", b"  1798142251.100   568  588 I ActivityTaskManager: Fully drawn com.example.app/.Other: +1s234ms\n");
+        let setup =
+            StartupSetup { activity: Some(".Other"), compilation: Some("speed"), drop_caches: true, fully_drawn: Some(Duration::ZERO) };
+        let timed = f.adb.startup_time("com.example.app", StartKind::Cold, 2, setup).expect("timed");
+        assert_eq!((timed.activity.as_str(), timed.compiled.as_deref()), ("com.example.app/.Other", Some("verify")));
+        assert_eq!((timed.runs, timed.fully_drawn), (vec![500, 400], vec![Some(1234), Some(1234)]));
+        let calls = f.calls.calls();
+        assert!(calls.contains(&"shell cmd package compile -m speed -f com.example.app".to_owned()), "{calls:?}");
+        let at = |what: &str| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("no {what}: {calls:?}"));
+        assert!(at("am force-stop") < at("su 0 sh -c") && at("su 0 sh -c") < at("am start"), "{calls:?}");
+        // Never reported: the start still counts. A log from before the start is not its report.
+        f.calls.put("fully.drawn", b"  1798142000.100   568  588 I ActivityTaskManager: Fully drawn com.example.app/.Other: +9ms\n");
+        let setup = StartupSetup { fully_drawn: Some(Duration::ZERO), ..StartupSetup::default() };
+        assert_eq!(f.adb.startup_time("com.example.app", StartKind::Cold, 1, setup).expect("timed").fully_drawn, [None]);
+        f.calls.put("noroot", b"");
+        let setup = StartupSetup { drop_caches: true, ..StartupSetup::default() };
+        let e = f.adb.startup_time("com.example.app", StartKind::Cold, 1, setup).expect_err("no root");
+        assert!(e.contains("needs a root shell"), "{e}");
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
     fn hot_and_warm_starts_leave_the_app_with_a_key_first() {
         for (kind, key, state) in [(StartKind::Hot, 3, "HOT"), (StartKind::Warm, 4, "WARM")] {
             let f = fixture(&format!("keys{key}"));
             f.calls.put("start.states", format!("COLD\n{state}\n{state}\n").as_bytes());
             f.calls.put("start.times", b"900\n12\n14\n");
-            let timed = f.adb.startup_time("com.example.app", kind, 2).expect("timed");
+            let timed = f.adb.startup_time("com.example.app", kind, 2, StartupSetup::default()).expect("timed");
             assert_eq!(timed.runs, [12, 14], "the priming start isn't timed");
             let calls = f.calls.calls();
             let kinds: Vec<&str> = calls[1..].iter().map(|c| c.split(' ').nth(1).unwrap_or("")).collect();
@@ -1225,7 +1333,7 @@ mod tests {
         // Prime, then a "warm" start that found no process (COLD), re-prime, then two warm starts.
         f.calls.put("start.states", b"COLD\nCOLD\nCOLD\nWARM\nWARM\n");
         f.calls.put("start.times", b"900\n700\n900\n40\n42\n");
-        let timed = f.adb.startup_time("com.example.app", StartKind::Warm, 2).expect("timed");
+        let timed = f.adb.startup_time("com.example.app", StartKind::Warm, 2, StartupSetup::default()).expect("timed");
         assert_eq!(timed.runs, [40, 42]);
         assert_eq!(timed.discarded, ["COLD"]);
         std::fs::remove_dir_all(&f.root).ok();
@@ -1237,7 +1345,7 @@ mod tests {
         // The untimed first start may have none either: some apps open on a second activity.
         f.calls.put("start.states", b"UNKNOWN (0)\nUNKNOWN (0)\nCOLD\nHOT\n");
         f.calls.put("start.times", b"none\nnone\n900\n31\n");
-        let timed = f.adb.startup_time("com.example.app", StartKind::Hot, 1).expect("timed");
+        let timed = f.adb.startup_time("com.example.app", StartKind::Hot, 1, StartupSetup::default()).expect("timed");
         assert_eq!((timed.runs, timed.discarded), (vec![31], vec!["UNKNOWN (0) with no TotalTime".to_owned()]));
         std::fs::remove_dir_all(&f.root).ok();
     }
@@ -1245,11 +1353,11 @@ mod tests {
     #[test]
     fn no_start_of_the_kind_asked_for_is_an_error() {
         let f = fixture("nokind");
-        let err = f.adb.startup_time("com.example.app", StartKind::Hot, 1).expect_err("always COLD");
+        let err = f.adb.startup_time("com.example.app", StartKind::Hot, 1, StartupSetup::default()).expect_err("always COLD");
         assert!(err.contains("was a hot start") && err.contains("COLD"), "{err}");
-        let err = f.adb.startup_time("com.example.crash", StartKind::Cold, 1).expect_err("no activity");
+        let err = f.adb.startup_time("com.example.crash", StartKind::Cold, 1, StartupSetup::default()).expect_err("no activity");
         assert!(err.starts_with("Error: Activity class"), "{err}");
-        assert!(f.adb.startup_time("com.example;reboot", StartKind::Cold, 1).is_err());
+        assert!(f.adb.startup_time("com.example;reboot", StartKind::Cold, 1, StartupSetup::default()).is_err());
         std::fs::remove_dir_all(&f.root).ok();
     }
 
@@ -1461,9 +1569,11 @@ mod tests {
         assert_eq!(f.adb.terminate("com.example.app"), Ok(()));
         assert_eq!(f.adb.apps(false), Ok(vec!["com.example.app".to_owned(), "com.example.zeta".to_owned()]));
         assert_eq!(f.adb.apps(true).expect("all"), ["android", "com.android.settings", "com.example.app", "com.example.zeta"]);
-        assert_eq!(f.adb.open_url("https://example.com/"), Ok(()));
-        assert!(f.adb.open_url("nowhere://x").expect_err("no handler").starts_with("opening nowhere://x: Error: Activity not started"));
-        assert!(f.adb.open_url("example.com").expect_err("no scheme").contains("isn't a URL"));
+        assert_eq!(f.adb.open_url("https://example.com/", None), Ok(()));
+        assert!(
+            f.adb.open_url("nowhere://x", None).expect_err("no handler").starts_with("opening nowhere://x: Error: Activity not started")
+        );
+        assert!(f.adb.open_url("example.com", None).expect_err("no scheme").contains("isn't a URL"));
         assert_eq!(
             f.calls.calls(),
             [

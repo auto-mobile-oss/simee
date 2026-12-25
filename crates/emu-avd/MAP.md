@@ -5,7 +5,7 @@
 `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd` (`for_profile`), running-instance advertisements (`Running`).
 
 - `adbkey.rs` (the host's adb key in adb's directory, `ANDROID_USER_HOME` else `~/.android`: loaded, or made in adb's format (2048-bit PKCS#8 PEM, mode 0600, and `adbkey.pub`, 0644), and adbd's token signed as adb signs it; sim-android re-exports it)
-- `balloon_driver.rs` (`-balloon`'s driver loaded without root (#2719): `virtio_balloon.ko` and what it needs read from the image's `system_dlkm` (else `vendor_dlkm`, else vendor's `/lib/modules`), and the archive appended after the ramdisk with first-stage init's module lists extended)
+- `balloon_driver.rs` (`-balloon`'s driver loaded without root (#2719): `virtio_balloon.ko` and what it needs read from the image's `system_dlkm` (else `vendor_dlkm`, else vendor's `/lib/modules`), and the archive appended after the ramdisk with first-stage init's module lists extended; also x86 `virtio-gpu.ko` on a 6.12+ kernel (#4983), merged into the same archive)
 - `bootconfig.rs` (Linux bootconfig: `androidboot.*` properties appended to the initrd, with its size, checksum and magic trailer)
 - `bundle.rs` (AVDs as portable bundles (#170): a stopped AVD's simee disks, `config.ini` and `boot.prop` with no host path, its system image named by content)
 - `cache.rs` (parsed `.ini` files remembered by (path, mtime, ctime, size, inode) so resolving a device doesn't re-read every AVD (#256))

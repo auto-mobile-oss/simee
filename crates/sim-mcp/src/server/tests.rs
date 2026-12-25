@@ -305,6 +305,9 @@ fn resources_are_listed_and_read() {
             "screenshot",
             "logs",
             "network",
+            "network-errors",
+            "network-slow",
+            "network-stats",
             "apps",
             "app",
             "tree",
@@ -314,6 +317,7 @@ fn resources_are_listed_and_read() {
             "prefs-store",
             "sdk-events",
             "db-query",
+            "prototype-icons",
             "output"
         ]
     );

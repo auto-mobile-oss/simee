@@ -253,10 +253,11 @@ pub(crate) fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&s
         "status_bar" => call(s, "clear_status_bar", request(target, json!({}))).map(|_| None),
         "network" => {
             let now = call(s, "network_state", request(target, json!({})))?;
-            for (method, extra) in network_calls(&network_value(&now, ios), &parsed, now["inspecting"] == true, ios) {
-                call(s, method, request(target, extra))?;
-            }
-            Ok(None)
+            let inspecting = now["inspecting"] == true;
+            let calls = network_calls(&network_value(&now, ios), &parsed, inspecting, ios);
+            // Another simee process's inspection is its own to end: `network_clear` would.
+            let app = parsed["profile"]["bundle_id"].as_str().filter(|_| now["inspected_by"].is_null());
+            put_network(calls, app, inspecting, |method, extra| call(s, method, request(target, extra)).map(|_| ())).map(|()| None)
         }
         "privacy" => {
             let mut done = None;
@@ -339,9 +340,13 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
     let on = |v: &Value, key: &str| v[key] == true;
     let mut calls = Vec::new();
     let none = serde_json::to_value(sim_netshape::Profile::default()).unwrap_or_default();
+    // Whether `network_shape` starts from an empty profile, which has no `fail` to keep: after a
+    // clear, or when the one in force is for another app (#4969).
+    let mut emptied = now["profile"]["bundle_id"] != back["profile"]["bundle_id"];
     if ios && !inspecting {
         let leaves = |key: &str| on(now, key) && !on(back, key);
         if leaves("proxy") || leaves("injected") {
+            emptied = true;
             calls.push(("network_clear", json!({})));
             if !on(back, "proxy") && !on(back, "injected") && back["profile"] == none {
                 return calls;
@@ -349,7 +354,7 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         }
     }
     let mut shape = Map::new();
-    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules"];
+    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules", "bundle_id"];
     for key in &keys[..if ios { keys.len() } else { 5 }] {
         shape.insert((*key).into(), back["profile"][*key].clone());
     }
@@ -357,11 +362,39 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         shape.insert("proxy".into(), json!(inspecting || on(back, "proxy")));
         shape.insert("inject".into(), json!(on(back, "injected")));
     }
-    if now["fail"] != back["fail"] {
+    if now["fail"] != back["fail"] || (emptied && !back["fail"].is_null()) {
         shape.insert("fail".into(), if back["fail"].is_null() { json!({"kind": "none"}) } else { back["fail"].clone() });
     }
     calls.push(("network_shape", Value::Object(shape)));
     calls
+}
+
+/// How `network_shape` refuses a `bundle_id` the device doesn't have.
+pub(crate) const NOT_INSTALLED: &str = "isn't installed on this device";
+
+/// Makes `calls`. When a profile for `app` alone can't go back however often it is tried (the app
+/// was uninstalled, or an inspection is on, whose proxy can't tell apps apart), what is in force now
+/// ends all the same. Any other failure leaves it, for the journal's next try.
+fn put_network(
+    calls: Vec<(&'static str, Value)>,
+    app: Option<&str>,
+    inspecting: bool,
+    mut call: impl FnMut(&str, Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let done = calls.into_iter().try_for_each(|(method, extra)| call(method, extra));
+    let (Some(app), Err(why)) = (app, &done) else { return done };
+    if !inspecting && !why.contains(NOT_INSTALLED) {
+        return done;
+    }
+    let ended = if inspecting {
+        call("network_shape", json!({"preset": "none", "rules": [], "fail": {"kind": "none"}, "proxy": true}))
+    } else {
+        call("network_clear", json!({}))
+    };
+    Err(match ended {
+        Ok(()) => format!("the network is no longer shaped, but `{app}`'s own shaping could not be put back: {why}"),
+        Err(e) => format!("`{app}`'s own shaping could not be put back: {why}; nor could the shaping in force be ended: {e}"),
+    })
 }
 
 /// One facet per service or permission `privacy {action: read, service: all}` lists; for an app

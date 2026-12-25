@@ -87,8 +87,8 @@ fn a_misaligned_copy_goes_by_pages_too() {
 #[test]
 fn repeating_with_32_bit_addresses_clears_the_upper_halves() {
     let high = 0xff << 32;
-    // Which of RSI and RDI each uses: movs, stos, lods, cmps, scas.
-    for (op, from, to) in [(0xa4, true, true), (0xaa, false, true), (0xac, true, false), (0xa6, true, true), (0xae, false, true)] {
+    // Which of RSI and RDI it does that to: movs, stos, lods, cmps, scas, as a Xeon 6975P-C did.
+    for (op, from, to) in [(0xa4, true, true), (0xaa, false, true), (0xac, false, false), (0xa6, false, false), (0xae, false, false)] {
         let left = |used: bool, value: u64| if used { value } else { high | value };
         for prefix in [0xf2, 0xf3] {
             let bytes = [0x67, prefix, op];
