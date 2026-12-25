@@ -27,7 +27,7 @@
 - `net/` (the user-mode NAT behind virtio-net on 10.0.2.0/24: `engine.rs` the net thread, `host.rs` host sockets and resolver, `packet.rs` Ethernet/ARP/IPv4/UDP/ICMP framing, `redirect.rs` inbound port forwarding (#3149), `segment.rs` the second NIC between linked emu processes (#539), `shape.rs` rate and delay shaping, `wifi/` the mac80211_hwsim AP and DHCP)
 - `notify.rs` (`Waker`/`Wakeup`: the pollable wakeup a thread asleep in `poll` is woken by; a socket pair on unix, loopback TCP on Windows)
 - `pipe/` (adb bridge, qemud services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`)
-- `profile/` (the whole-system profiler's guest-memory half, #186: the stage-1 page-table walk, the frame-pointer unwind, the sampler's schedule, overhead and budget behind the `VcpuRegs` trait a backend implements)
+- `profile/` (the whole-system profiler's guest-memory half, #186: the arm64 and x86-64 page-table walks, the frame-pointer unwind, the sampler's schedule, overhead and budget behind the `VcpuRegs` trait a backend implements)
 - `qcow2.rs` (an overlay file of a patch's clusters over a raw image, how software mode's QEMU gets a disk's in-memory fixes, #4723)
 - `soft.rs` (software mode: QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision); `examples/soft_devices.rs` serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
 - `telephony.rs` (the modem behind the guest's `modem` virtio-console port or `qemud:gsm` pipe, shared with the console's `sms` and `gsm` commands)

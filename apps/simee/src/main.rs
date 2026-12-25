@@ -1543,9 +1543,17 @@ enum Cmd {
         #[arg(long)]
         y: Option<f64>,
     },
-    /// Set the simulated location.
+    /// Set the simulated location, or take it away with --clear.
     #[command(allow_negative_numbers = true)]
-    Location { device: String, latitude: f64, longitude: f64 },
+    Location {
+        device: String,
+        #[arg(required_unless_present = "clear", allow_negative_numbers = true)]
+        latitude: Option<f64>,
+        #[arg(required_unless_present = "clear", allow_negative_numbers = true)]
+        longitude: Option<f64>,
+        #[arg(long, conflicts_with_all = ["latitude", "longitude"])]
+        clear: bool,
+    },
     /// Android: set any of Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location services
     /// (each true or false), then print all six as read back; with none given, only read them.
     Connectivity {
@@ -1604,6 +1612,9 @@ enum Cmd {
         /// A password: printable ASCII, at least 4.
         #[arg(long)]
         password: Option<String>,
+        /// A pattern: the dots it joins, 4 to 9 different digits 1-9, row by row.
+        #[arg(long)]
+        pattern: Option<String>,
         /// Clear the lock.
         #[arg(long)]
         none: bool,
@@ -1774,6 +1785,16 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: set a system property and print what it was ("" clears it): `setprop <device>
+    /// debug.layout true`.
+    Setprop {
+        device: String,
+        key: String,
+        value: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: a Wear OS watch's ambient mode and surfaces: `wear <device> --ambient on`, `wear
     /// <device> --surface tile --id com.example.wear/.TileService`, `--surface watch_face --id
     /// <component or package>`, or `--surface complication --id <provider> --slot 0 --type
@@ -1890,6 +1911,9 @@ enum Cmd {
         time_s: Option<f64>,
         #[arg(long)]
         offset_s: Option<f64>,
+        /// Back to the host's time.
+        #[arg(long, conflicts_with_all = ["time_s", "offset_s"])]
+        host: bool,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -4683,8 +4707,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),
-        Cmd::Location { device, latitude, longitude } => {
-            drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
+        Cmd::Location { device, latitude, longitude, clear } => {
+            let mut params = json!({"device": device});
+            put(&mut params, [("latitude", json!(latitude)), ("longitude", json!(longitude)), ("clear", json!(clear.then_some(true)))]);
+            drop(call("location", params)?)
         }
         Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend, json } => {
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
@@ -4725,8 +4751,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             }
         }
-        Cmd::ScreenLock { device, pin, password, none, old, backend, json } => {
-            let params = screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref());
+        Cmd::Setprop { device, key, value, backend } => {
+            let r = call("setprop", json!({"device": device, "key": key, "value": value, "backend": backend}))?;
+            writeln!(out, "{key}: {} -> {value}", r["prior"].as_str().unwrap_or("not set"))?;
+        }
+        Cmd::ScreenLock { device, pin, password, pattern, none, old, backend, json } => {
+            let words = [("pin", pin), ("password", password), ("pattern", pattern), ("old", old)];
+            let params = screen_lock_params(&device, words, none, backend.as_deref());
             let r = call("screen_lock", params)?;
             write_json_or(out, json, &r, text_out::screen_lock)?;
         }
@@ -4901,8 +4932,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", r["result"].as_str().or(r["output"].as_str()).unwrap_or("ok"))?;
             }
         }
-        Cmd::Clock { device, time_s, offset_s, backend, json } => {
-            let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "backend": backend}))?;
+        Cmd::Clock { device, time_s, offset_s, host, backend, json } => {
+            let host = host.then_some(true);
+            let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "host": host, "backend": backend}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
@@ -6381,7 +6413,7 @@ fn prototype_ops(arg: &str) -> Result<Value> {
 }
 
 /// `screen_lock`'s parameters: each credential given, `none` when asked, and the backend.
-fn screen_lock_params(device: &str, creds: [(&str, Option<String>); 3], none: bool, backend: Option<&str>) -> Value {
+fn screen_lock_params(device: &str, creds: [(&str, Option<String>); 4], none: bool, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
     for (name, value) in creds {
         if let Some(v) = value {
@@ -7387,8 +7419,13 @@ mod tests {
     fn screen_lock_sends_only_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         match parse(&["screen-lock", "Pixel", "--pin", "4821", "--old", "1111", "--backend", "stock"]) {
-            Ok(Cmd::ScreenLock { device, pin, password, none, old, backend, .. }) => assert_eq!(
-                screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref()),
+            Ok(Cmd::ScreenLock { device, pin, password, pattern, none, old, backend, .. }) => assert_eq!(
+                screen_lock_params(
+                    &device,
+                    [("pin", pin), ("password", password), ("pattern", pattern), ("old", old)],
+                    none,
+                    backend.as_deref()
+                ),
                 json!({"device": "Pixel", "pin": "4821", "old": "1111", "backend": "stock"})
             ),
             _ => panic!("screen-lock didn't parse"),
