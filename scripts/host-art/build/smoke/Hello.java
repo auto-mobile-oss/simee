@@ -98,6 +98,15 @@ public class Hello {
       faults += "stack";
     }
     System.out.println("faults " + (faults.equals("null field null call stack") ? "ok" : "WRONG: " + faults));
+    // A method handle's receiver is a reference in the callee's frame too.
+    java.lang.invoke.MethodHandle hash = java.lang.invoke.MethodHandles.lookup().findVirtual(Object.class, "hashCode", java.lang.invoke.MethodType.methodType(int.class));
+    int code = 0;
+    try {
+      code = (int) hash.invokeExact((Object) "abc");
+    } catch (Throwable t) {
+      System.out.println(t);
+    }
+    System.out.println("method handles " + (code == "abc".hashCode() ? "ok" : "WRONG: " + code));
     // A thread's CPU time grows with work and not with sleep.
     long c0 = cpu();
     t0 = System.nanoTime();
