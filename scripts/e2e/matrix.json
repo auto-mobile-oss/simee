@@ -133,6 +133,7 @@
     {"method": "touch_latency", "variant": "swipe", "phase": "act", "params": {"device": "{device}", "gesture": "swipe", "samples": 2}, "timeout": 120},
     {"method": "haptics", "phase": "act", "params": {"device": "{device}", "action": "read"}, "before": [{"method": "haptics", "params": {"device": "{device}", "action": "start"}}], "after": [{"method": "haptics", "params": {"device": "{device}", "action": "stop"}}]},
     {"method": "add_files", "phase": "act", "params": {"device": "{device}", "paths": ["{files}/push.txt"]}, "timeout": 120},
+    {"method": "seed", "phase": "act", "params": {"device": "{device}", "namespace": "e2e", "reset": true, "call_log": [{"number": "5550100", "type": "missed", "date": 1798102800000}]}, "timeout": 60, "after": [{"method": "seed", "params": {"device": "{device}", "namespace": "e2e", "reset": true}}]},
     {"method": "swipe", "phase": "act", "smoke": true, "params": {"device": "{device}", "x1": "{cx}", "y1": "{y1}", "x2": "{cx}", "y2": "{y2}", "duration_ms": 300}},
     {"method": "tap", "variant": "percent", "phase": "act", "params": {"device": "{device}", "x": 50, "y": 50, "coordinate_space": "percent"}},
     {"method": "scroll", "phase": "act", "params": {"device": "{device}", "x": "{cx}", "y": "{cy}", "dy": 300}},

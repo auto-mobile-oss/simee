@@ -6366,7 +6366,7 @@
     },
     {
       "deprecated": null,
-      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
+      "description": "Tap at pixels, or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
       "input_schema": {
         "properties": {
           "backend": {
@@ -6375,14 +6375,6 @@
               "auto",
               "native",
               "stock"
-            ],
-            "type": "string"
-          },
-          "coordinate_space": {
-            "enum": [
-              "absolute",
-              "normalized",
-              "percent"
             ],
             "type": "string"
           },
@@ -6474,7 +6466,7 @@
         "type": "object"
       },
       "name": "tap",
-      "parameters": "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x | selector, y?, search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6482,7 +6474,7 @@
     },
     {
       "deprecated": null,
-      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
+      "description": "Swipe between pixels over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
       "input_schema": {
         "properties": {
           "at": {
@@ -6499,14 +6491,6 @@
           },
           "container": {
             "type": "object"
-          },
-          "coordinate_space": {
-            "enum": [
-              "absolute",
-              "normalized",
-              "percent"
-            ],
-            "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -6624,7 +6608,7 @@
         "type": "object"
       },
       "name": "swipe",
-      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6778,16 +6762,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
-          },
           "x": {
             "description": "device pixels",
             "type": "number"
@@ -6802,7 +6776,7 @@
         "type": "object"
       },
       "name": "pinch",
-      "parameters": "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6877,16 +6851,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
-          },
           "x": {
             "description": "device pixels",
             "type": "number"
@@ -6902,7 +6866,7 @@
         "type": "object"
       },
       "name": "multi_touch",
-      "parameters": "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6958,16 +6922,6 @@
           "set": {
             "description": "iOS only",
             "type": "string"
-          },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
           }
         },
         "required": [
@@ -6977,7 +6931,7 @@
         "type": "object"
       },
       "name": "drag_path",
-      "parameters": "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7043,16 +6997,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
-          },
           "to": {
             "type": "object"
           }
@@ -7065,7 +7009,7 @@
         "type": "object"
       },
       "name": "drag_and_drop",
-      "parameters": "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+      "parameters": "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
       "platforms": [
         "Android",
         "iOS"
@@ -7206,16 +7150,6 @@
           "set": {
             "description": "iOS only",
             "type": "string"
-          },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
           }
         },
         "required": [
@@ -7225,7 +7159,7 @@
         "type": "object"
       },
       "name": "button",
-      "parameters": "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock); iOS: set?, repair?",
+      "parameters": "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7233,7 +7167,7 @@
     },
     {
       "deprecated": null,
-      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
       "input_schema": {
         "properties": {
           "backend": {
@@ -7256,11 +7190,17 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "keyboard_profile": {
+            "description": "Android only",
+            "type": "string"
+          },
           "mode": {
             "enum": [
               "keys",
               "paste",
-              "auto"
+              "auto",
+              "ime",
+              "ime_keys"
             ],
             "type": "string"
           },
@@ -7289,16 +7229,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
-          },
           "text": {
             "description": "at most 5000 characters per call",
             "maxLength": 5000,
@@ -7312,7 +7242,7 @@
         "type": "object"
       },
       "name": "type",
-      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, repair?, backend?(auto|native|stock)",
+      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
       "platforms": [
         "Android",
         "iOS"
@@ -7373,16 +7303,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "system_alerts": {
-            "enum": [
-              "off",
-              "report",
-              "allow",
-              "deny",
-              "allow_once"
-            ],
-            "type": "string"
-          },
           "usage": {
             "description": "give one of `usage`, `android_keycode`",
             "type": "integer"
@@ -7394,7 +7314,7 @@
         "type": "object"
       },
       "name": "key",
-      "parameters": "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
+      "parameters": "device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -8552,7 +8472,7 @@
     },
     {
       "deprecated": null,
-      "description": "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name); hide_notifications hides the notification icons (false shows them)",
+      "description": "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name)",
       "input_schema": {
         "properties": {
           "battery_level": {
@@ -8573,10 +8493,6 @@
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
-          },
-          "hide_notifications": {
-            "description": "Android only",
-            "type": "boolean"
           },
           "operator": {
             "type": "string"
@@ -8611,7 +8527,7 @@
         "type": "object"
       },
       "name": "status_bar",
-      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?; Android: hide_notifications?:bool",
+      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9237,6 +9153,73 @@
       },
       "name": "content",
       "parameters": "device, action(query|insert|update|delete|call), uri, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
+      "platforms": [
+        "Android"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Fill the device's own providers with made-up people and history, so an app that reads them has something to show: contacts [{name, phones?, emails?, photo_path?}] (photo_path: an absolute host path to a PNG or JPEG of at most 512 KB), calendar [{title, start, end, all_day?, location?, calendar?}] (calendar: a local calendar's name, made when missing, the namespace by default; an all-day event starts and ends, exclusive, at midnight UTC), call_log [{number, type: incoming|outgoing|missed, date, duration_s?}] and sms_inbox [{address, body, date, read?}], at most 100 of each; a date is epoch milliseconds or ISO 8601. Every row is tagged with `namespace` (seed by default), and reset: true first removes that namespace's rows of the sections given, or of all four when none is: other rows are never touched, and sending the same plan with reset again gives the same content. Returns {namespace, removed, inserted}, each a count per section read back from the provider. Messages and photos need a device with root (an AVD without Google Play); a plan with one is refused before anything is written where there is none. `sms` sends a message that arrives through the modem instead. backend: stock is the guest's `content` command over adb, which can't carry a `:` in a contact's, event's or call's text; native is simee's guest agent (API 30+), which can. Not on iOS",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "calendar": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "call_log": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "contacts": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "sms_inbox": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "seed",
+      "parameters": "device, contacts?, calendar?, call_log?, sms_inbox?, namespace?, reset?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
@@ -9896,6 +9879,46 @@
       },
       "name": "haptics",
       "parameters": "device, action(start|read|stop), bundle_id?, backend?(auto|native|stock)",
+      "platforms": [
+        "Android"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "How CtrlProxy's input method types on Android (#2516): {active, profiles: [{id, name, version, evidence, note, behavior}]}. Each imitates a keyboard (direct, gboard, samsung) in how it composes words, deletes and sends Return; `evidence` says how far that was checked against the real one. set makes one active until it is changed again, and answers previous; `type`'s keyboard_profile uses one for a single call. Needs CtrlProxy on the device (`ctrlproxy`); there is no stock path",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "keyboard_profiles",
+      "parameters": "device, set?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ]
@@ -11098,7 +11121,7 @@
     },
     {
       "deprecated": null,
-      "description": "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll (#2473) drives Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. status only reads: enrolled, and on Android enrolled_count. unenroll on Android needs pin and removes every finger (none can be removed alone): it clears the screen lock, which drops them, and sets the same PIN again. face is iOS's",
+      "description": "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll (#2473) drives Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. Clearing the screen lock removes the fingers. unenroll and face are iOS's",
       "input_schema": {
         "properties": {
           "action": {
@@ -11106,8 +11129,7 @@
               "match",
               "nomatch",
               "enroll",
-              "unenroll",
-              "status"
+              "unenroll"
             ],
             "type": "string"
           },
@@ -11149,7 +11171,7 @@
         "type": "object"
       },
       "name": "biometric",
-      "parameters": "device, action(match|nomatch|enroll|unenroll|status), face?; iOS: set?; Android: finger_id?, pin?, timeout_s?",
+      "parameters": "device, action(match|nomatch|enroll|unenroll), face?; iOS: set?; Android: finger_id?, pin?, timeout_s?",
       "platforms": [
         "Android",
         "iOS"
@@ -11218,7 +11240,7 @@
     },
     {
       "deprecated": null,
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (or several, comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl",
       "input_schema": {
         "properties": {
           "backend": {
@@ -11282,9 +11304,6 @@
           "since": {
             "type": "integer"
           },
-          "since_last_action": {
-            "type": "boolean"
-          },
           "stop_stream": {
             "default": false,
             "description": "iOS only",
@@ -11305,7 +11324,7 @@
         "type": "object"
       },
       "name": "logs",
-      "parameters": "device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
+      "parameters": "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
       "platforms": [
         "Android",
         "iOS"
@@ -12858,7 +12877,7 @@
     },
     {
       "deprecated": null,
-      "description": "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic, confidence: high|medium|low, key, components}, read from the tree already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read always has null: a dump carries no pane title, so it can't know the app set one. display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or active window, else the first display with one), all and none are every display, as before. view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display (display, active by default, plus the keyboard and SystemUI windows of the others; all is refused): each window pruned and occlusion-marked as its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process whose read failed, the others' windows still in the frame). iOS turns it on (without it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock path\"), which auto reads when the reader can't start on the device (unsupported, not_built); while simee's reader holds UiAutomation it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: Android's dex, iOS's helper), unsupported or extract",
+      "description": "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic, confidence: high|medium|low, key, components}, read from the tree already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read always has null: a dump carries no pane title, so it can't know the app set one. display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or active window, else the first display with one), all and none are every display, as before. view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display (display, active by default, plus the keyboard and SystemUI windows of the others; all is refused): each window pruned and occlusion-marked as its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; the answer's scope says applied, nodes_before, nodes_after, app and region. Android: simee's UiAutomation server (app_process, no APK), started by the first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process whose read failed, the others' windows still in the frame). iOS turns it on (without it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock path\"), which auto reads when the reader can't start on the device (unsupported, not_built); while simee's reader holds UiAutomation it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: Android's dex, iOS's helper), unsupported or extract",
       "input_schema": {
         "properties": {
           "automation": {
@@ -12908,11 +12927,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "suggest": {
-            "maximum": 50,
-            "minimum": 1,
-            "type": "integer"
-          },
           "supplement": {
             "type": "boolean"
           },
@@ -12930,7 +12944,7 @@
         "type": "object"
       },
       "name": "observe",
-      "parameters": "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+      "parameters": "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
       "platforms": [
         "Android",
         "iOS"
@@ -13919,7 +13933,7 @@
     },
     {
       "deprecated": null,
-      "description": "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
+      "description": "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap` and `swipe` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
       "input_schema": {
         "properties": {
           "device": {
@@ -14359,7 +14373,7 @@
     },
     {
       "deprecated": null,
-      "description": "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, and without host the system's own calls use up the limit too. On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. bundle_id: shape only this app and its extensions (processes whose id starts with this one and a dot), in its own processes: it needs inject and no proxy (so proxy defaults to false with it), starts from an empty profile when the one in force is for another app or the whole device, and preset none ends it (for an app that isn't shaped it changes nothing). An app already running when the shaper is injected has to be launched again; a web view's pages and background URL sessions load in system processes, which it doesn't shape. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
+      "description": "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. An app offline there gets -1004 or -1003 from URLSession, not -1009, and its NWPathMonitor still says satisfied. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, and without host the system's own calls use up the limit too. On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. bundle_id: shape only this app and its extensions (processes whose id starts with this one and a dot), in its own processes: it needs inject and no proxy (so proxy defaults to false with it), starts from an empty profile when the one in force is for another app or the whole device, and preset none ends it (for an app that isn't shaped it changes nothing). An app already running when the shaper is injected has to be launched again; a web view's pages and background URL sessions load in system processes, which it doesn't shape. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
       "input_schema": {
         "properties": {
           "bundle_id": {
@@ -14988,7 +15002,7 @@
     },
     {
       "deprecated": null,
-      "description": "Map a port on the device to a port on the host (`adb reverse tcp:<device_port> tcp:<host_port>`), so an app reaches a dev server on the host at localhost:<device_port>. add (host_port defaults to device_port; one mapping per device port, a new one replaces it) records the mapping for the device, so a boot through simee makes it again (adbd forgets it when the device stops) and deleting the device clears it; on a stopped device it is made at the next boot. remove takes device_port. Every action returns running and reverses: device_port, host_port, recorded (false: made by another tool's `adb reverse`) and active (whether the device holds it now; null while stopped). probe (list or add, about a second a mapping) opens a TCP connection from the device through each active one and adds reachable (whether something on the host answers; null when the device can't tell) and unreachable_reason. Not on iOS: a simulator shares the Mac's network, so a server on the Mac is already at localhost in it",
+      "description": "Map a port on the device to a port on the host (`adb reverse tcp:<device_port> tcp:<host_port>`), so an app reaches a dev server on the host at localhost:<device_port>. add (host_port defaults to device_port; one mapping per device port, a new one replaces it) records the mapping for the device, so a boot through simee makes it again (adbd forgets it when the device stops) and deleting the device clears it; on a stopped device it is made at the next boot. remove takes device_port. Every action returns running and reverses: device_port, host_port, recorded (false: made by another tool's `adb reverse`) and active (whether the device holds it now; null while stopped). Not on iOS: a simulator shares the Mac's network, so a server on the Mac is already at localhost in it",
       "input_schema": {
         "properties": {
           "action": {
@@ -15015,9 +15029,6 @@
               "android"
             ],
             "type": "string"
-          },
-          "probe": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -15026,7 +15037,7 @@
         "type": "object"
       },
       "name": "port_reverse",
-      "parameters": "device, action?(add|list|remove), device_port?, host_port?, probe?:bool",
+      "parameters": "device, action?(add|list|remove), device_port?, host_port?",
       "platforms": [
         "Android"
       ]
@@ -17187,7 +17198,7 @@
     },
     {
       "deprecated": null,
-      "description": "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen); rear-display puts an open one on its outer screen when the device's states offer it (`cmd device_state`), until the next fold. iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape makes either the book). Returns angle (where SpringBoard left the hinge when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call starts the device's relay program, kept until shutdown, erase or delete",
+      "description": "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen). iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape makes either the book). Returns angle (where SpringBoard left the hinge when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call starts the device's relay program, kept until shutdown, erase or delete",
       "input_schema": {
         "properties": {
           "angle": {
@@ -17261,8 +17272,7 @@
               "opened",
               "flipped",
               "tent",
-              "laptop",
-              "rear-display"
+              "laptop"
             ],
             "type": "string"
           },
@@ -17286,7 +17296,7 @@
         "type": "object"
       },
       "name": "fold",
-      "parameters": "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop|rear-display); iOS: continuous?, motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
+      "parameters": "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop); iOS: continuous?, motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -17472,7 +17482,7 @@
     },
     {
       "deprecated": null,
-      "description": "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke from x, y to to_x, to_y, or through points [{x, y}] (2-100) in place of x and y, over duration_ms (300). tilt (radians from upright, 0 to pi/2; a tap or a stroke, Android 11+) is injected by simee's guest agent, since the emulated pen has no tilt. iPad: the Apple Pencil (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, tilt, button and eraser are refused (the simulator's touch screen has none)",
+      "description": "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke. iPad: the Apple Pencil (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, button and eraser are refused (the simulator's touch screen has none)",
       "input_schema": {
         "properties": {
           "button": {
@@ -17483,7 +17493,7 @@
             "type": "string"
           },
           "duration_ms": {
-            "description": "milliseconds",
+            "description": "milliseconds; a stroke",
             "type": "integer"
           },
           "eraser": {
@@ -17507,13 +17517,6 @@
             ],
             "type": "string"
           },
-          "points": {
-            "description": "give one of `x`, `points`",
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
           "pressure": {
             "maximum": 255,
             "minimum": 1,
@@ -17523,10 +17526,6 @@
             "description": "iOS only",
             "type": "string"
           },
-          "tilt": {
-            "description": "Android only",
-            "type": "number"
-          },
           "to_x": {
             "description": "device pixels",
             "type": "number"
@@ -17535,7 +17534,7 @@
             "type": "number"
           },
           "x": {
-            "description": "device pixels; give one of `x`, `points`",
+            "description": "device pixels",
             "type": "number"
           },
           "y": {
@@ -17543,12 +17542,14 @@
           }
         },
         "required": [
-          "device"
+          "device",
+          "x",
+          "y"
         ],
         "type": "object"
       },
       "name": "stylus",
-      "parameters": "device, x | points:objects, y?, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser?, to_x?, to_y?, duration_ms?; Android: tilt?:num; iOS: set?",
+      "parameters": "device, x, y, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser? | x, y, to_x, to_y, duration_ms? (a stroke); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -17689,11 +17690,11 @@
     },
     {
       "deprecated": null,
-      "description": "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects",
+      "description": "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown",
       "input_schema": {
         "properties": {
           "delta": {
-            "description": "Digital Crown units; iOS; give one of `ticks`, `delta`, `press`",
+            "description": "Digital Crown units; iOS; give one of `ticks`, `delta`",
             "type": "number"
           },
           "device": {
@@ -17707,23 +17708,12 @@
             ],
             "type": "string"
           },
-          "press": {
-            "description": "give one of `ticks`, `delta`, `press`",
-            "enum": [
-              "up",
-              "down",
-              "left",
-              "right",
-              "select"
-            ],
-            "type": "string"
-          },
           "set": {
             "description": "iOS only",
             "type": "string"
           },
           "ticks": {
-            "description": "give one of `ticks`, `delta`, `press`",
+            "description": "give one of `ticks`, `delta`",
             "type": "integer"
           }
         },
@@ -17733,7 +17723,7 @@
         "type": "object"
       },
       "name": "rotary",
-      "parameters": "device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?",
+      "parameters": "device, ticks | delta (Digital Crown units; iOS); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -17859,7 +17849,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android 11+: a mouse hover, `move` only (injected by simee's guest agent; click with tap). iOS: the iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by `down` keeps the pointer's place for the next calls on a server (`simee serve`, or `simee mcp`) until a reboot; `down` without one, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
+      "description": "The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by `down` keeps the pointer's place for the next calls on a server (`simee serve`, or `simee mcp`) until a reboot; `down` without one, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
       "input_schema": {
         "properties": {
           "action": {
@@ -17894,7 +17884,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "to_x": {
@@ -17920,9 +17909,8 @@
         "type": "object"
       },
       "name": "pointer",
-      "parameters": "device, x, y, action?(move|click|down|up), button?(primary|secondary), hold_ms? | x, y, to_x, to_y, button? (a drag); iOS: set?",
+      "parameters": "device, x, y, action?(move|click|down|up), button?(primary|secondary), hold_ms? | x, y, to_x, to_y, button? (a drag), set?",
       "platforms": [
-        "Android",
         "iOS"
       ]
     },

@@ -118,6 +118,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "add_media",
     // Android: an `adb push` per file, then up to 15 s for the media store to list them, as add_media.
     "add_files",
+    // A provider call per row, up to 400 records; stock starts a process in the guest for each.
+    "seed",
     "settle",
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).

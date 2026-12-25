@@ -114,6 +114,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Builds a project's app on the host; names no device (#4784).
     "build_app",
     "prototype",
+    "keyboard_profiles",
     "help",
     "identity",
     "host",
@@ -270,6 +271,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "wear",
     "settings",
     "content",
+    "seed",
     "system",
     "clock",
     "ime",

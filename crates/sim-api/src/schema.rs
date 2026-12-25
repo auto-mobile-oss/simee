@@ -282,6 +282,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mask" if method == "screenshot_compare" => Objects,
         // A named baseline (#4772): `target` is an identifier or a rectangle.
         "mode" if method == "screenshot_compare" => Str,
+        // CtrlProxy's input method (#2516).
+        "keyboard_profile" => Str,
         "target" if method == "screenshot_compare" => Doc,
         "pixel_ratio" => Num,
         "mask_nodes" if method == "screenshot_compare" => Strings,
@@ -648,6 +650,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
         // device_resources (#2519): group name to on or off.
         "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.

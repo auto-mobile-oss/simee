@@ -13,6 +13,7 @@ use sim_core::hid::Direction;
 use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
+use crate::ime_typing::ImeTyping;
 use crate::params::{
     button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
     strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
@@ -1422,6 +1423,23 @@ struct TypeRequest<'a> {
     mode: TypeMode,
     restore: bool,
     settle: Duration,
+    /// Through CtrlProxy's input method instead (`mode: ime`).
+    ime: Option<ImeTyping<'a>>,
+}
+
+/// CtrlProxy's input method on one device: `ime`'s calls over adb, and its connection.
+struct ProxyKeyboard<'a> {
+    android: &'a Android,
+    d: &'a sim_android::Device,
+}
+
+impl crate::ime_typing::Keyboard for ProxyKeyboard<'_> {
+    fn ime(&mut self, p: Value) -> Result<Value, String> {
+        crate::android_ime::run_ime(&self.d.adb(self.android)?, &sim_core::device_ime::ImeRequest::parse(&p)?)
+    }
+    fn ask(&mut self, r: sim_core::ctrlproxy::Request) -> Result<serde_json::Map<String, Value>, String> {
+        crate::android_prototype::ask(self.android, self.d, r)
+    }
 }
 
 /// `type`'s request. Text that can't be entered is refused here, before the clear: it must not
@@ -1429,12 +1447,19 @@ struct TypeRequest<'a> {
 fn type_request(p: &Value) -> Result<TypeRequest<'_>, String> {
     crate::backend::refuse_on_bypass("type", p, "on Android")?;
     let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
-    let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
     let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
     let text = need_str(p, "text")?;
     sim_core::paste::check_length(text)?;
+    let ime = ImeTyping::parse(p, text)?;
+    if ime.is_some() && restore {
+        return Err("`restore_clipboard` goes with the modes that paste: an input method leaves the clipboard alone".into());
+    }
+    let mode = match ime {
+        Some(_) => TypeMode::Auto,
+        None => str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?,
+    };
     mode.check(text)?;
-    Ok(TypeRequest { text, mode, restore, settle })
+    Ok(TypeRequest { text, mode, restore, settle, ime })
 }
 
 /// `key` by HID `usage` (no `android_keycode`): the usage, after the refusals of a call that gave
@@ -1656,6 +1681,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
     ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
     ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("seed", crate::content_seed::early),
     ("device_resources", crate::android_resources::early),
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
@@ -2092,6 +2118,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_content::run(&adb, &req),
             ),
         ),
+        "seed" => crate::content_seed::call(&android, &d, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => {
             // One path on Android (`uiautomator dump`): a caller who named one is told.
@@ -2219,7 +2246,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| input_stock_check(&d, &android, false, button_stock_command(p)), |_: &mut (), c| input_stock(&c)),
         ),
         "type" => {
-            let TypeRequest { text, mode, restore, settle } = type_request(p)?;
+            let TypeRequest { text, mode, restore, settle, ime } = type_request(p)?;
+            if let Some(how) = ime {
+                let clear = opt_bool(p, "clear")?.unwrap_or(false);
+                return crate::ime_typing::type_text(&mut ProxyKeyboard { android: &android, d: &d }, how, text, clear);
+            }
             d.check_type(&android, text, mode)?;
             // Below API 34 a field can ignore the clear's chord (#1831): say so rather than null.
             let warning = if opt_bool(p, "clear")?.unwrap_or(false) { d.clear_text(&android)?.and_then(|o| o.warning()) } else { None };
@@ -2237,6 +2268,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             Ok(answer)
         }
+        // CtrlProxy's input method's typing styles (#2516).
+        "keyboard_profiles" => crate::backend::run(
+            "keyboard_profiles",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Ok(()),
+                |_: &mut (), ()| crate::ime_typing::profiles(&mut ProxyKeyboard { android: &android, d: &d }, str_param(p, "set")),
+            ),
+            (
+                |_: &mut _| Err::<(), String>(crate::ime_typing::STOCK_UNSUPPORTED.into()),
+                |_: &mut _, ()| Err(crate::ime_typing::STOCK_UNSUPPORTED.into()),
+            ),
+        ),
         // By HID usage: simee's one path, as on iOS.
         "key" if crate::params::android_key(p)?.is_none() => {
             let usage = usage_key_request(p)?;
@@ -3045,6 +3092,7 @@ mod tests {
             "system" | "clock" | "screen_awake" => json!({}),
             "ime" => json!({"action": "current"}),
             "content" => json!({"action": "query", "uri": "content://settings/system"}),
+            "seed" => json!({"call_log": [{"number": "555", "type": "missed", "date": 5}]}),
             "key" => json!({"android_keycode": "CTRL+C"}),
             "tap" => json!({"x": 10, "y": 20}),
             "swipe" => json!({"x1": 10, "y1": 20, "x2": 300, "y2": 400, "duration_ms": 50}),
@@ -3323,6 +3371,8 @@ mod tests {
                         | "car_prepare"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
                         | "prototype"
+                        // The same connection: `ime_typing_tests.rs` drives it on a fake one.
+                        | "keyboard_profiles"
                         // Native only, over the SDK channel: `sdk_request/tests.rs` drives them against a fake SDK.
                         | "sdk_request"
                         | "sdk_capabilities"
@@ -3337,6 +3387,8 @@ mod tests {
                         | "observe"
                         | "act"
                         | "add_files"
+                        // `content_seed.rs` drives it on a fake phone that keeps rows.
+                        | "seed"
                         // `android_resources.rs` drives it on a fake phone that keeps packages and settings.
                         | "device_resources"
                         | "widgets"

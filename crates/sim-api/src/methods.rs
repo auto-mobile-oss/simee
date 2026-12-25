@@ -1634,9 +1634,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "type",
         "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, repair?, backend?(auto|native|stock)",
+        "device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?; Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
-         stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
+         stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
          hardware keyboard for the call, and `hardware_keyboard` says so",
     ),
     (
@@ -1997,6 +1998,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing, so auto runs stock for that call and says why; command is the content line or the provider call. Neither \
          path caps a query's rows. Not on iOS",
     ),
+    (
+        "seed",
+        "device, contacts?, calendar?, call_log?, sms_inbox?, namespace?, reset?, backend?(auto|native|stock)",
+        "Fill the device's own providers with made-up people and history, so an app that reads them has something to show: \
+         contacts [{name, phones?, emails?, photo_path?}] (photo_path: an absolute host path to a PNG or JPEG of at most \
+         512 KB), calendar [{title, start, end, all_day?, location?, calendar?}] (calendar: a local calendar's name, made when \
+         missing, the namespace by default; an all-day event starts and ends, exclusive, at midnight UTC), call_log [{number, \
+         type: incoming|outgoing|missed, date, duration_s?}] and sms_inbox [{address, body, date, read?}], at most 100 of each; \
+         a date is epoch milliseconds or ISO 8601. Every row is tagged with `namespace` (seed by default), and reset: true \
+         first removes that namespace's rows of the sections given, or of all four when none is: other rows are never \
+         touched, and sending the same plan with reset again gives the same content. Returns {namespace, removed, inserted}, each \
+         a count per section read back from the provider. Messages and photos need a device with root (an AVD without Google \
+         Play); a plan with one is refused before anything is written where there is none. `sms` sends a message that arrives \
+         through the modem instead. backend: stock is the guest's `content` command over adb, which can't carry a `:` in a \
+         contact's, event's or call's text; native is simee's guest agent (API 30+), which can. Not on iOS",
+    ),
     // Android's device-wide state (#2446).
     (
         "system",
@@ -2134,6 +2151,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
          since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
          binary. Not on iOS yet (#2948's in-process shim)",
+    ),
+    (
+        "keyboard_profiles",
+        "device, set?, backend?(auto|native|stock)",
+        "How CtrlProxy's input method types on Android (#2516): {active, profiles: [{id, name, version, evidence, note, behavior}]}. Each imitates a \
+         keyboard (direct, gboard, samsung) in how it composes words, deletes and sends Return; `evidence` says how far that was checked against \
+         the real one. set makes one active until it is changed again, and answers previous; `type`'s keyboard_profile uses one for a single call. \
+         Needs CtrlProxy on the device (`ctrlproxy`); there is no stock path",
     ),
     (
         "ble_peripheral",
@@ -3085,7 +3110,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: bundle_id?, port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. offline (or a rule's offline) on iOS also ends the TCP connections already open to the hosts it covers, usually within half a second, in injected processes and through the proxy; other hosts' go on. An app offline there gets -1004 or -1003 from URLSession, not -1009, and its NWPathMonitor still says satisfied. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
          host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, \
          and without host the system's own calls use up the limit too. \
          On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
@@ -4360,6 +4385,7 @@ const ANDROID_ONLY: &[&str] = &[
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
     // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
+    "keyboard_profiles",
     "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
@@ -4368,8 +4394,9 @@ const ANDROID_ONLY: &[&str] = &[
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
-    // A content provider's rows and calls (#2476).
+    // A content provider's rows and calls (#2476), and made-up rows (#2512).
     "content",
+    "seed",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
     // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
@@ -8303,7 +8330,7 @@ pub(crate) mod tests {
         assert!(refused.contains("character 3 has no key on the US layout"), "{refused}");
         // What the caller typed is a password to the log: the refusal says where, not what.
         assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !refused.contains(leak)), "the refusal repeats typed text");
-        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
+        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "nope"})).contains("keys, paste or auto"));
         // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
         for (method, params) in
             [("type", json!({"device": FOLD, "text": "a", "backend": "stock"})), ("select", json!({"device": FOLD, "backend": "native"}))]
@@ -10479,6 +10506,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         (
+            "seed",
+            "requires one or more of five record lists or `reset`, none of them alone: content_seed.rs drives its parameters on a fake guest",
+        ),
+        (
             "integrity",
             "every parameter is optional and it reads as root, which the shared fake adb refuses: integrity_tests.rs runs it on a fake guest",
         ),
@@ -10574,6 +10605,10 @@ pub(crate) mod tests {
              android_wake_unlock.rs runs it on a fake guest",
         ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "keyboard_profiles",
+            "its path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: ime_typing_tests.rs runs it on a fake CtrlProxy",
+        ),
         (
             "prototype",
             "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: android_prototype/tests.rs runs it on a fake CtrlProxy",

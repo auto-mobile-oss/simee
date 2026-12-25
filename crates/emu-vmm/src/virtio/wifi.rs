@@ -302,6 +302,7 @@ mod tests {
     use crate::irq::TestLine;
     use crate::net::wifi::ap::tests::{assoc, auth, data_from_sta, probe};
     use crate::net::wifi::{ap, hwsim};
+    use crate::ram_reports::Reports;
     use crate::virtio::mmio::{F_RING_EVENT_IDX, F_VERSION_1, MmioTransport};
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -502,7 +503,9 @@ mod tests {
         };
         w.pending.push_back(vec![7; 64]);
         w.pending.push_back(vec![8; 10]);
+        let reports = Reports::watch(&mem, &[rx.used_idx_at()]);
         w.fill_rx();
+        reports.completed(1, &[RAM_BASE + 0x10_000]);
         assert_eq!((w.dropped, w.pending.len()), (1, 0), "the big one dropped, the small one delivered");
         assert_eq!(rx.used_idx(&mem), 1);
         assert_eq!(rx.used(&mem, 0).1, 10, "only the one that fit completed the buffer");

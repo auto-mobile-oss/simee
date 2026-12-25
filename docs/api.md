@@ -469,6 +469,11 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
+- `type {mode: "ime"}` on Android commits the text through CtrlProxy's input method, as a soft keyboard does: an
+  editor sees composition and its input connection, not hardware keys. The call selects that method, types
+  (after `clear`, through the same connection) and puts the user's keyboard back. `keyboard_profile` types like
+  one of `keyboard_profiles` for the call. `mode: ime_keys` sends printable ASCII as the method's key events, for
+  editors that react to keystrokes. Both need CtrlProxy running (`ctrlproxy {action: enable}`), and nothing changes without it.
 - `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
 - `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
 - `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the

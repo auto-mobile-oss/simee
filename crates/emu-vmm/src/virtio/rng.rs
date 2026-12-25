@@ -66,6 +66,7 @@ impl VirtioDevice for Rng {
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     #[test]
@@ -86,7 +87,9 @@ mod tests {
         let (small, big) = (RAM_BASE + 0x8000, RAM_BASE + 0x9000);
         drv.push(&mem, &[(small, 32, true)]);
         drv.push(&mem, &[(big, 8192, true)]);
+        let reports = Reports::watch(&mem, &[drv.used_idx_at()]);
         rng.notify(0);
+        reports.completed(2, &[small, big]);
         assert_eq!(drv.used_idx(&mem), 2);
         assert_eq!(drv.used(&mem, 0), (0, 32));
         assert_eq!(drv.used(&mem, 1).1, 4096, "capped per request");
