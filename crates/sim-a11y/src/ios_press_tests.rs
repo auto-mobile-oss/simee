@@ -52,7 +52,7 @@ fn a_row_half_out_of_its_list_is_pressed_in_the_part_that_shows() {
 fn a_node_under_the_keyboard_is_refused_or_pressed_above_it() {
     let keys = || {
         let b = [0, 500, 400, 300];
-        window(2, "keyboard", b, node("group", "", b, vec![node("key", "q", [0, 500, 400, 300], vec![])]))
+        window(2, "keyboard", b, node("group", "", b, vec![node("button", "q", [0, 500, 400, 200], vec![])]))
     };
     let under = frame(vec![keys(), screen(vec![node("button", "Save", [100, 600, 100, 40], vec![])])]);
     let why = press_point(&under, 1, "Save").expect_err("covered");
@@ -65,7 +65,7 @@ fn a_node_under_the_keyboard_is_refused_or_pressed_above_it() {
 #[test]
 fn a_node_under_an_alert_is_refused() {
     let b = [50, 300, 300, 200];
-    let alert = window(3, "alert", b, node("group", "", b, vec![node("text", "Delete?", b, vec![])]));
+    let alert = window(3, "alert", b, node("group", "", b, vec![node("text", "Delete?", [60, 310, 280, 40], vec![])]));
     let f = frame(vec![alert, screen(vec![node("button", "Save", [100, 350, 100, 40], vec![])])]);
     assert!(press_point(&f, 1, "Save").expect_err("covered").contains("Delete?"));
 }
