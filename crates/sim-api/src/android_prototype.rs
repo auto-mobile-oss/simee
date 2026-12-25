@@ -405,7 +405,7 @@ fn patch(
     let id = plan.id.ok_or("prototype: `patch` needs `id`")?;
     let ops = plan.ops.ok_or("prototype: `patch` needs `patch`")?;
     let key = store_key(device, &id);
-    let latest = state.revisions.revision(&key, None, None).map_err(|e| unkeyed(&e.to_string(), device))?;
+    let latest = state.revisions.revision(&key, None, None).map_err(|e| unkeyed(&e.to_string(), device))?.clone();
     if let Some(base) = plan.base_revision {
         // A base that was never kept or has been evicted is told so; a kept one that isn't the latest is stale.
         let kept = state.revisions.revision(&key, Some(base), None).map_err(|e| unkeyed(&e.to_string(), device))?;
