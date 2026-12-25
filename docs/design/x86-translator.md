@@ -172,7 +172,8 @@ Three kinds of operand, chosen when the block is translated:
 write to a clean page walks and sets the bit, as the manuals require.
 
 MMIO never gets an entry. The interpreter runs the instruction and calls the bus on the vCPU's thread; there is no
-"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB.
+"exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, but has no write
+tags before piece 13: the cache keeps marks only for the pages of RAM, so each store there is the interpreter's.
 
 ### Processes, kernel and user
 
@@ -186,9 +187,9 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
   it came from, so `invlpg` in a 2 MiB page drops all of its 4 KiB pieces, and the jump cache's entries for them. Stock QEMU
   missed that ([tcg-performance.md](../research/tcg-performance.md) section 3).
 - **CR0.WP and CR4.SMAP drop nothing**, because `emu_x86walk` reads both at every access, so `Env::flush` brings a change of either as
-  `Flush::Nothing`. The inline tables have the answers built in: a change of WP clears every write tag (with WP off, the kernel
-  writes to read-only pages, and may not once it is on again), and a change of SMAP changes the code mode, which picks the
-  table. Whoever implements `flush` for generated code compares both bits with those it had.
+  `Flush::Nothing`. The inline tables need nothing either: only a page that its entries let everyone write who may read it gets
+  a write tag, so with WP off the interpreter makes the kernel's writes to read-only pages; and a change of SMAP changes the
+  code mode, which picks the table and is worked out again after every interpreted instruction.
 - Kernel entries that aren't global are counted, and a CR3 write looks for them only when there are some.
 - **Shootdown between vCPUs is the guest's own**: it sends an IPI and each vCPU runs `invlpg`. Nothing is added.
 
@@ -302,6 +303,11 @@ never run has no translation, and code that was run is watched.
 - **Grace and exclusion** (`emu_x86cache::Grace`): each vCPU says when it is in translated code. `wait` returns once
   every other vCPU has been seen outside it or has polled; `exclusive` keeps them out until it is dropped. A vCPU that
   waits counts as outside, so two that wait don't deadlock. Calls to the bus and halts are outside.
+- **A locked access over the end of a cache line** never becomes a locked instruction of the host's: that stops every CPU there, and
+  Linux may end the process for it (`split_lock_detect=fatal`). Generated code leaves it to the interpreter, whose `Env::update`
+  takes an exclusive step and reads and writes plainly, over the end of a page too. All of a guest's own accesses are made between
+  `enter` and leaving, so none comes between. A device that writes the same bytes at that moment can. `Counters::split_locks`
+  counts them.
 - **A poll that finds a request** is the same everywhere, after `enter` too: take the bits, do what they ask, call
   `Inside::point`, and repeat until the word is 0. Who waits pokes once, so bits taken without a `point` could leave it waiting
   for ever. `point` says whether an exclusive step waits, and then the vCPU leaves: a poll isn't enough for that one. And a
@@ -312,7 +318,9 @@ never run has no translation, and code that was run is watched.
   clock read on the HPET under QEMU (tcg-performance.md). The guest is told the TSC is invariant, only on a host with
   `constant_tsc` and `nonstop_tsc`. Otherwise, or with the guest clock frozen or rated, `rdtsc` calls
   `GuestClock`; switching between the two empties the code cache.
-- **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No timer thread and
+- **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
+  for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
+- **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
   no spinning: the wake costs 7 to 15 µs (measured), and spinning to hide it would cost the idle CPU this exists to
   save. Target: 0.05 host cores idle, against 0.14 to 0.21 for patched QEMU (tcg-performance.md).
 - **More vCPUs than CPUs.** A run of `pause` in one loop gives up the CPU after 64 rounds. On KVM, the
@@ -360,8 +368,9 @@ SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering th
   shrinks what differs. The CPU is right, except where KVM emulated the instruction instead of running it; those are marked
   and reported apart. A run also fails when an engine panics, when one gives no answer for a reason that isn't listed, and when
   it covers a form and compares no case of it.
-- In a debug build, `EMU_X86_CHECK=1` runs every block twice, generated and interpreted, on a copy of the state, with stores
-  recorded and compared. It finds what random states don't reach.
+- `EMU_X86_CHECK=1` runs every block twice, interpreted, on a copy of the state with its stores kept aside, and generated,
+  and compares them. It finds what random states don't reach. In any build: it takes a kernel to use it on, and a debug
+  build is too slow for one. `EMU_X86_CHECK=100` does it for each block's first 100 runs, with which a kernel boots.
 
 ## 8. The crates
 
@@ -628,6 +637,8 @@ impl Cache {
     pub fn written(&self, frame: u64, lines: u64, host: &dyn Host) -> Removed;
     /// Forgets up to `most` blocks of the region that goes next, so that `evict` stops everyone for less time.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize;
+    /// Whether `find` still has the block whose code holds a host offset.
+    pub fn still_has(&self, inside: &Inside<'_>, host: u32) -> bool;
     pub fn evictions(&self) -> Evictions;
     /// Empties the oldest region. Nothing, if there was another eviction since `seen`.
     pub fn evict(&self, stopped: &Exclusive<'_>, seen: Evictions, host: &dyn Host) -> Removed;
@@ -747,20 +758,25 @@ pub trait Clock: Send + Sync {
     /// The guest's counter, when it isn't the host's plus an offset.
     fn now(&self) -> Option<u64>;
 }
-pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel, pub code_cache: u32, pub clock: Arc<dyn Clock> }
+/// `Interpret` runs on every host, for comparison and where there is no generator.
+pub enum Engine { Translate, Interpret }
+pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel, pub engine: Engine, pub code_cache: u32, pub clock: Arc<dyn Clock> }
 /// An interrupt message from an I/O APIC or an MSI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Message { pub vector: u8, pub dest: u8, pub logical: bool, pub delivery: u8, pub level: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End { Stopped, /** A triple fault, with the registers. */ Shutdown(String) }
+/// The CPU to offer a guest here: with the SHA and AES instructions where the host has them.
+pub fn host_model(physical_bits: u8) -> CpuModel;
 pub struct Machine { /* private */ }
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error>;
-    /// Before `run`: where the boot CPU starts. The others wait for a startup IPI.
-    pub fn set_boot_state(&self, state: CpuState);
+    /// Where the boot CPU starts. The others wait for a startup IPI. An error once it runs.
+    pub fn set_boot_state(&self, state: CpuState) -> Result<(), Error>;
     /// Runs one vCPU on the calling thread until `stop` or a triple fault.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error>;
-    pub fn interrupt(&self, message: Message);
+    /// Whether a vCPU takes it: an I/O APIC sets Remote IRR only then.
+    pub fn interrupt(&self, message: Message) -> bool;
     pub fn stop(&self);
     /// A device wrote guest RAM. Before the guest can learn that it did.
     pub fn ram_written(&self, at: u64, len: u64);
@@ -773,7 +789,7 @@ impl Machine {
 /// Counted always: each is one add on a slow path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
-    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub interpreted: u64, pub polls_taken: u64,
+    pub tlb_misses: u64, pub walks: u64, pub blocks: u64, pub lookups: u64, pub entries: u64, pub interpreted: u64, pub polls_taken: u64,
     pub invalidated: u64, pub watched_writes: u64, pub return_misses: u64, pub evictions: u64,
 }
 ```
@@ -876,7 +892,7 @@ Riskiest first.
 5. **How many blocks run once**, which decides whether interpreting first is worth it.
 6. **Processes that map a library at different addresses** each translate it. If that is over a third of translations,
    blocks need position-independent code.
-7. **A CPU without BMI2, or a host with `split_lock_detect`**: the lab had neither.
+7. **A CPU without BMI2**: the lab had none.
 
 ## Sources
 
