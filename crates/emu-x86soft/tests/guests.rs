@@ -152,25 +152,38 @@ fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instructi
     assert_eq!(ran.said, expect.collect::<Vec<u32>>());
 }
 
+/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the tenth
+/// handler returns, IF is on until `cli`. So the guest counts its halts, and says how many interrupts there were and when each halt
+/// ended. No delay brings the tenth interrupt before ten periods are over, or an eleventh before eleven.
 #[test]
 fn a_periodic_timer_ends_every_halt() {
-    let begin = Instant::now();
-    let ran = run(|a| {
-        let mut handler = a.create_label();
+    const HALTS: u32 = 10;
+    /// Of the crystal's 1 MHz: 2 ms.
+    const PERIOD: u32 = 2000;
+    let code = assemble(64, CODE, |a| {
+        // The TSC without its low bits, so that 32 of them last for minutes.
+        let say_when = |a: &mut CodeAssembler| {
+            now(a)?;
+            a.shr(rax, 10)?;
+            say(a, eax)
+        };
+        let (mut handler, mut again) = (a.create_label(), a.create_label());
         gate(a, 0x40, handler, 0)?;
         apic_on(a)?;
-        // Divide by 1, periodic, every 2 ms of the crystal's.
+        // Divide by 1, periodic.
         a.mov(dword_ptr(rsi + 0x3e0), 0xb)?;
         a.mov(dword_ptr(rsi + 0x320), 1 << 17 | 0x40)?;
-        a.mov(dword_ptr(rsi + 0x380), 2000)?;
         a.xor(edi, edi)?;
-        let mut again = a.create_label();
+        a.mov(ebx, HALTS)?;
+        say_when(a)?;
+        a.mov(dword_ptr(rsi + 0x380), PERIOD)?;
         a.set_label(&mut again)?;
         a.sti()?;
         a.hlt()?;
         a.cli()?;
-        a.cmp(edi, 10)?;
-        a.jb(again)?;
+        say_when(a)?;
+        a.dec(ebx)?;
+        a.jnz(again)?;
         say(a, edi)?;
         exit(a)?;
         a.set_label(&mut handler)?;
@@ -178,8 +191,27 @@ fn a_periodic_timer_ends_every_halt() {
         a.mov(dword_ptr(rsi + 0xb0), 0)?;
         a.iretq()
     });
-    assert_eq!(ran.said, [10]);
-    assert!(begin.elapsed() >= Duration::from_millis(18), "ten periods took {:?}", begin.elapsed());
+    let period = (tsc_hz() * u64::from(PERIOD) / 1_000_000) >> 10;
+    for engine in engines() {
+        // Whether the period is too long shows only when the host is in time. That is asked of one halt in all the runs, and a longer
+        // period can't look like a shorter one: a halt that ends late never makes the time since the start less.
+        let in_time = (0..20).any(|_| {
+            let begin = Instant::now();
+            let ran = Guest::new(engine, &code).run();
+            let took = begin.elapsed();
+            assert_eq!((&ran.end, ran.said.len()), (&End::Stopped, HALTS as usize + 2), "{engine:?}: {ran:?}");
+            let (ticks, times) = ran.said.split_last().expect("what it said");
+            let since: Vec<u64> = times[1..].iter().map(|t| t.wrapping_sub(times[0]).into()).collect();
+            assert!(*ticks >= HALTS, "{engine:?}: {ticks} interrupts ended {HALTS} halts");
+            // By the guest's clock but for what is rounded, and by the host's but for its rate, which was measured.
+            let last = (u64::from(*ticks), &since[HALTS as usize - 1]);
+            let early = (1..).zip(&since).chain([last]).find(|(n, t)| *t * 100 < n * period * 99);
+            assert_eq!(early, None, "{engine:?}: so many periods of {period} weren't over then, {ticks} at the end: {since:?}");
+            assert!(took >= Duration::from_micros(u64::from(PERIOD)) * *ticks * 9 / 10, "{engine:?}: {ticks} periods took {took:?}");
+            (1..).zip(&since).any(|(n, t)| *t < 2 * n * period)
+        });
+        assert!(in_time, "{engine:?}: no halt ended before two periods were over");
+    }
 }
 
 /// Nothing in the loop leaves the guest, so the interrupt has to come to it.
