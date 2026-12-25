@@ -248,8 +248,37 @@ pub(crate) struct Resume {
 /// - A handler of any other signal has to be installed with `SA_ONSTACK`, or the signal blocked on the threads that run
 ///   an area: it would run on the return stack, which has 64 KiB at most.
 /// - A child made by `fork` doesn't get the area's memory and must not touch it.
+pub(crate) mod gone {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub const NAMES: [&str; 12] = [
+        "no jump: never there in this address space",
+        "no jump: there under another mode",
+        "no jump: dropped: another address took its place",
+        "no jump: dropped: an order to forget blocks",
+        "no jump: dropped: its view went to another process",
+        "no jump: dropped: the kernel's pages that aren't global",
+        "no jump: dropped: all TLBs flushed",
+        "no jump: dropped: all but global flushed",
+        "no jump: dropped: its PCID flushed",
+        "no jump: dropped: one page invalidated",
+        "no jump: dropped: its page got another number",
+        "no jump: dropped: the code was replaced",
+    ];
+    pub static EVENTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    pub static JUMPS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    pub static ASKED: AtomicU64 = AtomicU64::new(0);
+    pub fn print() {
+        for (i, name) in NAMES.iter().enumerate() {
+            eprintln!("emu: gone: {:>10} times {:>10} jumps {name}", EVENTS[i].load(Relaxed), JUMPS[i].load(Relaxed));
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Area {
+    cause: u8,
+    jump_of: [u64; VIEWS],
+    fate: std::collections::HashMap<(u64, u64), u8>,
     pub(crate) pages: Arc<Pages>,
     second: Second,
     /// The return stack with its guard pages: `here` has the addresses.
@@ -321,6 +350,9 @@ impl Area {
             _returns: returns,
             views: std::array::from_fn(view),
             owners: Owners::default(),
+            cause: 0,
+            jump_of: [0; VIEWS],
+            fate: std::collections::HashMap::new(),
             view: 0,
             clock: 0,
             spaces: Box::new([0; 4096]),
@@ -480,6 +512,7 @@ impl Area {
                 self.take_write_tags(frame);
             }
             if orders.forget {
+                self.because(3);
                 self.clear_jumps();
                 self.reset_returns();
                 // Links were taken away, which the CPU may have fetched. After the order was taken: it is stored after they were.
@@ -510,6 +543,7 @@ impl Area {
             own if own != 0 => own.trailing_zeros() as usize,
             _ => {
                 let (oldest, _) = self.views.iter().enumerate().min_by_key(|(_, v)| v.used).expect("eight views");
+                self.because(4);
                 self.clear_view(oldest);
                 self.owners.0[oldest] = space;
                 oldest
@@ -539,6 +573,7 @@ impl Area {
             }
         }
         if self.kernel.local {
+            self.because(5);
             self.clear_code(None);
         }
     }
@@ -594,8 +629,12 @@ impl Area {
     pub fn flush(&mut self, what: Flush) {
         match what {
             Flush::Nothing => {}
-            Flush::All => self.clear_tables(),
+            Flush::All => {
+                self.because(6);
+                self.clear_tables();
+            }
             Flush::NotGlobal => {
+                self.because(7);
                 self.drop_locals(|_| true);
                 self.spaces.fill(0);
                 if self.kernel.local {
@@ -604,6 +643,7 @@ impl Area {
                 self.renew_view();
             }
             Flush::Pcid(pcid) => {
+                self.because(8);
                 let space = std::mem::take(&mut self.spaces[usize::from(pcid) % 4096]);
                 if space != 0 {
                     self.drop_locals(|s| s.space() == space);
@@ -637,6 +677,7 @@ impl Area {
     }
 
     fn drop_page(&mut self, va: u64, pcid: u16, global: bool) {
+        self.because(9);
         // 0 is no entry's space, so a PCID without one leaves the global entries.
         let space = self.spaces[usize::from(pcid) % 4096];
         let goes = |s: &crate::second::Slot| s.answers(va, space) && (global || !s.has(flag::GLOBAL));
@@ -835,6 +876,7 @@ impl Area {
         if old != 0 {
             // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
             // again, they say which invalidation drops it, and another number is another page's code.
+            self.because(10);
             self.drop_jumps(table, slot);
         }
         self.code_pages(table).put(slot, page | flags);
@@ -871,6 +913,17 @@ impl Area {
         self.mark.found(block.id);
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + area::jump_offset(key.pc);
+        // SAFETY: as in `jump`.
+        let old = unsafe { self.pages.view(view).add(at).cast::<u64>().read() };
+        let of = if table.is_none() { 0 } else { self.registers().cr3 & !0xfff & !(1 << 63) };
+        if old != 0 && old != key.pc && area::jump_offset(old) == at - jumps {
+            self.cause = 2;
+            self.lost(table, old);
+        }
+        if let Some(view) = table {
+            self.jump_of[view] = of;
+        }
+        self.fate.insert((of, key.pc), 1);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
     }
@@ -884,26 +937,24 @@ impl Area {
         (tag == va && block as u32 == mode.0).then_some((block >> 32) as u32)
     }
 
+    fn because(&mut self, cause: u8) {
+        self.cause = cause;
+        gone::EVENTS[usize::from(cause)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn lost(&mut self, table: Option<usize>, va: u64) {
+        let of = table.map_or(0, |view| self.jump_of[view]);
+        self.fate.insert((of, va), self.cause);
+        gone::JUMPS[usize::from(self.cause)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Why the jump cache has no block for `va` in `mode`, for a count.
     pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
-        let table = self.table_for(mode);
-        let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + area::jump_offset(va);
-        // SAFETY: as in `jump`.
-        let [tag, _] = unsafe { self.pages.view(view).add(at).cast::<[u64; 2]>().read() };
-        let code = table.map_or(&self.kernel, |view| &self.views[view].code);
-        let page = code.at(area::page_offset(va) / 4).page;
-        if page != 0 && (page ^ va) & PAGE_MASK != 0 {
-            "no jump: another page has its page's place"
-        } else if tag == va {
-            "no jump: it is there for another mode"
-        } else if tag != empty_jump(area::jump_offset(va) / 16) {
-            "no jump: another address has its place"
-        } else if page == 0 {
-            "no jump: an empty place, and its page has no number"
-        } else {
-            "no jump: an empty place"
+        let of = if mode.cpl() == 3 { self.registers().cr3 & !0xfff & !(1 << 63) } else { 0 };
+        if gone::ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xf_ffff == 0xf_ffff {
+            gone::print();
         }
+        gone::NAMES[usize::from(self.fate.get(&(of, va)).copied().unwrap_or(0))]
     }
 
     /// Drops the numbers of the pages `va` is in the same guest page as.
@@ -930,6 +981,7 @@ impl Area {
                 // SAFETY: an entry's address, in a view of the area that only this thread uses.
                 let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
                 if (va ^ was.page) & PAGE_MASK == 0 {
+                    self.lost(table, va);
                     self.put_in(view, jumps + entry, empty_jump(entry / 16));
                 }
             }
@@ -942,6 +994,13 @@ impl Area {
         let mut from = 0;
         while let Some(slot) = self.code_pages(table).next(from) {
             for line in self.code_pages(table).without_jumps(slot).lines() {
+                for entry in (line..).step_by(16).take(JUMPS_IN_LINE) {
+                    // SAFETY: as in `drop_jumps`.
+                    let va = unsafe { self.pages.view(view).add(jumps + entry).cast::<u64>().read() };
+                    if va != 0 && area::jump_offset(va) == entry {
+                        self.lost(table, va);
+                    }
+                }
                 self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
             }
             from = slot + 1;
@@ -959,6 +1018,7 @@ impl Area {
     /// Forgets all that leads into the code the area ran before: jump caches, page numbers, return addresses and where a miss
     /// was.
     pub(crate) fn forget_code(&mut self) {
+        self.because(11);
         for table in std::iter::once(None).chain((0..VIEWS).map(Some)) {
             self.clear_code(table);
         }
