@@ -57,6 +57,21 @@ jobs:
         if: ${{ !cancelled() }}
         run: target/release/x86-diff run --with interpreter --groups integer --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
 
+  # The comparison's own tests: that the CPU agrees with itself, and that planted bugs are found.
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo test --locked -p simee-emu-x86diff --test kvm
+        env:
+          # Without KVM they fail, not pass.
+          EMU_X86DIFF_NEEDS_KVM: 1
+
   exits:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
