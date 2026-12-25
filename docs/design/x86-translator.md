@@ -502,7 +502,7 @@ pub struct Shutdown;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
-/// addresses in 64-bit code the upper halves of its registers are gone even if no iteration ended.
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 pub fn step<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn) -> Result<Step, Exception>;
 /// Delivers `event` through the IDT, turning faults on the way into the exceptions the manual names.
 pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<(), Shutdown>;

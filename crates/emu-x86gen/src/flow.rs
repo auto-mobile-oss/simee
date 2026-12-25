@@ -2,6 +2,7 @@
 //! keeps out of line.
 
 use emu_x86dec::{Insn, Op, Operand};
+use emu_x86math::page_tag;
 
 use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
 use crate::emit::{A, Alu, Bytes, Opcode, Rm};
@@ -67,6 +68,12 @@ pub(crate) enum Cold {
         on: u32,
         spared: bool,
     },
+    /// A locked access of `size` bytes whose address isn't a multiple of it. `at` and `on` are as for a poll.
+    Line {
+        at: u32,
+        on: u32,
+        size: u8,
+    },
     /// Asks for the exit's link.
     Landing(u16),
     /// The instruction is the interpreter's after all. `at` is as for a poll.
@@ -107,6 +114,10 @@ impl Gen<'_> {
                     self.recorded_point();
                     self.call(area::stub::POLL);
                     self.asm.jmp_back(on);
+                }
+                Cold::Line { at, on, size } => {
+                    self.asm.land(at);
+                    self.misaligned(on, size);
                 }
                 Cold::Landing(number) => {
                     let exit = self.exits[usize::from(number)];
@@ -271,9 +282,10 @@ impl Gen<'_> {
         self.move_stack(-8);
     }
 
-    /// Goes on at `next`, where nothing branched.
+    /// Goes on at `next`, where nothing branched. That is ahead of the block's start, so without a poll it can only
+    /// go on like this to the page's end.
     pub fn fall_through(&mut self, next: u64) {
-        if self.polls(next) {
+        if page_tag(next) != page_tag(self.key.pc) {
             self.poll(false);
         }
         self.bring_back();
