@@ -1092,8 +1092,8 @@ fn interrupt_returns_do_what_the_interpreter_does() {
     let (mut cpu, mut other) = (Cpu::new(), World::new());
     let mut r = Random(16);
     let null = |base: u64| Segment { base, ..Segment::default() };
-    // cmp rax, rbx; sub ax, 101h; shl eax, 3; nothing
-    let before: [&[u8]; 4] = [&[0x48, 0x39, 0xd8], &[0x66, 0x2d, 1, 1], &[0xc1, 0xe0, 3], &[]];
+    // cmp rax, rbx; sub ax, 101h; shl eax, 3; mov rcx, [rsp], after which the frame's first page is in the TLB; nothing
+    let before: [&[u8]; 5] = [&[0x48, 0x39, 0xd8], &[0x66, 0x2d, 1, 1], &[0xc1, 0xe0, 3], &[0x48, 0x8b, 0x0c, 0x24], &[]];
     let mut returns = 0;
     for _ in 0..30_000 {
         let place = PLACES[r.below(PLACES.len() as u64) as usize];
@@ -1147,7 +1147,7 @@ fn interrupt_returns_do_what_the_interpreter_does() {
         if !r.one_in(16) {
             flags &= !(rflags::TF | rflags::AC);
         }
-        let mut parts: Vec<Vec<u8>> = vec![before[r.below(4) as usize].to_vec()];
+        let mut parts: Vec<Vec<u8>> = vec![before[r.below(5) as usize].to_vec()];
         parts.extend([vec![0x48, 0xcf], vec![0x0f, 0x90, 0xc0], vec![0x11, 0xdb], vec![0x9c], vec![0x48, 0x01, 0xd8]]);
         parts.retain(|p| !p.is_empty());
         parts.truncate(parts.len() - r.below(5) as usize);
