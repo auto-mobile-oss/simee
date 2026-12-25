@@ -159,12 +159,33 @@ impl<'a> Vcpu<'a> {
         self.inner.alarm.set(self.cpu, NEVER);
         self.bus.counters.spent.end();
         self.publish_counters();
+        self.say_costs();
         let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
             profile += &self.ahead.checks.report();
         }
         *self.inner.profiles[self.cpu].lock().unwrap_or_else(PoisonError::into_inner) = profile;
         end
+    }
+
+    /// TEMPORARY: a line for each of [`emu_x86run::Costs`], of all vCPUs so far, as `.github/x86-bench.py` reads them. The last vCPU's count.
+    fn say_costs(&self) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SUMS: [[AtomicU64; 2]; 6] = [const { [const { AtomicU64::new(0) }; 2] }; 6];
+        let c = self.bus.counters;
+        let k = c.costs;
+        let all = [
+            ("forget orders", k.forgets),
+            ("write tags taken", k.untags),
+            ("page drops", k.page_drops),
+            ("other flushes", k.flushes),
+            ("process changes", k.selects),
+            ("first TLB misses", [c.first_misses, 0]),
+        ];
+        for ((name, [times, ticks]), sums) in all.into_iter().zip(&SUMS) {
+            let [times, ticks] = [(&sums[0], times), (&sums[1], ticks)].map(|(sum, n)| sum.fetch_add(n, Relaxed) + n);
+            eprintln!("why: {name}: {:.1} ms, {times} times", ticks as f64 * 1e3 / crate::tsc_hz() as f64);
+        }
     }
 
     fn publish_counters(&mut self) {

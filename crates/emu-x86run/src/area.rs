@@ -19,7 +19,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 use crate::code::Mark;
 use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
+use crate::{Costs, Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 /// The host's return stack, between two pages nobody can access.
