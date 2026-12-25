@@ -100,6 +100,7 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         image_features: Vec::new(),
         metal_present: false,
         vsync_hz: 60,
+        pages: Default::default(),
     };
     renderer(&spec)?;
     Ok(t.elapsed())
@@ -420,13 +421,13 @@ pub(crate) fn attach_gpu(
 ) -> Result<Renderers> {
     let Some(spec) = spec else { return Ok(Renderers::default()) };
     let make: GpuMaker = {
-        let (width, height, display, verbose) = (spec.width, spec.height, spec.display.clone(), spec.verbose);
+        let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
             #[cfg(hv_kvm_x86)]
             let window = blob_window(place, &renderer);
             #[cfg(not(hv_kvm_x86))]
             let window = Arc::new(virtio::gpu::HvWindow { base: place.shm.0, page: place.page });
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, display, verbose })
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {
@@ -735,6 +736,7 @@ mod tests {
             image_features: Vec::new(),
             metal_present: false,
             vsync_hz: 60,
+            pages: Default::default(),
         }
     }
 

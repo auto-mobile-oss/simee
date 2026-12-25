@@ -1020,6 +1020,15 @@ no QEMU: the devices and the renderer are in emu's process (`emu_vmm::x86::andro
 without a usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an
 API 36 image this way.
 
+x86_64 has no 16 KB pages, so Google's x86_64 `google_apis_ps16k` images run a 4 KB kernel that emulates them
+(`page_shift=14` in the image's `kernel_cmdline.txt`). `mmap` there asks for whole 16 KB pages, and virtio-gpu
+refuses (`EINVAL`) a mapping longer than the blob, which it rounds to 4 KB. The guest's Mesa sizes its blobs by the
+`blobAlignment` of the renderer's capsets, the host's 4 KB page, and only since September 2025 also by its own page:
+API 36's image never got a connection to the renderer (#4968). For such an image emu raises `blobAlignment` to 16 KB
+(`emu_gfxstream::capset::GuestPages`), on either board. Through API 35 it also clears `deferredMapping`, because Android
+15's Mesa maps a small allocation at the end of its blob, not where the GPU has it (#1133). arm64's 16 KB images have
+real 16 KB pages and need none of this.
+
 A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a
 fix for stale code in a remapped 2 MiB page: what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one
 script: it downloads the pinned release (SHA-256 checked), applies `scripts/qemu/patches/*.patch`
