@@ -1,0 +1,66 @@
+name: x86 unmap
+
+# This lane's branch only: the unmapping test as it is, and with what it is there for taken out. Never merged.
+on:
+  push:
+    branches: ['x86-unmap/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-unmap-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  unmap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'
+      - name: As it is, 20 times
+        run: |
+          cargo test --locked --no-run -p simee-emu-x86soft --test unmap
+          for _ in $(seq 1 20); do cargo test -q --locked -p simee-emu-x86soft --test unmap; done
+      - name: The other guests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p simee-emu-x86soft --test guests
+      - name: Without the wait it fails, translated
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i '/self.inner.grace.wait(None/d' crates/emu-x86soft/src/lib.rs
+          git diff --exit-code --stat && exit 1
+          cargo test --locked --no-run -p simee-emu-x86soft --test unmap
+          bad=0
+          for _ in $(seq 1 10); do
+            SIMEE_X86_ENGINE=translate cargo test --locked -p simee-emu-x86soft --test unmap no_access > one.log 2>&1 || { bad=$((bad + 1)); grep -A4 panicked one.log; }
+          done
+          echo "translated, without the wait: $bad of 10 runs failed"
+          SIMEE_X86_ENGINE=interpret cargo test --locked -p simee-emu-x86soft --test unmap no_access && echo "interpreted, without the wait: passed" || echo "interpreted, without the wait: failed"
+          git checkout -q -- crates/emu-x86soft/src/lib.rs
+          [ "$bad" = 10 ]
+      - name: With the interpreter's lock given up early it fails, interpreted
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I - <<'P'
+          p = 'crates/emu-x86run/src/ram.rs'
+          s = open(p).read()
+          a = "        let done = f(to);\n        drop(mapped);\n"
+          assert a in s
+          open(p, 'w').write(s.replace(a, "        drop(mapped);\n        let done = f(to);\n"))
+          P
+          sed -i '/self.inner.grace.wait(None/d' crates/emu-x86soft/src/lib.rs
+          cargo test --locked --no-run -p simee-emu-x86soft --test unmap
+          bad=0
+          for _ in $(seq 1 10); do
+            SIMEE_X86_ENGINE=interpret cargo test --locked -p simee-emu-x86soft --test unmap no_access > one.log 2>&1 || { bad=$((bad + 1)); grep -A4 panicked one.log; }
+          done
+          echo "interpreted, without the wait and the lock: $bad of 10 runs failed"
