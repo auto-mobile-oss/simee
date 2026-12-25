@@ -10,7 +10,7 @@ use emu_x86dec::{Insn, Model};
 use emu_x86gen::{Key, Tally};
 use emu_x86walk::tlb::{Entry, Flush};
 
-use crate::{Blocks, Error, HostPage, Left, Memory};
+use crate::{Blocks, Error, HostPage, Left, Memory, Serialized};
 
 fn unavailable<T>() -> Result<T, Error> {
     Err(Error::Unavailable("simee's own x86-64 CPU runs on x86-64 Linux only".into()))
@@ -129,6 +129,10 @@ impl Area {
     }
 
     pub fn misses(&self) -> u64 {
+        match self.never {}
+    }
+
+    pub fn serialized(&self) -> Serialized {
         match self.never {}
     }
 

@@ -890,7 +890,9 @@ impl Area {
         }
         self.forget_code();
         self.code = code.stamp();
+        let done = self.mark.done;
         self.mark = Mark::new();
+        self.mark.done = done;
         self.here.code = code.range();
         self.put(area::CODE_BASE, code.range().start as u64);
         code.add_vcpu(&self.pages);
