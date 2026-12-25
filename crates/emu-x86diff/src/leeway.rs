@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use emu_x86cpu::vector::{AC, BR, DB, GP, NP, PF, SS, TS};
 use emu_x86dec::{Feature, Form, Insn, Mode, Op, Operand, Reg};
 
-use crate::case::{Case, MXCSR, NAMES, XMM};
+use crate::case::{Case, MXCSR, NAMES};
 use crate::compare::Difference;
 use crate::forms::{Group, group};
 use crate::outcome::{End, Outcome};
@@ -266,11 +266,8 @@ fn amd_vectors(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, d
         }
         // "Exceptions associated with addressing memory" for bytes that aren't stored are "implementation dependent"
         // (SDM 2B, MASKMOVDQU).
-        if let (Op::Maskmovdqu, Some(Operand::Reg(mask))) = (insn.op(), insn.operand(2))
-            && first.fpu.0[XMM + 16 * mask.number()..][..16].chunks(8).any(|half| half.iter().all(|b| b & 0x80 == 0))
-            && differences.iter().all(|d| d.what == "end")
-        {
-            return Some("a maskmovdqu looks at a half that it doesn't store in another order");
+        if insn.op() == Op::Maskmovdqu && differences.iter().all(|d| d.what == "end") {
+            return Some("a maskmovdqu looks at its two halves in another order");
         }
         if *a == AC && size >= 8 && group(insn) != Group::X87 {
             return Some("the alignment check of an operand that needn't be aligned");

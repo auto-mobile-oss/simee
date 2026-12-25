@@ -301,18 +301,19 @@ fn a_masked_store_writes_the_chosen_bytes() {
         assert_eq!(ram.peek(DATA + 3 + i, 1), want, "byte {i}");
     }
     let mut s = CpuState { rip: super::CODE, ..s };
-    // Bytes that aren't stored fault too, but for a low half without one that is.
-    for (mask, absent, at) in [(1 << 7, 9, Some(9)), (0, 9, Some(9)), (0, 1, None), (1 << 127, 1, None), (1 << 7, 1, Some(1))] {
+    // Bytes that aren't stored fault too.
+    for (mask, absent) in [(1 << 7, 9), (0, 9), (0, 1), (1 << 127, 1), (1 << 7, 1)] {
         set_xmm(&mut s, 1, mask);
         let mut ram = Ram::default();
         ram.no_write.insert(DATA + 3 + absent);
         let ran = run(&mut s.clone(), &mut ram, &[0x66, 0x0f, 0xf7, 0xc1]);
-        assert_eq!(ran.err(), at.map(|at| Exception::page_fault(2, DATA + 3 + at)), "{mask:x} {absent}");
+        assert_eq!(ran.err(), Some(Exception::page_fault(2, DATA + 3 + absent)), "{mask:x} {absent}");
     }
-    for (mask, at) in [(1 << 7 | 1 << 127, 0), (1 << 7, 8), (1 << 127, 8), (0, 8)] {
+    // The high half first.
+    for mask in [1 << 7 | 1 << 127, 1 << 7, 1 << 127, 0] {
         set_xmm(&mut s, 1, mask);
         let ram = Ram { no_write: (DATA..DATA + 32).collect(), ..Ram::default() };
-        assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0xf7, 0xc1]), Exception::page_fault(2, DATA + 3 + at), "{mask:x}");
+        assert_eq!(fault(&s, &ram, &[0x66, 0x0f, 0xf7, 0xc1]), Exception::page_fault(2, DATA + 3 + 8), "{mask:x}");
     }
     // They are aligned, where that is checked: 8 bytes each.
     let mut s = user(s);
