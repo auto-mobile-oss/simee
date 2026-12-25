@@ -480,10 +480,14 @@ impl Vcpu<'_> {
     fn shown(&mut self, code: Code<'_>, inside: &Inside<'_>, block: Block, pc: u64, fault: Option<(u64, Exception)>) -> String {
         let Registers::Area(area) = &self.regs else { unreachable!("a translator has areas") };
         let s = area.registers();
-        let mut text = match code.translator.cache.point(inside, block.entry) {
-            Some((key, _)) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
-            None => format!("block {} at {:x} isn't there", block.id.0, block.entry),
+        let cache = &code.translator.cache;
+        let mut text = match cache.key_at(inside, block.entry) {
+            Some(key) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
+            None => format!("no block is at {:x}, where block {} was", block.entry, block.id.0),
         };
+        if !cache.still_has(inside, block.entry) {
+            text += ", forgotten by now";
+        }
         text += &format!("\nthe interpreter's fault: {fault:x?}\nthe last invalidation: {:x?}", self.bus.last_dropped());
         for (what, va) in [("the block", Some(pc)), ("the fault", fault.map(|f| f.0))] {
             if let Some(va) = va {
@@ -786,6 +790,7 @@ mod tests {
         {
             assert!(said.contains(part), "{part} isn't in: {said}");
         }
+        assert!(!said.contains("forgotten"), "it is there: {said}");
     }
 
     /// The same for the block's own page, which the store in the block is the first to find changed.
