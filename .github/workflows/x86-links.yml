@@ -38,8 +38,8 @@ jobs:
       - name: Speed, by turns
         if: ${{ !cancelled() }}
         env:
-          A: a5424aee9
-          B: d5f54cb94
+          A: 9ce492986e541d68ff5a7e9501348ff98cd2c104
+          B: 744aabe698b4851a4e9c28df30be1541baecfac1
         run: bash .github/x86-ways-speed.sh
       - name: Clippy
         if: ${{ !cancelled() }}
