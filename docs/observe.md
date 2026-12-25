@@ -1600,10 +1600,14 @@ keep the order in which they were last seen focused.
 An iPad app in Windowed Apps, Split View or Stage Manager gives its tree from (0, 0) at its window's own
 size. SpringBoard's switcher has a card with each window's box on screen, and every box of the app is
 moved onto it (a window that isn't focused is drawn about 0.5% smaller, so its boxes are scaled too).
-What the focused window covers, by the center of each node, is left out of the windows behind it, as
+What the focused window covers, by the center of each node, is left out of the windows behind it (the
+same app's too), as
 AutoMobile leaves it out: `act` there answers `stale`. Limits:
 
-- Two windows of one app with the same size can't be told apart: they are left out and `errors` says so.
+- Windows of one app with the same size are told apart by what shows on their cards: the helper asks which
+  window context is drawn at a few points of each. A window that can't be told (three of one size, two of
+  them covered) is left out and `errors` says so.
+- A window of an app that isn't drawn (closed to the switcher) is left out, on every iOS device.
 - What one background window covers of another stays in the frame.
 - An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
   window.

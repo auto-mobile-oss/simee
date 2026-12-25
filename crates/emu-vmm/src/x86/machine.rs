@@ -971,8 +971,8 @@ mod tests {
             use std::io::Write as _;
             use std::os::unix::fs::FileExt;
 
-            use crate::hv::x86::{map_on, unmap_on};
-            use crate::virtio::blob_window::{BlobWindow, Slots};
+            use crate::hv::x86::{map_on, map_pages_on, unmap_on};
+            use crate::virtio::blob_window::{BlobWindow, HvWindow, Slots};
             use crate::virtio::gpu::ShmWindow;
 
             const WINDOW: u64 = 0xd000_0000;
@@ -991,7 +991,7 @@ mod tests {
             ];
             for (i, hv) in soft().into_iter().enumerate() {
                 let Hypervisor::Soft(cpu) = &hv else { panic!("ours") };
-                let (cpu, on_unmap) = (cpu.clone(), cpu.clone());
+                let (cpu, on_pages, on_unmap) = (cpu.clone(), cpu.clone(), cpu.clone());
                 let (running, said) = boot_to_say(hv, &[(ENTRY, &code)], |_, _| ());
                 let path = std::env::temp_dir().join(format!("emu-window-{}-{i}", std::process::id()));
                 let mut blob = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
@@ -999,18 +999,27 @@ mod tests {
                 blob.write_all(&[b'x'; LEN]).expect("fill");
                 let exported = blob.try_clone().expect("a descriptor");
                 let kvm = |_, _| -> Result<(), String> { panic!("KVM was asked") };
+                let slots = Slots {
+                    map: Box::new(move |host, at| map_on(cpu.running(), host, at, kvm).map_err(|e| e.to_string())),
+                    pages: Box::new(move |host, at| map_pages_on(on_pages.running(), host, at, kvm).map_err(|e| e.to_string())),
+                    unmap: Box::new(move |at, len| {
+                        unmap_on(on_unmap.running(), at, len, |_, _| -> Result<(), String> { panic!("KVM was asked") })
+                            .map_err(|e| e.to_string())
+                    }),
+                };
+                // Blob 8 has no descriptor, and the renderer's pages of it are some RAM.
+                let ram = emu_hvf::GuestRam::new(0, LEN as u64).expect("ram");
+                let renderers = ram.host_range(0, LEN).expect("all of it");
                 let window = BlobWindow::new(
-                    WINDOW,
-                    4096,
-                    Box::new(move |_| exported.try_clone().map(Into::into).map_err(|e| e.to_string())),
-                    Slots {
-                        map: Box::new(move |host, at| map_on(cpu.running(), host, at, kvm).map_err(|e| e.to_string())),
-                        unmap: Box::new(move |at, len| {
-                            unmap_on(on_unmap.running(), at, len, |_, _| -> Result<(), String> { panic!("KVM was asked") })
-                                .map_err(|e| e.to_string())
-                        }),
-                    },
+                    HvWindow::new(WINDOW, 4096, slots),
+                    Box::new(move |id| match id {
+                        7 => exported.try_clone().map(Into::into).map_err(|e| e.to_string()),
+                        _ => Err("no blob to export".into()),
+                    }),
+                    Box::new(move |_| Ok(renderers)),
                 );
+                let said_no = window.map(8, None, 0, LEN).expect_err("nobody keeps the renderer's pages");
+                assert!(said_no.contains("simee's own CPU"), "{said_no}");
                 for letter in *b"xyz" {
                     blob.write_all_at(&[letter, 0], 0).expect("fill");
                     window.map(7, None, 0, LEN).expect("mapped");

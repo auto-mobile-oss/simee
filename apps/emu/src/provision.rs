@@ -397,7 +397,12 @@ fn fork_retry_warning(why: &str, wanted: bool) -> String {
 #[cfg(hv_hvf)]
 fn warm_renderer(root: &std::path::Path) {
     let Some(lib64) = renderer::find_lib64(root) else { return };
-    let (ok, warmed, took) = crate::vkprobe::warm(&lib64);
+    let (mut ok, mut warmed, mut took) = crate::vkprobe::warm(&lib64);
+    // The renderer boots will run instead, when that one doesn't run here.
+    if !ok && let Some(google) = crate::renderer_check::fallback(root, true) {
+        eprintln!("{}", google.notice);
+        (ok, warmed, took) = crate::vkprobe::warm(&google.lib64);
+    }
     if !ok {
         println!("renderer probed in {:.1} s; MoltenVK didn't come up, so boots use lavapipe (software Vulkan)", took.as_secs_f64());
     } else if warmed {
