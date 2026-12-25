@@ -30,8 +30,8 @@ const PAGE: u64 = 4096;
 const SOURCE: usize = 1024;
 /// How often old blocks are cleared away, and how many at a time. It begins when half of a region is left, so with more than twice as many as
 /// are made the next one is empty before anybody needs it.
-const RETIRE_EVERY: u64 = 250;
-const RETIRE: usize = 600;
+const RETIRE_EVERY: u64 = 16;
+const RETIRE: usize = 40;
 /// How many links a vCPU makes at a time where every CPU has to serialize first, and how often one of them is taken before the vCPU
 /// doesn't wait for more.
 const LINKS: usize = 64;

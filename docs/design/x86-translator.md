@@ -266,11 +266,16 @@ entered by the jump cache when that has it.
 - **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
-  done a few hundred at a time once the newest region is half full (`Cache::retire`): out of the table, and links to them and from them taken away.
+  done 40 at a time, after every 16th new block, once the newest region is half full (`Cache::retire`): out of the table, and links to them and
+  from them taken away.
   After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. When each of
   them has polled or left once, nobody can be in the region or get there, and it is reused. That is noticed by the next `retire`, or by who wants a chunk;
   a vCPU waits only when the cache is full before that, and it alone. Of several that find the cache full at the same time, the first evicts, and the
   others find that somebody has.
+- **One lock, held briefly.** Who changes something takes it. Many short holds in a row keep the others out as long as one long hold does, for who
+  unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
+  forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
+  them finds that its page is owed an order, and gives it.
 - **A chunk for each vCPU.** Each vCPU takes 64 KiB of the newest region at a time and stores its blocks there one behind the other, so the
   lock isn't held while code is copied; it is taken to publish the block. That chunks never overlap and that a block lies in its owner's is proved
   (`emu-x86math`). What is left of a chunk when the next block doesn't fit is wasted, and a block of over 64 KiB is interpreted. Before the

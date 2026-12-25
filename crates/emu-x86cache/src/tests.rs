@@ -9,7 +9,6 @@ use emu_x86gen::{Exit, ExitKind, FlagsAt, Key, Point, Unit};
 use emu_x86math::CHUNK;
 
 use super::*;
-use crate::cache::Retiring;
 
 const MODE: u32 = 0x4e;
 const VA: u64 = 0x7f00_0000_0000;
@@ -517,39 +516,64 @@ fn a_store_to_a_retired_block_removes_nothing_and_the_block_is_not_found() {
     assert_eq!(r.find(&k(0)), None);
 }
 
-/// Between two slices a retired block is found no more, and nobody was told to forget it: a vCPU's jump cache may have it.
+/// A retired block is found no more, and nobody is told to forget it before there are many: a vCPU's jump cache may have it.
 #[test]
-fn a_store_to_a_block_of_a_retirement_under_way_tells_the_vcpus_before_the_marks_go() {
+fn a_store_to_a_retired_block_tells_the_vcpus_before_the_marks_go() {
     let r = Rig::new(1 << 16);
     let k = |i: u64| key(1 + i % 7, i / 7 * 64);
-    // A region each, but for blocks 1 and 2, which share one.
-    for i in 0..17 {
-        r.publish(&k(i), &unit(if i == 1 || i == 2 { 512 } else { 1024 }, 0, 64, &[])).expect("room");
-    }
+    let fill = |i: u64| r.publish(&k(i), &unit(1024, 0, 64, &[])).expect("room");
+    (0..16).for_each(|i| _ = fill(i));
     let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
-    let (mut retiring, removals) = (Retiring::new(1), r.cache.removals());
-    // As the last block is taken out, all are told, and the marks stay until the next hold of the lock.
-    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m));
-    assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
+    // A region has one block, so with it the vCPUs are told, and the marks stay until the next call, which also empties it.
+    assert_eq!((r.cache.retire(1, &r.grace, &r.m), told()), (1, vec![FORGET; 2]));
     assert_ne!(r.cache.watched(k(0).frame), 0);
-    assert!(r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m));
-    assert_eq!(told(), [0; 2]);
-    let _ = r.evict();
-    r.publish(&key(7, 0x800), &unit(1024, 0, 64, &[])).expect("room");
-    told();
+    assert_eq!((r.cache.retire(1, &r.grace, &r.m), told(), r.cache.take_evictions()), (0, vec![0; 2], 1));
+    fill(16);
 
-    // Nothing else was made from block 1's line.
-    let (mut retiring, removals) = (Retiring::new(2), r.cache.removals());
-    let page = k(1).frame;
-    assert!(r.store(page + 0x800, 1) == 0 && r.find(&k(1)).is_some());
-    assert!(!r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m));
-    assert_eq!((r.find(&k(1)), told(), r.cache.removals()), (None, vec![0; 2], removals), "nobody was told");
+    // Regions of two blocks from now on: pages 1 and 2, 3 and 4, and so on.
+    let r = Rig::new(1 << 16);
+    (0..32).for_each(|i| _ = r.publish(&k(i), &unit(512, 0, 64, &[])).expect("room"));
+    let told = || r.m.request.iter().map(|q| q.swap(0, Relaxed)).collect::<Vec<_>>();
+    let page = k(0).frame;
+    // The page's other blocks go by themselves, so that this one is its last.
+    assert_eq!(r.store(page + 64, 4032), 4);
+    told();
+    let removals = r.cache.removals();
+    assert_eq!(r.cache.retire(1, &r.grace, &r.m), 1);
+    assert_eq!((r.find(&k(0)), told(), r.cache.removals()), (None, vec![0; 2], removals), "nobody was told");
     assert_ne!(r.cache.watched(page) & 1, 0);
     assert!(!r.cache.allow_writes(page, || ()));
+    // Another page's store has nothing to tell.
+    assert_eq!(r.store(k(1).frame + 0x800, 1), 0);
+    assert_eq!((told(), r.cache.removals()), (vec![0; 2], removals));
     assert_eq!(r.store(page, 1), 0, "there is nothing left to remove");
     assert_eq!((told(), r.cache.removals()), (vec![FORGET; 2], removals + 1));
-    while !r.cache.retire_slice(&mut retiring, 1, &r.grace, &r.m) {}
-    assert_eq!(told(), [FORGET; 2], "of block 2");
+    assert!(r.cache.watched(page) == 0 && r.cache.allow_writes(page, || ()));
+    assert_eq!((r.cache.retire(1, &r.grace, &r.m), told()), (1, vec![FORGET; 2]), "the region's last");
+}
+
+/// Two blocks of a page go in two retirements, and the vCPUs hear of the first in between.
+#[test]
+fn a_page_keeps_its_marks_when_the_vcpus_were_told_of_only_one_of_its_blocks() {
+    let r = Rig::new(1 << 16);
+    // Eight in a region. The first and the third are page 1's only ones.
+    let k = |i: u64| if i == 0 || i == 2 { key(1, i * 32) } else { key(2 + i % 4, i * 24) };
+    (0..128).for_each(|i| _ = r.publish(&k(i), &unit(128, 0, 24, &[])).expect("room"));
+    let retire = |most| r.cache.retire(most, &r.grace, &r.m);
+    assert_eq!(retire(2), 2);
+    // A store to another page with a retired block would do that as well.
+    r.cache.tell_now(&r.m);
+    r.m.request.iter().for_each(|q| q.store(0, Relaxed));
+    // This one looks at the other page.
+    assert_eq!(retire(1), 1);
+    assert_eq!(r.find(&k(0)), None);
+    // And this one at page 1, which was told of and has no block left.
+    assert_eq!(retire(1), 1);
+    assert_eq!(r.m.request[1].load(Relaxed), 0);
+    assert!(!r.cache.allow_writes(0x1000, || ()), "nobody was told of the second");
+    r.cache.tell_now(&r.m);
+    retire(8);
+    assert!(r.cache.allow_writes(0x1000, || ()), "it came again");
 }
 
 /// The marks go last. A vCPU that is in a block and gets a write tag for its page, because another's store or a retirement took them, sees
@@ -561,10 +585,11 @@ fn a_tag_for_the_page_of_a_removed_block_comes_with_the_news_that_it_is_gone() {
     let u = unit(16, 0, 64, &[]);
     let (turn, at) = (AtomicUsize::new(0), AtomicU32::new(0));
     let wait = |n: usize| {
-        let mut spins = 0;
+        let since = std::time::Instant::now();
         while turn.load(Acquire) != n {
-            spins += 1;
-            if spins % 1000 == 0 { std::thread::yield_now() } else { std::hint::spin_loop() }
+            // The other has failed.
+            assert!(since.elapsed().as_secs() < 60, "turn {n} doesn't come");
+            std::thread::yield_now();
         }
     };
     let given = std::thread::scope(|s| {
@@ -922,7 +947,8 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
                 }
                 45..50 => {
                     let most = x.below(6) as usize;
-                    if most > 0 && over(&order, &known, retired) {
+                    // It does that even when it is to take nothing out.
+                    if over(&order, &known, retired) {
                         evictions += 1;
                         all_retired += std::mem::take(&mut retired);
                         evicted(&mut known, order.remove(0));

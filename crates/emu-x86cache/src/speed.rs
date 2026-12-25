@@ -231,13 +231,13 @@ fn speed_link_invalidate_evict() {
     per("watch and publish, when the table is large", 270_000, started);
     loop {
         let started = Instant::now();
-        match cache.retire(500, &grace, &Nowhere) {
+        match cache.retire(40, &grace, &Nowhere) {
             0 => break,
             n => retired += n,
         }
         most = most.max(started.elapsed().as_secs_f64() * 1e6);
     }
-    println!("retiring {retired} blocks, 500 at a time: {most:.0} us at most");
+    println!("retiring {retired} blocks, 40 at a time: {most:.0} us at most");
     for _ in 0..4 {
         let started = Instant::now();
         cache.evict(&grace, None, cache.evictions(), &Nowhere).expect("nobody else does");
@@ -389,9 +389,9 @@ fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU6
             }
         }
         did.blocks += 1;
-        if did.blocks.is_multiple_of(250) {
+        if did.blocks.is_multiple_of(16) {
             let started = Instant::now();
-            cache.retire(500, grace, host);
+            cache.retire(40, grace, host);
             let ns = started.elapsed().as_nanos() as u64;
             did.retiring.note(&mut before);
             (did.retires, did.retire_ns, did.longest_retire) = (did.retires + 1, did.retire_ns + ns, did.longest_retire.max(ns));

@@ -84,7 +84,7 @@ impl Machine {
             }
             Err(Refused::Full(seen)) => {
                 drop(inside);
-                Ok(Doing::Evicting(Some(self.cache.begin_evict(seen)), seen, true))
+                Ok(Doing::Evicting(false, seen, true))
             }
             Err(e) => Err(fail("model", format!("the cache refused a good unit: {e:?}"))),
         }
@@ -199,7 +199,7 @@ impl Test for ChunksTest {
         let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
-                Doing::Outside if self.0.is_eviction() => add(20, Act::Slices { v, n: 6 }),
+                Doing::Outside if self.0.is_eviction() => add(20, Act::Slice { v, tell: 6 }),
                 Doing::Outside => (0..super::LINES).for_each(|line| add(4, Act::Translate { v, line })),
                 Doing::Publishing(..) if self.0 != Focus::OldChunk => add(8, Act::Step { v }),
                 _ => {}

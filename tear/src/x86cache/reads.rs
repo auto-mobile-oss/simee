@@ -1,9 +1,9 @@
-//! What a vCPU asks the cache without its lock, and blocks that are retired a slice at a time: the part of the blocks' model that
+//! What a vCPU asks the cache without its lock, and blocks that are retired one at a time, with one order for several: the part of the blocks' model that
 //! knows which block is at every host offset.
 //!
 //! `x86-retire`, `x86-tag-inside` and `x86-host-offset` are the machine of `x86-blocks` with other weights, each with a bug of its own:
 //!
-//! - `slice-without-order`: between two slices nobody knows that the vCPUs haven't been told to forget the first one's blocks. A store to
+//! - `slice-without-order`: nobody knows that the vCPUs haven't been told to forget a retired block. A store to
 //!   such a block's line finds nothing to remove, and its vCPU takes the old block from its jump cache (`stale`);
 //! - `alive-after-unmark`: a removed block stays alive in the index until the vCPU that removed it takes its next step. Another one,
 //!   which is in the block, gets a write tag for the block's own page, asks, and goes on in it (`tagged`);
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use emu_x86cache::{Block, BlockId, Cache, Grace, Host as _, Inside, PageId, Retiring};
+use emu_x86cache::{Block, BlockId, Cache, Evictions, Grace, Host as _, Inside, PageId};
 use emu_x86gen::{FlagsAt, Key, Point};
 use serde_json::Value;
 use tear_host::{Choice, Failure, Hosts, Sent, Test, TestInfo, World};
@@ -67,6 +67,8 @@ pub struct Truth {
     breach: Slot<Option<(&'static str, String)>>,
     /// With a bug planted, nobody looks on.
     blind: Slot<bool>,
+    /// Blocks were retired since the vCPUs were last told.
+    pub(super) untold: Slot<bool>,
 }
 
 impl Default for Truth {
@@ -74,8 +76,8 @@ impl Default for Truth {
         let alone: &'static Grace = Box::leak(Box::new(Grace::new(1)));
         let watcher = Slot::default();
         watcher.set(alone.enter(0));
-        let (cache, next, blocks, written, region, breach, blind) = Default::default();
-        Truth { cache, watcher, next, blocks, written, region, breach, blind }
+        let (cache, next, blocks, written, region, breach, blind, untold) = Default::default();
+        Truth { cache, watcher, next, blocks, written, region, breach, blind, untold }
     }
 }
 
@@ -194,20 +196,27 @@ impl Truth {
 }
 
 impl Machine {
-    pub(super) fn begin_retiring(&mut self, v: usize, n: usize) {
-        self.cpus[v].doing = Doing::Retiring(Retiring::new(n));
+    /// One hold of the lock.
+    pub(super) fn retire_one(&mut self, v: usize, tell: usize) {
+        self.clear_one(v, |m| m.cache.retire_some(1, tell, m.grace, &*m.memory));
     }
 
-    /// One hold of the lock.
-    pub(super) fn retire_step(&mut self, v: usize, mut r: Retiring) -> Doing {
+    /// The same for an eviction. Whether the region is cleared out.
+    pub(super) fn evict_step(&mut self, v: usize, seen: Evictions) -> bool {
+        self.clear_one(v, |m| m.cache.evict_step(seen, m.grace, &*m.memory))
+    }
+
+    fn clear_one<T>(&mut self, v: usize, clear: impl FnOnce(&Machine) -> T) -> T {
+        // Before: who is told of it is told in the call.
+        self.memory.truth.untold.set(true);
         self.before_clearing();
-        let over = self.cache.retire_step(&mut r, 1, self.grace, &*self.memory);
+        let did = clear(self);
         self.after_clearing();
         if self.planted(NO_ORDER) {
-            self.cache.lose_unforgotten();
+            self.cache.lose_untold();
         }
         self.removed_by(Some(v));
-        if over { Doing::Outside } else { Doing::Retiring(r) }
+        did
     }
 
     /// With `alive-after-unmark`, the blocks that `v` removed are dead in the index only with its next step. Nobody's are at once.
@@ -395,12 +404,12 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
     let inside = || m.cpus.iter().filter(|c| matches!(c.doing, Doing::Inside(_)));
     // Whether somebody inside has a line's block in its jump cache.
     let known = |line: usize| inside().any(|c| c.jumps[line].is_some());
-    // The next one that slices take out is one of those.
+    // The next one to be retired is one of those.
     let aimed = truth.oldest().is_some_and(|region| {
         (0..lines).any(|l| known(l) && truth.living(&key(l)).is_some_and(|entry| entry / truth.region.get() == region))
     });
-    // Between two slices, stores to what is gone and jumps to it are what matters.
-    let retiring = focus == Some(Focus::Retire) && m.cpus.iter().any(|c| matches!(c.doing, Doing::Retiring(_)));
+    // Before the vCPUs are told, stores to what is gone and jumps to it are what matters.
+    let retiring = focus == Some(Focus::Retire) && truth.untold.get();
     let exposed = |line: usize| retiring && known(line) && truth.living(&key(line)).is_none();
     // Whose block a store just removed.
     let removing = |page: usize| m.cpus.iter().any(|c| matches!(c.doing, Doing::Removing(_, line, _) if line / 2 == page));
@@ -422,8 +431,8 @@ pub fn choices(m: &Machine, lines: usize, focus: Option<Focus>) -> Vec<Choice<Ac
         }
         match &cpu.doing {
             Doing::Outside if full => {
-                for n in [2, 6] {
-                    add(much(Focus::Retire, 1, if aimed { 15 } else { 1 }), Act::Slices { v, n });
+                for tell in [1, 3, 6] {
+                    add(much(Focus::Retire, 1, if aimed { 10 } else { 1 }), Act::Slice { v, tell });
                 }
                 if focus == Some(Focus::HostOffset) {
                     add(6, Act::Evict { v });
@@ -464,7 +473,7 @@ impl Test for ReadsTest {
 
     fn info(&self) -> TestInfo {
         let (id, what, bug) = match self.0 {
-            Focus::Retire => ("x86-retire", "blocks retired in slices against stores to them", NO_ORDER),
+            Focus::Retire => ("x86-retire", "blocks retired a few at a time against stores to them", NO_ORDER),
             Focus::TagInside => ("x86-tag-inside", "a write tag for the page of the block that a vCPU is in", LATE_DEATH),
             Focus::HostOffset => ("x86-host-offset", "host offsets against evictions", ACROSS),
         };

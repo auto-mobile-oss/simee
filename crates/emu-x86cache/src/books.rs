@@ -116,8 +116,8 @@ pub struct Frame {
     first: At,
     /// The value of [`Books::changes`] when a line of it was last written, or unmarked.
     pub changed: u64,
-    /// The value of [`Books::sweeps`] when [`Books::clear_out`] last took a block of it.
-    swept: u32,
+    /// The value of [`Books::orders`] when a block of it was last removed.
+    removed: u64,
 }
 
 /// A page with a number.
@@ -154,7 +154,6 @@ pub struct Books {
     /// 0 when they ran out.
     next_page: u32,
     pub evictions: u32,
-    sweeps: u32,
     /// Whether the oldest region is closed: no block is published there any more.
     closed: bool,
     /// Its blocks are all cleared out, and the vCPUs were told to forget them. Those were inside by then, and may still be in one.
@@ -163,9 +162,13 @@ pub struct Books {
     cleared: (usize, usize),
     /// The region the last chunk was taken in.
     current: u32,
-    /// Blocks were removed, and the vCPUs haven't been told to forget them: a jump cache may still lead to one. No page loses a mark
-    /// meanwhile, so a store to their bytes comes to the cache.
-    pub unforgotten: bool,
+    /// How often the vCPUs were told to forget what had been removed ([`Books::told`]), plus 1.
+    orders: u64,
+    /// How many blocks [`Books::clear_out`] is through with since then.
+    pub untold: usize,
+    /// The pages they came from, and those of earlier ones, whose marks haven't been seen to. A page is there twice at times.
+    waiting: Vec<u64>,
+    told: Vec<u64>,
     /// The next block's number, if it got one before its code was written: a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     early: Option<BlockId>,
@@ -235,12 +238,14 @@ impl Books {
             linkable: BlockId(0),
             next_page: 1,
             evictions: 0,
-            sweeps: 0,
             closed: false,
             going: None,
             cleared: (0, 0),
             current: 0,
-            unforgotten: false,
+            orders: 1,
+            untold: 0,
+            waiting: Vec::new(),
+            told: Vec::new(),
             #[cfg(feature = "tear")]
             early: None,
             #[cfg(feature = "tear")]
@@ -306,7 +311,7 @@ impl Books {
     /// Marks a page of RAM as one with marked lines.
     pub fn frame(&mut self, frame: u64) -> &mut Frame {
         let changed = self.changes;
-        self.frames.entry(frame).or_insert(Frame { first: NONE, changed, swept: 0 })
+        self.frames.entry(frame).or_insert(Frame { first: NONE, changed, removed: 0 })
     }
 
     /// A chunk for a vCPU whose next block has `len` bytes, and [`Index::closings`] of its region.
@@ -472,6 +477,7 @@ impl Books {
             Some(p) => self.block(p).next = r.next,
             None => self.frame(key.frame()).first = r.next,
         }
+        self.frame(key.frame()).removed = self.orders;
         if let Some(n) = r.next.get() {
             self.block(n).prev = r.prev;
         }
@@ -480,7 +486,6 @@ impl Books {
         }
         self.block(b).incoming = NONE;
         self.index.bury(b.chunk(), b.index());
-        self.unforgotten = true;
         gone
     }
 
@@ -504,6 +509,29 @@ impl Books {
         self.frame(frame).changed = self.changes;
     }
 
+    /// Whether a block of the page was removed, and the vCPUs haven't been told to forget it: a jump cache may still lead to it. The page
+    /// keeps its marks meanwhile, so that a store to the block's bytes comes to the cache.
+    pub fn owes(&self, frame: u64) -> bool {
+        self.frames.get(&frame).is_some_and(|f| f.removed == self.orders)
+    }
+
+    /// The vCPUs have been told to forget all that was removed.
+    pub fn told(&mut self) {
+        self.orders += 1;
+        self.untold = 0;
+        self.told.append(&mut self.waiting);
+    }
+
+    /// Up to `most` pages that lost blocks to [`Books::clear_out`], all of which the vCPUs were told of.
+    pub fn take_told(&mut self, most: usize) -> Vec<u64> {
+        self.told.split_off(self.told.len().saturating_sub(most))
+    }
+
+    /// Whether [`Books::take_told`] has more.
+    pub fn has_told(&self) -> bool {
+        !self.told.is_empty()
+    }
+
     /// Whether a living block was translated from the page.
     pub fn has_blocks(&self, frame: u64) -> bool {
         self.frames.get(&frame).is_some_and(|f| f.first != NONE)
@@ -514,16 +542,14 @@ impl Books {
         self.regions.is_full() && self.regions.used() >= self.regions.region_size() / 2
     }
 
-    /// Takes the next `most` blocks of the oldest region out of every list, and first of all closes it. How many; the pages of RAM they
-    /// came from go to `frames`. The region's own links are taken away too: who is still there would get to blocks that go later.
-    pub fn clear_out(&mut self, table: &Table, most: usize, host: &dyn Host, frames: &mut Vec<u64>) -> usize {
+    /// Takes the next `most` blocks of the oldest region out of every list, and first of all closes it. How many. The region's own links are taken away too: who is still there would get to blocks that go later.
+    pub fn clear_out(&mut self, table: &Table, most: usize, host: &dyn Host) -> usize {
         let r = self.regions.oldest();
         if !std::mem::replace(&mut self.closed, true) {
             // From here on nothing is added to its chunks, so that none of its blocks is missed below.
             self.index.close(r);
             host.close(r * self.regions.region_size());
         }
-        self.sweeps = self.sweeps.wrapping_add(1);
         let each = self.regions.chunks_each() as usize;
         let mut taken = 0;
         while self.cleared.0 < each {
@@ -537,31 +563,29 @@ impl Books {
             }
             taken += 1;
             self.cleared.1 += 1;
-            self.clear_block(table, b, host, frames);
+            self.clear_block(table, b, host);
         }
         while self.ids.front() == Some(&NONE) {
             self.ids.pop_front();
         }
+        self.untold += taken;
         taken
     }
 
-    fn clear_block(&mut self, table: &Table, b: At, host: &dyn Host, frames: &mut Vec<u64>) {
+    fn clear_block(&mut self, table: &Table, b: At, host: &dyn Host) {
         let Record { exits_at, exits, .. } = *self.block(b);
         let (key, id, alive) = {
             let b = self.indexed(b);
             (b.packed(), b.id(), b.is_alive())
         };
         if alive {
+            if !self.owes(key.frame()) {
+                self.waiting.push(key.frame());
+            }
             self.remove(table, b, host);
             // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
             if self.pages.get(&key.page()).is_some_and(|p| p.blocks == 0) {
                 self.pages.remove(&key.page());
-            }
-            let sweeps = self.sweeps;
-            let frame = self.frame(key.frame());
-            if frame.swept != sweeps {
-                frame.swept = sweeps;
-                frames.push(key.frame());
             }
         }
         for e in 0..usize::from(exits) {

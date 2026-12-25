@@ -218,7 +218,7 @@ impl<'a> Vcpu<'a> {
                 }
             };
             self.did.blocks += 1;
-            if self.did.blocks.is_multiple_of(250) {
+            if self.did.blocks.is_multiple_of(16) {
                 inside = None;
                 let from = Instant::now();
                 self.retire();
@@ -335,6 +335,6 @@ impl<'a> Vcpu<'a> {
     }
 
     fn retire(&self) {
-        self.cache.retire(600, self.grace, self.host);
+        self.cache.retire(40, self.grace, self.host);
     }
 }

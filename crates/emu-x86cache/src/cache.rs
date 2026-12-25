@@ -14,7 +14,6 @@ use emu_x86gen::{Key, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Chunk, Previous, Regions, START, Taken, encode_point, line_mask, page_piece};
 
 use crate::books::{Books, Exit, New, pack};
-#[cfg(feature = "tear")]
 use crate::grace::Since;
 use crate::index::{self, Found, Index};
 use crate::lines::Lines;
@@ -159,20 +158,11 @@ pub struct Removed {
     gone: Vec<Range<u32>>,
 }
 
-/// How many blocks [`Cache::retire`] takes out, or pages it looks at, before it lets go of the lock.
-const SLICE: usize = 32;
+/// How many blocks [`Cache::retire`] takes out before the vCPUs are told, who then forget all of their jump caches.
+const TELL: usize = 500;
 
-/// How far a [`Cache::retire`] is.
-#[derive(Debug, Default)]
-pub struct Retiring {
-    /// How many blocks it may still take out, and how many it has.
-    left: usize,
-    blocks: usize,
-    /// The pages of RAM they came from, whose marks haven't been seen to.
-    frames: Vec<u64>,
-    /// For [`Cache::evict`]: whether the newest region is half full doesn't matter, only that there was no other eviction.
-    until: Option<Evictions>,
-}
+/// How many blocks [`Cache::evict`] takes out, or pages it looks at, before it lets go of the lock.
+const SLICE: usize = 32;
 
 /// Which blocks exist, where, and what links to what. Holds no code and touches none: [`Host`] does. Every
 /// method may be called from any thread.
@@ -457,8 +447,10 @@ impl Cache {
         // Refuses every translator that marked the page before now, whose bytes may be the old ones.
         books.change(frame);
         let gone = books.remove_lines(&self.table, frame, lines, host);
-        // Also when a slice of `retire` took this page's blocks out, and there is nothing left for this store to find.
-        self.forget_removed(&mut books, host);
+        // Also when `retire` took this page's blocks out before, and there is nothing left for this store to find.
+        if books.owes(frame) {
+            self.tell(&mut books, host);
+        }
         // Only now: a vCPU that stores to these lines and finds no mark goes on at once, and may run them.
         self.unmark(&mut books, frame, !lines);
         Removed { gone }
@@ -466,18 +458,21 @@ impl Cache {
 
     /// Removed blocks stay in no vCPU's reach, through its own tables or a link that its CPU fetched before that was taken away: it
     /// serializes when it forgets.
-    fn make_forget(&self, books: &mut Books, host: &dyn Host) {
+    fn make_forget(&self, host: &dyn Host) {
         (0..self.cpus).for_each(|c| host.forget(c));
         // Release: who sees it gets to none of them. And before `unmark`: who finds a page without marks sees it.
         self.removals.fetch_add(1, Release);
-        books.unforgotten = false;
     }
 
-    /// Before any mark is taken away: who then finds the page without marks has been told to forget its blocks.
-    fn forget_removed(&self, books: &mut Books, host: &dyn Host) {
-        if books.unforgotten {
-            self.make_forget(books, host);
-        }
+    /// Has the vCPUs forget every block that was removed until now.
+    fn tell(&self, books: &mut Books, host: &dyn Host) {
+        self.make_forget(host);
+        books.told();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell_now(&self, host: &dyn Host) {
+        self.tell(&mut self.books(), host);
     }
 
     /// Another number after each time that blocks were forgotten. While it is the one from before a [`Cache::find`], a vCPU that ran
@@ -486,13 +481,13 @@ impl Cache {
         self.removals.load(Acquire)
     }
 
-    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. After
-    /// [`Cache::forget_removed`].
+    /// Leaves only the marks in `lines`, and none when the page has no block: nobody would take them away. Who then
+    /// finds the page without marks has been told to forget its blocks.
     ///
     /// A mark may stay on a line whose blocks are gone while the page has others. It keeps nothing from the page that they don't,
     /// and the first store to the line takes it away.
     fn unmark(&self, books: &mut Books, frame: u64, lines: u64) {
-        debug_assert!(!books.unforgotten, "a vCPU may go on to a block of {frame:#x} that nobody watches any more");
+        debug_assert!(!books.owes(frame), "a vCPU may go on to a block of {frame:#x} that nobody watches any more");
         let used = books.has_blocks(frame);
         if !used {
             books.changes += 1;
@@ -528,56 +523,49 @@ impl Cache {
     /// Forgets up to `most` blocks of the region that goes next, once the newest is half full, and returns how
     /// many. When all of them are forgotten, a later call empties the region, or the next vCPU that wants a chunk does. So there is room before
     /// anybody needs it, and nobody waits for that: [`Cache::evict`] is for when this didn't keep up.
-    /// Meant for whoever published a block: say 600 at every 250th.
+    /// Meant for whoever published a block: say 40 at every 16th. That is one short hold of the lock at a time. Many in a row would keep the
+    /// others out as one long one does: who unlocks and locks again gets there before who has to wake up first. 32 would have the region
+    /// cleared out just when it is needed, and the vCPUs have to poll once after that.
     ///
     /// Who is in one of the blocks may stay until its next poll: their code isn't wrong, and stays where it is. But nobody
     /// watches the bytes any more, and that is why every vCPU that stores from inside a block, or gets a write tag there, looks
     /// the block up again: [`Cache::store`].
     ///
-    /// Others get the lock after every [`SLICE`] blocks. The vCPUs are told once, when all are out. Until then the blocks' pages keep their
-    /// marks, and a store to one of them tells the vCPUs itself.
+    /// The vCPUs are told once for [`TELL`] blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
+    /// itself.
     pub fn retire(&self, most: usize, grace: &Grace, host: &dyn Host) -> usize {
-        let mut r = Retiring::new(most);
-        while !self.retire_slice(&mut r, SLICE, grace, host) {}
-        r.blocks
+        self.retire_and_tell(most, TELL, grace, host)
     }
 
-    /// One hold of the lock: takes up to `slice` blocks out, or the marks of so many pages. True when all is done.
-    pub(crate) fn retire_slice(&self, r: &mut Retiring, slice: usize, grace: &Grace, host: &dyn Host) -> bool {
+    fn retire_and_tell(&self, most: usize, tell: usize, grace: &Grace, host: &dyn Host) -> usize {
         let mut books = self.books();
-        if r.left > 0 {
-            if r.until.is_none() {
-                empty_if_over(&mut books, grace);
-            }
-            // Asked each time: an eviction in between has done the rest.
-            let goes = r.until.map_or_else(|| books.is_crowded(), |seen| books.evictions == seen.0);
-            let slice = slice.min(r.left);
-            let blocks = if goes { books.clear_out(&self.table, slice, host, &mut r.frames) } else { 0 };
-            r.blocks += blocks;
-            r.left = if blocks < slice { 0 } else { r.left - blocks };
-            if books.is_cleared() && books.going.is_none() {
-                // Whoever goes in from here on gets to none of the blocks, and doesn't write there. So only those that are inside now count.
-                // They are told, and then noted: one that isn't noted sees the order as it goes in.
-                self.make_forget(&mut books, host);
-                let since = grace.now();
-                since.cpus().for_each(|c| host.poke(c));
-                books.going = Some(since);
-            } else if r.left == 0 && !r.frames.is_empty() {
-                self.forget_removed(&mut books, host);
-            }
-        } else {
-            let frames = r.frames.split_off(r.frames.len().saturating_sub(slice));
-            self.unwatch(&mut books, &frames, host);
-        }
-        r.left == 0 && r.frames.is_empty()
+        empty_if_over(&mut books, grace);
+        // Those from before, so that this hold does only so much of each.
+        self.unwatch(&mut books, most);
+        if books.is_crowded() { self.clear(&mut books, most, tell, grace, host) } else { 0 }
     }
 
-    /// Blocks of these pages were removed. Takes the marks of those that have none left.
-    fn unwatch(&self, books: &mut Books, frames: &[u64], host: &dyn Host) {
-        self.forget_removed(books, host);
-        for &frame in frames {
-            // It is here twice when two slices found a block of it, and somebody may have taken its marks since.
-            if books.frames.contains_key(&frame) && !books.has_blocks(frame) {
+    /// Takes up to `most` blocks of the oldest region out. How many.
+    fn clear(&self, books: &mut Books, most: usize, tell: usize, grace: &Grace, host: &dyn Host) -> usize {
+        let blocks = books.clear_out(&self.table, most, host);
+        if books.is_cleared() && books.going.is_none() {
+            // Whoever goes in from here on gets to none of the blocks, and doesn't write there. So only those that are inside now count.
+            // They are told, and then noted: one that isn't noted sees the order as it goes in.
+            self.tell(books, host);
+            let since = grace.now();
+            since.cpus().for_each(|c| host.poke(c));
+            books.going = Some(since);
+        } else if books.untold >= tell {
+            self.tell(books, host);
+        }
+        blocks
+    }
+
+    /// Sees to up to `most` pages whose blocks were retired: takes the marks of those that have none left.
+    fn unwatch(&self, books: &mut Books, most: usize) {
+        for frame in books.take_told(most) {
+            // Another block of it may have been retired since, and then it comes again.
+            if books.frames.contains_key(&frame) && !books.has_blocks(frame) && !books.owes(frame) {
                 self.unmark(books, frame, 0);
             }
         }
@@ -608,16 +596,41 @@ impl Cache {
     /// The same goes for who would still write there: it was inside when it found the region open.
     pub fn evict(&self, grace: &Grace, cpu: Option<usize>, seen: Evictions, host: &dyn Host) -> Option<Range<u32>> {
         grace.assert_outside(cpu);
-        let mut r = Retiring { until: Some(seen), ..Retiring::new(usize::MAX) };
-        while !self.retire_slice(&mut r, SLICE, grace, host) {}
-        let since = Some(self.books()).filter(|b| b.evictions == seen.0)?.going.clone();
-        grace.wait_since(since.expect("the region is cleared out"));
+        let since = loop {
+            if let Some(since) = self.evict_slice(seen, grace, host)? {
+                break since;
+            }
+        };
+        grace.wait_since(since);
         let mut books = self.books();
         if books.evictions != seen.0 {
             return None;
         }
         let start = books.empty_oldest() * self.layout.region_size();
+        drop(books);
+        while self.unwatch_slice() {}
         Some(start..start + self.layout.region_size())
+    }
+
+    /// Another hold: whether there may be more pages to see to.
+    fn unwatch_slice(&self) -> bool {
+        let mut books = self.books();
+        self.unwatch(&mut books, SLICE);
+        books.has_told()
+    }
+
+    /// One hold of the lock of an [`Cache::evict`]: whom it has to wait for, once the region is cleared out. `None` when it is somebody else's.
+    fn evict_slice(&self, seen: Evictions, grace: &Grace, host: &dyn Host) -> Option<Option<Since>> {
+        let mut books = self.books();
+        if books.evictions != seen.0 {
+            return None;
+        }
+        // Whether the newest region is half full doesn't matter here.
+        if books.going.is_none() {
+            self.unwatch(&mut books, SLICE);
+            self.clear(&mut books, SLICE, TELL, grace, host);
+        }
+        Some(books.going.clone())
     }
 
     /// The block whose code holds a host offset that a vCPU is at, or left from.
@@ -694,14 +707,20 @@ impl Cache {
         room.early.get_or_insert_with(|| books.reserve());
     }
 
-    /// One hold of the lock of a [`Cache::retire`], with slices of `slice` blocks or pages. True when all is done.
-    pub fn retire_step(&self, r: &mut Retiring, slice: usize, grace: &Grace, host: &dyn Host) -> bool {
-        self.retire_slice(r, slice, grace, host)
+    /// [`Cache::retire`], but the vCPUs are told once for `tell` blocks.
+    pub fn retire_some(&self, most: usize, tell: usize, grace: &Grace, host: &dyn Host) -> usize {
+        self.retire_and_tell(most, tell, grace, host)
     }
 
-    /// The first part of [`Cache::evict`], for [`Cache::retire_step`].
-    pub fn begin_evict(&self, seen: Evictions) -> Retiring {
-        Retiring { until: Some(seen), ..Retiring::new(usize::MAX) }
+    /// One hold of the lock of an [`Cache::evict`] that takes one block at a time. True when it has cleared the region out, or somebody else
+    /// emptied it.
+    pub fn evict_step(&self, seen: Evictions, grace: &Grace, host: &dyn Host) -> bool {
+        let mut books = self.books();
+        if books.evictions == seen.0 && books.going.is_none() {
+            self.unwatch(&mut books, 1);
+            self.clear(&mut books, 1, TELL, grace, host);
+        }
+        books.evictions != seen.0 || books.going.is_some()
     }
 
     /// The last: whether it emptied the region, and `None` as long as it has to wait.
@@ -733,9 +752,9 @@ impl Cache {
         }
     }
 
-    /// The bug `slice-without-order`, after a slice: nobody knows any more that vCPUs haven't been told of its blocks.
-    pub fn lose_unforgotten(&self) {
-        self.books().unforgotten = false;
+    /// The bug `slice-without-order`, after a retirement: nobody knows any more that vCPUs haven't been told of its blocks.
+    pub fn lose_untold(&self) {
+        self.books().told();
     }
 
     /// The bug `alive-after-unmark`: blocks that are removed from here on stay alive for [`Cache::still_has`], until this is called again
@@ -756,13 +775,6 @@ impl<'a> Checked<'a> {
         let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
         let known = source.frame == key.frame && lines & !source.lines == 0 && (unit.outer.is_none() || page.is_some());
         (fits && known).then_some(Checked { packed, page, unit, len, exits, points })
-    }
-}
-
-impl Retiring {
-    /// To take out up to `most` blocks.
-    pub fn new(most: usize) -> Retiring {
-        Retiring { left: most, ..Retiring::default() }
     }
 }
 

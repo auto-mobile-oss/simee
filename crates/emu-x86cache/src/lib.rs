@@ -41,8 +41,6 @@ mod lines;
 mod table;
 mod waited;
 
-#[cfg(feature = "tear")]
-pub use cache::Retiring;
 pub use cache::{Block, BlockId, Cache, Evictions, Link, Linked, Made, PageId, Refused, Removed, Room, Settling, Source, Watched};
 #[cfg(feature = "tear")]
 pub use grace::Claim;
