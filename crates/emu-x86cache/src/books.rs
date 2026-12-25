@@ -601,8 +601,6 @@ impl Books {
             if self.pages.get(&key.page()).is_some_and(|p| p.blocks == 0) {
                 self.pages.remove(&key.page());
             }
-            // One that made the host panic comes again.
-            self.cleared = i + 1;
         }
         for e in 0..usize::from(exits) {
             let e = At::new(b.chunk(), exits_at as usize + e);
