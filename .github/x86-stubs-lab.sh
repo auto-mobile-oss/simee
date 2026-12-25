@@ -15,7 +15,7 @@ rust() {
   done
 }
 tests() {
-  RUSTFLAGS="-A unexpected_cfgs" CARGO_TARGET_DIR=target/lab cargo test --locked --release -p simee-emu-x86run -p simee-emu-x86gen -p simee-emu-x86soft 2>&1 | grep "test result\|FAILED\|failed\|panicked\|error"
+  RUSTFLAGS="-A unexpected_cfgs" CARGO_TARGET_DIR=target/lab cargo test --no-fail-fast --locked --release -p simee-emu-x86run -p simee-emu-x86gen -p simee-emu-x86soft 2>&1 | grep "test result\|FAILED\|failed\|panicked\|error"
 }
 kernel() {
   python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu \

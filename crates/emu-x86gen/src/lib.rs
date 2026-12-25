@@ -456,7 +456,9 @@ pub mod area {
     pub const KEPT_EMPTY: u64 = 1 << 63;
 
     /// A byte that a block sets to 1 before its first instruction that may change MXCSR: the way out stores MXCSR only then.
-    pub const COMPUTED: usize = 0x858;
+    /// It is the last word of the kernel's [`STACK_ENTRY`], which nothing else uses: whoever fills that entry must store its three
+    /// words one by one, never all 32 bytes.
+    pub const COMPUTED: usize = STACK_ENTRY[0] + 24;
 
     /// Where the stubs' addresses are.
     pub mod stub {

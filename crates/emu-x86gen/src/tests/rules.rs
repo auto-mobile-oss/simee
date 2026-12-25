@@ -81,6 +81,8 @@ pub fn check(unit: &Unit, key: &Key) {
     let mut own: BTreeSet<usize> = [10, 11, 13].map(|r| area::STATE + emu_x86cpu::offset::GPR + 8 * r).into();
     // `popfq`
     own.insert(area::STATE + emu_x86cpu::offset::RFLAGS);
+    // The mark before what may change MXCSR.
+    own.insert(area::COMPUTED);
     // The table by what the code may use: `stac` and `clac` go from one to the other.
     let mut tables = vec![match key.mode {
         mode if mode.cpl() == 3 => area::USER_TLB,
