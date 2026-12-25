@@ -161,10 +161,15 @@ mod tests {
         .remove(0);
         let (send, lines) = channel();
         let kept = Arc::new(Mutex::new(Vec::new()));
-        for l in ["ABS_MT_TRACKING_ID 00000000", "ABS_MT_POSITION_X 00000005", "ABS_MT_POSITION_Y 00000005", "ABS_MT_TRACKING_ID ffffffff"]
-        {
-            send.send(format!("[ 1.000000] /dev/input/event0: EV_ABS {l}")).unwrap();
-            send.send("[ 1.000000] /dev/input/event0: EV_SYN SYN_REPORT 00000000".to_owned()).unwrap();
+        for l in [
+            "EV_ABS ABS_MT_TRACKING_ID 00000000",
+            "EV_ABS ABS_MT_POSITION_X 00000005",
+            "EV_ABS ABS_MT_POSITION_Y 00000005",
+            "EV_SYN SYN_REPORT 00000000",
+            "EV_ABS ABS_MT_TRACKING_ID ffffffff",
+            "EV_SYN SYN_REPORT 00000000",
+        ] {
+            send.send(format!("[ 1.000000] /dev/input/event0: {l}")).unwrap();
         }
         drop(send);
         follow(Touches::new(node), &lines, Fake { kept: kept.clone() });

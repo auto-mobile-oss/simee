@@ -130,14 +130,25 @@ fn window_at(frame: &ObserveFrame, (x, y): (f64, f64)) -> Option<&Window> {
 }
 
 /// The selector of what a tap at `at` presses: the deepest node of the pressable one under it that an id,
-/// text or description tells apart. A class and a count hold on this screen only.
+/// text or description tells apart, else the text inside it (a press on a button's padding). A class and a
+/// count hold on this screen only.
 fn pressed(frame: &ObserveFrame, at: (f64, f64)) -> Option<Value> {
     let path = path_at(window_at(frame, at)?.root.as_ref()?, at);
-    let owner = path.iter().rposition(|n| n.actions.iter().any(|a| a == "click" || a == "long_click"))?;
-    path[owner..].iter().rev().find_map(|n| {
+    let owner = path.iter().rposition(|n| pressable(n))?;
+    let named = |n: &Node| {
         let s = selector::for_node(frame, n)?;
         (s.index.is_none() && !matches!(s.field, Field::ClassName(_))).then(|| s.to_json())
-    })
+    };
+    path[owner..].iter().rev().find_map(|n| named(n)).or_else(|| inside(path[owner]).into_iter().find_map(named))
+}
+
+fn pressable(n: &Node) -> bool {
+    n.actions.iter().any(|a| a == "click" || a == "long_click")
+}
+
+/// The nodes a press on `n` also presses: what is in it and takes no press of its own.
+fn inside(n: &Node) -> Vec<&Node> {
+    n.children.iter().filter(|c| !pressable(c)).flat_map(|c| std::iter::once(c).chain(inside(c))).collect()
 }
 
 /// The navigation bar's button at a point.
