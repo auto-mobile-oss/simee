@@ -1205,14 +1205,17 @@ pub mod signposts {
             });
             let joined = join("udid-h").expect("udid-h's stream runs");
             feed.send("{\"signpostEvent\":\"event\",\"machTimestamp\":7}\n".into()).expect("feed");
-            // The joiner stops: its reader ends, and the device's stream runs on for frame_stats.
-            let reader = joined.reader;
-            let after = std::thread::spawn(move || read_all(reader, Duration::from_secs(5)));
-            std::thread::sleep(Duration::from_millis(100));
+            // The joiner stops once it has the line: its reader ends, and the device's stream runs on for frame_stats.
+            let reader = BufReader::new(joined.reader);
+            let (tx, got) = mpsc::channel();
+            std::thread::spawn(move || reader.lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
+            let within = Duration::from_secs(10);
+            let first = got.recv_timeout(within).expect("a first line");
+            assert!(!first.contains("machTimestamp"), "a first line that isn't a signpost: {first}");
+            let line = got.recv_timeout(within).expect("the shared line");
+            assert!(line.contains("\"machTimestamp\":7"), "the joiner saw the shared line: {line}");
             (joined.stop)();
-            let text = after.join().expect("reader");
-            assert!(text.lines().next().is_some_and(|l| !l.contains("machTimestamp")), "a first line that isn't a signpost: {text}");
-            assert!(text.contains("\"machTimestamp\":7"), "the joiner saw the shared line: {text}");
+            assert_eq!(got.recv_timeout(within), Err(mpsc::RecvTimeoutError::Disconnected), "the joiner's reader ends when it stops");
             assert!(!stopped.load(Ordering::SeqCst), "the shared stream runs on");
             assert_eq!(opened.load(Ordering::SeqCst), 1, "one in-device `log` for both consumers");
             stop_where(|u| u == "udid-h");
