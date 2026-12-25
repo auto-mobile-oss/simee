@@ -746,6 +746,7 @@ mod tests {
     use crate::irq::TestLine;
     use crate::pipe::adb::{ADBD_VSOCK_PORT, AdbService};
     use crate::pipe::{HostMsg, PipeService};
+    use crate::ram_reports::Reports;
     use crate::virtio::mmio::F_RING_EVENT_IDX;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -1412,6 +1413,17 @@ mod tests {
         reader.join().expect("reader");
         let secs = start.elapsed().as_secs_f64();
         println!("adb guest->host: {} MiB in {:.3} s = {:.0} MiB/s, {}", TOTAL >> 20, secs, (TOTAL >> 20) as f64 / secs, g.per_packet());
+    }
+
+    #[test]
+    fn a_packet_for_the_guest_is_reported_before_its_used_entry() {
+        let mut g = guest();
+        let reports = Reports::watch(&g.mem, &[g.rx.used_idx_at()]);
+        g.send(OP_REQUEST, 11, PIPE_PORT, &[]);
+        reports.completed(1, &[rx_buf(0)]);
+        g.send(OP_RW, 11, PIPE_PORT, b"pipe:echo\0");
+        assert!(g.echo.nth(0).send(HostMsg::Data(vec![7; 3000])));
+        reports.completed(2, &[rx_buf(1) + HDR as u64]);
     }
 
     /// Request/response through one pipe, as a qemud service or `adb shell` round trip: the guest

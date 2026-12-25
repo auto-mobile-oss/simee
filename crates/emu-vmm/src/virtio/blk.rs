@@ -311,6 +311,7 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     fn request(mem: &GuestRam, drv: &mut Driver, typ: u32, sector: u64, data: (u64, u32, bool)) -> u16 {
@@ -640,6 +641,44 @@ mod tests {
         // A device-writable buffer in a write request fails it before anything is written.
         assert_eq!(send(&mut w, &mut drv, T_OUT, 0, true).0, S_IOERR);
         assert_eq!(std::fs::read(&path).expect("read")[..512], image[..512]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Reads that take every way to guest RAM a disk has: the file, and an ephemeral disk's changes and
+    /// zeroed ranges; and what goes there without a disk read.
+    #[test]
+    fn what_a_request_wrote_is_reported_before_its_used_entry() {
+        let path = std::env::temp_dir().join(format!("emu-blk-reports-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 0x8000]).expect("write");
+        let (hdr, status) = (RAM_BASE + 0x20000, RAM_BASE + 0x21000);
+        let (a, b) = (RAM_BASE + 0x30000, RAM_BASE + 0x40800);
+        let changed = || {
+            let mut disk = Disk::ephemeral(&path).expect("open");
+            disk.preload(0x1000, &[5; 0x1000]).expect("preload");
+            disk.zero_range(0x3000, 0x1000).expect("zero");
+            disk
+        };
+        let reads = [(a, 0x2800, true), (b, 0x3800, true)];
+        for (name, disk, typ, sector, bufs, written) in [
+            ("file", Disk::persistent(&path).expect("open"), T_IN, 0, &reads[..], &[a, b, status][..]),
+            ("unchanged base", Disk::ephemeral(&path).expect("open"), T_IN, 0, &reads[..], &[a, b, status][..]),
+            ("changes", changed(), T_IN, 0, &reads[..], &[a, a + 0x1000, b, b + 0x800, b + 0x1800, status][..]),
+            ("past the end", changed(), T_IN, 0x40, &reads[..], &[status][..]),
+            ("id", changed(), T_GET_ID, 0, &reads[..1], &[a, status][..]),
+        ] {
+            println!("{name}");
+            let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+            mem.write(RAM_BASE, &vec![0xee; 0x10_0000]).expect("fill");
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            let mut drv = Driver::new(16);
+            mem.write(RAM_BASE, &vec![0; 0x8000]).expect("rings");
+            mem.write(hdr, &[&u64::from(typ).to_le_bytes()[..], &u64::to_le_bytes(sector)].concat()).expect("hdr");
+            drv.push(&mem, &[&[(hdr, 16, false)][..], bufs, &[(status, 1, true)]].concat());
+            let mut w = worker(&Blk::new(disk, "vda"), &mem, &irq, &drv);
+            let reports = Reports::watch(&mem, &[drv.used_idx_at()]);
+            w.drain();
+            reports.completed(1, written);
+        }
         let _ = std::fs::remove_file(path);
     }
 

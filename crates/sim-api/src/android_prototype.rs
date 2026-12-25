@@ -10,6 +10,10 @@
 //! answers from the host's own records; `await_event` reads the prototype's pushed events, kept in
 //! `sim_prototype`'s per-prototype buffers so each is delivered once.
 //!
+//! `simulate` (#4049) steps a prototype's clock, delivers a platform event or queues the next platform
+//! call's outcome; `save`, `list_saved`, `delete_saved` and `clear_storage` keep prototypes on the device
+//! (#2530), and `assets` on `show` and `save` sends the files a spec names first.
+//!
 //! There is one path (native: the WebSocket). `adb` has no command that shows or patches a
 //! prototype, so `backend: stock` answers unsupported.
 
@@ -18,6 +22,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sim_android::ctrlproxy::{Client, Error as CtrlError, Reply, Timeouts};
 use sim_android::{Android, Device};
@@ -57,6 +62,42 @@ enum Action {
     Status,
     Inspect,
     AwaitEvent,
+    Simulate,
+    Save,
+    ListSaved,
+    DeleteSaved,
+    ClearStorage,
+}
+
+/// Every action, by its name.
+const ACTIONS: [(&str, Action); 11] = [
+    ("show", Action::Show),
+    ("patch", Action::Patch),
+    ("dismiss", Action::Dismiss),
+    ("status", Action::Status),
+    ("inspect", Action::Inspect),
+    ("await_event", Action::AwaitEvent),
+    ("simulate", Action::Simulate),
+    ("save", Action::Save),
+    ("list_saved", Action::ListSaved),
+    ("delete_saved", Action::DeleteSaved),
+    ("clear_storage", Action::ClearStorage),
+];
+
+/// One file for the device, read and checked.
+#[derive(Clone, Debug)]
+struct Asset {
+    id: String,
+    kind: sim_prototype::asset::Kind,
+    bytes: Vec<u8>,
+}
+
+/// What `simulate` sends.
+#[derive(Clone, Debug, PartialEq)]
+enum Injection {
+    Clock(u64),
+    Event(String, Value),
+    Outcome(String, Value),
 }
 
 /// One call's parameters, read and checked before the device is touched.
@@ -69,6 +110,11 @@ struct Plan {
     base_revision: Option<u64>,
     wait: Duration,
     filter: EventFilter,
+    inject: Option<Injection>,
+    assets: Vec<Asset>,
+    label: Option<String>,
+    icon: Option<String>,
+    pin: bool,
 }
 
 /// How long a kept connection is read for what came since the last call, and how many frames of it.
@@ -123,24 +169,22 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
 }
 
 fn parse(p: &Value) -> Result<Plan, String> {
-    let action = match need_str(p, "action")? {
-        "show" => Action::Show,
-        "patch" => Action::Patch,
-        "dismiss" => Action::Dismiss,
-        "status" => Action::Status,
-        "inspect" => Action::Inspect,
-        "await_event" => Action::AwaitEvent,
-        other => return Err(format!("prototype: unknown action `{other}` (show, patch, dismiss, status, inspect or await_event)")),
-    };
+    let name = need_str(p, "action")?;
+    let action = ACTIONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, a)| *a)
+        .ok_or_else(|| format!("prototype: unknown action `{name}` ({})", ACTIONS.map(|(n, _)| n).join(", ")))?;
     let present = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
     let id = str_param(p, "id").map(str::to_owned);
-    let all = match p.get("all") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err("prototype: `all` must be true or false".into()),
+    let flag = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("prototype: `{key}` must be true or false")),
     };
+    let all = flag("all")?;
     let only: &[(&str, &[Action])] = &[
-        ("spec", &[Action::Show]),
+        ("spec", &[Action::Show, Action::Save]),
         ("patch", &[Action::Patch]),
         ("base_revision", &[Action::Patch]),
         ("all", &[Action::Dismiss]),
@@ -148,6 +192,15 @@ fn parse(p: &Value) -> Result<Plan, String> {
         ("name", &[Action::AwaitEvent]),
         ("kind", &[Action::AwaitEvent]),
         ("after_sequence", &[Action::AwaitEvent]),
+        ("advance_time_ms", &[Action::Simulate]),
+        ("event", &[Action::Simulate]),
+        ("data", &[Action::Simulate]),
+        ("call", &[Action::Simulate]),
+        ("outcome", &[Action::Simulate]),
+        ("assets", &[Action::Show, Action::Save]),
+        ("label", &[Action::Save]),
+        ("icon", &[Action::Save]),
+        ("pin", &[Action::Save]),
     ];
     for (key, actions) in only {
         if present(key) && !actions.contains(&action) {
@@ -157,13 +210,39 @@ fn parse(p: &Value) -> Result<Plan, String> {
             ));
         }
     }
-    let mut plan = Plan { action, id, spec: None, ops: None, base_revision: None, wait: AWAIT_DEFAULT, filter: EventFilter::default() };
+    let mut plan = Plan {
+        action,
+        id,
+        spec: None,
+        ops: None,
+        base_revision: None,
+        wait: AWAIT_DEFAULT,
+        filter: EventFilter::default(),
+        inject: None,
+        assets: Vec::new(),
+        label: None,
+        icon: None,
+        pin: false,
+    };
     match action {
-        Action::Show => {
+        Action::Show | Action::Save => {
             if plan.id.is_some() {
-                return Err("prototype: `show` takes the id from the spec's own `id`, not `id`".into());
+                return Err(format!("prototype: `{name}` takes the id from the spec's own `id`, not `id`"));
             }
-            plan.spec = Some(load_spec(p.get("spec").filter(|v| !v.is_null()).ok_or("prototype: `show` needs `spec`")?)?);
+            plan.spec =
+                Some(load_spec(p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?)?);
+            plan.assets = assets(p.get("assets"))?;
+            plan.pin = flag("pin")?;
+            plan.label = str_param(p, "label").map(str::to_owned);
+            if plan.label.as_ref().is_some_and(|l| l.is_empty() || l.encode_utf16().count() > 120) {
+                return Err("prototype: `label` is 1 to 120 characters".into());
+            }
+            plan.icon = str_param(p, "icon").map(str::to_owned);
+            if let Some(icon) = &plan.icon
+                && !plan.assets.iter().any(|a| a.id == *icon && a.kind.mime.starts_with("image/"))
+            {
+                return Err(format!("prototype: `icon` names an image given in this call's `assets`; `{icon}` isn't one"));
+            }
         }
         Action::Patch => {
             plan.id.as_ref().ok_or("prototype: `patch` needs `id`, the prototype it patches")?;
@@ -177,10 +256,17 @@ fn parse(p: &Value) -> Result<Plan, String> {
             }
         }
         Action::Status => {}
-        Action::Inspect => {
+        Action::Inspect | Action::ListSaved => {
             if plan.id.is_some() {
-                return Err("prototype: `inspect` lists every prototype the device shows; `id` is for the other actions".into());
+                return Err(format!("prototype: `{name}` lists every prototype; `id` is for the other actions"));
             }
+        }
+        Action::DeleteSaved | Action::ClearStorage => {
+            plan.id.as_ref().ok_or_else(|| format!("prototype: `{name}` needs `id`, the prototype's"))?;
+        }
+        Action::Simulate => {
+            plan.id.as_ref().ok_or("prototype: `simulate` needs `id`, the prototype it reaches")?;
+            plan.inject = Some(injection(p)?);
         }
         Action::AwaitEvent => {
             plan.id.as_ref().ok_or("prototype: `await_event` needs `id`, the prototype whose events it waits for")?;
@@ -198,14 +284,68 @@ fn parse(p: &Value) -> Result<Plan, String> {
 }
 
 fn action_name(action: Action) -> &'static str {
-    match action {
-        Action::Show => "show",
-        Action::Patch => "patch",
-        Action::Dismiss => "dismiss",
-        Action::Status => "status",
-        Action::Inspect => "inspect",
-        Action::AwaitEvent => "await_event",
+    ACTIONS.iter().find(|(_, a)| *a == action).map_or("", |(n, _)| n)
+}
+
+/// What `simulate` is asked to send: exactly one of a clock step, an event and a call's outcome.
+fn injection(p: &Value) -> Result<Injection, String> {
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let ms = whole(p, "advance_time_ms")?;
+    let (event, call) = (str_param(p, "event"), str_param(p, "call"));
+    if event.is_none() && given("data").is_some() {
+        return Err("prototype: `data` goes with `event`".into());
     }
+    if call.is_none() && given("outcome").is_some() {
+        return Err("prototype: `outcome` goes with `call`".into());
+    }
+    let out = match (ms, event, call) {
+        (Some(ms), None, None) if (1..=sim_prototype::simulate::MAX_ADVANCE_MS).contains(&ms) => return Ok(Injection::Clock(ms)),
+        (Some(_), None, None) => {
+            return Err(format!("prototype: `advance_time_ms` is 1 to {}", sim_prototype::simulate::MAX_ADVANCE_MS));
+        }
+        (None, Some(event), None) => {
+            let data = given("data").ok_or("prototype: `event` needs `data`, its payload (an object)")?;
+            sim_prototype::simulate::check_event(event, data).map(|()| Injection::Event(event.to_owned(), data.clone()))
+        }
+        (None, None, Some(call)) => {
+            let outcome = given("outcome").ok_or("prototype: `call` needs `outcome`, {result} or {error: {code, message?}}")?;
+            sim_prototype::simulate::check_outcome(call, outcome).map(|()| Injection::Outcome(call.to_owned(), outcome.clone()))
+        }
+        _ => {
+            return Err(
+                "prototype: `simulate` needs exactly one of `advance_time_ms`, `event` (with `data`) and `call` (with `outcome`)".into()
+            );
+        }
+    };
+    out.map_err(|e| format!("prototype: {e}"))
+}
+
+/// The files of `assets`, `[{id, path}]`, read and checked against AutoMobile's limits.
+fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
+    use sim_prototype::asset::{MAX_FILES, MAX_TOTAL_BYTES, check};
+    const SHAPE: &str = "prototype: `assets` is an array of {id, path}, each path absolute";
+    let list = match v {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v.as_array().ok_or(SHAPE)?,
+    };
+    if list.len() > MAX_FILES {
+        return Err(format!("prototype: `assets` takes at most {MAX_FILES} files"));
+    }
+    let mut out: Vec<Asset> = Vec::new();
+    for item in list {
+        let text = |key: &str| item.get(key).and_then(Value::as_str);
+        let (id, path) = text("id").zip(text("path")).filter(|(_, p)| std::path::Path::new(p).is_absolute()).ok_or(SHAPE)?;
+        if out.iter().any(|a| a.id == id) {
+            return Err(format!("prototype: `assets` names `{id}` twice"));
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("prototype: can't read asset `{id}` ({path}): {e}"))?;
+        let kind = check(id, path, &bytes).map_err(|e| format!("prototype: {e}"))?;
+        out.push(Asset { id: id.to_owned(), kind, bytes });
+    }
+    if out.iter().filter(|a| !a.kind.chunked).map(|a| a.bytes.len()).sum::<usize>() > MAX_TOTAL_BYTES {
+        return Err(format!("prototype: the images, fonts and shaders are over {MAX_TOTAL_BYTES} bytes together"));
+    }
+    Ok(out)
 }
 
 /// A whole-number parameter: absent or null is `None`, anything else that isn't one is refused.
@@ -217,7 +357,7 @@ fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
 }
 
 /// The spec as an object, validated: an inline object, JSON text, or the path of a file with it.
-fn load_spec(v: &Value) -> Result<Value, String> {
+pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
     let invalid = |e: sim_prototype::ValidationError| format!("prototype: invalid spec at {}: {}", e.path, e.message);
     match v {
         Value::Object(_) => {
@@ -286,6 +426,9 @@ fn run(
     connect: impl FnOnce() -> Result<Client, String>,
     now_ms: u64,
 ) -> Result<Value, String> {
+    // One connection serves every message of a call, files included.
+    let mut connect = Some(connect);
+    let connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
     match plan.action {
         Action::Status => status(state, device, plan.id.as_deref()),
         Action::Show => show(state, device, plan, connect, now_ms),
@@ -295,8 +438,110 @@ fn run(
             let reply = exchange(state, device, connect, Request::new("inspect_prototypes", json!({})).map_err(|e| e.to_string())?)?;
             Ok(Value::Object(reply.body))
         }
+        Action::Simulate => simulate(state, device, plan, connect),
+        Action::Save => save(state, device, plan, connect),
+        Action::ListSaved => {
+            let body = send(state, device, connect, "list_saved_prototypes", json!({}))?;
+            Ok(json!({"saved": body.get("savedPrototypes").cloned().unwrap_or_else(|| json!([]))}))
+        }
+        Action::DeleteSaved => {
+            send(state, device, connect, "delete_saved_prototype", json!({"id": plan.id}))?;
+            Ok(json!({"id": plan.id, "deleted": true}))
+        }
+        Action::ClearStorage => {
+            let body = send(state, device, connect, "clear_prototype_storage", json!({"id": plan.id}))?;
+            Ok(json!({"id": plan.id, "cleared": body.get("cleared").cloned().unwrap_or(json!(0))}))
+        }
         Action::AwaitEvent => await_event(state, device, plan, connect),
     }
+}
+
+/// One request of `kind`, and the fields of its reply.
+fn send(
+    state: &mut State,
+    device: &str,
+    connect: impl FnOnce() -> Result<Client, String>,
+    kind: &'static str,
+    fields: Value,
+) -> Result<Map<String, Value>, String> {
+    exchange(state, device, connect, Request::new(kind, fields).map_err(|e| e.to_string())?).map(|r| r.body)
+}
+
+fn simulate(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
+    let id = plan.id;
+    match plan.inject.ok_or("prototype: `simulate` has nothing to send")? {
+        Injection::Clock(ms) => {
+            let body = send(state, device, connect, "advance_prototype_clock", json!({"id": id, "advanceTimeMs": ms}))?;
+            Ok(json!({"id": id, "advanced_ms": ms, "fired": body.get("fired"), "simulated": true}))
+        }
+        Injection::Event(event, data) => {
+            send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
+            Ok(json!({"id": id, "delivered": event, "simulated": true}))
+        }
+        Injection::Outcome(call, outcome) => {
+            send(state, device, connect, "queue_prototype_call_outcome", json!({"id": id, "call": call, "outcome": outcome}))?;
+            Ok(json!({"id": id, "queued": call, "simulated": true}))
+        }
+    }
+}
+
+/// Puts `files` on the device, one after another: small ones whole, media in checked chunks. A media
+/// upload that fails part way is ended on the device too.
+fn upload(
+    state: &mut State,
+    device: &str,
+    files: &[Asset],
+    connect: &mut impl FnMut() -> Result<Client, String>,
+) -> Result<Vec<String>, String> {
+    let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    for a in files {
+        let named = |e: String| format!("{e} (while sending asset `{}`; the prototype was not sent)", a.id);
+        if !a.kind.chunked {
+            let fields = json!({"id": a.id, "mimeType": a.kind.mime, "dataBase64": encode(&a.bytes)});
+            send(state, device, &mut *connect, "put_prototype_asset", fields).map_err(named)?;
+            continue;
+        }
+        let sha256 = sim_core::desktop_fetch::sha256_hex(&mut &a.bytes[..]).map_err(|e| e.to_string())?;
+        let begin = json!({"id": a.id, "mimeType": a.kind.mime, "size": a.bytes.len(), "sha256": sha256});
+        send(state, device, &mut *connect, "put_prototype_asset_begin", begin).map_err(named)?;
+        let parts = a.bytes.chunks(sim_prototype::asset::CHUNK_BYTES).enumerate().try_for_each(|(i, part)| {
+            let fields = json!({"id": a.id, "offset": i * sim_prototype::asset::CHUNK_BYTES, "dataBase64": encode(part)});
+            send(state, device, &mut *connect, "put_prototype_asset_chunk", fields).map(drop)
+        });
+        let done = parts.and_then(|()| send(state, device, &mut *connect, "put_prototype_asset_commit", json!({"id": a.id})).map(drop));
+        if let Err(e) = done {
+            // Best effort: the device drops an unfinished upload itself when the connection goes.
+            let _ = send(state, device, &mut *connect, "put_prototype_asset_abort", json!({"id": a.id}));
+            return Err(named(e));
+        }
+    }
+    Ok(files.iter().map(|a| a.id.clone()).collect())
+}
+
+/// Saves a spec on the device, with a home-screen shortcut when `pin` asks for one.
+fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -> Result<Client, String>) -> Result<Value, String> {
+    let spec = plan.spec.ok_or("prototype: `save` needs `spec`")?;
+    let id = spec.get("id").and_then(Value::as_str).ok_or("prototype: the spec has no `id`")?.to_owned();
+    let uploaded = upload(state, device, &plan.assets, &mut connect)?;
+    let mut fields = json!({"spec": spec, "label": plan.label.as_deref().unwrap_or(&id)});
+    if let Some(icon) = &plan.icon {
+        fields["icon"] = json!(icon);
+    }
+    let body = send(state, device, &mut connect, "save_prototype", fields)?;
+    let mut out = json!({"id": id, "saved": body.get("saved"), "uploaded": uploaded});
+    if plan.pin {
+        let saved = body.get("saved").and_then(|s| s.get("id")).and_then(Value::as_str).unwrap_or(&id);
+        let mut fields = json!({"id": saved});
+        if let Some(icon) = &plan.icon {
+            fields["icon"] = json!(icon);
+        }
+        // Saved by now, so a launcher that won't pin is told, not a failed save.
+        match send(state, device, &mut connect, "pin_saved_prototype", fields) {
+            Ok(body) => out["pin"] = body.get("pin").cloned().unwrap_or(Value::Null),
+            Err(e) => out["pin_error"] = json!(e.strip_prefix("prototype: ").unwrap_or(&e)),
+        }
+    }
+    Ok(out)
 }
 
 /// `device`'s connection when it still answers. One that closed since the last call (the emulator or
@@ -379,20 +624,25 @@ fn show(
     state: &mut State,
     device: &str,
     plan: Plan,
-    connect: impl FnOnce() -> Result<Client, String>,
+    mut connect: impl FnMut() -> Result<Client, String>,
     now_ms: u64,
 ) -> Result<Value, String> {
     let spec = plan.spec.ok_or("prototype: `show` needs `spec`")?;
     let id = spec.get("id").and_then(Value::as_str).ok_or("prototype: the spec has no `id`")?.to_owned();
     // A new showing starts a new event sequence; events of the old one never reach a wait.
     state.events.buffer(&event_key(device, &id)).start_epoch();
+    let uploaded = upload(state, device, &plan.assets, &mut connect)?;
     let request = Request::new("show_prototype", json!({"spec": spec})).map_err(|e| e.to_string())?;
-    let reply = exchange(state, device, connect, request)?;
+    let reply = exchange(state, device, &mut connect, request)?;
     let key = store_key(device, &id);
     state.revisions.record_show(&key, &spec, Shown { platform: Some(ShownOn::Android), ..Shown::default() }, now_ms);
     state.shown.entry(device.to_owned()).or_default().insert(id.clone());
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
-    Ok(json!({"id": id, "revision": revision, "device": Value::Object(reply.body)}))
+    let mut out = json!({"id": id, "revision": revision, "device": Value::Object(reply.body)});
+    if !uploaded.is_empty() {
+        out["uploaded"] = json!(uploaded);
+    }
+    Ok(out)
 }
 
 fn patch(
@@ -620,6 +870,14 @@ fn record_event(state: &mut State, device: &str, body: &Map<String, Value>) {
 
 fn lost(e: &CtrlError) -> String {
     format!("prototype: {e}. The connection was dropped and nothing was replayed (the request may have run); the next call connects afresh")
+}
+
+/// One request on the device's CtrlProxy connection, for another module's method.
+pub(crate) fn ask(android: &Android, d: &Device, request: Request) -> Result<Map<String, Value>, String> {
+    let shared = device_state(&d.info.udid);
+    exchange(&mut lock(&shared), &d.info.udid, || connect(android, d), request)
+        .map(|r| r.body)
+        .map_err(|e| e.strip_prefix("prototype: ").unwrap_or(&e).to_owned())
 }
 
 /// Sends `request` on `device`'s connection (opened with `connect` when there is none) and waits

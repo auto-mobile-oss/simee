@@ -36,7 +36,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
 use sim_core::screenshot::Format;
@@ -814,6 +814,9 @@ enum Cmd {
         /// Tap a switch or checkbox only if it isn't in this state yet, and check that it got there.
         #[arg(long, requires = "on")]
         ensure_checked: Option<bool>,
+        /// What X and Y are: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long, conflicts_with = "on")]
+        coordinate_space: Option<String>,
         /// Hold time in milliseconds (default: the platform's, Android 8, iOS 10).
         #[arg(long)]
         hold: Option<u64>,
@@ -832,6 +835,9 @@ enum Cmd {
         x2: Option<f64>,
         #[arg(required_unless_present_any = ["direction", "edge"])]
         y2: Option<f64>,
+        /// What the points are: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long, conflicts_with = "direction")]
+        coordinate_space: Option<String>,
         #[command(flatten)]
         toward: Toward,
         /// Duration in milliseconds (default 300).
@@ -1025,6 +1031,32 @@ enum Cmd {
         /// How long to look for it, in milliseconds (default 0: once).
         #[arg(long, requires = "on")]
         search_ms: Option<u64>,
+        /// Android: keys, paste, auto (default), or ime: committed by CtrlProxy's input method, as a soft keyboard does (ime_keys: as its key events).
+        #[arg(long)]
+        mode: Option<String>,
+        /// With --mode ime: the keyboard to type like for this call (see keyboard-profiles).
+        #[arg(long)]
+        keyboard_profile: Option<String>,
+    },
+    /// Android: how CtrlProxy's input method types, as JSON; --set makes one profile active.
+    KeyboardProfiles {
+        device: String,
+        #[arg(long)]
+        set: Option<String>,
+    },
+    /// A phone maker's keyboard, battery manager and display on a stock Android device: `manufacturer-profile
+    /// <device> apply samsung-oneui --app com.example.app`; `list`, `describe <oem>`, `reset`.
+    ManufacturerProfile {
+        device: String,
+        /// list, describe, apply or reset.
+        action: String,
+        oem: Option<String>,
+        /// The app the battery manager acts on.
+        #[arg(long)]
+        app: Option<String>,
+        /// An ability the test needs, such as knox; repeat for more. One a stock device lacks is refused.
+        #[arg(long)]
+        requires: Vec<String>,
     },
     /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
     /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
@@ -1763,17 +1795,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// The fingerprint (Android) or Touch ID / Face ID (iOS) sensor: `match`, `nomatch`, `enroll` or
-    /// `unenroll`. Android's `enroll` drives Settings' enroll flow and needs the screen lock's --pin
-    /// (never logged or echoed, but a command line is visible to other users' `ps`).
+    /// The fingerprint (Android) or Touch ID / Face ID (iOS) sensor: `match`, `nomatch`, `enroll`,
+    /// `unenroll` or `status` (what is enrolled). Android's `enroll` drives Settings' enroll flow,
+    /// its `unenroll` removes every fingerprint, and both need the screen lock's --pin (never logged or echoed, but a command line is visible to other users' `ps`).
     Biometric {
         device: String,
-        /// match, nomatch, enroll or unenroll.
+        /// match, nomatch, enroll, unenroll or status.
         action: String,
         /// Android: the finger touching the sensor (default 1; `nomatch` 99).
         #[arg(long)]
         finger_id: Option<u32>,
-        /// Android `enroll`: the screen lock's PIN, which Settings confirms first; `--pin -` reads it
+        /// Android `enroll` and `unenroll`: the screen lock's PIN; `--pin -` reads it
         /// from the first line of stdin.
         #[arg(long)]
         pin: Option<String>,
@@ -2004,6 +2036,25 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: fill the device's contacts, calendar, call log and message inbox with made-up entries
+    /// from a JSON plan (`contacts`, `calendar`, `call_log` and `sms_inbox` lists; `simee api help seed`
+    /// has their fields): `seed <device> plan.json --reset`. `--reset` first removes what an earlier
+    /// `seed` put there, and alone removes all of it.
+    Seed {
+        device: String,
+        /// The plan's file, `-` for stdin.
+        plan: Option<std::path::PathBuf>,
+        /// The tag its rows carry (default seed).
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        reset: bool,
+        /// native, stock or auto (default).
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Android: a content provider's `query`, `insert`, `update`, `delete` or `call` through the
     /// guest's `content` command: `content <device> query content://settings/system --projection
     /// name --projection value --where "name='font_scale'"`. `--values` and `--extras` take a JSON
@@ -2196,7 +2247,7 @@ enum Cmd {
         #[arg(long)]
         via: Option<String>,
     },
-    /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
+    /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent, rear-display) or an angle (0-180;
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
     Fold {
         device: String,
@@ -2264,9 +2315,12 @@ enum Cmd {
         y: u32,
         /// tap (the default), hover, down, move, up or leave (Android).
         phase: Option<String>,
-        /// Draw a stroke to this point instead.
-        #[arg(long, num_args = 2, value_names = ["X2", "Y2"])]
+        /// Draw a stroke to this point instead, or through several (X2 Y2 X3 Y3 ...).
+        #[arg(long, num_args = 2.., value_names = ["X2", "Y2"])]
         to: Option<Vec<u32>>,
+        /// Tilt a tap or stroke this many radians from upright, 0 to 1.57 (Android 11+).
+        #[arg(long)]
+        tilt: Option<f64>,
         /// Pressure while touching, 1-255 (Android).
         #[arg(long)]
         pressure: Option<u8>,
@@ -2281,11 +2335,15 @@ enum Cmd {
         duration_ms: u64,
     },
     /// Turn a watch's crown (Wear OS rotary input, Apple Watch Digital Crown) by some ticks
-    /// (negative turns back).
+    /// (negative turns back), or an Android Automotive device's rotary controller, or --press it.
     #[command(allow_negative_numbers = true)]
     Rotary {
         device: String,
-        ticks: i64,
+        #[arg(required_unless_present = "press")]
+        ticks: Option<i64>,
+        /// Android Automotive: nudge the controller up, down, left or right, or select.
+        #[arg(long, conflicts_with = "ticks")]
+        press: Option<String>,
         /// Apple Watch: the turn in Digital Crown units instead of ticks.
         #[arg(long)]
         delta: Option<f64>,
@@ -2305,7 +2363,7 @@ enum Cmd {
     LinkStatus(Box<LinkStatusArgs>),
     /// Swipe on the Siri Remote's touch surface (Apple TV): up, down, left or right.
     RemoteSwipe { device: String, direction: String },
-    /// The iPad's pointer: move it to a point in pixels and hover, or click, press (down) or
+    /// The iPad's pointer, or an Android mouse hover (`move` only): move it to a point in pixels and hover, or click, press (down) or
     /// release (up) a button there, or drag with --to X2 Y2.
     Pointer {
         device: String,
@@ -2520,12 +2578,12 @@ enum Cmd {
     /// prints the result
     Prototype {
         device: String,
-        /// show, patch, dismiss, status, inspect or await_event.
+        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.
         action: String,
-        /// show: the spec as a file path or JSON text.
+        /// show and save: the spec as a file path or JSON text.
         #[arg(long)]
         spec: Option<String>,
-        /// patch, dismiss, status and await_event: the prototype's id.
+        /// The prototype's id, for every action but show, save, inspect and list_saved.
         #[arg(long)]
         id: Option<String>,
         /// patch: the ops as a file path or JSON text (an array).
@@ -2549,9 +2607,28 @@ enum Cmd {
         /// await_event: only an event after this sequence number.
         #[arg(long)]
         after_sequence: Option<u64>,
+        #[command(flatten)]
+        more: Box<PrototypeMore>,
         /// auto (default) or native; stock answers unsupported.
         #[arg(long)]
         backend: Option<String>,
+    },
+    /// A prototype spec as Compose or SwiftUI code, or as an embed envelope; prints it, or writes --output
+    PrototypeExport {
+        /// The spec, as a file path or JSON text.
+        spec: String,
+        /// compose, swiftui or embed.
+        #[arg(long, default_value = "compose")]
+        format: String,
+        /// The file to write; without it the code is printed.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+        /// compose: the Kotlin package.
+        #[arg(long)]
+        package: Option<String>,
+        /// Replace a file that has other contents.
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
@@ -4451,9 +4528,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
-        Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
+        Cmd::Tap { device, x, y, coordinate_space, on, search_ms, ensure_checked, hold, display } => {
             let mut params = json!({"device": device, "display": display});
             let element = [("selector", json!(on)), ("search_ms", json!(search_ms)), ("ensure_checked", json!(ensure_checked))];
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
             put(&mut params, [("x", json!(x)), ("y", json!(y)), ("hold_ms", json!(hold))].into_iter().chain(element));
             let r = call("tap", params)?;
             if r.get("skipped").is_some() {
@@ -4461,7 +4539,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge, inset, at, r#return, return_pause, return_speed } => {
+        Cmd::Swipe {
+            device,
+            x1,
+            y1,
+            x2,
+            y2,
+            coordinate_space,
+            toward,
+            duration,
+            settle,
+            display,
+            edge,
+            inset,
+            at,
+            r#return,
+            return_pause,
+            return_speed,
+        } => {
             // A search times its own swipes.
             let duration = duration.or(toward.look_for.is_none().then_some(300));
             let mut params = json!({"device": device, "settle": settle, "display": display});
@@ -4469,7 +4564,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 &mut params,
                 [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
             );
-            put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
+            put(&mut params, [("edge", json!(edge)), ("coordinate_space", json!(coordinate_space))].into_iter().chain(toward.fields()));
             let back = [("return_pause_ms", json!(return_pause)), ("return_speed", json!(return_speed))];
             put(
                 &mut params,
@@ -4553,9 +4648,26 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("button", json!({"device": device, "button": button, "hold_ms": hold}))?;
             input = true;
         }
-        Cmd::Type { device, text, on, search_ms } => {
+        Cmd::ManufacturerProfile { device, action, oem, app, requires } => {
+            let requires = (!requires.is_empty()).then_some(requires);
+            let params = json!({"device": device, "action": action, "oem": oem, "bundle_id": app, "requires": requires});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("manufacturer_profile", params)?)?)?;
+        }
+        Cmd::KeyboardProfiles { device, set } => {
+            let r = call("keyboard_profiles", json!({"device": device, "set": set}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => {
             let mut params = json!({"device": device, "text": text});
-            put(&mut params, [("selector", json!(on)), ("search_ms", json!(search_ms))]);
+            put(
+                &mut params,
+                [
+                    ("selector", json!(on)),
+                    ("search_ms", json!(search_ms)),
+                    ("mode", json!(mode)),
+                    ("keyboard_profile", json!(keyboard_profile)),
+                ],
+            );
             let said = text_out::summary("type", &params);
             call("type", params)?;
             if let Some(said) = said {
@@ -5223,6 +5335,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", r["result"].as_str().or(r["output"].as_str()).unwrap_or("ok"))?;
             }
         }
+        Cmd::Seed { device, plan, namespace, reset, backend, json } => {
+            let text = match &plan {
+                None => "{}".to_owned(),
+                Some(p) if p.as_os_str() == "-" => std::io::read_to_string(std::io::stdin())?,
+                Some(p) => std::fs::read_to_string(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+            };
+            let mut params: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("the plan is not JSON: {e}"))?;
+            let Some(fields) = params.as_object_mut() else { anyhow::bail!("the plan is not a JSON object") };
+            fields.insert("device".to_owned(), json!(device));
+            for (key, value) in [("namespace", namespace), ("backend", backend)] {
+                fields.extend(value.map(|v| (key.to_owned(), json!(v))));
+            }
+            if reset {
+                fields.insert("reset".to_owned(), json!(true));
+            }
+            let r = call("seed", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                for (verb, counts) in [("removed", &r["removed"]), ("added", &r["inserted"])] {
+                    for (kind, n) in counts.as_object().into_iter().flatten() {
+                        writeln!(out, "{verb} {n} {kind}")?;
+                    }
+                }
+                for note in r["notes"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                    writeln!(out, "{note}")?;
+                }
+            }
+        }
         Cmd::Clock { device, time_s, offset_s, host, backend, json } => {
             let host = host.then_some(true);
             let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "host": host, "backend": backend}))?;
@@ -5336,21 +5477,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             call("touchpad", params)?;
         }
-        Cmd::Stylus { device, x, y, phase, to, pressure, button, eraser, duration_ms } => {
+        Cmd::Stylus { device, x, y, phase, to, tilt, pressure, button, eraser, duration_ms } => {
             let mut params = json!({"device": device, "x": x, "y": y, "pressure": pressure, "button": button, "eraser": eraser});
+            put(&mut params, [("tilt", json!(tilt))]);
             match to.as_deref() {
                 Some([tx, ty]) => {
                     params["to_x"] = json!(tx);
                     params["to_y"] = json!(ty);
                     params["duration_ms"] = json!(duration_ms);
                 }
-                _ => params["phase"] = json!(phase.as_deref().unwrap_or("tap")),
+                Some(more) => {
+                    anyhow::ensure!(more.len() % 2 == 0, "--to takes pairs: X2 Y2 X3 Y3 ...");
+                    let points: Vec<Value> =
+                        [x, y].iter().chain(more).copied().collect::<Vec<u32>>().chunks(2).map(|p| json!({"x": p[0], "y": p[1]})).collect();
+                    params = json!({"device": device, "points": points, "pressure": pressure, "button": button, "eraser": eraser, "duration_ms": duration_ms});
+                    put(&mut params, [("tilt", json!(tilt))]);
+                }
+                None => params["phase"] = json!(phase.as_deref().unwrap_or("tap")),
             }
             call("stylus", params)?;
             input = true;
         }
-        Cmd::Rotary { device, ticks, delta } => {
-            call("rotary", json!({"device": device, "ticks": ticks, "delta": delta}))?;
+        Cmd::Rotary { device, ticks, press, delta } => {
+            let mut params = json!({"device": device});
+            put(&mut params, [("ticks", json!(ticks)), ("press", json!(press)), ("delta", json!(delta))]);
+            call("rotary", params)?;
             input = true;
         }
         c @ (Cmd::Link(_) | Cmd::Unlink(_) | Cmd::Links(_) | Cmd::LinkStatus(_)) => links_cmd(c, &mut call, out, err)?,
@@ -5455,11 +5606,22 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
-        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, backend } => {
+        Cmd::PrototypeExport { spec, format, output, package, overwrite } => {
+            let path = output.map(std::path::absolute).transpose()?;
+            let mut params = json!({"spec": spec, "format": format});
+            put(&mut params, [("path", json!(path)), ("package", json!(package)), ("overwrite", json!(overwrite.then_some(true)))]);
+            let r = call("prototype_export", params)?;
+            for w in r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                writeln!(err, "simee: left out: {w}")?;
+            }
+            writeln!(out, "{}", r["source"].as_str().or(r["path"].as_str()).unwrap_or_default())?;
+        }
+        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, more, backend } => {
             let ops = patch.as_deref().map(prototype_ops).transpose()?;
-            let params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
+            let mut params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
                 "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
                 "backend": backend});
+            put(&mut params, more.params()?);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
         }
         Cmd::Siri { device, phrase, backend } => {
@@ -6416,6 +6578,7 @@ fn fold_line(r: &Value) -> String {
             Some(display) => format!("{posture} ({}°), {}, {display} {w}x{h}", r["angle"], screen(folded)),
             None => format!("{posture} ({}°), {}, {w}x{h}", r["angle"], screen(folded)),
         },
+        (Some(posture), ..) if r["angle"].is_null() => posture.to_owned(),
         (Some(posture), ..) => format!("{posture} ({}°)", r["angle"]),
         (None, Some(folded), ..) => screen(folded).to_owned(),
         (None, None, ..) => r.to_string(),
@@ -6705,6 +6868,62 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
         params["backend"] = json!(b);
     }
     params
+}
+
+/// `simee prototype`'s parameters for `simulate` and `save`.
+#[derive(Args, Clone, Debug, Default)]
+struct PrototypeMore {
+    /// simulate: step the prototype's clock by this many milliseconds.
+    #[arg(long)]
+    advance_time_ms: Option<u64>,
+    /// simulate: a platform event to deliver, such as battery.changed; needs --data.
+    #[arg(long)]
+    event: Option<String>,
+    /// simulate: the event's payload as JSON.
+    #[arg(long)]
+    data: Option<String>,
+    /// simulate: the platform call whose next answer is --outcome, such as share.open.
+    #[arg(long)]
+    call: Option<String>,
+    /// simulate: {"result": ...} or {"error": {"code": ..., "message": ...}} as JSON.
+    #[arg(long)]
+    outcome: Option<String>,
+    /// show and save: a file the spec names, as id=path (repeat for more).
+    #[arg(long = "asset", value_name = "ID=PATH")]
+    assets: Vec<String>,
+    /// save: the name to list it by (default the spec's id).
+    #[arg(long)]
+    label: Option<String>,
+    /// save: the id of an --asset to use as its icon.
+    #[arg(long)]
+    icon: Option<String>,
+    /// save: ask the launcher for a home-screen shortcut too.
+    #[arg(long)]
+    pin: bool,
+}
+
+impl PrototypeMore {
+    fn params(&self) -> Result<[(&'static str, Value); 9]> {
+        let read = |name: &str, v: &Option<String>| -> Result<Value> {
+            v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
+        };
+        let mut files = Vec::new();
+        for a in &self.assets {
+            let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
+            files.push(json!({"id": id, "path": std::path::absolute(path)?}));
+        }
+        Ok([
+            ("advance_time_ms", json!(self.advance_time_ms)),
+            ("event", json!(self.event)),
+            ("data", read("data", &self.data)?),
+            ("call", json!(self.call)),
+            ("outcome", read("outcome", &self.outcome)?),
+            ("assets", if files.is_empty() { Value::Null } else { json!(files) }),
+            ("label", json!(self.label)),
+            ("icon", json!(self.icon)),
+            ("pin", json!(self.pin.then_some(true))),
+        ])
+    }
 }
 
 /// `prototype --patch`: the ops, from JSON text or the file that holds it.
@@ -8092,6 +8311,8 @@ mod tests {
             "system",
             "clock",
             "content",
+            "manufacturer_profile",
+            "seed",
             "device_resources",
             "ime",
             "app_compat",

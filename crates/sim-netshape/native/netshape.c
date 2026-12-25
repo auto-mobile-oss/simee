@@ -1452,8 +1452,9 @@ static int32_t my_DNSServiceGetAddrInfoEx(DNSServiceRef *ref, uint32_t flags, ui
 DYLD_INTERPOSE(my_DNSServiceGetAddrInfoEx, DNSServiceGetAddrInfoEx)
 
 // ---- Path status: while the whole profile is offline, the device has no network path ----
-// NWPathMonitor, URLSession's connectivity checks and SCNetworkReachability then report
-// "offline" (-1009) the way airplane mode does, instead of only failing connections.
+// Code that calls nw_path_get_status or SCNetworkReachabilityGetFlags then reads "offline", as in
+// airplane mode. Network.framework's own checks don't call them: Swift's NWPathMonitor still says
+// satisfied and URLSession fails with -1004 or -1003, not -1009 (#5005).
 typedef void *nw_path_t;
 extern int nw_path_get_status(nw_path_t);
 static int my_nw_path_get_status(nw_path_t path) {

@@ -298,7 +298,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" | "port_reverse" => Set,
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
-        "fault" | "integrity" => Danger,
+        // `manufacturer_profile` runs a kill profile (#2484), as `fault` does.
+        "fault" | "integrity" | "manufacturer_profile" => Danger,
         "fault_state" => Read,
         // Overrides an app's compat changes (and stops it); `action: list` only reads.
         "app_compat" => Set,
@@ -333,6 +334,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "keystore" => Destroy,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
+        // Writes a file only at `path`; changes nothing on a device (#2533).
+        "prototype_export" => Act,
+        "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -345,6 +349,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "device_resources" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
+        "seed" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
         "ime" => Set,
         // A bind adds an id each time; a remove deletes one.
@@ -448,6 +453,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // `biometric {action: status}` only reads what is enrolled.
+    if method == "biometric" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
+        return Some(Effect::Read);
+    }
     // Asked for no change, `integrity` only reads.
     if method == "integrity" && ["preset", "signals", "reset"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null)) {
         return Some(Effect::Read);
@@ -470,8 +479,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `prototype`'s status, inspect and await_event only read.
     if method == "prototype"
-        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event"))
+        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event" | "list_saved"))
     {
+        return Some(Effect::Read);
+    }
+    if method == "manufacturer_profile" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("list" | "describe")) {
+        return Some(Effect::Read);
+    }
+    if method == "keyboard_profiles" && params.get("set").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
     // Allowed to, `install` uninstalls the app that is there, with its data (#4780).
@@ -842,6 +857,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault"
         | "fault_state"
         | "integrity"
+        | "manufacturer_profile"
         | "app_compat"
         | "app_ops"
         | "notification_policy"
@@ -852,13 +868,15 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_awake" => Settings,
         "device_resources" => Settings,
         "content" => Settings,
+        "seed" => Settings,
         "connectivity" => Settings,
         "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" => Debug,
+        "prototype" | "prototype_export" => Debug,
+        "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
