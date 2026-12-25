@@ -21,7 +21,8 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   runtime root (`out/root`: ICU's data and the time zone files).
 - `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++).
 - `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs
-  dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and checks its output.
+  dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and
+  `smoke/Hot.java` and checks what they print, the second one interpreted and compiled.
 
 The heap window (`patches/art.heap-window.patch`, `-DART_HEAP_WINDOW=1`, on for darwin): ART
 keeps heap references as 32 bits and maps the heap below 4 GB, which macOS arm64 reserves
@@ -38,8 +39,17 @@ one `movk`, turns a 32-bit reference into an address before each load that needs
 register set aside. Registers and frames keep references as 32 bits, as everywhere in ART, and the
 C++ entry points add the base to the ones they are given (`QuickRefArg`). A null reference reads
 at the base plus the offset, which the fault handler takes for a null check. When something else has
-that address, and with `-Xint`, the slower switch interpreter runs. Compiled code doesn't know the
-base yet, so there is no JIT (#4576).
+that address, and with `-Xint`, the slower switch interpreter runs and there is no JIT.
+
+The JIT's code does the same (`patches/art.window-jit.patch`, `patches/external_vixl.patch`, arm64
+only). A reference is 32 bits wherever compiled code keeps one. `HeapOperand` marks its operand
+(`MemOperand::WithBaseHigh`, an addition to VIXL), and VIXL puts a `movk` before the load or store;
+`EmitHeapWindowBase` is the same for the other uses of a reference as an address (card marking,
+atomics, the read barrier's thunks). An intrinsic gets the base on all its reference inputs first,
+since their bodies use them as addresses freely. A value that goes to C++ or into `Thread` can have
+the base or not: C++ adds it (`QuickRefArg`), and a 64-bit field such as `Thread`'s pending
+exception is cleared as 64 bits. Two things stay uncompiled with the window: stubs for native
+methods, which run through the generic JNI trampoline, and direct `@CriticalNative` calls.
 
 macOS arm64 differs from what ART assumes in three more places a wrong answer hides in:
 
@@ -47,8 +57,8 @@ macOS arm64 differs from what ART assumes in three more places a wrong answer hi
   size, AAPCS64 gives each eight bytes. The generic JNI frame followed AAPCS64, so a native with
   two or more small arguments past the eighth read garbage: `Bitmap.getPixels` got `height` 0 and
   left the array as it was, `Deflater.deflate` returned 2 bytes that didn't inflate. The patch
-  covers the interpreter's path (the generic JNI trampoline); the compiled JNI stubs and
-  `@CriticalNative` calls from compiled code need the same before the JIT is on.
+  covers the generic JNI trampoline, the one path natives take on macOS (the JIT makes no stubs for
+  them there).
 - Futex timeouts (`shims/darwin/linux/futex.h`): `os_sync_wait_on_address_with_timeout` takes
   nanoseconds whatever its clock. In ticks, every timed wait ended 42 times too early.
 
