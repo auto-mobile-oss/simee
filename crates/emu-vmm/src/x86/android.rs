@@ -12,17 +12,21 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
-use super::layout::{AS_AREA_LEN, GOLDFISH_AS_SLOT, GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_GSI, GPU_SHM_LEN, HighWindow, PAGE};
+use super::layout::{
+    AS_AREA_LEN, GOLDFISH_AS_SLOT, GOLDFISH_BATTERY_BASE, GOLDFISH_BATTERY_GSI, GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_GSI, GPU_SHM_LEN,
+    HighWindow, PAGE,
+};
 use super::machine::{Board, Host, X86Config, start_with};
-use crate::acpi::fixed_goldfish_pipe_ssdt;
+use crate::acpi::{fixed_goldfish_battery_ssdt, fixed_goldfish_pipe_ssdt};
 use crate::config::MachineConfig;
 use crate::devices::goldfish_as::GoldfishAddressSpace;
+use crate::devices::goldfish_battery::GoldfishBattery;
 use crate::devices::goldfish_pipe::GoldfishPipe;
 use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
 use crate::hv::QueueNotify;
-use crate::layout::GOLDFISH_PIPE_SIZE;
 use crate::layout::x86::virtio_slot;
+use crate::layout::{GOLDFISH_PIPE_SIZE, PERIPH_SIZE};
 use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
 use crate::pipe::adb::AdbService;
 use crate::virtio::VirtioDevice;
@@ -54,11 +58,9 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         ram: cfg.ram_bytes,
         cpus: cfg.cpus,
         high_window: graphics,
-        acpi: if graphics {
-            vec![fixed_goldfish_pipe_ssdt(GOLDFISH_PIPE_BASE as u32, GOLDFISH_PIPE_SIZE as u32, GOLDFISH_PIPE_GSI)]
-        } else {
-            Vec::new()
-        },
+        acpi: std::iter::once(fixed_goldfish_battery_ssdt(GOLDFISH_BATTERY_BASE as u32, PERIPH_SIZE as u32, GOLDFISH_BATTERY_GSI))
+            .chain(graphics.then(|| fixed_goldfish_pipe_ssdt(GOLDFISH_PIPE_BASE as u32, GOLDFISH_PIPE_SIZE as u32, GOLDFISH_PIPE_GSI)))
+            .collect(),
         console: std::mem::replace(&mut cfg.console, Box::new(std::io::sink())),
         clock: cfg.clock.clone(),
     };
@@ -148,6 +150,8 @@ fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> 
     if renderers.gpu.is_some() {
         crate::launch::mark("renderer attached");
     }
+    let battery = GoldfishBattery::new(cfg.battery.clone(), board.ioapic.gsi(GOLDFISH_BATTERY_GSI));
+    board.mmio.insert(GOLDFISH_BATTERY_BASE, PERIPH_SIZE, Arc::new(battery));
     guest_devices::input(cfg, &mut slots);
     let on_last_ref = cfg.gpu.is_some().then(graphics::release_on_last_ref);
     // Without graphics nothing opens the goldfish pipe: the services, adb among them, are on vsock.
