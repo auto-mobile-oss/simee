@@ -26,16 +26,14 @@ pub(crate) fn track_of(method: &str) -> Option<&'static str> {
         // method that acts is one (a test names any the catalog's input group adds without a track).
         "scroll" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" | "act" | "set_ui_state" | "nav_graph" | "navigate_to"
         | "explore" | "global_action" | "ime_action" | "focus_navigate" | "keyboard" | "system_alert" | "wake_and_unlock" | "siri"
-        | "clipboard_set" | "share_sheet" => "input",
-        "repair_input" | "motion_trace" | "keyboard_profiles" => "device",
         | "clipboard_set" | "share_sheet" | "notification" => "input",
-        "repair_input" | "motion_trace" => "device",
+        "repair_input" | "motion_trace" | "keyboard_profiles" => "device",
         "rotate" | "fold" | "boot" | "shutdown" | "park" | "unpark" | "appearance" | "location" | "network_shape" | "network_mock"
         | "network_inspect" | "network_clear" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast"
         | "dynamic_island" | "backlight" | "keyboard_language" | "keyboard_layout" | "locale" | "hardware_keyboard" | "battery"
         | "cellular" | "sensor" | "memory_warning" | "biometric" | "shake" | "phone_call" | "audio_event" | "sms" | "vehicle"
         | "car_start" | "car_stop" | "carplay" | "audio_volume" | "audio_route" | "audio_mute" | "mic_source" | "profile" | "privacy"
-        | "erase" => "device",
+        | "ble_peripheral" | "erase" => "device",
         // The console injects fingers, events, SMS and calls; its commands are content (redacted on the way out).
         "console" => "device",
         // A payload or extras delivered to an app: recorded, their content redacted on the way out.

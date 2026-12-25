@@ -186,7 +186,6 @@ crate:
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
   `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `integrity`, `manufacturer_profile`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
-  `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `integrity`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
@@ -336,7 +335,11 @@ fails on either rule:
   and by 700 for `swipe`'s `edge`, `inset`, `at` and `return` options, #4781, which bring it to 35,904: Android's back gesture, and a
   drawer peeked at and let go, are one call with no `screen` read before it;
   and by 1,000 for `install`'s and `uninstall`'s signer checks, recovery and app bundles, #4780, which add 822 bytes;
-  and by 200 for `location`'s `clear`, #4779, which brings it to 37,233);
+  and by 200 for `location`'s `clear`, #4779, which brings it to 37,233;
+  and by 1,400 for `tap`'s and `swipe`'s `coordinate_space` and `logs`' `since_last_action`, #4785, which bring it to 37,858:
+  an agent taps where it saw something in a scaled screenshot, and reads only the lines its last action caused. The rest is
+  room for `system_alerts` on `button`, `key` and `type` (#4785), `type`'s input method modes (#2516) and `open_url`'s
+  `accept_prompt` (#4472), 38,711 with all of them);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 

@@ -126,6 +126,7 @@
     {"method": "touchpad", "skip": "a ChromeOS or Android desktop touchpad: phone images have none"},
     {"method": "tap", "phase": "act", "smoke": true, "params": {"device": "{device}", "x": "{cx}", "y": "{cy}"}},
     {"method": "mic_source", "phase": "act", "params": {"device": "{device}", "source": "tone", "hz": 440}, "after": [{"method": "mic_source", "params": {"device": "{device}", "source": "off"}}]},
+    {"method": "ble_peripheral", "phase": "read", "params": {"device": "{device}", "action": "status"}},
     {"method": "audio_wait", "phase": "act", "params": {"device": "{device}", "until": "silence", "timeout_ms": 5000}, "timeout": 30},
     {"method": "audio_event", "phase": "act", "params": {"device": "{device}", "kind": "focus_loss_transient"}, "after": [{"method": "audio_event", "params": {"device": "{device}", "kind": "focus_gain"}}]},
     {"method": "touch_latency", "phase": "act", "params": {"device": "{device}", "samples": 3}, "timeout": 120},

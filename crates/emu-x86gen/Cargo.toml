@@ -20,5 +20,9 @@ emu-x86cpu.workspace = true
 emu-x86dec.workspace = true
 emu-x86math.workspace = true
 
+[dev-dependencies]
+# What a host instruction reads and writes, to check the emitted ones by rules.
+iced-x86.workspace = true
+
 [lints]
 workspace = true

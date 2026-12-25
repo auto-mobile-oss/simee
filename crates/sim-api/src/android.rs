@@ -428,7 +428,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         _ => {
             let url = url_param(p)?;
             let adb = d.adb(android)?;
-            adb.open_url(url)?;
+            adb.open_url(url, str_param(p, "bundle_id"))?;
             // The app that received the URL (#3135): the resumed activity's package, read once
             // with no wait (`am start` returns once the activity is started). Reads that fail or
             // find nothing resumed name no app; the URL was opened either way.
@@ -1617,6 +1617,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     // With a head unit the DHU's console reads `property` and `value` only; the area is read after.
     ("vehicle", |p| crate::params::vehicle_value(p).map(drop)),
     ("wear", |p| unless_native(p, || crate::wear::request(p).map(drop))),
+    ("ble_peripheral", |p| crate::ble_peripheral::request(p).map(drop)),
     ("window_mode", |p| unless_native(p, || crate::tasks::request(p).map(drop))),
     ("failures_watch", crate::android_crash::failures_watch_request),
     ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
@@ -2348,6 +2349,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         "audio_capture_start" => audio_capture_start(&d, p),
         "mic_source" => crate::mic_source::android(&d, p),
+        "ble_peripheral" => crate::ble_peripheral::android(&d, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         "car_prepare" => crate::android_car_prepare::call(&android, &d, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
@@ -3033,6 +3035,7 @@ mod tests {
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "screen_lock" => json!({"none": true}),
             "haptics" => json!({"action": "read"}),
+            "ble_peripheral" => json!({"action": "status"}),
             "keystore" => json!({"action": "list", "bundle_id": "com.example.app"}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
@@ -4966,6 +4969,8 @@ mod tests {
         assert_eq!(opened, json!({"url": "https://example.com/", "app": "com.android.chrome"}));
         let reads = adb.calls().iter().filter(|c| c.contains("topResumedActivity=")).count();
         assert_eq!(reads, 1, "no wait: one read after the open");
+        run(&mut s, "open_url", json!({"url": "https://example.com/", "bundle_id": "com.example.app"})).expect("in one app");
+        assert!(adb.calls().iter().any(|c| c.ends_with("-d 'https://example.com/' -p 'com.example.app'")), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -5751,6 +5756,30 @@ mod tests {
         }
         assert_eq!(emulator.console.lock().expect("console").len(), before, "nothing sent");
         assert_eq!(run(&mut s, "mic_source", json!({"source": "off"})).expect("off")["source"], "off");
+        assert!(adb.calls().is_empty(), "{:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #2524: a simulated BLE peripheral goes through emu's console, with no adb and no stock path.
+    #[test]
+    fn ble_peripheral_starts_changes_and_stops_through_emus_console() {
+        assert_eq!(help_row("ble_peripheral")["platforms"], json!(["android"]));
+        let (mut s, root, adb, emulator) = session("bleperipheral");
+        let services = json!([{"uuid": "180F", "characteristics": [{"uuid": "2A19", "properties": ["read", "notify"], "value": "5a"}]}]);
+        let start = json!({"action": "start", "name": "Front door lock", "services": services, "address": "F0:F1:F2:F3:F4:F5"});
+        let mut stock = start.clone();
+        stock["backend"] = json!("stock");
+        let e = run(&mut s, "ble_peripheral", stock).expect_err("no stock path");
+        assert!(e.starts_with("unsupported: ") && e.contains("no stock path"), "{e}");
+        assert!(emulator.console.lock().expect("console").is_empty(), "nothing sent");
+        let on = run(&mut s, "ble_peripheral", start).expect("start");
+        assert_eq!((&on["state"], &on["name"], &on["services"]), (&json!("advertising"), &json!("Front door lock"), &services));
+        assert_eq!((&on["address"], &on["backend_used"]), (&json!("F0:F1:F2:F3:F4:F5"), &json!("native")));
+        let set = run(&mut s, "ble_peripheral", json!({"action": "set", "characteristic": "2a19", "value": "10"})).expect("set");
+        assert_eq!(set["services"][0]["characteristics"][0]["value"], "10");
+        assert_eq!(run(&mut s, "ble_peripheral", json!({"action": "status"})).expect("status"), set, "a read says the same");
+        let off = run(&mut s, "ble_peripheral", json!({"action": "stop"})).expect("stop");
+        assert_eq!((&off["state"], &off["name"], &off["services"]), (&json!("off"), &Value::Null, &json!([])));
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }

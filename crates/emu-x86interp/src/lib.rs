@@ -45,6 +45,11 @@ pub trait Env {
     /// Reads `size` bytes, stores what `f` returns if anything, as one atomic step when `locked`. Faults as a write
     /// before `f` runs. `f` runs again if another CPU got in between. When `locked` it is a full barrier, also when
     /// `f` returns `None`: a `lock cmpxchg` that doesn't match orders memory like any other (SDM 11.2.2).
+    ///
+    /// **A locked one that crosses a 64-byte cache line must not become a locked instruction of the host.** That would be a
+    /// split lock, which stops every CPU, and for which Linux slows the thread down or ends the process
+    /// (split_lock_detect). Stop the other vCPUs instead (`emu_x86cache::Grace::exclusive`), then read and write as if
+    /// it weren't locked. Generated code leaves all of these to the interpreter.
     fn update(
         &mut self,
         s: &CpuState,
@@ -91,7 +96,7 @@ type Ran = Option<Result<Step, Exception>>;
 
 /// Runs `insn`, which is at RIP. After an error `s` is as before it. A repeated string instruction is the
 /// exception: its registers are as after its last whole iteration, its flags as before it, and RIP still on it. With 32-bit
-/// addresses in 64-bit code the upper halves of its registers are gone even if no iteration ended.
+/// addresses in 64-bit code the upper half of RCX, and for `movs` and `stos` of RSI and RDI, is gone even if no iteration ended.
 ///
 /// It keeps what every instruction does besides its own work: RF goes off (SDM 20.3.1.1), and the
 /// hold on interrupts that an `sti` or a load of SS put on this one instruction ends. Left to the

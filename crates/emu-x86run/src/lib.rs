@@ -1,25 +1,52 @@
 //! The host side of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 1, 2, 4 and
 //! 8): the memory that holds translated code, each vCPU's area, entering and leaving translated code,
-//! and the host faults that are the guest's. x86-64 Linux only; it builds on every host.
+//! and the host faults that are the guest's. x86-64 Linux only; it builds on every host, and
+//! elsewhere [`CodeMemory::new`] and [`Area::new`] answer [`Error::Unavailable`].
 //!
-//! All of the translator's `unsafe` will be here, and `repo-rules.toml` lists the crate when there is some.
+//! All of the translator's `unsafe` is here. What it can't check is the code it is given: the bytes
+//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made, and the patches what
+//! the cache asked for. `emu_x86gen`'s crate description is the contract between that code and this crate.
 //!
-//! Not built yet: these are the signatures the pieces of the design's section 9 fill in, so that they
-//! can be written at once. [`CodeMemory::new`] and [`Area::new`] answer [`Error::Unavailable`], and no value of
-//! this crate's types can exist, so nothing else here can be called.
+//! Who owns what, which is most of why this is sound:
+//!
+//! - A vCPU's tables (both TLBs, the jump caches, page numbers) are written by its own thread only.
+//!   Another thread that wants something done to them leaves an order in [`Remote`] and sets a bit in the
+//!   request word; the owner carries it out before it next runs translated code.
+//! - A TLB entry's host address comes from a [`HostPage`], which only a [`Memory`] makes. An area forgets
+//!   its entries when it is run with another memory, or after one of the memory's mappings went away.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod area;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod elsewhere;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod enter;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod fault;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod flags;
 mod link;
 mod ram;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod second;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sys;
 mod vector;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use area::{Area, Remote};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
-pub use enter::Left;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub use elsewhere::{Area, CodeMemory, Remote};
 pub use ram::{HostPage, Memory};
+
+use emu_x86cache::BlockId;
+use emu_x86cpu::Exception;
+use emu_x86gen::{Key, Point};
+use emu_x86walk::Access;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -29,21 +56,30 @@ pub enum Error {
     Os(&'static str, std::io::Error),
 }
 
-/// What a type that can't exist yet is made of.
-#[derive(Clone, Copy, Debug)]
-enum NotBuilt {}
-
-fn not_built<T>() -> Result<T, Error> {
-    Err(Error::Unavailable("simee's own x86-64 CPU isn't built yet (#4827)".into()))
+/// Why generated code stopped. RIP is the instruction to go on with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// No TLB entry allows this access, by the instruction at RIP. After [`Area::insert`], [`Area::resume`].
+    Miss { va: u64, access: Access },
+    /// RIP has no block yet, or this exit isn't linked to it. `from` is the exit, when it was one that
+    /// can be linked.
+    NoBlock { from: Option<(BlockId, u16)> },
+    /// A poll found the request word set: [`Area::take_requests`].
+    Request,
+    /// The instruction at RIP is for the interpreter.
+    Interpret,
+    /// A host fault that is the guest's.
+    Exception(Exception),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nothing_starts_and_it_says_so() {
-        assert!(matches!(CodeMemory::new(1 << 20), Err(Error::Unavailable(_))));
-        assert!(matches!(Area::new(), Err(Error::Unavailable(_))));
-    }
+/// The blocks in the code cache, as much as it takes to make a vCPU's state exact. `host` is an offset
+/// in the [`CodeMemory`]. The block at it may have been forgotten since, but it is still running.
+pub trait Blocks {
+    /// The guest instruction and flags at `host`: `Cache::point`.
+    fn point(&self, host: u32) -> Option<(Key, Point)>;
+    /// The block that holds `host`, for [`Left::NoBlock`]. `None` leaves the exit unlinked.
+    fn block(&self, host: u32) -> Option<BlockId>;
 }
+
+/// The bits of the request word that this crate uses itself. [`Remote::request`] takes the others.
+pub const RESERVED_REQUESTS: u32 = 0xc000_0000;
