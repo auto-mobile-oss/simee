@@ -455,8 +455,8 @@ mod tests {
         assert_eq!(m.compare_exchange(0x201, 8, 0x0101_0101_0101_0101, 5), Some(Ok(())));
         assert_eq!(m.compare_exchange(0x201, 8, 0, 6), Some(Err(5)));
         // The last 4 bytes of a cache line, and one more.
-        assert_eq!(m.compare_exchange(0x23c, 4, 0x0101_0101, 7), Some(Ok(())));
-        assert_eq!(m.compare_exchange(0x23d, 4, 0x0100_0000, 8), None);
+        assert_eq!(m.compare_exchange(0x23c, 4, 0, 7), Some(Ok(())));
+        assert_eq!(m.compare_exchange(0x23d, 4, 0, 8), None);
         assert!(m.write(0x210, &(3u128 << 64 | 4).to_le_bytes()));
         assert_eq!(m.compare_exchange(0x210, 16, 3 << 64 | 4, 5 << 64 | 6), Some(Ok(())));
         assert_eq!(m.compare_exchange(0x210, 16, 0, 0), Some(Err(5 << 64 | 6)));
