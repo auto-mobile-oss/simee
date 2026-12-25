@@ -150,15 +150,16 @@ if [ "$lean" = 1 ]; then
   cd verify
   # Mathlib's prebuilt files, only for the modules that Aeneas's library and the proofs import and what
   # those import: 1,504 of 9,117 files. Fetched again when a pin or that list changes, so that a bump
-  # never builds Mathlib from source.
+  # never builds Mathlib from source. The stamp is in Mathlib's build directory, so `lake clean` takes it too.
   lake env true # clones the packages
   modules=$(grep -rhoE '^(public |private |meta )*import (all )?Mathlib[A-Za-z0-9_.]*' --include='*.lean' \
     .lake/packages/aeneas/backends/lean Simee | sed 's/.* //' | sort -u)
   want=$(cat lean-toolchain lake-manifest.json - <<<"$modules" | cksum)
-  if [ "$(cat .lake/mathlib-fetched 2>/dev/null)" != "$want" ]; then
+  stamp=.lake/packages/mathlib/.lake/build/simee-fetched
+  if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ]; then
     # shellcheck disable=SC2086 # one argument a module
     lake exe cache get $modules
-    echo "$want" >.lake/mathlib-fetched
+    echo "$want" >"$stamp"
   fi
   lake build
 fi

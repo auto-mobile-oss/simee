@@ -1505,11 +1505,11 @@ dependencies (#1768). The rules:
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
+  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml`, `verify.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
-  run (a pending one a newer push replaced: it never started) start none, so a push gets two
-  prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  run (a pending one a newer push replaced: it never started) start none, so a push gets three
+  prunes (`ci.yml`'s `cache-prune-early`, once its shorter jobs have saved and before `linux` does, is the third), not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different
@@ -1536,7 +1536,7 @@ dependencies (#1768). The rules:
   caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
   `source.properties` (about 20 MB), not the 1.8 GB system image.
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
-  `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
+  `actions: write` (which only it, `cache-prune-early` and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
   usage, the bytes per ref, the largest entries with their last use and main's bytes per family, and
   warns past 8 GB, naming the largest families and any holding two entries (it never fails on the size). Both

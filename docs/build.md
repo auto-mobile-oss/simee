@@ -410,9 +410,10 @@ Mathlib's prebuilt files, though Aeneas's library imports a sixth of them, and C
 | Charon's nightly compiler | 458 MB | none (rustup installs it in about 20 s) |
 | whole entry | 2,870 MB | about 720 MB (compressed with `zstd -3` in run 51697003220) |
 
-The other entries add up to about 8.4 GB, and main's jobs save about 2.4 GB of new ones beside the old before
-`cache-usage` prunes. `cache-prune-early` prunes once before `linux` saves the largest, when the shorter jobs have
-saved theirs (1.4 GB), so their old entries and `linux`'s old one don't overlap.
+This does not get the repository under the cap. The other entries, one of each, add up to 9.7 GB (2026-12-25 01:50Z; the
+three desktop entries are 3.7 GB of it), and main's jobs save about 2.4 GB of new ones beside the old before
+`cache-usage` prunes, so GitHub still evicts. `cache-prune-early` shortens that overlap: it prunes once before `linux`
+saves the largest, when the shorter jobs have saved theirs (1.4 GB).
 
 `mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
 desktop's crates never replaces one that has them.
