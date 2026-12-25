@@ -349,7 +349,7 @@ fn network_calls(now: &Value, back: &Value, inspecting: bool, ios: bool) -> Vec<
         }
     }
     let mut shape = Map::new();
-    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules"];
+    let keys = ["offline", "latency_ms", "down_kbps", "up_kbps", "loss_pct", "port_base", "port_count", "rules", "bundle_id"];
     for key in &keys[..if ios { keys.len() } else { 5 }] {
         shape.insert((*key).into(), back["profile"][*key].clone());
     }

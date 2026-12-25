@@ -129,6 +129,10 @@ impl Sdk {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
+    /// The one app (and its extensions) it shapes; `None` for the whole device. Only the injected
+    /// shaper can tell apps apart, so no proxy goes with it (#4969).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
     /// Refuse every new remote connection (`ENETUNREACH`) and end the TCP streams already open
     /// (`ECONNRESET`).
     pub offline: bool,
@@ -305,7 +309,11 @@ impl Profile {
             }
             s.push('\n');
         }
-        s
+        // A shaper from before #4969 ignores a line it doesn't know, rather than shape every app.
+        match &self.bundle_id {
+            Some(app) => s.lines().map(|l| format!("app {app} {l}\n")).collect(),
+            None => s,
+        }
     }
 
     /// Refuses a profile with an out-of-range value, or a rule without a pattern.
@@ -317,7 +325,11 @@ impl Profile {
     /// Parses the file format back (unknown keys ignored).
     pub fn from_conf(text: &str) -> Self {
         let mut p = Profile::default();
-        for line in text.lines() {
+        for mut line in text.lines() {
+            if let Some((app, rest)) = line.strip_prefix("app ").and_then(|l| l.split_once(' ')) {
+                p.bundle_id = Some(app.to_owned());
+                line = rest;
+            }
             if let Some(rest) = line.strip_prefix("fail ") {
                 p.fail = ProfileFail::from_conf(rest);
                 continue;
@@ -621,6 +633,7 @@ mod tests {
     #[test]
     fn conf_round_trips_and_presets_exist() {
         let p = Profile {
+            bundle_id: None,
             offline: true,
             latency_ms: 250,
             down_kbps: 780,
@@ -632,7 +645,11 @@ mod tests {
             fail: None,
         };
         let back = Profile::from_conf(&p.to_conf());
-        assert_eq!(back, Profile { loss_pct: 100, ..p });
+        assert_eq!(back, Profile { loss_pct: 100, ..p.clone() });
+        // For one app, every line names it.
+        let one = Profile { bundle_id: Some("com.example.app".into()), loss_pct: 5, ..p };
+        assert!(one.to_conf().lines().all(|l| l.starts_with("app com.example.app ")), "{}", one.to_conf());
+        assert_eq!(Profile::from_conf(&one.to_conf()), one);
         assert_eq!(Profile::preset("offline").map(|p| p.offline), Some(true));
         assert_eq!(Profile::preset("3g").map(|p| p.latency_ms), Some(200));
         assert_eq!(Profile::preset("nope"), None);

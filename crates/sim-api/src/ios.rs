@@ -159,6 +159,12 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
             return Err("boot the device first: inspection changes its trust store and proxy live".into());
         }
         let udid = d.info().udid;
+        if let Some(app) = sim_netshape::read_profile(&udid).bundle_id {
+            return Err(format!(
+                "the network is shaped for one app (`{app}`), which network_inspect would undo: apps connect to its proxy, not to \
+                 their servers. Call network_clear first"
+            ));
+        }
         let ca = crate::inspect::ca()?;
         let path = match sim_netshape::profile_path(&udid) {
             p if p.is_file() => p,
@@ -6891,12 +6897,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let mut profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let mut profile = crate::params::app_shape_profile(p, sim_netshape::read_profile(&udid))?;
+            if let Some(app) = &profile.bundle_id
+                && d.installed_apps().is_ok_and(|apps| !apps.contains(app))
+            {
+                return Err(format!("`{app}` isn't installed on this device"));
+            }
             let fail = crate::params::network_fail(p)?;
             let failing = fail.as_ref().is_some_and(Option::is_some);
             let keeps_failing = failing || (fail.is_none() && profile.fail.is_some());
-            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's.
-            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none());
+            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's. One
+            // app's profile is the shaper's too: the proxy can't tell apps apart (#4969).
+            let for_app = p.get("bundle_id").is_some_and(|v| !v.is_null());
+            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none() && !for_app);
             // inject: false | true (launchd setenv: new processes) | "boot" (reboot: every process).
             let inject_mode = match p.get("inject") {
                 Some(Value::Bool(true)) => "launchd",
@@ -6905,20 +6918,24 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            if failing {
+            if failing || profile.bundle_id.is_some() {
+                let what = if failing { "`fail`" } else { "`bundle_id`" };
                 if crate::inspect::state(&udid).0 {
-                    return Err(crate::inspect::FAIL_INSPECTED.into());
+                    let why = "`bundle_id` can't shape one app while network_inspect is on: apps connect to its proxy, not to their servers. Turn it off";
+                    return Err(if failing { crate::inspect::FAIL_INSPECTED } else { why }.into());
                 }
                 if use_proxy || with_proxies(|m| m.contains_key(&udid)) {
-                    return Err("`fail` needs the shaping proxy off (apps would connect to it, not to their servers): \
-                        call network_clear, then network_shape with `inject`"
-                        .into());
+                    return Err(format!(
+                        "{what} needs the shaping proxy off (apps would connect to it, not to their servers): \
+                         call network_clear, then network_shape with `inject`"
+                    ));
                 }
                 let now = injection_of(&d, false);
                 if inject_mode == "none" && !now.injected && !now.boot_injected {
-                    return Err("`fail` needs the shaper in the device's processes: pass `inject: true` (apps started from \
-                        now on) or \"boot\""
-                        .into());
+                    return Err(format!(
+                        "{what} needs the shaper in the device's processes: pass `inject: true` (apps started from \
+                         now on) or \"boot\""
+                    ));
                 }
             }
             if let Some(fail) = fail {

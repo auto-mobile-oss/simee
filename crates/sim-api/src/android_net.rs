@@ -37,6 +37,7 @@ use crate::params::shape_profile;
 
 /// `network_shape` parameters only iOS shapes, and why.
 const IOS_SHAPE_PARAMS: &[(&str, &str)] = &[
+    ("bundle_id", "the emulator's NAT shapes the whole device, not one app"),
     ("rules", "the emulator's NAT shapes the whole device, not one host"),
     ("port_base", "a source-port range is for the iOS in-process shaper"),
     ("port_count", "a source-port range is for the iOS in-process shaper"),
