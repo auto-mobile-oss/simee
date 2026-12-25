@@ -265,10 +265,10 @@ fn amd_vectors(insns: &[Insn], first: &Outcome, second: &Outcome, differences: &
         // "Exceptions associated with addressing memory" for bytes that aren't stored are "implementation dependent"
         // (SDM 2B, MASKMOVDQU).
         if let (Op::Maskmovdqu, Some(Operand::Reg(mask))) = (insn.op(), insn.operand(2))
-            && first.fpu.0[XMM + 16 * mask.number()..][..8].iter().all(|b| b & 0x80 == 0)
+            && first.fpu.0[XMM + 16 * mask.number()..][..16].chunks(8).any(|half| half.iter().all(|b| b & 0x80 == 0))
             && differences.iter().all(|d| d.what == "end")
         {
-            return Some("a maskmovdqu looks at a low half that it doesn't store");
+            return Some("a maskmovdqu looks at a half that it doesn't store in another order");
         }
         if *a == AC && size >= 8 && group(insn) != Group::X87 {
             return Some("the alignment check of an operand that needn't be aligned");
