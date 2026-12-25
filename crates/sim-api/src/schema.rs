@@ -153,6 +153,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore" if method == "device_resources" => Bool,
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
@@ -379,12 +380,15 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
         // notification_post (#2471): the notification's title.
-        "title" if method == "notification_post" => Str,
+        "title" if matches!(method, "notification" | "notification_post") => Str,
+        // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
+        "contains" | "reply" if method == "notification" => Str,
+        "picture" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
         // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
-        "slot" if method == "wear" => Int,
+        "slot" | "index" if method == "wear" => Int,
         "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
@@ -549,7 +553,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bodies" | "reveal" => Bool,
         // network_flows: a listing with its log window, and the host and process to keep.
         "page" if method == "network_flows" => Bool,
-        "host" | "process" if method == "network_flows" => Str,
+        "host" | "process" | "status" if matches!(method, "network_flows" | "network_stats") => Str,
+        "min_ms" if matches!(method, "network_flows" | "network_stats") => Int,
+        "min_requests" if method == "network_stats" => Int,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
         // network_release (#709): what to change when it lets a held request or response go.
@@ -633,6 +639,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // device_resources (#2519): group name to on or off.
+        "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)
@@ -1521,6 +1529,11 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "trace" | "trace_start") => {
+                let mut p = p.clone();
+                p["duration_s"] = json!(1);
+                text(crate::trace::options(method, platform, &p))
+            }
             (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
@@ -1604,6 +1617,15 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "notification") => {
+                let mut p = p.clone();
+                p["action"] = json!("find");
+                p["title"] = json!("Ada");
+                for k in ["button", "reply"] {
+                    p.as_object_mut().and_then(|o| o.remove(k));
+                }
+                text(crate::notification::Request::parse(&p))
             }
             (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
             (_, "navigate_to") => {

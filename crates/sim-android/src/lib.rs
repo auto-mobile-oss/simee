@@ -44,6 +44,7 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod perfetto;
 pub mod physical;
 pub mod procs;
 pub mod profile;

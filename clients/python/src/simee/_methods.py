@@ -320,6 +320,12 @@ class Methods:
         params.update(extra)
         return self.call("profile", {k: v for k, v in params.items() if v is not None})
 
+    def device_resources(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, resources: Optional[Dict[str, Any]] = None, restore: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Turn groups of a booted device's background work on or off, to quiet it or to test an app without them, and read them back. resources: {name: true|false}, each group on its own: iOS launchd jobs (widgets, live_activities, wallpaper_rendering, siri_and_app_intents, search_indexing, health_services, ...), Android optional system apps and settings (animations, screensavers, backup, mail_app, maps_app, store_app, google_play_services, ...); a name the platform doesn't have is refused with the ones it has, and with neither resources nor restore the answer is every group. Returns {resources: {name: {state: on|off|mixed|missing, about, parts: {job, package or setting: state}}}, changed}; missing: this runtime or image has none of it. The call fails when the device doesn't read as asked. restore: true puts back what was turned off here: on iOS except jobs that were off before or that an applied `profile` still holds, on Android to the exact value from before the first change; both survive reboots. iOS: jobs are disabled and stopped, or enabled and started, at once; calendar_services is refused on a running device while its job is loaded, since Calendar then spins. Android: apps are disabled for the current user; one in use (in front, the home, browser, dialer, SMS or assistant app, the keyboard, a running accessibility service) is refused before anything changes. backend: native is CoreSimulator's launchctl and simee's guest agent (API 30+), stock `simctl spawn launchctl` and adb. `profile` turns a tuned set off instead Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "resources": resources, "restore": restore, "set": set}
+        params.update(extra)
+        return self.call("device_resources", {k: v for k, v in params.items() if v is not None})
+
     def clone(self, *, device: str, name: str, admission: Optional[Literal["ignore", "refuse"]] = None, created_by: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the first-boot work. iOS: the copy is then relocated (#3278): the template's UDID in its data (the LaunchServices store, symlinks, system databases) becomes the copy's in every file and link outside `var/db/diagnostics`, each SQLite log checkpointed first and each rewritten database checked (integrity_check, REINDEX when it fails); `relocated` says what changed, and a copy that can't be relocated is deleted and the call fails, naming the file, the step and the OS error. `boot_many {clone_from}` relocates its clones the same way. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns the copy with `admission`, as `create` does Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "name": name, "admission": admission, "created_by": created_by, "platform": platform, "set": set}
@@ -499,6 +505,30 @@ class Methods:
         params: Dict[str, Any] = {"device": device, "name": name, "platform": platform}
         params.update(extra)
         return self.call("perf_baselines", {k: v for k, v in params.items() if v is not None})
+
+    def trace_start(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, buffer_mb: Optional[int] = None, bundle_id: Optional[str] = None, categories: Optional[List[Any]] = None, max_s: Optional[float] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, template: Optional[Literal["system", "app_launch", "frames", "cpu", "allocations"]] = None, **extra: Any) -> Any:
+        """Start a system trace and return once it records; trace_stop ends it, or max_s does (30, at most 300; it is in the recorder too, so a trace whose server died still ends). template: system (the default), app_launch (launches the app), frames, cpu, allocations; app_launch and allocations need bundle_id. Android: the device's perfetto, native over simee's adb client, stock over adb; categories (sched, gfx, view, am, wm, binder_driver, memory, app) instead of a template; buffer_mb up to 256. iOS simulators: xcrun xctrace only, so stock is the one path (native is missing), on the default device set, for at most 5 s (system), 6 (app_launch), 51 (cpu) or 32 (allocations), as its traces are big; no frames there (use the frames method). One trace per device; it lives in the process that started it, which discards it when it stops or the device's session closes Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "buffer_mb": buffer_mb, "bundle_id": bundle_id, "categories": categories, "max_s": max_s, "package": package, "platform": platform, "set": set, "template": template}
+        params.update(extra)
+        return self.call("trace_start", {k: v for k, v in params.items() if v is not None})
+
+    def trace_stop(self, *, trace_id: str, **extra: Any) -> Any:
+        """End a trace and save it: its record in the performance store (kind trace), with the tool's version, start and end, bytes and a summary (frames, the busiest functions, launch phases) or no_summary with why; perf_record_open opens it, perf_record_query asks it more. A trace that ended by itself answers the same Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"trace_id": trace_id}
+        params.update(extra)
+        return self.call("trace_stop", {k: v for k, v in params.items() if v is not None})
+
+    def trace(self, *, device: str, duration_s: float, backend: Optional[Literal["auto", "native", "stock"]] = None, buffer_mb: Optional[int] = None, bundle_id: Optional[str] = None, categories: Optional[List[Any]] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, template: Optional[Literal["system", "app_launch", "frames", "cpu", "allocations"]] = None, **extra: Any) -> Any:
+        """Record a system trace for duration_s and save it: trace_start and trace_stop in one call, with trace_start's templates and limits and trace_stop's answer. iOS has only the stock path (xcrun xctrace) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "duration_s": duration_s, "backend": backend, "buffer_mb": buffer_mb, "bundle_id": bundle_id, "categories": categories, "package": package, "platform": platform, "set": set, "template": template}
+        params.update(extra)
+        return self.call("trace", {k: v for k, v in params.items() if v is not None})
+
+    def traces(self, *, device: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The traces this process is recording or saving (or one device's); perf_records {kind: trace} lists the saved ones Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("traces", {k: v for k, v in params.items() if v is not None})
 
     def screen(self, *, device: str, display: Optional[Literal["main", "outer", "inner", "carplay", "car"]] = None, panel: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned) Platforms: Android, iOS."""
@@ -1052,9 +1082,9 @@ class Methods:
         params.update(extra)
         return self.call("setprop", {k: v for k, v in params.items() if v is not None})
 
-    def wear(self, *, device: str, ambient: Optional[Literal["on", "off"]] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, id: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, slot: Optional[int] = None, surface: Optional[Literal["tile", "complication", "watch_face"]] = None, type: Optional[str] = None, watch_face: Optional[str] = None, **extra: Any) -> Any:
-        """Drives a Wear OS watch (refuses any other device): ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index); watch_face sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX number as text) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?}, backend_used, fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS Platforms: Android."""
-        params: Dict[str, Any] = {"device": device, "ambient": ambient, "backend": backend, "id": id, "platform": platform, "slot": slot, "surface": surface, "type": type, "watch_face": watch_face}
+    def wear(self, *, device: str, action: Optional[Literal["set", "remove", "list"]] = None, ambient: Optional[Literal["on", "off"]] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, id: Optional[str] = None, index: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, slot: Optional[int] = None, surface: Optional[Literal["tile", "complication", "watch_face"]] = None, type: Optional[str] = None, watch_face: Optional[str] = None, **extra: Any) -> Any:
+        """Drives a Wear OS watch (refuses any other device): ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index), and `index` instead shows the one at that place; watch_face sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX number as text) of `watch_face` (a component or package; the current face when omitted). action remove takes a tile out of the carousel, empties a complication's `slot` (id and watch_face default to what is there), or goes back to the face before the one that was set. action list reads: the tile providers, the complication providers with each face's slots, or the watch faces (active, favorites). A face or complication change is checked against `dumpsys wear_service`: applied, or an error when the watch ignored it, such as a type the provider doesn't support (null: the dump doesn't say). Both may be given: ambient runs first; with neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?, applied?} or the list, backend_used, fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "action": action, "ambient": ambient, "backend": backend, "id": id, "index": index, "platform": platform, "slot": slot, "surface": surface, "type": type, "watch_face": watch_face}
         params.update(extra)
         return self.call("wear", {k: v for k, v in params.items() if v is not None})
 
@@ -1652,9 +1682,9 @@ class Methods:
         params.update(extra)
         return self.call("network_state", {k: v for k, v in params.items() if v is not None})
 
-    def network_flows(self, *, device: str, bodies: Optional[bool] = None, frames_after: Optional[int] = None, host: Optional[str] = None, page: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, process: Optional[str] = None, reveal: Optional[bool] = None, seq: Optional[int] = None, set: Optional[str] = None, since: Optional[int] = None, **extra: Any) -> Any:
-        """Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). host: only flows to that host or its subdomains; process: only flows of a process whose name contains it (both ignore case, and apply to the listing, not to what the log keeps). The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers {flows, first_seq (the oldest seq still logged), next_seq, dropped (flows after since that left the log unseen)} instead of the bare list, and says seq_status "dropped" or "not_yet" for a seq the log doesn't hold. bodies: include them (needs reveal; Android: only while inspecting). A WebSocket's flow is listed at its upgrade, `ws_open` while the socket is open, and gains `ws_frames` as they end: read them again with seq and frames_after (the `ws_next` of the last read) for only the new ones Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "bodies": bodies, "frames_after": frames_after, "host": host, "page": page, "platform": platform, "process": process, "reveal": reveal, "seq": seq, "set": set, "since": since}
+    def network_flows(self, *, device: str, bodies: Optional[bool] = None, frames_after: Optional[int] = None, host: Optional[str] = None, limit: Optional[int] = None, method: Optional[str] = None, min_ms: Optional[int] = None, page: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, process: Optional[str] = None, reveal: Optional[bool] = None, seq: Optional[int] = None, set: Optional[str] = None, since: Optional[int] = None, status: Optional[str] = None, **extra: Any) -> Any:
+        """Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). host: only flows to that host or its subdomains; process: only flows of a process whose name contains it (both ignore case); method: GET, ...; status: "404", a class ("5xx") or "failed" (not answered, or 4xx or 5xx); min_ms: only requests that took at least that long; limit: only the newest that many. They apply to the listing, not to what the log keeps. The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers {flows, first_seq (the oldest seq still logged), next_seq, dropped (flows after since that left the log unseen)} instead of the bare list, and says seq_status "dropped" or "not_yet" for a seq the log doesn't hold. bodies: include them (needs reveal; Android: only while inspecting). A WebSocket's flow is listed at its upgrade, `ws_open` while the socket is open, and gains `ws_frames` as they end: read them again with seq and frames_after (the `ws_next` of the last read) for only the new ones Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "bodies": bodies, "frames_after": frames_after, "host": host, "limit": limit, "method": method, "min_ms": min_ms, "page": page, "platform": platform, "process": process, "reveal": reveal, "seq": seq, "set": set, "since": since, "status": status}
         params.update(extra)
         return self.call("network_flows", {k: v for k, v in params.items() if v is not None})
 
@@ -1687,6 +1717,12 @@ class Methods:
         params: Dict[str, Any] = {"device": device, "id": id, "edit": edit, "platform": platform, "set": set}
         params.update(extra)
         return self.call("network_release", {k: v for k, v in params.items() if v is not None})
+
+    def network_stats(self, *, device: str, host: Optional[str] = None, method: Optional[str] = None, min_ms: Optional[int] = None, min_requests: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, process: Optional[str] = None, set: Optional[str] = None, since: Optional[int] = None, status: Optional[str] = None, **extra: Any) -> Any:
+        """The device's logged requests summed by host and endpoint: {requests, errors (not answered, or 4xx or 5xx), error_rate (0-1), avg_ms, p50_ms, p95_ms, bytes_up, bytes_down, hosts: [{scheme, host, port, the same sums, endpoints: [{method, path, the same sums}]}], next_seq, dropped}, busiest first. An endpoint is a method and a path without its query, its ids (digits, a UUID, 8 or more hex digits) as {id}. Times are of requests whose status was read, null when there is none: an undecrypted tunnel is counted, but its time is how long it stayed open. The filters are network_flows'; since sums only what came after that seq (next_seq - 1 of the last answer), dropped counts what left the 500-flow log unseen; min_requests leaves out endpoints with fewer Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "host": host, "method": method, "min_ms": min_ms, "min_requests": min_requests, "platform": platform, "process": process, "set": set, "since": since, "status": status}
+        params.update(extra)
+        return self.call("network_stats", {k: v for k, v in params.items() if v is not None})
 
     def network_har(self, *, device: str, path: str, bodies: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, reveal: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """Write the device's proxy log to path (absolute) as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true (which needs reveal: true, as network_flows' do) and credential headers and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too Platforms: Android, iOS."""
@@ -1742,15 +1778,21 @@ class Methods:
         params.update(extra)
         return self.call("notification_policy", {k: v for k, v in params.items() if v is not None})
 
-    def notifications(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
-        """Android's active notifications (#2471), as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, ongoing, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. Posting is `notification_post`; tapping, dismissing and clearing a notification, and iOS's Notification Center, are not here yet (#2471). Not on iOS Platforms: Android."""
-        params: Dict[str, Any] = {"device": device, "backend": backend, "bundle_id": bundle_id, "package": package, "platform": platform}
+    def notifications(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "bundle_id": bundle_id, "package": package, "platform": platform, "set": set}
         params.update(extra)
         return self.call("notifications", {k: v for k, v in params.items() if v is not None})
 
-    def notification_post(self, *, device: str, text: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, tag: Optional[str] = None, title: Optional[str] = None, **extra: Any) -> Any:
-        """Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. Posting needs the notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS Platforms: Android."""
-        params: Dict[str, Any] = {"device": device, "text": text, "backend": backend, "platform": platform, "tag": tag, "title": title}
+    def notification(self, *, action: Literal["find", "tap", "dismiss", "reply", "clear_all"], device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle_id: Optional[str] = None, button: Optional[str] = None, contains: Optional[str] = None, key: Optional[str] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, reply: Optional[str] = None, set: Optional[str] = None, text: Optional[str] = None, timeout_ms: Optional[int] = None, title: Optional[str] = None, **extra: Any) -> Any:
+        """Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find on Android opens nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"action": action, "device": device, "backend": backend, "bundle_id": bundle_id, "button": button, "contains": contains, "key": key, "package": package, "platform": platform, "reply": reply, "set": set, "text": text, "timeout_ms": timeout_ms, "title": title}
+        params.update(extra)
+        return self.call("notification", {k: v for k, v in params.items() if v is not None})
+
+    def notification_post(self, *, device: str, text: str, backend: Optional[Literal["auto", "native", "stock"]] = None, picture: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, tag: Optional[str] = None, title: Optional[str] = None, **extra: Any) -> Any:
+        """Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host (16 MiB at most), shown as the big picture and read back as `picture: true`. The shell command has no option for a channel (its posts are in `shell_cmd`) or for action buttons. Posting needs the notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "text": text, "backend": backend, "picture": picture, "platform": platform, "tag": tag, "title": title}
         params.update(extra)
         return self.call("notification_post", {k: v for k, v in params.items() if v is not None})
 
@@ -2119,6 +2161,7 @@ METHOD_NAMES = (
     "highlight",
     "settle",
     "profile",
+    "device_resources",
     "clone",
     "golden_ensure",
     "golden_list",
@@ -2150,6 +2193,10 @@ METHOD_NAMES = (
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    "trace_start",
+    "trace_stop",
+    "trace",
+    "traces",
     "screen",
     "safe_area",
     "screenshot",
@@ -2348,6 +2395,7 @@ METHOD_NAMES = (
     "network_breakpoints",
     "network_paused",
     "network_release",
+    "network_stats",
     "network_har",
     "network_replay",
     "network_inspect",
@@ -2358,6 +2406,7 @@ METHOD_NAMES = (
     "app_ops",
     "notification_policy",
     "notifications",
+    "notification",
     "notification_post",
     "app_compat",
     "fault_state",
