@@ -92,8 +92,7 @@ mod tests {
 
     fn guest(tag: &str, api: u32, keys: &str) -> (Adb, Scratch) {
         let dir = Scratch::short(&format!("sa-keys-{tag}"));
-        write_keystore_guest(&dir, api, keys);
-        (Adb::bound(dir.join("adb"), "emulator-5554".into()), dir)
+        (write_keystore_guest(&dir, api, keys), dir)
     }
 
     fn keys(dir: &Scratch) -> String {

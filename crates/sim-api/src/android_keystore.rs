@@ -30,9 +30,14 @@ const STOCK_ATTESTATION: &str = "unsupported: no stock tool exports an attestati
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    List { app: String },
+    List {
+        app: String,
+    },
     /// `alias`: the one key; None: all of them.
-    Reset { app: String, alias: Option<String> },
+    Reset {
+        app: String,
+        alias: Option<String>,
+    },
     Attestation,
 }
 
@@ -54,9 +59,11 @@ pub(crate) fn parse(p: &Value) -> Result<Action, String> {
         },
         "attestation" => {
             if str_param(p, "bundle_id").is_some() {
-                return Err("unsupported: the host can't export an attestation for an app: it names the app that made the key, so only that \
+                return Err(
+                    "unsupported: the host can't export an attestation for an app: it names the app that made the key, so only that \
                      app's own code can ask for one. Without `bundle_id` the chain is CtrlProxy's, for a temporary key"
-                    .into());
+                        .into(),
+                );
             }
             if str_param(p, "backend") == Some("stock") {
                 return Err(STOCK_ATTESTATION.into());
@@ -197,7 +204,7 @@ mod device_tests {
     /// what its greeting lists.
     fn exported(supported: &'static [&'static str], reply: Value) -> (Result<Value, String>, String) {
         let dir = Scratch::short("sa-attest");
-        write_keystore_guest(&dir, 36, "");
+        let adb = write_keystore_guest(&dir, 36, "");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let server = std::thread::spawn(move || {
@@ -213,7 +220,7 @@ mod device_tests {
                 ws.send(Message::text(reply.to_string())).expect("reply");
             }
         });
-        let answer = attestation(&Adb::bound(dir.join("adb"), "emulator-5554".into()), port);
+        let answer = attestation(&adb, port);
         server.join().expect("server");
         let log = std::fs::read_to_string(dir.join("log")).expect("log");
         assert!(log.trim_end().ends_with(&format!("forward --remove tcp:{port}")), "the forward is taken down: {log}");

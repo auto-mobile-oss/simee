@@ -82,9 +82,15 @@ mod tests {
     #[test]
     fn a_failed_listing_is_never_an_empty_one() {
         let says = |out: &str| Listing::parse(out).unwrap_err();
-        assert_eq!(says("35\nListKeys failed: Status(-8, EX_SERVICE_SPECIFIC): '6: '\n"), "ListKeys failed: Status(-8, EX_SERVICE_SPECIFIC): '6: '");
+        assert_eq!(
+            says("35\nListKeys failed: Status(-8, EX_SERVICE_SPECIFIC): '6: '\n"),
+            "ListKeys failed: Status(-8, EX_SERVICE_SPECIFIC): '6: '"
+        );
         assert_eq!(says("35\nsh: keystore_cli_v2: inaccessible or not found\n"), "sh: keystore_cli_v2: inaccessible or not found");
-        assert_eq!(says("stat: '/data/user/0/com.example': No such file or directory\n"), "stat: '/data/user/0/com.example': No such file or directory");
+        assert_eq!(
+            says("stat: '/data/user/0/com.example': No such file or directory\n"),
+            "stat: '/data/user/0/com.example': No such file or directory"
+        );
         assert_eq!(says(""), "no output");
     }
 

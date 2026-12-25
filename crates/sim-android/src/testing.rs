@@ -3511,15 +3511,16 @@ esac
 /// Writes `dir/adb`, a guest at API level `api` whose apps' keystore holds the entries of `keys`
 /// (one a line; the file `keys`). `com.example.app` is debuggable; `com.example.release` isn't and
 /// needs the file `rooted`. `log` has each shell line and every other call's arguments (which do nothing), `uid` the last uid `su` took, and the entry
-/// the file `sticky` names is never deleted.
+/// the file `sticky` names is never deleted. Returns an adb bound to it.
 #[cfg(unix)]
-pub fn write_keystore_guest(dir: &std::path::Path, api: u32, keys: &str) {
+pub fn write_keystore_guest(dir: &std::path::Path, api: u32, keys: &str) -> crate::apps::Adb {
     write_script(&dir.join("adb"), KEYSTORE_GUEST);
     for tool in ["run-as", "su", "id", "stat", "getprop", "keystore_cli_v2"] {
         std::os::unix::fs::symlink("adb", dir.join(tool)).expect("link");
     }
     std::fs::write(dir.join("api"), format!("{api}\n")).expect("api");
     std::fs::write(dir.join("keys"), keys).expect("keys");
+    crate::apps::Adb::bound(dir.join("adb"), "emulator-5554".into())
 }
 
 const COMPOSE_START: &str =
