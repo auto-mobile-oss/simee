@@ -23,8 +23,9 @@ name: x86 bench
 # `x86-bench`, which also has each boot's log and the whole profile.
 #
 # Compare columns of one run only: runners have different CPUs. Times count from the start of `emu`; zygote is when
-# ZygoteInit starts, what Android calls boot_progress_start. Every boot starts from the same disk. The profile and the counts are boots of their own, and the counts a build of its own
-# (`.github/x86-bench.py` puts the counters in), so no timed boot pays for them.
+# ZygoteInit starts, what Android calls boot_progress_start. Every boot starts from the same disk. The profile and the
+# counts are boots of their own, and the counts a build of its own (`.github/x86-bench.py` puts the counters in), so no
+# timed boot pays for them. A run with two refs takes about 20 minutes, one with three about 30.
 #
 # This lane's branch only, never for main.
 on:
