@@ -8,7 +8,8 @@ is declaration order and message/type keys are sorted by serial name.
 Regenerate from the repository root:
 
 ```sh
-cd android && AUTOMOBILE_FIXTURE_OUT_DIR=$PWD/../test/fixtures/android-contract ./gradlew :protocol:test --tests '*WireContractFixtureTest*'
+bazel test --config=android //ondevice/android/protocol:tests --strategy=TestRunner=local \
+  --test_env=AUTOMOBILE_FIXTURE_OUT_DIR="$PWD/ondevice/test/fixtures/android-contract" --test_filter='.*WireContractFixtureTest.*'
 ```
 
 Without the environment variable, the Kotlin test asserts byte equality against the
@@ -26,5 +27,5 @@ compared.
 (configured like the device's `responseJson`) in `ResponseContractFixtureTest`, for the
 behavioural contract `test/contracts/AndroidCtrlProxyContract.ts`. Timestamps are fixed and
 `requestId` is a placeholder the replaying socket substitutes. Regenerate with the same command
-as above, using `--tests '*ResponseContractFixtureTest*'`; without the environment variable the
+as above, using `--test_filter='.*ResponseContractFixtureTest.*'`; without the environment variable the
 test fails on drift.
