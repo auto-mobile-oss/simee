@@ -181,6 +181,19 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 "exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, with write tags
 that nobody has to take away: no block is made from it, so the cache isn't asked.
 
+### Repeated string instructions
+
+`rep movs`, `rep stos`, `repe cmps`, `repne scas` with 64-bit addresses run in two stubs, a page's piece at a time, on what the first-level
+TLB has. The host's own instruction does each piece, so its element size, overlaps and flags are right without more code. rcx, rsi and rdi
+move with each piece. DF, an element across a page's end and a request leave the rest to the interpreter; a TLB miss comes back to the
+block, which calls the miss stub and tries again, twice at most. A comparison's flags change only when it is done: until then a fault or an
+exit has the ones from before it, as the interpreter does.
+
+ART compares strings with `jecxz` and `repe cmpsb`: 11.2 of the 12.2 million times that a load of Java maps, sorting and trees left its
+blocks for the interpreter were those two, most with 1 to 7 bytes (counted, API 36). Measured on one hosted runner (EPYC 9V45, 3 rounds,
+medians; QEMU without KVM, then the translator before and after): `repe cmpsw` of 16 characters 50, 788 and 20 ns;
+sorting strings in Java 20, 83 and 48 ms; its maps 16, 32 and 30 ms, where the spread hides the difference.
+
 ### Processes, kernel and user
 
 - **The kernel's table and each process's are separate**, and the generator knows which to use: user code has only user pages, and

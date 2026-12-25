@@ -197,6 +197,9 @@ fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
     let m = mirror("noqemu");
     let out = Command::new(env!("CARGO_BIN_EXE_emu"))
         .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"])
+        // Asks for QEMU whether or not this host has a usable KVM, which needs none.
+        .args(["-accel", "off"])
+        .env_remove("EMU_X86_BOARD")
         .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
         .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
         // A QEMU that doesn't exist: nothing usable on the host, so the fetch is tried.
@@ -213,9 +216,8 @@ fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
     }
     assert!(out.status.success(), "provisioning goes on:\n{stdout}{stderr}");
     assert!(stdout.contains("created TV"), "{stdout}");
-    assert!(
-        stderr.contains("QEMU wasn't installed") && stderr.contains("emu -provision 34") && stderr.contains("scripts/qemu-build.sh"),
-        "{stderr}"
-    );
+    for want in ["QEMU wasn't installed", "emu -provision 34", "-accel off", "scripts/qemu-build.sh"] {
+        assert!(stderr.contains(want), "{want} missing from {stderr}");
+    }
     assert_eq!(m.ok(&["-list-avds"]).trim(), "TV");
 }

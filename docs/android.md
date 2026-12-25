@@ -8,7 +8,8 @@ paths are this repository's. How it fits the combined project: [architecture.md]
 which Android form factors work: [form-factors.md](form-factors.md).
 
 simee is an Android emulator written from scratch in Rust for Apple silicon. It boots the SDK's
-unmodified arm64 system images on Hypervisor.framework and presents the same board, ports and
+unmodified arm64 system images on Hypervisor.framework (and its x86_64 images on x86_64 Linux, on
+KVM or in [software mode](#software-mode-linux-without-kvm)) and presents the same board, ports and
 control surfaces as the official emulator, so existing tooling (`adb`, `adb emu`, test
 harnesses such as [AutoMobile](https://github.com/kaeawc/auto-mobile)) can drive it unchanged.
 The goals are to be able to run in the official emulator's place, to be measurably faster, and
@@ -130,8 +131,8 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 The Boot-changing row is an error by default (exit 1 and `refusing stock flags that change what boots`, naming each flag and `-simee-lenient-flags`); with `-simee-lenient-flags` it is a warning. `-strict-flags` turns the Harmless, Unsupported and Boot-changing rows into errors (exit 1, all offenders named), lenient or not. The
 gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`: `streamAudio`,
 `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`); every other
-method answers UNIMPLEMENTED. On x86_64 Linux only emu's own board (`EMU_X86_BOARD=native`) serves
-it; the QEMU board says it doesn't (#5050).
+method answers UNIMPLEMENTED. On x86_64 Linux emu's own board, the one KVM hosts run, serves it; a
+guest in QEMU (no KVM, `-accel off` or `EMU_X86_BOARD=qemu`) has no gRPC, and emu says so (#5050).
 
 `-report-console` and `-quit-after-boot` (#3594) follow stock 37.2.13 as measured on API 36 AVDs:
 the report is the bare decimal port (no newline) sent before the guest starts, with stock's error
@@ -147,8 +148,9 @@ Where emu differs from stock on purpose:
 - The report's options must be spelled in full (`server`, `ipv6`, `max=<n>`); stock also accepts
   a prefix of each.
 - A TCP port above 65535 is refused; stock truncates it to 16 bits.
-- Software mode ignores `-quit-after-boot` with a warning (its guest has no boot-completed event to
-  emu yet), and `-strict-flags` refuses it there so a CI run can't boot a guest that never exits.
+- A guest in QEMU (x86_64 Linux without KVM, `-accel off` or `EMU_X86_BOARD=qemu`) ignores
+  `-quit-after-boot` with a warning, and `-strict-flags` refuses it there so a CI run can't boot a
+  guest that never exits.
 
 A `unix:<path>,server` report removes the socket file it bound once it has served (or its accept
 failed), so the same command can run again.
@@ -258,6 +260,17 @@ one fixed answer for what it switches:
 - `Wifi`: older images' `virt_wifi`, which emu doesn't offer.
 
 ## Linux hosts with KVM
+
+**x86_64.** `emu` boots x86_64 images to a drawn launcher on its own x86 board, in one process and
+with no QEMU (#4791, #4826). The steps are in [install.md](install.md#linux-android-with-kvm), the
+board in [design/x86-machine-model.md](design/x86-machine-model.md), and what it shares with software
+mode (images, renderer, display profile) in [that section](#software-mode-linux-without-kvm). It
+needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and Linux 5.16 for the
+[guest clock](#guest-clock). CI boots API 36 on it on GitHub's runners. Not there yet: folding
+postures, `-balloon` and stdin for `-shell`. Its boot time and memory haven't been measured on a quiet
+host ([owed](benchmarks-pending.md)).
+
+**arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
 
 `emu` also runs the stock board on arm64 Linux under KVM
 ([#54](https://github.com/auto-mobile-oss/simee/issues/54)). The same arm64 system images, board and GIC
@@ -886,7 +899,7 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. `SIMEE_SDK_CACHE` names a directory of archives keyed by sha1 shared by several hosts (docs/farm-android.md "One download cache"). An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too: on x86_64 `-provision` installs Google's renderer and simee's over it (software mode renders with
+works on Linux too: on x86_64 `-provision` installs Google's renderer and simee's over it (both x86 boards render with
 that; 267 MB on disk from a 350 MB archive, 37.3.10), and on arm64, which Google has none for, the
 fork's with its lavapipe. Hosts that render no guests skip it; `-provision-renderer` installs it
 anyway.
@@ -977,7 +990,7 @@ so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
 which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
 `libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-9`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-10`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1024,8 +1037,8 @@ above 2 GB slows cold boots down.
 
 In progress ([#55](https://github.com/auto-mobile-oss/simee/issues/55)). Cloud and CI workers often have no
 `/dev/kvm` and no GPU, so every guest instruction has to be translated in software and every
-frame drawn on the CPU. On an x86_64 Linux host, `emu -avd NAME` boots an AVD made from an
-x86_64 image this way. The console port, adb, `display.sock` (screenshots and input) and `emu
+frame drawn on the CPU. On an x86_64 Linux host without KVM, `emu -avd NAME` boots an AVD made from an
+x86_64 image this way, its CPU in QEMU. The console port, adb, `display.sock` (screenshots and input) and `emu
 kill` work as on a Mac. What follows records what was decided and why. The numbers are in
 [benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm).
 
@@ -1056,15 +1069,17 @@ this no boot logged one, first boots included, and Settings scrolled ([run](http
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
 emu -provision-renderer
-emu -accel-check    # which QEMU would run the guest and on what (KVM or TCG), or what's missing
-EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone   # QEMU 11.1 or newer; without it, PATH's
+emu -accel-check    # what would run the guest (simee's own board on KVM, or QEMU's TCG), or what's missing
 emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM or fail)
+EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone -accel off   # QEMU 11.1 or newer; without it, PATH's
 ```
 
-`EMU_X86_BOARD=native emu -avd phone` runs the guest on simee's own x86 board on KVM instead, with
-no QEMU: the devices and the renderer are in emu's process (`emu_vmm::x86::android`, #4791). A host
-without a usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an
-API 36 image this way.
+Where `/dev/kvm` is usable the guest runs on simee's own x86 board, with no QEMU: the devices and
+the renderer are in emu's process (`emu_vmm::x86::android`, #4791). `linux-x86-boot.yml` boots an API
+36 image this way on every change to the board. `EMU_X86_BOARD=native` insists on that board, so a
+host without KVM is refused instead of moved to QEMU. `EMU_X86_BOARD=qemu` keeps the guest in QEMU
+on KVM, for one release (#4826). So QEMU is needed on a host without KVM, with `-accel off` and with
+`EMU_X86_BOARD=qemu`, and `emu -provision` fetches one only then; the QEMU parts below are about those.
 
 x86_64 has no 16 KB pages, so Google's x86_64 `google_apis_ps16k` images run a 4 KB kernel that emulates them
 (`page_shift=14` in the image's `kernel_cmdline.txt`). `mmap` there asks for whole 16 KB pages, and virtio-gpu
@@ -1084,36 +1099,38 @@ and builds `qemu-system-x86_64` for software mode, under `~/.cache/simee/qemu`:
 export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --no-patches for the stock release
 ```
 
-- **KVM when the host has it.** emu probes KVM the way QEMU will use it: `/dev/kvm` opens with
-  what QEMU needs (`emu_kvm::open`, whose error says how to fix a missing or denied device), it
-  creates a VM (which fails with EBUSY on kernels before 6.12 while VirtualBox or VMware holds
-  VT-x), and the QEMU's `-accel help` lists `kvm` (a QEMU built with `--disable-kvm` doesn't).
-  Then QEMU runs the guest with `-accel kvm -cpu host` and keeps everything else: the board,
-  emu's devices over vhost-user and vfio-user, the shared memfd RAM. Otherwise the guest runs on
+- **KVM when the host has it.** emu probes it first: `/dev/kvm` opens with what a guest needs
+  (`emu_kvm::open`, whose error says how to fix a missing or denied device), and it creates a VM
+  (which fails with EBUSY on kernels before 6.12 while VirtualBox or VMware holds VT-x). With
+  `EMU_X86_BOARD=qemu` the QEMU's `-accel help` must list `kvm` too (one built with `--disable-kvm`
+  doesn't); QEMU then runs the guest with `-accel kvm -cpu host` and keeps everything else: the board,
+  emu's devices over vhost-user and vfio-user, the shared memfd RAM. Without KVM the guest runs on
   TCG, and `-verbose` and `-accel-check` say why. `-accel` and `-no-accel` mean what they mean to
   stock: `auto` by default, `on` is KVM or fail, `off` is TCG.
-- **Retry on TCG.** In `auto`, a QEMU that still fails on KVM is started once more on TCG, with
+- **Retry on TCG.** With `EMU_X86_BOARD=qemu`, in `auto`, a QEMU that still fails on KVM is started once more on TCG, with
   a one-line notice, on the devices already served (their accept loops take the new
   connection). It retries only a failure that is KVM's: QEMU's stderr named KVM or the
   accelerator, or QEMU died silently before the guest wrote to its console; and only within
   10 s of starting, as a backstop (`soft::retry_on_tcg`). Any other failure is reported as is.
 - **CI on GitHub's KVM.** GitHub's x86_64 hosted runners expose `/dev/kvm` as root:kvm 0660;
-  `.github/actions/enable-kvm` opens it to the runner user. The `Software mode` workflow boots
-  once on KVM and once with `-accel off`. The KVM leg then runs `scripts/bench/android-boot.sh`
+  `.github/actions/enable-kvm` opens it to the runner user. `linux-x86-boot.yml` boots simee's own board
+  there. The `Software mode` workflow is QEMU's: it boots once on KVM (`EMU_X86_BOARD=qemu`) and once
+  with `-accel off`. Its KVM leg then runs `scripts/bench/android-boot.sh`
   against the stock emulator, a pinned release checked against its SHA-256 in an SDK of its own,
   on the same runner: one round on a pull request, three on main or a manual run
-  ([benchmarks](benchmarks.md#android-software-mode-on-kvm-githubs-x86_64-runner)). GitHub's
+  (the published run, 2026-11-27, is the QEMU board's:
+  [benchmarks](benchmarks.md#android-software-mode-on-kvm-githubs-x86_64-runner)). GitHub's
   arm64 hosted runners have no `/dev/kvm` (probed in #56), so the arm64 KVM backend can't run
   natively there.
 
-- **Host:** x86_64 Linux with QEMU 11.1 or newer and the Linux renderer
+- **Host:** x86_64 Linux without KVM, with QEMU 11.1 or newer and the Linux renderer
   (`emu -provision-renderer`); no GPU. The smallest host it has run on is 4 cores and 3.8 GiB (a
   3.3 GiB cgroup limit), with a 1.5 GB guest (emu and QEMU at 2.3 GB PSS on SwiftShader; lavapipe needs more); the research host had 8 GiB.
   QEMU's peak RSS is about 3 GB for a 2 GB guest, and emu's about 0.25 GB (measured under TCG).
 - **What runs where:** `emu_vmm::soft` builds QEMU's command line for stock's x86 board, serves
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
-  reason, since software mode has only the x86 board.
+  reason, on KVM too: an x86_64 host has only x86 boards.
 - **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists
   `GuestAngle`. Older ones draw with the host's GL, which this board runs the renderer without, so
   `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen). Video
@@ -1178,16 +1195,16 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   lowers the swiping cost and frame times, and the profile gets about a tenth less idle CPU and
   about 17% less swiping CPU, with no more frames and no faster boot or less memory. It is
   a created AVD stays 720x1280 at 60 Hz because apps see the smaller, slower display. **A
-  headless software-mode boot defaults to it** (#1655): with `-no-window`, `CI` set in the
+  headless boot on x86_64 Linux defaults to it** (#1655): with `-no-window`, `CI` set in the
   environment, or no `DISPLAY`/`WAYLAND_DISPLAY`, `emu -avd NAME` boots the guest at 540x960 and
   30 Hz for that boot only and prints which display it chose (`emu: display profile
-  software-lite (...): headless software mode by default (-no-window); -profile full keeps the
+  software-lite (...): the default for a headless boot on x86_64 Linux (-no-window); -profile full keeps the
   AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
   forces the profile on a phone's boot with a window (a TV, watch or other form factor keeps its
   screen and the banner says why), and an AVD that sets its own `hw.lcd.vsync` keeps
   its refresh rate, and one whose screen isn't the created 720x1280@320, or was given by `-create-avd -lcd` (recorded as `simee.lcd.chosen=yes`, even at 720x1280@320), keeps its screen. Only
-  phone images are shrunk. Only software mode reads `-profile` at boot: a boot on the hypervisor
-  (Apple silicon, arm64 Linux) gives the guest the AVD's own display, accepts `-profile full` and
+  phone images are shrunk. x86_64 Linux reads `-profile` at boot, with KVM or without, and has the same
+  headless default on both; a boot on Apple silicon or arm64 Linux gives the guest the AVD's own display, accepts `-profile full` and
   refuses `-profile software-lite` with what to do instead (#1681). The AVD's files are not touched, so an existing AVD boots at the
   smaller size over user data settled at its own (the guest re-lays out its density; boot a fresh
   AVD from `-create-avd -profile software-lite` for a settled golden). It applies to phone images only (the other form factors have screens of their own and are refused),
@@ -1289,7 +1306,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   into a boot (a SIGSEGV inside `libvulkan_lvp.so` under `RenderThread::main`, every lavapipe
   boot); SwiftShader ran without one and booted faster.
 
-When the host has KVM, software mode runs the guest on it (above); TCG is the fallback.
+When the host has KVM, none of this runs: the guest is on simee's own x86 board (above).
 
 ## Container backend (Linux with binder and no KVM)
 
@@ -1914,8 +1931,8 @@ stacks (`sim_core::profile::raw`) go to `<avd>/simee/profile-<pid>-<n>.samples`;
 stacks and a Perfetto trace beside them. Each `profile start` keeps the newest 5 sessions there
 (`sim_core::profile::files::KEEP_SESSIONS`, its own included) and removes the older sessions'
 `.samples`, `.folded`, `.perfetto-trace` and `.tmp` files; nothing else in the directory is
-touched. Hypervisor.framework only: KVM and software mode answer
-`KO: no vCPU sampler here`. Design and what is left: [research/vm-profiler.md](research/vm-profiler.md);
+touched. It works on Hypervisor.framework and on simee's own x86 board on KVM (#4825). arm64 KVM and
+guests in QEMU have no vCPU sampler, and `profile start` answers `KO` there. Design and what is left: [research/vm-profiler.md](research/vm-profiler.md);
 the evidence for kicking rather than sampling at exits is in "Performance notes" below.
 
 ## Guest clock
@@ -1928,7 +1945,7 @@ command for it): `clock status`, `clock freeze`, `clock resume`, `clock step <du
 `clock vtimer` (#1043) answers `offset_ticks=<n> cntfrq_hz=<n> timebase=<numer>/<denom>`
 (`sim_core::clock::Vtimer`): the counter offset the vCPUs run with (`host_ticks = CNTVCT +
 offset_ticks`), which a `clock` change moves, so it is asked for rather than written to the
-running-instance file. Unbound (KVM, software mode) it is a `KO`: a recording there maps the
+running-instance file. On KVM (either architecture) and in software mode it is a `KO`: a recording there maps the
 guest's stamps by its adb pair alone.
 The adb pair itself needs root (the kernel's timer list, read through `su 0`): on `user` and
 Play Store images it can't be read, a recording says `error: guest clock` and
@@ -2312,6 +2329,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   4. *Teardown.* A stop takes 0.2–0.6 s; releasing the userdata disk took 0.3 s once (its
      worker's last writes). `-verbose` prints every teardown step over 250 ms, and a stop that
      overruns 5 s says which step it was waiting for and prints the exit counts before exiting.
+     That limit is a signal's. Any other stop (console `kill`, `-quit-after-boot`, the guest's
+     power-off, reset or fault) gives each step 10 s, then does the same and exits 1 (#5170). A
+     disk's release, which writes out what the guest wrote, has no limit there and comes before
+     the other devices'; nor do emu's own last writes once the machine is down.
      Once the machine is down, emu flushes stdout, stderr and `console.log`, drops the
      running-instance advertisement and the display socket, then calls `_exit` with the same code
      (#829): the renderer's C++ static destructors no longer run beside threads the guest started
@@ -2747,6 +2768,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   boot `adb get-state` says `device` 113 ms after init starts adbd instead of 210 ms (medians of
   nine boots each, polled every 50 ms, M3 Max under other load, 2026-12-25). `sys.boot_completed`
   doesn't move (#3933).
+  A guest can also take the first request and never answer it: emu sends it as soon as the guest turns its vsock device on.
+  API 34's kernel (6.1) lost it in 9 of 13 boots on KVM, API 31's (5.10) and 36's (6.6) in none of 26, and adb then said
+  `offline` until `adb reconnect offline`. So a request that isn't answered within 250 ms is made again (then after 500 ms,
+  and so on up to 8 s).
 - **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
