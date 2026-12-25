@@ -767,6 +767,9 @@ impl Port<'_> {
                     // or a node action is never sent twice).
                     // The wait after a pair that is retried comes after the last pair sent (`plan_run_pair.rs`).
                     "wait_settled" => method == "tap" && !after && self.pair.is_none(),
+                    // `ensure_checked` reads the toggle after its tap; a second tap would flip it back,
+                    // and `tap` refuses the two together (#5109).
+                    "retry_if_no_change" if args.contains_key("ensure_checked") => false,
                     _ => method == "tap" && !in_sequence,
                 };
                 if wanted {
