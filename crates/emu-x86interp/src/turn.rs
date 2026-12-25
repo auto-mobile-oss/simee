@@ -46,8 +46,8 @@ const ACCESS: u8 = 3;
 ///
 /// A trap after `mov ss` or `pop ss` waits for the next instruction (SDM 7.8.3). When the load of SS met a
 /// data breakpoint, this turn runs that instruction too: nothing may come between the two. After an `int n`
-/// the #DB comes before the handler's first instruction, as on a Xeon 6973P-C and 8573C. If the instruction faults,
-/// the breakpoint is lost.
+/// the #DB comes before the handler's first instruction, as on a Xeon 6973P-C and 8573C. If the instruction faults
+/// or is an INT1, the breakpoint is lost (a Xeon 6975P-C has it in DR6 after an INT1; an 8370C and EPYCs don't).
 ///
 /// It never answers [`Step::Unsupported`]: that is [`Stop::Unsupported`] here, as from [`deliver`].
 pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step, Stop> {
@@ -80,7 +80,11 @@ pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step
         }
         // The handler's flags have TF off, and nothing is owed for the way there (SDM 20.3.1.4) but what was held before.
         let entered = matches!(op, Op::Int | Op::Int1 | Op::Int3) || op == Op::Into && before & rflags::OF != 0;
-        let hits = if entered { held } else { held | hits };
+        let hits = match op {
+            Op::Int1 => 0,
+            _ if entered => held,
+            _ => held | hits,
+        };
         let single = match op {
             _ if entered => false,
             // These two go by the flags they load: a kernel whose FMASK has TF isn't stepped into.

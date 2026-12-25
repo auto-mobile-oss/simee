@@ -222,10 +222,13 @@ fn a_load_of_ss_holds_traps_and_interrupts_for_one_instruction() {
     turns(&mut s, &mut ram, &[0x8e, 0x13, 0xcc], 1);
     assert_eq!(trapped(&s, &ram), Some((handler(3), 1)));
     assert_eq!(ram.peek(ram.peek(s.gpr[4] + 24, 8), 8), CODE + 3);
-    // Not after a ud2.
-    let (mut s, mut ram) = start;
+    // Not after a ud2 or an int1.
+    let (mut s, mut ram) = start.clone();
     turns(&mut s, &mut ram, &[0x8e, 0x13, 0x0f, 0x0b], 1);
     assert_eq!((s.rip, s.dr[6] & 0xf), (handler(6), 0));
+    let (mut s, mut ram) = start;
+    turns(&mut s, &mut ram, &[0x8e, 0x13, 0xf1], 1);
+    assert_eq!(trapped(&s, &ram), Some((CODE + 3, 0)));
 }
 
 #[test]
