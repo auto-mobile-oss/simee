@@ -78,6 +78,7 @@ pub const CODES: &[Code] = &[
     row("bad_request", Class::Request, false, true, "the request line or its parameters are invalid"),
     row("unknown_method", Class::Request, false, true, "no method has that name"),
     row("device_not_found", Class::Request, false, true, "no device matches the name or UDID"),
+    row("stale", Class::Request, false, true, "the node, window or frame the call names is gone or changed; observe again"),
     row("invalid_requirement", Class::Request, false, true, "a broker requirement is invalid"),
     row("unsupported", Class::Unsupported, false, true, "this platform, form factor, OS version or backend can't do it"),
     row("unsupported_hardware", Class::Unsupported, false, true, "no device the host can run matches the requirement"),
@@ -101,6 +102,7 @@ pub const CODES: &[Code] = &[
     row("missing_runtime", Class::Host, false, true, "a runtime, SDK component or tool the call needs is missing"),
     row("tool_missing", Class::Host, false, true, "a host tool (adb, simctl, ffmpeg) isn't installed"),
     row("host_resource", Class::Host, true, true, "the host is out of disk, memory or ports, or has no hypervisor"),
+    row("app_not_installed", Class::App, false, true, "the app isn't installed on the device"),
     row("app_install_failed", Class::App, false, true, "installing the app failed"),
     row("app_launch_failed", Class::App, true, true, "launching the app failed"),
     row("app_crashed", Class::App, false, true, "the app under test crashed"),
@@ -135,6 +137,30 @@ pub fn lookup(code: &str) -> Option<&'static Code> {
     CODES.iter().find(|c| c.code == code)
 }
 
+/// How a message (lowercased) that refuses the request itself reads, checked before [`PHRASES`]: such
+/// a message quotes parameter names and what the caller wrote, which can hold any phrase
+/// (`timeout_s` in the list of the parameters a method takes, #4845).
+fn request_mistake(lower: &str) -> bool {
+    let missing = lower.starts_with("missing ") && (lower.contains(" parameter `") || lower.starts_with("missing parameter"));
+    let unknown = lower.starts_with("unknown ") && lower.contains('`') && !lower.starts_with("unknown method");
+    missing
+        || unknown
+        || lower.contains(" has no parameter ")
+        || lower.contains("missing field `")
+        || lower.starts_with("nothing is held as ")
+        || (lower.starts_with('`') && lower.contains("` must be "))
+}
+
+/// Whether a message (lowercased) says an app is not on the device, not that a host tool is missing:
+/// a bundle id or package (two dots or more, or one in backquotes) is what isn't installed.
+fn app_missing(lower: &str) -> bool {
+    let Some(at) = ["isn't installed", "is not installed"].iter().filter_map(|p| lower.find(p)).min() else { return false };
+    let name = lower[..at].trim_end().rsplit(char::is_whitespace).next().unwrap_or_default();
+    let bare = name.trim_matches('`');
+    let id = !bare.is_empty() && bare.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    id && bare.contains('.') && (bare.matches('.').count() >= 2 || name.starts_with('`'))
+}
+
 /// Phrases (lowercased) and the code they name, first match wins.
 const PHRASES: &[(&str, &str)] = &[
     ("unknown method", "unknown_method"),
@@ -153,6 +179,9 @@ const PHRASES: &[(&str, &str)] = &[
     ("not booted", "device_not_booted"),
     ("not supported", "unsupported"),
     ("unsupported", "unsupported"),
+    ("isn't supported", "unsupported"),
+    ("no touch screen", "unsupported"),
+    ("button doesn't exist on", "unsupported"),
     ("install failed", "app_install_failed"),
     ("failed to install", "app_install_failed"),
     ("install_failed", "app_install_failed"),
@@ -161,9 +190,12 @@ const PHRASES: &[(&str, &str)] = &[
     ("crashed", "app_crashed"),
     ("timed out", "timeout"),
     ("timeout", "timeout"),
+    ("admission hold", "host_hold"),
+    ("admission backoff", "host_backoff"),
     ("no space left", "host_resource"),
     ("command not found", "tool_missing"),
     ("not installed", "tool_missing"),
+    ("isn't installed", "tool_missing"),
     ("missing ", "missing_runtime"),
     ("requires ", "bad_request"),
     ("must be", "bad_request"),
@@ -180,6 +212,12 @@ pub fn classify(message: &str) -> ErrorDetail {
         .and_then(lookup)
         .or_else(|| {
             let lower = message.to_ascii_lowercase();
+            if request_mistake(&lower) {
+                return lookup("bad_request");
+            }
+            if app_missing(&lower) {
+                return lookup("app_not_installed");
+            }
             PHRASES.iter().find(|(p, _)| lower.contains(p)).and_then(|(_, c)| lookup(c))
         })
         .unwrap_or_else(|| lookup("failed").expect("the table has `failed`"));
@@ -276,9 +314,40 @@ mod tests {
             ("adb: install failed: INSTALL_FAILED_OLDER_SDK", "app_install_failed"),
             ("wait_idle timed out after 5000 ms", "timeout"),
             ("not supported on iOS", "unsupported"),
+            ("`tap` isn't supported on Apple TV, which has no touch screen: use `button`", "unsupported"),
+            ("tv has no touch screen (hw.screen=no-touch); use button up|down|left|right|select", "unsupported"),
+            ("the back button doesn't exist on an Apple phone", "unsupported"),
         ] {
             assert_eq!(classify(text).code, code, "{text}");
         }
+    }
+
+    /// The messages of #4845, as the methods write them.
+    #[test]
+    fn a_mistake_in_the_request_is_never_a_timeout_or_a_missing_runtime() {
+        for (text, code) in [
+            ("`exec` has no parameter `argv` (did you mean `args`?); it takes args, device, timeout_s. Nothing was done.", "bad_request"),
+            ("nothing is held as `nope`: it was released, or timed out", "bad_request"),
+            ("missing string parameter `from`", "bad_request"),
+            ("missing number parameter `y`", "bad_request"),
+            ("shapes: missing field `type`", "bad_request"),
+            ("unknown preset `timeout`", "bad_request"),
+            ("unknown export format `x` (known: json)", "bad_request"),
+            ("`timeout_ms` must be a whole number, not \"banana\"", "bad_request"),
+            ("`com.nope` isn't installed on this device: `apps` lists the bundle ids that are", "app_not_installed"),
+            ("com.example.gone isn't installed", "app_not_installed"),
+            ("`com.nope` is not installed on this device: no bundle container and no system app with that ID", "app_not_installed"),
+            ("ffmpeg isn't installed (none on PATH)", "tool_missing"),
+            ("xcodes isn't installed (brew install xcodes)", "tool_missing"),
+            ("admission hold: ceiling: 1 devices run and the farm's ceiling is 1", "host_hold"),
+            ("admission backoff: memory", "host_backoff"),
+            ("stale: the window is gone; observe again", "stale"),
+            ("missing system image system-images;android-36;google_apis;arm64-v8a", "missing_runtime"),
+        ] {
+            assert_eq!(classify(text).code, code, "{text}");
+        }
+        assert!(classify("admission hold: memory").retryable);
+        assert!(!classify("`exec` has no parameter `argv`; it takes timeout_s. Nothing was done.").retryable);
     }
 
     #[test]

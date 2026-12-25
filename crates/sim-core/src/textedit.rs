@@ -321,6 +321,22 @@ pub fn focused_text(answer: &str) -> Result<String, String> {
     focused_text_with_hint(dump, ime_hint(ime).as_deref())
 }
 
+/// The focused field's text in an observe frame of Android's reader, for [`clear_rest`]: `None` with no
+/// focused node in it. An empty field showing its hint is empty; a password field is an error, as
+/// in [`focused_text_with_hint`].
+pub fn focused_text_in(frame: &crate::a11y::wire::ObserveFrame) -> Option<Result<String, String>> {
+    let focus = frame.focus.as_ref()?;
+    let root = frame.windows.iter().find(|w| w.id == focus.window)?.root.as_ref()?;
+    let node = root.walk().into_iter().find(|n| n.key == focus.node)?;
+    let flagged = |name: &str| node.native.get("flags").and_then(|f| f.as_array()).is_some_and(|f| f.iter().any(|f| f == name));
+    if flagged("password") {
+        return Some(Err("the focused field is a password field, whose text reads masked".into()));
+    }
+    let text = node.native.get("text").and_then(|t| t.as_str()).unwrap_or_default();
+    let hint = flagged("showing_hint") || node.hint.as_deref().is_some_and(|h| !h.is_empty() && h == text);
+    Some(Ok(if hint { String::new() } else { text.to_owned() }))
+}
+
 /// The served field's hint in `dumpsys input_method` (its `mCurrentTextBoxAttribute`'s
 /// `hintText`), `None` with no served field or no hint.
 pub fn ime_hint(ime: &str) -> Option<String> {
@@ -977,6 +993,30 @@ mod tests {
         // With no editable node focused, the deepest focused one.
         let nested = r#"<node index="0" text="outer" class="android.widget.FrameLayout" focused="true"><node index="0" text="inner" class="android.view.View" focused="true" /></node>"#;
         assert_eq!(focused_text(&dump(&[nested.to_owned()])), Ok("inner".into()));
+    }
+
+    /// The reader's own frame says what the focused field holds (#4865).
+    #[test]
+    fn the_focused_field_is_read_from_the_readers_frame() {
+        use crate::a11y::wire::ObserveFrame;
+        let frame = |text: &str, hint: Option<&str>, flags: &[&str]| {
+            let field = serde_json::json!({"key": "f", "role": "text_field", "hint": hint, "native": {"text": text, "flags": flags}});
+            ObserveFrame::from_value(&serde_json::json!({
+                "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": 1, "captured_ns": 0,
+                "device_uptime_ms": 0, "source": "uiautomation", "read_ms": 0, "displays": [], "focus": {"window": 3, "node": "f"},
+                "windows": [{"id": 3, "kind": "app", "pid": 1, "app": "a", "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "display": 0,
+                    "layer": 1, "active": true, "focused": true, "title": null, "pip": false, "hash": "0",
+                    "root": {"key": "r", "role": "group", "children": [field]}}]
+            }))
+            .expect("frame")
+        };
+        assert_eq!(focused_text_in(&frame("hello", Some("Email"), &["editable"])), Some(Ok("hello".into())));
+        assert_eq!(focused_text_in(&frame("Email", Some("Email"), &[])), Some(Ok(String::new())));
+        assert_eq!(focused_text_in(&frame("Your email", None, &["showing_hint"])), Some(Ok(String::new())));
+        assert!(focused_text_in(&frame("•••", None, &["password"])).expect("a field").is_err());
+        let mut none = frame("x", None, &[]);
+        none.focus = None;
+        assert_eq!(focused_text_in(&none), None);
     }
 
     #[test]

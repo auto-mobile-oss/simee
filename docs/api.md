@@ -286,6 +286,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `apps` (`type`, `search`) | simee's guest agent (API 30+): the package service's packages and launcher activities, and each name from its APK's resources in the device's language | one `adb shell` of `pm list packages`, `cmd package query-activities` and `dumpsys package packages`; no shell command prints a name, so `label` is null | CoreSimulator's app records and each bundle's `Info.plist` | `xcrun simctl listapps` and the same `Info.plist` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
+| `media_session` | `dumpsys media_session` and `cmd media_session dispatch` over simee's own adb client (no `adb` binary; devices simee's emu runs) | the same through `adb shell` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
 | `system` | simee's guest agent: the settings calls and `cmd notification set_dnd`, as shell (API 30+) | `adb shell settings`, `cmd notification set_dnd` | n/a | n/a |
 | `clock` | simee's guest agent, `cmd alarm set-time` and the reads (API 30+); emu's console `clock` is guest timer rate, not wall time | `adb shell date`, `cmd alarm set-time` | n/a | n/a |
@@ -414,6 +415,7 @@ that can name its failure better starts its text with the code. The table:
 | `bad_request` | request | no | yes | the request line or its parameters are invalid |
 | `unknown_method` | request | no | yes | no method has that name |
 | `device_not_found` | request | no | yes | no device matches the name or UDID |
+| `stale` | request | no | yes | the node, window or frame the call names is gone or changed; observe again |
 | `invalid_requirement` | request | no | yes | a broker requirement is invalid |
 | `unsupported` | unsupported | no | yes | this platform, form factor, OS version or backend can't do it |
 | `unsupported_hardware` | unsupported | no | yes | no device the host can run matches the requirement |
@@ -431,6 +433,7 @@ that can name its failure better starts its text with the code. The table:
 | `missing_runtime` | host | no | yes | a runtime, SDK component or tool the call needs is missing |
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
+| `app_not_installed` | app | no | yes | the app isn't installed on the device |
 | `app_install_failed` | app | no | yes | installing the app failed |
 | `app_launch_failed` | app | yes | yes | launching the app failed |
 | `app_crashed` | app | no | yes | the app under test crashed |
@@ -738,15 +741,24 @@ in force, the override where there is one.
 bluetooth|nfc enable|disable`, `cmd connectivity airplane-mode enable|disable` (before API 30 the
 `airplane_mode_on` setting and its broadcast) and `cmd location set-location-enabled` (before API 30
 the `location_mode` setting). Airplane mode goes first, so a radio asked for beside it is set
-after it and wins. All six are then read back (`settings get global wifi_on|mobile_data|
-bluetooth_on|airplane_mode_on`, `dumpsys nfc`, `cmd location is-location-enabled`), waiting up to 5 s
+after it and wins. All six are then read back (`cmd wifi status`, or before Android 11
+`settings get global wifi_on`; `settings get global mobile_data|bluetooth_on|airplane_mode_on`, `dumpsys nfc`, `cmd location is-location-enabled`), waiting up to 5 s
 for a radio asked for to read as asked; one that never does is an error, such as NFC on an AVD with
-no NFC service. A radio not asked for that has no reading is `null`. `airplane` is the setting
+no NFC service. Wi-Fi turned on where there is no Wi-Fi radio (simee's emulator without
+`EMU_VIRTIO_WIFI=1`) answers `wifi: false` with a `warning`. A radio not asked for that has no reading is `null`. `airplane` is the setting
 `network_state` reads as `offline`, so the two agree. Both backends (#2428) run the same commands:
 `native` over simee's own adb client (no `adb` binary or server; only a device simee's emu runs),
 `stock` through the `adb` binary, and `auto` takes native and falls back to stock before anything
 ran on the device. `simee connectivity <device> [--wifi true|false] [--data ..] [--bluetooth ..]
 [--nfc ..] [--airplane ..] [--location ..] [--backend ..]` calls it.
+
+`media_session` (#2520) reads and drives Android's media sessions. `media_session {device}` lists them
+with their state, position and metadata; `state: "playing"` waits for one to report it. An action
+such as `pause` or `next` is sent the way a headset sends it, to the session in
+`media_button_session`, and answers `{key, handled_by, previous_state, state, state_changed,
+restore}`; the state gets 2 s to change. Android chooses that session itself (usually the last one
+that played), so `bundle_id` on a key only checks that it is the app you mean. The CLI is `simee media-session
+<device> [action] [--bundle-id ..] [--state .. --timeout-ms ..]`.
 
 `jobs` and `alarms` (#2513) list what an app has scheduled, on Android. `jobs` parses `dumpsys
 jobscheduler` (API 29 to 36; lines are matched by label, as their order varies by release) into
@@ -1368,7 +1380,7 @@ aren't `auth`. A query value that is a JWT is redacted whatever its name.
 Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
 `bodies: true` (a listing; refused without `reveal`), the bodies (`request_body`, `response_body`:
 `content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
-gzip or deflate `Content-Encoding` was undone). Only `reveal: true` shows URLs as sent.
+gzip, deflate or Brotli `Content-Encoding` was undone). Only `reveal: true` shows URLs as sent.
 In MCP a `reveal` call isn't a read: a read-only client is refused it and any other confirms it
 ([mcp-safety.md](mcp-safety.md)). The desktop passes it: the person at it sees their own app's.
 
@@ -1396,7 +1408,7 @@ inspection decoded is an entry with every field HAR 1.2 requires: `startedDateTi
 `started_ms`), `time` and `timings` (`wait` up to the response head, `receive` the rest, `send` 0,
 so `time` is the flow's `millis`; `blocked`, `dns`, `connect` and `ssl` are `-1`, not known),
 method, URL, `httpVersion` (`HTTP/1.1`, `HTTP/2`), headers, query, cookies (with `reveal`), status
-and reason, `content` (`size` decoded where a gzip or deflate body was kept whole, `compression`
+and reason, `content` (`size` decoded where a gzip, deflate or Brotli body was kept whole, `compression`
 what it saved, `mimeType`), `bodySize` from the body sizes, and `-1` for header sizes. A failed
 exchange is status 0 with `_error` (its outcome). Tunnels, which have no request, are left out and
 counted. The file is as safe as a listing by default: credential headers and secret query values
@@ -1421,7 +1433,7 @@ the simee CA as well as the public roots). It always speaks HTTP/1.1: an HTTP/2 
 pseudo-headers become the request line and `Host`; hop-by-hop headers (`Connection`, `Keep-Alive`,
 `TE`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and the captured `Content-Length` go; the body is
 sent whole with its own `Content-Length` and `Connection: close`, decoded (without its
-`Content-Encoding`) when inspection undid a gzip or deflate. Only a request captured whole can be
+`Content-Encoding`) when inspection undid a gzip, deflate or Brotli. Only a request captured whole can be
 sent: a tunnel inspection didn't decode, a body cut at `body_limit` (raise it with
 `network_inspect`), or a body or headers the log freed past its budget is refused with the reason.
 
@@ -1429,7 +1441,7 @@ The answer: `status` and `status_text`, `outcome` (`ok`, or `failed: ...` with `
 and `ttfb_ms` from the host, `response_headers` (credentials and secret query values in `url`
 `[redacted]` unless `reveal: true`), `content_type`, `response_body_size` and, only with
 `reveal: true` (as `network_flows` keeps bodies), `response_body` (cut at `body_limit`, default 1
-MiB, its gzip or deflate undone; the same shape as a flow's body). HTTP/2 cookies split across
+MiB, its gzip, deflate or Brotli undone; the same shape as a flow's body). HTTP/2 cookies split across
 fields go out as one `Cookie` line joined with `; ` (RFC 9113 §8.2.3); trailers the original sent
 after its body are left out and counted (`trailers_dropped`), and a gRPC call is refused (it needs
 HTTP/2).
@@ -3371,6 +3383,18 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
   `simee global-action <device> <action>` and `simee hit-test <device> <x> <y>`
   ([observe.md "Actions"](observe.md#actions)). `tap`, `swipe` and `type` keep working on
   coordinates.
+
+## Share sheet (`share_sheet`)
+
+`share_sheet {device, action, label?, bundle_id?, backend?}` works the share sheet an app has open, on Android (API 30 and newer) and iOS (#4100).
+
+- `action: list` answers the targets that show: `{label, title, kind, app_id?, bounds}`. `kind` is `app`, `direct` (Android's people and conversations) or `action` (Copy, Print, More).
+- `action: select` taps one: by `label`, which is a target's label or title exactly, or on Android by `bundle_id`. A collapsed Android sheet is opened and its whole list looked through first, so a name two targets have is refused before anything is tapped. An iOS target out of sight is scrolled to. `closed` says whether the sheet went away: Copy closes it, More doesn't.
+- `action: dismiss` closes the sheet (Back on Android, a tap beside the sheet on iOS) and answers once it is gone.
+
+```bash
+simee share-sheet emulator-5554 select --bundle-id com.google.android.apps.messaging
+```
 
 ## System alerts (`system_alert`)
 

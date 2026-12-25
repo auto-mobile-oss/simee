@@ -47,12 +47,6 @@ entry() { # id, key, created_at, ref, last_accessed_at
   printf ,
   entry 16 golden-android-36-default-x86_64-abc-def-v1 2026-12-01T00:00:00Z
   printf ,
-  entry 17 ondevice-gradle-aaaa1111 2026-12-01T00:00:00Z
-  printf ,
-  entry 18 ondevice-gradle-bbbb2222 2026-12-05T00:00:00Z
-  printf ,
-  entry 19 ondevice-gradle-bbbb2222 2026-12-06T00:00:00Z
-  printf ,
   entry 20 windows-sysimg-android-36-google_apis-x86_64-v1 2026-12-01T00:00:00Z
   printf ,
   entry 21 windows-sysimg-android-36-google_apis-x86_64-v2 2026-12-05T00:00:00Z
@@ -63,8 +57,6 @@ entry() { # id, key, created_at, ref, last_accessed_at
   printf ,
   entry 24 qemu-11.1.3-aarch64-Linux-v1 2026-12-01T00:00:00Z
   printf ,
-  entry 25 ondevice-gradle-cccc3333 2026-12-07T00:00:00Z refs/pull/9/merge
-  printf ,
   entry 26 toolchain-Linux-X64-1111111111111111111111111111111111111111111111111111111111111111 2026-12-01T00:00:00Z
   printf ,
   entry 27 toolchain-Linux-X64-2222222222222222222222222222222222222222222222222222222222222222 2026-12-05T00:00:00Z
@@ -73,9 +65,9 @@ entry() { # id, key, created_at, ref, last_accessed_at
   printf ,
   entry 29 deps-Linux-X64-linux-ca46dc2f37b98696-e8245281bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-9a34c0d1e2f3a4b5 2026-12-05T00:00:00Z
   printf ,
-  entry 30 ondevice-gradle-build-1111111111111111111111111111111111111111 2026-12-01T00:00:00Z
+  entry 32 verify-lean-Linux-1111111111111111111111111111111111111111111111111111111111111111 2026-12-01T00:00:00Z
   printf ,
-  entry 31 ondevice-gradle-build-2222222222222222222222222222222222222222 2026-12-05T00:00:00Z
+  entry 33 verify-lean-Linux-2222222222222222222222222222222222222222222222222222222222222222 2026-12-05T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)
@@ -96,6 +88,8 @@ has "an older lockfile suffix goes" "would delete 1 "
 has "an older lockfile suffix goes (macos-release)" "would delete 3 "
 has "an older environment hash goes" "would delete 5 "
 for id in 2 4 6; do lacks "the newest of each prefix stays ($id)" "delete $id "; done
+has "the Lean proofs' older pins go" "would delete 32 "
+lacks "the Lean proofs' newest entry stays" "delete 33 "
 lacks "another ref's entry is left alone" "delete 7 "
 lacks "main's only entry of a prefix stays" "delete 8 "
 has "an older toolchain goes" "would delete 9 "
@@ -104,19 +98,12 @@ for id in 10 11 13 14; do lacks "the newest toolchain or Chrome per platform sta
 has "an older QEMU version goes" "would delete 15 "
 for id in 23 24; do lacks "the newest QEMU per arch and OS stays ($id)" "delete $id "; done
 lacks "golden images are left alone" "delete 16 "
-has "an older Gradle key goes" "would delete 17 "
-has "the older of two Gradle entries under one key goes" "would delete 18 "
-lacks "the newest Gradle entry stays" "delete 19 "
-lacks "a pull request's Gradle entry is left alone" "delete 25 "
 has "an older system image version goes" "would delete 20 "
 for id in 21 22; do lacks "the newest system image per tag and ABI stays ($id)" "delete $id "; done
 has "an older ci-setup toolchain goes" "would delete 26 "
 has "an older ci-setup dependency entry goes" "would delete 28 "
-has "an older Gradle build cache goes" "would delete 30 "
-lacks "the newest Gradle build cache stays" "delete 31 "
-lacks "the build cache is its own family: the dependency cache's newest stays" "delete 19 "
 for id in 27 29; do lacks "the newest ci-setup entry per family stays ($id)" "delete $id "; done
-has "reports the total" "12.00 GB"
+has "reports the total" "10.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?

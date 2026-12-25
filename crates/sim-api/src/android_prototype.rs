@@ -3,7 +3,8 @@
 //! `dismiss_prototype`, `inspect_prototypes`), with the spec checked by `sim_prototype`'s validator
 //! before anything is sent and every landed spec kept in its revision store.
 //!
-//! One [`sim_android::ctrlproxy::Client`] per device lives in the session's [`State`], opened over
+//! One [`sim_android::ctrlproxy::Client`] per device lives in the process's [`State`] for that device,
+//! shared by every session (an MCP client's calls run on several, #4874), opened over
 //! an `adb forward` on the first call that needs the device. A dead connection is reported and
 //! dropped, never replayed: the request may have run, and the next call connects afresh. `status`
 //! answers from the host's own records; `await_event` reads the prototype's pushed events, kept in
@@ -14,6 +15,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -36,6 +38,12 @@ pub(crate) const METHODS: [&str; 1] = ["prototype"];
 const AWAIT_DEFAULT: Duration = Duration::from_secs(10);
 /// The longest `timeout_ms` an `await_event` takes.
 const AWAIT_MAX: Duration = Duration::from_secs(300);
+
+/// How long a wait holds the device's state before it lets another call in: an event to await often
+/// follows a patch made from a second call.
+const AWAIT_SLICE: Duration = Duration::from_millis(200);
+/// How long the state is free between two slices, so a waiting call gets it.
+const AWAIT_YIELD: Duration = Duration::from_millis(5);
 
 /// What `backend: stock` answers.
 const STOCK_UNSUPPORTED: &str = "prototype has no stock path: adb has no command that shows, patches or inspects a prototype; \
@@ -63,7 +71,23 @@ struct Plan {
     filter: EventFilter,
 }
 
-/// The session's prototype records: revisions and events per device and prototype, which
+/// How long a kept connection is read for what came since the last call, and how many frames of it.
+const PENDING_WAIT: Duration = Duration::from_millis(1);
+const PENDING_FRAMES: usize = 256;
+
+/// Each device's records, for the life of the process.
+static DEVICES: LazyLock<Mutex<HashMap<String, Arc<Mutex<State>>>>> = LazyLock::new(Mutex::default);
+
+fn device_state(device: &str) -> Arc<Mutex<State>> {
+    lock(&DEVICES).entry(device.to_owned()).or_default().clone()
+}
+
+/// The records are whole between calls, so a panic elsewhere doesn't spoil them.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The prototype records of a device: revisions and events per device and prototype, which
 /// prototypes are shown where, and the open connections.
 #[derive(Default)]
 pub(crate) struct State {
@@ -81,19 +105,20 @@ impl State {
     }
 }
 
-pub(crate) fn call(android: &Android, d: &Device, state: &mut State, p: &Value) -> Result<Value, String> {
+pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let plan = parse(p)?;
     if str_param(p, "backend") == Some("stock") {
         return Err(STOCK_UNSUPPORTED.into());
     }
+    let shared = device_state(&d.info.udid);
     crate::backend::run(
         "prototype",
         Platform::Android,
         p,
-        state,
+        &mut (),
         |_| None,
-        (|_: &mut State| Ok(plan), |state: &mut State, plan: Plan| run(state, &d.info.udid, plan, || connect(android, d), now_ms())),
-        (|_: &mut State| Ok(()), |_: &mut State, ()| Err::<Value, String>(STOCK_UNSUPPORTED.into())),
+        (|_: &mut ()| Ok(plan), |_: &mut (), plan: Plan| run_shared(&shared, &d.info.udid, &plan, || connect(android, d))),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, String>(STOCK_UNSUPPORTED.into())),
     )
 }
 
@@ -234,6 +259,25 @@ fn event_key(device: &str, id: &str) -> EventKey {
     EventKey { session: None, device: device.to_owned(), prototype: id.to_owned() }
 }
 
+/// [`run`] on state other calls use too. A wait takes it in slices, so a `patch`, a `status` or a
+/// `dismiss` from another call runs while it waits.
+fn run_shared(shared: &Mutex<State>, device: &str, plan: &Plan, connect: impl Fn() -> Result<Client, String>) -> Result<Value, String> {
+    if plan.action != Action::AwaitEvent {
+        return run(&mut lock(shared), device, plan.clone(), connect, now_ms());
+    }
+    let started = Instant::now();
+    loop {
+        let left = plan.wait.saturating_sub(started.elapsed());
+        let slice = Plan { wait: left.min(AWAIT_SLICE), ..plan.clone() };
+        let mut answer = run(&mut lock(shared), device, slice, &connect, now_ms())?;
+        if answer["timed_out"] == false || left <= AWAIT_SLICE || crate::call_canceled() {
+            answer["waited_ms"] = json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            return Ok(answer);
+        }
+        std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
 /// Runs one call on `device`'s state, opening the connection with `connect` when it needs one.
 fn run(
     state: &mut State,
@@ -255,7 +299,44 @@ fn run(
     }
 }
 
-fn status(state: &State, device: &str, id: Option<&str>) -> Result<Value, String> {
+/// `device`'s connection when it still answers. One that closed since the last call (the emulator or
+/// CtrlProxy restarted) is dropped: nothing was sent on it, so a new one loses nothing.
+fn live(state: &mut State, device: &str) -> Option<Client> {
+    let mut client = state.clients.remove(device)?;
+    for _ in 0..PENDING_FRAMES {
+        match client.next_event(PENDING_WAIT) {
+            Ok(None) => return Some(client),
+            Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
+            Ok(Some(_)) => {}
+            Err(CtrlError::Closed(_) | CtrlError::Io(_)) => return None,
+            Err(_) => return Some(client),
+        }
+    }
+    Some(client)
+}
+
+/// [`live`], or a new connection from `connect`. What this server showed may be gone with the old
+/// one, so the device is asked which of it is still there.
+fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>) -> Result<Client, String> {
+    if let Some(client) = live(state, device) {
+        return Ok(client);
+    }
+    let mut client = connect()?;
+    if state.shown.get(device).is_some_and(|ids| !ids.is_empty())
+        && let Ok(reply) = Request::new("inspect_prototypes", json!({})).map_err(CtrlError::from).and_then(|r| client.call(r))
+        && let Some(there) = reply.body.get("prototypes").and_then(Value::as_array)
+        && let Some(ids) = state.shown.get_mut(device)
+    {
+        ids.retain(|id| there.iter().any(|p| p["id"] == id.as_str()));
+    }
+    Ok(client)
+}
+
+fn status(state: &mut State, device: &str, id: Option<&str>) -> Result<Value, String> {
+    if let Some(client) = live(state, device) {
+        state.clients.insert(device.to_owned(), client);
+    }
+    let connected = state.clients.contains_key(device);
     let ids: Vec<String> = match id {
         Some(id) => vec![id.to_owned()],
         None => state.shown.get(device).map(|ids| ids.iter().cloned().collect()).unwrap_or_default(),
@@ -269,7 +350,7 @@ fn status(state: &State, device: &str, id: Option<&str>) -> Result<Value, String
         let counts = state.events.get(&event_key(device, &id)).map(|b| b.status());
         prototypes.push(json!({
             "id": id,
-            "shown": state.shown.get(device).is_some_and(|ids| ids.contains(&id)),
+            "shown": connected && state.shown.get(device).is_some_and(|ids| ids.contains(&id)),
             "revision": kept.last().map(|r| r.revision),
             "revisions": kept.iter().map(|r| revision_json(r)).collect::<Vec<_>>(),
             "events": counts.map(|c| json!({"pending": c.pending, "last_sequence": c.last_sequence, "dropped": c.dropped})),
@@ -324,7 +405,7 @@ fn patch(
     let id = plan.id.ok_or("prototype: `patch` needs `id`")?;
     let ops = plan.ops.ok_or("prototype: `patch` needs `patch`")?;
     let key = store_key(device, &id);
-    let latest = state.revisions.revision(&key, None, None).map_err(|e| unkeyed(&e.to_string(), device))?;
+    let latest = state.revisions.revision(&key, None, None).map_err(|e| unkeyed(&e.to_string(), device))?.clone();
     if let Some(base) = plan.base_revision {
         // A base that was never kept or has been evicted is told so; a kept one that isn't the latest is stale.
         let kept = state.revisions.revision(&key, Some(base), None).map_err(|e| unkeyed(&e.to_string(), device))?;
@@ -345,15 +426,101 @@ fn patch(
         .map_err(|e| format!("prototype: the patch fails at {}: {}", e.path, e.message))?;
     validate_value(&patched, &ValidationOptions::default())
         .map_err(|e| format!("prototype: the patched spec is invalid at {}: {}", e.path, e.message))?;
-    let mut fields = json!({"id": id, "ops": ops});
-    if let Some(device_revision) = latest.device_revision.filter(|_| plan.base_revision.is_some()) {
-        fields["baseRevision"] = json!(device_revision);
-    }
-    let reply = exchange(state, device, connect, Request::new("patch_prototype", fields).map_err(|e| e.to_string())?)?;
-    let device_revision = parse_patch_reply(&Value::Object(reply.body.clone())).revision;
+    let request = |base: Option<u64>| {
+        let mut fields = json!({"id": id, "ops": ops});
+        if let Some(base) = base {
+            fields["baseRevision"] = json!(base);
+        }
+        Request::new("patch_prototype", fields).map_err(|e| e.to_string())
+    };
+    // The device numbers its own revisions and a show's reply doesn't say which one it made. Older
+    // than any (0) gets the number back in a conflict. A conflict names only the keys the patch
+    // touches and no secure one, so what else changed is read before its number is built on.
+    let mut known = latest.device_revision;
+    let mut connect = Some(connect);
+    let mut open_once = || connect.take().map_or_else(|| Err("prototype: the connection to CtrlProxy is gone".into()), |c| c());
+    let mut asked_again = false;
+    let landed = loop {
+        let base = plan.base_revision.map(|_| known.unwrap_or(0));
+        let reply = answer(state, device, &mut open_once, request(base)?)?;
+        let fields = parse_patch_reply(&Value::Object(reply.body.clone()));
+        let Some(why) = reply.refusal() else { break fields.revision };
+        let Some(conflict) = fields.conflict.filter(|c| c.data.is_none()) else {
+            return Err(format!("prototype: CtrlProxy: {why}"));
+        };
+        let held = held_state(state, device, &id, &mut open_once)?;
+        let mut changed = conflict.state;
+        changed.extend(held.unwrap_or_default());
+        changed.retain(|name, value| !same(&latest.spec["state"][name.as_str()], value));
+        let secure = secure_keys(&latest.spec, &ops);
+        if changed.is_empty() && secure.is_empty() && !asked_again {
+            // Nothing was changed on the device, so the patch is built on what is there.
+            known = Some(conflict.revision);
+            asked_again = true;
+            continue;
+        }
+        // What the device holds becomes the latest revision, for the next patch to be built on.
+        let mut spec = latest.spec.clone();
+        for (name, value) in &changed {
+            spec["state"][name] = value.clone();
+        }
+        let held = Patched { platform: Some(ShownOn::Android), device_revision: Some(conflict.revision), session: None };
+        state.revisions.record_patch(&key, &spec, held, now_ms);
+        let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
+        let what = if secure.is_empty() {
+            format!("\"{id}\"'s state changed on the device since that revision, to {}", Value::Object(changed))
+        } else {
+            let also = if changed.is_empty() { String::new() } else { format!("; its state is also {} now", Value::Object(changed)) };
+            format!("{} may hold what the user typed: it is stored securely, so the device doesn't say{also}", secure.join(", "))
+        };
+        return Err(format!("prototype: {what}. That is revision {revision}: rebuild the patch on it and send it as `base_revision`"));
+    };
+    // A number further on than this patch's own means something else changed in between: the next
+    // patch is built on the last revision whose state is known, and so finds out.
+    let device_revision = match (known, landed) {
+        (Some(known), Some(landed)) if landed == known + 1 => Some(landed),
+        (known, _) => known,
+    };
     state.revisions.record_patch(&key, &patched, Patched { platform: Some(ShownOn::Android), device_revision, session: None }, now_ms);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
-    Ok(json!({"id": id, "revision": revision, "device_revision": device_revision}))
+    Ok(json!({"id": id, "revision": revision, "device_revision": landed}))
+}
+
+/// The state `device` holds for prototype `id`, without the secure keys (it never says those);
+/// `None` when its answer has none.
+fn held_state(
+    state: &mut State,
+    device: &str,
+    id: &str,
+    connect: impl FnOnce() -> Result<Client, String>,
+) -> Result<Option<Map<String, Value>>, String> {
+    let reply = exchange(state, device, connect, Request::new("inspect_prototypes", json!({})).map_err(|e| e.to_string())?)?;
+    let there = reply.body.get("prototypes").and_then(Value::as_array);
+    Ok(there.and_then(|all| all.iter().find(|p| p["id"] == id)).and_then(|p| p["state"].as_object()).cloned())
+}
+
+/// The `/state` keys `ops` touch that `spec` keeps in secure storage.
+fn secure_keys(spec: &Value, ops: &Value) -> Vec<String> {
+    let secure = spec["storage"]["secure"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let paths: Vec<&str> = ops.as_array().into_iter().flatten().filter_map(|op| op["path"].as_str()).collect();
+    secure
+        .filter_map(|entry| entry.strip_prefix("state:"))
+        .filter(|name| {
+            let own = format!("/state/{}", name.replace('~', "~0").replace('/', "~1"));
+            paths
+                .iter()
+                .any(|p| *p == "/state" || p.strip_prefix(own.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether two state values are the same one, whichever way a number is written.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (a, b) => a == b,
+    }
 }
 
 /// A store error without the device prefix of its key.
@@ -379,9 +546,11 @@ fn dismiss(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -
 
 fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Client, String>) -> Result<Value, String> {
     let id = plan.id.ok_or("prototype: `await_event` needs `id`")?;
-    if !state.shown.get(device).is_some_and(|ids| ids.contains(&id)) {
-        return Err(format!("prototype: \"{id}\" isn't shown on this device by this session; `show` it first"));
-    }
+    let shown = |state: &State| match state.shown.get(device) {
+        Some(ids) if ids.contains(&id) => Ok(()),
+        _ => Err(format!("prototype: \"{id}\" isn't shown on this device by this server; `show` it first")),
+    };
+    shown(state)?;
     let key = event_key(device, &id);
     let started = Instant::now();
     let end = started + plan.wait;
@@ -395,14 +564,20 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
         if left.is_zero() {
             break Ok(Value::Null);
         }
-        let open = match client.as_mut() {
-            Some(open) => open,
-            None => client.insert(match state.clients.remove(device) {
-                Some(open) => open,
-                None => connect.take().ok_or("prototype: the connection was already tried")?()?,
-            }),
+        let reading = match client.as_mut() {
+            Some(reading) => reading,
+            None => {
+                let opened = open(state, device, connect.take().ok_or("prototype: the connection was already tried")?)?;
+                if let Err(gone) = shown(state) {
+                    state.clients.insert(device.to_owned(), opened);
+                    return Err(gone);
+                }
+                // Opening may have read a waiting event into the buffer: look there first.
+                client = Some(opened);
+                continue;
+            }
         };
-        match open.next_event(left) {
+        match reading.next_event(left) {
             Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
             Ok(_) => {}
             Err(e @ (CtrlError::Closed(_) | CtrlError::Io(_))) => {
@@ -450,17 +625,23 @@ fn lost(e: &CtrlError) -> String {
 /// Sends `request` on `device`'s connection (opened with `connect` when there is none) and waits
 /// for its reply. A connection that broke is dropped and reported.
 fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
-    let mut client = match state.clients.remove(device) {
-        Some(client) => client,
-        None => connect()?,
-    };
+    let reply = answer(state, device, connect, request)?;
+    match reply.refusal() {
+        Some(why) => Err(format!("prototype: CtrlProxy: {why}")),
+        None => Ok(reply),
+    }
+}
+
+/// [`exchange`] that also returns a refusal's reply, for what it says beside the reason.
+fn answer(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Client, String>, request: Request) -> Result<Reply, String> {
+    let mut client = open(state, device, connect)?;
     let supported = client.supported_commands();
     if !supported.is_empty() && !supported.iter().any(|c| c == request.kind) {
         let kind = request.kind;
         state.clients.insert(device.to_owned(), client);
         return Err(format!("prototype: this CtrlProxy doesn't decode `{kind}`: update the CtrlProxy app on the device"));
     }
-    let outcome = client.call(request);
+    let outcome = client.answer(request);
     for event in client.take_events() {
         if let Incoming::Message { kind, body, .. } = event
             && kind == "prototype_event"
