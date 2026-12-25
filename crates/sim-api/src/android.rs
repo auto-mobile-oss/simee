@@ -15,7 +15,7 @@ use sim_core::xr::XrCommand;
 
 use crate::ime_typing::ImeTyping;
 use crate::params::{
-    button, need_f64, need_str, opt_bool, opt_u64, reading_json, screenshot_result, scroll_params, shaped_png_result, shot_path_ready,
+    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_result, shot_path_ready,
     shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
@@ -1358,14 +1358,15 @@ fn screenshot_check(p: &Value) -> Result<(), String> {
 /// file itself. A scaled or JPEG one (#200), or one whose pixels another method wants
 /// ([`crate::params::shot_frame`]), starts from the screen's pixels, with no PNG on the way (#5153).
 fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let shape = shot_shape(p)?;
     match str_param(p, "path") {
-        Some(path) if shot_shape(p)?.is_default() => {
+        Some(path) if shape.is_default() => {
             d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
         }
-        _ if shot_shape(p)?.is_default() && !crate::params::frame_wanted(p) => {
+        _ if shape.is_default() && !crate::params::frame_wanted(p) => {
             d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p))
         }
-        _ => d.screenshot().and_then(|frame| screenshot_result(&frame, p)),
+        _ => d.screenshot().and_then(|frame| shaped_result(&frame, &shape, p)),
     }
 }
 
