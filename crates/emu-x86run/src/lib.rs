@@ -19,6 +19,7 @@
 mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod code;
+mod counter;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod elsewhere;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -39,6 +40,7 @@ mod vector;
 pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use code::CodeMemory;
+pub use counter::Counter;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub use elsewhere::{Area, CodeMemory, Remote};
 pub use ram::{HostPage, Memory};
