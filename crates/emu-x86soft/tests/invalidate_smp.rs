@@ -43,9 +43,12 @@ const AGAIN: usize = 20;
 const PAGE: u64 = 4096;
 const PAGES: usize = 16;
 const SPACES: usize = 3;
-/// 2 MiB of addresses each, at 1 GiB. The first is the same in every process, and global.
+/// 2 MiB of addresses each, of which the first pages are used. The first region is the same in every process, and global.
 const REGIONS: usize = 3;
-const VA: u64 = 0x4000_0000;
+/// From here on, and nothing is mapped for 4 MiB before that: functions go a little past their region, and may go a region back.
+const VA: u64 = 0x4040_0000;
+/// The first region's entry in a page directory.
+const FIRST: usize = 2;
 const REGION: u64 = 2 << 20;
 const FRAMES: u64 = 0x20_0000;
 const FRAME_COUNT: usize = 32;
@@ -491,7 +494,7 @@ fn make(seed: u64) -> Made {
     }
     for space in 0..SPACES {
         for region in 0..REGIONS {
-            m.made.last.insert(upper(space, 2) + 8 * region as u64, table(space, region, false) | PRESENT | WRITABLE);
+            m.made.last.insert(upper(space, 2) + 8 * (FIRST + region) as u64, table(space, region, false) | PRESENT | WRITABLE);
         }
     }
     m.made.first = m.made.last.clone();
@@ -716,7 +719,7 @@ impl Maker {
                 let _ = write!(told, "{:?}", &self.state.map[place(space, region, 0)..][..PAGES]);
                 self.made.told[number] = told;
                 let accessed = self.random.of(&[0, ACCESSED]);
-                self.store(upper(space, 2) + 8 * region as u64, new | PRESENT | WRITABLE | accessed);
+                self.store(upper(space, 2) + 8 * (FIRST + region) as u64, new | PRESENT | WRITABLE | accessed);
                 let pages: Vec<_> = (0..PAGES).map(|page| place(space, region, page)).collect();
                 self.drop(number, &pages, true);
             }
@@ -1179,7 +1182,7 @@ impl Log {
         let words = |at: u64, bytes: u64| {
             let mut all = vec![0; bytes as usize];
             g.ram.read(at, &mut all).expect("in RAM");
-            all.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().expect("8 bytes"))).take_while(|w| *w != 0).collect::<Vec<_>>()
+            all.as_chunks().0.iter().map(|w| u64::from_le_bytes(*w)).take_while(|w| *w != 0).collect::<Vec<_>>()
         };
         let answers = words(answers_at(cpu), 0x4000).into_iter();
         let answers = answers.map(|w| (w as u32 as usize, ((w >> 32).saturating_sub(log_at(cpu)) / 8) as usize)).collect();
@@ -1192,7 +1195,12 @@ impl Log {
             for (number, _) in self.answers.iter().filter(|(_, before)| *before == i) {
                 let _ = writeln!(to, "      answers change {number}");
             }
-            let _ = writeln!(to, "    {i}: {}", made.meaning(self.entries[i]));
+            let exception = |i: usize| matches!(self.entries[i] >> 32, FAULT | BAD);
+            if i > 0 && exception(i - 1) {
+                let _ = writeln!(to, "    {i}: that was at {:x}", self.entries[i]);
+            } else {
+                let _ = writeln!(to, "    {i}: {}", made.meaning(self.entries[i]));
+            }
         }
         if entries.end >= self.entries.len() {
             for (number, _) in self.answers.iter().filter(|(_, before)| *before >= self.entries.len()) {
@@ -1226,8 +1234,8 @@ impl Made {
             0 => {}
             END => return format!("the end of walk {low}"),
             OWN_CODE => return format!("ran {low} in the instruction it wrote"),
-            FAULT => return format!("page fault, error code {:x}, at the next entry's address", u64::from(low) & !IS_FAULT),
-            BAD => return format!("exception {low}, at the next entry's address"),
+            FAULT => return format!("page fault, error code {:x}", u64::from(low) & !IS_FAULT),
+            BAD => return format!("exception {low}"),
             _ => return format!("{entry:x}"),
         }
         let find = |number: u32, half: bool| {
