@@ -52,6 +52,9 @@ mod tsc {
     use std::time::{Duration, Instant};
 
     pub fn read() -> u64 {
+        // First every load before it: RDTSCP waits for those, and the guest's is this (SDM volume 2B, "RDTSCP").
+        // SAFETY: LFENCE is SSE2's, which every x86-64 CPU has.
+        unsafe { std::arch::x86_64::_mm_lfence() };
         // SAFETY: every x86-64 CPU has RDTSC, and Linux lets programs run it unless one asked for otherwise
         // (prctl(2), PR_SET_TSC).
         unsafe { std::arch::x86_64::_rdtsc() }

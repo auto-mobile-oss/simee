@@ -14,7 +14,8 @@
 //! No threads: a blocking call is taken apart into the steps it is made of, and the actions decide who
 //! takes the next one, so a replay is exact. Not covered: the memory orderings, and the condition variable a
 //! waiter sleeps on. `no_vcpu_enters_an_old_block` and `many_waiters_at_once` in the crate run those on
-//! real threads.
+//! real threads. Nor what a CPU fetched ahead and still has (the design's section 4.1): here every vCPU sees each change to the code
+//! at once, `serialize` does nothing, and a link that has to wait for it is made in the same action.
 //!
 //! `--plant-bug`: `patch-after-unlock` stores a link's displacement one action after the cache made the link, as a
 //! caller would who gets a list of patches. `watched-means-settled` doesn't wait for grace when the page
@@ -33,7 +34,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use emu_x86cache::{
-    BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, PageId, Patch, Polled, Refused, Settling, Source, Waiting,
+    BlockId, Cache, Claim, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused, Settling,
+    Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
@@ -231,7 +233,7 @@ impl Memory {
 }
 
 impl Code for Memory {
-    fn write(&self, at: u32, code: &[u8]) {
+    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
         let len = code.len() as u32;
         let mut images = self.images.borrow();
         let over: Vec<u32> = images.iter().filter(|(e, i)| **e < at + len && at < **e + i.len).map(|(e, _)| *e).collect();
@@ -313,8 +315,6 @@ pub struct Machine {
     settled: [u64; LINES],
     filled: u64,
     evictions: u32,
-    /// The line whose bytes a slow store has just changed: a block published now is removed before it returns.
-    storing: Option<usize>,
     bug: Option<String>,
 }
 
@@ -342,7 +342,6 @@ impl Machine {
             settled: [0; LINES],
             filled: 0,
             evictions: 0,
-            storing: None,
             bug,
         };
         for line in 0..if warm { LINES } else { 0 } {
@@ -380,7 +379,10 @@ impl Machine {
             && target == line
         {
             self.memory.keep.set(self.planted(LATE_PATCH));
-            self.cache.link(from, 0, to, &*self.memory);
+            let link = Link { from, exit: 0, to };
+            if self.cache.link(link, &*self.memory) == Linked::Later {
+                self.cache.link_all(&[link], &*self.memory);
+            }
             self.memory.keep.set(false);
             self.cpus[v].late = self.memory.kept.take();
         }
@@ -570,7 +572,7 @@ impl Machine {
             Doing::Generated(line, page, source, value) => {
                 self.memory.publishing.set(Some((line, value)));
                 match self.cache.publish(&source, &key(line), page, &unit(line), &*self.memory) {
-                    Ok(_) if value != self.ram[line] && self.storing != Some(line) => {
+                    Ok(_) if value != self.ram[line] => {
                         let msg = format!("line {line} was read at store {value} and published after store {}", self.ram[line]);
                         return Err(fail("unseen", msg));
                     }
@@ -627,9 +629,7 @@ impl Machine {
         let (stepped, removed) = cache.store(at, 8, &*memory, || {
             let before = across.filter(|a| a.1).map_or(Ok(()), |(w, _)| self.step(w));
             self.ram[line] += 1;
-            self.storing = Some(line);
             let after = across.filter(|a| !a.1).map_or(Ok(()), |(w, _)| self.step(w));
-            self.storing = None;
             before.and(after)
         });
         stepped?;

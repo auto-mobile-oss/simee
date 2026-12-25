@@ -13,3 +13,4 @@ The bookkeeping of simee's own CPU translator (#4827, docs/design/x86-translator
 - `speed.rs` (measurements, ignored)
 - `table.rs` (the hash table lookups read without a lock)
 - `tests.rs` (the cache against a slow model, and real threads over the whole of it)
+- `waited.rs` (`waited`: how long the calling thread has waited for grace periods, exclusive steps and the cache's lock)
