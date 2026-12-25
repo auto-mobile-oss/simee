@@ -53,7 +53,7 @@ fn publish(cache: &Cache, grace: &Grace, cpu: usize, room: &mut Room, n: u64, un
     let k = key(n);
     let source = cache.watch(k.frame, !0).clear(cache, grace, None, &Nowhere).wait(cache, &Nowhere);
     let inside = grace.enter(cpu).expect("nobody stops it");
-    cache.publish(&inside, room, &source, &Made { key: &k, page: cache.page(&k), unit }, &Nowhere)
+    cache.publish(&inside, room, &source, &Made { key: &k, page: cache.page(&k), beyond: None, unit }, &Nowhere)
 }
 
 fn filled(blocks: u64, grace: &Grace) -> (Cache, Vec<BlockId>, Room) {
@@ -373,7 +373,7 @@ fn vcpu(cpu: usize, cache: &Cache, grace: &Grace, host: &Memory, next: &AtomicU6
             let source = watched.clear(cache, grace, Some(cpu), host).wait(cache, host);
             did.others.note(&mut before);
             let inside = enter();
-            let made = cache.publish(&inside, &mut room, &source, &Made { key: &k, page, unit: &u }, host);
+            let made = cache.publish(&inside, &mut room, &source, &Made { key: &k, page, beyond: None, unit: &u }, host);
             drop(inside);
             did.others.note(&mut before);
             match made {

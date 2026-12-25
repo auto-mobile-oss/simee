@@ -139,6 +139,9 @@ pub struct Made<'a> {
     pub key: &'a Key,
     /// What [`Cache::page`] said, and what `unit` compares at its [`Unit::outer`]. Any time may have passed since.
     pub page: Option<PageId>,
+    /// The next page and its number, for a block that compares that too, each time it runs. The page keeps the number as long as the block is
+    /// there: with another one the block would never do its work again.
+    pub beyond: Option<(&'a Key, PageId)>,
     pub unit: &'a Unit,
 }
 
@@ -146,6 +149,7 @@ pub struct Made<'a> {
 struct Checked<'a> {
     packed: Packed,
     page: Option<PageId>,
+    beyond: Option<(Packed, PageId)>,
     unit: &'a Unit,
     len: u32,
     exits: Vec<Exit>,
@@ -423,7 +427,7 @@ impl Cache {
         entry: u32,
         host: &dyn Host,
     ) -> Option<Result<BlockId, Refused>> {
-        let Checked { packed, unit, page, .. } = *made;
+        let Checked { packed, unit, page, beyond, .. } = *made;
         let mut books = self.books();
         if let Some(answer) = self.settled(&books, source, packed) {
             return Some(answer);
@@ -438,6 +442,13 @@ impl Cache {
         if unit.outer.is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
             return Some(Err(Refused::Changed));
         }
+        if let Some((next, number)) = beyond {
+            // One can take the other's away, if both pages are without blocks. There is room for both then.
+            let own = unit.outer.and(page).is_none_or(|p| books.keep_number(next, number) && books.keep_number(packed, p));
+            if !own || !books.keep_number(next, number) {
+                return Some(Err(Refused::Changed));
+            }
+        }
         room.chunk.keep(made.len);
         for e in &mut made.exits {
             e.at += entry;
@@ -446,7 +457,14 @@ impl Cache {
         let outer = unit.outer.map(|o| entry + o);
         #[cfg(feature = "tear")]
         books.use_early(room.early.take());
-        let id = books.add(&New { key: packed, entry, outer, source_len: unit.source_len, exits: &made.exits });
+        let id = books.add(&New {
+            key: packed,
+            entry,
+            outer,
+            beyond: beyond.map(|(next, _)| next),
+            source_len: unit.source_len,
+            exits: &made.exits,
+        });
         // Release, below: who finds the block finds its code, and that `Host::stored` said so. Whether its CPU has old bytes of it,
         // fetched ahead, is what the vCPU sees to then.
         host.stored(id);
@@ -827,15 +845,19 @@ impl Cache {
 
 impl<'a> Checked<'a> {
     /// `None` when it isn't a block that the cache can hold.
-    fn new(source: &Source, &Made { key, page, unit }: &Made<'a>) -> Option<Checked<'a>> {
+    fn new(source: &Source, &Made { key, page, beyond, unit }: &Made<'a>) -> Option<Checked<'a>> {
         let packed = pack(key)?;
+        let beyond = match beyond {
+            Some((next, id)) => Some((pack(next)?, id)),
+            None => None,
+        };
         let lines = line_mask(key.pc, unit.source_len.into());
         let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
         let len = u32::try_from(unit.code.len()).ok()?;
         let (exits, points) = (exits(unit)?, points(unit)?);
         let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
         let known = source.frame == key.frame && lines & !source.lines == 0 && (unit.outer.is_none() || page.is_some());
-        (fits && known).then_some(Checked { packed, page, unit, len, exits, points })
+        (fits && known).then_some(Checked { packed, page, beyond, unit, len, exits, points })
     }
 }
 

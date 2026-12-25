@@ -892,7 +892,7 @@ impl Machine {
             let Ok(source) = settling.done(&self.cache) else { return Err(fail("model", "nobody has a tag for this page")) };
             self.memory.publishing.set(None);
             self.memory.truth.publishing(k, None, Vec::new());
-            let made = Made { key: &k, page: None, unit: &unit };
+            let made = Made { key: &k, page: None, beyond: None, unit: &unit };
             let wrote = self.cache.write_step(&inside, &mut self.filler, &source, &made, &*self.memory);
             let published = wrote.and_then(|entry| {
                 self.memory.committing.set(Some(entry));

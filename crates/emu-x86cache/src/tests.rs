@@ -129,7 +129,7 @@ impl Rig {
 
     fn publish_to(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused> {
         let inside = self.grace.enter(0).expect("nobody stops it");
-        self.cache.publish(&inside, &mut self.room.lock().expect("no panic"), source, &Made { key, page, unit }, host)
+        self.cache.publish(&inside, &mut self.room.lock().expect("no panic"), source, &Made { key, page, beyond: None, unit }, host)
     }
 
     fn find(&self, key: &Key) -> Option<Block> {
@@ -196,6 +196,54 @@ fn a_page_keeps_its_number_and_no_other_gets_it() {
     seen.sort_by_key(|p| p.0);
     seen.dedup();
     assert_eq!(seen.len(), count);
+}
+
+/// Without that the block compares a number that the page never has again.
+#[test]
+fn the_page_after_a_block_that_goes_on_there_keeps_its_number_as_long_as_the_block() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let numbers = || (r.cache.page(&k).expect("a number"), r.cache.page(&next).expect("a number"));
+    let publish = |(own, beyond)| {
+        let made = Made { key: &k, page: Some(own), beyond: Some((&next, beyond)), unit: &u };
+        let inside = r.grace.enter(0).expect("nobody stops it");
+        r.cache.publish(&inside, &mut r.room.lock().expect("no panic"), &r.source(k.frame, 1 << 63), &made, &r.m)
+    };
+    let held = numbers();
+    // Between two that fill a region each, so that it is in the second.
+    r.publish(&key(3, 0), &unit(1024, 0, 5, &[])).expect("room");
+    publish(held).expect("room");
+    r.publish(&key(4, 0), &unit(1024, 0, 5, &[])).expect("room");
+    let _ = r.evict();
+    assert!(r.find(&k).is_some() && r.find(&key(3, 0)).is_none());
+    assert_eq!(numbers(), held);
+    let _ = r.evict();
+    assert_eq!(r.find(&k), None);
+    let now = numbers();
+    assert!(now.0 != held.0 && now.1 != held.1, "nothing holds them any more");
+    assert_eq!(publish(held), Err(Refused::Changed), "the pages have others now");
+    assert_eq!(publish((now.0, held.1)), Err(Refused::Changed), "the second has another now");
+
+    // The bytes of its own page change, and it goes.
+    publish(now).expect("room");
+    let _ = r.cache.written(k.frame, 1 << 63, &r.m);
+    let _ = r.evict();
+    assert_ne!(numbers().1, now.1);
+}
+
+/// The guest names pages until the next one more takes the numbers of those without blocks, and that is the page after the block's.
+#[test]
+fn neither_page_of_a_block_over_two_takes_the_others_number() {
+    let r = Rig::new(1 << 16);
+    let (k, next, u) = (key(1, 0xffe), key(2, 0), unit(16, 0, 2, &[]));
+    let beyond = r.cache.page(&next).expect("a number");
+    let _ = r.evict();
+    let own = r.cache.page(&k).expect("a number");
+    for n in 1..1 << 16 {
+        r.cache.page(&Key { pc: VA - n * 4096, ..next });
+    }
+    r.cache.publish_across(&r.source(k.frame, 1 << 63), &k, Some(own), Some((&next, beyond)), &u, &r.m).expect("room");
+    assert_eq!((r.cache.page(&k), r.cache.page(&next)), (Some(own), Some(beyond)));
 }
 
 #[test]
@@ -1124,7 +1172,7 @@ fn a_vcpu_that_comes_back_does_not_write_in_the_chunk_it_had() {
     let publish = |cpu: usize, room: &mut Room, i: u64, words: u32| {
         let source = r.source(0x1000, !0);
         let inside = r.grace.enter(cpu).expect("nobody stops it");
-        let made = Made { key: &k(i), page: r.cache.page(&k(i)), unit: &unit(words, i as u32, 1, &[]) };
+        let made = Made { key: &k(i), page: r.cache.page(&k(i)), beyond: None, unit: &unit(words, i as u32, 1, &[]) };
         r.cache.publish(&inside, room, &source, &made, &r.m)
     };
     let (mut old, mut room) = (Room::default(), Room::default());
@@ -1312,7 +1360,7 @@ fn no_vcpu_enters_an_old_block() {
                     grace.park(cpu);
                     continue;
                 };
-                cache.publish(&inside, &mut room, &source, &Made { key: &k, page, unit: &u }, &m)
+                cache.publish(&inside, &mut room, &source, &Made { key: &k, page, beyond: None, unit: &u }, &m)
             };
             if let Err(Refused::Full(seen)) = published {
                 cache.evict(&grace, Some(cpu), seen, &m);

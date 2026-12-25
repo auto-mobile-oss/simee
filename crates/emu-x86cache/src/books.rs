@@ -100,6 +100,8 @@ pub struct New<'a> {
     pub entry: u32,
     /// An offset in the cache too. Its page has the number that is compared there: [`Books::keep_number`].
     pub outer: Option<u32>,
+    /// The next page, whose number it compares too: [`Books::keep_number`].
+    pub beyond: Option<Packed>,
     pub exits: &'a [Exit],
     pub source_len: u16,
 }
@@ -124,12 +126,15 @@ pub struct Frame {
 #[derive(Clone, Copy, Debug)]
 struct Page {
     id: PageId,
-    /// How many living blocks compare that number at their outer entry.
+    /// How many living blocks compare that number: their own page's at the outer entry, or the next one's ([`New::beyond`]).
     blocks: u32,
 }
 
 /// So many pages may have numbers before those without blocks lose theirs.
 const PAGES: usize = 1 << 16;
+
+/// How many pages more than it has to [`Books::clear_out`] looks at.
+const IDLE: usize = 32;
 
 #[derive(Debug)]
 pub struct Books {
@@ -169,6 +174,10 @@ pub struct Books {
     /// The pages they came from, and those of earlier ones, whose marks haven't been seen to. A page is there twice at times.
     waiting: Vec<u64>,
     told: Vec<u64>,
+    /// The next pages of the living blocks that have a [`New::beyond`], by [`BlockId`].
+    beyond: HashMap<u64, Packed, BuildHasherDefault<Mix>>,
+    /// Pages that had no block left for their number when one was removed. [`Books::clear_out`] takes it away if that is still so.
+    idle: Vec<(u64, u64)>,
     /// The next block's number, if it got one before its code was written: a bug that a Tear model plants.
     #[cfg(feature = "tear")]
     early: Option<BlockId>,
@@ -246,6 +255,8 @@ impl Books {
             untold: 0,
             waiting: Vec::new(),
             told: Vec::new(),
+            beyond: HashMap::default(),
+            idle: Vec::new(),
             #[cfg(feature = "tear")]
             early: None,
             #[cfg(feature = "tear")]
@@ -338,7 +349,7 @@ impl Books {
 
     /// Adds the block that was prepared at `entry` in the index and returns its number. Nobody finds it before [`Books::publish`].
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
-        let &New { key, entry, outer, exits, source_len } = new;
+        let &New { key, entry, outer, beyond, exits, source_len } = new;
         let c = self.regions.chunk_of(entry) as usize;
         let at = At::new(c, self.chunks[c].blocks.len());
         let id = self.number(at);
@@ -353,6 +364,10 @@ impl Books {
         }
         if outer.is_some() {
             self.numbered(key).blocks += 1;
+        }
+        if let Some(next) = beyond {
+            self.numbered(next).blocks += 1;
+            self.beyond.insert(id.0.into(), next);
         }
         id
     }
@@ -484,6 +499,15 @@ impl Books {
         if r.outer.is_some() {
             self.numbered(key).blocks -= 1;
         }
+        let next = self.beyond.remove(&id.0.into());
+        if let Some(next) = next {
+            self.numbered(next).blocks -= 1;
+        }
+        for page in [Some(key), next].into_iter().flatten().map(Packed::page) {
+            if self.pages.get(&page).is_some_and(|p| p.blocks == 0) {
+                self.idle.push(page);
+            }
+        }
         self.block(b).incoming = NONE;
         self.index.bury(b.chunk(), b.index());
         gone
@@ -582,6 +606,14 @@ impl Books {
         while self.ids.front() == Some(&NONE) {
             self.ids.pop_front();
         }
+        // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
+        // More than were added above, so that those that stores left behind go too, but not all in one hold.
+        let left = self.idle.len().saturating_sub(most.saturating_mul(2).saturating_add(IDLE));
+        for page in self.idle.drain(left..) {
+            if self.pages.get(&page).is_some_and(|p| p.blocks == 0) {
+                self.pages.remove(&page);
+            }
+        }
         self.untold += taken;
         taken
     }
@@ -597,10 +629,6 @@ impl Books {
                 self.waiting.push(key.frame());
             }
             self.remove(table, b, host);
-            // So that a guest that goes on to other pages doesn't leave the numbers of all those behind.
-            if self.pages.get(&key.page()).is_some_and(|p| p.blocks == 0) {
-                self.pages.remove(&key.page());
-            }
         }
         for e in 0..usize::from(exits) {
             let e = At::new(b.chunk(), exits_at as usize + e);
@@ -645,7 +673,7 @@ mod tests {
     fn pages_without_blocks_cost_a_bounded_amount() {
         let mut b = Books::new(Regions::new(1 << 16).expect("room"));
         let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
-        let new = |n| New { key: key(n), entry: n as u32 * 16, outer: Some(0), exits: &[], source_len: 1 };
+        let new = |n| New { key: key(n), entry: n as u32 * 16, outer: Some(0), beyond: None, exits: &[], source_len: 1 };
         let kept: Vec<_> = (0..100).map(|n| b.page(key(n)).expect("numbers left")).collect();
         for n in 0..100 {
             let new = new(n);

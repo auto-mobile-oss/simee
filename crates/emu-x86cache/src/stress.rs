@@ -326,7 +326,7 @@ type Published<'a> = (Result<BlockId, Refused>, Option<Inside<'a>>);
 impl<'a> Vcpu<'a> {
     fn publish(&mut self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit) -> Published<'a> {
         let inside = self.enter();
-        let made = self.cache.publish(&inside, &mut self.version.room, source, &Made { key, page, unit }, self.host);
+        let made = self.cache.publish(&inside, &mut self.version.room, source, &Made { key, page, beyond: None, unit }, self.host);
         (made, Some(inside))
     }
 

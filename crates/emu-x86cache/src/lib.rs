@@ -21,7 +21,7 @@
 //!         let source = watched.clear(&cache, &grace, Some(cpu), host).wait(&cache, host);
 //!         // read the bytes, generate, with the page's number
 //!         let Some(inside) = grace.enter(cpu) else { /* as above */ };
-//!         match cache.publish(&inside, &mut room, &source, &Made { key: &key, page, unit: &unit }, host) {
+//!         match cache.publish(&inside, &mut room, &source, &Made { key: &key, page, beyond: None, unit: &unit }, host) {
 //!             Ok(_) => // once more
 //!             Err(Refused::Full(seen)) => // go out, cache.evict(&grace, Some(cpu), seen, host), and publish again
 //!             Err(_) => // interpret an instruction

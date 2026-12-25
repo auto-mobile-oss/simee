@@ -81,7 +81,7 @@ impl Machine {
         if self.bug.as_deref() == Some(WRITE_UNASKED) {
             self.cache.trust_room(room);
         }
-        let made = Made { key: &k, page: work.page, unit: &unit(line) };
+        let made = Made { key: &k, page: work.page, beyond: None, unit: &unit(line) };
         match self.cache.write_step(&inside, room, &work.source, &made, &*self.memory) {
             Ok(entry) => {
                 self.memory.writing[v].set(Some(entry));
@@ -104,7 +104,7 @@ impl Machine {
         }
         self.memory.writing[v].set(None);
         self.memory.committing.set(Some(entry));
-        let made = Made { key: &k, page: work.page, unit: &unit(line) };
+        let made = Made { key: &k, page: work.page, beyond: None, unit: &unit(line) };
         let answer = self.cache.commit_step(room, &work.source, &made, entry, &*self.memory);
         if self.memory.committing.take().is_some() {
             // It wasn't published, and its place is somebody else's, or this vCPU's next block's.
