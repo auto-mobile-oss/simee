@@ -19,7 +19,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,3 +37,24 @@ jobs:
       - name: Many seeds
         timeout-minutes: 8
         run: time SIMEE_X86_INVALIDATE_SEEDS=300 cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp -- --nocapture
+      - name: Deliberate mistakes
+        timeout-minutes: 20
+        run: |
+          python3 -I .github/x86-mutants.py "$GITHUB_WORKSPACE"
+          bin=$(cargo test --locked --release -p simee-emu-x86soft --test invalidate_smp --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep '/invalidate_smp-')
+          for m in $(seq 0 40); do
+            grep -q "mutant($m)" -r crates/emu-x86*/src || [ "$m" = 0 ] || continue
+            right=0; wrong=0; crashed=0; hung=0; first=; often=
+            for seed in $(seq 1 16); do
+              r=0
+              SIMEE_X86_MUTANT=$m SIMEE_X86_INVALIDATE_SEED=$seed SIMEE_X86_INVALIDATE_SEEDS=1 SIMEE_X86_ENGINE=translate timeout 20 "$bin" > "$RUNNER_TEMP/out" 2>&1 || r=$?
+              case $r in
+                0) right=$((right + 1));;
+                101) wrong=$((wrong + 1)); often="$often $(grep -o '[0-9]* times of [0-9]*' "$RUNNER_TEMP/out" | head -1 | cut -d' ' -f1)"; [ -n "$first" ] || { first=$seed; cp "$RUNNER_TEMP/out" "$RUNNER_TEMP/first"; };;
+                124) hung=$((hung + 1));;
+                *) crashed=$((crashed + 1)); [ -n "$first" ] || { first=$seed; cp "$RUNNER_TEMP/out" "$RUNNER_TEMP/first"; };;
+              esac
+            done
+            echo "MUTANT $m: right $right, wrong $wrong, crashed $crashed, hung $hung; first seed $first; of 20 more:$often"
+            if [ -n "$first" ]; then grep -m3 "after its answer\|it hangs\|ended early\|panicked" "$RUNNER_TEMP/first" | cut -c1-260 | sed 's/^/  > /'; fi
+          done
