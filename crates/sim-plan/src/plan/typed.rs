@@ -12,12 +12,13 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Number, Value};
 
-use super::{Plan, Step};
+use super::{MAX_RETRIES, Plan, Step};
 
 /// Keys that hold a number, in a step, its selectors or its expectations.
 const NUMBERS: &[&str] = &[
     "x",
     "y",
+    "deviceCount",
     "duration",
     "durationMs",
     "index",
@@ -44,10 +45,16 @@ const FLAGS: &[&str] = &[
     "lockOrientation",
     "preTapStability",
     "retryIfNoChange",
+    "sibling",
 ];
 
 /// Keys whose word decides which calls a step becomes.
-const WORDS: &[&str] = &["action", "coordinateSpace", "direction", "gestureType", "orientation"];
+const WORDS: &[&str] = &["action", "button", "coordinateSpace", "direction", "gestureType", "imeAction", "orientation"];
+
+/// Whether `s` is one placeholder and nothing else.
+pub(super) fn is_placeholder(s: &str) -> bool {
+    s.strip_prefix("${").and_then(|n| n.strip_suffix('}')).is_some_and(|n| !n.is_empty() && !n.contains(['{', '}']))
+}
 
 /// The parameter `s` names, when `s` is one placeholder and nothing else.
 fn whole<'a>(s: &str, params: &'a BTreeMap<String, String>) -> Option<&'a str> {
@@ -91,6 +98,15 @@ fn fill_value(v: &mut Value, params: &BTreeMap<String, String>) {
 /// of the key's type, stays as written and is reported where it always was.
 pub(super) fn fill_step(s: &mut Step, params: &BTreeMap<String, String>) {
     fill_map(&mut s.params, params);
+    let (optional, retries) = (&mut s.optional, &mut s.retries);
+    s.late.retain(|key, written| {
+        let value = whole(written, params).map(str::trim);
+        let set = match *key {
+            "optional" => value.and_then(|v| v.parse().ok()).map(|v| *optional = v),
+            _ => value.and_then(|v| v.parse().ok()).filter(|n| *n <= MAX_RETRIES).map(|n| *retries = n),
+        };
+        set.is_none()
+    });
     s.expectations.iter_mut().for_each(|e| fill_value(e, params));
     s.nested.iter_mut().for_each(|n| fill_step(n, params));
 }

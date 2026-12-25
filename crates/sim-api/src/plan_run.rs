@@ -48,7 +48,7 @@ use sim_core::selector as lookup;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
 use sim_core::selector::{Intent, Query, stable_tap};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
-use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Step, Target};
+use sim_plan::plan::{DeviceFacts, MappedStep, Plan, PlanPlatform, Resolve, Step, Target};
 
 use crate::act_around::Found;
 use crate::by_selector::{self, Goal, SWIPE_TRAVEL, pick};
@@ -506,11 +506,40 @@ fn names_orientation(s: &Step) -> bool {
 }
 
 /// Whether the main display of an `observe` frame is wider than high before it is turned (#5121): a
-/// tablet's or a car's. A frame that can't say reads as a phone's.
+/// tablet's or a car's. A frame that can't say, as one read while the display turned, reads as a phone's.
 fn built_landscape(frame: &Value) -> bool {
     let Some((_, _, w, h)) = screen_of(frame) else { return false };
-    let turned = frame["displays"][0]["rotation"].as_u64().is_some_and(|r| r % 2 == 1);
-    if turned { h > w } else { w > h }
+    match frame["displays"][0]["rotation"].as_u64() {
+        Some(r) if r % 2 == 1 => h > w,
+        Some(_) => w > h,
+        None => false,
+    }
+}
+
+/// The plan's steps as calls. Only a plan that names an Android orientation needs to know which way
+/// the device is built, and so a read, which gives way to the run's cancel.
+fn steps_for(
+    dispatch: &mut dyn Dispatch,
+    device: &Value,
+    req: &Request,
+    cancel: &Arc<AtomicBool>,
+    file: PathBuf,
+) -> Result<Vec<MappedStep>, String> {
+    let platform = dispatch.platform();
+    let mut plan = req.plan.clone();
+    plan.fill_typed(&req.params);
+    let turns = platform == Some(PlanPlatform::Android) && plan.steps.iter().any(names_orientation);
+    let landscape_natural = turns && {
+        let watch = CancelWatch { flag: cancel.clone(), file };
+        let bound = sim_android::ui::StartBound {
+            deadline: Instant::now() + Duration::from_secs(24 * 3600),
+            canceled: Box::new(move || watch.poll()),
+        };
+        let frame = sim_android::ui::with_start_bound(bound, || dispatch.call("observe", device))
+            .map_err(|e| format!("plan: `orientation` needs to know which way the device is built, and it couldn't be read: {e}"))?;
+        built_landscape(&frame)
+    };
+    plan.map_for(Target { platform, landscape_natural }).map_err(|e| format!("plan: {e}"))
 }
 
 /// [`execute`] with the clock `waitFor` polls by, so a test needs no real waiting.
@@ -525,13 +554,6 @@ pub(crate) fn execute_on(
     req: Request,
     wait_clock: &mut dyn Clock,
 ) -> Result<Value, String> {
-    let platform = dispatch.platform();
-    let mut plan = req.plan.clone();
-    plan.fill_typed(&req.params);
-    // Only a plan that names an Android orientation needs to know which way the device is built.
-    let turns = platform == Some(PlanPlatform::Android) && plan.steps.iter().any(names_orientation);
-    let landscape_natural = turns && dispatch.call("observe", device).is_ok_and(|f| built_landscape(&f));
-    let steps = plan.map_for(Target { platform, landscape_natural }).map_err(|e| format!("plan: {e}"))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut t = table();
@@ -540,6 +562,9 @@ pub(crate) fn execute_on(
         }
         t.live.insert(req.run.clone(), cancel.clone());
     }
+    let steps = steps_for(dispatch, device, &req, &cancel, cancel_path(state, &req.run)).inspect_err(|_| {
+        table().live.remove(&req.run);
+    })?;
     let started = wall_ms();
     let head = json!({"run": req.run, "device": device_id, "plan": req.plan.name, "status": "running", "started_ms": started, "pid": std::process::id()});
     // A failed first write is no reason to refuse the run: the record is written again at its end.

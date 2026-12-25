@@ -8,7 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Plan, PlanError, PlanPlatform, Pos, Step, invalid, unsupported};
+use super::{MAX_RETRIES, Plan, PlanError, PlanPlatform, Pos, Step, invalid, unsupported};
 
 /// What the runner works out before it can send a call.
 #[derive(Debug, Clone, PartialEq)]
@@ -356,6 +356,10 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 /// Map one step.
 pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -> Result<MappedStep, PlanError> {
     let mut p = Params::new(step);
+    if let Some((key, written)) = step.late.first_key_value() {
+        let wants = if *key == "optional" { "true or false".to_owned() } else { format!("a whole number from 0 to {MAX_RETRIES}") };
+        return Err(p.bad(format!("`{key}` is {wants}, and `{written}` has no such value")));
+    }
     if step.tool == "criticalSection" {
         let section = critical_section(plan, target, &mut p)?;
         let mut mapped = p.finish(Vec::new(), index);

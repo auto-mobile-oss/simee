@@ -20,7 +20,8 @@ use sim_a11y::{Bounds, ClipScope, ios_owner};
 mod covered;
 mod resolve;
 pub use resolve::{
-    Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, press_point, resolve, resolve_all, resolve_field, shows,
+    Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, other_display, press_point, resolve, resolve_all,
+    resolve_field, shows,
 };
 pub mod scroll_search;
 mod sibling;

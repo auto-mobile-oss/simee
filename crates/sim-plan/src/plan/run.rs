@@ -985,6 +985,10 @@ impl Redactor {
             Value::String(s) => Value::String(self.text(s)),
             Value::Array(a) => Value::Array(a.iter().map(|x| self.value(x)).collect()),
             Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), self.value(x))).collect()),
+            // A parameter that fills a number or a flag is one by now (#5124).
+            Value::Number(_) | Value::Bool(_) if self.secrets.iter().any(|s| s.trim().parse::<Value>().is_ok_and(|s| s == *v)) => {
+                Value::String(REDACTED.to_string())
+            }
             other => other.clone(),
         }
     }

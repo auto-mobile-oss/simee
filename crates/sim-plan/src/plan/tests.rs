@@ -163,7 +163,9 @@ fn observe_waits_with_a_default_timeout() {
         "  - tool: observe\n  - tool: observe\n    waitFor:\n      text: Hi\n      timeout: 20000\n  - tool: observe\n    waitFor:\n      id: x\n",
     );
     assert_eq!((m[0].calls[0].method, &m[0].calls[0].resolve), ("observe", &None));
-    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector, gone: false }) if selector["text"] == "Hi"));
+    assert!(
+        matches!(&m[1].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 20000, selector, gone: false, shown: None }) if selector["text"] == "Hi")
+    );
     assert!(matches!(&m[2].calls[0].resolve, Some(Resolve::Wait { timeout_ms: 5000, .. })));
 }
 
@@ -468,6 +470,14 @@ fn a_placeholder_alone_is_the_number_flag_or_word_of_its_parameter() {
     assert_eq!(m[2].calls[0].args, args(json!({"text": "${pin}", "clear": false})));
     assert_eq!(m[3].calls[0].args["user_rotation"], json!(1));
     assert_eq!(m[4].expectations[0]["timeoutMs"], json!(900));
+    // The step's own keys.
+    let late = "name: t\nsteps:\n  - tool: homeScreen\n    retries: ${n}\n    optional: ${o}\n  - tool: tapOn\n    text: X\n    sibling: ${o}\n  - tool: pressButton\n    button: ${b}\n";
+    let m = mapped_with(late, &[("n", "2"), ("o", "true"), ("b", "back")]).expect("maps");
+    assert_eq!((m[0].retries, m[0].optional), (2, true));
+    for (n, o) in [("2", "maybe"), ("many", "true"), ("9999", "true")] {
+        let e = mapped_with(late, &[("n", n), ("o", o), ("b", "back")]).expect_err("not of its type");
+        assert!(e.message.contains("retries") || e.message.contains("optional"), "{e}");
+    }
     // A value that is no number stays the placeholder, and is refused as before.
     let e = mapped_with("name: t\nsteps:\n  - tool: tapOn\n    text: X\n    duration: ${d}\n", &[("d", "long")]).expect_err("no number");
     assert!(e.message.contains("duration"), "{e}");
@@ -484,9 +494,12 @@ fn a_placeholder_stands_bare_inside_braces_and_brackets() {
     assert_eq!(sel(0), json!({"text": "${label}", "index": 1}));
     assert_eq!(sel(1), json!({"textAny": ["${label}", "Hi ${name}!", "${q}"]}));
     assert_eq!((m[0].at.line, m[1].at.line), (3, 5));
+    // One with another mistake is told of that one, not of its placeholder.
+    let e = Plan::parse("name: t\nstepz: 1\nsteps:\n  - tool: tapOn\n    selector: {text: ${label}}\n").expect_err("an unknown key");
+    assert!(e.message.contains("stepz"), "{e}");
     // A plan broken for another reason still says so, with no stand-in in the message.
     let e = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    selector: {text: ${label}\n").expect_err("unclosed");
-    assert!(!e.message.contains('\u{E0F0}') && e.at.line > 0, "{e}");
+    assert!(!e.message.contains('\u{E0F0}') && e.line > 0, "{e}");
 }
 
 #[test]

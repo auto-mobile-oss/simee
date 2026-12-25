@@ -1298,7 +1298,7 @@ fn plan_run_a_cancel_during_the_failure_capture_keeps_the_failure() {
         fail_observe_when_canceled: true,
         ..Fake::default()
     };
-    let rec = go(&mut f, d.path(), "capture_cancel", "name: t\nsteps:\n  - tool: tapOn\n    text: Missing\n");
+    let rec = go(&mut f, d.path(), "capture_cancel", "name: t\nsteps:\n  - tool: highlight\n    text: Missing\n");
     assert_eq!(rec["steps"][0]["status"], "failed", "{rec}");
     assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("no element matches")), "{rec}");
     assert_eq!(rec["status"], "failed", "{rec}");
@@ -2240,6 +2240,11 @@ fn rotate_asks_which_way_the_device_is_built() {
         holding(&mut f, &format!("rotate_{w}_{turned}"), yaml);
         assert_eq!(f.sent("rotate")[0]["user_rotation"], json!(side), "{w}x{h} turned {turned}");
     }
+    // Read while it turned: the size alone doesn't say how it is held.
+    let mut frame = save_at(200, false);
+    (frame["displays"][0]["width"], frame["displays"][0]["height"]) = (json!(2000), json!(1000));
+    frame["displays"][0].as_object_mut().expect("a display").remove("rotation");
+    assert!(!built_landscape(&frame));
     let mut f = Shots::new(vec![save_at(200, false)]);
     holding(&mut f, "no_rotate", PLAIN);
     assert_eq!(f.observes, 1, "a plan that turns nothing reads nothing more");

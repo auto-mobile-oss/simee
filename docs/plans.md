@@ -383,7 +383,7 @@ texts of `when`. A `${name}` the run has no value for fails the step it is in, n
 anything is sent to the device.
 
 A value that is only a placeholder takes the type its key needs (#5124): `x: ${x}`, `index: ${i}` and `timeoutMs: ${ms}` become
-numbers, `exactText: ${strict}` true or false. A placeholder also stands bare inside `{...}` and `[...]`: `selector: {text: ${label}}`.
+numbers, `exactText: ${strict}` true or false, and a step's `retries` and `optional` do so too. A placeholder also stands bare inside `{...}` and `[...]`: `selector: {text: ${label}}`.
 
 **`include:`** puts another plan's steps in place of the step. The path is relative to the including
 plan's directory, `params` fill the `${name}` placeholders of the included steps (a name it doesn't

@@ -22,7 +22,7 @@ use serde_json::Value;
 use sim_a11y::Role;
 use sim_a11y::wire::Node;
 
-use super::resolve::{Error, Hit, Intent, Mode, Query, clickable, clickable_owner, matched_in, pick, rank, scope_of, visible};
+use super::resolve::{Error, Hints, Hit, Intent, Mode, Query, clickable, clickable_owner, matched_in, pick, rank, scope_of, visible};
 use super::{Flat, class};
 
 /// The classes whose children are rows or pages of their own (`isCollectionElementProperties`).

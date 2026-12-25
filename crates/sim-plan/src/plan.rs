@@ -130,6 +130,8 @@ pub struct Step {
     pub optional: bool,
     /// Extra attempts after a failure (`retries: 2` runs a failing step three times).
     pub retries: u32,
+    /// `optional` and `retries` as written, when they are a `${name}` that has no value yet.
+    pub late: BTreeMap<&'static str, String>,
     /// The device label the step runs on (`params.device` wins over a top-level `device`).
     pub device: Option<String>,
     /// The tool's parameters: the step's top-level keys under `params`' (which win).
@@ -267,22 +269,27 @@ impl Plan {
     /// Parse and validate a plan file.
     pub fn parse(yaml: &str) -> Result<Plan, PlanError> {
         // A bare `${name}` inside `{...}` or `[...]` is no YAML: read the plan with its braces out of
-        // the way (#5124). A plan that can't be read that way either gets the first reading's error.
+        // the way (#5124). A plan that can't be read that way either is wrong elsewhere, and that reading says where.
         let read = match read_yaml::<Raw>(yaml) {
-            Err(e) => match typed::mark(yaml).and_then(|marked| Some((read_yaml::<Raw>(&marked).ok()?, marked))) {
-                Some((mut raw, marked)) => {
-                    raw.unmark();
-                    let mut nested = read_yaml::<Probe>(&marked).map(|p| p.steps).unwrap_or_default();
-                    nested.iter_mut().for_each(ProbeStep::unmark);
-                    return raw.finish(nested);
-                }
-                None => Err(e),
+            Err(first) => match typed::mark(yaml) {
+                Some(marked) => match read_yaml::<Raw>(&marked) {
+                    Ok(mut raw) => {
+                        raw.unmark();
+                        let mut nested = read_yaml::<Probe>(&marked).map(|p| p.steps).unwrap_or_default();
+                        nested.iter_mut().for_each(ProbeStep::unmark);
+                        return raw.finish(nested);
+                    }
+                    Err(e) => Err(e),
+                },
+                None => Err(first),
             },
             read => read,
         };
         let raw = read.map_err(|e| {
             let (line, column) = e.location().map_or((0, 0), |l| (l.line() as u32, l.column() as u32));
-            invalid(Pos { line, column }, strip_position(&e.to_string()))
+            let mut message = strip_position(&e.to_string());
+            typed::unmark(&mut message);
+            invalid(Pos { line, column }, message)
         })?;
         // A step's own parameters are values without positions; the nested steps of a
         // `criticalSection` are read a second time, with theirs.
@@ -501,12 +508,20 @@ fn parse_step(at: Pos, m: &BTreeMap<String, Value>, nested_nodes: &[Node], devic
         }
     };
     let label = text("label")?.or(text("description")?);
+    // One that is only a placeholder is filled in with the run's parameters (`Plan::fill_typed`).
+    let mut late = BTreeMap::new();
+    let mut is_late = |k: &'static str| match m.get(k) {
+        Some(Value::String(s)) if typed::is_placeholder(s) => late.insert(k, s.clone()).is_none(),
+        _ => false,
+    };
     let optional = match m.get("optional") {
+        _ if is_late("optional") => false,
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(invalid(at, format!("step `{tool}`: `optional` is true or false"))),
     };
     let retries = match m.get("retries") {
+        _ if is_late("retries") => 0,
         None | Some(Value::Null) => 0,
         Some(Value::Number(n)) => n
             .as_u64()
@@ -591,6 +606,7 @@ fn parse_step(at: Pos, m: &BTreeMap<String, Value>, nested_nodes: &[Node], devic
         label,
         optional,
         retries,
+        late,
         device,
         params,
         expect,

@@ -344,6 +344,21 @@ fn typed_text_and_secret_values_are_redacted_in_the_record() {
 }
 
 #[test]
+fn a_secret_that_is_a_number_by_the_time_it_is_sent_is_redacted() {
+    // #5124: `x: ${N}` is a number in the call.
+    let mut plan = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    x: ${N}\n    y: 7\n").expect("a plan");
+    let params = BTreeMap::from([("N".to_string(), "4711".to_string())]);
+    plan.fill_typed(&params);
+    let s = plan.map(Some(crate::plan::PlanPlatform::Android)).expect("maps");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let opts = RunOptions { params, secret_parameters: vec!["N".into()], ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(log.borrow()[0].1["x"], 4711);
+    assert_eq!((&rec.steps[0].calls[0].args["x"], &rec.steps[0].calls[0].args["y"]), (&Value::from(REDACTED), &Value::from(7)));
+}
+
+#[test]
 fn every_content_argument_is_redacted_from_the_record_by_the_shared_list() {
     // `inputText` with an IME action is a `type` call and a `key` call: the key's usage is a
     // character of typed text when a PIN is pressed key by key (#4625).
