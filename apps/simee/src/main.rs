@@ -9,6 +9,7 @@
 
 mod a11y_cli;
 mod autostart;
+mod build_app_cli;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
@@ -2215,6 +2216,10 @@ enum Cmd {
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
     /// summary; exits non-zero unless every test ran and passed.
     HostTest(host_test_cli::HostTestArgs),
+    /// Builds a project's app with Xcode (`--scheme`), Gradle (`--module`, `--variant`) or Bazel
+    /// (`--target`) and prints the artifact's path, for `simee install`. A failed build prints its
+    /// first errors and exits non-zero.
+    BuildApp(build_app_cli::BuildAppArgs),
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
@@ -2283,6 +2288,9 @@ enum Cmd {
     /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
     /// system process is only ever answered with Wait
     SystemAlert(observe_cli::SystemAlertArgs),
+    /// The share sheet an app has open, as one JSON line: `list` its targets, `select` one by
+    /// `--label` or `--bundle-id` (Android), or `dismiss` it
+    ShareSheet(observe_cli::ShareSheetArgs),
     /// Android: a device's opt-in answer to system alerts, applied around its `act`, `tap` and
     /// `swipe` calls and plan steps: `--mode report|allow|deny|allow_once` sets it, `off` clears it,
     /// no `--mode` reads it. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
@@ -5152,6 +5160,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
             host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
         }
+        Cmd::BuildApp(a) => {
+            // As `HostTest`: the build is in a group of its own, which a Ctrl-C reaches only through this call.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            build_app_cli::run(&a, &mut |method, params| transport.call_here(method, params), out, err)?;
+        }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
@@ -5188,6 +5201,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::FocusNavigate(a) => observe_cli::focus_navigate(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
+        Cmd::ShareSheet(a) => observe_cli::share_sheet(a, &mut call, out)?,
         Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
             let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
