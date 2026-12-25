@@ -63,13 +63,13 @@ expects newer framework fields) and fonts, 51,049 of 51,466 framework classes in
 of its 20 API calls work (Log, Parcel with the setting below, Matrix, Path, Bitmap, Canvas, Paint text; SQLite
 doesn't yet), which R8's host ART 15 couldn't run.
 
-On macOS arm64 (2026-12-24, layoutlib-runtime 16.0.1's mac-arm library, the API 36 image, an ART
-built before the stack argument and futex fixes above): 51,188 of 51,467 framework classes
-initialize and 24 of framework-smoke.sh's 26 calls work, SQLite, text, a Bundle through a Parcel
-and a HandlerThread among them. The other two, `Bitmap.getPixels` and `MotionEvent.obtain`, pass
-arguments on the stack; no build with the patch has run yet.
+On macOS arm64 (2026-12-24, layoutlib-runtime 16.0.1's mac-arm library, the API 36 image):
+`smoke/smoke.sh` passes, 51,188 of 51,467 framework classes initialize and all 26 of
+framework-smoke.sh's calls work, `Bitmap.getPixels`, SQLite, text, a Bundle through a Parcel and a
+HandlerThread among them. A clean build takes about 2.5 minutes with 8 jobs on Apple silicon.
 
-Known problem on macOS: with fonts loaded and several threads printing uncaught exceptions during
-the class pass, ART aborted in `NativeConverter.encode` (a `char[]` argument read as a `byte[]`),
-every time, and not with other heap limits (`-XX:HeapMinFree=512k -XX:HeapMaxFree=1m`). With the
-natives above nothing throws there, so the smoke no longer reaches it. Its cause isn't known.
+Known problem on macOS (#5012): with fonts loaded and several threads printing uncaught exceptions
+during the class pass, ART aborts in `NativeConverter.encode` (a `char[]` argument read as a
+`byte[]`), and not with other heap limits (`-XX:HeapMinFree=512k -XX:HeapMaxFree=1m`). The two fixes
+above don't change it. With simee's natives nothing throws there, so the smoke doesn't reach it. Its
+cause isn't known.
