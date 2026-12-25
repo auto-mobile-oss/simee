@@ -20,7 +20,7 @@ use crate::code::Mark;
 use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
 use crate::second::{PAGE_MASK, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
-use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
+use crate::{Costs, Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
 const VIEWS: usize = 8;
 const _: () = assert!(size_of::<Owners>() == VIEWS * size_of::<u16>());
