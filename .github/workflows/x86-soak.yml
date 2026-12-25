@@ -100,6 +100,21 @@ jobs:
         run: |
           gcc -O2 -Wall -Wextra -Werror -static -o bin/sleepers scripts/ci/x86-soak-app/sleepers.c
           python3 -I scripts/ci/x86-soak-app/sleepers-test.py bin/sleepers
+      - name: The fork's other builds of the renderer
+        if: fromJSON(needs.plan.outputs.settings).renderers != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RENDERERS: ${{ fromJSON(needs.plan.outputs.settings).renderers }}
+        run: |
+          n=0
+          for run in $RENDERERS; do
+            n=$((n + 1))
+            mkdir -p "bin/fork$n" "$RUNNER_TEMP/fork$n"
+            gh api "repos/auto-mobile-oss/gfxstream/actions/runs/$run" --jq '"run \(.id), \(.head_branch), \(.head_sha)"' | tee "bin/fork$n/commit"
+            gh run download "$run" -R auto-mobile-oss/gfxstream -n gfxstream-backend-linux-x86_64 -D "$RUNNER_TEMP/fork$n"
+            tar -xzf "$RUNNER_TEMP/fork$n"/*.tar.gz -C "$RUNNER_TEMP/fork$n"
+            cp -L "$RUNNER_TEMP/fork$n"/*/lib64/libgfxstream_backend.so "bin/fork$n/"
+          done
       # The runner's own SDK has build-tools and a platform.
       - name: Build the test app
         if: fromJSON(needs.plan.outputs.settings).what == 'soak'
@@ -149,6 +164,14 @@ jobs:
           sudo apt-get install -yq --no-install-recommends gdb libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 > /dev/null
           for emu in bin/emu bin/ref*/emu; do
             if [[ -x $emu ]]; then "$emu" -provision-renderer; fi
+          done
+          # emu's own overlay with the fork's other library in it. cp breaks no link that the installed one has.
+          for lib in bin/fork*/libgfxstream_backend.so; do
+            [[ -f $lib ]] || continue
+            overlay=$(find "$ANDROID_HOME/simee/renderer-fork" -mindepth 2 -maxdepth 2 -name lib64 | sort | tail -1)
+            cp -RL "$overlay" "$(dirname "$lib")/lib64"
+            mv "$lib" "$(dirname "$lib")/lib64/libgfxstream_backend.so"
+            (cd "$(dirname "$lib")" && sha256sum lib64/libgfxstream_backend.so && cat commit)
           done
       - name: Run
         env:

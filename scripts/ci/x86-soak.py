@@ -396,7 +396,9 @@ class Soak:
         self.log, self.logcat = Follow(self.path("log")), Follow(self.path("logcat"))
         cmd = [self.emu_bin, "-avd", self.avd, "-port", str(PORT), "-cores", str(a.cores), "-no-audio", "-verbose", "-show-kernel"]
         cmd += ["-logcat-output", str(self.path("logcat"))] + (["-accel", "off"] if self.kind == "qemu" else [])
-        ours = ARMS[self.kind]
+        ours = dict(ARMS[self.kind])
+        if fork := re.search(r"\+(fork\d)", a.arm):
+            ours["SIMEE_RENDERER"] = str(Path("bin", fork[1], "lib64").resolve())
         env = {**os.environ, **ours}
         print(*(f"{k}={v}" for k, v in ours.items()), *cmd, flush=True)
         began = time.monotonic()
@@ -414,6 +416,10 @@ class Soak:
         self.note("cpu", held == wanted, 0, f"emu {'has' if held else 'has not'} opened KVM, on the arm {a.arm}")
         if held != wanted:
             raise Wrong(f"the arm {a.arm} {'runs' if held else 'does not run'} on KVM")
+        # A build of the renderer that emu passed over would be compared with itself.
+        if "SIMEE_RENDERER" in ours and ours["SIMEE_RENDERER"] not in self.path("log").read_text(errors="replace"):
+            self.note("cpu", False, 0, f"emu didn't take the renderer of the arm {a.arm}")
+            raise Wrong(f"the arm {a.arm} runs with another renderer")
         self.booted += 1
         self.boot_took = took
         self.note("boot", True, took)
@@ -718,6 +724,12 @@ class Soak:
         try:
             those = self.those()
             print(f"{why} {self.asked}: {those}", flush=True)
+            if self.hangs >= self.args.looks:
+                # Enough to know the hang again.
+                self.hangs += why == "stuck"
+                if "app" in those:
+                    add("stacks of the app", f"debuggerd -b {those['app']}")
+                return
             counts = "cat /proc/interrupts; cat /proc/softirqs; cat /proc/timer_list"
             if self.is_root and self.args.sleepers:
                 add("interrupts and timers, before", counts)
@@ -1051,11 +1063,12 @@ def main():
     much.add_argument("--boots", type=int)
     much.add_argument("--tries", type=int, help="of the app's page alone, on one boot")
     parse.add_argument("--wait", type=int, default=90, help="seconds that a page of --tries may take")
+    parse.add_argument("--looks", type=int, default=100, help="of the pages that hang on a boot, how many are looked into")
     parse.add_argument("--sleepers", help="sleepers.c, built: looks at a page of --tries that hangs")
     parse.add_argument("--crash", action="store_true", help="the app crashes once more than is owned up to: the checker has to fail this")
     parse.add_argument("--most", type=int, default=330, help="minutes that --boots or --tries may take")
     args = parse.parse_args()
-    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref[2-9])?", args.arm):
+    if not re.fullmatch(r"(soft|interpreter|check|qemu|kvm(@[1-9]\d?(all)?)?)(\+[1-8]cpu)?(\+ref[2-9])?(\+fork[1-9])?", args.arm):
         parse.error("--arm: soft, interpreter, check, qemu, kvm, kvm@<percent> or kvm@<percent>all")
     if (args.minutes or args.boots or args.tries or 0) < 1:
         parse.error("--minutes, --boots or --tries: at least 1")

@@ -7,7 +7,8 @@
 A round gives each arm a new AVD: its first boot, launcher swipes, scrolling Settings, --pages of the app's page, and a
 second boot. The next round takes the arms the other way round, so that a host that gets slower is slower for all.
 Each line of DIR/cost.jsonl is one figure. `table` gives each arm's median and range, and the median of what
-`+ref2` changed within a round, against the same arm without it. `+ref2` runs the emu in ref2/ beside EMU.
+`+ref2` or `+fork1` changed within a round, against the same arm without it. `+ref2` runs the emu in ref2/ beside EMU,
+`+fork1` draws with the renderer in bin/fork1/lib64.
 """
 
 import argparse
@@ -127,9 +128,10 @@ def run(a):
                     f.write(json.dumps({"round": n, "arm": arm, "what": what, "value": round(value, 2)}) + "\n")
 
             print(f"== round {n}, {arm}", flush=True)
-            shape = {"image": a.image, "cores": a.cores, "memory": a.memory, "shard": n, "sleepers": None, "crash": False, "wait": 120}
+            shape = {"image": a.image, "cores": a.cores, "memory": a.memory, "shard": n, "sleepers": None, "crash": False, "wait": 120, "looks": 0}
             emu = Path(a.emu)
-            emu = emu.parent / arm.partition("+")[2] / emu.name
+            if ref := re.search(r"\+(ref\d)", arm):
+                emu = emu.parent / ref[1] / emu.name
             args = argparse.Namespace(emu=str(emu), app=a.app, out=str(out / f"round-{n}" / arm), arm=arm, minutes=None, boots=1, tries=None, most=60, **shape)
             Path(args.out).mkdir(parents=True)
             one = Cost(args)
@@ -197,7 +199,7 @@ def main():
     lines = [json.loads(line) | {"job": d} for d, f in found for line in f.read_text().splitlines()]
     if not lines:
         sys.exit("no figures")
-    print(f"## What the other emu costs\n\nMedian (lowest to highest, how many); a change is the median of each round's own.\n\n{table(lines)}")
+    print(f"## What the other build costs\n\nMedian (lowest to highest, how many); a change is the median of each round's own.\n\n{table(lines)}")
     return 0
 
 
