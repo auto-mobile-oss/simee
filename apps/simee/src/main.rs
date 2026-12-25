@@ -4764,10 +4764,6 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("media_session", params)?)?)?;
         }
-        Cmd::Jobs { device, bundle_id, run, force, backend } => {
-            let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("jobs", params)?)?)?;
-        }
         Cmd::Alarms { device, bundle_id, backend } => {
             let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("alarms", params)?)?)?;
