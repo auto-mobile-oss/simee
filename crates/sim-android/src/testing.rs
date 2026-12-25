@@ -1774,7 +1774,11 @@ case "$2" in
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.late") echo 'com.example.late/.Main';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.leaky")
       printf 'com.example.leaky/.MainActivity\ncom.example.leaky/leakcanary.internal.activity.LeakLauncherActivity\n';;
+    "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER com.example.tv") echo 'com.example.tv/.TvActivity';;
+    "cmd package query-activities --brief --components --user 10 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.work") echo 'com.example.work/.MainActivity';;
     "cmd package query-activities"*) echo "No activities found";;
+    "cmd package query-receivers --brief --components -n 'com.example.app/.Ping'") echo 'com.example.app/.Ping';;
+    "cmd package query-receivers --brief --components "*"-n "*) echo "No receivers found";;
     "cmd package resolve-activity -n 'com.example.remote/.MainActivity'")
       printf 'ActivityInfo:\n  packageName=com.example.remote\n  processName=com.example.remote:ui\n  ApplicationInfo:\n    processName=com.example.remote\n';;
     "cmd package resolve-activity"*) echo "No activity found";;
@@ -2646,6 +2650,10 @@ case "$2" in
       fi;;
     "pm list packages -3 -f") printf 'package:/data/app/~~Ab==/com.example.app-Cd==/base.apk=com.example.app\n';;
     "pm list packages") printf 'package:com.android.settings\npackage:com.example.zeta\npackage:android\npackage:com.example.app\n';;
+    # `pm list packages <text>` lists every name that holds the text.
+    "pm list packages com.example.ap"|"pm list packages com.example.app") echo 'package:com.example.app';;
+    "pm list packages com.example.zeta") echo 'package:com.example.zeta';;
+    "pm list packages com."*) ;;
     "pm path com.missing.app"|"pm path --user "[0-9]*" com.missing.app"|"pm path --user 0 com.work.app"|"pm path --user 0 com.brace.app") exit 1;;
     # `com.work.app` is installed for the work profile (user 10) alone.
     "pm path --user 10 com.work.app") echo "package:/data/app/~~Ab==/com.work.app-Cd==/base.apk";;
@@ -3191,6 +3199,8 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # The crash log since a start: `crash.log` beside the script.
+    "logcat -b crash -d -v raw -T "*) cat "$d/crash.log" 2>/dev/null; true;;
     "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
     "date +%s.%N") echo 1798142250.250000000;;
     "id") echo "uid=2000(shell) gid=2000(shell)";;

@@ -466,6 +466,7 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 | `container`, `sibling` | A selector for what holds the element, or stands beside it. |
 
 - `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
@@ -577,7 +578,7 @@ One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {wa
 | `for` | Holds when |
 | --- | --- |
 | `appear` (default) | `selector` matches an element. |
-| `disappear` | Nothing matches `selector`, in a read that shows a screen: a failed or empty read never counts. |
+| `disappear` | Nothing matches `selector`, in a read of the app's window: one that failed, is empty or lacks that window's elements never counts (nor for `count_stable` and `stable`). |
 | `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
 | `focused` | The element has the input focus; without `selector`, anything has. |
 | `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |
@@ -3541,12 +3542,12 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   `uiautomator` (`backend: stock` reads the dump, about 2 s a read; `auto` falls back to it where the reader
   can't start; `native` never does), and `unsettled_by` names up to five `<window>:<key>` nodes still moving
   when time ran out. **Direct calls don't wait unless asked**, so `act` and `tap` answer as fast as they did;
-  `swipe` takes no `wait_settled`. **`plan_run` and `plan_suite` steps do ask, after a `tap` only** (a default
+  `swipe` takes no `wait_settled`. **`plan_run` and `plan_suite` steps do ask, after a `tap`** (a default
   change: runs before this waited for nothing): AutoMobile's embedded gate, `{timeout_ms: 1000,
   tick_extension_ms: 500}` (`EMBEDDED_OBSERVATION_SETTLE_*`), which the call may raise to 3000 at most
   (`wait_settled: {timeout_ms: 3000}`, AutoMobile's per-call `settleTimeoutMs` cap) or skip with `false` or
   `{timeout_ms: 0}`. The tick extension follows the budget (half of it, at most 500 ms) and can't be named, so a
-  step waits 3.5 s at the very most, plus the read in flight. A swipe or a node action is followed by no wait.
+  step waits 3.5 s at the very most, plus the read in flight. The runner itself waits the same way after a `launch` and a swipe (#4982, docs/plans.md); a node action is followed by no wait.
   A double tap (`action: doubleTap`, two `tap` calls) is one gesture: Android's double-tap window is 300 ms, so
   nothing is waited for between its taps but a 100 ms gap from the end of the first tap (below 40 ms the detector sees two single taps); the wait comes after the second (after the pair's retry, when there
   is one: [docs/plans.md](plans.md)), and a tap sequence gets no alert policy reads. Default cost: 200 ms + 150 ms + two
