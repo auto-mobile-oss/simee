@@ -74,8 +74,9 @@ const UNNOTED: &str = "moved-unnoted";
 const NOTED_LATE: &str = "leave-test-late";
 /// Nor does who leaves it by a fault, though the signal handler's return may take the thread back.
 const FAULT: &str = "fault-unnoted";
-/// The cache doesn't take back the exits of a block that is forgotten already, though a call from it may still come back there.
-const DEAD_EXIT: &str = "dead-exit-kept";
+/// The stack of return addresses is emptied when an order is taken, and not again on the way out, though the vCPU may have gone on in a
+/// forgotten block and called there.
+const ONCE: &str = "returns-emptied-once";
 /// The order that an eviction gives leaves the stacks of return addresses as they are.
 const KEEPS: &str = "evict-keeps-returns";
 /// The handler for a full stack of return addresses goes straight back into the block.
@@ -208,18 +209,18 @@ const ONE_ORDER: &[Act] = &[
     Act::Store { v: 1, line: 1, gap: None },
     Act::Run { v: 0 },
 ];
-/// vCPU 0 is in block 0 when that is forgotten, and then the one its exit goes to. It calls from there, and comes out.
-const TWO_STORES: &[Act] = &[
+/// vCPU 0 has found block 0, and 1 has taken all blocks out of its region since. 0 takes the order for that, goes on to the block, and calls.
+const FOUND: &[Act] = &[
     Act::Translate { v: 1, line: 2 },
     Act::Step { v: 1, gap: None },
     Act::Enter { v: 0 },
     Act::Find { v: 0, line: 0 },
-    Act::Store { v: 1, line: 0, gap: None },
-    Act::Store { v: 2, line: 1, gap: None },
+    Act::Evict { v: 1 },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
+    Act::Step { v: 1, gap: None },
     Act::Run { v: 0 },
     Act::Call { v: 0 },
-    Act::Poll { v: 0 },
-    Act::Step { v: 0, gap: None },
 ];
 /// vCPU 0 has called from block 0 and is outside. 1 begins an eviction.
 const CALLED: &[Act] = &[
@@ -250,7 +251,7 @@ const PLANS: [Plan; 16] = [
     plan("fresh", Kind::Amd, FRESH, Focus::Links, ON_THE_WAY),
     plan("forget", Kind::Amd, NO_ORDER, Focus::Forget, OUT_OF_CODE),
     plan("forget-order", Kind::Intel, LATE_ORDER, Focus::Forget, ONE_ORDER),
-    Plan { vcpus: 3, ..plan("dead-exit", Kind::Amd, DEAD_EXIT, Focus::Forget, TWO_STORES) },
+    plan("returns", Kind::Amd, ONCE, Focus::Forget, FOUND),
     plan("evict", Kind::Intel, KEEPS, Focus::Forget, CALLED),
 ];
 
@@ -606,7 +607,6 @@ impl Code for Machine {
         let mut images = self.images.borrow_mut();
         let to = images.get(&p.to).map(|i| Block { id: i.id, entry: p.to });
         match images.range_mut(..=p.at).next_back() {
-            Some((_, image)) if self.planted(DEAD_EXIT) && image.dead && to.is_none() => {}
             Some((entry, image)) if p.at == entry + EXIT && (to.is_some() || p.to == entry + STUB) => image.goes.push((now, to)),
             _ => self.breach(fail("freed", format!("a patch at {:#x} to {:#x}, where there is no exit or no block", p.at, p.to))),
         }
@@ -1006,7 +1006,9 @@ impl Machine {
                     mark.wanted = true;
                 }
                 if std::mem::take(&mut self.vcpus[v].borrow_mut().forgot) {
-                    self.vcpus[v].borrow_mut().returns.clear();
+                    if !self.planted(ONCE) {
+                        self.vcpus[v].borrow_mut().returns.clear();
+                    }
                     // Nor does it go on where it was.
                     Doing::Runtime(None)
                 } else {

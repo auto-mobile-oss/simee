@@ -57,8 +57,7 @@ def programs(amd, bugs):
     yield "N to M is first", n + m + to("N", "M") + to(OLD, "N")
     yield "a region written again", n + to(OLD, "N") + forget("N", OLD) + new("P", 1) + to(OLD, "P")
     yield "an order after another", n + to(OLD, "N") + [("order",)] + forget("N", OLD)
-    # `Cache::retire` waits for nobody. So who is in N may stay, and its calls come back there, after M is gone too: the cache takes back a
-    # dead block's exit like any other.
+    # `Cache::retire` waits for nobody, so who is in N may stay. The cache takes back a dead block's exit like any other.
     dead_exit = [] if "dead-exit-kept" in bugs else ["N"]
     yield "a dead block's exit", n + m + to("N", "M") + [("drop", "N"), ("order",)] + forget("M", dead_exit)
     yield "a region written again, no link", n + forget("N", "") + new("P", 1)
@@ -253,7 +252,8 @@ BUGS = {
     "obey-before-order": BOTH,
     "fresh-is-exempt": BOTH,
     "handler-goes-back": BOTH,
-    "dead-exit-kept": BOTH,
+    # With the return stack emptied on the way out too, nobody comes back to a dead block after its order, so its exit does no harm.
+    "dead-exit-kept": (),
     "evict-keeps-returns": BOTH,
     "returns-emptied-once": BOTH,
     "resumes-after-order": BOTH,
