@@ -105,6 +105,12 @@ pub struct ApiProfile {
     pub core_native_classes: &'static [&'static str],
     /// `-Dgraphics_native_classes`: the graphics classes, `android.graphics.Graphics` last.
     pub graphics_native_classes: &'static [&'static str],
+    /// The core classes whose `@CriticalNative` methods layoutlib writes with `JNIEnv*` and `jclass`,
+    /// as it does every graphics class's: called without them, their arguments arrive shifted (#5040).
+    /// The other core classes with such methods (`Parcel`, `Binder`, `SystemClock`) have none.
+    pub plain_jni_classes: &'static [&'static str],
+    /// The methods of those classes that are `@CriticalNative` off a device too.
+    pub real_critical: &'static [(&'static str, &'static str)],
 }
 
 /// The profile of an API level, or why host ART can't stand in for it.
@@ -209,6 +215,9 @@ static API_35: ApiProfile = ApiProfile {
         "android.util.PathParser",
         "android.graphics.Graphics",
     ],
+    // Whose functions in `core/jni` of android-15.0.0_r1 take `CRITICAL_JNI_PARAMS`.
+    plain_jni_classes: &["android.content.res.XmlBlock", "android.os.SystemProperties", "android.view.MotionEvent"],
+    real_critical: &[("android.view.MotionEvent", "nativeGetSurfaceRotation")],
 };
 
 /// The system image's framework as a test sees it: the boot jars of the image (device paths and
@@ -464,6 +473,8 @@ mod tests {
                 layoutlib: "15.0.1",
                 core_native_classes: &["android.os.Parcel", "android.util.Log"],
                 graphics_native_classes: &["android.graphics.Graphics"],
+                plain_jni_classes: &[],
+                real_critical: &[],
             },
         }
     }

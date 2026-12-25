@@ -17,8 +17,23 @@ doctest = false
 
 [dependencies]
 emu-hvf.workspace = true
+emu-lapic.workspace = true
+emu-x86cache.workspace = true
 emu-x86cpu.workspace = true
+emu-x86dec.workspace = true
+emu-x86gen.workspace = true
+emu-x86interp.workspace = true
 emu-x86run.workspace = true
+emu-x86walk.workspace = true
+
+[dev-dependencies]
+# The assembler the tests' guests are written with.
+iced-x86.workspace = true
+
+# The board an SDK image's kernel boots on in `tests/kernel.rs`. By path alone: `emu-vmm` is to depend on this crate, and
+# a version would have each wait for the other to be published.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+emu-vmm = { package = "simee-emu-vmm", path = "../emu-vmm" }
 
 [lints]
 workspace = true

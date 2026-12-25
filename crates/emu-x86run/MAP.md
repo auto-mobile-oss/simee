@@ -8,6 +8,7 @@ contract with the code that runs here.
 
 - `area.rs` (`Area`, a vCPU's state, views, TLBs, page numbers and jump caches, and `Remote`, what other threads may ask of it)
 - `code.rs` (`CodeMemory`, the code cache's two mappings, patching a jump and `serialize`)
+- `counter.rs` (`Counter`: the host's TSC and how fast it counts, or a clock where it isn't steady)
 - `elsewhere.rs` (the same names on every other host, where the constructors answer `Unavailable`)
 - `enter.rs` (`Area::run` and `resume`: the entry, the stubs a block calls, and making the state exact again)
 - `fault.rs` (the signal handler: host faults that are the guest's, a full return stack, and passing on the rest)
@@ -17,4 +18,4 @@ contract with the code that runs here.
 - `ram.rs` (`Memory` and `HostPage`, guest physical memory)
 - `second.rs` (the second TLB, 4 ways of 1,024 sets, which the miss stub probes)
 - `sys.rs` (mappings, `memfd_create`, `membarrier`)
-- `vector.rs` (stubs that run one SSE, MMX or x87 instruction for the interpreter: not built yet)
+- `vector.rs` (`Vector`: one SSE, MMX or x87 instruction for the interpreter, in a stub on the real CPU)
