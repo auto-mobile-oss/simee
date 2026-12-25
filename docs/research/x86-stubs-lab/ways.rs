@@ -51,6 +51,10 @@ const GLOBAL: u64 = 1 << 4;
 
 global_asm!(
     ".pushsection .text.ways,\"ax\",@progbits",
+    ".irp name,ways_avx2,ways_avx512,ways_branchless,ways_drive,ways_drive_chained,ways_drive_jumps,ways_jump,ways_jump_2,ways_jump_bare,ways_jump_noflags,ways_line,ways_line_avx2,ways_line_avx512,ways_line_noflags,ways_line_sse41,ways_line_swap,ways_noflags,ways_none,ways_now,ways_partial16,ways_partial32,ways_prefetch,ways_sse2,ways_sse41",
+    ".globl \\name",
+    ".hidden \\name",
+    ".endr",
     ".macro HEAD flags",
     "mov gs:[{SAVE}], rax",
     ".if \\flags",
