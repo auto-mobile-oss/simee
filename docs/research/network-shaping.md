@@ -33,10 +33,28 @@ matters, add pf/dummynet on runners that allow sudo (hosted macOS runners do).
 (XCTest runners, simee) are untouched.
 
 - **Offline:** `connect`/`connectx` fail with `ENETUNREACH`; DNS lookups fail; datagram sends fail;
-  `nw_path_get_status` reports *unsatisfied* and `SCNetworkReachabilityGetFlags` reports not
-  reachable, to app code that calls either function. Swift's `NWPathMonitor` still says `satisfied`
-  (iOS 27.2, #5005) and URLSession reports -1003/-1004 rather than airplane mode's -1009: both
-  evaluate the path inside Network.framework, not through the exported getter.
+  `SCNetworkReachabilityGetFlags` reports not reachable, and there is no network path (below).
+- **The network path (#5005):** `NWPathMonitor`, `NWConnection` and URLSession get their path inside
+  Network.framework. On a device it comes from the kernel's NECP; in a simulator (iOS 27.2) from a
+  routing socket: a `RTM_GET_SILENT` lookup of the destination, or of 0.0.0.0 and `::` for "any
+  network". While everything is offline the shaper refuses those lookups with `ESRCH`, so the path is
+  *unsatisfied* and URLSession fails with -1009, as in airplane mode. Loopback, and an app's own
+  servers, stay reachable.
+  An app looks again only when the Darwin notification
+  `com.apple.system.SystemConfiguration.nwi` is posted, so one that isn't told the network is back
+  stays offline for good. Hence: a lookup is refused only in a process that registered for that
+  notification and whose shaper thread runs, and that thread, not simee, posts it when the profile is
+  no longer offline, whether it was rewritten or deleted, and after a process was suspended meanwhile.
+  One post reaches every process of the device, so the shapers share the time of the last one, and a
+  process posts only when that is older than its own last refusal.
+  simee posts it when it takes a device offline; every app's `NWPathMonitor` handler then runs again,
+  also in apps the profile leaves alone, which are told the path they already had.
+  A connection that starts its DNS lookup just as the path comes back can still use the old path,
+  which asks for local names only; the shaper widens that lookup for 10 s, without which a
+  `waitsForConnectivity` request often waited for good.
+  While a rule keeps a host online, the path stays *satisfied*: an app told there is none wouldn't
+  try that host. Seen on a simulator only: a monitor that requires the loopback interface is
+  *unsatisfied* too.
 - **Connections open when it goes offline (#4102):** a stream already open is shut down
   (`shutdown(SHUT_RDWR)`), and every hooked call on it then fails with `ECONNRESET`. An idle app
   makes no call that would notice, so one thread per process looks every 250 ms, only while the

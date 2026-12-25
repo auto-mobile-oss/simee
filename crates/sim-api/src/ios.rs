@@ -7036,7 +7036,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
                 match step {
                     ShapeStep::Preflight => shaper_loads(&d, &shaper_env(&d)?)?,
-                    ShapeStep::WriteProfile => path = sim_netshape::write_profile(&udid, &profile)?,
+                    ShapeStep::WriteProfile => {
+                        path = sim_netshape::write_profile(&udid, &profile)?;
+                        // Best effort: unposted, a running app keeps the path it had and its calls fail all the same.
+                        if profile.offline && d.state() == DeviceState::Booted {
+                            let _ = d.post_notification(sim_netshape::NETWORK_CHANGED);
+                        }
+                    }
                     ShapeStep::Proxy => {
                         let started = with_proxies(|m| -> Result<u16, String> {
                             if let Some(px) = m.get(&udid) {
