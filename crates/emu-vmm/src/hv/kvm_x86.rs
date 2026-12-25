@@ -368,8 +368,10 @@ impl KvmInject {
 }
 
 impl Inject for KvmInject {
-    fn inject(&self, irq: Interrupt) {
+    fn inject(&self, irq: Interrupt) -> bool {
         self.check("sending", Some(irq), self.vm.signal_msi(message(irq)));
+        // KVM knows, and says it here, but an input has always waited for the EOI whatever it says.
+        true
     }
 
     fn route(&self, pin: u32, irq: Option<Interrupt>) {
