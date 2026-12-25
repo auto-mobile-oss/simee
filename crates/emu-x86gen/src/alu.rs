@@ -13,7 +13,7 @@ use crate::flags::{ARITHMETIC, Flags, Source, given, needed, save};
 use crate::flow::{Cold, Flow};
 use crate::mem::{Access, Place};
 use crate::regs::{Home, RAX, RBP, RCX, RDI, RDX, RSI, RSP, SCRATCH, SCRATCH2, STACK, bit, home};
-use crate::{Gen, area};
+use crate::{APART, Gen, Tally, area};
 
 pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
 pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
@@ -1139,10 +1139,32 @@ impl Gen<'_> {
             // The ones before it may be nowhere by now.
             self.flags = Flags { host: false, saved: false, source: None };
         }
-        // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
-        self.asm.bytes(if aux { &[0x0f, 0xae, 0xe8, 0x0f, 0x31] } else { &[0x0f, 0x31] });
-        // shl rdx, 32; or rax, rdx; add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
-        self.asm.bytes(&[0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0]);
+        // shl rdx, 32; or rax, rdx
+        const JOIN: [u8; 7] = [0x48, 0xc1, 0xe2, 32, 0x48, 0x09, 0xd0];
+        const ORDERED: [u8; 5] = [0x0f, 0xae, 0xe8, 0x0f, 0x31];
+        // `rdtsc` is ordered by a fence before it (SDM 2B, "RDTSC"), or by an instruction that serializes, which ends a block.
+        let ordered = aux || self.fenced || self.guest == 0;
+        self.tally(Tally::Time, 1);
+        self.tally(Tally::TimeInOrder, ordered.into());
+        if self.host.waits && ordered {
+            // mov r10, rax; and until APART counts later: lfence; rdtsc; .. mov rdx, rax; sub rdx, r10; cmp rdx, APART; jb
+            // On a CPU that is behind the difference is huge: moving there took longer.
+            const { assert!(APART < 128) };
+            self.asm.bytes(&ORDERED);
+            self.asm.bytes(&JOIN);
+            self.asm.bytes(&[0x49, 0x89, 0xc2]);
+            let again = self.asm.here();
+            self.asm.bytes(&ORDERED);
+            self.asm.bytes(&JOIN);
+            self.asm.bytes(&[0x48, 0x89, 0xc2, 0x4c, 0x29, 0xd2, 0x48, 0x83, 0xfa, APART, 0x72]);
+            let back = again.wrapping_sub(self.asm.here() + 1) as u8;
+            self.asm.bytes(&[back]);
+        } else {
+            // `rdtscp` waits for the loads before it (SDM 2B, "RDTSCP"). lfence; rdtsc does that on hosts without it too.
+            self.asm.bytes(if aux { &ORDERED } else { &ORDERED[3..] });
+            self.asm.bytes(&JOIN);
+        }
+        // add rax, gs:[TSC_OFFSET]; mov rdx, rax; shr rdx, 32; mov eax, eax
         self.asm.alu(Alu::Add, RAX, Rm::area(area::STATE + offset::TSC_OFFSET), 8);
         self.asm.bytes(&[0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 32, 0x89, 0xc0]);
         if aux {
