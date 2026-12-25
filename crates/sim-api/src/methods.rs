@@ -2073,6 +2073,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          binary. Not on iOS yet (#2948's in-process shim)",
     ),
     (
+        "keystore",
+        "device, action(list|reset|attestation), bundle_id?, alias?, all?, backend?(auto|native|stock)",
+        "Android only (#2517): an app's KeyStore keys, and a key attestation chain, with no code in the app. list: bundle_id's \
+         key aliases; returns {bundle_id, aliases}. reset: deletes the key named alias, or every key with all: true, then lists \
+         again, and fails naming what is still there; returns {bundle_id, deleted}. Data encrypted with a deleted key can't be \
+         read again. Both run the image's `keystore_cli_v2` as the app's uid (user 0's app), which needs a debuggable app \
+         (`run-as`) or an image with root (google_apis); any other app is unsupported, since the keystore serves an app's keys \
+         to that app only. An alias that isn't ASCII or ends in a space is listed and can't be deleted. native is simee's own \
+         adb client, stock the `adb` binary. attestation: the CtrlProxy app (`ctrlproxy` installs it) makes a temporary key and \
+         exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, \
+         challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under \
+         test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool \
+         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain`",
+    ),
+    (
         "prototype",
         "device, action(show|patch|dismiss|status|inspect|await_event), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, backend?(auto|native|stock)",
         "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket \
@@ -4187,6 +4202,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
+    "keystore",
     // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
     "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
@@ -4481,6 +4498,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
             "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
             _ => None,
         },
@@ -10315,6 +10333,10 @@ pub(crate) mod tests {
         (
             "haptics",
             "runs the guest's `date` and `dumpsys vibrator_manager`, which the shared fake adb's host sh lacks: android_haptics.rs runs it on a fake guest",
+        ),
+        (
+            "keystore",
+            "runs `keystore_cli_v2` in the guest, which the shared fake adb's host sh lacks: android_keystore.rs runs it on a fake guest",
         ),
         (
             "ctrlproxy",

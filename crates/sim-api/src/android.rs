@@ -1534,6 +1534,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("drag_path", |p| crate::params::drag_path_request(p).map(drop)),
     ("drag_and_drop", |p| crate::params::drag_and_drop_request(p).map(drop)),
     ("touch", |p| touch_sample(p).map(drop)),
+    ("keystore", |p| crate::android_keystore::parse(p).map(drop)),
     // `clear` is read after the device's own check (`d.check_type`), so only this reads it early.
     ("type", |p| type_request(p).and_then(|_| opt_bool(p, "clear")).map(drop)),
     ("key", |p| match crate::params::android_key(p)? {
@@ -2317,6 +2318,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
         m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
+        // An app's KeyStore keys and an attestation chain (#2517): `keystore_cli_v2` as the app's uid, and CtrlProxy.
+        m if crate::android_keystore::METHODS.contains(&m) => crate::android_keystore::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
         m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
@@ -2956,6 +2959,7 @@ mod tests {
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "screen_lock" => json!({"none": true}),
             "haptics" => json!({"action": "read"}),
+            "keystore" => json!({"action": "list", "bundle_id": "com.example.app"}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -3207,6 +3211,8 @@ mod tests {
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
+                        // Runs `keystore_cli_v2` in the guest, which the shared fake lacks: `android_keystore.rs` drives both paths.
+                        | "keystore"
                         // Needs a directory of APKs: `android_car_prepare.rs` runs it on a fake phone and through the fake adb.
                         | "car_prepare"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.

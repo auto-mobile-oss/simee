@@ -894,6 +894,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{lock: "pin"|"password"|"pattern"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "keystore",
+        r#"{bundle_id?: string, aliases?: [string], deleted?: [string], certificates?: [string],
+            attestation?: {attestation_version: number, attestation_security_level: string, keymaster_version: number,
+            keymaster_security_level: string, challenge: string,
+            app: {packages: [{name: string, version: number}], signature_digests: [string]}|null,
+            root_of_trust: {verified_boot_key: string, device_locked: boolean, verified_boot_state: string,
+            verified_boot_hash: string|null}|null, chain: [{subject: string, issuer: string}]},
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "haptics",
         r#"{recording: boolean, since?: string, count?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
             kind: "oneshot"|"waveform"|"predefined"|"composed"|"other", source: "vibrator_service", duration_ms: number|null,

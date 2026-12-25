@@ -436,6 +436,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
         "password" | "old" | "pattern" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
+        // keystore (#2517): the KeyStore alias to delete.
+        "alias" if method == "keystore" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,

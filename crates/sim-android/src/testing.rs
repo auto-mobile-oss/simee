@@ -3495,6 +3495,52 @@ case "$1 $2 $3 $4" in
 esac
 "#;
 
+/// The script behind [`write_keystore_guest`]: `adb shell` with the guest's `run-as`, `su`, `id`,
+/// `stat`, `getprop` and `keystore_cli_v2` as links to itself, first on the line's path.
+#[cfg(unix)]
+const KEYSTORE_GUEST: &str = r#"d="$(dirname "$0")"
+case "$(basename "$0")" in
+  adb)
+    [ "$1" = "-s" ] && shift 2
+    [ "$1" = shell ] || { echo "$*" >> "$d/log"; exit 0; }
+    printf '%s\n' "$2" >> "$d/log"
+    PATH="$d:$PATH" exec sh -c "$2";;
+  run-as)
+    case "$1" in
+      com.example.app) shift; export FAKE_UID=10123; exec "$@";;
+      com.example.release) echo "run-as: package not debuggable: $1" >&2; exit 1;;
+      *) echo "run-as: unknown package: $1" >&2; exit 1;;
+    esac;;
+  su)
+    [ -e "$d/rooted" ] || { echo "su: inaccessible or not found" >&2; exit 127; }
+    export FAKE_UID="$1"; echo "$1" > "$d/uid"; shift; exec "$@";;
+  id) echo "${FAKE_UID:-2000}";;
+  stat) echo 10456;;
+  getprop) cat "$d/api";;
+  keystore_cli_v2)
+    case "$FAKE_UID" in 10???) ;; *) echo "ListKeys failed: not an app's uid"; exit 1;; esac
+    if [ "$1" = list ]; then echo "Keys:"; sed 's/^/  /' "$d/keys"; exit 0; fi
+    name="${2#--name=}"
+    if [ "$name" = "$(cat "$d/sticky" 2>/dev/null)" ]; then echo "Failed to delete key: 6" >&2; exit 1; fi
+    grep -vxF -- "$name" "$d/keys" > "$d/keys.new"; mv "$d/keys.new" "$d/keys"; echo "Successfully deleted key.";;
+esac
+"#;
+
+/// Writes `dir/adb`, a guest at API level `api` whose apps' keystore holds the entries of `keys`
+/// (one a line; the file `keys`). `com.example.app` is debuggable; `com.example.release` isn't and
+/// needs the file `rooted`. `log` has each shell line and every other call's arguments (which do nothing), `uid` the last uid `su` took, and the entry
+/// the file `sticky` names is never deleted. Returns an adb bound to it.
+#[cfg(unix)]
+pub fn write_keystore_guest(dir: &std::path::Path, api: u32, keys: &str) -> crate::apps::Adb {
+    write_script(&dir.join("adb"), KEYSTORE_GUEST);
+    for tool in ["run-as", "su", "id", "stat", "getprop", "keystore_cli_v2"] {
+        std::os::unix::fs::symlink("adb", dir.join(tool)).expect("link");
+    }
+    std::fs::write(dir.join("api"), format!("{api}\n")).expect("api");
+    std::fs::write(dir.join("keys"), keys).expect("keys");
+    crate::apps::Adb::bound(dir.join("adb"), "emulator-5554".into())
+}
+
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
 const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
