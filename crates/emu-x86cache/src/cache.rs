@@ -279,6 +279,24 @@ impl Cache {
     /// Finds room for `unit`, has `host` write it there and adds the block. The block that got there first
     /// if two threads raced. `page` is what [`Cache::page`] said, and what `unit` compares at its [`Unit::outer`]; any time may have passed since.
     pub fn publish(&self, source: &Source, key: &Key, page: Option<PageId>, unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused> {
+        self.publish_across(source, key, page, None, unit, host)
+    }
+
+    /// [`Cache::publish`] for a block that compares the next page's number each time it runs. The page keeps the number as long as the
+    /// block is there: with another one the block would never do its work again.
+    pub fn publish_across(
+        &self,
+        source: &Source,
+        key: &Key,
+        page: Option<PageId>,
+        beyond: Option<(&Key, PageId)>,
+        unit: &Unit,
+        host: &dyn Host,
+    ) -> Result<BlockId, Refused> {
+        let beyond = match beyond {
+            Some((next, id)) => Some((pack(next).ok_or(Refused::Broken)?, id)),
+            None => None,
+        };
         let packed = pack(key).ok_or(Refused::Broken)?;
         let lines = line_mask(key.pc, unit.source_len.into());
         let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
@@ -310,6 +328,13 @@ impl Cache {
         if unit.outer.is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
             return Err(Refused::Changed);
         }
+        if let Some((next, number)) = beyond {
+            // One can take the other's away, if both pages are without blocks. There is room for both then.
+            let own = unit.outer.and(page).is_none_or(|p| books.keep_number(next, number) && books.keep_number(packed, p));
+            if !own || !books.keep_number(next, number) {
+                return Err(Refused::Changed);
+            }
+        }
         let entry = match books.regions.place(len) {
             Placement::At(at) => at,
             Placement::Full => return Err(Refused::Full(Evictions(books.evictions))),
@@ -324,7 +349,17 @@ impl Cache {
             e.stub += entry;
         }
         let outer = unit.outer.map(|o| entry + o);
-        let id = books.add(&New { key: packed, entry, len, outer, page, source_len: unit.source_len, exits: &exits, points: &points });
+        let id = books.add(&New {
+            key: packed,
+            entry,
+            len,
+            outer,
+            page,
+            beyond: beyond.map(|(next, _)| next),
+            source_len: unit.source_len,
+            exits: &exits,
+            points: &points,
+        });
         // Release, below: who finds the block finds its code, and that `Host::write` said so. Whether its CPU has old bytes of it,
         // fetched ahead, is what the vCPU sees to then.
         host.write(id, entry, &unit.code);

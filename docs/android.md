@@ -78,7 +78,23 @@ SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
 
 ## What emu changes in the Android image
 
-emu never writes to the SDK's image files. A few things it changes in memory, for the running device only.
+emu never writes to the SDK's image files. A few things it changes in memory, for the running device only. These are on by default,
+because they make a boot faster or keep known faults away.
+
+**To boot the image exactly as shipped,** start emu with `-unmodified-image`, or put `simee.image=unmodified` in the AVD's `config.ini`
+(`fast` is the default). It turns off everything in this section at once, and the log says
+`emu: the Android image boots as shipped, nothing of it changed in memory`. The CPU, the board and the renderer stay the same. What it costs:
+
+| What stays off | What you see |
+| --- | --- |
+| `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
+| The GPU driver in the first stage | x86_64, kernel 6.12 and later (API 37): a boot takes about 5 s longer, and surfaceflinger restarts once |
+| The fixes to vendor files | API 35, and XR's API 34: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow |
+| The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
+
+What would change the image is refused beside it, by name: `-debug-boot`, `-balloon`, `EMU_TIMEOUT_MULTIPLIER` above 1 and a CA
+declared for the AVD.
 
 **`/init`, to boot faster (#4826).** On x86_64 images of API 31 and later, emu changes two bytes of `/init`, the first program Android
 runs. As shipped, it waits twice, 1 s each time, for a link (`/dev/block/by-name/system`) that these images never make, then goes on
@@ -91,7 +107,7 @@ without it. emu sets the limit of that wait from 1000 ms to 0, so `/init` looks 
 - An `/init` that doesn't look as emu expects (another build, a custom `-ramdisk`) boots as shipped.
 - arm64 images don't have the wait, and emu leaves theirs alone.
 
-To turn it off, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
+To turn off only this, set `EMU_INIT_WAIT=stock` for one boot, or put `simee.init.wait=stock` in the AVD's `config.ini`. The variable goes
 first; `short` is the default. Why it isn't done without touching `/init`: [first-stage-wait.md](research/first-stage-wait.md).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU ([software mode](#software-mode-linux-without-kvm)), the
@@ -1078,7 +1094,8 @@ Where `/dev/kvm` is usable the guest runs on simee's own x86 board, with no QEMU
 the renderer are in emu's process (`emu_vmm::x86::android`, #4791). `linux-x86-boot.yml` boots an API
 36 image this way on every change to the board. `EMU_X86_BOARD=native` insists on that board, so a
 host without KVM is refused instead of moved to QEMU. `EMU_X86_BOARD=qemu` keeps the guest in QEMU
-on KVM, for one release (#4826). So QEMU is needed on a host without KVM, with `-accel off` and with
+on KVM, for one release (#4826). `EMU_X86_CPU=soft` runs simee's own board on simee's own x86-64 CPU, with
+neither KVM nor QEMU (#4827, [design/x86-translator.md](design/x86-translator.md)); see below. So QEMU is needed on a host without KVM, with `-accel off` and with
 `EMU_X86_BOARD=qemu`, and `emu -provision` fetches one only then; the QEMU parts below are about those.
 
 x86_64 has no 16 KB pages, so Google's x86_64 `google_apis_ps16k` images run a 4 KB kernel that emulates them
@@ -1089,6 +1106,13 @@ API 36's image never got a connection to the renderer (#4968). For such an image
 (`emu_gfxstream::capset::GuestPages`), on either board. Through API 35 it also clears `deferredMapping`, because Android
 15's Mesa maps a small allocation at the end of its blob, not where the GPU has it (#1133). arm64's 16 KB images have
 real 16 KB pages and need none of this.
+
+**simee's own x86-64 CPU** is for whoever asks for it: `EMU_X86_CPU=soft emu -avd phone`. Without the variable emu never picks
+it, whether or not KVM is there. It doesn't open `/dev/kvm`, gives the guest the AVD's vCPUs, and stretches Android's timeouts as
+QEMU's TCG does (`EMU_TIMEOUT_MULTIPLIER`). `EMU_X86_CPU=interpreter` is the same without translated code, much slower, for finding
+the translator's mistakes. `-accel off` changes nothing there; `-accel on` and `EMU_X86_BOARD=qemu` contradict it and end the start.
+The console's `clock` changes and `profile start` don't work on it yet. A start's first lines say which CPU runs the guest,
+`guest CPU on KVM`, `guest CPU is simee's own x86-64 CPU` or `guest CPU on TCG`, on every board.
 
 A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a
 fix for stale code in a remapped 2 MiB page: what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one

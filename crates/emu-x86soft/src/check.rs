@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
-use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
+use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, Op, decode};
 use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
@@ -136,9 +136,7 @@ impl Trace {
         let mut path = Vec::new();
         let (mut open, mut repeats, mut short) = (0, 0, None);
         while states.len() <= MOST {
-            let mut bytes = [0; MAX_LEN];
-            let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
-            let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
+            let Some(insn) = aside.instruction(&s) else { break };
             let before = aside.writes.len();
             // Each reads another time or another random number, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
@@ -254,6 +252,20 @@ impl Aside<'_, '_> {
         self.bus.translate(s, at, access).inspect_err(|e| self.fault = Some((at, *e)))
     }
 
+    /// The one at RIP, which may go on in the next page. `None` where it faults.
+    fn instruction(&mut self, s: &CpuState) -> Option<Insn> {
+        let mut bytes = [0; MAX_LEN];
+        let have = self.fetch(s, s.rip, &mut bytes).ok()?;
+        let first = decode(self.bus.decodes, Mode::Bits64, &bytes[..have], s.rip);
+        if have == MAX_LEN || !matches!(first, Err(Fault::NeedMore)) {
+            return first.ok();
+        }
+        let mut more = [0; MAX_LEN];
+        self.fetch(s, s.rip.wrapping_add(have as u64), &mut more).ok()?;
+        bytes[have..].copy_from_slice(&more[..MAX_LEN - have]);
+        decode(self.bus.decodes, Mode::Bits64, &bytes, s.rip).ok()
+    }
+
     /// Reads the bytes at `at` and answers where each is.
     fn get(&mut self, s: &CpuState, at: u64, access: Access, into: &mut [u8]) -> Result<Vec<u64>, Exception> {
         let room = (0x1000 - (at as usize & 0xfff)).min(into.len());
@@ -294,6 +306,7 @@ impl Aside<'_, '_> {
 
 impl Env for Aside<'_, '_> {
     /// A block comes from one page. If the guest gave that address to another one, the block's own store there may be the first to find it.
+    /// A block over two pages is a single instruction, whose bytes are all fetched before it stores.
     fn fetch(&mut self, s: &CpuState, at: u64, into: &mut [u8; 15]) -> Result<usize, Exception> {
         let (number, offset) = (at >> 12, at & 0xfff);
         let by = if s.cpl() == 3 { By::User } else { By::Supervisor };

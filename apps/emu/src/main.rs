@@ -172,7 +172,7 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
 /// stopped it: a signal, the console's `kill`, `-quit-after-boot`, or the guest's own power-off, reset
 /// or fault (#5170). `fault` is what to print for a fault's message.
 #[cfg(boots)]
-fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: fn(String) -> String) {
+fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: impl Fn(String) -> String + Send + Sync + 'static) {
     let held = held.clone();
     emu_vmm::on_teardown_overrun(move |reason| {
         let why = match reason {
@@ -707,6 +707,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = opts.load(env, name)?;
+    instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut plan = instance::BootPlan::new(&avd, opts, renderer);
@@ -733,7 +734,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     for path in &missing {
         eprintln!("emu: missing {}", path.display());
     }
-    if let Some(line) = instance::dry_run_timeouts(opts)? {
+    if let Some(line) = instance::dry_run_timeouts(opts)?.filter(|_| plan.unmodified.is_none()) {
         println!("{line}");
     }
     let unsupported = instance::unsupported(&avd).filter(|_| !instance::allow_old_images());

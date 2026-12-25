@@ -1,13 +1,15 @@
 Found by: coherence smc_over_the_edge_of_a_line
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs
-@@ -200,7 +200,7 @@
- 
- impl Record {
-     fn lines(&self) -> u64 {
--        line_mask(self.key.pc, self.source_len.into())
-+        line_mask(self.key.pc, (self.source_len as u64).saturating_sub(64).max(1))
-     }
- }
- 
+@@ -434,7 +434,7 @@ impl Books {
+         while let Some(at) = b.get() {
+             let r = *self.block(at);
+             b = r.next;
+-            if line_mask(self.indexed(at).packed().pc, r.source_len.into()) & lines != 0 {
++            if line_mask(self.indexed(at).packed().pc, u64::from(r.source_len).saturating_sub(64).max(1)) & lines != 0 {
+                 gone.push(self.remove(table, at, None, host));
+             }
+         }

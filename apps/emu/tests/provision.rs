@@ -200,6 +200,7 @@ fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
         // Asks for QEMU whether or not this host has a usable KVM, which needs none.
         .args(["-accel", "off"])
         .env_remove("EMU_X86_BOARD")
+        .env_remove("EMU_X86_CPU")
         .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
         .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
         // A QEMU that doesn't exist: nothing usable on the host, so the fetch is tried.

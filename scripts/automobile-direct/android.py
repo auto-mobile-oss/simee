@@ -12,6 +12,7 @@ import time
 from core import (
     Fail,
     NoMethod,
+    NotRead,
     Rows,
     drain_pcm,
     recording_dir,
@@ -41,7 +42,8 @@ class Device:
         self.sh(f"locksettings clear --old {PIN}", check=False)
         self.sh("settings put system user_rotation 0; settings put system accelerometer_rotation 1; cmd statusbar collapse")
         self.sh(f"echo '_ --disable-fre' > /data/local/tmp/chrome-command-line; am set-debug-app --persistent {BROWSER}")
-        self.sh(f"pm grant {BROWSER} android.permission.POST_NOTIFICATIONS")
+        # New in API 33: older images have no such permission to grant.
+        self.sh(f"pm grant {BROWSER} android.permission.POST_NOTIFICATIONS", check=False)
         until(self.unlocked, "a device with no lock screen to start from", timeout=15, every=0.5)
 
     def sh(self, command, check=True):
@@ -52,7 +54,8 @@ class Device:
 
     def top(self):
         """The resumed activity, `package/.Activity`."""
-        m = re.search(r"topResumedActivity=ActivityRecord\{\S+ \S+ (\S+)", self.sh("dumpsys activity activities"))
+        # Android 11 says `mResumedActivity: `.
+        m = re.search(r"(?:topResumedActivity=|mResumedActivity: )ActivityRecord\{\S+ \S+ (\S+)", self.sh("dumpsys activity activities"))
         return m.group(1) if m else ""
 
     def home_state(self):
@@ -105,7 +108,10 @@ class Device:
 
     def accelerometer(self):
         """The newest accelerometer events the guest's sensor service delivered."""
-        block = self.sh("dumpsys sensorservice").split("Goldfish 3-axis Accelerometer: last", 1)
+        dump = self.sh("dumpsys sensorservice")
+        if re.search(r"Recent Sensor events:\s*\nActive sensors:", dump):
+            raise NotRead("the guest's sensor service keeps no events (API 30)")
+        block = dump.split("Goldfish 3-axis Accelerometer: last", 1)
         if len(block) < 2:
             return []
         rows = []
@@ -123,7 +129,11 @@ class Device:
     def fetch_ms(self, size=60_000):
         """How long the guest takes to fetch `size` bytes from the host, timed in the guest."""
         get = f"printf 'GET /bytes/{size} HTTP/1.0\\r\\n\\r\\n' | nc -w 20 10.0.2.2 {self.page.port} | wc -c"
-        start, got, end = self.sh(f"date +%s%N; {get}; date +%s%N").split()
+        # Android 11's nc often drops the end of an answer its kernel has in full: ask again.
+        for _ in range(8):
+            start, got, end = self.sh(f"date +%s%N; {get}; date +%s%N").split()
+            if int(got) >= size:
+                break
         require(int(got) >= size, f"read back: the guest fetched {got} of {size} bytes")
         return (int(end) - int(start)) / 1e6
 
@@ -273,6 +283,9 @@ def home_screen(d):
     except Fail:
         d.sh("input keyevent APP_SWITCH")
         until(lambda: d.home_state() == "Overview", "the overview to start from")
+    # It says Overview as the animation into it starts, and drops a Home pressed in the next third of
+    # a second, adb's as well (API 35).
+    time.sleep(1)
     d.simee("button", button="home")
     until(lambda: d.home_state() == "Normal" and LAUNCHER in d.top(), "the home screen")
 
@@ -564,14 +577,21 @@ def inject(d):
     d.simee("mic_source", source="tone", hz=440, duration_ms=500)
     try:
         # The sound card's capture, read by the guest's own tinyalsa.
-        d.sh("su 0 tinycap /data/local/tmp/mic.wav -D 0 -d 0 -c 1 -r 48000 -b 16 -T 2; su 0 chmod 644 /data/local/tmp/mic.wav")
+        # API 30's card takes stereo alone, newer ones one channel.
+        capture = "su 0 tinycap /data/local/tmp/mic.wav -D 0 -d 0 -c {} -r 48000 -b 16 -T 2"
+        if "Captured 0 frames" in d.sh(capture.format(1) + " 2>&1", check=False):
+            d.simee("mic_source", source="tone", hz=440, duration_ms=500)
+            d.sh(capture.format(2))
+        d.sh("su 0 chmod 644 /data/local/tmp/mic.wav")
         wav = os.path.join(d.tmp, f"mic-{time.time_ns()}.wav")
         run_tool([d.adb, "-s", d.serial, "pull", "/data/local/tmp/mic.wav", wav])
     finally:
         d.simee("mic_source", source="off")
         d.sh("rm -f /data/local/tmp/mic.wav", check=False)
     with open(wav, "rb") as f:
-        pcm = array.array("h", f.read()[44:])
+        head = f.read(44)
+        channels = int.from_bytes(head[22:24], "little")
+        pcm = array.array("h", f.read())[::channels]
     crossings = sum(1 for a, b in zip(pcm, pcm[1:]) if a < 0 <= b)
     loud = sum(1 for v in pcm if abs(v) > 300) / 48000
     require(210 <= crossings <= 230 and 0.4 < loud < 0.55, f"read back: {crossings} cycles in {loud:.2f} s of sound, not 220 in 0.5 s")
