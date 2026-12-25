@@ -10,7 +10,7 @@ covers what `emu -provision-renderer` downloads at the user's request and instal
 
 `lib64/vulkan/libvulkan_lvp.so` is Mesa's lavapipe, the software Vulkan driver, built by simee's
 Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa), release
-`lavapipe-26.2.8-6`, pinned in `crates/emu-sdk/lavapipe-pin.txt`). Each release archive carries
+`lavapipe-26.2.8-8`, pinned in `crates/emu-sdk/lavapipe-pin.txt`). Each release archive carries
 the license files below in `licenses/`, and the install keeps them beside `lib64`.
 
 | Component | Version | Source | License |

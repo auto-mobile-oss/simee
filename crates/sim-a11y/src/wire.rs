@@ -676,6 +676,31 @@ impl ObserveFrame {
 }
 
 impl ObserveFrame {
+    /// Why this read can't say what is not on the screen (#5111): an app's window, or the window in
+    /// front, came back without its elements, or no window has any. `None` when they were read. A
+    /// wait for an element to go, or for a screen to hold still, takes such a frame for no answer.
+    pub fn unread(&self) -> Option<String> {
+        if self.windows.iter().all(|w| w.root.is_none()) {
+            return Some("the read held no window's elements".to_owned());
+        }
+        let primary = self.primary_window.as_ref().map(|p| p.window);
+        let short = |w: &&Window| w.root.is_none() && (w.active || Some(w.id) == primary || !w.pip && w.as_ref().meta().app);
+        if let Some(w) = self.windows.iter().find(short) {
+            let whose = w.app.as_deref().map(|a| format!(" of {a}")).unwrap_or_default();
+            let why = w.incomplete.as_deref().map(|i| format!(" ({i})")).unwrap_or_default();
+            return Some(format!("the {} window {}{whose} came back without its elements{why}", w.kind, w.id));
+        }
+        // iOS leaves out the windows of an app that didn't answer.
+        let failed = self.errors.iter().find(|e| e.pid.is_some())?;
+        let read = |w: &Window| w.root.is_some() && matches!(w.kind.as_str(), "app" | "alert");
+        (self.platform == "ios" && !self.windows.iter().any(read)).then(|| {
+            let whose = failed.app.as_deref().unwrap_or("the app");
+            format!("{whose} couldn't be read: {}", failed.error)
+        })
+    }
+}
+
+impl ObserveFrame {
     /// The windows [`super::automobile::windows_for_display`] reads for `display`, in its order (the
     /// display's own windows in the order the frame has them, then, on display 0, the keyboard and
     /// SystemUI windows of the others), with each one's `pickPrimaryAppWindowId` metadata.

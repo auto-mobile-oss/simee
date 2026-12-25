@@ -180,12 +180,15 @@ fn xlat_indexes_with_al() {
 }
 
 #[test]
-fn a_count_of_0_keeps_the_flags() {
+fn a_count_of_0_and_an_x87_compare_may_keep_the_flags() {
     for (b, keeps) in [
         (&[0xd3, 0xe0][..], true),
         (&[0x0f, 0xa5, 0xd8], true),
         (&[0xf3, 0xa6], true),
+        (&[0xdb, 0xf1], true),
+        (&[0xdf, 0xe9], true),
         (&[0xc1, 0xe0, 3], false),
+        (&[0x66, 0x0f, 0x2f, 0xc1], false),
         (&[0xa6], false),
         (&[0xf3, 0xa4], false),
         (&[0x01, 0xc8], false),
