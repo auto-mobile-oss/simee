@@ -6479,8 +6479,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
         "location" => {
-            let (latitude, longitude) = location_request(p)?;
-            ok(s.device(p)?.set_location(latitude, longitude))
+            let at = location_request(p)?;
+            let d = s.device(p)?;
+            ok(match at {
+                Some((latitude, longitude)) => d.set_location(latitude, longitude),
+                None => d.clear_location(),
+            })
         }
         // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
         // both read back from the device's TCC.db and locationd's plist.
