@@ -1,0 +1,34 @@
+name: x86 next
+
+# work/x86-5161-tests only: clippy and the tests of the translator's cache and runtime, and that each mistake below fails one.
+on:
+  push:
+    branches: [x86-lane/5161-tests]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-next-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: lscpu | grep 'Model name'; ldd --version | head -1
+      - run: cargo fmt -p simee-emu-x86cache -p simee-emu-x86run -- --check
+      - run: cargo clippy --locked -p simee-emu-x86cache -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast -p simee-emu-x86cache -p simee-emu-x86run --all-targets
+      - name: Mistakes that a test has to find
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/mutate-5161.py
