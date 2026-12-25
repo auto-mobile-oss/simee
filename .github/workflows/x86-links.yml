@@ -36,7 +36,7 @@ jobs:
             dir=$GITHUB_WORKSPACE
             if [ "$side" = before ]; then dir=$RUNNER_TEMP/before; fi
             for test in speed kernel; do
-              bin=$(cd "$dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --profile dist -p simee-emu-x86soft --test "$test" --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep "/$test-")
+              bin=$(cd "$dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" cargo test --locked --profile dist -p simee-emu-x86soft --test "$test" --no-run --message-format json | jq -r 'select(.executable != null) | .executable' | grep "/$test-")
               cp "$bin" "$RUNNER_TEMP/$test-$side"
             done
           done
