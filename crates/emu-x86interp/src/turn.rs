@@ -44,42 +44,51 @@ const ACCESS: u8 = 3;
 /// a block knows none of the three. When generated code reports an exception with an exact state, it goes
 /// to [`deliver`] as it is.
 ///
-/// A trap after `mov ss` or `pop ss` is not raised: a single step comes after the next instruction (SDM
-/// 7.8.3). A data breakpoint that the load of SS itself met is lost, where a CPU would hold it as long.
+/// A trap after `mov ss` or `pop ss` waits for the next instruction (SDM 7.8.3). When the load of SS met a
+/// data breakpoint, this turn runs that instruction too: nothing may come between the two. If it faults,
+/// its fault is delivered and the breakpoint is lost.
 pub fn turn<E: Env>(s: &mut CpuState, env: &mut E, model: &Model) -> Result<Step, Shutdown> {
-    let before = s.rflags;
-    let (ran, hits) = if s.dr[7] & DR7_ENABLED == 0 {
-        (run(s, env, model), 0)
-    } else if let Some(hits) = at_breakpoint(s) {
-        s.dr[6] = s.dr[6] & !0xf | hits;
-        (Err(Exception::debug()), 0)
-    } else {
-        let mut watch = Watch { dr: s.dr, ports: s.cr4 & cr4::DE != 0, hits: 0, env };
-        let ran = run(s, &mut watch, model);
-        (ran, watch.hits)
-    };
-    let (step, op) = match ran {
-        Ok(ran) => ran,
-        Err(e) => {
-            deliver(s, env, Event::Exception(e))?;
+    let mut held = 0;
+    loop {
+        let before = s.rflags;
+        let (ran, hits) = if s.dr[7] & DR7_ENABLED == 0 {
+            (run(s, env, model), 0)
+        } else if let Some(hits) = at_breakpoint(s) {
+            s.dr[6] = s.dr[6] & !0xf | hits;
+            (Err(Exception::debug()), 0)
+        } else {
+            let mut watch = Watch { dr: s.dr, ports: s.cr4 & cr4::DE != 0, hits: 0, env };
+            let ran = run(s, &mut watch, model);
+            (ran, watch.hits)
+        };
+        let (step, op) = match ran {
+            Ok(ran) => ran,
+            Err(e) => {
+                deliver(s, env, Event::Exception(e))?;
+                return Ok(Step::Next);
+            }
+        };
+        if s.blocked.after_mov_ss && hits != 0 && held == 0 {
+            held = hits;
+            continue;
+        }
+        let hits = held | hits;
+        let single = match op {
+            // The handler's flags have TF off, and nothing is owed for the way there (SDM 20.3.1.4).
+            Op::Int | Op::Int1 | Op::Int3 => false,
+            Op::Into if before & rflags::OF != 0 => false,
+            // These two go by the flags they load: a kernel whose FMASK has TF isn't stepped into.
+            Op::Syscall | Op::Sysret | Op::Sysretq => s.rflags & rflags::TF != 0,
+            _ => before & rflags::TF != 0,
+        };
+        if hits != 0 || single && !s.blocked.after_mov_ss {
+            s.dr[6] = s.dr[6] & !0xf | hits | if single { DR6_BS } else { 0 };
+            deliver(s, env, Event::Exception(Exception::debug()))?;
+            // A CPU that had just halted doesn't stay so.
             return Ok(Step::Next);
         }
-    };
-    let single = match op {
-        // The handler's flags have TF off, and nothing is owed for the way there (SDM 20.3.1.4).
-        Op::Int | Op::Int1 | Op::Int3 => false,
-        Op::Into if before & rflags::OF != 0 => false,
-        // These two go by the flags they load: a kernel whose FMASK has TF isn't stepped into.
-        Op::Syscall | Op::Sysret | Op::Sysretq => s.rflags & rflags::TF != 0,
-        _ => before & rflags::TF != 0,
-    };
-    if (single || hits != 0) && !s.blocked.after_mov_ss {
-        s.dr[6] = s.dr[6] & !0xf | hits | if single { DR6_BS } else { 0 };
-        deliver(s, env, Event::Exception(Exception::debug()))?;
-        // A CPU that had just halted doesn't stay so.
-        return Ok(Step::Next);
+        return Ok(step);
     }
-    Ok(step)
 }
 
 /// Whether an interrupt can be delivered between these two instructions (SDM 7.8.1, 7.8.3).
@@ -205,16 +214,10 @@ impl Env for Watch<'_> {
         locked: bool,
         f: &mut dyn FnMut(u128) -> Option<u128>,
     ) -> Result<(), Exception> {
-        let mut stores = false;
-        self.env.update(s, at, by, size, locked, &mut |old| {
-            let new = f(old);
-            stores = new.is_some();
-            new
-        })?;
-        // One that stores nothing is a check made ahead of the access, or a locked compare that failed.
-        if stores || locked {
-            self.look(at, by, size, stores);
-        }
+        self.env.update(s, at, by, size, locked, f)?;
+        // One that stores nothing is a write all the same: a compare that failed writes back what it read (SDM
+        // 2A, CMPXCHG), and a check comes ahead of the write itself.
+        self.look(at, by, size, true);
         Ok(())
     }
     // Every element of a string instruction has to be seen.
