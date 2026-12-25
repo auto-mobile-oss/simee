@@ -772,6 +772,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             flags: number, flag_names: [string], running: boolean, current: boolean}], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "setprop",
+        r#"{key: string, value: string, prior: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "getprop",
         r#"{count: number, properties: {*: string|null}, missing?: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
@@ -877,7 +881,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screen_lock",
-        r#"{lock: "pin"|"password"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{lock: "pin"|"password"|"pattern"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "haptics",
