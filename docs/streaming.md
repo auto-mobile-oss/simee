@@ -897,7 +897,7 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
                                                                           -> Chromium (WHEP player page)
 ```
 
-- **The synthetic device** (`simee-android`'s `testing::display`) is an emulator's display socket (the `sim_core::stream`
+- **The synthetic device** (`simee-android`'s `synthetic_display`) is an emulator's display socket (the `sim_core::stream`
   protocol) serving a 360x640 screen the test controls: a flat color that can change (one frame),
   a bar that can animate (a frame every 1/30 s), or stillness. The stream reads it with the same
   `AndroidSource` a real Android device uses and the same encode loop `stream_start` runs

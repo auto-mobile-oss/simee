@@ -1122,7 +1122,7 @@ mod segmenter {
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod real_encoder {
-    use sim_android::testing::display::{BLUE, FakeDisplay};
+    use sim_android::synthetic_display::{BLUE, FakeDisplay};
     use sim_recording::recording::track::TrackReader;
 
     use super::*;

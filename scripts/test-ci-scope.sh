@@ -59,7 +59,7 @@ cases = [
     ("crates/sim-encode/src/lib.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-rtc/src/lib.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-whep-tests/src/lib.rs", {"lint", "streaming", "streaming_mac", "linux"}),  # nothing builds on it (#4348)
-    ("crates/sim-android/src/testing_display.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-android/src/synthetic_display.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-api/src/video.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-mcp/src/http.rs", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-core/src/stream.rs", {"lint", "mac", "emu", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),

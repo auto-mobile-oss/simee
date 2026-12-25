@@ -24,7 +24,7 @@ use sim_mcp::rpc::{META_CLIENT_CAPS, META_VERSION, MODERN};
 use crate::chrome::{Chrome, Page};
 use crate::publish::host_encoder;
 use crate::{Artifacts, SERIAL, chrome, skip};
-use sim_android::testing::display::{BLUE, FakeDisplay};
+use sim_android::synthetic_display::{BLUE, FakeDisplay};
 
 /// A 1×1 PNG: the fake host's answer to `screenshot`.
 const PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

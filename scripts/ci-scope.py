@@ -1407,9 +1407,9 @@ STREAMING_CRATE = "simee-whep-tests"
 # tests' closure it reads the modules the tests name (`sim_api::video`, `sim_mcp::http`) and the
 # code only macOS compiles; the Linux `mediamtx` job runs the rest (`streaming`).
 STREAMING_MAC_CRATES = {STREAMING_CRATE, "simee-encode", "simee-rtc"}
-# The synthetic device the tests publish: a module of simee-android's `testing` (its `#[path]` file), read
-# like the test crate's own sources.
-STREAMING_DISPLAY = "crates/sim-android/src/testing_display.rs"
+# The synthetic device the tests publish: a module of simee-android, read like the test crate's
+# own sources.
+STREAMING_DISPLAY = "crates/sim-android/src/synthetic_display.rs"
 STREAM_USE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)::([a-z_][a-z0-9_]*)\b")
 # The crate whose ignored test the `kvm-x86` job runs, and the one scripts/kvm-smoke.sh boots a
 # guest with (`kvm-arm64-smoke`).
