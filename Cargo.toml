@@ -169,7 +169,8 @@ smoltcp = { version = "0.14", default-features = false, features = ["std", "medi
 # x86 decoding for simee's own CPU translator (emu-x86dec only; docs/research/x86-coverage.md): pure
 # Rust tables, MIT. `instr_info` is what an instruction does to flags and control flow and the CPUID
 # feature it needs. AVX-512, XOP and 3DNow! are left out: no Android guest is offered them.
-iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "no_evex", "no_xop", "no_d3now"] }
+# `encoder` is for tests alone, and named here so that every command builds the crate once (docs/build.md, "Feature unification").
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "encoder", "instr_info", "no_evex", "no_xop", "no_d3now"] }
 # Tests only: a second decoder, written apart from iced-x86, that emu-x86dec is compared with (0BSD).
 yaxpeax-arch = { version = "0.3", default-features = false }
 yaxpeax-x86 = { version = "2.2", default-features = false, features = ["std", "fmt"] }

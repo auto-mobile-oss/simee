@@ -1,1 +1,294 @@
-//! Branches, calls and the ends of blocks. Not built yet: piece 5 writes it.
+//! Branches, calls and the ends of blocks (docs/design/x86-translator.md section 3), and what a block
+//! keeps out of line.
+
+use emu_x86dec::{Insn, Op, Operand};
+use emu_x86math::page_tag;
+
+use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
+use crate::emit::{A, Alu, Bytes, Opcode, Rm};
+use crate::flags::Flags;
+use crate::link::Go;
+use crate::mem::{Miss, Place};
+use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
+use crate::{Gen, area};
+
+/// Where a block goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flow {
+    Jump(u64),
+    /// With its condition code.
+    Branch(u8, u64),
+    /// `jrcxz`.
+    CountZero(u64),
+    Call(u64),
+    /// With the bytes dropped above the return address.
+    Return(u16),
+    /// To the address in a register or memory.
+    Indirect {
+        call: bool,
+    },
+}
+
+impl Flow {
+    /// With the guest registers it writes. `None` for one that is left to the interpreter: far ones,
+    /// traps, `loop`, and what isn't a branch at all.
+    pub fn new(insn: &Insn, raw: &Raw) -> Option<(Flow, u16)> {
+        // A 66 prefix cuts RIP to 16 bits on AMD's CPUs and is ignored on Intel's.
+        if raw.opcode.osize {
+            return None;
+        }
+        let target = if let Some(Operand::Near(to)) = insn.operand(0) { to } else { 0 };
+        // Going there is #GP (SDM 2A, JMP).
+        if (target as i64) << 16 >> 16 != target as i64 {
+            return None;
+        }
+        Some(match (raw.opcode.map, raw.opcode.byte, raw.modrm >> 3 & 7) {
+            (0, 0xe9 | 0xeb, _) => (Flow::Jump(target), 0),
+            (0, 0x70..=0x7f, _) | (1, 0x80..=0x8f, _) => (Flow::Branch(raw.opcode.byte & 15, target), 0),
+            (0, 0xe3, _) if insn.op() == Op::Jrcxz => (Flow::CountZero(target), 0),
+            (0, 0xe8, _) => (Flow::Call(target), bit(RSP)),
+            (0, 0xc2, _) => (Flow::Return(raw.value(2) as u16), bit(RSP)),
+            (0, 0xc3, _) => (Flow::Return(0), bit(RSP)),
+            // `call rsp` goes where rsp was before the push.
+            (0, 0xff, 2) if raw.modrm != 0xc0 | 2 << 3 | RSP || raw.rex & 1 != 0 => (Flow::Indirect { call: true }, bit(RSP)),
+            (0, 0xff, 4) => (Flow::Indirect { call: false }, 0),
+            _ => return None,
+        })
+    }
+}
+
+/// Code after the block's own, in the order it was asked for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Cold {
+    Miss(Miss),
+    /// A poll whose word wasn't 0. `at` is the displacement of the jump that comes here, `on` where the
+    /// block goes on, and `spared` says that guest rcx is in [`SCRATCH2`].
+    Poll {
+        at: u32,
+        on: u32,
+        spared: bool,
+    },
+    /// A locked access of `size` bytes whose address isn't a multiple of it. `at` and `on` are as for a poll.
+    Line {
+        at: u32,
+        on: u32,
+        size: u8,
+    },
+    /// Asks for the exit's link.
+    Landing(u16),
+    /// The instruction is the interpreter's after all. `at` is as for a poll.
+    Interpret(u32),
+    /// Where the `call` whose displacement is at this offset goes, for an address in [`SCRATCH2`].
+    Indirect(u32),
+}
+
+/// A [`Cold`] path with what holds where it leaves the block's own code.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OutOfLine {
+    path: Cold,
+    guest: u16,
+    flags: Flags,
+}
+
+impl Gen<'_> {
+    pub fn out_of_line(&mut self, path: Cold) {
+        self.cold.push(OutOfLine { path, guest: self.guest, flags: self.flags });
+    }
+
+    /// Emits what was put off to the block's end.
+    pub fn finish(&mut self) {
+        for i in 0..self.cold.len() {
+            let OutOfLine { path, guest, flags } = self.cold[i];
+            (self.guest, self.flags) = (guest, flags);
+            match path {
+                Cold::Miss(m) => {
+                    self.land_miss(&m);
+                    self.recorded_point();
+                    self.missed(&m);
+                }
+                Cold::Poll { at, on, spared } => {
+                    self.asm.land(at);
+                    if spared {
+                        self.asm.mov(RCX, SCRATCH2);
+                    }
+                    self.recorded_point();
+                    self.call(area::stub::POLL);
+                    self.asm.jmp_back(on);
+                }
+                Cold::Line { at, on, size } => {
+                    self.asm.land(at);
+                    self.misaligned(on, size);
+                }
+                Cold::Landing(number) => {
+                    let exit = self.exits[usize::from(number)];
+                    self.asm.land(exit.at);
+                    self.asm.constant(SCRATCH2, exit.target);
+                    self.asm.constant(SCRATCH, number.into());
+                    self.call(area::stub::EXIT);
+                }
+                Cold::Interpret(at) => {
+                    self.asm.land(at);
+                    self.interpret();
+                }
+                Cold::Indirect(at) => {
+                    self.asm.land(at);
+                    self.indirect();
+                }
+            }
+        }
+    }
+
+    /// A point here, whose flags are brought to the host's when there is no name for where they are.
+    fn recorded_point(&mut self) {
+        // In line this would be one of the ways that are counted.
+        let mut uncounted = crate::Counts::default();
+        self.flags.recorded(&mut self.asm, &mut uncounted);
+        self.point();
+    }
+
+    /// `call gs:[stub]`.
+    pub fn call(&mut self, stub: usize) {
+        self.asm.template([0x65, 0xff, 0x14, 0x25, 0, 0, 0, 0], [(4, stub as u32)]);
+    }
+
+    /// The instruction at the point is the interpreter's.
+    pub fn interpret(&mut self) {
+        self.recorded_point();
+        self.call(area::stub::INTERPRET);
+    }
+
+    pub fn bring_back(&mut self) {
+        self.flags.bring_back(&mut self.asm, self.counts);
+    }
+
+    /// Emits the branch that ends the block.
+    pub fn branch(&mut self, d: &Decoded, flow: Flow) {
+        self.kept = false;
+        let next = d.insn.next_pc();
+        match flow {
+            Flow::Jump(target) => {
+                if self.polls(target) {
+                    self.poll(false);
+                }
+                self.bring_back();
+                self.exit(Go::Jump, target);
+            }
+            Flow::Branch(condition, target) => {
+                if self.polls(target) || self.polls(next) {
+                    self.poll(false);
+                }
+                self.bring_back();
+                self.exit(Go::If(condition), target);
+                self.exit(Go::Jump, next);
+            }
+            Flow::CountZero(target) => {
+                if self.polls(target) || self.polls(next) {
+                    self.poll(false);
+                }
+                self.bring_back();
+                self.asm.bytes(&[0xe3, 0]);
+                let taken = self.asm.here() - 1;
+                self.exit(Go::Jump, next);
+                self.asm.land_short(taken);
+                self.exit(Go::Jump, target);
+            }
+            Flow::Call(target) => {
+                if self.polls(target) {
+                    self.poll(true);
+                }
+                self.push_return(next);
+                self.exit(Go::Call, target);
+                self.returned(next);
+            }
+            Flow::Return(drop) => {
+                self.poll(true);
+                let from = self.check(Place::Stack(0), READ);
+                self.touch();
+                self.asm.load(SCRATCH2, from, 8);
+                self.canonical();
+                self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
+                self.move_stack(8 + i32::from(drop));
+                self.constant_mode();
+                self.asm.bytes(&[0xc3]);
+            }
+            Flow::Indirect { call } => {
+                let memory = d.shape.memory;
+                if let Some((place, access)) = memory {
+                    let from = self.check(place, access);
+                    self.touch();
+                    self.asm.load(SCRATCH2, from, 8);
+                } else {
+                    self.flags.clobber(false, &mut self.asm, self.counts);
+                    self.register_target(d);
+                }
+                self.canonical();
+                if !call {
+                    self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
+                    self.indirect();
+                    return;
+                }
+                if memory.is_some() {
+                    self.asm.store(SPILL, SCRATCH2);
+                    self.push_return(next);
+                    self.asm.load(SCRATCH2, SPILL, 8);
+                } else {
+                    self.push_return(next);
+                    self.register_target(d);
+                }
+                // A `call` for the host's stack, whatever the guest calls.
+                self.asm.bytes(&[0xe8, 0, 0, 0, 0]);
+                self.out_of_line(Cold::Indirect(self.asm.here() - 4));
+                self.returned(next);
+            }
+        }
+    }
+
+    /// The register an indirect branch names, to [`SCRATCH2`].
+    fn register_target(&mut self, d: &Decoded) {
+        match home(d.shape.rm) {
+            Home::Host(r) => self.asm.mov(SCRATCH2, r),
+            Home::Area(m) => self.asm.load(SCRATCH2, m, 8),
+        }
+    }
+
+    /// Goes on if the address in [`SCRATCH2`] is canonical. Going to another is #GP at the branch, before it
+    /// changes anything (SDM 2B, RET; APM 3, RET). The host's flags are lost, and [`SCRATCH`].
+    fn canonical(&mut self) {
+        // A check through the kept entry can have brought them back for its record. They are elsewhere too, so nothing
+        // is saved here, which would change the address.
+        debug_assert!(!self.flags.only_host(), "flags lost before a branch");
+        self.flags.host = false;
+        self.asm.mov(SCRATCH, SCRATCH2);
+        // sar r10, 47; inc r10: 0 or 1 for a canonical one.
+        self.asm.modrm(Opcode::sized(0xc1, 8), 7, Rm::Reg(SCRATCH), Bytes::None, &[47]);
+        self.asm.modrm(Opcode::sized(0xff, 8), 0, Rm::Reg(SCRATCH), Bytes::None, &[]);
+        self.asm.alu_imm(Alu::Cmp, Rm::Reg(SCRATCH), 1, 8);
+        let at = self.asm.jcc(A);
+        self.out_of_line(Cold::Interpret(at));
+    }
+
+    /// A call's push, with the flags in the host's after it.
+    fn push_return(&mut self, next: u64) {
+        let to = self.check(TOP, WRITE);
+        self.bring_back();
+        if let Ok(short) = i32::try_from(next as i64) {
+            self.touch();
+            self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
+        } else {
+            self.asm.constant(SCRATCH2, next);
+            self.touch();
+            self.asm.store(to, SCRATCH2);
+        }
+        self.move_stack(-8);
+    }
+
+    /// Goes on at `next`, where nothing branched. That is ahead of the block's start, so without a poll it can only
+    /// go on like this to the page's end.
+    pub fn fall_through(&mut self, next: u64) {
+        if page_tag(next) != page_tag(self.key.pc) {
+            self.poll(false);
+        }
+        self.bring_back();
+        self.exit(Go::Jump, next);
+    }
+}
