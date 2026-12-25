@@ -177,10 +177,16 @@ conflict. Don't put tables, headings or text that depends on order here.
   (its load sits at 1.9 to 2.2 on 4 CPUs after the settle step against the gate's 0.5 per CPU), so
   the workflow runs with `--no-quiet-gate` and `summarize.py check` calls every run not
   publishable. The latest run (2026-11-30, AMD EPYC 7763 runner, 5 rounds, run 46449233445) is an
-  artifact and a regression signal only, labeled "GitHub runner": 34.6 s cold and 18.1 s warm to
+  artifact and a regression signal only, labeled "GitHub runner", with emu on its QEMU board: 34.6 s cold and 18.1 s warm to
   `sys.boot_completed`, 2204 MB PSS, 5.8% of one core idle. For a comparison against the stock
   emulator that does enter a table, see "Android: software mode on KVM". The nightly history is on
   the `bench-data` branch (docs/research/linux-kvm-bench.md).
+
+- emu on simee's own x86 board, its default on x86_64 Linux with KVM (#4826), against the SDK emulator
+  and emu's QEMU board: cold and warm boot, memory per device, idle host CPU and frame pacing, on a
+  quiet x86_64 Linux host with KVM: `scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5`,
+  then `python3 -I scripts/bench/summarize.py check` on the result. Only hosted-runner runs exist
+  (docs/research/linux-kvm-bench.md), so the README and docs/comparison.md give no number for it.
 
 - `mem_heap {retained: true}` on a real app's dump (#700): wall time and peak RSS against the dump's
   size and object count, under the quiet-host protocol. Only a synthetic smoke run exists, which is
@@ -222,9 +228,11 @@ conflict. Don't put tables, headings or text that depends on order here.
   pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
   3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
-- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
-  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
-  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+- Agent-sized screenshots (#200, #5152): bytes and end-to-end time of `screenshot` with `scale: 0.5`
+  and `format: "jpeg"` against today's full-size PNG, on a home screen of each platform:
+  `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh`, 3 or more rounds under the
+  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows). `max_size: 1024` has no
+  script yet. The goal is a half-scale JPEG at
   least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
   (`cargo test -p simee-core --lib screenshot`), which is not a device number.
 
@@ -456,4 +464,8 @@ conflict. Don't put tables, headings or text that depends on order here.
 
 - iOS `clone`'s rewrite of the template's UDID (#4970): `relocate_s` and the whole call against `simctl clone`, for a device with about 25,000 files and 4 GB, median of 3 on a quiet host. Only runs with builds beside them exist (`relocate_s` 7.5 and 8.8 s before the scan read files on several threads, 2.0 and 2.3 s after; the call 17.0 and 19.0 s, then 11.5 and 11.8 s).
 
+- simee's gfxstream build against Google's prebuilt on Apple silicon (#2102): boots, cold app launch, swipes
+  quiet and under CPU burners, idle host CPU and memory on API 30, 33, 35 and 36, with picture, video and reboot
+  checks: `scripts/bench/renderer-default.sh --fork <release archive>` on a quiet Mac, 5 rounds. No run has
+  been made on a device; the script's dry run and its tests on stubs are all there is.
 - PNG screenshots in strips (#5151): `cargo run --release -p simee-png --example strips -- <screen.png>`, then `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh` against `main` before it, on a quiet Mac. Only a smoke run on a loaded M3 Max exists (2026-12-25, 1-minute load 23 to 25), medians of 15 on 4 threads against the `png` crate: iPhone home screen 12.07 to 4.63 ms, Android 12.53 to 3.89 ms, iPad 14.65 to 5.41 ms; with 8 devices at once 12.26 to 9.69, 12.36 to 9.37 and 16.04 to 12.29 ms.

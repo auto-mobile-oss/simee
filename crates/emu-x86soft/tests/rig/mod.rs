@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
-use emu_x86cpu::{CpuState, Segment, Table, cr0, cr4, efer, seg};
+use emu_x86cpu::{CpuModel, CpuState, Segment, Table, cr0, cr4, efer, seg};
 use iced_x86::code_asm::*;
 use simee_emu_x86soft::{Board, Clock, Config, Counters, End, Engine, Machine, Message, host_model};
 
@@ -72,6 +72,8 @@ pub struct Ports {
     pub eois: Mutex<Vec<u8>>,
     pub answer: Mutex<Option<Message>>,
     pub mmio: Mutex<Vec<(u64, Vec<u8>)>>,
+    /// How many reads came to a device.
+    pub reads: AtomicU64,
     /// What the machine said of each message: whether somebody took it.
     pub taken: Mutex<Vec<bool>>,
     /// What the test has to say to the guest. Not in memory: a run that is checked must find that as it was.
@@ -89,6 +91,7 @@ impl Ports {
 impl Board for Ports {
     fn mmio_read(&self, _: usize, at: u64, into: &mut [u8]) {
         into.copy_from_slice(&at.to_le_bytes()[..into.len()]);
+        self.reads.fetch_add(1, Ordering::SeqCst);
     }
     fn mmio_write(&self, _: usize, at: u64, from: &[u8]) {
         self.mmio.lock().expect("no panic").push((at, from.to_vec()));
@@ -126,6 +129,24 @@ pub struct Guest {
     pub runs: Vec<usize>,
     /// How long it may take.
     pub patience: Duration,
+}
+
+/// Where the boot CPU begins: 64-bit code at [`CODE`], in ring 0.
+pub fn boot_state() -> CpuState {
+    let mut s = CpuState::reset(true);
+    s.rip = CODE;
+    s.gpr = [0; 16];
+    s.gpr[4] = CODE;
+    s.seg = [segment(KDATA, 0xc093); 6];
+    s.seg[seg::CS] = segment(KCODE, 0xa09b);
+    s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
+    s.gdt = Table { base: GDT, limit: 0x3f };
+    s.idt = Table { base: IDT, limit: 0xfff };
+    s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
+    s.cr3 = ROOT;
+    s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
+    s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
+    s
 }
 
 /// How large a guest is.
@@ -193,8 +214,11 @@ impl Guest {
     }
 
     pub fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+        Guest::with_model(engine, size, code, clock, host_model(40))
+    }
+
+    pub fn with_model(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>, model: CpuModel) -> Guest {
         let ram = Arc::new(GuestRam::new(0, size.ram).expect("RAM"));
-        let model = host_model(40);
         let config = Config { cpus: size.cpus, ram: ram.clone(), model, engine, code_cache: size.code_cache, clock };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
@@ -228,20 +252,7 @@ impl Guest {
             g.word(GDT + 8 * i as u64, *entry);
         }
         g.word(TSS + 4, KERNEL_STACK);
-        let mut s = CpuState::reset(true);
-        s.rip = CODE;
-        s.gpr = [0; 16];
-        s.gpr[4] = CODE;
-        s.seg = [segment(KDATA, 0xc093); 6];
-        s.seg[seg::CS] = segment(KCODE, 0xa09b);
-        s.tr = Segment { selector: TASK, attrs: 0x8b, limit: 0x67, base: TSS };
-        s.gdt = Table { base: GDT, limit: 0x3f };
-        s.idt = Table { base: IDT, limit: 0xfff };
-        s.cr0 = cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP;
-        s.cr3 = ROOT;
-        s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
-        s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
-        g.machine.set_boot_state(s).expect("before it runs");
+        g.machine.set_boot_state(boot_state()).expect("before it runs");
         g.write_start();
         g
     }
@@ -537,6 +548,17 @@ pub fn now(a: &mut CodeAssembler) -> Result<(), IcedError> {
     a.rdtsc()?;
     a.shl(rdx, 32)?;
     a.or(rax, rdx)
+}
+
+/// Whether the tests with several vCPUs run all of their rounds: `SIMEE_X86_FULL=1`, on a host that does nothing else. By itself they run
+/// a part of them, for a busy one: whoever waits for another vCPU there may wait for milliseconds each time.
+pub fn full() -> bool {
+    std::env::var("SIMEE_X86_FULL").is_ok_and(|n| n != "0")
+}
+
+/// [`times`], and a tenth of that unless it is a [`full`] run.
+pub fn meetings(rounds: u32) -> u32 {
+    if full() { times(rounds) } else { times(rounds) / 10 }
 }
 
 /// Fewer rounds without optimization, so that a test takes seconds.

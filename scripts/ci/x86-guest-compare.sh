@@ -52,7 +52,7 @@ for machine in "$@"; do
   start=$(date +%s%3N)
   case $name in
     native) EMU_X86_BOARD=native EMU_QEMU=/nonexistent "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
-    qemu) "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
+    qemu) EMU_X86_BOARD=qemu "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
     stock)
       ANDROID_HOME=$what ANDROID_SDK_ROOT=$what "$what/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-audio \
         -no-snapshot -no-boot-anim -accel on -gpu swiftshader_indirect -verbose >"$dir/host.log" 2>&1 &

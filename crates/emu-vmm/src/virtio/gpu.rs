@@ -76,8 +76,8 @@ mod cmd {
 }
 
 /// Where the guest sees host-visible blobs: virtio shared memory region 1, a window of `size`
-/// bytes the device maps blobs into at offsets the guest picks. Emu's own machine maps a blob's
-/// host pages into the VM at the region's guest-physical address (`HvWindow`); a vhost-user
+/// bytes the device maps blobs into at offsets the guest picks. Emu's own machines map a blob into
+/// the VM at the region's guest-physical address (`super::blob_window`); a vhost-user
 /// frontend owns the region itself and is sent the blob's fd to map (`SHMEM_MAP`).
 pub trait ShmWindow: Send + Sync {
     /// Whether [`ShmWindow::map`] needs the blob's host mapping (`stream_renderer_resource_map`).
@@ -105,32 +105,6 @@ pub trait ShmWindow: Send + Sync {
     fn forget(&self, _id: u32) {}
 }
 
-/// The host-visible region of emu's own machine: blobs mapped into the VM at `base + offset`.
-#[cfg(boots)]
-pub struct HvWindow {
-    pub base: u64,
-    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before; under KVM the host
-    /// kernel's page size (4, 16 or 64 KiB).
-    pub page: u32,
-}
-
-#[cfg(boots)]
-impl ShmWindow for HvWindow {
-    fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
-        let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset)
-            .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
-    }
-
-    fn unmap(&self, offset: u64, len: usize) -> Result<(), String> {
-        crate::hv::unmap_raw(self.base + offset, len).map_err(|e| e.to_string())
-    }
-
-    fn page(&self) -> u32 {
-        self.page
-    }
-}
-
 pub struct GpuConfig {
     pub width: u32,
     pub height: u32,
@@ -140,6 +114,8 @@ pub struct GpuConfig {
     pub shm: (u64, u64),
     /// How blobs get into that region.
     pub window: Arc<dyn ShmWindow>,
+    /// The pages the guest maps that region in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub display: Arc<dyn DisplaySink>,
     /// Timing of each activation on stderr (`-verbose`): the last boot's release, the first
     /// command and the first fence.
@@ -1021,7 +997,7 @@ impl Worker {
                 }
             }
             cmd::GET_CAPSET => {
-                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page()));
+                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page(), self.cfg.pages));
                 cmd::OK_CAPSET
             }
             // One context per id at a time, as the guest's driver has it: it gives an id out again
@@ -1639,6 +1615,7 @@ mod tests {
             renderer: Arc::new(fake::renderer()),
             shm: (0x2_0000_0000, 1 << 30),
             window,
+            pages: Default::default(),
             display: Arc::new(crate::display::FrameStore::default()),
             verbose: false,
         };

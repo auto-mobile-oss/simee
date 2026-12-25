@@ -37,6 +37,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg(boots)]
+mod renderer_check;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod report_console;
 #[cfg(test)]
@@ -44,7 +46,10 @@ mod sdk_root;
 #[cfg(soft)]
 mod software;
 mod stock_console;
-#[cfg(hv_hvf)]
+// The driver probes are Apple silicon's; every host that boots runs its load check on this module's
+// child runner (`renderer_check`).
+#[cfg(boots)]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 mod vkprobe;
 
 #[cfg(windows)]
@@ -103,26 +108,88 @@ const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(hv)]
 const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How long an overrun stop's messages may take to write: stderr can be a pipe nobody reads.
+#[cfg(boots)]
+const LAST_WORDS_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`), and the start of each
 /// of [`exit_after_stop`]'s steps' names (`Shutdown`), so `-verbose` names a slow one (#838).
 #[cfg_attr(not(boots), allow(dead_code))]
 const EXITING: &str = "exiting after the machine stopped";
 
 /// Whether teardown step `step` is the orderly exit's: [`EXITING`] or one of its steps.
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn exiting(step: &str) -> bool {
     step.strip_prefix(EXITING).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
 }
 
-/// What the stop watcher prints when a stop overran [`SHUTDOWN_LIMIT`]: the teardown step it was
-/// waiting for (as `emu_vmm::teardown_status` gives it) and for how long.
-#[cfg_attr(not(hv), allow(dead_code))]
-fn overrun_line(step: Option<(String, std::time::Duration)>) -> String {
-    let limit = SHUTDOWN_LIMIT.as_secs();
+/// What emu prints when a stop overran `limit`: the teardown step it was waiting for (as
+/// `emu_vmm::teardown_status` gives it) and for how long.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn overrun_line(limit: std::time::Duration, step: Option<(String, std::time::Duration)>) -> String {
+    let limit = limit.as_secs();
     match step {
         Some((what, t)) => format!("shutdown took over {limit} s ({what}, for {:.1} s); exiting", t.as_secs_f64()),
         None => format!("shutdown took over {limit} s (the machine had not started tearing down); exiting"),
     }
+}
+
+/// Ends a process whose stop overran `limit`: says `why` it stopped and what it waited for, and with
+/// `-verbose` the exit counts, unless the orderly path, which prints them once the machine is down,
+/// got that far.
+#[cfg(boots)]
+fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held: &std::sync::Arc<Held>, verbose: bool) -> ! {
+    let last = held.clone();
+    let (saying, said) = std::sync::mpsc::channel::<()>();
+    let _ = std::thread::Builder::new().name("exit-overrun".into()).spawn(move || {
+        if said.recv_timeout(LAST_WORDS_LIMIT) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            return;
+        }
+        // `exit_forced` without a word on stderr, whose lock the stuck message holds.
+        if let Some(spool) = last.logcat.get() {
+            spool.drain(instance::LOGCAT_DRAIN_LIMIT);
+        }
+        let mut steps = Forced(&last);
+        steps.remove_advertisement();
+        steps.exit(code)
+    });
+    if let Some(why) = why {
+        eprintln!("emu: {why}");
+    }
+    let step = emu_vmm::teardown_status();
+    let counts = verbose && step.as_ref().is_none_or(|(s, _)| !exiting(s));
+    eprintln!("emu: {}", overrun_line(limit, step));
+    if let Some(exits) = emu_vmm::exit_counts().filter(|_| counts) {
+        for line in exit_lines(&exits) {
+            eprintln!("emu: {line}");
+        }
+    }
+    drop(saying);
+    exit_forced(code, &mut Forced(held))
+}
+
+/// Gives each step of taking a stopped machine down a limit, a disk's last writes aside, whatever
+/// stopped it: a signal, the console's `kill`, `-quit-after-boot`, or the guest's own power-off, reset
+/// or fault (#5170). `fault` is what to print for a fault's message.
+#[cfg(boots)]
+fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: fn(String) -> String) {
+    let held = held.clone();
+    emu_vmm::on_teardown_overrun(move |reason| {
+        let why = match reason {
+            emu_vmm::StopReason::Fault(msg) => Some(format!("guest fault: {}", fault(msg.clone()))),
+            emu_vmm::StopReason::Reset => Some("the guest can't reboot: the machine it ran on didn't stop".into()),
+            _ => None,
+        };
+        exit_overrun(emu_vmm::TEARDOWN_STEP_LIMIT, overrun_code(on_signal::stopped_code()), why, &held, verbose)
+    });
+}
+
+/// The exit code of a stop that overran: the signal's when one started it (`stopped` is
+/// `on_signal::stopped_code`), else 1, never the 0 that tells a script (or `emu`'s golden build)
+/// that the machine went down in order.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn overrun_code(stopped: i32) -> i32 {
+    if stopped == 0 { 1 } else { stopped }
 }
 
 /// `-verbose`'s lines once a machine has stopped: why, its exit counts and what logcat lost.
@@ -182,7 +249,7 @@ fn exit_after_stop(code: i32, steps: &mut impl Exiting) -> ! {
     steps.exit(code)
 }
 
-/// A forced exit (a second signal, or a stop that overran [`SHUTDOWN_LIMIT`]) while the teardown
+/// A forced exit (a second signal, or a stop that overran its limit) while the teardown
 /// may be stuck in native code: the logs written out and the advertisement removed, as
 /// [`exit_after_stop`] does first, then `_exit`. It leaves the display socket to whoever owns it
 /// (a front end finds it stale) and the audio tee's ring to the next emu's stale-ring sweep, and,
@@ -494,6 +561,13 @@ fn real_main() -> Result<ExitCode> {
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.
     raise_nofile();
+    // Internal: `emu -probe-load <lib64>` (see renderer_check.rs).
+    #[cfg(boots)]
+    if let [_, flag, lib64] = raw.as_slice()
+        && flag == renderer_check::FLAG
+    {
+        renderer_check::child(std::path::Path::new(lib64));
+    }
     // Internal: `emu -probe-vulkan <lib64>`, `emu -probe-kosmickrisp <lib64>` and
     // `emu -warm-renderer <lib64>` (see vkprobe.rs).
     #[cfg(hv_hvf)]
@@ -634,29 +708,55 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = opts.load(env, name)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    let plan = instance::BootPlan::new(&avd, opts, renderer);
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut no_board = None::<String>;
+    #[cfg(soft)]
+    if let Some(board) = &mut plan.x86_board {
+        match software::x86_board(opts.accel) {
+            Ok((picked, needs)) => {
+                *board = picked;
+                if let Some(needs) = needs {
+                    eprintln!("emu: note: this AVD can't boot here yet: {needs}");
+                }
+            }
+            Err(why) => no_board = Some(why),
+        }
+    }
     print!("{plan}");
+    if let Some(why) = &no_board {
+        eprintln!("emu: {why}");
+    }
     let missing = plan.missing();
     for path in &missing {
         eprintln!("emu: missing {}", path.display());
+    }
+    if let Some(line) = instance::dry_run_timeouts(opts)? {
+        println!("{line}");
     }
     let unsupported = instance::unsupported(&avd).filter(|_| !instance::allow_old_images());
     if let Some(why) = &unsupported {
         eprintln!("emu: {why}");
     }
-    // The boot itself would refuse the image; `-no-renderer` boots it short of the home screen.
+    // The boot itself would refuse the image, or a renderer that isn't the one asked for by name;
+    // `-no-renderer` boots it short of the home screen.
     let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
         .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
-        .flatten();
+        .flatten()
+        .or_else(|| instance::named_source_refusal(&avd, opts).filter(|_| cfg!(boots)));
     if let Some(why) = &no_gl {
         eprintln!("emu: {why}");
     }
-    Ok(if missing.is_empty() && unsupported.is_none() && no_gl.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let boots = missing.is_empty() && unsupported.is_none() && no_gl.is_none() && no_board.is_none();
+    Ok(if boots { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// What can boot a guest, for the hosts that can't.
 #[cfg(not(boots))]
-const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux";
+const NO_BOOT: &str =
+    "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or x86_64 Linux (with KVM, or in QEMU without it)";
 /// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
 #[cfg(all(not(boots), target_os = "macos"))]
 const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";
@@ -812,6 +912,7 @@ fn boot(
     // A foldable, once there is one: it resets a size it forced before the guest stops.
     let foldable: Arc<std::sync::OnceLock<Arc<fold::Foldable>>> = Arc::default();
     let held = Arc::new(Held::default());
+    limit_stops(&held, opts.verbose, std::convert::identity);
     {
         let stop = stop.clone();
         let foldable = foldable.clone();
@@ -839,22 +940,13 @@ fn boot(
                 // that long rather than racing it with a spurious overrun.
                 std::thread::sleep(instance::LOGCAT_DRAIN_LIMIT + EXIT_GRACE);
             }
-            let step = emu_vmm::teardown_status();
-            // The orderly path prints the counts once the machine is down; it didn't get there.
-            let counts = verbose && step.as_ref().is_none_or(|(s, _)| !exiting(s));
-            eprintln!("emu: {}", overrun_line(step));
-            if let Some(exits) = emu_vmm::exit_counts().filter(|_| counts) {
-                for line in exit_lines(&exits) {
-                    eprintln!("emu: {line}");
-                }
-            }
-            exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
+            exit_overrun(SHUTDOWN_LIMIT, on_signal::exit_code(sig), None, &held, verbose);
         })?;
     }
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
-    let inst = instance::Instance::prepare(&avd, opts)?;
+    let inst = instance::Instance::prepare(&avd, opts, false)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
@@ -1277,11 +1369,17 @@ mod tests {
 
     #[test]
     fn an_overrun_stop_names_its_step_and_keeps_the_exit_counts() {
-        let line = overrun_line(Some(("releasing virtio-gpu".into(), Duration::from_millis(4200))));
+        let line = overrun_line(SHUTDOWN_LIMIT, Some(("releasing virtio-gpu".into(), Duration::from_millis(4200))));
         assert_eq!(line, "shutdown took over 5 s (releasing virtio-gpu, for 4.2 s); exiting");
-        assert!(overrun_line(None).contains("had not started tearing down"));
+        assert!(overrun_line(SHUTDOWN_LIMIT, None).contains("had not started tearing down"));
         let exits = vec![vec![("mmio_read", 3), ("wfi", 0), ("canceled", 1)], vec![("mmio_read", 0)]];
         assert_eq!(exit_lines(&exits), ["  vcpu0: mmio_read=3 canceled=1", "  vcpu1: "]);
+    }
+
+    /// Without a signal an overrun is still a failure: `golden` takes a 0 for a disk that is complete.
+    #[test]
+    fn an_overrun_stop_exits_with_its_signals_code_or_1() {
+        assert_eq!([0, 130, 143].map(overrun_code), [1, 130, 143]);
     }
 
     /// The stop watcher gives the orderly exit its grace in any of its steps (#838), and only in

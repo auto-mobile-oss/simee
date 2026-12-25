@@ -14,7 +14,7 @@ use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
 use crate::code::Mark;
-use crate::{Blocks, CodeMemory, Left, Memory, fault, flags, second, sys};
+use crate::{Blocks, CodeMemory, Filled, Left, Memory, fault, flags, second, sys};
 
 /// Which way translated code was left.
 pub(crate) mod reason {
@@ -52,10 +52,11 @@ unsafe extern "C" {
     static simee_x86run_sysret: u8;
     static simee_x86run_string: u8;
     static simee_x86run_leave: u8;
+    static simee_x86run_compare: u8;
 }
 
 /// The addresses that go in the area, and where.
-pub(crate) fn stubs() -> [(usize, usize); 9] {
+pub(crate) fn stubs() -> [(usize, usize); 10] {
     [
         (area::stub::MISS, (&raw const simee_x86run_miss).addr()),
         (area::stub::POLL, (&raw const simee_x86run_poll).addr()),
@@ -66,6 +67,7 @@ pub(crate) fn stubs() -> [(usize, usize); 9] {
         (area::stub::SYSRET, (&raw const simee_x86run_sysret).addr()),
         (area::stub::STRING, (&raw const simee_x86run_string).addr()),
         (area::stub::LEAVE, (&raw const simee_x86run_leave).addr()),
+        (area::stub::COMPARE, (&raw const simee_x86run_compare).addr()),
     ]
 }
 
@@ -88,7 +90,7 @@ pub(crate) fn landing() -> usize {
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
-    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave",
+    ".irp name,enter,reenter,miss,poll,interpret,exit,indirect,underflow,landing,x87,x87_here,syscall,sysret,string,leave,compare",
     ".globl simee_x86run_\\name",
     ".hidden simee_x86run_\\name",
     // So that a profile names them.
@@ -595,7 +597,8 @@ std::arch::global_asm!(
     "47:",
     "mov r10, rsi",
     "57:",
-    "and r11d, ~{MOVES}",
+    // The miss stub's caller learns by this that the pages are looked up again after it.
+    "or r11d, {MOVES}",
     "jmp 49f",
     "48:",
     "xor r11d, r11d",
@@ -605,6 +608,148 @@ std::arch::global_asm!(
     "mov r8, gs:[{KEEP} + 24]",
     "mov rbx, gs:[{KEEP} + 16]",
     "mov rdx, gs:[{KEEP} + 8]",
+    "mov rax, gs:[{KEEP}]",
+    "ret",
+    // Called for a guest's `repe cmps` or `repne scas`, with its flags in the CPU. r10 and r11d are as for `simee_x86run_string`. Each round
+    // does what is in one page on both sides. The guest's flags change only when all is done.
+    ".p2align 6",
+    "simee_x86run_compare:",
+    "mov gs:[{KEEP}], rax",
+    "lahf",
+    "seto al",
+    "mov gs:[{KEEP} + 40], ax",
+    "mov gs:[{KEEP} + 8], rdx",
+    "mov gs:[{KEEP} + 16], rbx",
+    "mov gs:[{KEEP} + 24], r8",
+    "mov gs:[{KEEP} + 32], r9",
+    "test rcx, rcx",
+    "jz 68f",
+    "test dword ptr gs:[{RFLAGS}], {DF}",
+    "jnz 67f",
+    "61:",
+    "cmp dword ptr gs:[{REQUEST}], 0",
+    "jne 67f",
+    // rax: the offset in the page at rdi, then its host address less rdi. edx: how much of the page is left there.
+    "mov rax, rdi",
+    "mov r8d, edi",
+    "shr r8d, 7",
+    "and r8d, {TLB_MASK}",
+    "add r8d, r10d",
+    "xor rax, gs:[r8]",
+    "cmp rax, 0x1000",
+    "jae 65f",
+    "mov edx, 0x1000",
+    "sub edx, eax",
+    "add rax, gs:[r8 + 16]",
+    "sub rax, rdi",
+    "mov gs:[{KEEP} + 48], rax",
+    // rbx: the same for rsi.
+    "test r11d, {MOVES}",
+    "jz 62f",
+    "mov rbx, rsi",
+    "mov r8d, esi",
+    "shr r8d, 7",
+    "and r8d, {TLB_MASK}",
+    "add r8d, r10d",
+    "xor rbx, gs:[r8]",
+    "cmp rbx, 0x1000",
+    "jae 66f",
+    "mov r9d, 0x1000",
+    "sub r9d, ebx",
+    "cmp r9d, edx",
+    "cmovb edx, r9d",
+    "add rbx, gs:[r8 + 16]",
+    "sub rbx, rsi",
+    "62:",
+    // rdx: the elements of this round, at least one. r9: the guest's count.
+    "mov r9, rcx",
+    "bsf ecx, r11d",
+    "shr edx, cl",
+    "mov rcx, r9",
+    "jz 67f",
+    "cmp r9, rdx",
+    "cmovb rdx, r9",
+    "sub r9, rdx",
+    "mov rcx, rdx",
+    "add rdi, rax",
+    "test r11d, {MOVES}",
+    "jz 63f",
+    "add rsi, rbx",
+    "cmp r11w, 2",
+    "ja 71f",
+    "je 70f",
+    "repe cmpsb",
+    "jmp 64f",
+    "70:",
+    "repe cmpsw",
+    "jmp 64f",
+    "71:",
+    "cmp r11w, 4",
+    "ja 72f",
+    "repe cmpsd",
+    "jmp 64f",
+    "72:",
+    "repe cmpsq",
+    "jmp 64f",
+    "63:",
+    "mov rax, gs:[{KEEP}]",
+    "cmp r11w, 2",
+    "ja 74f",
+    "je 73f",
+    "repne scasb",
+    "jmp 64f",
+    "73:",
+    "repne scasw",
+    "jmp 64f",
+    "74:",
+    "cmp r11w, 4",
+    "ja 75f",
+    "repne scasd",
+    "jmp 64f",
+    "75:",
+    "repne scasq",
+    "64:",
+    // The last comparison's flags, in r8w. ZF is bit 14.
+    "lahf",
+    "seto al",
+    "mov r8d, eax",
+    "sub rdi, gs:[{KEEP} + 48]",
+    "add rcx, r9",
+    // MOVES is bit 20: it is over when a comparison differed, or a scan found it.
+    "shl eax, 6",
+    "xor eax, r11d",
+    "test r11d, {MOVES}",
+    "jz 76f",
+    "sub rsi, rbx",
+    "76:",
+    "test eax, {MOVES}",
+    "jnz 77f",
+    "test rcx, rcx",
+    "jnz 61b",
+    "77:",
+    "mov gs:[{KEEP} + 40], r8w",
+    "68:",
+    "xor r11d, r11d",
+    "jmp 69f",
+    "65:",
+    "mov r10, rdi",
+    "and r11d, ~{MOVES}",
+    "jmp 69f",
+    "66:",
+    "mov r10, rsi",
+    "and r11d, ~{MOVES}",
+    "jmp 69f",
+    // DF is on, an element crosses a page's end, or somebody wants the vCPU.
+    "67:",
+    "mov r11d, 1",
+    "69:",
+    "mov r9, gs:[{KEEP} + 32]",
+    "mov r8, gs:[{KEEP} + 24]",
+    "mov rbx, gs:[{KEEP} + 16]",
+    "mov rdx, gs:[{KEEP} + 8]",
+    "movzx eax, word ptr gs:[{KEEP} + 40]",
+    "add al, 0x7f",
+    "sahf",
     "mov rax, gs:[{KEEP}]",
     "ret",
     ".popsection",
@@ -807,12 +952,26 @@ impl Area {
                 // The signal's handler came back by a system call, maybe on another CPU: so through `entering`, as from any.
                 reason::FULL => at = self.get(own::SITE) as usize,
                 reason::INDIRECT_POLL if !self.obey(memory) => at = stubs()[4].1,
-                reason::MISS if self.filled(code, blocks, &mut last) => {
-                    self.obey(memory);
-                    self.push_return(self.get(own::SITE));
-                    at = stubs()[0].1;
-                    enter = simee_x86run_reenter;
-                }
+                reason::MISS => match self.filled(code, blocks, &mut last) {
+                    Filled::No => return self.left(code, blocks, reason::MISS),
+                    Filled::Entry => {
+                        self.obey(memory);
+                        self.push_return(self.get(own::SITE));
+                        at = stubs()[0].1;
+                        enter = simee_x86run_reenter;
+                    }
+                    // What the stub returns with. It has taken its return address off the stack already.
+                    Filled::Once(page) => {
+                        self.obey(memory);
+                        // Unmapped meanwhile. No entry of a table has it, so nothing else would tell.
+                        if page.stamp != memory.stamp() {
+                            return self.left(code, blocks, reason::MISS);
+                        }
+                        self.put(own::R10, self.get(own::R10) & 0xfff);
+                        self.put(own::R11, page.address as u64);
+                        at = self.get(own::SITE) as usize;
+                    }
+                },
                 why => return self.left(code, blocks, why),
             }
         }
@@ -828,11 +987,21 @@ impl Area {
 
     /// Whether to make the access that missed again. Not when it was the last to be filled too: what was inserted doesn't
     /// allow it.
-    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> bool {
+    fn filled(&mut self, code: &CodeMemory, blocks: &dyn Blocks, last: &mut Option<(u64, Access)>) -> Filled {
         let (va, access) = self.missed();
+        let word = self.get(own::R11) as u32;
+        let len = (word & area::ACCESS_MOVES == 0).then_some(word as u16);
         // The call ends before the address it returns to.
-        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return false };
-        last.replace((va, access)) != Some((va, access)) && blocks.fill(self, host, va, access)
+        let Some(host) = code.offset(self.get(own::SITE) as usize - 1) else { return Filled::No };
+        if last.replace((va, access)) == Some((va, access)) {
+            return Filled::No;
+        }
+        let filled = blocks.fill(self, host, va, access, len);
+        if let Filled::Once(_) = filled {
+            // It is made, and the next one may be to the same address.
+            *last = None;
+        }
+        filled
     }
 
     /// Makes the state exact and says why the block was left.

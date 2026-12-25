@@ -18,8 +18,11 @@ pub(crate) enum Flow {
     Jump(u64),
     /// With its condition code.
     Branch(u8, u64),
-    /// `jrcxz`.
-    CountZero(u64),
+    /// `jrcxz`, or `jecxz`, which looks at the lower half.
+    CountZero {
+        target: u64,
+        half: bool,
+    },
     Call(u64),
     /// With the bytes dropped above the return address.
     Return(u16),
@@ -48,7 +51,7 @@ impl Flow {
         Some(match (raw.opcode.map, raw.opcode.byte, raw.modrm >> 3 & 7) {
             (0, 0xe9 | 0xeb, _) => (Flow::Jump(target), 0),
             (0, 0x70..=0x7f, _) | (1, 0x80..=0x8f, _) => (Flow::Branch(raw.opcode.byte & 15, target), 0),
-            (0, 0xe3, _) if insn.op() == Op::Jrcxz => (Flow::CountZero(target), 0),
+            (0, 0xe3, _) if matches!(insn.op(), Op::Jrcxz | Op::Jecxz) => (Flow::CountZero { target, half: insn.op() == Op::Jecxz }, 0),
             (0, 0xe8, _) => (Flow::Call(target), bit(RSP)),
             (0, 0xc2, _) => (Flow::Return(raw.value(2) as u16), bit(RSP)),
             (0, 0xc3, _) => (Flow::Return(0), bit(RSP)),
@@ -86,6 +89,15 @@ pub(crate) enum Cold {
         moves: bool,
         size: u8,
     },
+    /// [`area::stub::COMPARE`] came back before the end. `at` and `on` are as for a poll, and guest rcx is in [`area::SPILL`].
+    /// `tries`: how often it had done so before.
+    Compare {
+        at: u32,
+        on: u32,
+        moves: bool,
+        size: u8,
+        tries: u8,
+    },
     /// Asks for the exit's link.
     Landing(u16),
     /// The instruction is the interpreter's after all. `at` is as for a poll.
@@ -112,8 +124,10 @@ impl Gen<'_> {
 
     /// Emits what was put off to the block's end.
     pub fn finish(&mut self) {
-        for i in 0..self.cold.len() {
-            let OutOfLine { path, guest, flags, mode } = self.cold[i];
+        // Some have one of their own.
+        let mut done = 0;
+        while let Some(&OutOfLine { path, guest, flags, mode }) = self.cold.get(done) {
+            done += 1;
             (self.guest, self.flags, self.mode) = (guest, flags, mode);
             match path {
                 Cold::Miss(m) => {
@@ -153,6 +167,10 @@ impl Gen<'_> {
                 Cold::String { at, on, moves, size } => {
                     self.asm.land(at);
                     self.string_again(on, moves, size);
+                }
+                Cold::Compare { at, on, moves, size, tries } => {
+                    self.asm.land(at);
+                    self.compare_again(on, moves, size, tries);
                 }
                 Cold::Indirect(at) => {
                     self.asm.land(at);
@@ -216,13 +234,16 @@ impl Gen<'_> {
                 self.tally(Tally::NotTaken, 1);
                 self.exit(Go::Jump, next);
             }
-            Flow::CountZero(target) => {
+            Flow::CountZero { target, half } => {
                 self.tally(if self.leaves(target) || self.leaves(next) { Tally::BranchOther } else { Tally::BranchSame }, 1);
                 if self.polls(target) || self.polls(next) {
                     self.poll(false);
                 }
                 self.let_go();
                 self.bring_back();
+                if half {
+                    self.asm.bytes(&[0x67]);
+                }
                 self.asm.bytes(&[0xe3, 0]);
                 let taken = self.asm.here() - 1;
                 self.tally(Tally::NotTaken, 1);

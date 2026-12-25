@@ -15,6 +15,7 @@
 //! - A TLB entry's host address comes from a [`HostPage`], which only a [`Memory`] makes. An area forgets
 //!   its entries when it is run with another memory, or after one of the memory's mappings went away.
 
+mod apart;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod area;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -32,6 +33,8 @@ mod flags;
 mod link;
 mod ram;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod random;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod second;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sys;
@@ -45,8 +48,10 @@ pub use code::CodeMemory;
 pub use counter::Counter;
 pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub use elsewhere::{Area, CodeMemory, Remote, Vector, sha_aes};
+pub use elsewhere::{Area, CodeMemory, Remote, Vector, has_rdrand, has_rdseed, rdrand, rdseed, sha_aes};
 pub use ram::{HostPage, Memory, aligned_pieces};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use random::{has_rdrand, has_rdseed, rdrand, rdseed};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use vector::{Vector, sha_aes};
 
@@ -102,17 +107,30 @@ pub trait Blocks {
     fn point(&self, host: u32) -> Option<(Key, Point)>;
     /// The block that holds `host`, for [`Left::NoBlock`]. `None` leaves the exit unlinked.
     fn block(&self, host: u32) -> Option<BlockId>;
-    /// The guest accesses `va`, and `area` has no entry for it. True when [`Area::insert`] was called with one that allows
-    /// it: the access is made again, at a fraction of what leaving and [`Area::resume`] cost. Otherwise, or when it misses
-    /// again right away, [`Area::run`] answers [`Left::Miss`].
+    /// The guest accesses `va`, and `area` has no entry for it. The block goes on at a fraction of what leaving and
+    /// [`Area::resume`] cost, unless the answer is [`Filled::No`] or it misses again right away: then [`Area::run`] answers
+    /// [`Left::Miss`].
     ///
-    /// `host` is where the block is. When the answer is true it goes on, so one that must not run any more has to leave.
+    /// `len` is the size of the access. `None`: only an entry will do, as for the pages of a `rep movs`.
+    ///
+    /// `host` is where the block is. One that must not run any more has to leave.
     ///
     /// `area`'s RIP and arithmetic flags aren't exact here; what a page walk asks for is. The vCPU stays in translated code as
     /// far as `emu_x86cache::Grace` is concerned.
-    fn fill(&self, _area: &mut Area, _host: u32, _va: u64, _access: Access) -> bool {
-        false
+    fn fill(&self, _area: &mut Area, _host: u32, _va: u64, _access: Access, _len: Option<u16>) -> Filled {
+        Filled::No
     }
+}
+
+/// What [`Blocks::fill`] did for an access.
+#[derive(Clone, Copy, Debug)]
+pub enum Filled {
+    /// Nothing.
+    No,
+    /// [`Area::insert`] was called with an entry that allows it.
+    Entry,
+    /// This access may go to this page, and no other: there is no entry.
+    Once(HostPage),
 }
 
 /// The bits of the request word that this crate uses itself. [`Remote::request`] takes the others.

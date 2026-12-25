@@ -7,7 +7,9 @@
 # fresh AVD on each board to `sys.boot_completed`, looked at 20 s later (a screenshot that isn't one
 # color, native crashes, kernel faults, emu's memory) and deleted. A row per boot goes to
 # <output dir>/boots.tsv. Fails if the native board didn't boot an image, drew nothing, or its kernel
-# faulted; not for an image emu itself turns down on a Linux host, whatever the board.
+# faulted, and if QEMU never ran an image's kernel on KVM (no QEMU, say: nothing to compare with). An
+# image whose kernel QEMU runs but can't boot is a row, not a failure, and an image emu itself turns
+# down on a Linux host, whatever the board, fails nothing.
 set -uo pipefail
 emu=${1:?emu} out=${2:?output dir}
 shift 2
@@ -16,8 +18,6 @@ adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 port=5554 bad=0 pid=
 # An image whose GL needs a host GLES, which emu has none of on Linux (#2239, #2270).
 refused="this image draws with the host's GL"
-# Images neither board boots, by issue: 36's 16 KB page image (#4968).
-known=' 36:google_apis_ps16k '
 mkdir -p "$out"
 adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
@@ -25,16 +25,19 @@ ms() { date +%s%3N; }
 
 printf 'image\tshape\tboard\tboot ms\tdrawn\tcrashes\tkernel faults\tMiB\tnote\n' >"$out/boots.tsv"
 
-# boot <board> <avd> <dir>: prints a row's fields after the board. Fails if the boot isn't good.
+# boot <board> <avd> <dir>: prints a row's fields after the board. Fails if the boot isn't good, with 2
+# if QEMU never ran the guest's kernel on KVM.
 boot() {
-  local board=$1 avd=$2 dir=$3 start took='-' drawn=no crashes faults mib note=
+  local board=$1 avd=$2 dir=$3 start took='-' drawn=no crashes faults mib ran=yes note=
   mkdir -p "$dir"
   start=$(ms)
   if [ "$board" = native ]; then
     # A QEMU that can't run: the native board must not look for one.
     export EMU_X86_BOARD=native EMU_QEMU=/nonexistent
+  else
+    export EMU_X86_BOARD=qemu
   fi
-  "$emu" -avd "$avd" -port "$port" -profile full -no-audio -verbose -show-kernel -logcat-output "$dir/logcat" >"$dir/log" 2>&1 &
+  "$emu" -avd "$avd" -port "$port" -accel on -profile full -no-audio -verbose -show-kernel -logcat-output "$dir/logcat" >"$dir/log" 2>&1 &
   pid=$!
   # emu's line can follow the guest kernel's text on one line, so it isn't looked for at the start.
   while [ "$took" = - ]; do
@@ -77,17 +80,24 @@ boot() {
   fi
   wait "$pid" 2>/dev/null
   pid=
+  # emu's line for the QEMU it starts, and a kernel's time stamp on the console.
+  if [ "$board" = qemu ] && ! { grep -aqE 'software mode: QEMU .* guest CPU on KVM' "$dir/log" && grep -aqE '\[ *[0-9]+\.[0-9]{6}\]' "$dir/log"; }; then
+    ran=no
+  fi
   gzip -f "$dir/log" "$dir/logcat" 2>/dev/null
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$took" "$drawn" "${crashes:-none}" "$faults" "${mib:--}" "$note"
+  [ "$ran" = yes ] || return 2
   # A test image (ATD) has no launcher and draws nothing by design.
   [ "$took" != - ] && [[ $drawn = yes || $dir = *_atd-* ]] && [ "$faults" = 0 ]
 }
 
-# provision <api> <tag> <avd> <shape>: the image and an AVD of it; a preview image if it has no stable one.
+# provision <board> <api> <tag> <avd> <shape>: the image and an AVD of it; a preview image if it has no
+# stable one. The board is named because emu fetches a QEMU only for a board that needs one.
 provision() {
-  local channel
+  local board=$1 channel
+  shift
   for channel in stable canary; do
-    "$emu" -provision "$1" -tag "$2" -abi x86_64 -channel "$channel" -create-avd "$3" -no-golden -cores "${4%x*}" -memory "${4#*x}" \
+    EMU_X86_BOARD=$board "$emu" -provision "$1" -tag "$2" -abi x86_64 -channel "$channel" -create-avd "$3" -no-golden -cores "${4%x*}" -memory "${4#*x}" \
       >"$out/provision.log" 2>&1 && return
     grep -q 'no stable archive' "$out/provision.log" || return
   done
@@ -100,21 +110,24 @@ for spec in "$@"; do
   echo "::group::$spec"
   for board in native qemu; do
     avd=$board-$RANDOM ok=0
-    if provision "$api" "$tag" "$avd" "$shape"; then
+    if provision "$board" "$api" "$tag" "$avd" "$shape"; then
       "$adb_bin" start-server >/dev/null 2>&1
-      row=$(boot "$board" "$avd" "$out/$api-$tag-$shape/$board") || ok=1
+      row=$(boot "$board" "$avd" "$out/$api-$tag-$shape/$board") || ok=$?
     else
-      ok=1
+      ok=2
       row=$(printf -- '-\tno\t-\t-\t-\tprovision: %s' "$(tail -1 "$out/provision.log" | cut -c1-200)")
     fi
     printf '%s:%s\t%s\t%s\t%s\n' "$api" "$tag" "$shape" "$board" "$row" | tee -a "$out/boots.tsv"
-    if [ "$ok$board" = 1native ] && ! grep -q "$refused" <<<"$row"; then
-      if [[ $known = *" $api:$tag "* ]]; then
-        echo "::warning::$spec: the native board failed, as it is known to"
-      else
-        echo "::error::$spec: the native board failed"
+    if [ "$ok" = 0 ] || grep -q "$refused" <<<"$row"; then
+      :
+    elif [ "$board" = qemu ]; then
+      if [ "$ok" = 2 ]; then
+        echo "::error::$spec: QEMU never ran the guest on KVM, so there is nothing to compare with"
         bad=1
       fi
+    else
+      echo "::error::$spec: the native board failed"
+      bad=1
     fi
     rm -rf "${ANDROID_AVD_HOME:?}/$avd.avd" "${ANDROID_AVD_HOME:?}/$avd.ini"
   done

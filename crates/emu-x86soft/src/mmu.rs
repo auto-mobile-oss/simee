@@ -10,7 +10,7 @@ use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside, Removed};
 use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
 use emu_x86dec::{Insn, Model};
-use emu_x86interp::{By, Env, Flush};
+use emu_x86interp::{By, Env, Flush, Random};
 use emu_x86run::{Memory, Vector, aligned_pieces};
 use emu_x86walk::tlb::{current_pcid, usable};
 use emu_x86walk::{
@@ -242,7 +242,7 @@ impl emu_x86walk::Memory for Tables<'_, '_> {
             None => write(),
             Some(code) => {
                 let removed = code.store(at, 8, write);
-                if !removed.gone().is_empty() {
+                if removed.has_told() {
                     self.unsettled.push(removed);
                 }
             }
@@ -492,8 +492,10 @@ impl<'a> Bus<'a> {
         // Blocks come from RAM alone (`Vcpu::make`).
         let Some(code) = self.code.filter(|_| self.memory.is_ram(at)) else { return write() };
         let removed = code.store(at, len as u64, write);
-        if !removed.gone().is_empty() {
+        if removed.has_told() {
             self.taken_away(&removed);
+        } else if code.translator.cache.watched(at & !(PAGE as u64 - 1)) != 0 {
+            self.counters.beside_code += 1;
         }
     }
 
@@ -772,6 +774,14 @@ impl Env for Bus<'_> {
     /// The loop sees the change too, before the next instruction, and sets the timer again.
     fn set_tsc_offset(&mut self, offset: u64) {
         self.offset = offset;
+    }
+
+    /// The host has what the guest is offered: `Machine::new` looks.
+    fn random(&mut self, from: Random) -> Option<u64> {
+        match from {
+            Random::Rdrand => emu_x86run::rdrand(),
+            Random::Rdseed => emu_x86run::rdseed(),
+        }
     }
 
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {

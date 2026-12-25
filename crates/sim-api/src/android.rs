@@ -15,8 +15,8 @@ use sim_core::xr::XrCommand;
 
 use crate::ime_typing::ImeTyping;
 use crate::params::{
-    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
-    strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result, shot_path_ready,
+    shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -1355,13 +1355,21 @@ fn screenshot_check(p: &Value) -> Result<(), String> {
 }
 
 /// `screenshot`'s native path: the emulator's own PNG, passed through: with `path` it writes the
-/// file itself. A scaled or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
+/// file itself. A scaled or JPEG one (#200), or one whose pixels another method wants
+/// ([`crate::params::shot_frame`]), starts from the screen's pixels, with no PNG on the way (#5153).
 fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let shape = shot_shape(p)?;
     match str_param(p, "path") {
-        Some(path) if shot_shape(p)?.is_default() => {
+        Some(path) if shape.is_default() => {
             d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
         }
-        _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
+        _ if shape.is_default() && !crate::params::frame_wanted(p) => {
+            d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p))
+        }
+        _ => {
+            let shot = d.screenshot_for(&shape)?;
+            shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p)
+        }
     }
 }
 
@@ -2597,7 +2605,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                         |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
                     ),
                 )?;
-                crate::idle::android_wait(picked, stamp, p, crate::idle::input_at(p, udid)?)?
+                crate::idle::android_wait(picked, &crate::idle::look(&d), stamp, p, crate::idle::input_at(p, udid)?)?
             };
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
             // result's is the wait's).

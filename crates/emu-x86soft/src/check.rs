@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Op, decode};
-use emu_x86interp::{By, Env, Flush, Step, step};
+use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
 use emu_x86walk::{Access, Operation};
 
@@ -31,7 +31,7 @@ const COMPARED: [std::ops::Range<usize>; 3] = [0..5, 24..28, 32..416];
 pub(crate) enum Short {
     /// It went on in a repeated instruction for longer than [`REPEATS`], or the two stopped at different counts.
     Rep,
-    /// Past an instruction that reaches more than registers and RAM, or reads a clock.
+    /// Past an instruction that reaches more than registers and RAM, or reads a clock or a random number.
     Reach,
     /// Past [`MOST`] instructions.
     Long,
@@ -135,13 +135,19 @@ impl Trace {
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
             let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
             let before = aside.writes.len();
-            // Each reads another time, or changes who runs next.
-            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Hlt);
-            // What it pushes is neither right nor wrong: AF after a shift, say.
-            aside.cut |= insn.op() == Op::Pushfq && open & rflags::ARITHMETIC != 0;
+            // Each reads another time or another random number, or changes who runs next.
+            aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
+            // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
+            aside.cut |= matches!(insn.op(), Op::Pushfq | Op::Syscall) && open & rflags::ARITHMETIC != 0;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
-                aside.writes.truncate(before);
+                if repeats_a_string(&insn) {
+                    // The elements before the one that failed are done.
+                    states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
+                    path.push(insn);
+                } else {
+                    aside.writes.truncate(before);
+                }
                 break;
             }
             let flags = insn.flags();
@@ -180,7 +186,7 @@ impl Trace {
             }
         }
         // In the middle of a `rep` each has stopped where it liked.
-        let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
+        let rep = self.path.iter().any(|i| i.pc() == s.rip && repeats_a_string(i));
         if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
             return Verdict::Partly(Short::Rep);
         }
@@ -224,6 +230,11 @@ impl Trace {
                 .then(|| format!("memory at {at:x}: {value:x} interpreted, {:x} generated", now[0]))
         })
     }
+}
+
+/// `movs`, `cmps`, `stos`, `lods` or `scas`, repeated.
+fn repeats_a_string(insn: &Insn) -> bool {
+    (insn.rep() || insn.repne()) && matches!(insn.bytes().last(), Some(0xa4..=0xa7 | 0xaa..=0xaf))
 }
 
 /// What an access answers that isn't made. The instruction doesn't count.
@@ -325,6 +336,9 @@ impl Env for Aside<'_, '_> {
     }
     fn set_tsc_offset(&mut self, _: u64) {
         self.cut(());
+    }
+    fn random(&mut self, _: Random) -> Option<u64> {
+        self.cut(None)
     }
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         self.bus.cpuid(leaf, subleaf)

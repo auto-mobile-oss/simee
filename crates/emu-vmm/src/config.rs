@@ -33,12 +33,17 @@ pub struct GpuSpec {
     /// Renderer features the image's own feature list asks for, by gfxstream name (`YuvCache`;
     /// `sim_core::image_features::renderer_features`), each turned on as stock does.
     pub image_features: Vec<&'static str>,
+    /// Renderer features to turn off because the image's list leaves them out
+    /// (`sim_core::image_features::renderer_features_off`).
+    pub features_off: Vec<&'static str>,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
     /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back. macOS only.
     pub metal_present: bool,
     /// The guest composer's vsync rate (`hw.lcd.vsync`): a Vulkan-only renderer's post notices
     /// expect a post once per frame of it.
     pub vsync_hz: u32,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
 }
 
 /// A machine to boot: the kernel, the disks and what every device is connected to.

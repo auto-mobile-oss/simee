@@ -62,7 +62,8 @@ jobs:
       - name: Provision
         run: |
           sudo apt-get install -yq --no-install-recommends libnss3 libasound2t64 acpica-tools
-          target/release/emu -provision 36 -tag default -abi x86_64
+          # The board is named so that it fetches a QEMU, which a host with KVM doesn't need otherwise.
+          EMU_X86_BOARD=qemu target/release/emu -provision 36 -tag default -abi x86_64
           target/release/emu -provision-renderer
           stock="$RUNNER_TEMP/stock-sdk"
           mkdir -p "$stock"

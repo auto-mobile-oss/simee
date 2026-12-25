@@ -16,7 +16,7 @@ use super::layout::{
     AS_AREA_LEN, GOLDFISH_AS_SLOT, GOLDFISH_BATTERY_BASE, GOLDFISH_BATTERY_GSI, GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_GSI, GPU_SHM_LEN,
     HighWindow, PAGE,
 };
-use super::machine::{Board, Host, X86Config, start_with};
+use super::machine::{Board, Host, X86Config, start_on};
 use crate::acpi::{fixed_goldfish_battery_ssdt, fixed_goldfish_pipe_ssdt};
 use crate::config::MachineConfig;
 use crate::devices::goldfish_as::GoldfishAddressSpace;
@@ -25,9 +25,10 @@ use crate::devices::goldfish_pipe::GoldfishPipe;
 use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
 use crate::hv::QueueNotify;
+use crate::hv::x86::{Cpu, Hypervisor};
 use crate::layout::x86::virtio_slot;
 use crate::layout::{GOLDFISH_PIPE_SIZE, PERIPH_SIZE};
-use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
+use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, limit_teardown, publish_exits, teardown_step, wait_for_stop};
 use crate::pipe::adb::AdbService;
 use crate::virtio::VirtioDevice;
 use crate::virtio::pci::VirtioPci;
@@ -36,10 +37,15 @@ use crate::virtio::pci::VirtioPci;
 /// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
 /// ([`start_renderer`](crate::start_renderer)) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
-    graphics::settled(boot_and_run(cfg, stop))
+    run_on(Cpu::Kvm, cfg, stop)
 }
 
-fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+/// [`run`], with the guest's CPU chosen by the caller.
+pub fn run_on(cpu: Cpu, cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+    graphics::settled(boot_and_run(cpu, cfg, stop))
+}
+
+fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let started = Instant::now();
     if cfg.hda.is_some() {
         bail!("the x86 board has no Intel HDA card yet");
@@ -68,7 +74,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     let mut drawn = Drawn::default();
     // Unbound however this boot ends, a failed start included.
     let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
-    let running = start_with(board, |board, host| {
+    let mut running = start_on(Hypervisor::on(cpu, cfg.cpus)?, board, |board, host| {
         for (hint, err) in host.ram.advise(cfg.ram_advice) {
             eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
         }
@@ -100,7 +106,9 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     }
 
     let (reason, _) = wait_for_stop(running.cpus(), &stop);
-    running.cpus().request_stop(reason.clone());
+    let _limit = limit_teardown(&reason);
+    teardown_step(Some("stopping the vCPUs"), verbose);
+    running.stop_threads(reason.clone(), |threads| join_threads(threads, verbose));
     drop(profiler_bound);
     // Done once the renderer is; it holds guest RAM until then.
     let late_dma = late.and_then(|h| {
@@ -114,15 +122,22 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     }
     let exits = running.exits();
     let kernel_notifies = running.kernel_notifies();
-    #[cfg(hv_kvm_x86)]
-    if verbose && let Some(line) = crate::hv::slots_line() {
+    if verbose && let Some(line) = running.summary() {
         eprintln!("emu: {line}");
     }
-    let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
+    let reason = running.release(&|step| teardown_step(Some(step), verbose));
     // The devices are gone, but the renderer's threads outlive the boot: from here they get no address
     // in guest memory, and one still using an address keeps that memory until it is done.
     for r in renderers.dma.into_iter().chain(late_dma) {
         let _ = r.set_dma_translator(None);
+    }
+    let refused = graphics::dma_refusals();
+    if verbose && refused > 0 {
+        eprintln!("emu: the renderer asked {refused} times for guest RAM to use directly, and got empty memory");
+    }
+    let no_block = graphics::dma_without_block();
+    if verbose && no_block > 0 {
+        eprintln!("emu: the renderer looked up {no_block} places in the address space area that no buffer had (any more)");
     }
     drop(area);
     teardown_step(Some(RETURNING_STEP), verbose);
