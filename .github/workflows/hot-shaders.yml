@@ -18,12 +18,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: a profile of the fork head, with names for generated code
-  BUILDS: base=51821314032
+  # The first is what the others are compared with: mesa PR 16, then without icons, and with fills, edges and wake-ups added
+  BUILDS: combo=51840822150 noicons=51840818109 rest=51840825883
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
-  MODE: --profile
-  ROUNDS: "1"
+  MODE: ""
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1]
+        replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
