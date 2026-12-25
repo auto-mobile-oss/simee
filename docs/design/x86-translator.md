@@ -286,6 +286,10 @@ entered by the jump cache when that has it.
   unlocks and locks again is there before who has to wake up (measured), so the retirement is spread over the new blocks. The vCPUs are told to
   forget once for 500 retired blocks, since that costs each its jump cache. Until then the blocks' pages keep their marks, and a store to one of
   them finds that its page is owed an order, and gives it.
+- **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
+  page's number (`Index`). That one is only added to, for each chunk: records and points in segments of `OnceLock`, and a count that is stored
+  last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when no vCPU can
+  still have an offset in it.
 - **A chunk for each vCPU.** Each vCPU takes 64 KiB of the newest region at a time and stores its blocks there one behind the other, so the
   lock isn't held while code is copied; it is taken to publish the block. That chunks never overlap and that a block lies in its owner's is proved
   (`emu-x86math`). What is left of a chunk when the next block doesn't fit is wasted, and a block of over 64 KiB is interpreted. Before the
