@@ -607,4 +607,76 @@ class PrototypePlatformRuntimeTest {
     assertEquals(JsonPrimitive("idle"), runtime.current.spec.data!!["result"])
     runtime.close()
   }
+
+  private fun nextCall() =
+    PrototypePlatformAction(
+      "test.echo",
+      mapOf("message" to obj("value" to JsonPrimitive("next"))),
+      into = "/data/observed",
+    )
+
+  /** The first call settles with [first]; the follow-up call it starts never settles. */
+  private fun TestScope.followUpRuntime(
+    first: PlatformCallResult,
+    events: MutableList<PrototypeEvent>,
+    sink: suspend (PrototypeEvent) -> Unit = { events += it },
+  ): Pair<PrototypeRuntime, FakePlatformModule> {
+    val module = FakePlatformModule()
+    module.execute = { if (module.calls.size == 1) first else awaitCancellation() }
+    return runtime(module, events, sink = sink) to module
+  }
+
+  @Test
+  fun `a completion counts the call its onSuccess starts and stays before that call's events`() =
+    runTest {
+      val events = mutableListOf<PrototypeEvent>()
+      val (runtime, module) =
+        followUpRuntime(PlatformCallResult.Success(JsonPrimitive("ok")), events)
+      runtime.tap(action(follow = listOf(nextCall())))
+      runCurrent()
+      assertEquals(2, module.calls.size)
+      val first = outcomes(events).single()
+      assertEquals(JsonPrimitive(1), first.payload!!.jsonObject["inFlight"])
+      assertEquals(first, events.first { it.sequence >= first.sequence })
+      assertTrue(events.filter { it !== first && it.sequence > first.sequence }.isNotEmpty())
+      assertEquals(events.map { it.sequence }.sorted(), events.map { it.sequence })
+      runtime.close()
+    }
+
+  @Test
+  fun `a completion counts the call its onError starts`() = runTest {
+    val events = mutableListOf<PrototypeEvent>()
+    val (runtime, module) =
+      followUpRuntime(
+        PlatformCallResult.Failure(PlatformError(PlatformErrorCode.PLATFORM_ERROR, "no")),
+        events,
+      )
+    runtime.tap(action().copy(onError = listOf(nextCall())))
+    runCurrent()
+    assertEquals(2, module.calls.size)
+    val first = outcomes(events).single()
+    assertEquals(JsonPrimitive(1), first.payload!!.jsonObject["inFlight"])
+    assertEquals(events.map { it.sequence }.sorted(), events.map { it.sequence })
+    runtime.close()
+  }
+
+  @Test
+  fun `a failing sink for the follow-up's events never loses the completion event`() = runTest {
+    val events = mutableListOf<PrototypeEvent>()
+    val (runtime, _) =
+      followUpRuntime(
+        PlatformCallResult.Success(JsonPrimitive("ok")),
+        events,
+        sink = {
+          events += it
+          if (it.name != PrototypePlatform.CALL_EVENT_NAME) throw CancellationException("stop")
+        },
+      )
+    runCatching {
+      runtime.tap(action(follow = listOf(nextCall())))
+      runCurrent()
+    }
+    assertEquals(JsonPrimitive(1), outcomes(events).first().payload!!.jsonObject["inFlight"])
+    runtime.close()
+  }
 }
