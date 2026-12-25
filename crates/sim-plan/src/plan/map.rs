@@ -21,8 +21,9 @@ pub enum Resolve {
     /// `doubleTap`'s first call carries it and the runner retries the pair. Where the device isn't
     /// Android the key is left off the call.
     Element { selector: Map<String, Value>, stable: bool, retry: bool },
-    /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
-    Wait { selector: Map<String, Value>, timeout_ms: u64 },
+    /// Poll `observe` until the selector matches (with `gone`, until nothing on screen does), at most
+    /// `timeout_ms`; the call is the poll.
+    Wait { selector: Map<String, Value>, timeout_ms: u64, gone: bool },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
     /// finds; with `look_for`, repeated until that selector shows (#4461). Fills the method's
     /// coordinates. For `swipe`, `direction` is the way the finger moves; for `scroll`, the way the
@@ -260,6 +261,35 @@ impl<'a> Params<'a> {
 /// The keys a tool may carry beside the tool name to say which element it means.
 const SELECTOR_KEYS: &[&str] = &["text", "textAny", "id", "elementId", "resourceId", "contentDescription", "testTag", "className"];
 
+/// The other keys AutoMobile's `tapOn` takes (`tapSchemas.ts`) and those its runners add. One the
+/// mapping doesn't use is reported in [`MappedStep::ignored`]; any other key is a mistake, which
+/// AutoMobile's strict schema refuses too (#4855).
+const TAP_KEYS: &[&str] = &[
+    "x",
+    "y",
+    "action",
+    "duration",
+    "durationMs",
+    "display",
+    "layer",
+    "subtext",
+    "searchUntil",
+    "preTapStability",
+    "retryIfNoChange",
+    "ensureTap",
+    "settleTimeoutMs",
+    "ensureChecked",
+    "scrollableContainer",
+    "pointer",
+    "image",
+    "accessibilityLink",
+    "includeExtras",
+    "deviceId",
+    "session",
+    "sessionUuid",
+    "keepScreenAwake",
+];
+
 /// The keys beside a selector that say how it compares and which of its matches it means.
 const SELECTOR_MODIFIERS: &[&str] = &["exactText", "caseSensitive", "match", "index", "selectionStrategy", "container", "sibling"];
 
@@ -432,15 +462,12 @@ fn launch(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, Plan
     let clear = p.flag(&["clearAppData"])?.unwrap_or(false);
     let mut calls = Vec::new();
     if clear {
-        // `pm clear` stops the app and wipes its data dir; iOS has no such method.
-        if platform(plan, p.step, target).is_some_and(|x| x != PlanPlatform::Android) {
-            return Err(unsupported(
-                p.step.at,
-                "launchApp",
-                "launchApp with `clearAppData` is not supported on iOS: simee clears an Android app's data with `pm clear` only",
-            ));
-        }
-        calls.push(call("clear_container", object(json!({"path": format!("data/data/{id}"), "pm_clear": true}))));
+        // Both stop the app first. `pm clear` wipes its data dir; an iOS simulator's app keeps its grants (#4890).
+        let args = match platform(plan, p.step, target) {
+            Some(x) if x != PlanPlatform::Android => json!({"bundle_id": id}),
+            _ => json!({"path": format!("data/data/{id}"), "pm_clear": true}),
+        };
+        calls.push(call("clear_container", object(args)));
     }
     // `launch` restarts by default; a plan's plain launch keeps a running app, so say so.
     calls.push(call("launch", object(json!({"bundle_id": id, "restart": cold}))));
@@ -519,6 +546,9 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     let retry_key = if reads_stable { p.flag(&["retryIfNoChange"])?.unwrap_or(false) } else { false };
     let stable = stable || ensure;
     let retry = ensure || retry_key;
+    if let Some(key) = p.left.keys().find(|k| !TAP_KEYS.contains(&k.as_str()) && !SELECTOR_MODIFIERS.contains(&k.as_str())) {
+        return Err(p.bad(format!("has no key `{key}` (the selector's keys are {})", SELECTOR_KEYS.join(", "))));
+    }
     let mut args = Map::new();
     let mut resolve = None;
     match (x, y) {
@@ -573,7 +603,17 @@ fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             if m.is_empty() {
                 return Err(p.bad("`waitFor` names an element (`text`, `textAny`, `id`, ...)"));
             }
-            Some(Resolve::Wait { selector: m, timeout_ms })
+            // AutoMobile's wait for an element to go: `absent` holds its selector.
+            let gone = m.remove("absent");
+            let mut selector = match gone.clone() {
+                None => m,
+                Some(Value::Object(s)) if m.is_empty() && !s.is_empty() => s,
+                Some(_) => return Err(p.bad("`waitFor.absent` is a selector, with no other key beside it but `timeout`")),
+            };
+            if let Some(how) = selector.remove("textMatch") {
+                selector.insert("match".into(), how);
+            }
+            Some(Resolve::Wait { selector, timeout_ms, gone: gone.is_some() })
         }
         Some(_) => return Err(p.bad("`waitFor` is a mapping")),
     };

@@ -1814,10 +1814,27 @@ the runtime):
   host's wall time. The wall time a guest reads at boot or after a suspend then agrees with its
   counter. While running, Linux's `CLOCK_REALTIME` follows the counter by itself.
 
-Where it applies: Hypervisor.framework (Apple silicon). On KVM and in software mode the clock
-stays unbound: `clock status` says `applied=no`, and a change is a `KO` that says nothing was
-applied and gives what the model would have done. KVM needs `ClockBackend` (the gate before
-each `KVM_RUN`, and `KVM_ARM_SET_COUNTER_OFFSET`). A reboot starts the clock over at real time.
+Where it applies: Hypervisor.framework (Apple silicon), and simee's own x86 board on KVM (#4824). On
+arm64 KVM and on QEMU the clock stays unbound: `clock status` says `applied=no`, and a change is a `KO`
+that says nothing was applied and gives what the model would have done. arm64 KVM needs `ClockBackend`
+(the gate before each `KVM_RUN`, and `KVM_ARM_SET_COUNTER_OFFSET`). A reboot starts the clock over at
+real time.
+
+On x86 (`hv/kvm_x86.rs`) the counter is the time stamp counter, and three clocks move together:
+
+- Each vCPU sets its own TSC offset (`KVM_VCPU_TSC_OFFSET`, Linux 5.16; `clock` is unbound below that)
+  on its thread, after the gate.
+- KVM works out when a local APIC timer fires as the guest arms it, from the offset of that moment. So
+  a held vCPU puts its deadline away, or it would fire into a frozen guest, and arms it again under the
+  new offset.
+- kvm-clock, which the guest may read instead of the TSC, is set to follow the counter
+  (`clock::PairedClock`), and each vCPU tells the guest it was paused, so its lockup detectors start
+  over.
+
+The PIT, RTC and HPET count the same guest time. A halted x86 vCPU waits in the kernel, so a step asks
+for its deadline with a kick. `clock vtimer` stays a `KO` there: the TSC isn't the host's monotonic
+clock, so a recording maps the guest's stamps by its adb pair. `scripts/ci/x86-native-clock.sh` checks
+all of this from inside a guest whose four CPUs are busy reading four clocks.
 
 Not yet verified on a device (#187's checks, which need a Mac):
 
