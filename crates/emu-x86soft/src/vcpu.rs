@@ -128,7 +128,7 @@ fn next_page(s: &CpuState, bus: &mut Bus<'_>, at: u64) -> Option<u128> {
 pub(crate) const DR7_ENABLED: u64 = 0xff;
 
 pub(crate) struct Vcpu<'a> {
-    inner: &'a Inner,
+    pub(crate) inner: &'a Inner,
     cpu: usize,
     pub regs: Registers,
     pub bus: Bus<'a>,
@@ -183,6 +183,7 @@ impl<'a> Vcpu<'a> {
         self.inner.alarm.set(self.cpu, NEVER);
         self.bus.counters.spent.end();
         self.publish_counters();
+        crate::translate::across::say();
         let mut profile = self.count.as_ref().map(|count| count.report(&self.regs)).unwrap_or_default();
         if self.inner.translator.as_ref().is_some_and(|t| t.check != 0) {
             profile += &self.ahead.checks.report();

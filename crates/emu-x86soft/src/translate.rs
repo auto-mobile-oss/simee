@@ -344,7 +344,13 @@ impl Vcpu<'_> {
             }
         }
         match left {
-            Left::Miss { .. } | Left::Interpret => self.interpret(),
+            Left::Interpret => {
+                if let Some(code) = self.inner.code() {
+                    self.across(code);
+                }
+                self.interpret()
+            }
+            Left::Miss { .. } => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
                 Ok(())
@@ -544,7 +550,14 @@ impl Vcpu<'_> {
                     return Made::Never;
                 }
                 match cache.publish(&source, key, page, &ahead.unit, &code) {
-                    Ok(_) => break,
+                    Ok(id) => {
+                        if let Some((page, _, next)) = &beyond
+                            && ahead.unit.source_len as usize == len
+                        {
+                            across::made(id, page.0, *next);
+                        }
+                        break;
+                    }
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
                         // it full, one makes room.
@@ -580,6 +593,26 @@ impl Vcpu<'_> {
         let host = self.bus.memory.words(frame)?.as_ptr().addr() as u64;
         self.bus.memory.read(frame, &mut bytes).then_some(())?;
         Some((code.translator.cache.page(&Key { pc: next, frame, mode: key.mode })?, host, bytes))
+    }
+
+    /// TEMPORARY: why a block over two pages, if this is one, gave its instruction away.
+    fn across(&mut self, code: Code<'_>) {
+        let pc = self.regs.get().rip;
+        let left = PAGE - (pc & (PAGE - 1));
+        if left >= MAX_LEN as u64 {
+            return;
+        }
+        let Some(place) = self.place() else { return };
+        let cache = &code.translator.cache;
+        let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) else { return };
+        let Some((number, bytes)) = across::of(block.id) else { return };
+        let next = pc.wrapping_add(left);
+        let Some(page) = self.bus.code_page(self.regs.get(), next) else { return across::count(0, block.id) };
+        let frame = physical(page, next) & !(PAGE - 1);
+        let mut now = [0; MAX_LEN];
+        let read = self.bus.memory.read(frame, &mut now);
+        let id = cache.page(&Key { pc: next, frame, mode: place.key.mode });
+        across::count(if id.is_none_or(|id| id.0 != number) { 1 } else if !read || now[..MAX_LEN - left as usize] != bytes[..MAX_LEN - left as usize] { 2 } else { 3 }, block.id);
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
@@ -967,5 +1000,44 @@ mod tests {
         cpu.regs.get_mut().rip = AT;
         assert!(cpu.find(code, &place, true).is_ok(), "all in the first page");
         assert_eq!((cpu.bus.counters.refused, cpu.bus.counters.blocks), (1, 1));
+    }
+}
+
+/// TEMPORARY, a benchmark's.
+pub(crate) mod across {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::{Mutex, PoisonError};
+
+    use emu_x86cache::BlockId;
+
+    type Bytes = [u8; emu_x86dec::MAX_LEN];
+    static BLOCKS: Mutex<Option<HashMap<u32, (u32, Bytes)>>> = Mutex::new(None);
+    static WHY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static WHOSE: Mutex<Option<HashSet<(usize, u32)>>> = Mutex::new(None);
+
+    pub fn made(id: BlockId, number: u32, bytes: Bytes) {
+        BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(id.0, (number, bytes));
+    }
+
+    pub fn of(id: BlockId) -> Option<(u32, Bytes)> {
+        BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(&id.0).copied()
+    }
+
+    pub fn count(why: usize, id: BlockId) {
+        WHY[why].fetch_add(1, Relaxed);
+        WHOSE.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert((why, id.0));
+    }
+
+    /// The times are counts of blocks, not of milliseconds.
+    pub fn say() {
+        let made = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map_or(0, HashMap::len);
+        eprintln!("why: across, blocks made: 0.0 ms, {made} times");
+        let whose = WHOSE.lock().unwrap_or_else(PoisonError::into_inner);
+        for (i, what) in ["nothing mapped there", "another number or page", "other bytes", "number not in this vCPU's table"].iter().enumerate() {
+            let blocks = whose.as_ref().map_or(0, |w| w.iter().filter(|(why, _)| *why == i).count());
+            eprintln!("why: across, interpreted, {what}: 0.0 ms, {} times", WHY[i].load(Relaxed));
+            eprintln!("why: across, blocks of those, {what}: 0.0 ms, {blocks} times");
+        }
     }
 }
