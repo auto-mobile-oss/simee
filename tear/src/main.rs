@@ -40,6 +40,7 @@ mod signpost;
 mod sparse;
 mod state_lock;
 mod transcode;
+mod vcpu_stop;
 mod vhal;
 mod virtio_pci;
 mod ws;
@@ -64,6 +65,7 @@ fn main() {
         Box::new(x86_timers::X86TimersTest),
         Box::new(x86_ioapic::X86IoapicTest),
         Box::new(kvm_slots::KvmSlotsTest),
+        Box::new(vcpu_stop::VcpuStopTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),

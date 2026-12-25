@@ -739,7 +739,7 @@ mod tests {
                     // Told with where it was, not taken for a reboot, which would hide it in a boot loop.
                     None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
                 }
-                // The thread that kicks vCPUs out of the guest ends on its own, just after them.
+                // A joined thread can stay listed for a moment.
                 let since = Instant::now();
                 while !held().is_empty() {
                     assert!(since.elapsed() < Duration::from_secs(1), "{way}: left {:?}", held());
