@@ -459,10 +459,12 @@ impl Cpu {
             if random.one_in(8) {
                 self.area.remote().request(1);
             }
-            self.area.hold_interrupt(random.one_in(8));
+            let waits = random.one_in(8);
+            self.area.hold_interrupt(waits);
             // As a machine does too: the next instruction turns it off.
             self.area.state().rflags &= !rflags::RF;
             let calls = self.area.returns_left();
+            let off = !self.area.registers().rflags & (rflags::TF | if waits { rflags::IF } else { 0 });
             let known = if random.one_in(2) { self.area.run_known(&self.code, &self.memory, &self.table) } else { None };
             self.seen.known += u64::from(known.is_some());
             let mut left = known.unwrap_or_else(|| self.area.run(&self.code, &self.memory, &self.table, block));
@@ -477,6 +479,8 @@ impl Cpu {
                 self.area.insert(va, e, host, p.writable);
                 left = self.area.resume(&self.code, &self.memory, &self.table).expect("where the miss was");
             }
+            let on = self.area.registers().rflags & off;
+            assert!(on == 0, "flags {on:#x}, which only the interpreter turns on\n{program:x?}");
             match left {
                 Left::NoBlock { from: exit } => {
                     // It came out behind a call of its own, which wasn't for this mode or address.
@@ -1108,6 +1112,7 @@ fn interrupt_returns_do_what_the_interpreter_does() {
         s.msr.sfmask = rflags::AC | rflags::TF;
         s.msr.star = if r.one_in(32) { r.next() } else { 0x23_0010 << 32 };
         s.rflags |= if r.one_in(32) { rflags::NT } else { 0 };
+        s.rflags &= if r.one_in(2) { !rflags::IF } else { !0 };
         s.blocked.nmi = r.one_in(32);
 
         // The table: code and data for the kernel at 10h and 18h, a program's data at 28h and its code at 30h.
@@ -1155,7 +1160,8 @@ fn interrupt_returns_do_what_the_interpreter_does() {
         let at = match r.below(16) {
             0 => 0x1000 - 8 * r.below(6),
             1 => 0x4000 + 8 * r.below(400),
-            2 => 0x3000 - 8 * r.below(6),
+            // The page after this one isn't there.
+            2 => 0x2000 - 8 * r.below(6),
             3 => 0x1000 - 40,
             _ => [0, 0x1000][r.below(2) as usize] + 8 * r.below(400),
         };
@@ -1448,13 +1454,14 @@ fn an_order_that_comes_during_an_iretq_leaves_no_rf_behind() {
     // iretq; nop; hlt
     let source = [0x48, 0xcf, 0x90, 0xf4];
     let code = Page { frame: CODE, size: Size::Small, writable: false, user: false, no_execute: false, global: false, dirty: false };
-    let blocks = [0u64, 2].map(|at| {
-        let key = Key { pc: CODE + at, frame: CODE, mode: s.code_mode() };
-        let block = cpu.translate(key, &source[at as usize..]).expect("a block");
-        cpu.area.set_page(&key, entry(key.pc, 0, code), PageId(NUMBER));
-        cpu.area.set_jump(&key, block);
-        block
-    });
+    let [first, then] = [0u64, 2].map(|at| Key { pc: CODE + at, frame: CODE, mode: s.code_mode() });
+    let block = cpu.translate(first, &source).expect("a block");
+    let next = cpu.translate(then, &source[2..]).expect("a block");
+    // The jump cache is for the code memory it runs from, so once without.
+    *cpu.area.state() = s.clone();
+    cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
+    cpu.area.set_page(&then, entry(then.pc, 0, code), PageId(NUMBER));
+    cpu.area.set_jump(&then, next);
     let (remote, done) = (cpu.area.remote(), std::sync::atomic::AtomicBool::new(false));
     let mut waited = 0;
     std::thread::scope(|scope| {
@@ -1467,7 +1474,7 @@ fn an_order_that_comes_during_an_iretq_leaves_no_rf_behind() {
         let mut wrong = None;
         for _ in 0..300_000 {
             *cpu.area.state() = s.clone();
-            let mut left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, blocks[0]);
+            let mut left = cpu.area.run(&cpu.code, &cpu.memory, &cpu.table, block);
             while let Left::Miss { va, .. } = left {
                 let frame = (((va - WIDE) >> 12) + 32) << 12;
                 let p = Page { frame, size: Size::Small, writable: true, user: false, no_execute: true, global: false, dirty: true };
