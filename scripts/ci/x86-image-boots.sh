@@ -76,7 +76,8 @@ boot() {
   pid=
   gzip -f "$dir/log" "$dir/logcat" 2>/dev/null
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$took" "$drawn" "${crashes:-none}" "$faults" "${mib:--}" "$note"
-  [ "$took" != - ] && [ "$drawn" = yes ] && [ "$faults" = 0 ]
+  # A test image (ATD) has no launcher and draws nothing by design.
+  [ "$took" != - ] && [[ $drawn = yes || $dir = *_atd-* ]] && [ "$faults" = 0 ]
 }
 
 # provision <api> <tag> <avd> <shape>: the image and an AVD of it; a preview image if it has no stable one.
