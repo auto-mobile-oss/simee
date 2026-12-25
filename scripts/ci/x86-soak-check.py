@@ -335,10 +335,8 @@ RULES = {
     "held-files": "nor its open files",
 }
 ORDER = list(RULES)
-# As scripts/ci/x86-native-soak.sh allows. The translator's code cache takes up to 256 MiB more, as it fills
-# (CODE_CACHE in crates/emu-vmm/src/hv/soft_x86.rs).
+# As scripts/ci/x86-native-soak.sh allows. The translator's code cache, which fills, is a column of its own (code_mib).
 SLACK = {"memory": ("other_mib", 64, " MiB"), "threads": ("threads", 8, ""), "held-files": ("files", 25, "")}
-CODE_CACHE = 256
 LEAST_NOTES, LEAST_SECONDS = 20, 600
 
 
@@ -416,8 +414,9 @@ def logs(path, s):
     crashes, waits = [], set()
     booted = {e["boot"] for e in s.steps if e["what"] == "boot" and e["ok"]}
     for boot in sorted({e["boot"] for e in s.steps if e["what"] == "boot" and e["boot"] is not None}):
-        # emu keeps 4 MiB of logcat and the 4 before, as .1.
-        parts = [p for p in (path / f"boot-{boot}.logcat{n}" for n in (".2", ".1", "")) if p.is_file()]
+        # What the soak kept of every part that emu rolled over, .001 the oldest; else emu's own last one, .1.
+        kept = sorted(path.glob(f"boot-{boot}.logcat.[0-9][0-9][0-9]")) or [path / f"boot-{boot}.logcat.1"]
+        parts = [p for p in (*kept, path / f"boot-{boot}.logcat") if p.is_file()]
         text = "\n".join(read(p) for p in parts)
         found, lost = logcat(text, boot)
         crashes += found
@@ -497,15 +496,14 @@ def soak(paths, runs):
 
     for arm in arms:
         for rule, (column, slack, unit) in SLACK.items():
-            allowed = slack + (CODE_CACHE if rule == "memory" and not is_kvm(arm) else 0)
-            said, grew = held(of[arm], column, allowed, unit)
+            said, grew = held(of[arm], column, slack, unit)
             if grew is None:
                 cells[rule, arm] = "too short to tell"
                 unsure.append(f"{rule} on {arm}")
             else:
                 cells[rule, arm] = said
                 if grew:
-                    events.append(Event(rule, "emu", "grew", f"{said}, and {allowed}{unit} are allowed", arm=arm, shard=arm))
+                    events.append(Event(rule, "emu", "grew", f"{said}, and {slack}{unit} are allowed", arm=arm, shard=arm))
 
     kvm = [e for e in events if is_kvm(e.arm)]
 

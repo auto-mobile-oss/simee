@@ -141,6 +141,7 @@ jobs:
     timeout-minutes: 15
     env:
       WHAT: ${{ fromJSON(needs.plan.outputs.settings).what }}
+      RUNS: ${{ needs.plan.outputs.runs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,7 +153,7 @@ jobs:
       - name: Check
         run: |
           code=0
-          python3 -I scripts/ci/x86-soak-check.py "$WHAT" logs/* > table.md || code=$?
+          python3 -I scripts/ci/x86-soak-check.py "$WHAT" --runs "$RUNS" logs/* > table.md || code=$?
           echo '=== TABLE'; cat table.md; echo '=== END'
           cat table.md >> "$GITHUB_STEP_SUMMARY"
           exit "$code"

@@ -20,6 +20,7 @@ For a soak:
 
 For images:
   images: 36:default ...   without it, every image that boots on KVM; images joined by a comma share a job
+  limit: 1500              seconds that a boot on the translator may take
 """
 
 import json
@@ -38,6 +39,7 @@ DEFAULTS = {
     "boots": "",
     "shard": "240",
     "image": "36:default",
+    "limit": "1500",
     # What scripts/ci/x86-image-boots.sh boots on KVM (x86-images.yml). The last job's images draw with the host's GL,
     # which emu has none of on Linux (#2239): it turns them down before there is a CPU.
     "images": "35:default 36:default 37.0:default 37.2:default 35:google_apis 36:google_apis 37.2:google_apis"
@@ -73,6 +75,8 @@ def settings(message):
         sys.exit(f"not a branch or commit: {found['ref']!r}")
     if not found["arms"].split() or not all(ARM.fullmatch(a) for a in found["arms"].split()):
         sys.exit("arms: soft, interpreter, check, kvm or kvm@<percent>")
+    if found["what"] == "images" and "@" in found["arms"]:
+        sys.exit("kvm@<percent> is for a soak")
     if found["minutes"] and found["boots"]:
         sys.exit("minutes or boots, not both")
     if not found["boots"]:
@@ -83,6 +87,7 @@ def settings(message):
     number("cores", 1, 8)
     number("jobs", 1, 20)
     number("shard", 10, 300)
+    number("limit", 60, 15000)
     for image in [found["image"], *found["images"].replace(",", " ").split()]:
         if not IMAGE.fullmatch(image):
             sys.exit(f"not an image: {image!r}")
@@ -99,7 +104,7 @@ def runs(found):
     arms = found["arms"].split()
     if found["what"] == "images":
         return [
-            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"]}
+            {"name": images.split(",")[0].replace(":", "-"), "images": images.split(","), "arms": arms, "cores": found["cores"], "limit": found["limit"]}
             for images in found["images"].split()
         ]
     out = []
@@ -129,7 +134,7 @@ def plan():
 def command(run):
     if "images" in run:
         specs = [f"{image}:{run['cores']}x4096" for image in run["images"]]
-        env = {"ARMS": " ".join(run["arms"])}
+        env = {"ARMS": " ".join(run["arms"]), "BOOT_LIMIT": str(run["limit"])}
         return ["scripts/ci/x86-image-boots.sh", "bin/emu", "out", *specs], env
     much = ["--minutes", str(run["minutes"])] if "minutes" in run else ["--boots", str(run["boots"])]
     args = ["--arm", run["arm"], "--image", run["image"], "--cores", str(run["cores"]), "--shard", str(run["shard"]), *much]

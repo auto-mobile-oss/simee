@@ -112,8 +112,8 @@ class Soak(Case):
         steps = [{"t": i, "boot": 1, "round": 1, "what": w, "ok": ok, "took": 2.5, "note": ""} for i, (w, ok) in enumerate(steps)]
         steps += [{"t": 9, "boot": 1, "round": 1, "ok": False, "took": 1, "note": "", **e} for e in events]
         (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in steps))
-        rows = ["t\tboot\tround\tram_mib\tother_mib\tthreads\tfiles\tcpu_s"]
-        rows += ["\t".join(map(str, (i * step, 1, 1, 2000, *grow(i), i))) for i in range(samples)]
+        rows = ["t\tboot\tround\tram_mib\tother_mib\tthreads\tfiles\tcpu_s\tcode_mib"]
+        rows += ["\t".join(map(str, (i * step, 1, 1, 2000, *(*grow(i), 0)[:3], i, *(*grow(i), 0)[3:4]))) for i in range(samples)]
         (d / "samples.tsv").write_text("\n".join(rows) + "\n")
         (d / "boot-1.log").write_text("emu: boot completed in 9.0s\n" + log)
         (d / "boot-1.logcat").write_text(logcat or START)
@@ -342,8 +342,11 @@ class Soak(Case):
 
     def test_the_code_cache_filling_is_no_leak(self):
         self.shard("kvm")
-        self.shard("soft", grow=lambda i: (300 + min(5 * i, 250), 60, 200))
+        self.shard("soft", grow=lambda i: (300, 60, 200, min(5 * i, 250)))
         self.assertEqual(self.check("soak")[0], 0)
+
+    def test_what_grows_beside_the_code_cache_is_a_leak(self):
+        self.fails("memory", "64 MiB are allowed", grow=lambda i: (300 + min(5 * i, 150), 60, 200, 250))
 
     def test_threads_grow(self):
         self.fails("threads", "10 to", grow=lambda i: (300, i + 1, 200))
@@ -439,6 +442,15 @@ class Soak(Case):
         code, out = self.check("soak")
         self.assertEqual(code, 0)
         self.assertIn("the start of boot-1.logcat was overwritten", out)
+
+    def test_a_crash_in_a_part_of_logcat_that_was_kept(self):
+        files = {"boot-1.logcat.001": real("soft-bootanim.logcat"), "boot-1.logcat.1": "not read beside those that were kept\n"}
+        self.shard("kvm")
+        self.shard("soft", files=files, logcat="12-25 05:30:00.000  1  1 I x: later\n")
+        code, out = self.check("soak")
+        self.assertEqual(code, 1)
+        self.assertIn("(bootanimation)", out)
+        self.assertNotIn("was overwritten", out)
 
 
 class Images(Case):

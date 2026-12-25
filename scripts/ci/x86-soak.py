@@ -143,6 +143,9 @@ class Follow:
         if not self.path.exists():
             return b""
         with self.path.open("rb") as f:
+            # emu rolled it over and began a new one.
+            if os.fstat(f.fileno()).st_size < self.at:
+                self.at = 0
             f.seek(self.at)
             data = f.read()
         # Whole lines only: the rest of one comes with the next look.
@@ -686,7 +689,14 @@ class Soak:
             self.dropbox()
         self.stop()
 
-    # Beside the steps: samples, and the brake of kvm@N.
+    # Beside the steps: samples, logcat's older parts, and the brake of kvm@N.
+
+    def keep_logcat(self):
+        """emu rolls logcat over to `.1` and drops what was there: a second name keeps each part, .001 the first."""
+        for rolled in self.out.glob("boot-*.logcat.1"):
+            kept = sorted(self.out.glob(f"{rolled.stem}.[0-9][0-9][0-9]"))
+            if not any(k.samefile(rolled) for k in kept):
+                os.link(rolled, rolled.with_suffix(f".{len(kept) + 1:03}"))
 
     def beside(self):
         minutes = self.args.minutes or 0
@@ -697,6 +707,7 @@ class Soak:
             emu = self.emu
             if emu is None or emu.poll() is not None:
                 continue
+            self.keep_logcat()
             proc = Path(f"/proc/{emu.pid}")
             try:
                 if self.percent:
