@@ -4,19 +4,21 @@
 //! something to look at again. Whatever this can't do, or isn't sure of, the interpreter does: it raises the guest's
 //! faults itself, so an exception is worked out in one place.
 
+use std::cell::RefCell;
 use std::sync::{Mutex, PoisonError};
 
 use emu_x86cache::{Block, BlockId, Cache, Host, Inside, PageId, Patch, Refused, Removed};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, rflags};
 use emu_x86dec::Model;
 use emu_x86gen::{HostCpu, Key, Point, Unit, generate};
-use emu_x86interp::{By, Shutdown, deliver};
-use emu_x86run::{Area, Blocks, CodeMemory, Error, HostPage, Left, Remote};
+use emu_x86interp::{Shutdown, deliver};
+use emu_x86run::{Area, Blocks, CodeMemory, Error, Left, Remote};
 use emu_x86walk::tlb::{Entry, current_pcid, entry};
 use emu_x86walk::{Access, Operation, physical};
 
 use crate::check::Trace;
 use crate::irq::request;
+use crate::mmu::Bus;
 use crate::vcpu::{DR7_ENABLED, Plain, Vcpu};
 use crate::{Inner, Registers};
 
@@ -103,18 +105,38 @@ impl Code<'_> {
     }
 }
 
-/// The cache as the runtime asks it, for a vCPU that stays inside meanwhile.
-struct Found<'a> {
-    cache: &'a Cache,
+/// The cache as the runtime asks it, and the walk for a miss. The vCPU stays inside meanwhile.
+struct Found<'a, 'b> {
+    code: Code<'a>,
     inside: &'a Inside<'a>,
+    bus: RefCell<&'a mut Bus<'b>>,
 }
 
-impl Blocks for Found<'_> {
+impl Blocks for Found<'_, '_> {
     fn point(&self, host: u32) -> Option<(Key, Point)> {
-        self.cache.point(self.inside, host)
+        self.code.translator.cache.point(self.inside, host)
     }
     fn block(&self, host: u32) -> Option<BlockId> {
-        self.cache.block_at(self.inside, host)
+        self.code.translator.cache.block_at(self.inside, host)
+    }
+
+    /// False when the access is the interpreter's: it faults, or reaches a device or a page that holds code, or no
+    /// entry could allow it.
+    fn fill(&self, area: &mut Area, va: u64, access: Access) -> bool {
+        let mut bus = self.bus.borrow_mut();
+        let s = area.registers();
+        let Ok(Some(page)) = bus.page(s, va, access) else { return false };
+        let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
+        let frame = physical(page, va) & !(PAGE - 1);
+        let Some(host) = bus.memory.page(frame) else { return false };
+        let mut writable = page.writable && page.dirty;
+        if writable {
+            writable = self.code.translator.cache.allow_writes(frame, || area.insert(va, entry, host, true));
+        }
+        if !writable {
+            area.insert(va, entry, host, false);
+        }
+        writable || access.kind != Operation::Write
     }
 }
 
@@ -125,6 +147,8 @@ pub(crate) struct Ahead {
     from: Option<(BlockId, u16)>,
     /// It left for want of a block, so the area has no way to the next one.
     missed: bool,
+    /// The last instruction was the interpreter's. Those come in runs, so the next one's name is looked up before a block's.
+    interpreted: bool,
     unit: Unit,
     made: u64,
     /// Whose view the area has.
@@ -166,8 +190,7 @@ impl Vcpu<'_> {
         let block = match self.find(code, &place) {
             Ok(block) => block,
             Err(Some(plain)) => {
-                self.ahead.missed = false;
-                self.ahead.from = None;
+                (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
                 return self.plain(&plain);
             }
             Err(None) => return self.interpret(),
@@ -184,7 +207,7 @@ impl Vcpu<'_> {
         if let Some((from, exit)) = self.ahead.from.take() {
             code.translator.cache.link(from, exit, block.id, &code);
         }
-        match self.until(code, block) {
+        match self.start(code, block) {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
@@ -195,29 +218,13 @@ impl Vcpu<'_> {
         }
     }
 
-    /// Runs from `block` on, and through the misses that only want an entry.
-    fn until(&mut self, code: Code<'_>, block: Block) -> Left {
-        let mut left = self.start(code, block);
-        let mut last = None;
-        loop {
-            match left {
-                Left::Miss { va, access } => {
-                    // The same again: what was inserted doesn't allow it.
-                    let again = last.replace((self.regs.get().rip, va, access)) == Some((self.regs.get().rip, va, access));
-                    let went_out = self.bus.went_out;
-                    if again || !self.fill(code, va, access) {
-                        return left;
-                    }
-                    let same = self.bus.went_out == went_out;
-                    match same.then(|| self.resume(code)).flatten() {
-                        Some(next) => left = next,
-                        // RIP is exact.
-                        None => return Left::NoBlock { from: None },
-                    }
-                }
-                other => return other,
-            }
-        }
+    fn start(&mut self, code: Code<'_>, block: Block) -> Left {
+        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
+        let inside = self.bus.inside.take().expect("the loop goes in");
+        let found = Found { code, inside: &inside, bus: RefCell::new(&mut self.bus) };
+        let left = area.run(&code.translator.code, &code.inner.memory, &found, block);
+        self.bus.inside = Some(inside);
+        left
     }
 
     /// One block, compared with what the interpreter makes of it. It leaves at its end: nothing leads out of it.
@@ -226,7 +233,7 @@ impl Vcpu<'_> {
         let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
         area.reset_returns();
         let trace = Trace::new(area.state(), &mut self.bus);
-        let left = self.until(code, block);
+        let left = self.start(code, block);
         trace.compare(self.regs.all(), self.bus.memory, &left);
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
@@ -256,8 +263,7 @@ impl Vcpu<'_> {
         if mode.has(CodeMode::ALIGN) {
             return None;
         }
-        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
-        let page = self.bus.page(s, s.rip, Access { kind: Operation::Fetch, by }).ok()??;
+        let page = self.bus.code_page(s, s.rip)?;
         let at = physical(page, s.rip);
         let key = Key { pc: s.rip, frame: at & !(PAGE - 1), mode };
         Some(Place { key, entry: entry(s.rip, current_pcid(s.cr3, s.cr4), page) })
@@ -266,13 +272,17 @@ impl Vcpu<'_> {
     /// The block for `place`, made now if there is none. Without one the interpreter goes first, with the instruction if it is
     /// known.
     fn find(&mut self, code: Code<'_>, place: &Place) -> Result<Block, Option<Plain>> {
+        // Its bytes are compared each time.
+        let first = std::mem::take(&mut self.ahead.interpreted);
+        if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
+            return Err(Some(plain));
+        }
         self.bus.counters.lookups += 1;
         let cache = &code.translator.cache;
         if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {
             return Ok(block);
         }
-        // An instruction that no block begins with. Its bytes are compared each time.
-        if let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
+        if !first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
         match self.make(code, &place.key) {
@@ -328,40 +338,9 @@ impl Vcpu<'_> {
         })
     }
 
-    /// Gives the area's TLB what it needs for this access. False when it is the interpreter's: it faults, or
-    /// reaches a device or a page that holds code, or no entry could allow it.
-    fn fill(&mut self, code: Code<'_>, va: u64, access: Access) -> bool {
-        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        let s = area.registers();
-        let Ok(Some(page)) = self.bus.page(s, va, access) else { return false };
-        let at = physical(page, va);
-        let Some(host): Option<HostPage> = self.bus.memory.page(at & !(PAGE - 1)) else { return false };
-        let entry = entry(va, current_pcid(s.cr3, s.cr4), page);
-        let mut writable = page.writable && page.dirty;
-        if writable {
-            writable = code.translator.cache.allow_writes(at & !(PAGE - 1), || area.insert(va, entry, host, true));
-        }
-        if !writable {
-            area.insert(va, entry, host, false);
-        }
-        writable || access.kind != Operation::Write
-    }
-
-    fn start(&mut self, code: Code<'_>, block: Block) -> Left {
-        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        let inside = self.bus.inside.as_ref().expect("the loop goes in");
-        area.run(&code.translator.code, self.bus.memory, &Found { cache: &code.translator.cache, inside }, block)
-    }
-
-    fn resume(&mut self, code: Code<'_>) -> Option<Left> {
-        let Registers::Area(area) = &mut self.regs else { unreachable!("a translator has areas") };
-        let inside = self.bus.inside.as_ref().expect("the loop goes in");
-        area.resume(&code.translator.code, self.bus.memory, &Found { cache: &code.translator.cache, inside })
-    }
-
     /// The interpreter's instruction, and then what it changed in the area.
     fn interpret(&mut self) -> Result<(), Shutdown> {
-        (self.ahead.from, self.ahead.missed) = (None, false);
+        (self.ahead.from, self.ahead.missed, self.ahead.interpreted) = (None, false, true);
         self.instruction()
     }
 }

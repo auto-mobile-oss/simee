@@ -84,3 +84,10 @@ jobs:
               echo "::endgroup::"
             done
           done
+          echo "::group::the kernel, translate"
+          python3 -I scripts/ci/fetch-sysimg-file.py google_apis/x86_64-36_r07.zip x86_64/kernel-ranchu 3f2c91f26b27e7c3a6f4a158383d7fb9a4cc87a2c321fc3ad77dc833b9e61a86 "$RUNNER_TEMP/kernel-ranchu"
+          bin=$(cargo test --locked --profile dist -p simee-emu-x86soft --test kernel --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | grep kernel)
+          SIMEE_X86_KERNEL="$RUNNER_TEMP/kernel-ranchu" perf record -q -e cpu-clock -F 5000 -o perf.data "$bin" --ignored --exact kernel_runs_its_first_program >/dev/null 2>&1
+          perf report -i perf.data --stdio --no-children -g none --sort comm,dso 2>/dev/null | grep -v '^#' | grep -v '^$' | head -20
+          perf report -i perf.data --stdio --no-children -g none --percent-limit 0.7 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-160
+          echo "::endgroup::"

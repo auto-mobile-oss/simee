@@ -6,7 +6,7 @@
 
 use emu_lapic::{Access as ApicAccess, Effect, Ended};
 use emu_x86cache::{Grace, Inside};
-use emu_x86cpu::{CpuModel, CpuState, Exception, cr0};
+use emu_x86cpu::{CpuModel, CpuState, Exception, cr0, rflags};
 use emu_x86dec::Insn;
 use emu_x86interp::{By, Env, Flush};
 use emu_x86run::{Memory, Vector};
@@ -133,6 +133,13 @@ impl Tlb {
     }
 }
 
+/// A page that may be fetched from: `linear` by 4 KiB, with everything that [`usable`] and the walk look at.
+struct Here {
+    linear: u64,
+    registers: [u64; 5],
+    page: Page,
+}
+
 /// Everything a vCPU's instructions reach outside its registers.
 pub(crate) struct Bus<'a> {
     pub cpu: usize,
@@ -144,8 +151,6 @@ pub(crate) struct Bus<'a> {
     grace: &'a Grace,
     /// While the vCPU runs guest instructions, in either engine: it may be using any page of guest memory.
     pub inside: Option<Inside<'a>>,
-    /// How often it went out. A block found before may be gone after.
-    pub went_out: u64,
     /// With translated code only.
     pub code: Option<Code<'a>>,
     pub irq: Irq,
@@ -158,6 +163,8 @@ pub(crate) struct Bus<'a> {
     /// The guest went where this CPU doesn't follow.
     pub unsupported: Option<&'static str>,
     walks_as: Cpu,
+    /// The page of the last fetch.
+    here: Option<Here>,
     /// Runs SSE, MMX and x87 instructions, where the host can.
     vectors: Option<Vector>,
 }
@@ -174,7 +181,6 @@ impl<'a> Bus<'a> {
             mail: &inner.mail,
             grace: &inner.grace,
             inside: None,
-            went_out: 0,
             code: inner.code(),
             irq,
             tlb: Tlb::new(),
@@ -183,6 +189,7 @@ impl<'a> Bus<'a> {
             offset: 0,
             unsupported: None,
             walks_as: Cpu { physical_bits: model.physical_bits, huge_pages: model.huge_pages() },
+            here: None,
             vectors: Vector::new().ok(),
         }
     }
@@ -198,7 +205,6 @@ impl<'a> Bus<'a> {
 
     /// Does what may take long, or wait for this very vCPU to be out of the guest.
     pub fn outside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.went_out += 1;
         let was_inside = self.inside.take().is_some();
         let result = f(self);
         if was_inside {
@@ -238,6 +244,21 @@ impl<'a> Bus<'a> {
                 Outcome::Again => continue,
             };
         }
+    }
+
+    /// The page that the instruction at `at` is fetched from, with paging. It stays good until something is flushed.
+    pub fn code_page(&mut self, s: &CpuState, at: u64) -> Option<Page> {
+        let registers = [s.cr0, s.cr3, s.cr4, s.msr.efer, s.rflags & rflags::AC | u64::from(s.cpl())];
+        if let Some(here) = &self.here
+            && here.linear == at >> 12
+            && here.registers == registers
+        {
+            return Some(here.page);
+        }
+        let by = if s.cpl() == 3 { By::User } else { By::Supervisor };
+        let page = self.page(s, at, Access { kind: Operation::Fetch, by }).ok()??;
+        self.here = Some(Here { linear: at >> 12, registers, page });
+        Some(page)
     }
 
     /// The physical address of `va`, for one access that may go ahead.
@@ -470,6 +491,7 @@ impl Env for Bus<'_> {
             self.unsupported = Some("paging outside long mode");
         }
         self.tlb.flush(what);
+        self.here = None;
         if self.code.is_some() && what != Flush::Nothing {
             self.flushes.push(what);
         }

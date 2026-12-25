@@ -6,6 +6,7 @@ use emu_lapic::{Lapic, Wake};
 use emu_x86cpu::{Activity, CodeSize, CpuState, Event, rflags, seg};
 use emu_x86dec::{Insn, MAX_LEN, Mode, Model, Op, Operand, decode};
 use emu_x86interp::{Env, Flush, Shutdown, deliver, step, turn};
+use emu_x86walk::physical;
 
 use crate::irq::{Irq, Start, request};
 use crate::mmu::Bus;
@@ -28,7 +29,9 @@ struct Known {
     refused: bool,
     /// It works on the x87's, MMX's or SSE's registers.
     vector: bool,
-    bytes: [u8; MAX_LEN],
+    /// Its bytes, the first in the low bits, and which bits those are.
+    bytes: u128,
+    mask: u128,
     insn: Insn,
 }
 
@@ -70,10 +73,18 @@ impl Decoded {
         let mode = s.code_size();
         // Outside 64-bit mode CS has a base and a limit.
         let at = if mode == CodeSize::Bits64 { s.rip } else { s.seg[seg::CS].base.wrapping_add(s.rip) & 0xffff_ffff };
-        let mut bytes = [0; MAX_LEN];
-        let have = bus.fetch(s, at, &mut bytes).ok()?;
+        // Sixteen bytes in one page. The end of a page, and code without paging, take longer.
+        let direct = bus.code_page(s, at).and_then(|page| bus.memory.read_16(physical(page, at)));
+        let (bytes, have) = match direct {
+            Some(bytes) => (bytes, MAX_LEN),
+            None => {
+                let mut bytes = [0; MAX_LEN];
+                let have = bus.fetch(s, at, &mut bytes).ok()?;
+                (bytes.iter().rev().fold(0, |all, b| all << 8 | u128::from(*b)), have)
+            }
+        };
         let slot = &mut self.at[s.rip as usize % KNOWN];
-        let same = |k: &Known| k.pc == s.rip && k.mode == mode && k.len <= have && k.bytes[..k.len] == bytes[..k.len];
+        let same = |k: &Known| k.pc == s.rip && k.mode == mode && (k.bytes ^ bytes) & k.mask == 0 && k.len <= have;
         let known = match slot {
             Some(known) if same(known) => slot.as_mut()?,
             _ => {
@@ -82,16 +93,9 @@ impl Decoded {
                     CodeSize::Bits32 => Mode::Bits32,
                     CodeSize::Bits64 => Mode::Bits64,
                 };
-                let insn = decode(&Model::ANDROID, size, &bytes[..have], s.rip).ok()?;
-                slot.insert(Known {
-                    pc: s.rip,
-                    mode,
-                    len: insn.next_pc().wrapping_sub(s.rip) as usize,
-                    refused: false,
-                    vector: is_vector(&insn),
-                    bytes,
-                    insn,
-                })
+                let insn = decode(&Model::ANDROID, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
+                let mask = u128::MAX >> (128 - 8 * insn.len());
+                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: false, vector: is_vector(&insn), bytes, mask, insn })
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
