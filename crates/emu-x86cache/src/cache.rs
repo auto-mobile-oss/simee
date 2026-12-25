@@ -639,7 +639,8 @@ impl Cache {
     /// - it was closed first, so none of its blocks was published later than that;
     /// - then its blocks were taken out of the table, and no link leads to them;
     /// - then every vCPU was told to forget them, and after that those that were inside were noted, and waited for. Since then each of them has
-    ///   polled, and so forgotten them, or been outside. Who came in later forgets them first.
+    ///   polled, and so forgotten them, or been outside. Who came in later forgets them first. Who took the order and went on in one of them
+    ///   forgets what that left on its return stack as it leaves translated code, which is before it polls or is outside.
     ///
     /// The same goes for who would still write there: it was inside when it found the region open.
     pub fn evict(&self, grace: &Grace, cpu: Option<usize>, seen: Evictions, host: &dyn Host) -> Option<Range<u32>> {
@@ -904,9 +905,9 @@ impl Removed {
         &self.gone
     }
 
-    /// Once this has waited, no vCPU is in one of the blocks, or gets into one, but for where a call in one comes back: a vCPU may have
-    /// put that address on its return stack just before it polled. The code there only compares the guest's address, and goes on through
-    /// an exit or the jump cache. Neither leads to a block that is gone. [`Cache::evict`] has the stack emptied before other code is there.
+    /// Once this has waited, no vCPU is in one of the blocks, or gets into one, nor to where a call in one comes back. A vCPU that took the
+    /// order may go on in its block and call from there, so it empties its return stack when it takes the order and again when it leaves
+    /// translated code (`Area::run` in emu-x86run). [`Cache::evict`] counts on it: other code is there soon.
     pub fn start<'a>(&self, grace: &'a Grace, cpu: Option<usize>) -> Waiting<'a> {
         if self.has_told() { grace.start(cpu) } else { grace.nobody() }
     }

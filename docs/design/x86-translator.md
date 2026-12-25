@@ -278,7 +278,8 @@ entered by the jump cache when that has it.
 - **Eviction**: the oldest region, whole, while the vCPUs run. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is
   done 20 at a time, after every 8th new block, once the newest region is half full (`Cache::retire`): out of the table, and links to them and
   from them taken away. That is 2.5 times as many as are made, so that a tenth of a region is left for the wait that follows.
-  After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. When each of
+  After the last one every vCPU is told to clear its return stack and jump cache, and those that are in translated code then are noted. One that
+  takes that order and goes on in an old block clears its return stack once more on the way out. When each of
   them has polled or left once, nobody can be in the region or get there, and it is reused. That is noticed by the next `retire`, or by who wants a chunk;
   a vCPU waits only when the cache is full before that, and it alone. Of several that find the cache full at the same time, the first evicts, and the
   others find that somebody has.
@@ -339,7 +340,7 @@ smaller one, so the block isn't from before it.
 |---|---|
 | A block that was looked up | its number |
 | The jump cache | filled only by the vCPU, with a block it found: `wanted` from then on |
-| The return stack, a landing, a stub | in a block that the vCPU was in, and an order to forget empties the stack |
+| The return stack, a landing, a stub | in a block that the vCPU was in. An order to forget empties the stack when it is taken, and again when the vCPU leaves translated code: until then it may go on in a forgotten block, and call from there |
 | Back in after an access that missed, or a poll | the test is on this way too |
 | A link | `membarrier` for a thread that was running; `serialized` for one that slept, as it is raised before the call |
 | A link that was taken away, fetched before | leads to the old block, which stays until everybody was out; the next poll takes the order |

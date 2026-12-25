@@ -322,6 +322,7 @@ impl Machine {
                 if removed.has_told() {
                     // It has to wait for the others, and does so outside.
                     self.memory.at[v].set(None);
+                    self.goes_out(v);
                     drop(inside);
                     let waiting = removed.start(self.grace, Some(v));
                     waiting.left().for_each(|c| memory.poke(c));

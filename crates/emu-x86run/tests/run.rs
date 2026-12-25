@@ -1138,6 +1138,91 @@ fn calls_and_returns_use_the_hosts_and_survive_a_full_stack() {
     assert_eq!(rig.area.registers().gpr[3], 0, "forgotten");
 }
 
+/// Tells the vCPU to forget its blocks when one misses, and lets the access go to `page`, or gives it an entry, or neither.
+struct Told<'a> {
+    rig: &'a Table,
+    page: HostPage,
+    answer: usize,
+}
+
+impl Blocks for Told<'_> {
+    fn point(&self, host: u32) -> Option<(Key, Point)> {
+        self.rig.point(host)
+    }
+    fn block(&self, host: u32) -> Option<BlockId> {
+        self.rig.block(host)
+    }
+    fn fill(&self, area: &mut Area, _host: u32, va: u64, _access: Access, _len: Option<u16>) -> Filled {
+        area.remote().forget();
+        match self.answer {
+            0 => {
+                area.insert(va, USER_PAGE.entry(va, 77, 0).0, self.page, true);
+                Filled::Entry
+            }
+            1 => Filled::Once(self.page),
+            _ => Filled::No,
+        }
+    }
+}
+
+/// A vCPU may take the order to forget blocks and go on in one of them. Its region has other code once the vCPU has left.
+#[test]
+fn no_return_address_outlives_the_order_to_forget_its_block() {
+    let mut rig = Rig::new();
+    let call = rig.simple(
+        USER,
+        code!("call 982f", "ud2", "982:", "mov r11d, 0x4000", "mov r10d, 0", "call qword ptr gs:[{EXIT}]";
+        EXIT = area::stub::EXIT),
+    );
+    assert_eq!(rig.run(call), Left::NoBlock { from: Some((call.id, 0)) });
+    assert_eq!(rig.area.returns_left(), 1, "without an order it stays for the callee");
+    // It came after the block was found.
+    rig.area.remote().forget();
+    assert_eq!(rig.run(call), Left::NoBlock { from: Some((call.id, 0)) });
+    assert_eq!(rig.area.returns_left(), 0);
+    assert_eq!(rig.run(call), Left::NoBlock { from: Some((call.id, 0)) });
+    assert_eq!(rig.area.returns_left(), 1, "an order counts once");
+
+    // It comes while the block runs, which then goes on to its call.
+    let missing = rig.simple(
+        USER,
+        code!(
+        check!("TABLE", "0", "4088", "WORD", "mov rax, [r10 + r11]"),
+        "call 982f", "ud2", "982:", "mov r11d, 0x4000", "mov r10d, 0", "call qword ptr gs:[{EXIT}]";
+        TABLE = area::USER_TLB, WORD = area::access(USER, 8, false, false), MISS = area::stub::MISS, EXIT = area::stub::EXIT),
+    );
+    let page = rig.memory.page(77 << 12).expect("RAM");
+    for answer in [1, 0] {
+        let table = rig.blocks.clone();
+        let blocks = Told { rig: &table, page, answer };
+        rig.area.state().gpr[1] = VA;
+        assert_eq!(rig.area.run(&rig.code, &rig.memory, &blocks, missing), Left::NoBlock { from: Some((missing.id, 0)) });
+        assert_eq!(rig.area.registers().gpr[0], first_word(77), "the access was made");
+        assert_eq!(rig.area.returns_left(), 0, "answer {answer}");
+    }
+}
+
+/// Where a miss was may be in a block that the vCPU was told to forget.
+#[test]
+fn a_miss_is_not_resumed_once_its_block_is_forgotten() {
+    let mut rig = Rig::new();
+    let load = load(&mut rig, USER);
+    let missed = |rig: &mut Rig| {
+        rig.area.state().gpr[1] = VA;
+        assert!(matches!(rig.run(load), Left::Miss { .. }));
+    };
+    missed(&mut rig);
+    // The order is taken on the way back in, and the block misses again.
+    rig.area.remote().forget();
+    assert!(matches!(rig.resume(), Some(Left::Miss { .. })));
+    assert_eq!(rig.resume(), None);
+    rig.area.remote().forget();
+    missed(&mut rig);
+    assert_eq!(rig.resume(), None);
+    missed(&mut rig);
+    assert!(matches!(rig.resume(), Some(Left::Miss { .. })), "an order counts once");
+}
+
 /// Blocks linked and unlinked by one thread while another runs them.
 fn relink(code: CodeMemory) {
     let mut rig = Rig::with(code);

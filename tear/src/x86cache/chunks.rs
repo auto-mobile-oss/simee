@@ -10,11 +10,13 @@
 //! - `commit-unasked`: a vCPU publishes the code it wrote, though its region was closed meanwhile and somebody has gone through its blocks
 //!   already. This one stays findable when the region is emptied (`freed`).
 //!
-//! `x86-evict` and `x86-evict-notes` are after a region that is emptied while the vCPUs go on:
+//! `x86-evict`, `x86-evict-notes` and `x86-evict-returns` are after a region that is emptied while the vCPUs go on:
 //!
 //! - `empty-at-once`: nobody waits for the vCPUs to poll once its blocks are cleared out, and one is still there (`freed`);
 //! - `noted-too-early`: who is inside is noted when the clearing begins. A vCPU that goes in after that and finds a block that isn't cleared
-//!   out yet isn't waited for (`freed`).
+//!   out yet isn't waited for (`freed`);
+//! - `stack-kept`: a vCPU takes the order to forget blocks, goes on in one of them and calls from there, and doesn't empty its return stack
+//!   once more on the way out (`freed`).
 
 use emu_x86cache::{BlockId, Inside, Made, PageId, Refused, Source};
 use serde_json::Value;
@@ -27,6 +29,9 @@ const WRITE_UNASKED: &str = "write-unasked";
 const COMMIT_UNASKED: &str = "commit-unasked";
 const AT_ONCE: &str = "empty-at-once";
 const TOO_EARLY: &str = "noted-too-early";
+const STACK: &str = "stack-kept";
+/// More calls than that start the return stack over.
+const CALLS: usize = 3;
 
 /// A translation that isn't published yet.
 pub struct Work {
@@ -118,6 +123,36 @@ impl Machine {
         }
     }
 
+    /// `Area::obey` in emu-x86run, where `v` goes on in its block.
+    pub(super) fn obey(&mut self, v: usize) {
+        let Some(at) = self.memory.at[v].get() else { return };
+        if self.memory.forget[v].take() {
+            let gone = !self.memory.truth.lives(at);
+            let cpu = &mut self.cpus[v];
+            (cpu.jumps, cpu.mark.wanted, cpu.forgot) = ([None; super::LINES], true, true);
+            cpu.old = Some(at).filter(|_| gone);
+            self.memory.returns[v].take();
+            self.entering(v);
+        }
+    }
+
+    pub(super) fn call(&mut self, v: usize) {
+        let Some(at) = self.memory.at[v].get() else { return };
+        let mut returns = self.memory.returns[v].borrow();
+        if returns.len() == CALLS {
+            returns.clear();
+        }
+        returns.push(at);
+    }
+
+    /// `v` leaves translated code, and hasn't polled yet: the end of `Area::go`.
+    pub(super) fn goes_out(&mut self, v: usize) {
+        self.cpus[v].old = None;
+        if std::mem::take(&mut self.cpus[v].forgot) && !self.planted(STACK) {
+            self.memory.returns[v].take();
+        }
+    }
+
     /// The runtime learns of a block that `v` may run: `Mark::found` in emu-x86run.
     pub(super) fn found(&mut self, v: usize, id: BlockId) {
         let mark = &mut self.cpus[v].mark;
@@ -152,12 +187,13 @@ pub enum Focus {
     ClosedChunk,
     Evict,
     EvictNotes,
+    EvictReturns,
 }
 
 impl Focus {
     /// Whether it is about regions that are emptied, which are small ones then, full of the vCPUs' blocks.
     fn is_eviction(self) -> bool {
-        matches!(self, Focus::Evict | Focus::EvictNotes)
+        matches!(self, Focus::Evict | Focus::EvictNotes | Focus::EvictReturns)
     }
 }
 
@@ -174,6 +210,7 @@ impl Test for ChunksTest {
             Focus::ClosedChunk => ("x86-closed-chunk", "code that is written while its region is cleared out", COMMIT_UNASKED),
             Focus::Evict => ("x86-evict", "regions emptied while vCPUs run", AT_ONCE),
             Focus::EvictNotes => ("x86-evict-notes", "vCPUs that go in while a region is cleared out", TOO_EARLY),
+            Focus::EvictReturns => ("x86-evict-returns", "calls from blocks whose region is emptied", STACK),
         };
         TestInfo {
             id: id.into(),
@@ -196,11 +233,21 @@ impl Test for ChunksTest {
     fn choices(&self, w: &World<'_, ()>) -> Vec<Choice<Act>> {
         let m = w.app::<Machine>("machine");
         let mut c = BlocksTest { first: false, once: false }.offers(m, None);
-        let mut add = |weight: u32, a: Act| c.push(Choice::exact(a).weight(weight));
+        let mut add = |weight: u32, a: Act| {
+            if weight > 0 {
+                c.push(Choice::exact(a).weight(weight));
+            }
+        };
         for (v, cpu) in m.cpus.iter().enumerate() {
             match &cpu.doing {
                 Doing::Outside if self.0.is_eviction() => add(20, Act::Slice { v, tell: 6 }),
                 Doing::Outside => (0..super::LINES).for_each(|line| add(4, Act::Translate { v, line })),
+                Doing::Inside(_) if self.0 == Focus::EvictReturns && m.memory.at[v].get().is_some() => {
+                    if cpu.landing.is_none() && cpu.answer == super::Answer::Done {
+                        add(if m.memory.forget[v].get() { 30 } else { 0 }, Act::Obey { v });
+                        add(if cpu.forgot { 40 } else { 4 }, Act::Call { v });
+                    }
+                }
                 Doing::Publishing(..) if self.0 != Focus::OldChunk => add(8, Act::Step { v }),
                 _ => {}
             }

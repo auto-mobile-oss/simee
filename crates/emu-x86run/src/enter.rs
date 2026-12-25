@@ -753,8 +753,8 @@ impl Area {
     /// Goes on after [`Left::Miss`] where the block was: the access is made if [`Area::insert`] has allowed it by now,
     /// and is a miss again if not.
     ///
-    /// `None` when there is no such place: the registers were changed ([`Area::registers_mut`]), another PCID selected, or
-    /// the code replaced. RIP is exact, so look its block up. The block may have been forgotten, so not after the vCPU left
+    /// `None` when there is no such place: the registers were changed ([`Area::registers_mut`]), another PCID selected, blocks
+    /// forgotten while it ran, or the code replaced. RIP is exact, so look its block up. The block may have been forgotten, so not after the vCPU left
     /// or polled as far as `emu_x86cache::Grace` is concerned.
     pub fn resume(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks) -> Option<Left> {
         // Drops where the miss was when it was in another.
@@ -770,8 +770,21 @@ impl Area {
         Some(self.go(code, memory, blocks, stubs()[0].1, resume.x87, simee_x86run_reenter))
     }
 
+    /// [`Area::rounds`]. When it is over, nothing of the vCPU's leads into a block that it was told to forget: neither a return
+    /// address nor the place to resume at. The block's region may have other code as soon as the vCPU has left or polled as far as
+    /// `emu_x86cache::Grace` is concerned, which it never does in here.
+    fn go(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, at: usize, x87: bool, enter: unsafe extern "C" fn()) -> Left {
+        let left = self.rounds(code, memory, blocks, at, x87, enter);
+        if std::mem::take(&mut self.forgot) {
+            // Once more: it was emptied when the order was taken, and the vCPU may have gone on in an old block since, and called from there.
+            self.reset_returns();
+            self.resume = None;
+        }
+        left
+    }
+
     /// `x87`: `at` is in a block that expects its x87 registers in the CPU.
-    fn go(
+    fn rounds(
         &mut self,
         code: &CodeMemory,
         memory: &Memory,

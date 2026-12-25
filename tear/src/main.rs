@@ -84,6 +84,7 @@ fn main() {
         Box::new(x86cache::chunks::ChunksTest(x86cache::chunks::Focus::ClosedChunk)),
         Box::new(x86cache::chunks::ChunksTest(x86cache::chunks::Focus::Evict)),
         Box::new(x86cache::chunks::ChunksTest(x86cache::chunks::Focus::EvictNotes)),
+        Box::new(x86cache::chunks::ChunksTest(x86cache::chunks::Focus::EvictReturns)),
         Box::new(x86cache::GraceTest),
         Box::new(x86smp::SmpTest),
         Box::new(journal::JournalTest),

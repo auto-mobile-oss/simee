@@ -179,6 +179,15 @@ pub enum Act {
     Ask {
         v: usize,
     },
+    /// On its way back into its block, as after a miss that was filled, it takes an order to forget blocks. It goes on in the block, though it
+    /// may be one of them, and its poke is for the next poll.
+    Obey {
+        v: usize,
+    },
+    /// Its block calls: where that comes back is on the vCPU's return stack.
+    Call {
+        v: usize,
+    },
 }
 
 fn key(line: usize) -> Key {
@@ -262,6 +271,8 @@ struct Memory {
     at: [Slot<Option<u32>>; CPUS],
     tags: [[Slot<bool>; 2]; CPUS],
     forget: [Slot<bool>; CPUS],
+    /// The blocks whose calls each vCPU may return to.
+    returns: [Slot<Vec<u32>>; CPUS],
     poked: [Slot<bool>; CPUS],
     /// With the planted bug, a link's patch waits here.
     keep: Slot<bool>,
@@ -290,6 +301,12 @@ impl Memory {
                     if let Some(at) = at.filter(|at| gone.contains(at)) {
                         self.breach(format!("vCPU {v} {what} at {at:#x}, in a region that is emptied"));
                     }
+                }
+            }
+            // One that hasn't taken its order yet empties its stack before it runs anything.
+            for v in (0..CPUS).filter(|&v| !self.forget[v].get()) {
+                if let Some(at) = self.returns[v].borrow().iter().find(|at| gone.contains(at)) {
+                    self.breach(format!("vCPU {v} may return to a block at {at:#x}, in a region that is emptied"));
                 }
             }
             self.images.borrow().retain(|e, _| !gone.contains(e));
@@ -416,6 +433,9 @@ struct Vcpu {
     kept: Option<reads::Kept>,
     room: Room,
     mark: Mark,
+    /// `Area::forgot` in emu-x86run: it took an order to forget blocks and stayed in one. And that block, if it was gone already.
+    forgot: bool,
+    old: Option<u32>,
 }
 
 /// `Mark` in emu-x86run: what its CPU's last serializing instruction was good for.
@@ -466,6 +486,8 @@ impl Machine {
             kept: None,
             room: Room::default(),
             mark: Mark { stored: BlockId(0), serialized: 0, wanted: true },
+            forgot: false,
+            old: None,
         };
         let mut m = Machine {
             cache: Arc::new(Cache::new(bytes, 1024, CPUS).expect("64 KiB")),
@@ -507,6 +529,7 @@ impl Machine {
         if forget {
             self.cpus[v].jumps = [None; LINES];
             self.cpus[v].mark.wanted = true;
+            self.memory.returns[v].take();
         }
         self.cpus[v].answer = if asked || forget { Answer::Taken } else { Answer::Done };
         self.cpus[v].answer == Answer::Done
@@ -603,7 +626,9 @@ impl Machine {
             | Act::Slice { v, .. }
             | Act::Write { v, .. }
             | Act::Walk { v, .. }
-            | Act::Ask { v } => v,
+            | Act::Ask { v }
+            | Act::Obey { v }
+            | Act::Call { v } => v,
         };
         self.begins(v);
         if let Some(p) = self.cpus[v].late.take() {
@@ -678,6 +703,7 @@ impl Machine {
             }
             _ if landing.is_some() => {}
             Act::Point { .. } if answer == Answer::Taken => {
+                self.goes_out(v);
                 self.cache.store_is_over(&inside);
                 match inside.point() {
                     Polled::GoOn => {
@@ -703,6 +729,7 @@ impl Machine {
             _ if answer != Answer::Done => {}
             Act::Leave { .. } => {
                 self.memory.at[v].set(None);
+                self.goes_out(v);
                 self.cache.store_is_over(&inside);
                 drop(inside);
                 return Ok(());
@@ -756,6 +783,8 @@ impl Machine {
                     }
                 }
             }
+            Act::Obey { .. } => self.obey(v),
+            Act::Call { .. } => self.call(v),
             Act::Write { .. } | Act::Walk { .. } | Act::Ask { .. } => {
                 if let Some(inside) = self.ask(v, inside, &action)? {
                     self.cpus[v].doing = Doing::Inside(inside);
@@ -763,6 +792,9 @@ impl Machine {
                 return Ok(());
             }
             _ => {}
+        }
+        if self.memory.at[v].get().is_none() {
+            self.goes_out(v);
         }
         self.cpus[v].doing = Doing::Inside(inside);
         Ok(())
@@ -807,7 +839,8 @@ impl Machine {
     /// A store to `line` begins.
     fn excuse(&mut self, line: usize) {
         for v in 0..CPUS {
-            let at = self.memory.at[v].get().filter(|&at| self.memory.forget[v].get() && !self.memory.truth.lives(at));
+            let told = |at| self.memory.forget[v].get() && !self.memory.truth.lives(at) || self.cpus[v].old == Some(at);
+            let at = self.memory.at[v].get().filter(|&at| told(at));
             self.excused[line][v] = at;
         }
     }
