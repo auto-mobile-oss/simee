@@ -286,6 +286,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `apps` (`type`, `search`) | simee's guest agent (API 30+): the package service's packages and launcher activities, and each name from its APK's resources in the device's language | one `adb shell` of `pm list packages`, `cmd package query-activities` and `dumpsys package packages`; no shell command prints a name, so `label` is null | CoreSimulator's app records and each bundle's `Info.plist` | `xcrun simctl listapps` and the same `Info.plist` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
+| `media_session` | `dumpsys media_session` and `cmd media_session dispatch` over simee's own adb client (no `adb` binary; devices simee's emu runs) | the same through `adb shell` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
 | `system` | simee's guest agent: the settings calls and `cmd notification set_dnd`, as shell (API 30+) | `adb shell settings`, `cmd notification set_dnd` | n/a | n/a |
 | `clock` | simee's guest agent, `cmd alarm set-time` and the reads (API 30+); emu's console `clock` is guest timer rate, not wall time | `adb shell date`, `cmd alarm set-time` | n/a | n/a |
@@ -752,6 +753,14 @@ no NFC service. A radio not asked for that has no reading is `null`. `airplane` 
 `stock` through the `adb` binary, and `auto` takes native and falls back to stock before anything
 ran on the device. `simee connectivity <device> [--wifi true|false] [--data ..] [--bluetooth ..]
 [--nfc ..] [--airplane ..] [--location ..] [--backend ..]` calls it.
+
+`media_session` (#2520) reads and drives Android's media sessions. `media_session {device}` lists them
+with their state, position and metadata; `state: "playing"` waits for one to report it. An action
+such as `pause` or `next` is sent the way a headset sends it, to the session in
+`media_button_session`, and answers `{key, handled_by, previous_state, state, state_changed,
+restore}`; the state gets 2 s to change. Android chooses that session itself (usually the last one
+that played), so `bundle_id` on a key only checks that it is the app you mean. The CLI is `simee media-session
+<device> [action] [--bundle-id ..] [--state .. --timeout-ms ..]`.
 
 `jobs` and `alarms` (#2513) list what an app has scheduled, on Android. `jobs` parses `dumpsys
 jobscheduler` (API 29 to 36; lines are matched by label, as their order varies by release) into
