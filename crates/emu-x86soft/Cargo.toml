@@ -15,6 +15,10 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 [lib]
 doctest = false
 
+[features]
+# The steps of a vCPU's loop one at a time, for the Tear model in `tear/`.
+tear = []
+
 [dependencies]
 emu-hvf.workspace = true
 emu-lapic.workspace = true

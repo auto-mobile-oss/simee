@@ -13,6 +13,8 @@ mod mailbox;
 mod mmu;
 mod smc;
 mod smp;
+#[cfg(feature = "tear")]
+pub mod tear;
 mod time;
 mod translate;
 mod vcpu;
