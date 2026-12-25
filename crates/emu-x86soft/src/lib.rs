@@ -2,9 +2,11 @@
 //! each vCPU, their interrupts, clocks and halts, around the interpreter and the translated code. The
 //! board plugs in with [`Board`], and `emu-vmm` will use a [`Machine`] where it uses KVM.
 //!
-//! One vCPU runs today, in the interpreter or in translated code ([`Engine`]). Several come with a later piece.
+//! Up to 255 vCPUs, in the interpreter or in translated code ([`Engine`]). The caller gives each a thread of its own; the first
+//! starts from [`Machine::set_boot_state`], and the others wait for a startup IPI.
 
 mod check;
+mod count;
 mod idle;
 mod irq;
 mod link;
@@ -12,6 +14,9 @@ mod mailbox;
 mod mmu;
 mod smc;
 mod smp;
+mod spent;
+#[cfg(feature = "tear")]
+pub mod tear;
 mod time;
 mod translate;
 mod vcpu;
@@ -19,16 +24,19 @@ mod vcpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use emu_hvf::{GuestRam, HostMemory};
 use emu_lapic::Lapic;
 use emu_x86cache::Grace;
+pub use emu_x86cache::Took;
 use emu_x86cpu::{Activity, CpuModel, CpuState};
 use emu_x86dec::Model;
 pub use emu_x86run::Error;
 use emu_x86run::{Area, Counter, Memory};
 
-use crate::irq::{Mail, request};
+use crate::mailbox::{Mail, request};
+pub use crate::spent::{Part, Spent};
 use crate::time::{Alarm, Source};
 use crate::translate::{Code, Translator};
 use crate::vcpu::Vcpu;
@@ -124,6 +132,8 @@ struct Inner {
     mail: Box<[Mail]>,
     ran: Box<[AtomicBool]>,
     counters: Box<[Mutex<Counters>]>,
+    /// What [`count`] made of each vCPU's run.
+    profiles: Box<[Mutex<String>]>,
     alarm: Alarm,
     /// Who is in the guest.
     grace: Grace,
@@ -168,6 +178,7 @@ impl Inner {
             mail: (0..cpus).map(|cpu| Mail::new(&Lapic::new(cpu as u32, cpu == 0))).collect(),
             ran: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
             counters: (0..cpus).map(|_| Mutex::default()).collect(),
+            profiles: (0..cpus).map(|_| Mutex::default()).collect(),
             alarm: Alarm::new(cpus),
             grace: Grace::new(cpus),
             boot: Mutex::new(Some(CpuState::reset(true))),
@@ -194,11 +205,20 @@ fn unavailable(what: &str) -> Error {
     Error::Unavailable(what.into())
 }
 
+/// Stops every vCPU when it is dropped.
+struct Ends<'a>(&'a Machine);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 impl Machine {
     pub fn new(config: Config) -> Result<Arc<Machine>, Error> {
         let Config { cpus, ram, model, engine, code_cache, clock } = config;
-        if cpus != 1 {
-            return Err(unavailable("simee's own x86-64 CPU has one vCPU so far (#4840)"));
+        if !(1..=smp::MOST).contains(&cpus) {
+            return Err(unavailable("simee's own x86-64 CPU has 1 to 255 vCPUs"));
         }
         if model.sha_aes && !emu_x86run::sha_aes() {
             return Err(unavailable("the CPU model has SHA and AES instructions, and this host's CPU doesn't"));
@@ -206,7 +226,8 @@ impl Machine {
         let ram_pages = ram.regions().map(|(at, len)| (at + len).div_ceil(4096)).max().unwrap_or(0) as usize;
         let mut inner = Inner::new(cpus, ram, model, clock);
         if engine == Engine::Translate {
-            let translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
+            let mut translator = Translator::new(inner.decodes, code_cache, ram_pages, cpus)?;
+            translator.cpu.tsc = inner.source.is_hosts();
             // Before anybody can send a vCPU something: its requests go to the area from the start.
             for (cpu, mail) in inner.mail.iter().enumerate() {
                 mail.bell.set_area(translator.area(cpu));
@@ -234,6 +255,8 @@ impl Machine {
     }
 
     /// Runs one vCPU on the calling thread until `stop` or a triple fault. Once for each.
+    ///
+    /// A board answers one CPU's shutdown with a reset of them all. So the others end too, as if stopped.
     pub fn run(&self, cpu: usize, board: &dyn Board) -> Result<End, Error> {
         let inner = &*self.inner;
         if inner.ran.get(cpu).is_none_or(|ran| ran.swap(true, Ordering::Relaxed)) {
@@ -244,7 +267,13 @@ impl Machine {
         } else {
             CpuState { activity: Activity::WaitForSipi, ..CpuState::reset(false) }
         };
-        Ok(Vcpu::new(inner, cpu, board, state).run())
+        // Also when it panics: whoever joins the others' threads first would wait for ever.
+        let ends = Ends(self);
+        let end = Vcpu::new(inner, cpu, board, state).run();
+        if !matches!(end, End::Shutdown(_)) {
+            std::mem::forget(ends);
+        }
+        Ok(end)
     }
 
     /// Whether a vCPU takes it. An I/O APIC sets an entry's Remote IRR only then (SDM 13.5.1 and the 82093AA's data sheet, 3.2.4): for a
@@ -278,8 +307,7 @@ impl Machine {
 
     /// Keeps `owner`, which keeps the memory mapped, until [`Machine::unmap_host`].
     ///
-    /// Translated code reads it as it does RAM, but has no write tags there yet, so each store to it is the interpreter's: the cache knows
-    /// only for pages of RAM whether they hold code.
+    /// Translated code reads and writes it as it does RAM. Code in it is interpreted: `owner` may write there without a word.
     pub fn map_host(&self, owner: Arc<dyn HostMemory>, at: u64) -> Result<(), Error> {
         self.inner.memory.map(owner, at)
     }
@@ -288,18 +316,21 @@ impl Machine {
     pub fn unmap_host(&self, at: u64, len: u64) -> Result<(), Error> {
         // A vCPU in translated code may use it until then.
         let _owner = self.inner.memory.unmap(at, len)?;
-        // Other memory may be there next. Who is translating from this one finds out when it publishes the block.
-        if let Some(code) = self.inner.code() {
-            let removed = code.store(at, len, || ());
-            code.settle(&removed, None);
-        }
+        // No block was made from it.
         self.inner.grace.wait(None, &|cpu| self.inner.mail[cpu].bell.request(request::POKE));
         Ok(())
     }
 
-    /// As of the vCPU's last halt or request, or its end.
+    /// As of the vCPU's last halt or request, or its end. [`Counters::spent`] goes on to now: with what it did then, for a vCPU that still runs.
     pub fn counters(&self, cpu: usize) -> Counters {
-        *self.inner.counters(cpu)
+        let mut counters = *self.inner.counters(cpu);
+        counters.spent = counters.spent.until(Instant::now());
+        counters
+    }
+
+    /// With `EMU_X86_COUNT=1` in the environment, once the vCPU has ended: how its blocks ended and what was interpreted.
+    pub fn profile(&self, cpu: usize) -> String {
+        self.inner.profiles[cpu].lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -329,4 +360,11 @@ pub struct Counters {
     pub evictions: u64,
     /// Locked accesses over the end of a cache line or a page, for which every other vCPU stopped.
     pub split_locks: u64,
+    /// How often a loop of `pause`s gave up the CPU.
+    pub yields: u64,
+    /// With `EMU_X86_CHECK` and several vCPUs: blocks that differed from the interpreter, which another vCPU's store explains. Their next
+    /// runs had the memory to themselves, and agreed.
+    pub rechecked: u64,
+    /// Where its time went. With `EMU_X86_COUNT=1` also what is too frequent to read a clock for each time.
+    pub spent: Spent,
 }

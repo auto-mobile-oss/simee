@@ -119,6 +119,20 @@ fn a_mode_that_forbids_them_has_no_blocks_of_them() {
     }
 }
 
+/// The manual has `fcomi` and its kind leave the flags at an exception that isn't masked: the ones before are still wanted.
+#[test]
+fn what_may_leave_the_flags_keeps_the_ones_before() {
+    let mut held = BTreeSet::new();
+    every(|bytes, insn| {
+        if insn.may_keep_flags() {
+            let shape = vector::shape(user().mode, insn, &alu::Raw::new(bytes)).expect("a shape");
+            assert_eq!(shape.flags, alu::Effect::Part, "{bytes:02x?}");
+            held.insert(format!("{:?}", insn.op()));
+        }
+    });
+    assert_eq!(held.iter().map(String::as_str).collect::<Vec<_>>(), ["Fcomi", "Fcomip", "Fucomi", "Fucomip"]);
+}
+
 /// Where a fault can come from there is a point at the instruction itself.
 #[test]
 fn what_can_fault_has_a_point() {

@@ -1,8 +1,9 @@
-//! A machine for small guests written here: 4 MiB of RAM, long mode with its tables made, and ports to say things through.
+//! A machine for small guests written here: 4 MiB of RAM or more, long mode with its tables made, and ports to say things through.
+//! With several vCPUs all of them run the same code ([`Guest::with`], [`bring_up`]).
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
@@ -31,6 +32,21 @@ pub const KDATA: u16 = 0x10;
 pub const UDATA: u16 = 0x23;
 pub const UCODE: u16 = 0x2b;
 const TASK: u16 = 0x30;
+/// 32-bit code at CPL 0, for the way up from a startup IPI.
+const KCODE_32: u16 = 0x38;
+
+/// Where [`Guest::with`] has the code that a startup IPI is to start: at this page of the first MiB.
+pub const START_PAGE: u8 = 8;
+const START: u64 = (START_PAGE as u64) << 12;
+/// What it loads its descriptor tables from.
+const POINTERS: u64 = 0x7000;
+/// Stacks of the vCPUs after the first: this less 4 KiB for each number.
+const STACKS: u64 = 0xe_0000;
+/// How many vCPUs are up, for [`bring_up`].
+const UP: u64 = 0x7100;
+/// A page or more that nothing here uses, for what vCPUs share.
+pub const SHARED: u64 = 0x1c_0000;
+pub const APIC: u64 = 0xfee0_0000;
 
 /// Four bytes written there are a value for the test.
 pub const SAY: u32 = 0x3f8;
@@ -41,7 +57,7 @@ pub const ASK: u32 = 0x60;
 /// Reading a byte here gives [`Ports::told`].
 pub const TOLD: u32 = 0x61;
 
-struct Hosts;
+pub struct Hosts;
 
 impl Clock for Hosts {
     fn now(&self) -> Option<u64> {
@@ -109,14 +125,41 @@ pub struct Guest {
     pub ram: Arc<GuestRam>,
     pub ports: Arc<Ports>,
     pub machine: Arc<Machine>,
+    /// The vCPUs that get a thread, the first of which comes first: all, unless the test says otherwise.
+    pub runs: Vec<usize>,
+    /// How long it may take.
+    pub patience: Duration,
+}
+
+/// How large a guest is.
+#[derive(Clone, Copy, Debug)]
+pub struct Size {
+    pub cpus: usize,
+    pub ram: u64,
+    pub code_cache: u32,
+}
+
+impl Default for Size {
+    fn default() -> Size {
+        Size { cpus: 1, ram: RAM, code_cache: 8 << 20 }
+    }
+}
+
+impl Size {
+    pub fn cpus(cpus: usize) -> Size {
+        Size { cpus, ..Size::default() }
+    }
 }
 
 /// How a guest ended, and what it said.
 #[derive(Debug)]
 pub struct Ran {
+    /// The first vCPU's, as is `counters`.
     pub end: End,
     pub said: Vec<u32>,
     pub counters: Counters,
+    /// Every vCPU's that ran.
+    pub ends: Vec<End>,
 }
 
 /// Those this host has, or the one `SIMEE_X86_ENGINE` names.
@@ -138,18 +181,28 @@ impl Guest {
     /// A guest with these bytes at [`CODE`], in long mode at CPL 0 with interrupts off. The first GiB is mapped to itself for
     /// everyone, the first 2 MiB of it by 4 KiB pages, and so is the last one below 4 GiB, for the kernel.
     pub fn new(engine: Engine, code: &[u8]) -> Guest {
-        Guest::with_clock(engine, code, Arc::new(Hosts))
+        Guest::with(engine, Size::default(), code)
     }
 
     /// The same with a counter of the test's.
     pub fn with_clock(engine: Engine, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
-        let ram = Arc::new(GuestRam::new(0, RAM).expect("RAM"));
+        Guest::with_all(engine, Size::default(), code, clock)
+    }
+
+    /// The same with several vCPUs. Those after the first start at [`START_PAGE`] when they are sent there, and get to [`CODE`] as the
+    /// first does: in long mode, with their number in r15 and a stack of 4 KiB.
+    pub fn with(engine: Engine, size: Size, code: &[u8]) -> Guest {
+        Guest::with_all(engine, size, code, Arc::new(Hosts))
+    }
+
+    pub fn with_all(engine: Engine, size: Size, code: &[u8], clock: Arc<dyn Clock>) -> Guest {
+        let ram = Arc::new(GuestRam::new(0, size.ram).expect("RAM"));
         let model = host_model(40);
-        let config = Config { cpus: 1, ram: ram.clone(), model, engine, code_cache: 8 << 20, clock };
+        let config = Config { cpus: size.cpus, ram: ram.clone(), model, engine, code_cache: size.code_cache, clock };
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
-        let g = Guest { ram, ports, machine };
+        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience: Duration::from_secs(60) };
         g.ram.write(CODE, code).expect("in RAM");
         for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);
@@ -162,10 +215,18 @@ impl Guest {
             }
         }
         let tss = 0x0000_8900_0000_0067 | TSS << 16;
-        for (i, entry) in
-            [0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0x00cf_fb00_0000_ffff, 0x00cf_f300_0000_ffff, 0x00af_fb00_0000_ffff, tss, 0]
-                .iter()
-                .enumerate()
+        for (i, entry) in [
+            0,
+            0x00af_9b00_0000_ffff,
+            0x00cf_9300_0000_ffff,
+            0x00cf_fb00_0000_ffff,
+            0x00cf_f300_0000_ffff,
+            0x00af_fb00_0000_ffff,
+            tss,
+            0x00cf_9b00_0000_ffff,
+        ]
+        .iter()
+        .enumerate()
         {
             g.word(GDT + 8 * i as u64, *entry);
         }
@@ -184,7 +245,61 @@ impl Guest {
         s.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
         s.msr.efer = efer::LME | efer::LMA | efer::NXE | efer::SCE;
         g.machine.set_boot_state(s).expect("before it runs");
+        g.write_start();
         g
+    }
+
+    /// The code a startup IPI starts.
+    fn write_start(&self) {
+        self.ram.write(POINTERS, &0x3fu16.to_le_bytes()).expect("in RAM");
+        self.ram.write(POINTERS + 2, &(GDT as u32).to_le_bytes()).expect("in RAM");
+        self.ram.write(POINTERS + 0x10, &0xfffu16.to_le_bytes()).expect("in RAM");
+        self.word(POINTERS + 0x12, IDT);
+        // CS is the page's, so nothing in it may name its own address.
+        let real = assemble(16, 0, |a| {
+            a.cli()?;
+            a.xor(eax, eax)?;
+            a.mov(ds, eax)?;
+            a.lgdt(fword_ptr(POINTERS as i32))?;
+            a.mov(eax, cr0)?;
+            a.or(eax, 1)?;
+            a.mov(cr0, eax)?;
+            far_jump(a, KCODE_32, START as u32 + 0x100, true)
+        });
+        let protected = assemble(32, START + 0x100, |a| {
+            a.mov(eax, i32::from(KDATA))?;
+            a.mov(ds, eax)?;
+            a.mov(es, eax)?;
+            a.mov(ss, eax)?;
+            a.mov(eax, (cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT) as i32)?;
+            a.mov(cr4, eax)?;
+            a.mov(eax, ROOT as i32)?;
+            a.mov(cr3, eax)?;
+            a.mov(ecx, 0xc000_0080u32)?;
+            a.rdmsr()?;
+            a.or(eax, (efer::LME | efer::NXE | efer::SCE) as i32)?;
+            a.wrmsr()?;
+            a.mov(eax, (cr0::PE | cr0::PG | cr0::WP | cr0::ET | cr0::NE | cr0::MP) as u32)?;
+            a.mov(cr0, eax)?;
+            far_jump(a, KCODE, START as u32 + 0x200, false)
+        });
+        let long = assemble(64, START + 0x200, |a| {
+            a.lidt(tbyte_ptr(POINTERS + 0x10))?;
+            // The number, as CPUID has it: the initial APIC ID.
+            a.mov(eax, 1)?;
+            a.cpuid()?;
+            a.shr(ebx, 24)?;
+            a.mov(r15d, ebx)?;
+            a.shl(ebx, 12)?;
+            a.mov(esp, STACKS as u32)?;
+            a.sub(rsp, rbx)?;
+            a.mov(eax, CODE as u32)?;
+            a.jmp(rax)
+        });
+        for (at, code) in [(START, real), (START + 0x100, protected), (START + 0x200, long)] {
+            assert!(code.len() <= 0x100);
+            self.ram.write(at, &code).expect("in RAM");
+        }
     }
 
     pub fn word(&self, at: u64, value: u64) {
@@ -197,31 +312,43 @@ impl Guest {
         u64::from_le_bytes(word)
     }
 
-    /// Runs it to its end. One that takes over a minute is stopped, and fails the test.
+    /// Runs it to its end. One that takes over [`Guest::patience`] is stopped, and fails the test.
     pub fn run(&self) -> Ran {
         self.run_beside(|| ())
     }
 
     /// The same, with something else going on.
     pub fn run_beside(&self, other: impl FnOnce() + Send) -> Ran {
+        let _alone = (self.runs.len() > 1).then(alone);
         let (done, wait) = std::sync::mpsc::channel::<()>();
-        let (end, late) = std::thread::scope(|scope| {
+        let (ends, late) = std::thread::scope(|scope| {
             let watchdog = scope.spawn(move || {
-                let late = wait.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                let late = wait.recv_timeout(self.patience) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
                 if late {
                     self.machine.stop();
                 }
                 late
             });
             scope.spawn(other);
-            let end = self.machine.run(0, &*self.ports).expect("it runs once");
+            let run = |cpu| self.machine.run(cpu, &*self.ports).expect("it runs once");
+            let others: Vec<_> = self.runs[1..].iter().map(|&cpu| scope.spawn(move || run(cpu))).collect();
+            let mut ends = vec![run(self.runs[0])];
+            ends.extend(others.into_iter().map(|t| t.join().expect("a vCPU's thread")));
             drop(done);
-            (end, watchdog.join().expect("the watchdog"))
+            (ends, watchdog.join().expect("the watchdog"))
         });
-        let ran = Ran { end, said: self.ports.said.lock().expect("no panic").clone(), counters: self.machine.counters(0) };
-        assert!(!late, "the guest hangs: {ran:x?}");
+        let said = self.ports.said.lock().expect("no panic").clone();
+        let ran = Ran { end: ends[0].clone(), said, counters: self.machine.counters(self.runs[0]), ends };
+        let others: Vec<_> = self.runs[1..].iter().map(|&cpu| self.machine.counters(cpu)).collect();
+        assert!(!late, "the guest hangs: {ran:x?}, the others' {others:x?}");
         ran
     }
+}
+
+/// vCPUs that wait for each other take many times as long beside another guest's, where there is a CPU for each of them alone.
+pub fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Assembles a guest and runs it with each engine. They have to end the same way and say the same, which is returned.
@@ -239,6 +366,53 @@ pub fn assemble(bits: u32, at: u64, write: impl Fn(&mut CodeAssembler) -> Result
     let mut a = CodeAssembler::new(bits).expect("a size");
     write(&mut a).expect("instructions");
     a.assemble(at).expect("they fit")
+}
+
+/// `jmp selector:to`, for 32-bit code. The assembler has none.
+fn far_jump(a: &mut CodeAssembler, selector: u16, to: u32, from_16_bits: bool) -> Result<(), IcedError> {
+    let [t0, t1, t2, t3] = to.to_le_bytes();
+    let [s0, s1] = selector.to_le_bytes();
+    let bytes = [0x66, 0xea, t0, t1, t2, t3, s0, s1];
+    a.db(&bytes[usize::from(!from_16_bits)..])
+}
+
+/// Turns the local APIC on, in xAPIC mode. Changes rsi, to its address.
+pub fn apic_on(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    a.mov(esi, APIC as u32)?;
+    a.mov(dword_ptr(rsi + 0xf0), 0x1ff)
+}
+
+/// Writes the interrupt command register: `high` is the destination's 32 bits, `low` the rest. rsi has the APIC's address.
+pub fn icr(a: &mut CodeAssembler, high: u32, low: u32) -> Result<(), IcedError> {
+    a.mov(dword_ptr(rsi + 0x310), high as i32)?;
+    a.mov(dword_ptr(rsi + 0x300), low as i32)
+}
+
+/// INIT and two startup IPIs for everybody else, as a kernel sends them, one straight after the other.
+pub fn start_others(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    icr(a, 0, 0xc_c500)?;
+    icr(a, 0, 0xc_8500)?;
+    for _ in 0..2 {
+        icr(a, 0, 0xc_4600 | u32::from(START_PAGE))?;
+    }
+    Ok(())
+}
+
+/// The beginning of a guest's code with `cpus` vCPUs: the first starts the others, every APIC is on, and nobody goes on before all
+/// are there. rsi has the APIC's address, and r15 the vCPU's number. Changes rax.
+pub fn bring_up(a: &mut CodeAssembler, cpus: usize) -> Result<(), IcedError> {
+    let mut other = a.create_label();
+    apic_on(a)?;
+    a.test(r15, r15)?;
+    a.jnz(other)?;
+    start_others(a)?;
+    a.set_label(&mut other)?;
+    a.lock().inc(dword_ptr(UP))?;
+    let mut wait = a.create_label();
+    a.set_label(&mut wait)?;
+    a.pause()?;
+    a.cmp(dword_ptr(UP), cpus as i32)?;
+    a.jb(wait)
 }
 
 /// Points `vector` at `handler`, for software of `dpl` too. Changes rax and rbx.
@@ -279,4 +453,110 @@ pub fn wrmsr(a: &mut CodeAssembler, msr: u32, value: u64) -> Result<(), IcedErro
     a.mov(eax, value as u32)?;
     a.mov(edx, (value >> 32) as u32)?;
     a.wrmsr()
+}
+
+/// How a guest with several vCPUs is run: with one engine, or in translated code but for every other vCPU, which the interpreter runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub engine: Engine,
+    pub mixed: bool,
+}
+
+pub fn modes() -> Vec<Mode> {
+    let all: Vec<_> = engines().into_iter().map(|engine| Mode { engine, mixed: false }).collect();
+    let mixed = all.iter().any(|m| m.engine == Engine::Translate).then_some(Mode { engine: Engine::Translate, mixed: true });
+    all.into_iter().chain(mixed).collect()
+}
+
+/// A guest whose vCPUs are all up when `write`'s part begins, with interrupts off.
+pub fn smp(mode: Mode, size: Size, write: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>) -> Guest {
+    let code = assemble(64, CODE, |a| {
+        bring_up(a, size.cpus)?;
+        if mode.mixed {
+            // A breakpoint where nobody goes: blocks know nothing of those, so the interpreter does everything.
+            let mut even = a.create_label();
+            a.test(r15d, 1)?;
+            a.jz(even)?;
+            a.mov(eax, 0x123_4567)?;
+            a.mov(dr0, rax)?;
+            a.mov(eax, 0x401)?;
+            a.mov(dr7, rax)?;
+            a.set_label(&mut even)?;
+        }
+        write(a)
+    });
+    assert!(code.len() < 0x4_0000);
+    Guest::with(mode.engine, size, &code)
+}
+
+/// Waits until all of `cpus` are here. Each `at` is for one time.
+pub fn meet(a: &mut CodeAssembler, at: u64, cpus: usize) -> Result<(), IcedError> {
+    a.lock().inc(dword_ptr(at))?;
+    wait_for(a, at, cpus as i32)
+}
+
+/// Waits until the 32 bits at `at` are `value` or more.
+pub fn wait_for(a: &mut CodeAssembler, at: u64, value: i32) -> Result<(), IcedError> {
+    let mut wait = a.create_label();
+    a.set_label(&mut wait)?;
+    a.pause()?;
+    a.cmp(dword_ptr(at), value)?;
+    a.jb(wait)
+}
+
+/// The end of a guest's code: when all are here, the machine stops.
+pub fn finish(a: &mut CodeAssembler, cpus: usize) -> Result<(), IcedError> {
+    let (mut other, mut here) = (a.create_label(), a.create_label());
+    meet(a, UP + 0x40, cpus)?;
+    a.test(r15, r15)?;
+    a.jnz(other)?;
+    exit(a)?;
+    a.set_label(&mut other)?;
+    a.sti()?;
+    a.set_label(&mut here)?;
+    a.hlt()?;
+    a.jmp(here)
+}
+
+/// Ends the interrupt in service. rsi has the APIC's address.
+pub fn eoi(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    a.mov(dword_ptr(rsi + 0xb0), 0)
+}
+
+/// Waits that many counts of the TSC. Changes rax, rcx and rdx.
+pub fn delay(a: &mut CodeAssembler, counts: u32) -> Result<(), IcedError> {
+    let mut wait = a.create_label();
+    now(a)?;
+    a.lea(rcx, qword_ptr(rax + counts))?;
+    a.set_label(&mut wait)?;
+    a.pause()?;
+    now(a)?;
+    a.cmp(rax, rcx)?;
+    a.jb(wait)
+}
+
+/// The TSC, in rax. Changes rdx.
+pub fn now(a: &mut CodeAssembler) -> Result<(), IcedError> {
+    a.rdtsc()?;
+    a.shl(rdx, 32)?;
+    a.or(rax, rdx)
+}
+
+/// Fewer rounds without optimization, so that a test takes seconds.
+pub fn times(rounds: u32) -> u32 {
+    if cfg!(debug_assertions) { rounds / 10 } else { rounds }
+}
+
+/// The CPU time this process has used, to a hundredth of a second.
+#[cfg(target_os = "linux")]
+pub fn cpu_time() -> Duration {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("procfs");
+    // After the name, which may have spaces: the state is the third field, and the ticks the 14th and 15th.
+    let ticks = stat.rsplit(')').next().expect("a name").split_whitespace().skip(11).take(2);
+    Duration::from_millis(10 * ticks.map(|t| t.parse::<u64>().expect("ticks")).sum::<u64>())
+}
+
+/// Words that the vCPUs share, each in a line of its own.
+pub const fn word(n: u64) -> u64 {
+    SHARED + 64 * n
 }
