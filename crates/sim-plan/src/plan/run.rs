@@ -228,6 +228,8 @@ pub struct StepRecord {
     pub skip_reason: Option<String>,
     /// The included plan file the step came from; `None` for the plan itself.
     pub source: Option<String>,
+    /// The step's parameters nothing read ([`MappedStep::ignored`]): the step ran without them.
+    pub ignored: Vec<String>,
 }
 
 /// One device's pass through a `criticalSection`.
@@ -570,6 +572,7 @@ fn new_record(step: &MappedStep, start_ms: u64) -> StepRecord {
         section: None,
         skip_reason: None,
         source: step.source.clone(),
+        ignored: step.ignored.clone(),
     }
 }
 
@@ -861,7 +864,9 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         _ => unreachable!("an object stays one"),
     };
     match r {
-        Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
+        Resolve::Element { selector, stable, retry, checked } => {
+            Resolve::Element { selector: map(selector), stable: *stable, retry: *retry, checked: *checked }
+        }
         Resolve::Wait { selector, timeout_ms, gone } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms, gone: *gone },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
         Resolve::Points { space } => Resolve::Points { space: *space },

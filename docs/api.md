@@ -466,6 +466,7 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 | `container`, `sibling` | A selector for what holds the element, or stands beside it. |
 
 - `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
@@ -575,7 +576,7 @@ One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {wa
 | `for` | Holds when |
 | --- | --- |
 | `appear` (default) | `selector` matches an element. |
-| `disappear` | Nothing matches `selector`, in a read that shows a screen: a failed or empty read never counts. |
+| `disappear` | Nothing matches `selector`, in a read of the app's window: one that failed, is empty or lacks that window's elements never counts (nor for `count_stable` and `stable`). |
 | `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
 | `focused` | The element has the input focus; without `selector`, anything has. |
 | `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |

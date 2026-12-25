@@ -564,7 +564,19 @@ pub fn press_point_at(
     screen: Screen,
     rotation: u8,
 ) -> Result<(i32, i32), Blocked> {
-    let order = window_ids(o);
+    press_point_in(o, &window_ids(o), (window, target), activation, screen, rotation)
+}
+
+/// [`press_point_at`] with `o`'s windows and their ids given, topmost first ([`window_ids`]'s, or
+/// those of the frame `o` was made from, [`super::ios_press`]).
+pub(super) fn press_point_in(
+    o: &Observation,
+    order: &[(usize, i64)],
+    (window, target): (i64, &A11yNode),
+    activation: Option<(f64, f64)>,
+    screen: Screen,
+    rotation: u8,
+) -> Result<(i32, i32), Blocked> {
     let Some(place) = order.iter().position(|&(_, id)| id == window) else {
         return Err(Blocked::OffScreen);
     };

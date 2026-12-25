@@ -211,16 +211,11 @@ fn field_of<'a>(frame: &'a ObserveFrame, found: &Resolved<'a>) -> Result<(&'a No
         .ok_or_else(|| "it is not a text field or a picker, and stands before none".to_owned())
 }
 
-/// Where a tap on `n` lands, when it is on screen and clear of the keyboard.
+/// Where a tap on `n` lands, when it is on screen and clear of the keyboard and other windows.
 fn point_on(frame: &Screen, window: i64, n: &Node) -> Option<(i64, i64)> {
-    if frame.platform == "android" {
-        return sim_core::a11y::android_press::press_point(frame, window, &n.key).ok().map(|(x, y)| (i64::from(x), i64::from(y)));
-    }
-    let b = n.bounds.filter(|b| b.width > 0 && b.height > 0)?;
-    let (x, y) = b.center();
-    let screen = frame.displays.first()?;
-    let keys = frame.keys.is_some_and(|top| i64::from(y) >= top);
-    ((0..screen.width).contains(&x) && (0..screen.height).contains(&y) && !keys).then(|| (i64::from(x), i64::from(y)))
+    let point = sim_core::selector::press_point(frame, window, &n.key).ok()?;
+    let keys = frame.platform != "android" && frame.keys.is_some_and(|top| point.1 >= top);
+    (!keys).then_some(point)
 }
 
 /// Where `field` is in `frame`: `Ok(None)` when it isn't on screen, an error when it never can be set.

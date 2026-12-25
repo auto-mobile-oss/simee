@@ -614,6 +614,9 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
             if let Some(f) = &s.source {
                 o.insert("source".into(), json!(f));
             }
+            if !s.ignored.is_empty() {
+                o.insert("ignored".into(), json!(s.ignored));
+            }
             if !s.expectations.is_empty() {
                 let list: Vec<Value> = s
                     .expectations
@@ -644,6 +647,9 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
                         }
                         if let Some(r) = &n.skip_reason {
                             v["skip_reason"] = json!(r);
+                        }
+                        if !n.ignored.is_empty() {
+                            v["ignored"] = json!(n.ignored);
                         }
                         v
                     })
@@ -906,7 +912,20 @@ impl StepPort for Port<'_> {
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
         match resolve {
-            Resolve::Element { selector, stable, retry } => {
+            Resolve::Element { selector, checked: Some(on), .. } => {
+                // `tap` reads the toggle, taps it only when it is in the other state and checks that it flipped.
+                self.query(selector)?;
+                if self.exact {
+                    return Err(PortError::Failed(
+                        "`ensureChecked` finds its element as `tap` does: run the plan without `exact: true`".into(),
+                    ));
+                }
+                args.insert("selector".into(), Value::Object(selector.clone()));
+                args.insert("ensure_checked".into(), json!(on));
+                self.target = None;
+                Ok(())
+            }
+            Resolve::Element { selector, stable, retry, checked: None } => {
                 let query = self.query(selector)?;
                 // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
                 // only: elsewhere the tap goes as it would without them.
@@ -945,9 +964,12 @@ impl StepPort for Port<'_> {
                     // it gets only what's left of the step's timeout, and gives way to a cancel.
                     let left = timeout_ms.saturating_sub(self.clock.now_ms().saturating_sub(start));
                     let frame = self.observe_within(Some(left), "waiting")?;
-                    match lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect) {
+                    let frame = frame_of(&frame)?;
+                    // A read without the app's elements doesn't show that this one is gone (#5111).
+                    let unread = frame.unread().filter(|_| *gone);
+                    match lookup::resolve(&frame, &query, Intent::Inspect) {
                         Ok(_) if !gone => return Ok(()),
-                        Err(lookup::Error::NotFound) if *gone => return Ok(()),
+                        Err(lookup::Error::NotFound) if *gone && unread.is_none() => return Ok(()),
                         // Several matches are still there, whichever is meant.
                         Err(lookup::Error::Ambiguous { .. }) if *gone => {}
                         // A selector that can't be used, or one that names several nodes, won't
@@ -956,6 +978,12 @@ impl StepPort for Port<'_> {
                         Ok(_) | Err(_) => {}
                     }
                     if self.clock.now_ms().saturating_sub(start) >= *timeout_ms {
+                        if let Some(why) = unread {
+                            return Err(PortError::Failed(format!(
+                                "selector {}: not shown to be gone after {timeout_ms} ms: {why}",
+                                Value::Object(selector.clone())
+                            )));
+                        }
                         if *gone {
                             return Err(PortError::Failed(format!(
                                 "selector {}: still on screen after {timeout_ms} ms",

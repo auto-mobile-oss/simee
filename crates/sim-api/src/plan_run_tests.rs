@@ -2082,3 +2082,27 @@ fn a_plans_os_requirement_is_checked_against_the_devices_runtime() {
     assert_eq!(release_of(&json!({"runtime_id": "gone"}), &runtimes), None);
     assert_eq!(release_of(&json!({}), &json!([{"name": "x"}])), None);
 }
+
+// ---- ensureChecked and ignored keys (#5109) ---------------------------------------------------------
+
+#[test]
+fn ensure_checked_goes_to_tap_with_the_selector_and_ignored_keys_are_in_the_record() {
+    let yaml = "name: c\nsteps:\n  - tool: tapOn\n    text: Save\n    ensureChecked: true\n    preTapStability: true\n";
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    let rec = holding(&mut f, "ensure_checked", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let tap = f.sent("tap")[0];
+    assert_eq!((&tap["selector"], &tap["ensure_checked"], tap.get("x")), (&json!({"text": "Save"}), &json!(true), None), "{tap}");
+    assert_eq!(rec["steps"][0]["ignored"], json!(["preTapStability"]), "{rec}");
+}
+
+#[test]
+fn a_wait_for_absence_needs_a_read_of_the_app() {
+    // The app's window comes back without its elements: nothing says "Save" is gone (#5111).
+    let mut blank = save_at(200, false);
+    blank["windows"][0]["root"] = Value::Null;
+    let yaml = "name: a\nsteps:\n  - tool: observe\n    waitFor:\n      absent:\n        text: Save\n      timeout: 300\n";
+    let rec = holding(&mut Shots::new(vec![blank]), "absent", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("not shown to be gone")), "{rec}");
+}
