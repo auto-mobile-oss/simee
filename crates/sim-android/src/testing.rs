@@ -1404,6 +1404,11 @@ case "$2" in
       printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\n' "${st:-COLD}"
       if [ "$tt" = none ]; then printf 'WaitTime: 8\nComplete\n'
       else printf 'TotalTime: %s\nWaitTime: %s\nComplete\n' "${tt:-812}" "$(( ${tt:-812} + 8 ))"; fi;;
+    # `startup_time`'s extras: `compile.out` and `drawn.log` are what the compile and the log print.
+    "cmd package compile "*) cat "$d/compile.out" 2>/dev/null || echo Success;;
+    *"drop_caches'") if [ -e "$d/noroot" ]; then echo "sh: can't create /proc/sys/vm/drop_caches: Permission denied" >&2; exit 1; fi;;
+    "date +%s.%N") echo 1700000000.123456789;;
+    "logcat -d -T "*"ActivityTaskManager:I"*) cat "$d/drawn.log" 2>/dev/null; exit 0;;
     "am force-stop com.example.hang") echo $$ > "${0%/*}/hang.pid"; exec sleep 10;;
     "am force-stop "*) ;;
     # `debuggerd -b <pid>` as root (#2972): `stacks.txt` beside the script is what it prints

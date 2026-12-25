@@ -2595,6 +2595,11 @@ fn clear_app_data(d: &Device, app: &str, prefs: &mut crate::prefs::ios::Ios) -> 
 
 /// `startup_time`'s `settle_ms` (default 500) and `timeout_ms` (default 15 s).
 pub(crate) fn startup_options(p: &Value) -> Result<(Duration, Duration), String> {
+    for key in ["compile", "drop_caches", "fully_drawn"] {
+        if p.get(key).is_some_and(|v| !v.is_null() && v != false) {
+            return Err(format!("`startup_time` takes `{key}` for Android devices only"));
+        }
+    }
     let (settle, timeout) =
         (Duration::from_millis(opt_u64(p, "settle_ms").unwrap_or(500)), Duration::from_millis(opt_u64(p, "timeout_ms").unwrap_or(15_000)));
     if timeout <= settle {

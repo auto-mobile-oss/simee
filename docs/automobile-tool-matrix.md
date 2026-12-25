@@ -470,7 +470,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `am start -n` with component, action, data, extras, flags, `--user` (features/action/AndroidLaunchActivity.ts:149; features/action/androidLaunchIntent.ts:14) | launchApp | `launch` (`activity?`, `extras?`, `flags?`, `user?`, `wait_foreground?`, `backend?`), `intent` (`kind: start` with `component`, `extras`, `flags`, `user`) | covered: `launch` and `intent` both take a component, extras, flags and a user, native and stock | #2439 |
 | `am start -a VIEW -d <url>` (features/action/OpenURL.ts:353) | openLink | `open_url` | covered | |
 | `am start -W` and `-S` timing (features/performance/AndroidStartupMeasurement.ts:341) | measureStartup | `startup_time` | covered | |
-| `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time` (no compile param) | gap | unfiled |
+| `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time {compile}` (also `drop_caches`, `fully_drawn`) | covered | |
 | `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `intent` (`kind`, `action`, `data`, `type`, `categories`, `component`, `extras`, `flags`, `user`, `wait`), `notify` | done: stock and native (API 30+), e2e case and parity check | #2617 |
 | `monkey` launch fallback (features/action/AndroidLaunchActivity.ts:340) | launchApp fallback | `launch` | covered | |
 | `cmd package resolve-activity`, `query-activities`, `query-services` (features/observe/androidLauncherPackages.ts:48; server/appResourcesQuery.ts:193) | launcher and intent-handler resolution | `none` | gap | unfiled |
@@ -706,7 +706,7 @@ The gaps in AutoMobile's tools, options and resources have issues, in build orde
 [#4786](https://github.com/auto-mobile-oss/simee/issues/4786) (2026-12-23). What follows is the smaller rest: rows marked `unfiled`
 above, each needing an issue before it is worked.
 
-- adb: `cmd package compile` for startup measurement; `resolve-activity` and `query-*`;
+- adb: `resolve-activity` and `query-*`;
   and the unverified `pm has-feature` mapping.
 - simctl: `simctl io enumerate`, `plutil` of an arbitrary path, ad-hoc signing a fixture.
 - CtrlProxy: single-key preference clear, `validate_frame_context`.

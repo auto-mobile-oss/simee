@@ -1654,12 +1654,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "startup_time",
-        "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); iOS: settle_ms?(500), timeout_ms?(15000), set?",
+        "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); Android: compile?(speed-profile|speed|verify), drop_caches?, fully_drawn?; iOS: settle_ms?(500), timeout_ms?(15000), set?",
         "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, \
          `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat \
          `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot \
          presses Home, and both wait until the app has stopped; a start whose `LaunchState` isn't the kind asked for, or that `am` gave no \
-         `TotalTime` for, is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content \
+         `TotalTime` for, is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started. compile recompiles the app first (`cmd package \
+         compile -f`; it stays so compiled); drop_caches drops the page cache before each cold start (root); fully_drawn also reads when \
+         the app called `reportFullyDrawn`: `fully_drawn_ms` (null for a start that reported none in 10 s) and `fully_drawn_median_ms`. iOS: from the `launch` call to the app's scene becoming content \
          ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with \
          `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` \
          (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content \
