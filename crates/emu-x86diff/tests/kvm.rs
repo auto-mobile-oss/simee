@@ -188,7 +188,15 @@ fn a_vcpu_that_stays_in_ends_the_run() {
     let ran = std::process::Command::new(me).args(["--exact", "a_vcpu_that_stays_in_ends_the_run"]).env(AGAIN, "1").output().unwrap();
     let said = String::from_utf8_lossy(&ran.stderr);
     assert_eq!(ran.status.code(), Some(2), "{said}");
-    for part in ["--seed 5 --shard 6/1000000, case 7", "State:", "SigPnd:", "ShdPnd:", "SigBlk:", "rescheduling interrupts Some("] {
+    for part in [
+        "--seed 5 --shard 6/1000000, case 7",
+        "State:",
+        "SigPnd:",
+        "ShdPnd:",
+        "SigBlk:",
+        "ticks outside the kernel",
+        "rescheduling interrupts",
+    ] {
         assert!(said.contains(part), "no {part} in {said}");
     }
 }

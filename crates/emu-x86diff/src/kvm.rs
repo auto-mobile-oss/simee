@@ -90,6 +90,7 @@ impl Watch {
             thread: Path::new("/proc").join(std::fs::read_link("/proc/thread-self").unwrap_or_default()),
             ram,
         }));
+        ALL.lock().unwrap_or_else(PoisonError::into_inner).push(watch);
         let thread = std::thread::spawn(move || {
             while !watch.over.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
@@ -98,7 +99,7 @@ impl Watch {
                 }
                 if watch.stays_in() {
                     // Not through `eprintln!`, which a test would keep to itself. There is nobody to tell if this fails.
-                    let _ = std::io::stderr().write_all(watch.report().as_bytes());
+                    let _ = std::io::stderr().write_all(report().as_bytes());
                     std::process::exit(2);
                 }
             }
@@ -124,29 +125,59 @@ impl Watch {
         self.taken() > self.patience.load(Ordering::Relaxed)
     }
 
-    /// Which case the vCPU runs, by its number alone, and what the kernel says of its thread: which signals wait for it, and
-    /// how many rescheduling interrupts its CPU has had, before and after another second of kicks.
-    fn report(&self) -> String {
-        let mut text = format!("x86-diff: the vCPU on {} isn't back after {} ms: ", host_cpu(), self.taken());
+    /// Which case the vCPU runs, by its number alone, and for how long already.
+    fn entry(&self) -> String {
         let slot = Memory(self.ram.clone()).word(CURRENT - HIGH).wrapping_sub(HIGH + layout::slot(0)) / layout::SLOT;
-        {
-            let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-            let number = running.numbers.get(slot as usize).copied().flatten();
-            text += &number.map_or("a case without a number\n".into(), |n| format!("{}, case {n}\n", running.place));
-        }
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = running.numbers.get(slot as usize).copied().flatten();
+        let case = number.map_or("a case without a number".into(), |n| format!("{}, case {n}", running.place));
+        format!("{case}, for {} ms", self.taken())
+    }
+
+    /// What the kernel says of the vCPU's thread.
+    fn thread(&self) -> Thread {
         let read = |name: &str| std::fs::read_to_string(self.thread.join(name)).unwrap_or_default();
         let told = |l: &&str| ["State:", "SigPnd:", "ShdPnd:", "SigBlk:"].iter().any(|name| l.starts_with(name));
-        read("status").lines().filter(told).for_each(|l| text += &format!("  {l}\n"));
-        // The 39th field, and the 37th after the name, which may have spaces (proc_pid_stat(5)).
-        let cpu = read("stat").rsplit(')').next().and_then(|rest| rest.split_whitespace().nth(36)?.parse().ok());
-        let count = || rescheduled(&std::fs::read_to_string("/proc/interrupts").unwrap_or_default(), cpu?);
-        let before = count();
-        for _ in 0..50 {
-            self.kicks.kick_running();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        text + &format!("  CPU {cpu:?}, rescheduling interrupts {before:?}, a second later {:?}\n", count())
+        let signals = read("status").lines().filter(told).map(|l| l.replace('\t', " ")).collect::<Vec<_>>().join(", ");
+        // After the name, which may have spaces, comes the third field. The 14th is the time outside the kernel, where a guest's
+        // counts, the 15th that in it, and the 39th the CPU (proc_pid_stat(5)).
+        let stat = read("stat");
+        let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or_default().split_whitespace().collect();
+        let field = |n: usize| fields.get(n - 3).and_then(|f| f.parse().ok()).unwrap_or(0);
+        let cpu = field(39);
+        let interrupts = rescheduled(&std::fs::read_to_string("/proc/interrupts").unwrap_or_default(), cpu as usize).unwrap_or(0);
+        Thread { signals, cpu, ticks: [field(14), field(15)], interrupts }
     }
+}
+
+struct Thread {
+    signals: String,
+    cpu: u64,
+    /// The CPU time it has had outside the kernel and in it.
+    ticks: [u64; 2],
+    /// The rescheduling interrupts of its CPU.
+    interrupts: u64,
+}
+
+/// Every vCPU's of this process: one that stays in may keep another's thread from its CPU, which is late then too.
+static ALL: Mutex<Vec<&Watch>> = Mutex::new(Vec::new());
+
+/// What each vCPU of this process does that is in an entry, and what becomes of its thread in a second of interrupting it.
+fn report() -> String {
+    let all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+    let running: Vec<_> = all.iter().filter(|w| w.taken() != 0).map(|w| (w, w.entry(), w.thread())).collect();
+    for _ in 0..50 {
+        running.iter().for_each(|(watch, ..)| _ = watch.kicks.kick_running());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut text = format!("x86-diff: a vCPU on {} isn't back in time. In the guest:\n", host_cpu());
+    for (watch, entry, before) in running {
+        let Thread { cpu, ticks, interrupts, signals } = watch.thread();
+        text += &format!("{entry}\n  {}\n  a second later {signals}\n", before.signals);
+        text += &format!("  {} ticks outside the kernel and {} in it, ", ticks[0] - before.ticks[0], ticks[1] - before.ticks[1]);
+        text += &format!("CPU {} and {cpu}, rescheduling interrupts {} and {interrupts}\n", before.cpu, before.interrupts);
+    }
+    text
 }
 
 /// How many rescheduling interrupts `cpu` has had, from `/proc/interrupts`.
