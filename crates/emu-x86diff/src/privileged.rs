@@ -129,6 +129,7 @@ impl Seen<'_> {
                 }
                 None
             })
+            .or_else(|| self.of_a_misaligned_frame())
             .or_else(|| self.of_a_loaded_ac())
             .or_else(|| self.of_the_time())
             .or_else(|| self.of_upper_halves())
@@ -163,7 +164,10 @@ impl Seen<'_> {
         // It ended one instruction later: by that one's own fault, interrupt or trap, or at the fill.
         let on = real.rip.wrapping_sub(ours.rip);
         let interrupt = self.after(real).is_some_and(|i| i.op() == Op::Int && i.pc() == ours.rip);
-        let later = if on == 0 { vector(real) != Some(DB) } else { on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3))) };
+        // KVM delivers an INT1 on AMD's CPUs with RIP before it, as after a step: DR6 is all that says which it was.
+        let int1 = self.at(real).is_some_and(|i| i.op() == Op::Int1) && self.only("system registers");
+        let later =
+            if on == 0 { vector(real) != Some(DB) || int1 } else { on <= 15 && (interrupt || matches!(vector(real), Some(DB | 3))) };
         let string = matches!(insn.op(), Op::Insb | Op::Insw | Op::Insd | Op::Outsb | Op::Outsw | Op::Outsd);
         let port = matches!(insn.op(), Op::In | Op::Out) || string;
         if later && port && self.met_a_breakpoint(ours) {
@@ -224,16 +228,28 @@ impl Seen<'_> {
             return Some("a data breakpoint in a repeat comes after a group of iterations");
         }
         let (Some(a), Some(b)) = (&real.system, &ours.system) else { return None };
-        let held = |i: &[Insn]| {
-            matches!(i[0].op(), Op::Mov | Op::Pop) && register(&i[0], 0) == Some(Reg::SS) && matches!(i[1].op(), Op::Syscall | Op::Int1)
-        };
+        let enters = |i: &Insn| matches!(i.op(), Op::Syscall | Op::Int | Op::Int1 | Op::Int3 | Op::Into);
+        let held = |i: &[Insn]| matches!(i[0].op(), Op::Mov | Op::Pop) && register(&i[0], 0) == Some(Reg::SS) && enters(&i[1]);
         let same = {
             let mut s = a.clone();
             s.dr[4] = s.dr[4] & !HITS | b.dr[4] & HITS;
             s == *b
         };
         (self.insns.windows(2).any(held) && self.only("system registers") && same)
-            .then_some("which breakpoints DR6 has after mov ss, then syscall or int1")
+            .then_some("which breakpoints DR6 has after mov ss, then an instruction that enters a handler or a system call")
+    }
+
+    /// Two faults of the slots that every far return reads, one of them the alignment check. A Xeon 6975P-C looks at a
+    /// slot's alignment before the next slot's address.
+    fn of_a_misaligned_frame(&self) -> Option<&'static str> {
+        let insn = self
+            .at(self.real)
+            .filter(|i| self.real.rip == self.ours.rip && matches!(i.op(), Op::Retf | Op::Iret | Op::Iretd | Op::Iretq))?;
+        let (frame, needed) = self.frame(insn, self.real);
+        let ends = [&self.real.end, &self.ours.end];
+        let raised = ends.iter().all(|end| frame[..needed].iter().any(|a| a.faults(self.case, self.real).contains(end)));
+        let checked = (vector(self.real) == Some(AC)) != (vector(self.ours) == Some(AC));
+        (raised && checked).then_some("whether the alignment check or another fault of a far return's frame comes first")
     }
 
     /// An IRET that loads RFLAGS.AC from a misaligned frame, from CPL 3 to CPL 3. The manual doesn't say whether the new
@@ -569,6 +585,9 @@ mod tests {
         // rdmsr of the time, and of EFER
         let time = |o: &mut Outcome| (o.gpr[0], o.gpr[2]) = (0x1234, 5);
         assert!(any("64 kernel code=0f32 rcx=10", time) && !any("64 kernel code=0f32 rcx=c0000080", time));
+        // rdmsr and an int1 on AMD's CPUs
+        let int1 = |o: &mut Outcome| o.system.as_mut().expect("system registers").dr[4] &= !(1 << 14);
+        assert!(any("64 kernel code=0f32f1 rcx=c0000083 flags=302", int1) && !any("64 kernel code=0f3290 rcx=c0000083 flags=302", int1));
         // hlt with TF
         assert!(any("64 kernel code=f490 flags=302", ends(End::Halt)));
         // out 80h, al under a breakpoint on the port, and with TF off and none
@@ -596,6 +615,19 @@ mod tests {
         };
         assert!(any(gate, wrote(RSP0 - 12)) && any(gate, wrote(RSP0 - 9)));
         assert!(!any(gate, wrote(RSP0 - 13)) && !any(gate, wrote(RSP0 - 8)));
+    }
+
+    #[test]
+    fn a_far_return_may_ask_first_whether_its_frame_is_aligned() {
+        let retf = |rsp: &str| format!("64 user code=ca0000 rsp={rsp} flags=40202");
+        assert!(any(&retf("7ffffffffffb"), ends(fault(AC))) && !any(&retf("7ffffffffff8"), ends(fault(AC))));
+    }
+
+    #[test]
+    fn dr6_after_a_breakpoint_that_mov_ss_held_is_each_cpus() {
+        let held = |code: &str| format!("64 kernel code=0f23c00f23f98e10{code} rax=4000 rcx=70401 mem=4000:1000");
+        let none = |o: &mut Outcome| o.system.as_mut().expect("system registers").dr[4] &= !HITS;
+        assert!(any(&held("cd80"), none) && any(&held("cc"), none) && !any(&held("90"), none));
     }
 
     #[test]
