@@ -47,6 +47,7 @@
 //! | [`EXIT`](area::stub::EXIT) | `call` | the exit's number | guest address to go to | never |
 //! | [`X87`](area::stub::X87) | `call` | | | with everything as it was |
 //! | [`STRING`](area::stub::STRING) | `call` | the offset of the TLB | the access word of an element | see below |
+//! | [`COMPARE`](area::stub::COMPARE) | `call` | the offset of the TLB | the access word of an element | see below |
 //! | [`LEAVE`](area::stub::LEAVE) | `jmp` | | guest address of an instruction for the interpreter | never |
 //! | [`INDIRECT`](area::stub::INDIRECT) | `jmp` | the block's `CodeMode` bits | guest address to go to | never |
 //! | [`SYSCALL`](area::stub::SYSCALL) | `jmp` | | | never |
@@ -54,7 +55,7 @@
 //!
 //! After one that never comes back the block needs no code. Every stub leaves the guest's registers,
 //! xmm, MXCSR, x87, [`area::SPILL`] and [`area::SAVED_FLAGS`] as they were. r10, r11 and the host's
-//! flags are lost, except that `POLL` gives the flags back and `X87` gives back all three.
+//! flags are lost, except that `POLL` gives the flags back, `X87` gives back all three and `COMPARE` has the flags as its result.
 //!
 //! **The CPU has the guest's x87 and MMX registers only after `X87`**: a block calls it before its first instruction that uses
 //! them, whatever ran before the block. They then stay to the block's end, also when a call of `MISS` or `POLL` comes back. So a guest
@@ -79,6 +80,17 @@
 //! - ZF is 0 and r11 is 0: it is the interpreter's. DF is on, an element crosses a page, or somebody wants the vCPU.
 //!
 //! r10 and r11 are lost otherwise.
+//!
+//! ## `repe cmps` and `repne scas`
+//!
+//! `COMPARE` is to them what `STRING` is to those, but their flags are the last comparison's, or the ones before if the count was 0.
+//! So it takes the guest's flags in the host's, and r11 says how it came back:
+//!
+//! - r11 is 0: it is done, and the host's flags are the guest's.
+//! - r11 is 1: it is the interpreter's, as with `STRING`.
+//! - Anything else: r10 and r11 are what `MISS` takes for a page that isn't in the TLB.
+//!
+//! But for the first the flags are the ones it was called with, since the instruction has written none yet.
 //!
 //! ## `sti`
 //!
@@ -226,7 +238,7 @@ use std::cell::Cell;
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Model, Reader};
+use emu_x86dec::{Model, Op, Reader};
 use flags::Flags;
 use flow::OutOfLine;
 
@@ -246,9 +258,16 @@ pub struct HostCpu {
     pub bmi2: bool,
     /// A guest's TSC is the host's and `CpuState`'s offset. Without it `rdtsc` is the interpreter's.
     pub tsc: bool,
+    /// The host's CPUs' counters are a little apart: a read that is ordered after what comes before it first lets [`APART`] counts pass.
+    pub waits: bool,
     /// Blocks count their runs and exits: [`Tally`].
     pub count: bool,
 }
+
+/// With [`HostCpu::waits`]: how many counts lie between what comes before an ordered read of the counter and the value that it gives. What the
+/// guest knows of another vCPU's counter by then is that much older, and a word from there takes some 50 more: so it doesn't see its time go back
+/// while the host's CPUs are apart by less. Below 128, for an immediate of one byte.
+pub const APART: u8 = 64;
 
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
@@ -364,6 +383,7 @@ fn translate(
         mode: key.mode,
         held: false,
         x87: false,
+        fenced: false,
         cold,
     };
     g.tally_block(&block);
@@ -374,6 +394,7 @@ fn translate(
             ended = true;
         } else {
             g.instruction(d, block.get(i + 1));
+            g.fenced |= matches!(d.insn.op(), Op::Lfence | Op::Mfence);
             if d.shape.kind != Kind::Release {
                 g.let_go();
             }
@@ -463,6 +484,8 @@ struct Gen<'a> {
     held: bool,
     /// The block has called [`area::stub::X87`].
     x87: bool,
+    /// The block has had an `lfence` or `mfence`.
+    fenced: bool,
     cold: Vec<OutOfLine>,
 }
 
@@ -521,6 +544,8 @@ pub mod area {
         pub const STRING: usize = 0x8e0;
         /// The instruction at the address in r11 is for the interpreter.
         pub const LEAVE: usize = 0x8e8;
+        /// `repe cmps` and `repne scas`.
+        pub const COMPARE: usize = 0x8f0;
     }
 
     /// A 64-bit word each: the `CodeMode` that `syscall` and `sysretq` lead to, or 0.
@@ -533,7 +558,7 @@ pub mod area {
     /// The host address of the code cache's first byte. A jump cache entry's host offset counts from it.
     pub const CODE_BASE: usize = 0x8a8;
     /// From here to the kernel's TLB is the runtime's own.
-    pub const RUNTIME: usize = 0x8f0;
+    pub const RUNTIME: usize = 0x900;
 
     /// The counts of blocks that count, 8 bytes each: [`super::Tally`].
     pub const TALLY: usize = 0xe80;
@@ -574,7 +599,7 @@ pub mod area {
     pub const ACCESS_USER: u32 = 1 << 18;
     /// Keep the page for the stack.
     pub const ACCESS_KEPT: u32 = 1 << 19;
-    /// For [`stub::STRING`]: the elements come from rsi, not from rax.
+    /// For [`stub::STRING`] and [`stub::COMPARE`]: there are elements at rsi, and rax isn't one.
     pub const ACCESS_MOVES: u32 = 1 << 20;
 
     /// The word [`stub::MISS`] takes in r11d for an access of `size` bytes, 1 to 4096, by code of `mode`.

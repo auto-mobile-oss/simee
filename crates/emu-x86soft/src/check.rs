@@ -142,7 +142,7 @@ impl Trace {
             let mut bytes = [0; MAX_LEN];
             let Ok(have) = aside.fetch(&s, s.rip, &mut bytes) else { break };
             let Ok(insn) = decode(aside.bus.decodes, Mode::Bits64, &bytes[..have], s.rip) else { break };
-            let (before, count) = (aside.writes.len(), s.gpr[1]);
+            let before = aside.writes.len();
             // Each reads another time or another random number, or changes who runs next.
             aside.cut |= matches!(insn.op(), Op::Rdtsc | Op::Rdtscp | Op::Rdrand | Op::Rdseed | Op::Hlt);
             // What it pushes, or has in R11, is neither right nor wrong: AF after a shift, say.
@@ -150,8 +150,8 @@ impl Trace {
             goes_on = aside.cut && insn.op() != Op::Hlt;
             let ran = if aside.cut { Err(NOTHING) } else { step(&mut s, &mut aside, &insn) };
             if aside.cut || matches!(ran, Err(_) | Ok(Step::Unsupported)) {
-                // It ends at the element that can't be reached, with the ones before it done, and generated code too.
-                if (insn.rep() || insn.repne()) && s.gpr[1] != count {
+                if repeats_a_string(&insn) {
+                    // The elements before the one that failed are done.
                     states.push(At::new(&s, images.len() - 1, aside.writes.len(), open));
                     path.push(insn);
                 } else {
@@ -200,7 +200,7 @@ impl Trace {
             return Verdict::Partly(why);
         }
         // In the middle of a `rep` each has stopped where it liked.
-        let rep = self.path.iter().any(|i| i.pc() == s.rip && (i.rep() || i.repne()) && matches!(i.bytes().last(), Some(0xa4..=0xab)));
+        let rep = self.path.iter().any(|i| i.pc() == s.rip && repeats_a_string(i));
         if rep && there.iter().any(|t| t.gpr[1] > s.gpr[1]) {
             return Verdict::Partly(Short::Rep);
         }
@@ -244,6 +244,11 @@ impl Trace {
                 .then(|| format!("memory at {at:x}: {value:x} interpreted, {:x} generated", now[0]))
         })
     }
+}
+
+/// `movs`, `cmps`, `stos`, `lods` or `scas`, repeated.
+fn repeats_a_string(insn: &Insn) -> bool {
+    (insn.rep() || insn.repne()) && matches!(insn.bytes().last(), Some(0xa4..=0xa7 | 0xaa..=0xaf))
 }
 
 /// What an access answers that isn't made. The instruction doesn't count.

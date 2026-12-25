@@ -26,7 +26,8 @@
 # A run whose suite has a failure records "failed". Default image system-images/android-35/
 # default/x86_64 (--api 35): host ART 15 can't run API 36's graphics (docs/research/host-art.md
 # section 9); with --art, android-36 and, on a Mac, arm64-v8a. The emu arm needs adb and, on Linux,
-# /dev/kvm. Results: bench/results/.
+# /dev/kvm; on Linux x86_64 it runs as a user's does, on simee's own board (runs before #4826 had it
+# in QEMU). Results: bench/results/.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 # shellcheck source=../host-art/lib.sh

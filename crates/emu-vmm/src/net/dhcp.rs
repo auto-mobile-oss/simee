@@ -1,4 +1,8 @@
-//! The Wi-Fi network's DHCP server: one lease, for the one station.
+//! The network's DHCP server: one lease, for the one guest interface behind each NAT.
+//!
+//! eth0's is 10.0.2.15. Images from API 31 on have the radio HAL give `eth0` that address and
+//! never ask; API 30's and older run `dhcpclient` on it (`init.ranchu-net.sh`) and have no
+//! network until it is answered.
 //!
 //! Stock runs a second slirp for Wi-Fi (`user,id=virtio-wifi,dhcpstart=10.0.2.16`) and its DHCP
 //! answers as captured on the guest's `wlan0` (emulator 37.2.13, API 36, 2026-11-29): from
@@ -44,6 +48,20 @@ pub struct Lease {
     pub seconds: u32,
 }
 
+impl Lease {
+    /// `eth0`'s: the address the redirections and the radio HAL know the guest by.
+    pub fn eth0() -> Lease {
+        Lease { client: crate::net::redirect::GUEST, ..Lease::default() }
+    }
+
+    /// The reply to a frame for the DHCP server: `None` when the frame isn't one, `Some(None)`
+    /// when it is and gets no answer.
+    pub fn serve(&self, frame: &[u8]) -> Option<Option<Vec<u8>>> {
+        request(frame, self).map(|msg| answer(msg, self))
+    }
+}
+
+/// Wi-Fi's.
 impl Default for Lease {
     fn default() -> Lease {
         Lease {
@@ -57,9 +75,8 @@ impl Default for Lease {
     }
 }
 
-/// The BOOTP message in a frame to the server's port, if it is one: sent to the broadcast
-/// address (a client without an address) or to the server (a renewal).
-pub fn request<'a>(frame: &'a [u8], lease: &Lease) -> Option<&'a [u8]> {
+/// An unfragmented IPv4 UDP frame's destination and datagram. [`packet::parse`] takes no broadcasts.
+fn datagram(frame: &[u8]) -> Option<(Ipv4Addr, &[u8])> {
     let ip = frame.get(ETH_HDR..)?;
     if frame.get(12..14)? != [0x08, 0x00] || ip.first()? >> 4 != 4 || *ip.get(9)? != PROTO_UDP {
         return None;
@@ -67,18 +84,23 @@ pub fn request<'a>(frame: &'a [u8], lease: &Lease) -> Option<&'a [u8]> {
     let ihl = usize::from(ip[0] & 0x0f) * 4;
     let frag = u16::from_be_bytes([*ip.get(6)?, *ip.get(7)?]);
     let dst: [u8; 4] = ip.get(16..20)?.try_into().ok()?;
-    let dst = Ipv4Addr::from(dst);
-    if ihl < IP_HDR {
+    if ihl < IP_HDR || frag & 0x3fff != 0 {
         return None;
     }
-    if frag & 0x3fff != 0 || !(dst.is_broadcast() || dst == lease.server) {
-        return None;
-    }
-    let udp = ip.get(ihl..)?;
-    if udp.len() < UDP_HDR || u16::from_be_bytes([udp[2], udp[3]]) != SERVER_PORT {
-        return None;
-    }
-    Some(&udp[UDP_HDR..])
+    Some((dst.into(), ip.get(ihl..).filter(|udp| udp.len() >= UDP_HDR)?))
+}
+
+/// The BOOTP message in a frame to the server's port, if it is one: sent to the broadcast
+/// address (a client without an address) or to the server (a renewal).
+pub fn request<'a>(frame: &'a [u8], lease: &Lease) -> Option<&'a [u8]> {
+    let (_, udp) = datagram(frame).filter(|(dst, _)| dst.is_broadcast() || *dst == lease.server)?;
+    (u16::from_be_bytes([udp[2], udp[3]]) == SERVER_PORT).then_some(&udp[UDP_HDR..])
+}
+
+/// Whether a frame for the guest is a DHCP server's answer: UDP from its port to the client's.
+pub fn is_answer(frame: &[u8]) -> bool {
+    let from_to = (SERVER_PORT.to_be_bytes(), CLIENT_PORT.to_be_bytes());
+    datagram(frame).is_some_and(|(_, udp)| udp[..2] == from_to.0 && udp[2..4] == from_to.1)
 }
 
 /// The options after the magic cookie, as (code, payload).

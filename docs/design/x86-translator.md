@@ -181,6 +181,19 @@ MMIO never gets an entry. The interpreter runs the instruction and calls the bus
 "exit and resume" protocol. Host memory the machine maps later (the renderer's blobs) is RAM to the TLB, with write tags
 that nobody has to take away: no block is made from it, so the cache isn't asked.
 
+### Repeated string instructions
+
+`rep movs`, `rep stos`, `repe cmps`, `repne scas` with 64-bit addresses run in two stubs, a page's piece at a time, on what the first-level
+TLB has. The host's own instruction does each piece, so its element size, overlaps and flags are right without more code. rcx, rsi and rdi
+move with each piece. DF, an element across a page's end and a request leave the rest to the interpreter; a TLB miss comes back to the
+block, which calls the miss stub and tries again, twice at most. A comparison's flags change only when it is done: until then a fault or an
+exit has the ones from before it, as the interpreter does.
+
+ART compares strings with `jecxz` and `repe cmpsb`: 11.2 of the 12.2 million times that a load of Java maps, sorting and trees left its
+blocks for the interpreter were those two, most with 1 to 7 bytes (counted, API 36). Measured on one hosted runner (EPYC 9V45, 3 rounds,
+medians; QEMU without KVM, then the translator before and after): `repe cmpsw` of 16 characters 50, 788 and 20 ns;
+sorting strings in Java 20, 83 and 48 ms; its maps 16, 32 and 30 ms, where the spread hides the difference.
+
 ### Processes, kernel and user
 
 - **The kernel's table and each process's are separate**, and the generator knows which to use: user code has only user pages, and
@@ -456,6 +469,23 @@ stores, about 4.5 µs each with the block's next translation, so 30 ms.
   slews, the HPET ran 0.72 and 0.83 ms ahead of the TSC in half a second in 2 of 10 boots; Linux then gave up the TSC for the HPET.
   With the host's clock set 1% fast 12 s into a boot, Linux gave up the TSC in 4 of 4 boots on `CLOCK_MONOTONIC` and in
   0 of 4 on the counter, with 1 and 4 vCPUs (EPYC 9V74, 2026-12-25).
+- **Host CPUs whose counters are apart** (`emu-x86run`'s `apart.rs`). In a virtual machine they can be: on GitHub's with an EPYC 7763 or 9V45, by up to
+  68 counts, where a word from one CPU to another takes 50 to 100, and by how much changed every 15 to 30 s. A guest that reads its TSC on one
+  vCPU and then on another can see it go back there, on KVM too, and Linux then gives the TSC up. So while the counter's rate is measured, for
+  20 ms, two threads pass the counter from each CPU to each. Where a word takes longer one way than the other, a read that the guest has ordered
+  (`rdtscp`, or `rdtsc` after a fence in its block or first in it) lets 64 counts pass before it takes its value: what the guest knows of
+  another vCPU is that much older then. Every other read, and every other host, keeps its code. With the boot vCPU set 100 counts ahead, Linux found
+  a warp in 30 of 30 boots without the wait and in 0 of 30 with it (EPYC 9V74 and 9V45, Xeon 8370C). `rdtscp` takes 57 ns in place of 19 on the
+  9V74. A boot of API 36 with 4 vCPUs has 1.95 million ordered reads, so 0.09 s more of the 155 s its vCPUs are busy (2026-12-25). What is left:
+  - It is only found out at the start. A host whose CPUs agree then and drift apart later isn't noticed, and its guest can see time go back. So
+    the wait comes on where two CPUs are uneven by 20 counts or more, also where no word was near nothing yet: on two of three EPYC 9V45 the
+    difference moved while they ran, once from a pair that looked safe to 13 counts below nothing.
+  - 64 counts and the time a word takes cover about 100. With the boot vCPU 200 ahead, Linux still found a warp in 29 of 30 boots.
+  - A busy host is looked at for up to 60 ms, and CPUs of which nothing was found out count as alike.
+  - An `lfence` in one block doesn't order a `rdtsc` in the middle of a later one.
+  - A vCPU's own time is safe without a wait: moving its thread takes thousands of counts.
+  - With more than 16 CPUs, only the threads of each core are compared, and each CPU with the first.
+  - Where a word was more than 32 counts faster than nothing, 64 isn't enough, and the guest gets a clock in place of the counter.
 - **The timer while the guest runs.** A poll sees the request word and no clock, so somebody else has to ring: one thread
   for the machine sleeps until the earliest expiry of a running vCPU and sets its bit. A halted vCPU keeps its own time.
 - **Idle.** `hlt` waits on the request word with a futex, until the local APIC timer's next expiry. No second thread and
@@ -702,7 +732,7 @@ pub fn deliver<E: Env>(s: &mut CpuState, env: &mut E, event: Event) -> Result<()
 pub struct Key { pub pc: u64, /** The physical page's address. */ pub frame: u64, pub mode: CodeMode }
 /// Host instructions the generator may use besides x86-64-v2.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** Blocks count their runs. */ pub count: bool }
+pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** An ordered read of it waits. */ pub waits: bool, /** Blocks count their runs. */ pub count: bool }
 /// A block's host code, before it has an address.
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
@@ -1037,10 +1067,11 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 - `hv/` picks a backend when emu is built, but on x86_64 Linux it has two. There `Hypervisor` is an enum (`hv/x86.rs`),
   `Kvm(kvm_x86::Hypervisor)` or `Soft(soft_x86::Hypervisor)`, with the methods the machine calls. The machine,
   the board and `Cpus` are the same on both.
-- `emu` runs its guests on KVM or in QEMU and can't choose the translator yet: `Hypervisor::new` is KVM. A caller that wants
-  the translator names it, `x86::android::run_on` or `x86::machine::start_with`. The `x86_boot` example takes the name from
-  `EMU_X86_CPU`: `soft` is the translator, `interpreter` its interpreter alone, and `kvm` the default. Neither falls back to the other.
-- `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
+- **Until `-accel` chooses, `EMU_X86_CPU` does**, for `emu` (`apps/emu/src/software.rs`) and the `x86_boot` example: `soft` is the
+  translator, `interpreter` its interpreter alone, and nobody gets either without asking. Unset or `kvm`, emu picks its board as
+  it did, KVM or else QEMU. Neither CPU falls back to the other. The caller names the CPU to the machine, `x86::android::run_on`
+  or `x86::machine::start_with`; `Hypervisor::new` is KVM.
+- Then `-accel on` is KVM or an error, `-accel off` is the translator, and `auto` is KVM when `/dev/kvm` opens. emu says which
   and why, as it does for QEMU. QEMU stays behind an option for one release.
 
 | The seam's | On the translator |

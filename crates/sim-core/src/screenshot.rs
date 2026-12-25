@@ -150,6 +150,20 @@ impl Shape {
         }
     }
 
+    /// The whole number of screen pixels a side of an image pixel covers, when it is the same over 1
+    /// on both sides of a `width` x `height` screen: [`crate::pixels::downscale`] by it is then all the
+    /// resizing there is, so whoever holds the pixels may do it, and [`Shape::at_full_size`] the rest.
+    pub fn whole_factor(&self, width: u32, height: u32) -> Option<u32> {
+        let (w, h) = self.target(width, height);
+        let factor = width.checked_div(w)?;
+        (factor > 1 && (w * factor, h * factor) == (width, height)).then_some(factor)
+    }
+
+    /// This shape for a frame that has its size already.
+    pub fn at_full_size(self) -> Self {
+        Self { size: Size::Full, ..self }
+    }
+
     /// `frame`'s pixels at this shape, before any encoding: resized and simulated as it says.
     pub fn pixels<'a>(&self, frame: &'a Frame) -> Cow<'a, Frame> {
         let (w, h) = self.target(frame.width, frame.height);
@@ -368,6 +382,21 @@ mod tests {
         assert_eq!(shape(Size::MaxSide(1024)).target(1206, 2622), (471, 1024));
         assert_eq!(shape(Size::MaxSide(1024)).target(2622, 1206), (1024, 471), "landscape");
         assert_eq!(shape(Size::MaxSide(4000)).target(1206, 2622), (1206, 2622), "already fits");
+    }
+
+    #[test]
+    fn a_whole_factor_shrinks_before_the_shape_does_with_the_same_result() {
+        let shape = |size| Shape { size, format: Format::Raw, ..Shape::default() };
+        assert_eq!(shape(Size::Factor(0.5)).whole_factor(1080, 2400), Some(2));
+        assert_eq!(shape(Size::MaxSide(800)).whole_factor(1080, 2400), Some(3));
+        assert_eq!(shape(Size::Full).whole_factor(1080, 2400), None);
+        assert_eq!(shape(Size::Factor(0.5)).whole_factor(1080, 2401), None, "an odd side");
+        assert_eq!(shape(Size::MaxSide(1024)).whole_factor(1080, 2400), None);
+        assert_eq!(shape(Size::Factor(0.01)).whole_factor(4, 2), None, "4 and 2 to a side");
+        assert_eq!(shape(Size::MaxSide(800)).whole_factor(0, 0), None);
+        let (frame, half) = (busy(80, 60), shape(Size::Factor(0.5)).simulating(Some("protanopia"), None).expect("shape"));
+        let (width, height, rgba) = crate::pixels::downscale(80, 60, &frame.rgba, 2);
+        assert_eq!(half.at_full_size().render(&Frame { width, height, rgba }), half.render(&frame));
     }
 
     #[test]
