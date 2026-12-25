@@ -28,6 +28,14 @@ mod enter;
 mod fault;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod flags;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod held;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[allow(dead_code)]
+mod lab_area;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[allow(dead_code)]
+mod lab_second;
 mod link;
 mod ram;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
