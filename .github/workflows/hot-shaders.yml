@@ -18,10 +18,10 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # The first is what the others are compared with: a log of what becomes of each cleared pixel
-  BUILDS: clears=51807168451
-  MODE: --profile
-  ROUNDS: "1"
+  # The first is what the others are compared with: masks without stalls, and icons on the fast path, each against the blur build
+  BUILDS: blur=51796829306 masks=51807363304 icons=51807849424
+  MODE: ""
+  ROUNDS: "3"
 
 jobs:
   driver:
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1]
+        replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
