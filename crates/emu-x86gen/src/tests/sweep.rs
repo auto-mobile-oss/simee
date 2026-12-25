@@ -62,10 +62,11 @@ fn every_block_keeps_the_rules() {
         let key = user();
         let Ok(insn) = decode(&Model::ANDROID_SHA_AES, Mode::Bits64, bytes, key.pc) else { return };
         let own = &bytes[..insn.len()];
-        if let Some(shape) = Shape::new(&insn, &Raw::new(own)) {
+        let raw = Raw::new(&insn);
+        if let Some(shape) = Shape::new(&insn, &raw) {
             assert!(!insn.may_keep_flags() || shape.flags == Effect::Part, "{own:02x?} may leave the flags as they were");
-            if let Some(known) = known_effect(&insn, &Raw::new(own), &shape) {
-                assert_eq!(known, effect_by_tables(&insn, &Raw::new(own), &shape), "{own:02x?}");
+            if let Some(known) = known_effect(&insn, &raw, &shape) {
+                assert_eq!(known, effect_by_tables(&insn, &raw, &shape), "{own:02x?}");
             }
         }
         for before in [HOST_ONLY, PUT_OFF, NAMELESS, LOST, RECOMPUTED] {
